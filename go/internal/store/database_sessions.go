@@ -1294,19 +1294,19 @@ func AcceptResumedSession(session *core.SessionRecord, requests *SessionResumeOp
 	sessionCopy := *session
 	requestsCopy := *requests
 	_, err := submitDatabaseWrite("accept resumed session", func(*Connection) (unitResult, error) {
-		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, nil, &requestsCopy, nil, nil, nil)
+		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, nil, &requestsCopy, nil, nil)
 	})
 	return err
 }
 
 func saveResumedSessionTo(path string, session *core.SessionRecord, containerSize *HostContainerSizeChoice) error {
-	return saveResumedSessionInEnvironmentTo(path, session, containerSize, nil, nil, nil, nil, nil)
+	return saveResumedSessionInEnvironmentTo(path, session, containerSize, nil, nil, nil, nil)
 }
 
-func RestoreResumedSession(session *core.SessionRecord, environmentID string, sourceReport *core.MoveSourceReport) error {
+func RestoreResumedSession(session *core.SessionRecord, environmentID string) error {
 	sessionCopy := *session
 	_, err := submitDatabaseWrite("restore resumed environment", func(*Connection) (unitResult, error) {
-		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, &environmentID, nil, nil, nil, sourceReport)
+		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, &environmentID, nil, nil, nil)
 	})
 	return err
 }
@@ -1328,7 +1328,7 @@ func settleSupersededMoveSourceInner(session *core.SessionRecord, environmentID 
 	sessionCopy := *session
 	_, err := submitDatabaseWrite("settle superseded Move source", func(*Connection) (unitResult, error) {
 		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, environmentID, nil,
-			&closedMove{operationID: operationID, suspended: suspended}, closeKind, nil)
+			&closedMove{operationID: operationID, suspended: suspended}, closeKind)
 	})
 	return err
 }
@@ -1340,7 +1340,7 @@ type closedMove struct {
 	suspended   bool
 }
 
-func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord, containerSize *HostContainerSizeChoice, environmentID *string, requests *SessionResumeOptions, closeMove *closedMove, closeKind *core.CloseKind, sourceReport *core.MoveSourceReport) error {
+func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord, containerSize *HostContainerSizeChoice, environmentID *string, requests *SessionResumeOptions, closeMove *closedMove, closeKind *core.CloseKind) error {
 	if err := validateSessionRecord(session); err != nil {
 		return err
 	}
@@ -1373,12 +1373,26 @@ func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord,
 		if _, err := tx.Exec("UPDATE environment_bindings SET environment_id=?2 WHERE session_id=?1", session.ID, *environmentID); err != nil {
 			return err
 		}
-		if sourceReport != nil {
-			if _, err := tx.Exec("UPDATE subagent_handbacks SET report_dir=?2 WHERE child_session_id=?1", session.ID, sourceReport.Directory); err != nil {
+		// The durable Move owns its source pointer. Read it under the same
+		// transaction as the binding so every rollback and settlement agrees.
+		operation, err := loadMoveOperationWith(tx, session.ID)
+		if err != nil {
+			return err
+		}
+		if operation != nil && !operation.IsResolved() && !operation.InPlace {
+			sourceID, err := environmentOptionalString(tx, "SELECT source_environment_id FROM session_moves WHERE session_id=?1", session.ID)
+			if err != nil {
 				return err
 			}
-		} else if err := reconcileSubagentReportDir(tx, session.ID, *environmentID); err != nil {
-			return err
+			if sourceID != nil && *sourceID == *environmentID {
+				if operation.SourceReport != nil {
+					if _, err := tx.Exec("UPDATE subagent_handbacks SET report_dir=?2 WHERE child_session_id=?1", session.ID, operation.SourceReport.Directory); err != nil {
+						return err
+					}
+				} else if err := reconcileSubagentReportDir(tx, session.ID, *environmentID); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	if err := updateLifecycleFields(tx, session); err != nil {

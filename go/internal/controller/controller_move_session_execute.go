@@ -227,7 +227,7 @@ func (c *Controller) executeMovePreAdmission(ctx context.Context, admission *cor
 			if err != nil {
 				return false, err
 			}
-			failure, err := c.RollbackFailedResume(ctx, id, previous, sourceEnvironment, false, cause, executor, operation.SourceReport)
+			failure, err := c.RollbackFailedResume(ctx, id, previous, sourceEnvironment, false, cause, executor)
 			if err != nil {
 				return false, err
 			}
