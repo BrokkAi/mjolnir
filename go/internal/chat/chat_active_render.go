@@ -72,6 +72,7 @@ func renderIn(frame *Frame, chat *ChatState, regions ChatRegions, promptFocused 
 	// prompt/review drawing: no hidden prompt or autocomplete surface may
 	// survive underneath the question, and both visible scrollable surfaces
 	// remain registered.
+	chat.reconcileSubmittedElicitation()
 	if chat.elicitation != nil {
 		combined := uv.Rect(
 			transcriptArea.Min.X,

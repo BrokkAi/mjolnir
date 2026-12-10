@@ -2591,13 +2591,11 @@ func TestNestedWorktreeCheckpointNamesTheDirectoryAndExplicitScratchExclusion(t 
 	message := err.Error()
 	for _, text := range []string{
 		"nested Git repository directory",
-		filepath.ToSlash(filepath.Join(source, nested)),
+		filepath.Join(source, filepath.FromSlash(nested)),
 		".git/info/exclude",
 		"preserve its work separately",
 	} {
-		// Compared with one separator: on Windows the message names the
-		// directory as Git's top level (`C:/...`) with the path pushed onto it.
-		if !strings.Contains(filepath.ToSlash(message), text) {
+		if !strings.Contains(message, text) {
 			t.Fatalf("%q missing from %s", text, message)
 		}
 	}

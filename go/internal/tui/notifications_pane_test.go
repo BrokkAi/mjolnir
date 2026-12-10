@@ -155,15 +155,27 @@ func formChat(session string, request core.ElicitationRequest) (*chat.ActiveChat
 	return formChatWithError(session, request, nil)
 }
 
+func formChatRequests(session string, requests ...core.ElicitationRequest) (*chat.ActiveChat, *async.Unbounded[historyAnswer]) {
+	return formChatWithRequestsAndError(session, requests, nil)
+}
+
 func formChatWithError(
 	session string,
 	request core.ElicitationRequest,
 	responseError *string,
 ) (*chat.ActiveChat, *async.Unbounded[historyAnswer]) {
+	return formChatWithRequestsAndError(session, []core.ElicitationRequest{request}, responseError)
+}
+
+func formChatWithRequestsAndError(
+	session string,
+	requests []core.ElicitationRequest,
+	responseError *string,
+) (*chat.ActiveChat, *async.Unbounded[historyAnswer]) {
 	fixture := client.NewReplacementSessionTestFixture(session, 1)
 	answers := async.NewUnbounded[historyAnswer]()
 	materialized := core.MaterializedSessionEmpty(session)
-	materialized.PendingElicitations = []core.ElicitationRequest{request}
+	materialized.PendingElicitations = slices.Clone(requests)
 	relay := core.NewRelaySnapshot(session)
 	view := client.ManagedSessionView{
 		Connected:            true,
@@ -724,6 +736,7 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 	}
 	// Hard-won: 1f62bc101: changing the selected item left the retained chat's notification button armed.
 	request := booleanQuestion("q2", true)
+	request.ID = "request"
 	active, answers := formChat("q2", request)
 	chats := map[string]*chat.ActiveChat{"q2": active}
 	current := "q2"
@@ -909,7 +922,7 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 	}
 
 	notificationsSkipTo(t, dashboard, "i1")
-	requireDashboardAction(t, dashboard.HandleKey(altKey('n')), DashboardActionDismissNotification{
+	requireDashboardAction(t, dashboard.notificationAction(CommandIdNotificationClear), DashboardActionDismissNotification{
 		SessionID: "i1",
 		Target:    core.NotificationDismissalReadThrough{Value: 8},
 	})
@@ -924,7 +937,7 @@ func TestNotificationNavigationKeepsReadsBoundToTheSelectedEntry(t *testing.T) {
 		t.Fatalf("viewed through %d", viewed)
 	}
 	notificationsSkipTo(t, dashboard, "q1")
-	requireDashboardAction(t, dashboard.HandleKey(altKey('n')), DashboardActionDismissNotification{
+	requireDashboardAction(t, dashboard.notificationAction(CommandIdNotificationClear), DashboardActionDismissNotification{
 		SessionID: "q1",
 		Target:    core.NotificationDismissalStack{Revision: 52},
 	})
@@ -1077,7 +1090,7 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 		dashboard.HandleKey(altKey(']'))
 	}
 	notificationsSkipTo(t, dashboard, "q1")
-	dismissal, ok := dashboard.HandleKey(altKey('n')).(DashboardActionDismissNotification)
+	dismissal, ok := dashboard.notificationAction(CommandIdNotificationClear).(DashboardActionDismissNotification)
 	if !ok {
 		t.Fatal("dismissal action")
 	}
@@ -1101,7 +1114,7 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 		t.Fatalf("q1 attention %v", level)
 	}
 	notificationsSkipTo(t, dashboard, "i1")
-	requireDashboardAction(t, dashboard.HandleKey(altKey('n')), DashboardActionDismissNotification{
+	requireDashboardAction(t, dashboard.notificationAction(CommandIdNotificationClear), DashboardActionDismissNotification{
 		SessionID: "i1",
 		Target:    core.NotificationDismissalReadThrough{Value: 5},
 	})
@@ -1136,7 +1149,7 @@ func TestNotificationsKeysRotateSubmitAndRestoreFailedDismissals(t *testing.T) {
 
 	// An update after the press may replace the card or just its target.
 	// Release always carries the pressed identity, never a recomputed top.
-	for _, label := range []string{"Go to Session", "Clear & Next", "Send"} {
+	for _, label := range []string{"Go to Session", "Send"} {
 		for _, replaceTarget := range []bool{false, true} {
 			race := notificationsPaneDashboard()
 			race.quickReplyMut("q1").editor.SetDraft("pressed reply")
@@ -1896,7 +1909,7 @@ func TestNotificationsKeysReplyOpenSkipAndKeepSizesExclusive(t *testing.T) {
 	if anyLineContains(lines, "Waiting for the session's form update") {
 		t.Fatal("no form is awaited")
 	}
-	requireDashboardAction(t, dashboard.HandleKey(altKey('n')), DashboardActionNone{})
+	requireDashboardAction(t, dashboard.notificationAction(CommandIdNotificationClear), DashboardActionNone{})
 	requireDashboardAction(t, dashboard.HandleKey(key(tea.KeyEnter)), DashboardActionOpen{SessionID: "q1"})
 	if dashboard.focus != FocusPrompt {
 		t.Fatalf("focus %v", dashboard.focus)

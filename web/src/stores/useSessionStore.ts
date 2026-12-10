@@ -38,12 +38,17 @@ import {
   type SessionSummary,
   type SnapshotMetadata,
   type ViewerFrame,
+  type ViewerSession,
   type ViewerSnapshotWire,
 } from '../api/types';
-import { parseRoute, useUiStore } from './useUiStore';
+import { elicitationSubmissionKey, parseRoute, useUiStore } from './useUiStore';
 import { useTranscriptStore } from './useTranscriptStore';
 import { clearAllDraftState } from '../features/conversation/draftQueue';
-import { clearAllElicitationDrafts } from '../features/elicitation/elicitationDrafts';
+import {
+  clearAllElicitationDrafts,
+  hasElicitationDrafts,
+  pruneElicitationDrafts,
+} from '../features/elicitation/elicitationDrafts';
 
 export type AuthState = 'checking' | 'signed_out' | 'signed_in';
 /** `upgrading` overrides the stream status while the daemon hands off. */
@@ -137,6 +142,59 @@ function stopStream(): void {
   stream = undefined;
 }
 
+/**
+ * Retire non-submitting elicitation markers only once every cached session
+ * projection has dropped the request. Reviewer permissions appear on both
+ * the reviewed parent (`review.<child>.<inner>`) and the reviewer child
+ * (`<inner>`), whose detail updates can arrive independently.
+ */
+export function pruneElicitationSubmissionsForSessions(
+  sessionsById: Record<string, SessionRow>,
+  extraSession?: ViewerSession,
+): void {
+  const hasSubmissions = Object.keys(useUiStore.getState().elicitationSubmissions).length > 0;
+  const hasDrafts = hasElicitationDrafts();
+  if (!hasSubmissions && !hasDrafts) return;
+  const rows: Record<string, SessionRow> = extraSession
+    ? { ...sessionsById, [extraSession.id]: extraSession }
+    : sessionsById;
+  const liveKeys = new Set<string>();
+  const pendingSummaryIds = new Set<string>();
+  for (const row of Object.values(rows)) {
+    if (row.detail === false) {
+      for (const id of row.pending_elicitation_ids ?? []) {
+        liveKeys.add(elicitationSubmissionKey(row.id, id));
+      }
+      if ((row.pending_elicitation_ids?.length ?? 0) === 0 && row.pending_elicitation_count > 0) {
+        pendingSummaryIds.add(row.id);
+        for (const reviewerId of row.reviewer_session_ids ?? []) {
+          pendingSummaryIds.add(reviewerId);
+        }
+      }
+    } else {
+      for (const req of row.pending_elicitations ?? []) {
+        liveKeys.add(elicitationSubmissionKey(row.id, req.id));
+      }
+    }
+    const card = row.notification_card;
+    const form = card?.form;
+    if (form?.source === 'elicitation' && form.request_id) {
+      liveKeys.add(elicitationSubmissionKey(card?.holder || row.id, form.request_id));
+    }
+  }
+  const isLive = (key: string): boolean => {
+    if (liveKeys.has(key)) return true;
+    const sep = key.indexOf(':');
+    return sep > 0 && pendingSummaryIds.has(key.slice(0, sep));
+  };
+  if (hasSubmissions) {
+    useUiStore.getState().pruneElicitationSubmissions(isLive);
+  }
+  if (hasDrafts) {
+    pruneElicitationDrafts(isLive);
+  }
+}
+
 export const useSessionStore = create<SessionState>((set, get) => ({
   auth: 'checking',
   streamStatus: 'idle',
@@ -205,6 +263,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     useTranscriptStore.getState().clearAll();
     clearAllDraftState();
     clearAllElicitationDrafts();
+    useUiStore.getState().clearElicitationSubmissions();
     set({
       auth: 'signed_out',
       streamStatus: 'idle',
@@ -245,6 +304,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // A snapshot frame lists every session; the REST snapshot lists none, so keep what is known.
       conversationVersions: versions ? { ...versions } : state.conversationVersions,
     }));
+    pruneElicitationSubmissionsForSessions(get().sessionsById);
   },
 
   applyFrame: frame => {
@@ -373,6 +433,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         cursor: frame.cursor,
       };
     });
+    pruneElicitationSubmissionsForSessions(get().sessionsById);
     return true;
   },
 
@@ -415,6 +476,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         });
         if (changedMeanwhile) scheduleDetailRetry(id);
         else cancelDetailRetry(id);
+        pruneElicitationSubmissionsForSessions(get().sessionsById);
       } catch (error) {
         if ((get().detailEpochs[id] ?? 0) !== epoch) {
           scheduleDetailRetry(id);

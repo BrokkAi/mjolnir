@@ -1366,11 +1366,7 @@ func TestSeededPublishedSubmodulePositionsRoundTripAfterSourceDeletion(t *testin
 		module := newSnapRepo(t)
 		directory := addSubmodule(r, module)
 		modulePath := "sub"
-		// Git for Windows runs `git submodule` through MSYS sh, which reads
-		// `sub[0]` as a pattern and hands Git the sibling `sub0` it matches,
-		// whatever --literal-pathspecs says, so a restore there initializes
-		// the wrong module (#1795).
-		literalPath := seed == 44 && runtime.GOOS != "windows"
+		literalPath := seed == 44
 		if literalPath {
 			modulePath = "sub[0]"
 			snapGit(r.checkout, "mv", "sub", modulePath)

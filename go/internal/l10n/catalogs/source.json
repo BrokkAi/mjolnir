@@ -161,11 +161,6 @@
         "internal/tui/decision_cards.go"
       ]
     },
-    "Answer this request in the session.": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
     "Anywhere": {
       "in": [
         "internal/tui/actions.go"
@@ -227,17 +222,6 @@
       ]
     },
     "Choose the profile, project, target, and mounts in the full wizard.": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
-    "Clear & Next": {
-      "in": [
-        "internal/tui/actions.go",
-        "internal/tui/priority_cards.go"
-      ]
-    },
-    "Clear & Next in the Priority view.": {
       "in": [
         "internal/tui/actions.go"
       ]
@@ -426,10 +410,16 @@
     },
     "Dismiss": {
       "in": [
+        "internal/tui/actions.go",
         "internal/tui/priority_cards.go"
       ]
     },
     "Dismiss notification": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Dismiss this Decision Card without selecting an option.": {
       "in": [
         "internal/tui/actions.go"
       ]
@@ -542,8 +532,7 @@
     },
     "Ignore Session": {
       "in": [
-        "internal/tui/actions.go",
-        "internal/tui/priority_cards.go"
+        "internal/tui/actions.go"
       ]
     },
     "Ignore notifications": {
@@ -686,7 +675,7 @@
         "internal/tui/actions.go"
       ]
     },
-    "No decisions are waiting": {
+    "No decisions or questions are waiting": {
       "in": [
         "internal/tui/priority_view.go"
       ]
@@ -1060,6 +1049,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Retired: was to ignore all notifications from a session.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
     "Review check-in (round %d)": {
       "in": [
         "internal/tui/priority_cards.go"
@@ -1280,11 +1274,6 @@
       "in": [
         "internal/tui/actions.go",
         "internal/tui/priority_cards.go"
-      ]
-    },
-    "Skip this card and ignore all notifications from its session.": {
-      "in": [
-        "internal/tui/actions.go"
       ]
     },
     "Space folds the selected session's project; 1 to 9 fold by number.": {
@@ -1578,11 +1567,6 @@
     "message not available": {
       "in": [
         "internal/tui/notifications_pane.go"
-      ]
-    },
-    "next": {
-      "in": [
-        "internal/tui/actions.go"
       ]
     },
     "next (%s%d)": {

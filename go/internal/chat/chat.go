@@ -807,6 +807,11 @@ type ChatState struct {
 	// a reviewer form owns the display so the primary can surface immediately
 	// when that review request is answered or withdrawn.
 	pendingElicitations []core.ElicitationRequest
+	// elicitationSubmissions retains canonical `<holder>:<inner>` keys of in-flight
+	// and acknowledged elicitation/permission answers. Standalone chats own a
+	// local store; dashboard chats share one store so reviewer permissions
+	// stay closed across both the reviewed parent and reviewer child.
+	elicitationSubmissions *ElicitationSubmissions
 	// turnReviews is the daemon-owned review projected into prompt status and
 	// actions.
 	turnReviews []TurnReview
@@ -1382,17 +1387,45 @@ func (s *ChatState) applyDiffstats(toolCallID string, revision uint64, diffstats
 	s.SetNotice(fmt.Sprintf("Could not calculate diff summary: %v", err))
 }
 
+func (s *ChatState) reconcileSubmittedElicitation() {
+	if s.elicitation == nil {
+		return
+	}
+	if !s.elicitationIsReviewers {
+		if !s.elicitationAnswerSubmitted(s.elicitation.request().ID) {
+			return
+		}
+		s.elicitation = nil
+	} else {
+		if !s.reviewerAnswerSubmitted(s.elicitationRole, s.elicitation.request()) {
+			return
+		}
+		s.elicitation = nil
+		s.elicitationIsReviewers = false
+		s.elicitationRole = nil
+	}
+	for index := range s.pendingElicitations {
+		if !s.elicitationAnswerSubmitted(s.pendingElicitations[index].ID) {
+			s.elicitation = newElicitationDialog(s.pendingElicitations[index])
+			break
+		}
+	}
+}
+
 func (s *ChatState) syncElicitation(pending []core.ElicitationRequest) {
 	if !elicitationRequestsEqual(s.pendingElicitations, pending) {
 		s.pendingElicitations = slices.Clone(pending)
 	}
+	s.pruneAnsweredPrimaryElicitations(pending)
+	s.reconcileSubmittedElicitation()
 	// A reviewer's form is not in the primary's pending list, so the
 	// primary's projection must not take it down.
 	if s.elicitationIsReviewers {
 		return
 	}
 	if s.elicitation != nil {
-		if containsElicitationRequest(pending, s.elicitation.request()) {
+		if containsElicitationRequest(pending, s.elicitation.request()) &&
+			!s.elicitationAnswerSubmitted(s.elicitation.request().ID) {
 			return
 		}
 		// An answer or cancellation removed the request. Drop the local
@@ -1400,8 +1433,11 @@ func (s *ChatState) syncElicitation(pending []core.ElicitationRequest) {
 		s.elicitation = nil
 	}
 	var next *elicitationDialog
-	if len(pending) > 0 {
-		next = newElicitationDialog(pending[0])
+	for index := range pending {
+		if !s.elicitationAnswerSubmitted(pending[index].ID) {
+			next = newElicitationDialog(pending[index])
+			break
+		}
 	}
 	if (next != nil) != (s.elicitation != nil) {
 		s.elicitation = next
@@ -1412,11 +1448,12 @@ func (s *ChatState) syncElicitation(pending []core.ElicitationRequest) {
 // sidecar's latest pending requests. The primary projection intentionally
 // cannot do this because reviewer requests are kept in a different stream.
 func (s *ChatState) reconcileReviewerElicitation(pending []ReviewerPendingElicitation) {
+	s.pruneAnsweredReviewerElicitations(pending)
 	if !s.reviewerElicitationOpen() {
 		return
 	}
 	matches := false
-	if s.elicitation != nil {
+	if s.elicitation != nil && !s.reviewerAnswerSubmitted(s.elicitationRole, s.elicitation.request()) {
 		for _, candidate := range pending {
 			if optionalStringEqual(candidate.Role, s.elicitationRole) && candidate.Request.Equal(s.elicitation.request()) {
 				matches = true
@@ -1428,8 +1465,11 @@ func (s *ChatState) reconcileReviewerElicitation(pending []ReviewerPendingElicit
 		s.elicitation = nil
 		s.elicitationIsReviewers = false
 		s.elicitationRole = nil
-		if len(s.pendingElicitations) > 0 {
-			s.elicitation = newElicitationDialog(s.pendingElicitations[0])
+		for index := range s.pendingElicitations {
+			if !s.elicitationAnswerSubmitted(s.pendingElicitations[index].ID) {
+				s.elicitation = newElicitationDialog(s.pendingElicitations[index])
+				break
+			}
 		}
 	}
 }
