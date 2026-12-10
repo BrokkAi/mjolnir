@@ -240,7 +240,13 @@ func TestLifecycleGenerationIntentUpdatesCommittedSession(t *testing.T) {
 
 func TestCompactTurnPublicationsAreCommittedAndSessionSpecific(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "controller.sqlite")
-	committedSaveSessions(t, path, "first", "second")
+	for _, id := range []string{"first", "second"} {
+		record := session(id, "project")
+		record.State = core.SessionStateRunning
+		if err := SaveSessionTo(path, &record); err != nil {
+			t.Fatal(err)
+		}
+	}
 	owner := committedTestWriter(t, path)
 	before := committedSnapshot(t, owner.writer)
 	second := before.Turns.GetShared("second")
@@ -441,7 +447,11 @@ func TestCompactTurnPublicationsAreCommittedAndSessionSpecific(t *testing.T) {
 
 func TestCommittedFormTimeUsesTheRecordedRaiseAcrossUpdatesAndRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "controller.sqlite")
-	committedSaveSessions(t, path, "session")
+	record := session("session", "project")
+	record.State = core.SessionStateRunning
+	if err := SaveSessionTo(path, &record); err != nil {
+		t.Fatal(err)
+	}
 	owner := committedTestWriter(t, path)
 	for _, step := range []struct{ raisedAt, expected int64 }{{11, 11}, {99, 11}, {111, 111}} {
 		raisedAt := step.raisedAt
@@ -834,9 +844,15 @@ func TestStoppedAndParkedSubagentReportsExcludedAndReloaded(t *testing.T) {
 	if !after.SubagentReports.ContainsKey("running") {
 		t.Fatal("running session report must be retained")
 	}
+	if !after.Turns.ContainsKey("running") {
+		t.Fatal("running session turn must be retained")
+	}
 	for _, id := range []string{"parked", "stopped"} {
 		if after.SubagentReports.ContainsKey(id) {
 			t.Fatalf("%s session report must not be retained", id)
+		}
+		if after.Turns.ContainsKey(id) {
+			t.Fatalf("%s session turn must not be retained", id)
 		}
 		if after.WaitRevisions.GetShared(id) == nil || (before.WaitRevisions.GetShared(id) != nil && *after.WaitRevisions.GetShared(id) <= *before.WaitRevisions.GetShared(id)) {
 			t.Fatalf("%s handback write must still advance wait revision", id)
@@ -852,23 +868,29 @@ func TestStoppedAndParkedSubagentReportsExcludedAndReloaded(t *testing.T) {
 		}
 	}
 	setState("running", core.SessionStateParked)
-	if committedSnapshot(t, owner.writer).SubagentReports.ContainsKey("running") {
-		t.Fatal("parking a running session must evict its cached report")
+	afterPark := committedSnapshot(t, owner.writer)
+	if afterPark.SubagentReports.ContainsKey("running") || afterPark.Turns.ContainsKey("running") {
+		t.Fatal("parking a running session must evict its cached report and turn")
 	}
 	setState("parked", core.SessionStateRunning)
-	reloaded := committedSnapshot(t, owner.writer).SubagentReports.GetShared("parked")
+	afterResume := committedSnapshot(t, owner.writer)
+	reloaded := afterResume.SubagentReports.GetShared("parked")
 	if reloaded == nil || reloaded.Handback == nil || reloaded.Handback.Message != "parked" {
 		t.Fatalf("resuming a parked session must reload its report, got %+v", reloaded)
+	}
+	if !afterResume.Turns.ContainsKey("parked") {
+		t.Fatal("resuming a parked session must reload its turn")
 	}
 	if err := owner.Shutdown(); err != nil {
 		t.Fatal(err)
 	}
 	owner = committedTestWriter(t, path)
 	bootstrapped := committedSnapshot(t, owner.writer)
-	if !bootstrapped.SubagentReports.ContainsKey("parked") {
-		t.Fatal("bootstrapped running session report missing")
+	if !bootstrapped.SubagentReports.ContainsKey("parked") || !bootstrapped.Turns.ContainsKey("parked") {
+		t.Fatal("bootstrapped running session report/turn missing")
 	}
-	if bootstrapped.SubagentReports.ContainsKey("running") || bootstrapped.SubagentReports.ContainsKey("stopped") {
-		t.Fatal("bootstrapped parked/stopped session reports must not be retained")
+	if bootstrapped.SubagentReports.ContainsKey("running") || bootstrapped.SubagentReports.ContainsKey("stopped") ||
+		bootstrapped.Turns.ContainsKey("running") || bootstrapped.Turns.ContainsKey("stopped") {
+		t.Fatal("bootstrapped parked/stopped session reports/turns must not be retained")
 	}
 }

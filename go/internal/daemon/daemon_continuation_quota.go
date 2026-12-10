@@ -334,7 +334,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		handedBack := false
 		checkStoredReport := false
 		if committed := owner.committed(); committed != nil {
-			if store.SubagentReportRetained(committed.State.Sessions.GetShared(id)) {
+			if store.SessionRuntimeStateRetained(committed.State.Sessions.GetShared(id)) {
 				if report, reported := committed.SubagentReports.Get(id); reported && report.Handback != nil {
 					handedBack = report.Handback.Answers(turn.Key)
 				}
