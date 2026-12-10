@@ -12,7 +12,6 @@
 package tui
 
 import (
-	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -990,7 +989,7 @@ const (
 func renderEmptyTranscript(frame *chat.Frame, transcriptArea uv.Rectangle, reason EmptyConversation, spinnerStyle chat.SpinnerStyle, failure *string, titleControls int, paneFocused bool) *uv.Rectangle {
 	if reason == EmptyConversationFailed {
 		panel := chat.Panel(paneFocused).
-			WithTitle(chat.RawLine(" Session failed ")).
+			WithTitle(chat.RawLine(" " + l10n.T("Session failed") + " ")).
 			WithTitleStyle(chat.Style{}.Foreground(chat.ThemePalette().Error).Bold())
 		inner := panel.Inner(transcriptArea)
 		frame.RenderWidget(panel, transcriptArea)
@@ -1002,7 +1001,7 @@ func renderEmptyTranscript(frame *chat.Frame, transcriptArea uv.Rectangle, reaso
 		)
 		lines := []chat.Line{
 			chat.StyledLine(
-				"The session's target failed, so there is no conversation to open.",
+				l10n.T("The session's target failed, so there is no conversation to open."),
 				chat.Style{}.Foreground(chat.ThemePalette().Error),
 			),
 			{},
@@ -1017,7 +1016,7 @@ func renderEmptyTranscript(frame *chat.Frame, transcriptArea uv.Rectangle, reaso
 		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(lines...)).WithWrap(chat.Wrap{Trim: false}), body)
 		return &body
 	}
-	panel := chat.Panel(paneFocused).WithTitle(chat.RawLine(" Conversation "))
+	panel := chat.Panel(paneFocused).WithTitle(chat.RawLine(" " + l10n.T("Conversation") + " "))
 	if reason == EmptyConversationOpening {
 		panel = panel.WithTitle(chat.LineFrom(
 			chat.RawSpan(" "),
@@ -1040,11 +1039,11 @@ func renderEmptyTranscript(frame *chat.Frame, transcriptArea uv.Rectangle, reaso
 		var invitation string
 		switch reason {
 		case EmptyConversationNoLiveSession:
-			invitation = "Create a session to start building."
+			invitation = l10n.T("Create a session to start building.")
 		case EmptyConversationNoConversationOpen:
-			invitation = "Select a session to open its conversation."
+			invitation = l10n.T("Select a session to open its conversation.")
 		case EmptyConversationOpening:
-			invitation = "Bringing your conversation into focus" + chat.ThemeGlyphs().Ellipsis
+			invitation = l10n.T("Bringing your conversation into focus") + chat.ThemeGlyphs().Ellipsis
 		case EmptyConversationFailed:
 			invitation = ""
 		}
@@ -1077,52 +1076,52 @@ func renderEmptyPromptAdvice(frame *chat.Frame, promptArea uv.Rectangle, promptF
 	var lines [2]string
 	switch reason {
 	case EmptyConversationNoLiveSession:
-		title = " No live session "
-		lines[0] = "No live session in this workspace."
+		title = l10n.T("No live session")
+		lines[0] = l10n.T("No live session in this workspace.")
 		create, hasCreate := dashboard.FirstKeyLabel(CommandIdNewSessionWizard)
 		sessions, hasSessions := dashboard.FirstKeyLabel(CommandIdResumeDialog)
 		if hasCreate && hasSessions {
 			// `prefix+g` opens the session list, which shows running
 			// sessions first and stopped ones a tab away, so telling
 			// someone it resumes a session misses most of what it does.
-			lines[1] = fmt.Sprintf("Press %s to create a session or %s to find one.", create, sessions)
+			lines[1] = l10n.F("Press %s to create a session or %s to find one.", create, sessions)
 		} else {
-			lines[1] = "Create a session, or find an existing one, from the buttons above."
+			lines[1] = l10n.T("Create a session, or find an existing one, from the buttons above.")
 		}
 	case EmptyConversationNoConversationOpen:
-		title = " No conversation open "
+		title = l10n.T("No conversation open")
 		lines = [2]string{
-			"No conversation open.",
-			"Press Tab for Sessions, then Enter on the one to open.",
+			l10n.T("No conversation open."),
+			l10n.T("Press Tab for Sessions, then Enter on the one to open."),
 		}
 	case EmptyConversationOpening:
-		title = " Opening session "
-		lines[0] = "Opening session" + chat.ThemeGlyphs().Ellipsis
-		separator := chat.ThemeGlyphs().FooterSeparator
+		title = l10n.T("Opening session")
+		lines[0] = l10n.T("Opening session") + chat.ThemeGlyphs().Ellipsis
+		// Separate hints, joined as the footer joins its own.
+		hints := []string{l10n.T("Esc cancels"), l10n.T("select another session to switch")}
 		if detach, ok := dashboard.FirstKeyLabel(CommandIdQuitDetach); ok {
-			lines[1] = "Esc cancels" + separator + "select another session to switch" + separator + detach + " quits"
-		} else {
-			lines[1] = "Esc cancels" + separator + "select another session to switch"
+			hints = append(hints, l10n.F("%s quits", detach))
 		}
+		lines[1] = strings.Join(hints, chat.ThemeGlyphs().FooterSeparator)
 	default:
 		if id, ok := dashboard.SelectedSessionID(); ok && dashboard.stoppedNotificationRow(id) {
-			title = " Session stopped "
+			title = l10n.T("Session stopped")
 			lines = [2]string{dashboard.stoppedFailureGuidance(id), ""}
 			break
 		}
-		title = " Session failed "
-		lines[0] = "Enter in Sessions opens its transcript or recovers it on a fresh target."
+		title = l10n.T("Session failed")
+		lines[0] = l10n.T("Enter in Sessions opens its transcript or recovers it on a fresh target.")
 		if palette, ok := dashboard.FirstKeyLabel(CommandIdPalette); ok {
-			lines[1] = palette + " then Delete session removes it for good."
+			lines[1] = l10n.F("%s then Delete session removes it for good.", palette)
 		} else {
-			lines[1] = "Delete session in the command palette removes it for good."
+			lines[1] = l10n.T("Delete session in the command palette removes it for good.")
 		}
 	}
 	frame.RenderWidget(
 		chat.NewParagraph(chat.TextFrom(chat.RawLine(lines[0]), chat.RawLine(lines[1]))).
 			WithStyle(chat.Muted()).
 			WithWrap(chat.Wrap{Trim: true}).
-			WithBlock(chat.Panel(promptFocused).WithTitle(chat.RawLine(title))),
+			WithBlock(chat.Panel(promptFocused).WithTitle(chat.RawLine(" "+title+" "))),
 		promptArea,
 	)
 }
@@ -1170,7 +1169,7 @@ type TransitionSurface struct {
 }
 
 func transitionTitle(transition core.SessionTransitionKind) string {
-	return " Transition · " + transition.Label() + " "
+	return " " + l10n.F("Transition · %s", transition.Label()) + " "
 }
 
 func renderTransitionSurface(frame *chat.Frame, transcriptArea uv.Rectangle, promptArea uv.Rectangle, dashboard *DashboardState, sessionID string, surface TransitionSurface) {
@@ -1183,7 +1182,7 @@ func renderTransitionSurface(frame *chat.Frame, transcriptArea uv.Rectangle, pro
 		return
 	}
 	operation := dashboard.sessionOperations.Get().GetShared(sessionID)
-	stages := "waiting"
+	stages := l10n.T("waiting")
 	if operation != nil && len(operation.activeStages) > 0 {
 		labels := make([]string, 0, len(operation.activeStages))
 		for _, stage := range operation.activeStages {
@@ -1221,30 +1220,33 @@ func renderTransitionSurface(frame *chat.Frame, transcriptArea uv.Rectangle, pro
 	}
 	details := []chat.Line{
 		chat.StyledLine(target+" · "+session.ListedTitle(), chat.Style{}.Bold()),
-		chat.RawLine("Operation: " + transition.Label()),
-		chat.RawLine("Current stage: " + stages),
-		chat.RawLine("Elapsed: " + client.FormatClock(elapsed) + " · Profile: " + profile),
+		chat.RawLine(l10n.F("Operation: %s", transition.Label())),
+		chat.RawLine(l10n.F("Current stage: %s", stages)),
+		chat.RawLine(l10n.F("Elapsed: %s · Profile: %s", client.FormatClock(elapsed), profile)),
 	}
 	if typeAhead {
-		details = append(details, chat.Line{}, chat.StyledLine("Select another session to keep working.", chat.Muted()))
+		details = append(details, chat.Line{}, chat.StyledLine(l10n.T("Select another session to keep working."), chat.Muted()))
 	}
 	frame.RenderWidget(
 		chat.NewParagraph(chat.TextFrom(details...)).WithWrap(chat.Wrap{Trim: true}).WithBlock(panel),
 		transcriptArea,
 	)
-	cancelKey := func(fallback string) string {
+	// cancelHint says which key cancels the operation; capital starts the
+	// sentence the status panel shows rather than the composer's note.
+	cancelHint := func(capital bool) string {
+		operation := strings.ToLower(transition.Label())
 		if key, ok := dashboard.FirstKeyLabel(CommandIdCancelOperation); ok {
-			return key
+			return l10n.F("%s to cancel %s", key, operation)
 		}
-		return fallback
+		if capital {
+			return l10n.F("The cancel key to cancel %s", operation)
+		}
+		return l10n.F("the cancel key to cancel %s", operation)
 	}
 	if typeAhead {
 		var note *chat.Line
 		if operation != nil && operation.cancellable {
-			line := chat.StyledLine(
-				" "+cancelKey("the cancel key")+" to cancel "+strings.ToLower(transition.Label())+" ",
-				chat.Muted(),
-			).LeftAligned()
+			line := chat.StyledLine(" "+cancelHint(false)+" ", chat.Muted()).LeftAligned()
 			note = &line
 		}
 		drawStandbyPrompt(frame, promptArea, dashboard, sessionID, paneID, note)
@@ -1253,26 +1255,26 @@ func renderTransitionSurface(frame *chat.Frame, transcriptArea uv.Rectangle, pro
 	var cancelLine string
 	switch {
 	case !failed && operation != nil && operation.cancellable:
-		cancelLine = cancelKey("The cancel key") + " to cancel " + strings.ToLower(transition.Label())
+		cancelLine = cancelHint(true)
 	case failed:
-		reason := "recovery required"
+		reason := l10n.T("recovery required")
 		if session.LastError != nil {
 			reason = *session.LastError
 		}
-		cancelLine = "Operation failed: " + core.SanitizeTerminalLine(reason)
+		cancelLine = l10n.F("Operation failed: %s", core.SanitizeTerminalLine(reason))
 	case operation != nil:
-		cancelLine = "This operation is at its commit boundary."
+		cancelLine = l10n.T("This operation is at its commit boundary.")
 	default:
-		cancelLine = "This transition is owned by the daemon; select another session."
+		cancelLine = l10n.T("This transition is owned by the daemon; select another session.")
 	}
-	status := chat.Panel(false).WithTitle(chat.RawLine(" Status "))
+	status := chat.Panel(false).WithTitle(chat.RawLine(" " + l10n.T("Status") + " "))
 	if failed {
 		body := status.Inner(promptArea)
 		pushFailureSurface(dashboard, paneID, &body)
 	}
-	guidance := "Select another session to keep working."
+	guidance := l10n.T("Select another session to keep working.")
 	if failed {
-		guidance = "Press Enter for recovery, or select another session."
+		guidance = l10n.T("Press Enter for recovery, or select another session.")
 	}
 	frame.RenderWidget(
 		chat.NewParagraph(chat.TextFrom(

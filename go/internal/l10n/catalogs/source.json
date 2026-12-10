@@ -1,5 +1,53 @@
 {
   "contexts": {
+    "age": {
+      "unknown": {
+        "in": [
+          "internal/tui/render_sessions.go"
+        ]
+      }
+    },
+    "initial of the Sessions pane": {
+      "S": {
+        "in": [
+          "internal/tui/render_sessions.go"
+        ]
+      }
+    },
+    "session filter": {
+      "blocked": {
+        "in": [
+          "internal/tui/lib.go"
+        ]
+      },
+      "done": {
+        "in": [
+          "internal/tui/lib.go"
+        ]
+      },
+      "idle": {
+        "in": [
+          "internal/tui/lib.go"
+        ]
+      },
+      "not idle": {
+        "in": [
+          "internal/tui/lib.go"
+        ]
+      },
+      "working": {
+        "in": [
+          "internal/tui/lib.go"
+        ]
+      }
+    },
+    "short age": {
+      "now": {
+        "in": [
+          "internal/tui/render_sessions.go"
+        ]
+      }
+    },
     "sub-agent policy": {
       "Native": {
         "in": [
@@ -31,15 +79,75 @@
       ],
       "other": "%d commands"
     },
+    "%d hidden": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ],
+      "other": "%d hidden"
+    },
+    "%d hidden · %s": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ],
+      "other": "%d hidden · %s"
+    },
     "%d mount": {
       "in": [
         "internal/tui/palette.go"
       ],
       "other": "%d mounts"
     },
+    "%d open": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ],
+      "other": "%d open"
+    },
+    "%d sess": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
+    "%d session": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ],
+      "other": "%d sessions"
+    },
+    "%d subagent": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ],
+      "other": "%d subagents"
+    },
+    "%dd": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
+    "%dh": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
+    "%dm": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
+    "%ds": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
     "%s (in place)": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "%s (unavailable)": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "%s GiB memory": {
@@ -65,6 +173,26 @@
     "%s is unavailable: %s.": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "%s quits": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
+    "%s stopped: %s": {
+      "in": [
+        "internal/tui/dashboard_sessions.go"
+      ]
+    },
+    "%s then Delete session removes it for good.": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
+    "%s to cancel %s": {
+      "in": [
+        "internal/tui/combined.go"
       ]
     },
     "Add SSH hosts or EC2 launch templates and edit their shared settings.": {
@@ -97,9 +225,19 @@
         "internal/tui/actions.go"
       ]
     },
+    "Attention: %d": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
     "Branch": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "Bringing your conversation into focus": {
+      "in": [
+        "internal/tui/combined.go"
       ]
     },
     "CPU": {
@@ -135,6 +273,11 @@
     "Changed files": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Checking quota": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "Checkout": {
@@ -207,6 +350,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Connecting": {
+      "in": [
+        "internal/tui/lib.go"
+      ]
+    },
     "Container": {
       "in": [
         "internal/tui/palette.go"
@@ -222,6 +370,16 @@
         "internal/tui/palette.go"
       ]
     },
+    "Conversation": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
+    "Conversation search failed: %s": {
+      "in": [
+        "internal/tui/dashboard_sessions.go"
+      ]
+    },
     "Copy session ID": {
       "in": [
         "internal/tui/actions.go",
@@ -233,9 +391,35 @@
         "internal/tui/actions.go"
       ]
     },
+    "Could not interrupt %d of %d turn; %s: %s": {
+      "in": [
+        "internal/tui/dashboard_sessions.go"
+      ],
+      "other": "Could not interrupt %d of %d turns; %s: %s"
+    },
+    "Create a session to start building.": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
+    "Create a session, or find an existing one, from the buttons above.": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
+    "Create new work or open a session.": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
     "Create session": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Current stage: %s": {
+      "in": [
+        "internal/tui/combined.go"
       ]
     },
     "Cycle activity animations: scan, pulse, wave, bars, shimmer, globe.": {
@@ -248,6 +432,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Delete session in the command palette removes it for good.": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "Delete workspace…": {
       "in": [
         "internal/tui/actions.go"
@@ -256,6 +445,11 @@
     "Destroy session…": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Destroying": {
+      "in": [
+        "internal/tui/lib.go"
       ]
     },
     "Destroy…": {
@@ -276,6 +470,11 @@
     "Disk": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "Disk full": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "Dismiss notification": {
@@ -301,6 +500,36 @@
     "Edit all configuration in the Settings modal.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Elapsed: %s · Profile: %s": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
+    "Enter for repair details": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
+    "Enter for repair details · %s settings": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
+    "Enter in Sessions opens its transcript or recovers it on a fresh target.": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
+    "Error": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
+    "Esc cancels": {
+      "in": [
+        "internal/tui/combined.go"
       ]
     },
     "Expand or collapse the selected provider pool's next 24 hours.": {
@@ -388,6 +617,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Importing": {
+      "in": [
+        "internal/tui/lib.go"
+      ]
+    },
     "Interrupt all": {
       "in": [
         "internal/tui/actions.go"
@@ -406,6 +640,16 @@
     "Jump to the session that most needs a person: a failure first, then a question, then unread activity, in any workspace.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Launch": {
+      "in": [
+        "internal/tui/lib.go"
+      ]
+    },
+    "Launch %s": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "Leave this terminal client; the daemon and its sessions keep running.": {
@@ -443,6 +687,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Marked this workspace read; questions and failures stay flagged.": {
+      "in": [
+        "internal/tui/dashboard_sessions.go"
+      ]
+    },
     "Move queue admission is incomplete; retry Move first": {
       "in": [
         "internal/tui/actions.go"
@@ -478,9 +727,19 @@
         "internal/tui/palette.go"
       ]
     },
+    "Moving": {
+      "in": [
+        "internal/tui/lib.go"
+      ]
+    },
     "Native agents are owned by their parent session": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Needs config repair": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "Next card": {
@@ -518,9 +777,29 @@
         "internal/tui/actions.go"
       ]
     },
+    "No conversation open": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
+    "No conversation open.": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "No dismissible notification is active": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "No live session": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
+    "No live session in this workspace.": {
+      "in": [
+        "internal/tui/combined.go"
       ]
     },
     "No matching command": {
@@ -528,9 +807,44 @@
         "internal/tui/palette.go"
       ]
     },
+    "No messages yet": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
+    "No sessions match · Esc clears the filter": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
+    "No sessions yet": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
+    "No unread sessions in this workspace.": {
+      "in": [
+        "internal/tui/dashboard_sessions.go"
+      ]
+    },
+    "Nothing is running any more.": {
+      "in": [
+        "internal/tui/dashboard_sessions.go"
+      ]
+    },
+    "Nothing is waiting for you.": {
+      "in": [
+        "internal/tui/dashboard_sessions.go"
+      ]
+    },
     "Nothing to cancel": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Offline": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "Open": {
@@ -599,9 +913,29 @@
         "internal/tui/actions.go"
       ]
     },
+    "Opening session": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
+    "Operation failed: %s": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
+    "Operation: %s": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "Organize": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "Outside filter": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "Pane preset": {
@@ -619,6 +953,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Parked": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
     "Permanently remove the selected session, its target, and its recovery archive.": {
       "in": [
         "internal/tui/actions.go"
@@ -627,6 +966,21 @@
     "Pin session…": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Press %s to create a session or %s to find one.": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
+    "Press Enter for recovery, or select another session.": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
+    "Press Tab for Sessions, then Enter on the one to open.": {
+      "in": [
+        "internal/tui/combined.go"
       ]
     },
     "Previous card": {
@@ -656,7 +1010,8 @@
     },
     "Priority": {
       "in": [
-        "internal/tui/actions.go"
+        "internal/tui/actions.go",
+        "internal/tui/render_sessions.go"
       ]
     },
     "Priority: Activity / Decisions": {
@@ -674,9 +1029,24 @@
         "internal/tui/actions.go"
       ]
     },
+    "Projects are not grouped in priority order; see Settings → Advanced.": {
+      "in": [
+        "internal/tui/dashboard_sessions.go"
+      ]
+    },
     "Put the keyboard on the workspace tabs.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Q%d": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
+    "Question": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "Re-probe every target's capacity and ask every profile for its quota again.": {
@@ -692,6 +1062,16 @@
     "Recent messages": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Recovery copy %s old": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
+    "Recovery unavailable": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "Refresh targets and quotas": {
@@ -799,9 +1179,19 @@
         "internal/tui/actions.go"
       ]
     },
+    "Resuming": {
+      "in": [
+        "internal/tui/lib.go"
+      ]
+    },
     "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Reviewer question": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "Run": {
@@ -854,6 +1244,21 @@
         "internal/tui/actions.go"
       ]
     },
+    "Searching conversations…": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
+    "Select a session to open its conversation.": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
+    "Select another session to keep working.": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "Select the card above the selected one in Priority.": {
       "in": [
         "internal/tui/actions.go"
@@ -899,14 +1304,36 @@
         "internal/tui/actions.go"
       ]
     },
+    "Sent an interrupt to %d turn.": {
+      "in": [
+        "internal/tui/dashboard_sessions.go"
+      ],
+      "other": "Sent an interrupt to %d turns."
+    },
     "Session actions…": {
       "in": [
         "internal/tui/actions.go"
       ]
     },
+    "Session failed": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
+    "Session stopped": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "Sessions": {
       "in": [
-        "internal/tui/actions.go"
+        "internal/tui/actions.go",
+        "internal/tui/render_sessions.go"
+      ]
+    },
+    "Sessions [%s%d]": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "Sessions pane": {
@@ -999,6 +1426,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Status": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "Stop ignoring": {
       "in": [
         "internal/tui/palette.go"
@@ -1024,6 +1456,16 @@
         "internal/tui/actions.go"
       ]
     },
+    "Stopping": {
+      "in": [
+        "internal/tui/lib.go"
+      ]
+    },
+    "Sub-agent question": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
     "Sub-agents": {
       "in": [
         "internal/tui/actions.go",
@@ -1033,6 +1475,11 @@
     "Suspend session…": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Suspending": {
+      "in": [
+        "internal/tui/lib.go"
       ]
     },
     "Suspend…": {
@@ -1100,14 +1547,34 @@
         "internal/tui/actions.go"
       ]
     },
+    "The cancel key to cancel %s": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
+    "The session's target failed, so there is no conversation to open.": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "The spinner preference is being saved": {
       "in": [
         "internal/tui/actions.go"
       ]
     },
+    "This operation is at its commit boundary.": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "This session is no longer available.": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "This transition is owned by the daemon; select another session.": {
+      "in": [
+        "internal/tui/combined.go"
       ]
     },
     "Toggle transcript rendering": {
@@ -1120,6 +1587,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Transition · %s": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "Try a command name or a word from its description.": {
       "in": [
         "internal/tui/palette.go"
@@ -1128,6 +1600,11 @@
     "Type to keep only the sessions whose name, project, profile, or target matches. The letters b, w, i, d, I, and a keep only blocked, working, idle, done, or not idle sessions, or all of them.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Unreachable": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "Upgrade container and restart…": {
@@ -1166,9 +1643,19 @@
         "internal/tui/palette.go"
       ]
     },
+    "You: ": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
     "Zoom pane": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "[Q %d]": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "a session transition is in progress": {
@@ -1224,6 +1711,21 @@
     "expand/collapse": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "expecting the agent to continue": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
+    "failed: %s": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
+    "included in parent": {
+      "in": [
+        "internal/tui/session_view.go"
       ]
     },
     "menu": {
@@ -1286,9 +1788,19 @@
         "internal/tui/actions.go"
       ]
     },
+    "recovery required": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "refresh": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "refreshing": {
+      "in": [
+        "internal/tui/dashboard_sessions.go"
       ]
     },
     "rename profile": {
@@ -1321,9 +1833,19 @@
         "internal/tui/actions.go"
       ]
     },
+    "searching…": {
+      "in": [
+        "internal/tui/dashboard_sessions.go"
+      ]
+    },
     "select Sessions, Targets, or Profiles first": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "select another session to switch": {
+      "in": [
+        "internal/tui/combined.go"
       ]
     },
     "send": {
@@ -1371,6 +1893,11 @@
         "internal/tui/palette.go"
       ]
     },
+    "the cancel key to cancel %s": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "the session's target is not running": {
       "in": [
         "internal/tui/actions.go"
@@ -1396,9 +1923,20 @@
         "internal/tui/actions.go"
       ]
     },
+    "unavailable": {
+      "in": [
+        "internal/tui/dashboard_sessions.go"
+      ]
+    },
     "view": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "waiting": {
+      "in": [
+        "internal/tui/combined.go",
+        "internal/tui/render_sessions.go"
       ]
     },
     "web": {

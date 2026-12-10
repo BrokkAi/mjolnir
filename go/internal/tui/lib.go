@@ -51,6 +51,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -184,15 +185,15 @@ func sessionStateFilterFromLetter(letter rune) (filter *SessionStateFilter, ok b
 func (f SessionStateFilter) label() string {
 	switch f {
 	case SessionStateFilterBlocked:
-		return "blocked"
+		return l10n.Tc("session filter", "blocked")
 	case SessionStateFilterWorking:
-		return "working"
+		return l10n.Tc("session filter", "working")
 	case SessionStateFilterIdle:
-		return "idle"
+		return l10n.Tc("session filter", "idle")
 	case SessionStateFilterDone:
-		return "done"
+		return l10n.Tc("session filter", "done")
 	default:
-		return "not idle"
+		return l10n.Tc("session filter", "not idle")
 	}
 }
 
@@ -1061,21 +1062,21 @@ const (
 func (k SessionOperationKind) Label() string {
 	switch k {
 	case SessionOperationKindLaunching:
-		return "Launch"
+		return l10n.T("Launch")
 	case SessionOperationKindResuming:
-		return "Resuming"
+		return l10n.T("Resuming")
 	case SessionOperationKindMoving:
-		return "Moving"
+		return l10n.T("Moving")
 	case SessionOperationKindSuspending:
-		return "Suspending"
+		return l10n.T("Suspending")
 	case SessionOperationKindDestroying:
-		return "Destroying"
+		return l10n.T("Destroying")
 	case SessionOperationKindStopping:
-		return "Stopping"
+		return l10n.T("Stopping")
 	case SessionOperationKindConnecting:
-		return "Connecting"
+		return l10n.T("Connecting")
 	default:
-		return "Importing"
+		return l10n.T("Importing")
 	}
 }
 
