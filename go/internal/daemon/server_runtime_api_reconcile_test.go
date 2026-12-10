@@ -109,8 +109,7 @@ func TestChildListingsAndReportsCarryTheChildsLiveName(t *testing.T) {
 	child.SessionTitleOverride = &name
 	exports.records["child-1"] = child
 	exports.mu.Unlock()
-	// The finished child is settled parked, which the default listing omits.
-	answer := backend.executeSubagentToolPrepared(t.Context(), "parent-1", core.SubagentToolRequest{RequestID: "observe", Action: core.SubagentToolActionListAgents{IncludeParked: true}}, nil, nil, core.PeerEvidenceFromMailbox(false), nil)
+	answer := backend.executeSubagentToolPrepared(t.Context(), "parent-1", core.SubagentToolRequest{RequestID: "observe", Action: core.SubagentToolActionListAgents{}}, nil, nil, core.PeerEvidenceFromMailbox(false), nil)
 	if answer.IsError {
 		t.Fatal(answer.Message)
 	}

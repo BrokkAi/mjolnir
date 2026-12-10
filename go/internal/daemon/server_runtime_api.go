@@ -2820,7 +2820,7 @@ func recordMayBeRunning(state core.SessionState) bool {
 	}
 }
 
-func pendingSpawnEntries(ctx context.Context, parent string, snapshot *core.ManagedSessionSnapshot) (map[string]any, error) {
+func pendingSpawnEntries(ctx context.Context, parent string, snapshot *core.ManagedSessionSnapshot, onlyRequestID *string) (map[string]any, error) {
 	type spawnRequest struct {
 		id       string
 		taskName string
@@ -2836,6 +2836,13 @@ func pendingSpawnEntries(ctx context.Context, parent string, snapshot *core.Mana
 			default:
 			}
 		}
+	}
+	// A spawn_request_id lookup loads only that spawn's delegation:
+	// unrelated pending spawns are not read at all.
+	if onlyRequestID != nil {
+		requests = slices.DeleteFunc(requests, func(request spawnRequest) bool {
+			return request.id != *onlyRequestID
+		})
 	}
 	if len(requests) == 0 {
 		return map[string]any{}, nil

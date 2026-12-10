@@ -570,7 +570,7 @@ func deserializeTerminalLastCompletedOrdinal(raw json.RawMessage) *uint64 {
 
 // ReportNotificationNextAction is guidance for parents whose older workers
 // still call a removed wait tool.
-const ReportNotificationNextAction = "Each finished child's report arrives as a message from Mjolnir. Do independent work; when none remains, end your turn with a brief waiting status. Your session stays live and children keep running. While you are working reports arrive between tool calls. When you are idle a report starts a new turn. Use list_agents for status (include_parked true to include finished children), send_message for follow-ups, and close to cancel."
+const ReportNotificationNextAction = "Each finished child's report arrives as a message from Mjolnir. Do independent work; when none remains, end your turn with a brief waiting status. Your session stays live and children keep running. While you are working reports arrive between tool calls. When you are idle a report starts a new turn. Use list_agents for status (include_stopped true to include closed children), send_message for follow-ups, and close to cancel."
 
 // LineRange is an inclusive, one-based line range within a file.
 type LineRange struct {
@@ -757,7 +757,7 @@ type SubagentToolActionSpawnOrchestrator struct {
 type SubagentToolActionListAgents struct {
 	State          []string `json:"state,omitempty" serde:"default"`
 	Target         *string  `json:"target,omitempty" serde:"default"`
-	IncludeParked  bool     `json:"include_parked,omitempty" serde:"default"`
+	IncludeStopped bool     `json:"include_stopped,omitempty" serde:"default"`
 	Limit          *int     `json:"limit,omitempty" serde:"default"`
 	ChildSessionID *string  `json:"child_session_id,omitempty" serde:"default"`
 	SpawnRequestID *string  `json:"spawn_request_id,omitempty" serde:"default"`
@@ -1044,7 +1044,7 @@ func (a SubagentToolActionListAgents) Validate() error {
 }
 
 func (a SubagentToolActionListAgents) MarshalJSON() ([]byte, error) {
-	if len(a.State) == 0 && a.Target == nil && !a.IncludeParked && a.Limit == nil && a.ChildSessionID == nil && a.SpawnRequestID == nil {
+	if len(a.State) == 0 && a.Target == nil && !a.IncludeStopped && a.Limit == nil && a.ChildSessionID == nil && a.SpawnRequestID == nil {
 		return transcriptMarshalAdjacent("action", "list_agents", "params", nil)
 	}
 	type plain SubagentToolActionListAgents

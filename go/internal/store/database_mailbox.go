@@ -134,54 +134,9 @@ func SessionHasUndeliveredMailboxEvents(sessionID string) (bool, error) {
 
 func sessionHasUndeliveredMailboxEventsWith(conn Queryer, sessionID string) (bool, error) {
 	var undelivered bool
-	err := conn.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox o WHERE o.target_session_id = ?1 AND "+undeliveredMailboxEventsPredicate+")",
+	err := conn.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox o WHERE o.target_session_id = ?1 AND o.failure IS NULL AND (o.accepted_at IS NULL OR EXISTS (SELECT 1 FROM mailbox_delivery_attempts a WHERE a.event_key = o.event_key AND a.uncertain_reason IS NOT NULL)))",
 		sessionID).Scan(&undelivered)
 	return undelivered, err
-}
-
-// undeliveredMailboxEventsPredicate is the per-target condition of
-// SessionHasUndeliveredMailboxEvents, over an outbox row alias `o`.
-const undeliveredMailboxEventsPredicate = "o.failure IS NULL AND (o.accepted_at IS NULL OR EXISTS (SELECT 1 FROM mailbox_delivery_attempts a WHERE a.event_key = o.event_key AND a.uncertain_reason IS NOT NULL))"
-
-// SessionsWithUndeliveredMailboxEvents reports, for each session that has
-// one, whether an event still needs delivery or its acceptance is
-// uncertain (the SessionHasUndeliveredMailboxEvents condition). One
-// reader and one query answer for the whole set, however old the
-// outstanding event is.
-func SessionsWithUndeliveredMailboxEvents(sessionIDs []string) (map[string]bool, error) {
-	connection, err := openReader(DatabasePath())
-	if err != nil {
-		return nil, err
-	}
-	defer connection.Close()
-	return sessionsWithUndeliveredMailboxEventsWith(connection, sessionIDs)
-}
-
-func sessionsWithUndeliveredMailboxEventsWith(conn Queryer, sessionIDs []string) (map[string]bool, error) {
-	withUndelivered := make(map[string]bool, len(sessionIDs))
-	if len(sessionIDs) == 0 {
-		return withUndelivered, nil
-	}
-	// The ID set binds as one JSON array, so a large parked set cannot
-	// hit SQLite's bind-variable limit.
-	ids, err := databaseMarshalJSON(nonNilSlice(sessionIDs))
-	if err != nil {
-		return nil, err
-	}
-	targets, err := valuesQueryMap(conn,
-		"SELECT DISTINCT o.target_session_id FROM mailbox_outbox o WHERE o.target_session_id IN (SELECT value FROM json_each(?1)) AND "+undeliveredMailboxEventsPredicate,
-		[]any{string(ids)}, func(rows *sql.Rows) (string, error) {
-			var sessionID string
-			err := rows.Scan(&sessionID)
-			return sessionID, err
-		})
-	if err != nil {
-		return nil, err
-	}
-	for _, sessionID := range targets {
-		withUndelivered[sessionID] = true
-	}
-	return withUndelivered, nil
 }
 
 const MailboxClearedReason = core.ClearedReason

@@ -165,7 +165,7 @@ func TestListAgentsKeepsTheUnitWireFormWhenUnfiltered(t *testing.T) {
 	filtered := SubagentToolActionListAgents{
 		State:          []string{"running", "stopped"},
 		Target:         &target,
-		IncludeParked:  true,
+		IncludeStopped: true,
 		Limit:          &limit,
 		ChildSessionID: &childID,
 		SpawnRequestID: &spawnID,

@@ -407,16 +407,16 @@ func (a *ApiBackend) executeSpawn(ctx context.Context, parentSessionID string, r
 
 // The `ListAgents` arm: each worker the parent started, with its state.
 //
-// By default the listing omits children already stopped and children
-// settled into their park with nothing undelivered to them, counted in
+// By default the listing omits children already stopped, counted in
 // the top-level `omitted`, without reading those children's turns,
 // handbacks, or reports: a parent with a long history lists its living
-// children quickly. Target
-// and limit narrow further before any per-child read. An explicit state
-// filter disables the default hiding and filters the computed entries
-// instead; include_parked shows settled parked children. Children
-// actually listed read their turns, handbacks, and mailbox deliveries
-// once, from the one snapshot childSnapshotsWithDeliveries loads.
+// children quickly. Settled parked children are listed: they are one
+// message away from running again. Target and limit narrow further
+// before any per-child read. An explicit state filter, an identity
+// filter, or include_stopped disables the default hiding; the state
+// filter then filters the computed entries instead. Children actually
+// listed read their turns, handbacks, and mailbox deliveries once,
+// from the one snapshot childSnapshotsWithDeliveries loads.
 func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID string, action core.SubagentToolActionListAgents) (any, error) {
 	if err := action.Validate(); err != nil {
 		return nil, err
@@ -441,7 +441,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		activeChildren = liveDirectChildren(projectionPtr)
 	}
 	nowMs := uint64(max(core.EpochMillis(), 0))
-	pendingSpawns, err := pendingSpawnEntries(ctx, parentSessionID, snapshot)
+	pendingSpawns, err := pendingSpawnEntries(ctx, parentSessionID, snapshot, action.SpawnRequestID)
 	if err != nil {
 		return nil, err
 	}
@@ -470,28 +470,22 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 	if snapshot != nil {
 		inputs = inputProgressFromSnapshot(snapshot)
 	}
-	// Visibility is decided here from the record and park life the daemon
-	// already holds, plus the parent's queue snapshot above, before any
-	// child's turns, handbacks, or reports are read. A settled parked
-	// child with a queued input stays listed, and one with an
-	// undelivered mailbox event stays listed as well: work is coming
-	// to it. The mailbox check runs after this loop, batched over only
-	// the settled parked candidates, because the recent-messages list
-	// above is windowed and must not decide it.
+	// Visibility is decided here from the one lifecycle observation
+	// captured per child below, before any child's turns, handbacks,
+	// or reports are read: only stopped children are hidden by
+	// default.
 	stateFilter := len(action.State) > 0
-	// An identity filter names the child sought, so hiding it by
-	// default would defeat the lookup: like a state filter, it turns
-	// the default hiding off. Both combine with the other filters as
-	// AND, and both are applied here, before any per-child read.
+	// A state or identity filter names what the caller is looking
+	// for, so hiding stopped children by default would defeat the
+	// lookup: either turns the default hiding off, as does
+	// include_stopped. All filters combine as AND, applied here,
+	// before any per-child read.
 	identityFilter := action.ChildSessionID != nil || action.SpawnRequestID != nil
-	hideDefault := !stateFilter && !identityFilter
-	var omittedStopped, omittedParked, omittedFiltered, omittedLimit int
+	hideDefault := !stateFilter && !identityFilter && !action.IncludeStopped
+	var omittedStopped, omittedFiltered, omittedLimit int
 	type listCandidate struct {
 		detail      store.SubagentListingDetails
 		observation childLifecycleObservation
-		// parked marks a settled parked child whose hiding depends on
-		// the batched undelivered-outbox check after this loop.
-		parked bool
 	}
 	candidates := make([]listCandidate, 0, len(details))
 	for index := range details {
@@ -507,11 +501,10 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		// back to the projection or controller record, with its life
 		// derived from that record and the same close answer.
 		var record *core.SessionRecord
-		var life core.ChildLife
 		var lifePtr *core.ChildLife
 		parkRecord, parkLife, closeRequested, known := a.exports.ChildParkSnapshot(childID)
 		if known {
-			record, life, lifePtr = &parkRecord, parkLife, &parkLife
+			record, lifePtr = &parkRecord, &parkLife
 		} else {
 			if hasProjection {
 				if held, found := projection.Records.Get(childID); found {
@@ -526,7 +519,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 			if record != nil {
 				closeRequested = a.exports.CloseIsRequested(childID)
 				_, derived := childParkView(*record, false, closeRequested)
-				life, lifePtr = derived, &derived
+				lifePtr = &derived
 			}
 		}
 		observation := childLifecycleObservation{record: record, life: lifePtr, closeRequested: closeRequested}
@@ -542,44 +535,11 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 			omittedFiltered++
 			continue
 		}
-		if hideDefault {
-			if record == nil || record.State == core.SessionStateStopped || record.State == core.SessionStateDestroyedWithDataLoss {
-				omittedStopped++
-				continue
-			}
-			if !action.IncludeParked {
-				_, queuePending := inputs.pending[childID]
-				if life == core.ChildLifeParked && !queuePending {
-					candidates = append(candidates, listCandidate{detail: *detail, observation: observation, parked: true})
-					continue
-				}
-			}
+		if hideDefault && (record == nil || record.State == core.SessionStateStopped || record.State == core.SessionStateDestroyedWithDataLoss) {
+			omittedStopped++
+			continue
 		}
 		candidates = append(candidates, listCandidate{detail: *detail, observation: observation})
-	}
-	parkedIDs := make([]string, 0)
-	for _, cand := range candidates {
-		if cand.parked {
-			parkedIDs = append(parkedIDs, cand.detail.Relation.ChildSessionID)
-		}
-	}
-	if len(parkedIDs) > 0 {
-		undelivered, err := apiBlocking(ctx, "check undelivered mailbox events for parked children", func() (map[string]bool, error) {
-			return store.SessionsWithUndeliveredMailboxEvents(parkedIDs)
-		})
-		if err != nil {
-			return nil, err
-		}
-		keptCandidates := make([]listCandidate, 0, len(candidates))
-		for _, cand := range candidates {
-			if cand.parked && !undelivered[cand.detail.Relation.ChildSessionID] {
-				omittedParked++
-				continue
-			}
-			cand.parked = false
-			keptCandidates = append(keptCandidates, cand)
-		}
-		candidates = keptCandidates
 	}
 	if !stateFilter && action.Limit != nil && len(candidates) > *action.Limit {
 		omittedLimit += len(candidates) - *action.Limit
@@ -748,13 +708,10 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		revision = projection.Revision
 	}
 	listing.Set("projection_revision", revision)
-	if omittedStopped+omittedParked+omittedFiltered+omittedLimit > 0 {
+	if omittedStopped+omittedFiltered+omittedLimit > 0 {
 		omitted := &jsonvalue.Object{}
 		if omittedStopped > 0 {
 			omitted.Set("stopped", int64(omittedStopped))
-		}
-		if omittedParked > 0 {
-			omitted.Set("parked", int64(omittedParked))
 		}
 		if omittedFiltered > 0 {
 			omitted.Set("filtered", int64(omittedFiltered))

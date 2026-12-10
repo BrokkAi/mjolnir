@@ -308,7 +308,7 @@ func runListingWithExports(t *testing.T, action core.SubagentToolAction, exports
 	}, nil, nil, core.PeerEvidenceFromMailbox(false), nil)
 }
 
-func TestListAgentsOmitsStoppedAndSettledParkedChildrenByDefault(t *testing.T) {
+func TestListAgentsOmitsStoppedChildrenByDefault(t *testing.T) {
 	if !isolatedTestStore(t, apiTestsModule) {
 		return
 	}
@@ -319,16 +319,7 @@ func TestListAgentsOmitsStoppedAndSettledParkedChildrenByDefault(t *testing.T) {
 	}
 	listingWorkerChild(t, *base, "stopped-1", core.SessionStateStopped, "podman", nil)
 	listingWorkerChild(t, *base, "parked-1", core.SessionStateParked, "podman", nil)
-	listingWorkerChild(t, *base, "parked-msg", core.SessionStateParked, "podman", nil)
 	listingWorkerChild(t, *base, "parking-1", core.SessionStateParked, "podman", nil)
-	event := core.MailboxEvent{Key: "subagent-message-req-parked-msg", Source: "parent", Wake: true, CreatedAtMs: 123, Body: core.MailboxEventBodyParentMessage{Text: "wake up"}}
-	data, err := json.Marshal(event)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.EnqueueMailboxEvent(event.Key, "parked-msg", string(data), true, false); err != nil {
-		t.Fatal(err)
-	}
 	projection := listingProjection(t, 41)
 	exports := parkingListingExports{listingExports: listingExports{projection: projection}, parking: map[string]bool{"parking-1": true}}
 	run := func(action core.SubagentToolActionListAgents) (jsonvalue.Object, []jsonvalue.Object, jsonvalue.Object) {
@@ -336,12 +327,16 @@ func TestListAgentsOmitsStoppedAndSettledParkedChildrenByDefault(t *testing.T) {
 		return parseListing(t, runListingWithExports(t, action, exports))
 	}
 
+	// Parked children are listed by default, settled or parking;
+	// only the stopped child is omitted and counted.
 	top, agents, omitted := run(core.SubagentToolActionListAgents{})
-	listingWantIDs(t, agents, "child-1", "parked-msg", "parking-1")
+	listingWantIDs(t, agents, "child-1", "parked-1", "parking-1")
 	listingOmitted(t, omitted, "stopped", 1)
-	listingOmitted(t, omitted, "parked", 1)
 	listingOmitted(t, omitted, "filtered", 0)
 	listingOmitted(t, omitted, "limit", 0)
+	if _, found := omitted.Get("parked"); found {
+		t.Fatalf("omitted still carries a parked member: %#v", omitted)
+	}
 	if got, _ := top.Get("projection_revision"); got != int64(41) {
 		t.Fatalf("projection_revision = %#v, want 41", got)
 	}
@@ -349,19 +344,17 @@ func TestListAgentsOmitsStoppedAndSettledParkedChildrenByDefault(t *testing.T) {
 		t.Fatal("as_of_ms absent")
 	}
 
-	_, agents, omitted = run(core.SubagentToolActionListAgents{IncludeParked: true})
-	listingWantIDs(t, agents, "child-1", "parked-1", "parked-msg", "parking-1")
-	listingOmitted(t, omitted, "stopped", 1)
-	listingOmitted(t, omitted, "parked", 0)
+	_, agents, omitted = run(core.SubagentToolActionListAgents{IncludeStopped: true})
+	listingWantIDs(t, agents, "child-1", "stopped-1", "parked-1", "parking-1")
+	listingOmitted(t, omitted, "stopped", 0)
 
 	_, agents, omitted = run(core.SubagentToolActionListAgents{State: []string{"stopped"}})
 	listingWantIDs(t, agents, "stopped-1")
 	if got, _ := agents[0].Get("state"); got != "stopped" {
 		t.Fatalf("stopped-1 state = %#v", got)
 	}
-	listingOmitted(t, omitted, "filtered", 4)
+	listingOmitted(t, omitted, "filtered", 3)
 	listingOmitted(t, omitted, "stopped", 0)
-	listingOmitted(t, omitted, "parked", 0)
 }
 
 func TestListAgentsFiltersByTargetAndLimitKeepsNewest(t *testing.T) {
@@ -443,55 +436,6 @@ func TestListAgentsDoesNotReadOmittedChildrenFromTheStore(t *testing.T) {
 	if !response.IsError {
 		t.Fatalf("listing the corrupt child by state succeeded: %s", response.Message)
 	}
-}
-
-// The recent-messages list behind mailbox annotation is windowed to the
-// 64 newest parent messages across all children. A settled parked
-// child's undelivered message must keep it listed even when newer
-// messages to other children have pushed it out of that window.
-func TestListAgentsKeepsAParkedChildWhoseUndeliveredMessageFellOutOfTheRecentWindow(t *testing.T) {
-	if !isolatedTestStore(t, apiTestsModule) {
-		return
-	}
-	storeParentAndChild(t, "child-1")
-	base, err := store.LoadSubagent("child-1")
-	if err != nil || base == nil {
-		t.Fatalf("load child-1: %v, %v", base, err)
-	}
-	listingWorkerChild(t, *base, "parked-old", core.SessionStateParked, "podman", nil)
-	enqueue := func(key, target string) {
-		t.Helper()
-		event := core.MailboxEvent{Key: key, Source: "parent", Wake: true, CreatedAtMs: 123, Body: core.MailboxEventBodyParentMessage{Text: "wake up"}}
-		data, err := json.Marshal(event)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := store.EnqueueMailboxEvent(event.Key, target, string(data), true, false); err != nil {
-			t.Fatal(err)
-		}
-	}
-	enqueue("subagent-message-req-parked-old", "parked-old")
-	for index := 0; index < 70; index++ {
-		enqueue(fmt.Sprintf("subagent-message-req-newer-%02d", index), "child-1")
-	}
-	connection, err := store.OpenConnection(store.DatabasePath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := connection.Close(); err != nil {
-			t.Errorf("close store connection: %v", err)
-		}
-	}()
-	if _, err := connection.Exec(`UPDATE mailbox_outbox SET created_at = '2020-01-01T00:00:00Z'
-         WHERE event_key = 'subagent-message-req-parked-old'`); err != nil {
-		t.Fatal(err)
-	}
-	projection := listingProjection(t, 5)
-
-	_, agents, omitted := parseListing(t, runListing(t, projection, core.SubagentToolActionListAgents{}))
-	listingWantIDs(t, agents, "child-1", "parked-old")
-	listingOmitted(t, omitted, "parked", 0)
 }
 
 func TestListAgentsReportsTitleWorktreeHeadActivityAndQueuedMessages(t *testing.T) {
@@ -689,11 +633,13 @@ func TestListAgentsUsesOneLifecycleObservationForVisibilityAndState(t *testing.T
 	_, agents, omitted := run(core.SubagentToolActionListAgents{State: []string{"stopped"}})
 	listingWantIDs(t, agents)
 	listingOmitted(t, omitted, "filtered", 1)
-	// The default listing hides the settled parked child, as the
-	// same observation decides.
-	_, agents, omitted = run(core.SubagentToolActionListAgents{})
-	listingWantIDs(t, agents)
-	listingOmitted(t, omitted, "parked", 1)
+	// The default listing shows the same child with the same
+	// observation's stopping state.
+	_, agents, _ = run(core.SubagentToolActionListAgents{})
+	listingWantIDs(t, agents, "child-1")
+	if got, _ := agents[0].Get("state"); got != "stopping" {
+		t.Fatalf("default child-1 state = %#v, want stopping from the single observation", got)
+	}
 }
 
 func TestListAgentsFindsHiddenChildrenByIdentity(t *testing.T) {
@@ -721,13 +667,12 @@ func TestListAgentsFindsHiddenChildrenByIdentity(t *testing.T) {
 	listingWantIDs(t, agents, "stopped-1")
 	listingOmitted(t, omitted, "filtered", 3)
 	listingOmitted(t, omitted, "stopped", 0)
-	listingOmitted(t, omitted, "parked", 0)
 
 	// A hexadecimal prefix (any case) finds it the same way.
 	agents, _ = run(core.SubagentToolActionListAgents{ChildSessionID: text("DEADBEEF")})
 	listingWantIDs(t, agents, "deadbeef0001")
 
-	// A spawn request id finds a settled parked child.
+	// A spawn request id selects exactly its child.
 	agents, _ = run(core.SubagentToolActionListAgents{SpawnRequestID: text("request-parked-1")})
 	listingWantIDs(t, agents, "parked-1")
 
