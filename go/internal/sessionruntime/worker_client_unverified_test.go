@@ -356,6 +356,7 @@ import json, os, sys, time
 protocol, session, logpath = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 controlpath = sys.argv[4] if len(sys.argv) > 4 else ""
 reserved_id = None
+status_count = 0
 def barrier_mode():
     if controlpath and os.path.exists(controlpath):
         with open(controlpath) as out:
@@ -369,6 +370,15 @@ for line in sys.stdin:
     if method == "hello":
         payload = {"type": "hello", "data": {"negotiated": protocol, "relay_version": "fake-old", "session_id": session, "worker_build": os.environ.get("MJ_TEST_UNVERIFIED_BUILD", "old-build")}}
     elif method == "status":
+        status_count += 1
+        if barrier_mode() == "delay-status" and status_count == 1:
+            # Never answer: block until the client closes the connection
+            # (stdin EOF), then log the close and exit. The hold ends only
+            # when the actor abandons this Status, however long that takes.
+            sys.stdin.buffer.read()
+            with open(logpath, "a") as out:
+                out.write("closed\n")
+            sys.exit(0)
         state = json.loads(os.environ["MJ_TEST_UNVERIFIED_STATE"])
         state["session_id"] = session
         mode = barrier_mode()
@@ -719,6 +729,111 @@ func TestLeaseUnverifiedAbandonedRequesterReleasesBarrier(t *testing.T) {
 
 	// The actor is unleased and responsive: with the barrier now ready, a
 	// fresh lease is granted on a new bare connection.
+	if err := os.WriteFile(controlPath, []byte("ready"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := handle.LeaseIdleConnectionUnverified(context.Background(), core.HarnessKindGrok, core.WorkerReplacementAutomaticUpgrade, admission.Admission())
+	if err != nil || lease == nil || !lease.Unverified {
+		t.Fatalf("lease after abandonment = %+v, %v; want a granted unverified lease", lease, err)
+	}
+	lease.Close()
+}
+
+// When the requester leaves while the worker never answers Status —
+// before any reservation exists — the exchange stops there: the bare
+// connection closes, ReserveIdle is never sent, and the actor is free
+// for a later lease. The fake's unanswered Status ends only at stdin
+// EOF, so the test does not depend on cancellation beating a delay.
+func TestLeaseUnverifiedRequesterGoneDuringStatusSkipsReserve(t *testing.T) {
+	root := t.TempDir()
+	durable, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	idleState := durable.OperationalState()
+	acpReady := true
+	idleState.ACPReady = &acpReady
+	idleState.Execution = core.RelayExecutionStateIdle
+
+	scratch := t.TempDir()
+	logPath := filepath.Join(scratch, "methods.log")
+	controlPath := filepath.Join(scratch, "barrier-mode")
+	if err := os.WriteFile(controlPath, []byte("delay-status"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	target := unverifiedLeaseTarget(t, idleState, true, "", logPath, controlPath)
+
+	commandsTx, commandsRx := async.NewMpsc[ActorCommand](4)
+	releases := async.NewUnbounded[ReturnedConnection]()
+	_, retirementRx := async.NewWatch(false)
+	viewTx, viewRx := async.NewWatch(client.ManagedSessionView{})
+	updates, _ := CoalescedUpdateChannel()
+	_, recoveryRx := async.NewWatch(target.WorkerRecovery)
+	actor := newSessionActor(context.Background(), target, NewActorCommandQueue(commandsRx, target.SessionID), releases, retirementRx, viewTx, updates, recoveryRx)
+	defer actor.stopStorage()
+	drainCtx, drainCancel := context.WithCancel(context.Background())
+	defer drainCancel()
+	go func() {
+		for {
+			command, ok := commandsRx.Recv(drainCtx)
+			if !ok {
+				return
+			}
+			if leaseCommand, isLease := command.(ActorCommandLease); isLease {
+				actor.handleLease(leaseCommand)
+			}
+		}
+	}()
+	handle := &ManagedSessionHandle{SessionID: target.SessionID, Commands: commandsTx, Releases: releases, View: viewRx}
+	waitForLog := func(want string) {
+		t.Helper()
+		deadline := time.Now().Add(15 * time.Second)
+		for {
+			encoded, err := os.ReadFile(logPath)
+			if err == nil && strings.Contains(string(encoded), want) {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for %q in fake relay log %q", want, encoded)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	admission := store.SessionAdmission(target.SessionID)
+	defer admission.Release()
+	type leaseOutcome struct {
+		lease *ManagedSessionLease
+		err   error
+	}
+	outcome := make(chan leaseOutcome, 1)
+	go func() {
+		lease, err := handle.LeaseIdleConnectionUnverified(ctx, core.HarnessKindGrok, core.WorkerReplacementAutomaticUpgrade, admission.Admission())
+		outcome <- leaseOutcome{lease, err}
+	}()
+	// The fake has received its first Status and will never answer it.
+	waitForLog("status")
+	cancel()
+	select {
+	case result := <-outcome:
+		if result.lease != nil || result.err == nil {
+			t.Fatalf("abandoned lease = %+v, want only the cancellation error", result)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the abandoned lease requester did not return after cancellation")
+	}
+	// The bare connection closed (the fake saw stdin EOF) and no
+	// reservation was ever sent on it.
+	waitForLog("closed")
+	encoded, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "reserve_idle") {
+		t.Fatalf("reserve_idle was sent after the requester left: %q", encoded)
+	}
+
 	if err := os.WriteFile(controlPath, []byte("ready"), 0o644); err != nil {
 		t.Fatal(err)
 	}

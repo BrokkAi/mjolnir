@@ -2071,6 +2071,26 @@ func (a *sessionActor) leaseUnverified(command ActorCommandLease, mode LeaseMode
 		}
 		return false
 	}
+	// One requester-scoped context for the whole exchange: the requester
+	// leaving (its context ending drops the reply receiver in
+	// leaseConnectionFor) cancels every blocking call below — connect,
+	// Status, seed, ReserveIdle, barrier wait — instead of leaving the
+	// actor occupied across their deadlines or reserving a worker nobody
+	// is waiting for any more.
+	reqCtx, cancelReq := context.WithCancel(a.ctx)
+	watcherDone := make(chan struct{})
+	go func() {
+		defer close(watcherDone)
+		select {
+		case <-reply.Closed():
+			cancelReq()
+		case <-reqCtx.Done():
+		}
+	}()
+	defer func() {
+		cancelReq()
+		<-watcherDone
+	}()
 	if a.connection != nil {
 		if _, err := syncActorConnectionWithRepair(a.ctx, a.updates.SessionGate, &a.target, &a.connection, &a.repairWaiting); err == nil {
 			idleContext := core.NewIdleContext(mode.Harness, mode.Replacement)
@@ -2094,13 +2114,19 @@ func (a *sessionActor) leaseUnverified(command ActorCommandLease, mode LeaseMode
 	if reply.IsClosed() {
 		return false
 	}
-	client, err := ConnectRelayClient(a.ctx, &a.target.Spec, id)
+	client, err := ConnectRelayClient(reqCtx, &a.target.Spec, id)
 	if err != nil {
+		if reply.IsClosed() {
+			return false
+		}
 		return fail(err)
 	}
-	status, err := client.Status(a.ctx)
+	status, err := client.Status(reqCtx)
 	if err != nil {
 		client.Close()
+		if reply.IsClosed() {
+			return false
+		}
 		return fail(err)
 	}
 	if workerBuildIsCurrent(client.WorkerBuild()) {
@@ -2126,9 +2152,12 @@ func (a *sessionActor) leaseUnverified(command ActorCommandLease, mode LeaseMode
 	// barrier's publication is itself the change that wakes the wait.
 	seedDigest, seedOrdinal := "", status.LatestOrdinal
 	if core.RelayRequestSupportedAt(core.RelayRequestWaitForChange{AfterOrdinal: 0}, client.ProtocolVersion()) {
-		digest, ordinal, seedErr := seedUnverifiedWait(a.ctx, client)
+		digest, ordinal, seedErr := seedUnverifiedWait(reqCtx, client)
 		if seedErr != nil {
 			client.Close()
+			if reply.IsClosed() {
+				return false
+			}
 			return fail(seedErr)
 		}
 		seedDigest, seedOrdinal = digest, ordinal
@@ -2138,10 +2167,13 @@ func (a *sessionActor) leaseUnverified(command ActorCommandLease, mode LeaseMode
 		client.Close()
 		return fail(err)
 	}
-	reserved, err := client.ReserveIdle(a.ctx, commandID)
+	reserved, err := client.ReserveIdle(reqCtx, commandID)
 	if err != nil || !reserved {
 		slog.Debug("unverified worker idle reservation refused; upgrade deferred", "session_id", id, "error", err)
 		client.Close()
+		if reply.IsClosed() {
+			return false
+		}
 		return notIdle()
 	}
 	// An accepted ReserveIdle is not yet the reservation: the worker holds
@@ -2150,7 +2182,7 @@ func (a *sessionActor) leaseUnverified(command ActorCommandLease, mode LeaseMode
 	// idleness behind the holding barrier — the same gate the synced
 	// reservation path applies. The caller's reservation timeout bounds
 	// the wait by dropping its reply, which the loop observes.
-	if err := a.waitUnverifiedBarrierReady(client, &status, commandID, idleContext, reply, seedDigest, seedOrdinal); err != nil {
+	if err := a.waitUnverifiedBarrierReady(reqCtx, client, &status, commandID, idleContext, reply, seedDigest, seedOrdinal); err != nil {
 		// Dropping the connection releases the barrier.
 		client.Close()
 		if errors.Is(err, errLeaseRequesterGone) {
@@ -2215,25 +2247,7 @@ func seedUnverifiedWait(ctx context.Context, client *RelayClient) (string, uint6
 	return position.Digest, position.Ordinal, nil
 }
 
-func (a *sessionActor) waitUnverifiedBarrierReady(client *RelayClient, status *core.RelayOperationalState, commandID string, idleContext core.IdleContext, reply *async.OneshotSender[async.Result[*ManagedSessionLease]], seedDigest string, seedOrdinal uint64) error {
-	// The requester leaving interrupts the blocking waits below: its
-	// context ending drops the reply receiver (leaseConnectionFor), and
-	// that cancellation ends this wait promptly instead of leaving the
-	// reservation held until the worker next publishes something.
-	waitCtx, cancel := context.WithCancel(a.ctx)
-	watcherDone := make(chan struct{})
-	go func() {
-		defer close(watcherDone)
-		select {
-		case <-reply.Closed():
-			cancel()
-		case <-waitCtx.Done():
-		}
-	}()
-	defer func() {
-		cancel()
-		<-watcherDone
-	}()
+func (a *sessionActor) waitUnverifiedBarrierReady(waitCtx context.Context, client *RelayClient, status *core.RelayOperationalState, commandID string, idleContext core.IdleContext, reply *async.OneshotSender[async.Result[*ManagedSessionLease]], seedDigest string, seedOrdinal uint64) error {
 	waitForChange := core.RelayRequestSupportedAt(core.RelayRequestWaitForChange{AfterOrdinal: 0}, client.ProtocolVersion())
 	observedOrdinal := seedOrdinal
 	digest := seedDigest
