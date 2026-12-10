@@ -34,17 +34,17 @@ Il y a deux façons de commencer, et chacune vous donne à la fois l'application
 mj app
 ```
 
-Cela ouvre l'application de bureau. La première fois, la commande télécharge l'installateur correspondant à votre
+Cela ouvre l'application de bureau. La première fois, la commande télécharge le programme d'installation correspondant à votre
 version de `mj`, le vérifie avec la somme de contrôle publiée avec la version, puis
 l'ouvre. Sous Linux, c'est tout ; sous macOS et Windows, terminez l'installation puis
 exécutez de nouveau `mj app`. L'application ouverte utilise le même `mj`, et la même
 `--instance`, que ceux que vous avez exécutés.
 
-**Vous commencez par l'application.** Téléchargez un installateur ci-dessous et ouvrez-le.
+**Vous commencez par l'application.** Téléchargez un programme d'installation ci-dessous et ouvrez-le.
 Si Mjolnir n'est pas présent sur l'ordinateur, l'application propose de l'installer avec le propre
-[installateur](/fr/install/) de Mjolnir, puis se connecte.
+[programme d'installation](/fr/install/) de Mjolnir, puis se connecte.
 
-Les installateurs sont joints à chaque [version publiée sur GitHub](https://github.com/BrokkAi/mjolnir/releases),
+Les programmes d'installation sont joints à chaque [version publiée sur GitHub](https://github.com/BrokkAi/mjolnir/releases),
 à partir de la première version après 3.1.0 :
 
 | Système | Fichier |
@@ -78,7 +78,7 @@ l'identifiant qu'affiche `mj daemon endpoint`, et non avec le code à six chiffr
 pas besoin de l'[interface web](/fr/web-viewer/) et se connecte même lorsque l'interface web est encore
 en cours de démarrage, est désactivée, ou ne peut pas écouter parce que son port est occupé.
 
-Elle cherche `mj` dans votre `PATH` et dans les répertoires qu'utilisent les installateurs
+Elle cherche `mj` dans votre `PATH` et dans les répertoires qu'utilisent les programmes d'installation
 (`~/.local/bin`, `~/.cargo/bin`, Homebrew et
 `%LOCALAPPDATA%\Programs\Mjolnir\bin`). Définissez `MJ_BIN` sur le chemin complet de `mj`
 pour en utiliser un autre ; `mj app` le définit pour vous. Démarrez l'application avec

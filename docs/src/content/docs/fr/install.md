@@ -6,15 +6,15 @@ sourceHash: "37dd05573664"
 
 Le contrôleur de Mjolnir s'exécute sous Linux et macOS. Sous Windows, utilisez une distribution Linux sous WSL2 ; un build Windows natif est aussi publié en préversion (consultez [Windows natif](#windows-natif-préversion)).
 
-L'installateur des versions publiées est la voie la plus simple. Le paquet npm et la formule Homebrew installent le même bundle de version. Mjolnir est écrit en Go, et une version publiée en est un build pour chaque plateforme ; pour travailler sur Mjolnir lui-même, consultez [Compiler depuis les sources](#compiler-depuis-les-sources). Si votre `mj` est en version 3.1.0 ou antérieure, consultez [Passer d'une version Rust](#passer-dune-version-rust).
+Le programme d'installation des versions publiées est la voie la plus simple. Le paquet npm et la formule Homebrew installent le même bundle de version. Mjolnir est écrit en Go, et une version publiée en est un build pour chaque plateforme ; pour travailler sur Mjolnir lui-même, consultez [Compiler depuis les sources](#compiler-depuis-les-sources). Si votre `mj` est en version 3.1.0 ou antérieure, consultez [Passer d'une version Rust](#passer-dune-version-rust).
 
-## Installateur des versions publiées
+## Programme d'installation des versions publiées
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/BrokkAi/mjolnir/master/install.sh | bash
 ```
 
-L'installateur choisit la version publiée correspondant à l'architecture Linux ou macOS courante, vérifie les artefacts téléchargés à l'aide des fichiers de somme de contrôle publiés à côté d'eux (une version qui n'en a pas est refusée) et les installe par défaut dans `~/.local/bin`. Un bundle de version contient :
+Le programme d'installation choisit la version publiée correspondant à l'architecture Linux ou macOS courante, vérifie les artefacts téléchargés à l'aide des fichiers de somme de contrôle publiés à côté d'eux (une version qui n'en a pas est refusée) et les installe par défaut dans `~/.local/bin`. Un bundle de version contient :
 
 - `mj`, le contrôleur du terminal et la CLI
 - `mj-voice-worker`, utilisé pour la dictée locale
@@ -29,7 +29,7 @@ Installez Git 2.39.5 ou une version plus récente sur le contrôleur. Mjolnir ut
 et sur les cibles SSH ; `mj doctor` vérifie la version locale de Git et les cibles SSH bare
 configurées. Les versions plus anciennes ne peuvent pas relire le travail fusionné avant le push.
 
-Si `~/.local/bin` n'est pas déjà dans `PATH`, l'installateur propose de mettre à jour le profil de shell détecté. Ouvrez un nouveau shell avant d'exécuter `mj`, ou ajoutez vous-même le répertoire à `PATH`. La dernière ligne de l'installateur vous indique d'exécuter `mj` ; consultez [Premier lancement](#premier-lancement).
+Si `~/.local/bin` n'est pas déjà dans `PATH`, le programme d'installation propose de mettre à jour le profil de shell détecté. Ouvrez un nouveau shell avant d'exécuter `mj`, ou ajoutez vous-même le répertoire à `PATH`. La dernière ligne du programme d'installation vous indique d'exécuter `mj` ; consultez [Premier lancement](#premier-lancement).
 
 Épinglez une version ou choisissez une autre destination avec des variables d'environnement :
 
@@ -45,20 +45,20 @@ curl -fsSL https://raw.githubusercontent.com/BrokkAi/mjolnir/master/install.sh |
 
 `MJOLNIR_INSTALL_DIR` a priorité sur la variable compatible `INSTALL_DIR`. Le script accepte aussi `MJOLNIR_GITHUB_OWNER` pour un autre propriétaire des versions publiées, `GITHUB_TOKEN` pour des requêtes authentifiées à l'API GitHub, et `PROFILE` pour choisir le profil de shell qu'il peut mettre à jour.
 
-Relancez l'installateur pour mettre à jour ou réparer une installation. Son cache de sommes de contrôle évite de télécharger de nouveau une archive inchangée.
+Relancez le programme d'installation pour mettre à jour ou réparer une installation. Son cache de sommes de contrôle évite de télécharger de nouveau une archive inchangée.
 
 ## Passer d'une version Rust
 
 Les versions jusqu'à v3.1.0 étaient compilées à partir du code source Rust d'origine de Mjolnir. Chaque version ultérieure est le build Go : le même `mj`, le même démon et les mêmes workers, qui lisent la même configuration et les mêmes données, publiés sous les mêmes noms d'archive et de paquet pour Linux, macOS et Windows.
 
-Un `mj` Rust installé ne demande aucune intervention. Sa vérification de mise à jour habituelle (consultez [Maintenir Mjolnir à jour](#maintenir-mjolnir-à-jour)) trouve la version suivante et demande `Upgrade now? [Y/n]` comme pour toute autre version ; répondre `y` installe le build Go à sa place et redémarre dessus. Cela vaut aussi bien pour les installations par l'installateur des versions publiées que par npm et Homebrew. Le nouveau `mj` remplace le démon en cours d'exécution, les sessions continuent de s'exécuter, et le worker de chaque session passe au nouveau build dès que la session est inactive.
+Un `mj` Rust installé ne demande aucune intervention. Sa vérification de mise à jour habituelle (consultez [Maintenir Mjolnir à jour](#maintenir-mjolnir-à-jour)) trouve la version suivante et demande `Upgrade now? [Y/n]` comme pour toute autre version ; répondre `y` installe le build Go à sa place et redémarre dessus. Cela vaut aussi bien pour les installations par le programme d'installation des versions publiées que par npm et Homebrew. Le nouveau `mj` remplace le démon en cours d'exécution, les sessions continuent de s'exécuter, et le worker de chaque session passe au nouveau build dès que la session est inactive.
 
 **Ce passage est sans retour.** Le build Go met à niveau le stockage lorsque son démon l'ouvre pour la première fois, et un `mj` Rust ne peut plus ouvrir ce stockage ensuite. Celui qui le rencontre, qu'il soit resté ouvert dans un autre terminal ou réinstallé par-dessus, le refuse (`Mjolnir database schema 189 requires at least build schema 189 ...; this build supports 188`) et s'arrête ; le démon Go et ses sessions continuent de s'exécuter. Sauvegardez le répertoire de données avant la mise à niveau si vous pensez vouloir revenir à une version Rust.
 
 Deux éléments qui existaient pour le build Rust ont disparu :
 
-- **Cargo n'est plus un canal d'installation.** Aucune nouvelle version n'est publiée sur crates.io : un `mj` installé avec Cargo reste donc à sa dernière version et ne se voit jamais proposer de mise à jour. Installez plutôt avec l'installateur des versions publiées, npm ou Homebrew, et supprimez les anciens `mj`, `mj-worker` et `mj-voice-worker` du répertoire des binaires de Cargo (normalement `~/.cargo/bin`) afin qu'ils ne masquent pas les nouveaux dans `PATH`.
-- **Il n'y a plus de choix de build.** La v3.1.0 proposait le build Go pour Linux à côté du build Rust, au choix avec **Paramètres → Avancé → Implémentation** (`advanced.implementation` dans `config.toml`) ou avec `MJOLNIR_IMPLEMENTATION=go` pour l'installateur. Les deux ont disparu : le paramètre n'apparaît plus, et une valeur laissée dans `config.toml` ou sur la ligne de commande de l'installateur est ignorée. Une installation Go de la v3.1.0 se met à niveau comme n'importe quelle autre.
+- **Cargo n'est plus un canal d'installation.** Aucune nouvelle version n'est publiée sur crates.io : un `mj` installé avec Cargo reste donc à sa dernière version et ne se voit jamais proposer de mise à jour. Installez plutôt avec le programme d'installation des versions publiées, npm ou Homebrew, et supprimez les anciens `mj`, `mj-worker` et `mj-voice-worker` du répertoire des binaires de Cargo (normalement `~/.cargo/bin`) afin qu'ils ne masquent pas les nouveaux dans `PATH`.
+- **Il n'y a plus de choix de build.** La v3.1.0 proposait le build Go pour Linux à côté du build Rust, au choix avec **Paramètres → Avancé → Implémentation** (`advanced.implementation` dans `config.toml`) ou avec `MJOLNIR_IMPLEMENTATION=go` pour le programme d'installation. Les deux ont disparu : le paramètre n'apparaît plus, et une valeur laissée dans `config.toml` ou sur la ligne de commande du programme d'installation est ignorée. Une installation Go de la v3.1.0 se met à niveau comme n'importe quelle autre.
 
 En mode démon en conteneur (`daemon.runtime = "podman"` ou `"docker"`), le démon exécute l'image de conteneur de la version, qui est le build Go de la même version que le `mj` qui le démarre.
 
@@ -73,7 +73,7 @@ Installez-le depuis PowerShell :
 irm https://raw.githubusercontent.com/BrokkAi/mjolnir/master/install.ps1 | iex
 ```
 
-L'installateur exige le fichier SHA-256 associé à la version et installe dans
+Le programme d'installation exige le fichier SHA-256 associé à la version et installe dans
 `%LOCALAPPDATA%\Programs\Mjolnir\bin` pour l'utilisateur courant, en ajoutant ce répertoire au
 `Path` de l'utilisateur sauf si `MJOLNIR_NO_MODIFY_PATH` est défini. `MJOLNIR_INSTALL_DIR` et
 `MJOLNIR_VERSION` fonctionnent comme pour `install.sh`. Le relancer remplace les
@@ -97,7 +97,7 @@ Indiquez le nom complet de la formule. Un simple `brew install mjolnir` installe
 
 À chaque démarrage interactif, avant de démarrer le démon, `mj` demande au canal par lequel il a été installé s'il existe une version plus récente. Si c'est le cas, mj indique ce qu'il a trouvé et demande `Upgrade now? [Y/n]` avant de modifier quoi que ce soit. Répondre `y` lance la mise à niveau propre à votre méthode d'installation et redémarre mj dans la nouvelle version :
 
-- Les installations par l'installateur des versions publiées sous Linux, macOS et Windows téléchargent l'archive de la version, vérifient son fichier SHA-256 associé, mettent à jour la CLI et les binaires auxiliaires fournis, puis redémarrent mj.
+- Les installations par le programme d'installation des versions publiées sous Linux, macOS et Windows téléchargent l'archive de la version, vérifient son fichier SHA-256 associé, mettent à jour la CLI et les binaires auxiliaires fournis, puis redémarrent mj.
 - Installations npm : mj exécute `npm install -g @brokkai/mjolnir@latest` afin que npm reste propriétaire de `node_modules`. Les exécutions par `npx` sont éphémères : mj se contente donc d'afficher la commande.
 - Installations Homebrew : mj exécute `brew update` (pour que l'index local des formules apprenne l'existence de la version) puis `brew upgrade --formula brokkai/tap/mjolnir` (le nom seul `mjolnir` désigne un cask Homebrew sans rapport).
 

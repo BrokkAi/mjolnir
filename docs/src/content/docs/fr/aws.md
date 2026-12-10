@@ -22,7 +22,7 @@ mj ec2 destroy builder
 Les options obligatoires `--cpus` et `--memory-gib` définissent la taille par défaut de chaque conteneur de session.
 
 `create` lance l'image Ubuntu 24.04 officielle actuelle correspondant à
-l'architecture CPU de l'instance, installe Podman en mode rootless et attend les
+l'architecture CPU de l'instance, installe Podman en mode sans root et attend les
 vérifications d'état EC2 et cloud-init. Il ajoute la machine SSH et la cible
 Podman à votre configuration active, puis précharge l'image de développement de
 mj via le même mécanisme d'actualisation des images que celui du démon. Une
@@ -71,11 +71,11 @@ mj ec2 create <instance-type> --zone us-east-1a --name builder --cpus 4 --memory
   --disk-gib 512 --disk-mbps 500 --disk-iops 12000
 ```
 
-`/tmp` et `/home/ubuntu` sont montés par liaison (bind mount) sur `/mnt/ebs` d'après l'UUID du système de fichiers,
+`/tmp` et `/home/ubuntu` font l'objet d'un montage lié sur `/mnt/ebs` d'après l'UUID du système de fichiers,
 ce qui garde les caches de dépôts, les téléversements préparés et les fichiers temporaires hors du disque système.
 Chaque hôte Podman reçoit le `mbx` épinglé de mj, sans choix d'éditeur de liens, car les
 conteneurs lisent la configuration mbx de l'hôte telle quelle (consultez
-[Cache de compilation](/fr/containers/#cache-de-compilation-mbx)). Sans SSD NVMe locaux, Podman utilise OverlayFS natif en mode rootless sous
+[Cache de compilation](/fr/containers/#cache-de-compilation-mbx)). Sans SSD NVMe locaux, Podman utilise OverlayFS natif en mode sans root sous
 `/home/ubuntu/.local/share/containers/storage` et `mbx` utilise `/mnt/ebs/mbx` sur
 le volume EBS XFS.
 
@@ -86,7 +86,7 @@ un type d'instance dépourvu de stockage NVMe local adapté.
 
 Le pool est monté sur `/mnt/nvme` avec la compression lz4, des enregistrements de 128 KiB,
 `xattr=sa` et des temps d'accès relatifs. Les couches inscriptibles et les volumes nommés
-de Podman se trouvent dans `/mnt/nvme/podman` et utilisent OverlayFS en mode rootless via
+de Podman se trouvent dans `/mnt/nvme/podman` et utilisent OverlayFS en mode sans root via
 `fuse-overlayfs`. Chaque conteneur mj possède son propre volume Podman monté sur `/tmp`,
 de sorte que sa couche d'espace de travail et ses fichiers temporaires utilisent tous deux le NVMe. Sur les hôtes à NVMe local, `mbx` se trouve dans
 `/mnt/nvme/mbx`.
@@ -95,7 +95,7 @@ Le contenu des SSD locaux survit à un redémarrage, mais il est perdu lors d'un
 ou d'une résiliation, y compris tous les espaces de travail des conteneurs et les volumes `/tmp`. Suspendez
 les sessions vers des points de contrôle vérifiés avant d'arrêter l'hôte lorsque leur travail doit
 survivre. Un service de démarrage importe le pool existant ou recrée un stockage vide
-après une perte du stockage d'instance. Les services utilisateur rootless l'attendent ; les disques portant
+après une perte du stockage d'instance. Les services utilisateur sans root l'attendent ; les disques portant
 des signatures sans rapport ne sont jamais formatés.
 
 `list` affiche les hôtes balisés et les créations locales inachevées. Sans `--region`, il
