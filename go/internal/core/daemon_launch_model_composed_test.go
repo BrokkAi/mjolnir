@@ -1623,6 +1623,7 @@ func TestDaemonLaunchUnknownReachableAccepted(t *testing.T) {
 }
 
 func TestDaemonLaunchHistoricalMutantsAreDetected(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		mutant        dlMutant
 		outcome       ServiceOutcome
