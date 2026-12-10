@@ -490,6 +490,19 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 	identityFilter := action.ChildSessionID != nil || action.SpawnRequestID != nil
 	hideDefault := !stateFilter && !identityFilter && !action.IncludeStopped
 	var omittedStopped, omittedFiltered, omittedLimit int
+	// A child_session_id names one child through the same owner
+	// close uses: a full id, or a unique hexadecimal prefix,
+	// resolved against the parent's children; an unknown,
+	// too-short or ambiguous id is refused the way close refuses
+	// it.
+	resolvedChildID := ""
+	if action.ChildSessionID != nil {
+		resolved, err := a.resolveOwnedChild(ctx, parentSessionID, *action.ChildSessionID)
+		if err != nil {
+			return nil, err
+		}
+		resolvedChildID = resolved
+	}
 	type listCandidate struct {
 		detail      store.SubagentListingDetails
 		observation childLifecycleObservation
@@ -534,7 +547,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 			omittedFiltered++
 			continue
 		}
-		if action.ChildSessionID != nil && !sessionIDMatches(childID, *action.ChildSessionID) {
+		if action.ChildSessionID != nil && childID != resolvedChildID {
 			omittedFiltered++
 			continue
 		}
@@ -542,7 +555,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 			omittedFiltered++
 			continue
 		}
-		if hideDefault && (record == nil || record.State == core.SessionStateStopped || record.State == core.SessionStateDestroyedWithDataLoss) {
+		if hideDefault && (record == nil || record.IsCleanlyStopped()) {
 			omittedStopped++
 			continue
 		}
@@ -606,6 +619,16 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		}{state, output, finished})
 		if stateFilter && !slices.Contains(action.State, state) {
 			omittedFiltered++
+			continue
+		}
+		// The pre-read skip above covers only the cases
+		// SubagentStatusFor answers stopped without reading the
+		// child (missing record, cleanly stopped). A child read
+		// anyway can still compute stopped (destroyed with data
+		// loss, or stopped with an error but no failed start);
+		// the default listing never shows a stopped entry.
+		if hideDefault && state == "stopped" {
+			omittedStopped++
 			continue
 		}
 		prepared = append(prepared, preparedChild{detail: cand.detail, record: cand.observation.record, observation: cand.observation, progress: *progress, state: state, output: output})

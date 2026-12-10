@@ -3722,11 +3722,12 @@ func markParked(entry any, record *core.SessionRecord) {
 
 // markParkedObserved is markParked for a `list_agents` entry, whose
 // facts come from the one lifecycle observation captured for the
-// child: the entry is parked only when that observation saw the
-// child parked or parking with no close requested, so a child whose
-// close is registered reads stopping without also carrying parked.
+// child: the entry is parked only when that observation's record is
+// parked with no close requested, so a child whose close is
+// registered reads stopping without also carrying parked, and a
+// child merely parking (record still running) is not parked yet.
 func markParkedObserved(entry any, observation childLifecycleObservation) {
-	if observation.life != nil && observation.life.WantsWake() && !observation.closeRequested {
+	if observation.record != nil && observation.record.State == core.SessionStateParked && !observation.closeRequested {
 		jsonObjectSet(entry, "parked", true)
 	}
 }

@@ -1126,7 +1126,7 @@ func roleToolDefinitions(role core.SubagentMcpRole, options ParentTools) []jsonv
 						"target", subagentObject("type", "string"),
 						"include_stopped", subagentObject("type", "boolean"),
 						"limit", subagentObject("type", "integer", "minimum", 1),
-						"child_session_id", subagentObject("type", "string", "description", "Full child session ID or a case-insensitive hexadecimal prefix of it."),
+						"child_session_id", subagentObject("type", "string", "description", "Full child session ID, or a unique case-insensitive hexadecimal prefix of at least 8 characters among your children. An unknown, too-short or ambiguous ID is refused like close."),
 						"spawn_request_id", subagentObject("type", "string", "description", "Exact spawn request_id, as shown in pending_spawns[].request_id and agents[].spawn_request_id."),
 					),
 					"additionalProperties", false,

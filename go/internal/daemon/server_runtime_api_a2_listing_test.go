@@ -698,8 +698,166 @@ func TestListAgentsFindsHiddenChildrenByIdentity(t *testing.T) {
 	agents, _ = run(core.SubagentToolActionListAgents{SpawnRequestID: text("request-stopped-1"), Target: text("other-target")})
 	listingWantIDs(t, agents)
 
-	// An identity that matches nothing lists nothing.
-	agents, omitted = run(core.SubagentToolActionListAgents{ChildSessionID: text("no-such-child")})
-	listingWantIDs(t, agents)
-	listingOmitted(t, omitted, "filtered", 4)
+	// An unknown child id is refused the way close refuses it.
+	response := runListing(t, projection, core.SubagentToolActionListAgents{ChildSessionID: text("no-such-child")})
+	if !response.IsError || !strings.Contains(response.Message, "does not exist or was destroyed") {
+		t.Fatalf("unknown child id answered: %+v", response)
+	}
+}
+
+// The default hiding skips only the cases SubagentStatusFor answers
+// stopped without reading the child (missing or cleanly stopped
+// record). A stopped record retaining its error is a failed resume:
+// it is read, computes error from its failed startup, and stays
+// listed. A destroyed child is read too and computes stopped, so
+// the post-computation hiding counts it without showing it.
+func TestListAgentsShowsAFailedResumeByDefault(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "child-1")
+	base, err := store.LoadSubagent("child-1")
+	if err != nil || base == nil {
+		t.Fatalf("load child-1: %v, %v", base, err)
+	}
+	listingWorkerChild(t, *base, "clean-stopped-1", core.SessionStateStopped, "podman", nil)
+	failure := "resume failed: the target is gone"
+	listingWorkerChild(t, *base, "failed-resume-1", core.SessionStateStopped, "podman", func(record *core.SessionRecord) {
+		record.LastError = &failure
+	})
+	listingWorkerChild(t, *base, "destroyed-1", core.SessionStateDestroyedWithDataLoss, "podman", nil)
+	groupID := "failed-resume-group"
+	if _, err := store.EnqueueStartupDeliveries([]store.StartupDelivery{{
+		SessionID: "failed-resume-1", CommandID: "failed-resume-cmd", StepJSON: "{}", GroupID: &groupID,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetStartupDeliveryPhase("failed-resume-cmd", "failed", &failure); err != nil {
+		t.Fatal(err)
+	}
+	projection := listingProjection(t, 17)
+	run := func(action core.SubagentToolActionListAgents) (jsonvalue.Object, []jsonvalue.Object, jsonvalue.Object) {
+		t.Helper()
+		return parseListing(t, runListing(t, projection, action))
+	}
+
+	_, agents, omitted := run(core.SubagentToolActionListAgents{})
+	listingWantIDs(t, agents, "child-1", "failed-resume-1")
+	if got, _ := agents[1].Get("state"); got != "error" {
+		t.Fatalf("failed-resume-1 state = %#v, want error", got)
+	}
+	listingOmitted(t, omitted, "stopped", 2)
+
+	_, agents, omitted = run(core.SubagentToolActionListAgents{IncludeStopped: true})
+	listingWantIDs(t, agents, "child-1", "clean-stopped-1", "failed-resume-1", "destroyed-1")
+	if got, _ := agents[3].Get("state"); got != "stopped" {
+		t.Fatalf("destroyed-1 state = %#v, want stopped", got)
+	}
+	if got, _ := agents[2].Get("state"); got != "error" {
+		t.Fatalf("failed-resume-1 state = %#v, want error", got)
+	}
+	listingOmitted(t, omitted, "stopped", 0)
+}
+
+// parkedFlagListingExports reports the given children mid-park and
+// the given children with a close requested, over listingExports'
+// settled defaults.
+type parkedFlagListingExports struct {
+	listingExports
+	parking map[string]bool
+	closing map[string]bool
+}
+
+func (e parkedFlagListingExports) ChildParkSnapshot(id string) (core.SessionRecord, core.ChildLife, bool, bool) {
+	record, life, closeRequested, found := e.listingExports.ChildParkSnapshot(id)
+	if !found {
+		return record, life, closeRequested, found
+	}
+	if e.parking[id] {
+		life = core.ChildLifeParking
+	}
+	if e.closing[id] {
+		closeRequested = true
+	}
+	return record, life, closeRequested, true
+}
+
+// The parked flag follows the observed record, not the life: a
+// child still parking (record running) is not parked yet, and a
+// parked child whose close is requested is stopping, not parked.
+func TestListAgentsParkedFlagFollowsTheObservedRecord(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "child-1")
+	base, err := store.LoadSubagent("child-1")
+	if err != nil || base == nil {
+		t.Fatalf("load child-1: %v, %v", base, err)
+	}
+	listingWorkerChild(t, *base, "settled-1", core.SessionStateParked, "podman", nil)
+	listingWorkerChild(t, *base, "parking-1", core.SessionStateRunning, "podman", nil)
+	listingWorkerChild(t, *base, "closing-1", core.SessionStateParked, "podman", nil)
+	projection := listingProjection(t, 19)
+	exports := parkedFlagListingExports{
+		listingExports: listingExports{projection: projection},
+		parking:        map[string]bool{"parking-1": true},
+		closing:        map[string]bool{"closing-1": true},
+	}
+	_, agents, _ := parseListing(t, runListingWithExports(t, core.SubagentToolActionListAgents{}, exports))
+	listingWantIDs(t, agents, "child-1", "settled-1", "parking-1", "closing-1")
+	parked := func(index int) (any, bool) {
+		got, found := agents[index].Get("parked")
+		return got, found
+	}
+	if got, found := parked(1); !found || got != true {
+		t.Fatalf("settled-1 parked = %#v (found %t), want true", got, found)
+	}
+	if got, found := parked(2); found {
+		t.Fatalf("parking-1 parked = %#v, want absent while its record runs", got)
+	}
+	if got, found := parked(3); found {
+		t.Fatalf("closing-1 parked = %#v, want absent with a close requested", got)
+	}
+	if got, _ := agents[3].Get("state"); got != "stopping" {
+		t.Fatalf("closing-1 state = %#v, want stopping", got)
+	}
+}
+
+// A child_session_id prefix resolves the way close resolves it: a
+// unique hexadecimal prefix of at least eight characters among the
+// parent's children selects that child, an ambiguous prefix is
+// refused naming the matches, and a too-short non-exact prefix is
+// refused as too short.
+func TestListAgentsChildSessionIDPrefixResolution(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "child-1")
+	base, err := store.LoadSubagent("child-1")
+	if err != nil || base == nil {
+		t.Fatalf("load child-1: %v, %v", base, err)
+	}
+	listingWorkerChild(t, *base, "abcd1234aaaa", core.SessionStateStopped, "podman", nil)
+	listingWorkerChild(t, *base, "abcd1234bbbb", core.SessionStateParked, "podman", nil)
+	projection := listingProjection(t, 23)
+	run := func(action core.SubagentToolActionListAgents) core.SubagentToolResult {
+		t.Helper()
+		return runListing(t, projection, action)
+	}
+	text := func(value string) *string { return &value }
+
+	response := run(core.SubagentToolActionListAgents{ChildSessionID: text("abcd1234")})
+	if !response.IsError || !strings.Contains(response.Message, "ambiguous") ||
+		!strings.Contains(response.Message, "abcd1234aaaa") || !strings.Contains(response.Message, "abcd1234bbbb") {
+		t.Fatalf("ambiguous prefix answered: %+v", response)
+	}
+	response = run(core.SubagentToolActionListAgents{ChildSessionID: text("abcd123")})
+	if !response.IsError || !strings.Contains(response.Message, "at least 8") {
+		t.Fatalf("too-short prefix answered: %+v", response)
+	}
+
+	_, agents, _ := parseListing(t, run(core.SubagentToolActionListAgents{ChildSessionID: text("abcd1234a")}))
+	listingWantIDs(t, agents, "abcd1234aaaa")
+	_, agents, _ = parseListing(t, run(core.SubagentToolActionListAgents{ChildSessionID: text("ABCD1234B")}))
+	listingWantIDs(t, agents, "abcd1234bbbb")
 }
