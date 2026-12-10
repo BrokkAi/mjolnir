@@ -14,6 +14,7 @@ import (
 )
 
 func TestCaptureAcceptsLegacyAndScopedSuspendAndRejectsMismatchedScope(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	scope := core.SuspendCapture{
 		Operation:     "op",
@@ -57,6 +58,7 @@ func TestCaptureAcceptsLegacyAndScopedSuspendAndRejectsMismatchedScope(t *testin
 }
 
 func TestLegacyCloneRefusesDirtySubmoduleInExternalWorktree(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	root := filepath.Join(temp, "root")
 	module := filepath.Join(temp, "module")
