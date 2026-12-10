@@ -74,6 +74,8 @@ func unansweredAdvice(action core.SubagentToolAction) string {
 		return handbackUnansweredAdvice
 	case core.SubagentToolActionFetch:
 		return "The fetch is safe to repeat; call fetch again for its result."
+	case core.SubagentToolActionReadRemote:
+		return "The read is safe to repeat; call read_remote again for its result."
 	case core.SubagentToolActionRequestReview:
 		return reviewUnansweredAdvice
 	default:
@@ -160,7 +162,9 @@ const ReplyTimeout = 120 * time.Second
 // then spawned the replacement child stacked both process trees inside one
 // container until it ran out of process slots (#1087). So say what is true
 // - the close may still be running - and name the one tool that can observe
-// the child being gone.
+// the child being gone. The reply carries no lifecycle reference: that is
+// minted daemon-side when the close is admitted, and by definition no
+// daemon answer has come back on this path to carry it.
 func stillClosingReply(requestID, childSessionID, reason string) jsonvalue.Object {
 	return subagentObject(
 		"request_id", requestID,
@@ -169,6 +173,23 @@ func stillClosingReply(requestID, childSessionID, reason string) jsonvalue.Objec
 		"status", "still_closing",
 		"note", reason,
 		"next_action", "Use list_agents to observe all of your children. This child may remain in state stopping until teardown reaches stopped. Do not spawn a replacement child before then.",
+	)
+}
+
+// dryRunUnansweredReply is the answer to a dry-run close preview Mjolnir
+// has not answered within the call's budget. A dry run never stops the
+// child, so the still_closing guidance (wait for the child to stop before
+// spawning a replacement) would leave a parent waiting forever. Say the
+// preview got no answer instead; nothing changed, and asking again is
+// safe because a preview changes nothing.
+func dryRunUnansweredReply(requestID, childSessionID, reason string) jsonvalue.Object {
+	return subagentObject(
+		"request_id", requestID,
+		"child_session_id", childSessionID,
+		"closed", false,
+		"dry_run", true,
+		"status", "dry_run_unanswered",
+		"note", reason+" Nothing was changed: a dry run changes nothing, and the preview may still be computed. Call close with dry_run again to retry.",
 	)
 }
 
@@ -183,6 +204,10 @@ func replyTimeoutFor(_ core.SubagentToolAction, _ *core.HarnessKind) time.Durati
 func unansweredReply(requestID string, action core.SubagentToolAction, waited time.Duration) (any, bool) {
 	seconds := uint64(waited / time.Second)
 	if closing, ok := action.(core.SubagentToolActionCloseAgent); ok {
+		if closing.DryRun {
+			return dryRunUnansweredReply(requestID, closing.ChildSessionID, fmt.Sprintf(
+				"Mjolnir did not answer this dry-run close preview within %d seconds.", seconds)), true
+		}
 		return stillClosingReply(requestID, closing.ChildSessionID, fmt.Sprintf(
 			"Mjolnir did not confirm this close within %d seconds. The close may still be running, so this child is not known to be gone.",
 			seconds)), false
@@ -498,6 +523,7 @@ func (a *listAgentsArgs) UnmarshalJSON(data []byte) error {
 
 type childArgs struct {
 	ChildSessionID string `json:"child_session_id"`
+	DryRun         bool   `json:"dry_run" serde:"default"`
 }
 
 func (a *childArgs) UnmarshalJSON(data []byte) error {
@@ -526,6 +552,19 @@ type fetchArgs struct {
 
 func (a *fetchArgs) UnmarshalJSON(data []byte) error {
 	type plain fetchArgs
+	return serdejson.Decode(data, (*plain)(a), serdejson.Options{Deny: true})
+}
+
+type readRemoteArgs struct {
+	SessionID  string  `json:"session_id"`
+	Path       string  `json:"path"`
+	StartLine  *uint64 `json:"start_line,omitempty"`
+	EndLine    *uint64 `json:"end_line,omitempty"`
+	ByteOffset *uint64 `json:"byte_offset,omitempty"`
+}
+
+func (a *readRemoteArgs) UnmarshalJSON(data []byte) error {
+	type plain readRemoteArgs
 	return serdejson.Decode(data, (*plain)(a), serdejson.Options{Deny: true})
 }
 
@@ -588,6 +627,12 @@ func callWithBudgetAndOptions(socket string, role core.SubagentMcpRole, params j
 			return nil, false, err
 		}
 		action = core.SubagentToolActionFetch{SessionID: args.SessionID, Path: args.Path, Ls: args.Ls}
+	case "read_remote":
+		var args readRemoteArgs
+		if err := json.Unmarshal(arguments, &args); err != nil {
+			return nil, false, err
+		}
+		action = core.SubagentToolActionReadRemote{SessionID: args.SessionID, Path: args.Path, StartLine: args.StartLine, EndLine: args.EndLine, ByteOffset: args.ByteOffset}
 	case "spawn_worker":
 		for _, key := range []string{"files", "context"} {
 			if subagentMCPHasMember(arguments, key) {
@@ -706,7 +751,7 @@ func callWithBudgetAndOptions(socket string, role core.SubagentMcpRole, params j
 		if err := json.Unmarshal(arguments, &args); err != nil {
 			return nil, false, err
 		}
-		action = core.SubagentToolActionCloseAgent{ChildSessionID: args.ChildSessionID}
+		action = core.SubagentToolActionCloseAgent{ChildSessionID: args.ChildSessionID, DryRun: args.DryRun}
 	case "handback":
 		if reportBudget != nil {
 			if err := reportBudget.check(); err != nil {
@@ -768,6 +813,10 @@ func subagentMCPExecuteNoting(socket string, action core.SubagentToolAction, pro
 	}
 	daemon := daemonContactFromReply(reply)
 	if closing, ok := request.Action.(core.SubagentToolActionCloseAgent); ok {
+		if closing.DryRun {
+			return dryRunUnansweredReply(requestID, closing.ChildSessionID,
+				"Mjolnir took this dry-run close preview but has not answered it, so no preview is available."), true, refused, nil
+		}
 		return stillClosingReply(requestID, closing.ChildSessionID,
 			"Mjolnir took this close but has not confirmed it, so this child is not known to be gone."), false, refused, nil
 	}
@@ -1086,16 +1135,21 @@ func roleToolDefinitions(role core.SubagentMcpRole, options ParentTools) []jsonv
 		case "close":
 			definition = tool(
 				name,
-				"Stop a child by its full ID or unique hexadecimal prefix of at least 8 characters, retaining its conversation. Closing a standalone orchestrator checkpoints tracked commits, discards untracked files, and tears down the container and report directory. A borrowed worker's report directory is kept. Closed children cannot receive messages. If cleanup is pending, use list_agents to confirm the child is stopped before replacing it.",
+				"Stop a child by its full ID or unique hexadecimal prefix of at least 8 characters, retaining its conversation. Closing a standalone orchestrator checkpoints tracked commits, discards untracked files, and tears down the container and report directory. A borrowed worker's report directory is kept. Closed children cannot receive messages. If cleanup is pending, use list_agents to confirm the child is stopped before replacing it. Set dry_run to true to report what a close would do without changing anything: the close route and, when the close takes a new checkpoint, the suspend preflight (untracked files, checkpoint size estimate and blockers).",
 				subagentObject(
 					"type", "object",
-					"properties", subagentObject("child_session_id", subagentObject("type", "string")),
+					"properties", subagentObject(
+						"child_session_id", subagentObject("type", "string"),
+						"dry_run", subagentObject("type", "boolean", "description", "Report what closing this child would do and change nothing."),
+					),
 					"required", []any{"child_session_id"},
 					"additionalProperties", false,
 				),
 			)
 		case "fetch":
 			definition = fetchTool()
+		case "read_remote":
+			definition = readRemoteTool()
 		case "send_message":
 			definition = sendMessageTool()
 		case "handback":
@@ -1412,6 +1466,25 @@ func sendMessageTool() jsonvalue.Object {
 			"additionalProperties", false,
 		),
 	)
+}
+
+func readRemoteTool() jsonvalue.Object {
+	return readOnly(tool(
+		"read_remote",
+		"Read a bounded slice of a text file from a Mjolnir session's target, sliced on that target so only the slice crosses. Returns the resolved path, total_lines, the first and last line with returned bytes, content, and truncated; when truncated, next_start_line and next_byte_offset continue the requested range exactly — call again with start_line=next_start_line, byte_offset=next_byte_offset and the same end_line. Each call returns at most 800 lines and 46,080 bytes of content. Prefer read_remote for reading text files, especially a line range of a large file; use fetch to copy a file or directory into your target, for zip archives of directories, and for listings (ls=true). Relative paths resolve in the source session's working directory; absolute paths must lie in its workspace, sub-agent reports or temporary directory. Symlinks cannot escape those boundaries. Directories and binary files are refused; use fetch for those.",
+		subagentObject(
+			"type", "object",
+			"properties", subagentObject(
+				"session_id", subagentObject("type", "string", "description", "Full ID or unique case-insensitive hexadecimal prefix (at least 8 characters) of the source Mjolnir session."),
+				"path", subagentObject("type", "string", "description", "Text file on the source session's target."),
+				"start_line", subagentObject("type", "integer", "minimum", 1, "description", "First line to return, 1-based inclusive. Defaults to 1."),
+				"end_line", subagentObject("type", "integer", "minimum", 1, "description", "Last line to return, 1-based inclusive. Defaults to the end of the file."),
+				"byte_offset", subagentObject("type", "integer", "minimum", 0, "description", "Bytes to skip from the start of start_line, for continuing a truncated read with next_byte_offset. Defaults to 0."),
+			),
+			"required", []any{"session_id", "path"},
+			"additionalProperties", false,
+		),
+	))
 }
 
 func fetchTool() jsonvalue.Object {

@@ -23,12 +23,14 @@
         "  - Your PR #4623 was reopened.",
         "  - External event: A plain event from the CLI.",
         "  - Child task Check parser finished: failed",
+        "    Child's report:",
+        "    › Fixed ‹parser›.",
+        "    › Tests passed: \"parser\".",
+        "    Report truncated; see the report directory for details.",
+        "    Mjolnir's record:",
         "    State: failed",
         "    Failure: verification timed out",
         "    Report directory: /reports/child-1",
-        "    Report truncated; see the report directory for details.",
-        "    Fixed ‹parser›.",
-        "    Tests passed: \"parser\".",
         "  - PR #4623 was merged by dana.",
         "  - Child task Check parser finished: failed",
         "    支持 Unicode and <script>literal text</script>.",
@@ -100,12 +102,14 @@
             "Child task Check parser finished: failed"
           ],
           "body": [
+            "Child's report:",
+            "› Fixed ‹parser›.",
+            "› Tests passed: \"parser\".",
+            "Report truncated; see the report directory for details.",
+            "Mjolnir's record:",
             "State: failed",
             "Failure: verification timed out",
-            "Report directory: /reports/child-1",
-            "Report truncated; see the report directory for details.",
-            "Fixed ‹parser›.",
-            "Tests passed: \"parser\"."
+            "Report directory: /reports/child-1"
           ]
         },
         {

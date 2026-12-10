@@ -465,6 +465,27 @@ func waitStartedLifecycle(ctx context.Context, started startedLifecycle) (daemon
 	return runtimeStateWaitLifecycleResult(ctx, started.result)
 }
 
+// closeLifecycleError puts the lifecycle reference on a close failure the
+// caller reads: the failure value's own text is only the detail, and the
+// `lifecycle-<hex>` reference otherwise reaches only the persisted public
+// failure (recordLifecycleFailure) and the daemon log. The wording is the
+// failure's public message — the same text the store records — wrapped
+// around the original error, so the detail and its refusal/reason chain
+// stay readable underneath it. A caller that already formatted the
+// reference (the lifecycle-receipt wait) never passes through here, and
+// the guard keeps a second formatting from repeating it.
+func closeLifecycleError(err error, started startedLifecycle) error {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	reference := started.receipt.OperationID
+	if reference == "" || strings.Contains(err.Error(), reference) {
+		return err
+	}
+	failure := lifecycleFailureOf(err)
+	return fmt.Errorf("%s: %w", failure.publicMessage(lifecycleKindSuspend.failurePrefix(), reference), err)
+}
+
 func (r *RuntimeState) startSuspendSession(ctx context.Context, sessionID string, consent core.SuspendConsent) (startedLifecycle, error) {
 	return r.startSuspendSessionControlled(ctx, sessionID, consent, NewLifecycleControl())
 }
@@ -1256,7 +1277,7 @@ func (r *RuntimeState) closeOrchestrator(ctx context.Context, sessionID string) 
 	}
 	result, err := waitStartedLifecycle(ctx, started)
 	if err != nil {
-		return nil, err
+		return nil, closeLifecycleError(err, started)
 	}
 	_, deferred := result.(daemonLifecycleResultDeferredCleanup)
 	after, err := blocking(ctx, func() (*core.SessionRecord, error) {
@@ -1361,7 +1382,7 @@ func (r *RuntimeState) CloseSubagentRequest(ctx context.Context, sessionID strin
 	defer completed.Close()
 	_, outcomeErr := waitStartedLifecycle(ctx, started)
 	r.removeCompletedLifecycle(completed)
-	return outcomeErr
+	return closeLifecycleError(outcomeErr, started)
 }
 
 // `control` is the operation's own: its executor reads the cancel flag

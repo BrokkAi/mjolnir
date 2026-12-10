@@ -229,6 +229,9 @@ Moving work in and out:
   Sessions also get the `mj-agents.fetch` tool with `session_id`, `path`, and
   optional `ls`, even with Mjolnir sub-agents disabled. Copies land in the
   calling session's target temporary directory; listings return structured data.
+  Sessions also get the `mj-agents.read_remote` tool, which returns a bounded
+  slice of a text file (at most 800 lines and 46,080 bytes per call, sliced
+  on the source target) instead of copying the file.
 - `mj put-file` — upload one file into an idle session's workspace.
 
 Project environments:

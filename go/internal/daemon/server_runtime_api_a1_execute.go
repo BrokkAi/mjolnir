@@ -157,11 +157,11 @@ func (a *ApiBackend) asSubagentBackend() server.SubagentBackend {
 	return backend
 }
 
-// The `Fetch` arm: read a file of another session and store it on the
-// requester's target.
-func (a *ApiBackend) executeFetch(ctx context.Context, parentSessionID string, action *core.SubagentToolActionFetch) (any, error) {
-	requestedID := action.SessionID
-	targetID, err := apiBlocking(ctx, "resolve fetch target", func() (string, error) {
+// resolveFetchTarget resolves a peer session id (full ID or unique hex
+// prefix) for fetch and read_remote, refusing sessions hidden from agents
+// as if they did not exist.
+func resolveFetchTarget(ctx context.Context, requestedID string) (string, error) {
+	return apiBlocking(ctx, "resolve fetch target", func() (string, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
 			return "", err
@@ -179,6 +179,12 @@ func (a *ApiBackend) executeFetch(ctx context.Context, parentSessionID string, a
 		}
 		return targetID, nil
 	})
+}
+
+// The `Fetch` arm: read a file of another session and store it on the
+// requester's target.
+func (a *ApiBackend) executeFetch(ctx context.Context, parentSessionID string, action *core.SubagentToolActionFetch) (any, error) {
+	targetID, err := resolveFetchTarget(ctx, action.SessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -235,6 +241,39 @@ func (a *ApiBackend) executeFetch(ctx context.Context, parentSessionID string, a
 		return nil, exportFailure(err)
 	}
 	return decodeSavedFetch(output)
+}
+
+// The `ReadRemote` arm: slice a text file of another session on its own
+// target and return the bounded slice. Like fetch's listing, it needs the
+// source's live target but stores nothing on the requester's.
+func (a *ApiBackend) executeReadRemote(ctx context.Context, action *core.SubagentToolActionReadRemote) (any, error) {
+	targetID, err := resolveFetchTarget(ctx, action.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if action.Path == "" {
+		return nil, errors.New("path must name a file on the session's target")
+	}
+	if err := a.requireLiveTarget(targetID); err != nil {
+		return nil, exportFailure(err)
+	}
+	layout, err := exportLayout(ctx, targetID)
+	if err != nil {
+		return nil, exportFailure(err)
+	}
+	arguments, err := readLinesArguments(&layout, action.Path, action)
+	if err != nil {
+		return nil, exportFailure(err)
+	}
+	body, err := readLinesRemote(ctx, layout, targetID, arguments)
+	if err != nil {
+		return nil, exportFailure(err)
+	}
+	var result checkpoint.ReadLinesResult
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, fmt.Errorf("decode the read-lines result: %w", err)
+	}
+	return serdeValue(result)
 }
 
 // decodeSavedFetch is `serde_json::from_slice::<SavedFetch>(output)` and

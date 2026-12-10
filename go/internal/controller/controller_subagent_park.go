@@ -58,12 +58,16 @@ const (
 	ParkOutcomeNotRunning = core.ParkOutcomeNotRunning
 )
 
-// An executor for stopping what a failed unpark started. The unpark's own
-// executor may be the reason it failed, cancelled by a close of the child.
+// FailedStartupCleanupTimeout bounds each cleanup command (stop a worker,
+// then remove its roots), not the cleanup as a whole. The 30s value is
+// unmeasured — it predates this use, from stopping a failed unpark's
+// worker; see #1921.
 const FailedStartupCleanupTimeout time.Duration = 30 * time.Second
 
-func FailedLaunchCleanupExecutor() core.CancellableProcessExecutor {
-	return core.CancellableProcessExecutorWithTimeout(FailedStartupCleanupTimeout)
+// An executor for stopping what a failed unpark started. The unpark's own
+// executor may be the reason it failed, cancelled by a close of the child.
+func FailedLaunchCleanupExecutor() core.BoundedProcessExecutor {
+	return core.NewBoundedProcessExecutor(FailedStartupCleanupTimeout)
 }
 
 // Say plainly that a sub-agent could not start because its target ran out of

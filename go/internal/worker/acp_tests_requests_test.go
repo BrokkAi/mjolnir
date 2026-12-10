@@ -908,6 +908,7 @@ func TestGuardianPreapprovesTrustedGhAndOwnedMcpOnEverySessionOpen(t *testing.T)
 						{"mcp  mj-review  set baseline", offersReview},
 						{"mcp  mj-review_  request review", false},
 						{"mcp  mj-agents  handback", offers("handback")},
+						{"mcp  mj-agents  read remote", offers("read_remote")},
 						{"mcp  mj-memory  read session abc123", true},
 						// A configured reviewer server is not Mjolnir's,
 						// whatever its name.

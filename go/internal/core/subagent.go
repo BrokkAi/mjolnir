@@ -663,6 +663,19 @@ type SubagentToolActionFetch struct {
 	Ls        bool   `json:"ls" serde:"default"`
 }
 
+// SubagentToolActionReadRemote reads one bounded text slice of a file on
+// another session's target, sliced on that target. StartLine and EndLine
+// are 1-based and inclusive; nil means the first line and the end of the
+// file. ByteOffset skips bytes from the start of the start line, for
+// continuing a byte-truncated read.
+type SubagentToolActionReadRemote struct {
+	SessionID  string  `json:"session_id"`
+	Path       string  `json:"path"`
+	StartLine  *uint64 `json:"start_line,omitempty"`
+	EndLine    *uint64 `json:"end_line,omitempty"`
+	ByteOffset *uint64 `json:"byte_offset,omitempty"`
+}
+
 type SubagentToolActionListProfiles struct{}
 
 // SubagentToolActionSubscribeGithub follows one issue or pull request
@@ -788,6 +801,10 @@ type SubagentToolActionLegacyInterruptAgent struct {
 
 type SubagentToolActionCloseAgent struct {
 	ChildSessionID string `json:"child_session_id"`
+	// DryRun reports what a close would do and changes nothing. Omitted
+	// on the wire when false, so requests queued by older workers decode
+	// unchanged.
+	DryRun bool `json:"dry_run,omitempty"`
 }
 
 // SubagentToolActionHandback is a child's report for the session that
@@ -829,6 +846,7 @@ func (a SubagentToolActionWithdrawDecision) MarshalJSON() ([]byte, error) {
 }
 
 func (SubagentToolActionFetch) isSubagentToolAction()                   {}
+func (SubagentToolActionReadRemote) isSubagentToolAction()              {}
 func (SubagentToolActionListProfiles) isSubagentToolAction()            {}
 func (SubagentToolActionSubscribeGithub) isSubagentToolAction()         {}
 func (SubagentToolActionUnsubscribeGithub) isSubagentToolAction()       {}
@@ -862,6 +880,8 @@ func SubagentToolActionToolName(action SubagentToolAction) string {
 		return "withdraw_decision"
 	case SubagentToolActionFetch:
 		return "fetch"
+	case SubagentToolActionReadRemote:
+		return "read_remote"
 	case SubagentToolActionListProfiles:
 		return "list_profiles"
 	case SubagentToolActionSubscribeGithub:
@@ -905,6 +925,7 @@ func SubagentToolActionToolName(action SubagentToolAction) string {
 }
 
 func (SubagentToolActionFetch) MutatesChildState() bool                   { return false }
+func (SubagentToolActionReadRemote) MutatesChildState() bool              { return false }
 func (SubagentToolActionListProfiles) MutatesChildState() bool            { return false }
 func (SubagentToolActionSubscribeGithub) MutatesChildState() bool         { return true }
 func (SubagentToolActionUnsubscribeGithub) MutatesChildState() bool       { return true }
@@ -922,12 +943,17 @@ func (SubagentToolActionSendMessage) MutatesChildState() bool             { retu
 func (SubagentToolActionLegacyWaitAgents) MutatesChildState() bool        { return false }
 func (SubagentToolActionLegacyAwaitChildren) MutatesChildState() bool     { return false }
 func (SubagentToolActionLegacyInterruptAgent) MutatesChildState() bool    { return false }
-func (SubagentToolActionCloseAgent) MutatesChildState() bool              { return true }
+func (a SubagentToolActionCloseAgent) MutatesChildState() bool            { return !a.DryRun }
 func (SubagentToolActionHandback) MutatesChildState() bool                { return false }
 
 func (a SubagentToolActionFetch) MarshalJSON() ([]byte, error) {
 	type plain SubagentToolActionFetch
 	return transcriptMarshalAdjacent("action", "fetch", "params", plain(a))
+}
+
+func (a SubagentToolActionReadRemote) MarshalJSON() ([]byte, error) {
+	type plain SubagentToolActionReadRemote
+	return transcriptMarshalAdjacent("action", "read_remote", "params", plain(a))
 }
 
 func (SubagentToolActionListProfiles) MarshalJSON() ([]byte, error) {
@@ -1114,6 +1140,11 @@ func DecodeSubagentToolAction(data []byte) (SubagentToolAction, error) {
 		var v plain
 		err = transcriptStrictDecode(params, &v, true)
 		return SubagentToolActionFetch(v), err
+	case "read_remote":
+		type plain SubagentToolActionReadRemote
+		var v plain
+		err = transcriptStrictDecode(params, &v, true)
+		return SubagentToolActionReadRemote(v), err
 	case "list_profiles":
 		return unit(SubagentToolActionListProfiles{}, "ListProfiles")
 	case "subscribe_github":
@@ -1230,7 +1261,7 @@ func DecodeSubagentToolAction(data []byte) (SubagentToolAction, error) {
 		err = transcriptStrictDecode(params, &v, true)
 		return SubagentToolActionHandback(v), err
 	}
-	return nil, transcriptUnknownVariant(outer.Action, "fetch", "list_profiles", "request_review",
+	return nil, transcriptUnknownVariant(outer.Action, "fetch", "read_remote", "list_profiles", "request_review",
 		"ask_oracle", "override_review", "set_review_baseline", "spawn", "spawn_orchestrator", "list_agents",
 		"list_targets", "send_input", "send_message", "wait_agents", "await_children", "interrupt_agent",
 		"close_agent", "handback")
@@ -1773,17 +1804,17 @@ func (r SubagentMcpRole) ToolNames(oracle bool, orchestratorsEnabled bool) []str
 	var tools []string
 	switch r {
 	case SubagentMcpRoleMessageOnly:
-		tools = []string{"send_message", "fetch"}
+		tools = []string{"send_message", "fetch", "read_remote"}
 	case SubagentMcpRoleFetchOnly:
-		tools = []string{"fetch", "send_message"}
+		tools = []string{"fetch", "read_remote", "send_message"}
 	case SubagentMcpRoleChild:
-		tools = []string{"handback", "fetch", "send_message"}
+		tools = []string{"handback", "fetch", "read_remote", "send_message"}
 	default:
 		tools = []string{"spawn_worker"}
 		if r != SubagentMcpRoleOrchestrator && orchestratorsEnabled {
 			tools = append(tools, "spawn_orchestrator", "list_targets")
 		}
-		tools = append(tools, "list_agents", "send_message", "close", "fetch")
+		tools = append(tools, "list_agents", "send_message", "close", "fetch", "read_remote")
 	}
 	if r == SubagentMcpRoleParent || r == SubagentMcpRoleMessageOnly || r == "" {
 		tools = append(tools, "propose_decision", "append_decision_context", "withdraw_decision")

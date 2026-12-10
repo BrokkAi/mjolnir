@@ -1072,13 +1072,13 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 	mailbox.HandleMouse(leftClick(firstChild.Rect.Min.X, firstChild.Rect.Min.Y))
 	rows = BufferLines(goldenChatBuffer(mailbox, 44, 48))
 	appendTranscriptGoldenState(&output, "both reports expand independently", 44, 48, rows, nil)
-	mailbox.anchor = TranscriptAnchorRow{Entry: 0, Row: 9}
+	mailbox.anchor = TranscriptAnchorRow{Entry: 0, Row: 11}
 	rows = BufferLines(goldenChatBuffer(mailbox, 44, 24))
 	appendTranscriptGoldenState(&output, "mailbox report scrolled before collapse", 44, 24, rows, nil)
 	// Hard-won: d453f1142: delivered-message bodies had no collapse target.
 	clickRenderedText(t, mailbox, rows, "text</script>.")
 	assertMailboxOpen(TranscriptDisclosureIdEvent{StartSeq: 2, Index: 10})
-	if mailbox.anchor != TranscriptAnchor(TranscriptAnchorRow{Entry: 0, Row: 9}) {
+	if mailbox.anchor != TranscriptAnchor(TranscriptAnchorRow{Entry: 0, Row: 11}) {
 		t.Fatalf("anchor %#v", mailbox.anchor)
 	}
 	WithSymbols(core.SymbolSetAscii, func() {
@@ -1093,7 +1093,7 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 		t.Fatalf("anchor %#v", mailbox.anchor)
 	}
 	appendTranscriptGoldenState(&output, "mailbox header scrolled out of view", 44, 14, rows, nil)
-	clickRenderedText(t, mailbox, rows, "verification timed out")
+	clickRenderedText(t, mailbox, rows, "Tests passed")
 	if len(mailbox.expandedDisclosures) != 0 {
 		t.Fatalf("open events %#v", mailbox.expandedDisclosures)
 	}
