@@ -1,7 +1,7 @@
 ---
 title: Images de conteneur personnalisées
 description: Ce qu'une image de conteneur doit fournir pour fonctionner avec n'importe quel environnement d'exécution de conteneurs local ou SSH.
-sourceHash: "830f4c86d1ca"
+sourceHash: "cef989d3a600"
 ---
 
 Par défaut, Mjolnir utilise `ghcr.io/brokkai/mjolnir/session-base:latest` pour les sessions
@@ -63,7 +63,7 @@ signale l'absence du chargeur glibc avant de télécharger une archive inutilisa
 Un `opencode` intégré à l'image doit être OpenCode 2, car chaque session importe ses
 connexions avec `opencode auth import` avant de démarrer.
 
-L'image de session par défaut de Mjolnir intègre `@brokkai/dsh-acp@0.8.2`. Sur une image
+L'image de session par défaut de Mjolnir intègre `@brokkai/dsh-acp@0.8.4`. Sur une image
 personnalisée, Mjolnir réutilise un `dsh-acp` compatible présent dans `PATH` lorsqu'il est disponible ;
 sinon, il installe le paquet npm épinglé dans son cache de harness géré.
 Le paquet contient les binaires de la version et l'environnement d'exécution DSH épinglé, et nécessite
@@ -122,7 +122,7 @@ restent préparés sous `/var/lib/hel/profiles/<session>`. Les workers et profil
 appartiennent à l'utilisateur configuré du conteneur avant que leurs permissions
 ne soient restreintes. Les conteneurs existants conservent l'utilisateur d'image et le HOME enregistrés
 lorsqu'ils sont repris ; Podman exec hérite des deux depuis la configuration du conteneur.
-Docker et Apple Container continuent de s'exécuter sous l'utilisateur configuré de l'image ; sur
+Docker et Apple container continuent de s'exécuter sous l'utilisateur configuré de l'image ; sur
 ces moteurs, cet utilisateur a besoin d'un accès en écriture à `/workspace` et à `/var/lib/hel`.
 
 Les images ont besoin de `chown` et de `stat -c '%u:%g'` (GNU coreutils et BusyBox les
@@ -135,7 +135,7 @@ des couches de l'image.
 
 Rien dans le contrat des conteneurs n'exige l'un ou l'autre, mais l'image de référence intègre
 les deux pour qu'ils soient toujours disponibles. Cela évite de dépendre de l'installation de paquets
-à l'exécution, qui peut être impossible avec l'utilisateur d'image configuré de Docker ou d'Apple Container.
+à l'exécution, qui peut être impossible avec l'utilisateur d'image configuré de Docker ou d'Apple container.
 
 Le Chromium de Playwright a besoin d'un ensemble de bibliothèques partagées X11, GTK et de polices que
 la plupart des images de base omettent. L'image de référence les installe avec

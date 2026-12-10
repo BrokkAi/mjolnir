@@ -1,7 +1,7 @@
 ---
 title: Dépannage
 description: Diagnostiquer la configuration de Mjolnir, l'authentification, le PATH, les touches du terminal, les cibles, l'accès web, les points de contrôle et la récupération.
-sourceHash: "d4ff073e131f"
+sourceHash: "9e0cfff498e0"
 ---
 
 Commencez par le diagnostic de Mjolnir lui-même. Ses vérifications partagent le
@@ -76,9 +76,8 @@ build plus récent ; ne diminuez pas la valeur de `version` à la main.
 Lorsque **Créer une copie de travail isolée** est cochée pour une nouvelle
 session bare, Mjolnir crée un clone indépendant. Les modifications de la source
 n'entrent pas dans ce clone. Si vous vous attendiez à voir des fichiers non
-commités du répertoire choisi, examinez-les à cet endroit :
-
-Examinez la copie de travail choisie sur la cible locale ou distante :
+commités du répertoire choisi, examinez-les à cet endroit, dans la copie de
+travail choisie sur la cible locale ou distante :
 
 ```console
 git -C <project-directory> status --short --untracked-files=all
@@ -193,7 +192,7 @@ relit pas en permanence les fichiers de démarrage du shell. Les sessions bare
 sur cette machine et via SSH ne lancent pas un harness ambiant depuis ce
 chemin : elles utilisent exactement la version gérée par Mjolnir, et les
 harness basés sur Node réutilisent un Node.js compatible de l'hôte. DSH gère
-`@brokkai/dsh-acp@0.8.2` dans son cache de harness et a besoin de Node.js 24.9
+`@brokkai/dsh-acp@0.8.4` dans son cache de harness et a besoin de Node.js 24.9
 ou d'une version plus récente ; Mjolnir fournit un Node.js 24.22.1 géré si
 nécessaire. Un `dsh-acp` compatible déjà présent dans le `PATH` peut être
 réutilisé. Kimi, Grok, Muse et OpenCode téléchargent et vérifient de même leurs
