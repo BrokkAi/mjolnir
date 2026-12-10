@@ -1,7 +1,7 @@
 ---
 title: Limites de sécurité
 description: Comprendre les politiques d'exécution, les identifiants et données copiés, les clones Git réseau, les répertoires attachés et l'authentification de la visionneuse web.
-sourceHash: "a7d9c349e49e"
+sourceHash: "dc5785868e0e"
 ---
 
 Mjolnir donne aux agents de code la capacité d'exécuter des commandes. Son
@@ -632,6 +632,14 @@ avec l'environnement propre au worker, et conserve le dernier mégaoctet de sa
 sortie pour une visionneuse qui s'attache plus tard ; rien de tout cela n'entre
 dans la transcription. Le shell se termine lorsqu'une visionneuse y met fin ou
 que la session s'arrête, et non lorsque la visionneuse se déconnecte.
+
+L'application de bureau située sur l'ordinateur même du démon devient une
+visionneuse connectée sans le code à six chiffres : elle exécute
+`mj daemon endpoint`, qui affiche l'adresse locale du démon et l'identifiant de
+bouclage qu'accepte cette adresse, puis échange cet identifiant contre un cookie
+de visionneuse. L'identifiant de bouclage permet déjà tout ce que peut faire une
+visionneuse : le cookie n'ajoute donc aucun accès. L'application ne conserve que
+le cookie, et uniquement dans son processus principal.
 
 L'interface web personnelle est activée par défaut. `mj daemon status` affiche
 son URL et un code de connexion à six chiffres. Le code est échangé contre un
