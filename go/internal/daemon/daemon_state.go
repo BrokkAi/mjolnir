@@ -137,6 +137,11 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 	}
 	profileCatalog := new(async.OnceLock[*profilecatalog.ProfileCatalog])
 	reviewerRuntime := new(async.OnceLock[*RuntimeState])
+	wakeMailbox := func() {
+		if runtime, ok := reviewerRuntime.Get(); ok && runtime != nil {
+			runtime.mailboxWake.wakeUnchecked()
+		}
+	}
 	reviewHost := spawnNotifying(
 		sessionManager,
 		func(sessionID string) core.ReviewConfig {
@@ -155,10 +160,12 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 		},
 		func() {
 			revisions.publish()
-			if runtime, ok := reviewerRuntime.Get(); ok && runtime != nil {
-				runtime.mailboxWake.wakeUnchecked()
-			}
+			wakeMailbox()
 		},
+		// Startup recovery ending and the host stopping change what the host
+		// admits, which report reconciliation reads, and no projected state:
+		// they must not move the runtime feed's cursor.
+		wakeMailbox,
 		sessionGate,
 		reviewerRuntime,
 	)
