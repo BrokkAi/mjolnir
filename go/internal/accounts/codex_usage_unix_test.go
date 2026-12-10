@@ -559,6 +559,108 @@ printf '%s\n' '{"id":2,"result":{"account":null}}'
 	}
 }
 
+func TestCodexReplacementRechecksConcurrentRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		replace, refused bool
+	}{
+		{"same token refused", false, true},
+		{"replacement refused", true, true},
+		{"replacement subsequently refused", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "auth.json")
+			writeCodexAuth(t, dir, 10*time.Hour, time.Hour)
+			env, log := fakeCodexAppServer(dir, `#!/bin/sh
+starts="$CODEX_USAGE_TEST_LOG.starts"
+started=no
+[ -e "$starts" ] && started=yes
+printf 'start\n' >> "$starts"
+IFS= read -r line
+printf '%s\n' '{"id":1,"result":{}}'
+IFS= read -r line
+IFS= read -r line
+if [ "$started" = yes ]; then
+  printf '%s\n' 'ERROR failed to refresh token while getting account: Failed to refresh token: 403 Forbidden: forbidden' >&2
+  printf '%s\n' '{"id":2,"result":{"account":null}}'
+else
+  printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
+  IFS= read -r line
+  printf '%s\n' '{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":10,"windowDurationMins":300}}}}'
+  IFS= read -r line
+  printf '%s\n' '{"id":4,"result":{"account":null}}'
+fi
+IFS= read -r line
+`)
+			root := managedCodexCacheRoot(dir)
+			var client *CodexUsageClient
+			if _, err := refreshCodexChatGPT(t.Context(), slog.Default(), &client, "test", path, dir, env, &root); err != nil {
+				t.Fatal(err)
+			}
+			if client == nil {
+				t.Fatal("missing cached client")
+			}
+			writeCodexAuth(t, dir, 10*time.Minute, time.Hour)
+			prepare := func(launcher CodexLauncher, ctx context.Context, env map[string]string) (*quotaProgram, error) {
+				done := make(chan error, 1)
+				go func() {
+					guard, err := core.CredentialWriteGuardAcquire(ctx, core.HarnessKindCodex, path)
+					if err != nil {
+						done <- err
+						return
+					}
+					defer guard.Release()
+					data, err := os.ReadFile(path)
+					if err != nil {
+						done <- err
+						return
+					}
+					if tc.replace {
+						data = []byte(strings.Replace(string(data), `"refresh_token":"refresh"`, `"refresh_token":"replacement"`, 1))
+						if err = os.WriteFile(path, data, 0600); err != nil {
+							done <- err
+							return
+						}
+					}
+					if tc.refused {
+						fp, _ := codexRefreshFingerprint(data)
+						refusalRecordFor(core.HarnessKindCodex, path).recordExchange(fp, true, RefusalKindHTTP{403})
+					}
+					done <- nil
+				}()
+				if err := <-done; err != nil {
+					return nil, err
+				}
+				return launcher.prepare(ctx, env)
+			}
+			_, err := refreshCodexChatGPTWithPrepare(t.Context(), slog.Default(), &client, "test", path, dir, env, &root, prepare)
+			if err == nil {
+				t.Fatal("expected refusal")
+			}
+			if client != nil {
+				client.Shutdown(t.Context(), slog.Default())
+			}
+			want := 1
+			if !tc.refused {
+				want = 2
+			}
+			if got := codexStarts(log); got != want {
+				t.Fatalf("starts = %d, want %d", got, want)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fp, _ := codexRefreshFingerprint(data)
+			record := refusalRecordFor(core.HarnessKindCodex, path).refused()
+			if record == nil || fp == nil || record.fingerprint != *fp {
+				t.Fatalf("refusal = %#v, fingerprint = %v", record, fp)
+			}
+		})
+	}
+}
+
 func TestCodexRefreshRefusalSlotAndRetries(t *testing.T) {
 	for _, tc := range []struct {
 		name, message      string

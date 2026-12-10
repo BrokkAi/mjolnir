@@ -1042,6 +1042,10 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 // app-server, rotating a login near its expiry first (the ChatGPT-login arm
 // of Rust's refresh_profile_with_cache_root).
 func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient **CodexUsageClient, profileID, credentialPath, cwd string, environment map[string]string, cacheRoot *string) (CodexUsageReport, error) {
+	return refreshCodexChatGPTWithPrepare(ctx, logger, codexClient, profileID, credentialPath, cwd, environment, cacheRoot, CodexLauncher.prepare)
+}
+
+func refreshCodexChatGPTWithPrepare(ctx context.Context, logger *slog.Logger, codexClient **CodexUsageClient, profileID, credentialPath, cwd string, environment map[string]string, cacheRoot *string, prepare func(CodexLauncher, context.Context, map[string]string) (*quotaProgram, error)) (CodexUsageReport, error) {
 	launcher := CodexLauncherHost
 	// Only tests set a cache root: they run the managed installation's
 	// entrypoint under it directly.
@@ -1058,7 +1062,7 @@ func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient *
 		prepared = (*codexClient).preparedProgram(launcher)
 	}
 	if prepared == nil {
-		program, err := launcher.prepare(ctx, environment)
+		program, err := prepare(launcher, ctx, environment)
 		if err != nil {
 			return CodexUsageReport{}, err
 		}
@@ -1086,27 +1090,7 @@ func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient *
 	// would only repeat the failure, so the next poll tries again instead.
 	var failedRotation *string
 	rec := refusalRecordFor(core.HarnessKindCodex, credentialPath)
-	seen := rec.version()
-	login, readErr := os.ReadFile(credentialPath)
-	if readErr != nil || len(login) > core.MaxCredentialBytes {
-		login = nil
-	}
-	var spent *uint64
-	var refused *slotRefusal
-	fingerprint, parsed := codexRefreshFingerprint(login)
-	switch {
-	case errors.Is(readErr, fs.ErrNotExist):
-		// A login confirmed missing is a sign-out: the record ends with it.
-		rec.endRecordOnSignOut(seen)
-	case parsed:
-		spent = fingerprint
-		refused = rec.observe(seen, spent)
-	default:
-		// A read that failed, or a document that does not parse, says
-		// nothing about whether the refused token is still stored: the
-		// record stays.
-		refused = rec.refused()
-	}
+	login, spent, refused := readCodexRefusal(rec, credentialPath)
 	decision := codexLoginDecision(login, spent, refused.fingerprintOf())
 	if spent != nil && refused != nil && *spent == refused.fingerprint {
 		reason := refused.kind.describe()
@@ -1142,7 +1126,7 @@ func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient *
 					prepared = nil
 					credentialGuard.Release()
 					credentialGuard = nil
-					program, err := launcher.prepare(ctx, environment)
+					program, err := prepare(launcher, ctx, environment)
 					if err != nil {
 						return CodexUsageReport{}, err
 					}
@@ -1150,6 +1134,11 @@ func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient *
 					credentialGuard, err = core.CredentialWriteGuardAcquire(ctx, core.HarnessKindCodex, credentialPath)
 					if err != nil {
 						return CodexUsageReport{}, err
+					}
+					_, spent, refused = readCodexRefusal(rec, credentialPath)
+					if spent != nil && refused != nil && *spent == refused.fingerprint {
+						reason := refused.kind.describe()
+						failedRotation = &reason
 					}
 				}
 			}
@@ -1174,6 +1163,22 @@ func refreshCodexChatGPT(ctx context.Context, logger *slog.Logger, codexClient *
 		return CodexUsageReport{}, errors.New(status.Reason)
 	}
 	panic(fmt.Sprintf("unknown Codex usage status %T", status))
+}
+
+func readCodexRefusal(rec *refusalRecord, path string) ([]byte, *uint64, *slotRefusal) {
+	seen := rec.version()
+	login, err := os.ReadFile(path)
+	if err != nil || len(login) > core.MaxCredentialBytes {
+		login = nil
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		rec.endRecordOnSignOut(seen)
+		return nil, nil, nil
+	}
+	if fingerprint, ok := codexRefreshFingerprint(login); ok {
+		return login, fingerprint, rec.observe(seen, fingerprint)
+	}
+	return login, nil, rec.refused()
 }
 
 func codexRefreshFingerprint(login []byte) (*uint64, bool) {

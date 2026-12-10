@@ -272,7 +272,6 @@ func classifyRefreshAnswer(status int, body string) refreshAnswer {
 	}
 	if json.Valid([]byte(body)) {
 		var values []string
-		var invalidRequest bool
 		var collect func(json.RawMessage)
 		collect = func(raw json.RawMessage) {
 			var fields map[string]json.RawMessage
@@ -287,25 +286,39 @@ func classifyRefreshAnswer(status int, body string) refreshAnswer {
 				var s string
 				if json.Unmarshal(value, &s) == nil {
 					values = append(values, s)
-					invalidRequest = invalidRequest || (name == "error" && s == "invalid_request")
 				} else if name == "error" {
 					collect(value)
 				}
 			}
 		}
 		collect(json.RawMessage(body))
-		if invalidRequest {
-			return refreshAnswer{verdict: refreshVerdictRetry}
-		}
 		body = strings.Join(values, "\n")
 	}
 	words := refreshAnswerWords(body)
-	for _, code := range oauthClientErrorCodes {
-		if slices.Contains(words, code) {
-			return refreshAnswer{verdict: refreshVerdictClientRejected, code: code}
+	var grant, client *refreshAnswer
+	var retry, invalidRequest bool
+	for _, word := range words {
+		answer, recognized := classifyOAuthCode(word)
+		if !recognized {
+			continue
+		}
+		switch answer.verdict {
+		case refreshVerdictRetry:
+			retry = true
+			invalidRequest = invalidRequest || word == "invalid_request"
+		case refreshVerdictClientRejected:
+			client = &answer
+		case refreshVerdictRefused:
+			grant = &answer
 		}
 	}
-	if transient(words) {
+	if invalidRequest {
+		return refreshAnswer{verdict: refreshVerdictRetry}
+	}
+	if client != nil {
+		return *client
+	}
+	if retry || transient(words) {
 		return refreshAnswer{verdict: refreshVerdictRetry}
 	}
 	sentences := refreshAnswerSentences(body)
@@ -313,10 +326,8 @@ func classifyRefreshAnswer(status int, body string) refreshAnswer {
 		return refreshAnswer{verdict: refreshVerdictClientRejected}
 	}
 	if status == 400 || status == 401 || status == 403 {
-		for _, code := range oauthGrantErrorCodes {
-			if slices.Contains(words, code) {
-				return refreshAnswer{verdict: refreshVerdictRefused, code: code}
-			}
+		if grant != nil {
+			return *grant
 		}
 		for _, word := range words {
 			if grantErrorCode(word) {
@@ -336,10 +347,24 @@ func classifyRefreshAnswer(status int, body string) refreshAnswer {
 	return refreshAnswer{verdict: refreshVerdictRetry}
 }
 
+// Every recognized OAuth code is interpreted alike in every error field.
+func classifyOAuthCode(code string) (refreshAnswer, bool) {
+	switch {
+	case code == "invalid_request" || slices.Contains(oauthTransientErrorCodes, code):
+		return refreshAnswer{verdict: refreshVerdictRetry}, true
+	case slices.Contains(oauthClientErrorCodes, code):
+		return refreshAnswer{verdict: refreshVerdictClientRejected, code: code}, true
+	case slices.Contains(oauthGrantErrorCodes, code):
+		return refreshAnswer{verdict: refreshVerdictRefused, code: code}, true
+	default:
+		return refreshAnswer{}, false
+	}
+}
+
 // transient: a transient OAuth code, word or phrase.
 func transient(words []string) bool {
 	for index, word := range words {
-		if slices.Contains(oauthTransientErrorCodes, word) || slices.Contains(transientWords, word) {
+		if slices.Contains(transientWords, word) {
 			return true
 		}
 		for _, phrase := range transientPhrases {
