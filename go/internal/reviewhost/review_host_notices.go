@@ -122,7 +122,13 @@ func (s *HostState) Publish(sessionID string) {
 		}
 	}
 	changed := s.Shared.updateViews(sessionID, next)
-	if changed && s.Shared.Changed != nil {
+	if changed {
+		s.notifyChanged()
+	}
+}
+
+func (s *HostState) notifyChanged() {
+	if s != nil && s.Shared != nil && s.Shared.Changed != nil {
 		s.Shared.Changed()
 	}
 }

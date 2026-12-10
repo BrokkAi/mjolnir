@@ -84,7 +84,7 @@ func DeliverReviewVerdict(sessionID, reviewID string, state *core.TurnReviewStat
 		return deliverReviewVerdictWith(conn, sessionID, reviewID, state, resolution, events)
 	})
 	if err == nil {
-		NotifyMailboxOutboxChanged()
+		NotifyMailboxTargetChanged(sessionID)
 		if result.changed {
 			decisionCardsWriteRevision.Add(1)
 		}
@@ -173,7 +173,7 @@ func CommitSupervisorCheckin(sessionID string, state *core.TurnReviewState) ([]s
 		return commitSupervisorCheckinWith(conn, sessionID, state)
 	})
 	if err == nil && len(roots) > 0 {
-		NotifyMailboxOutboxChanged()
+		NotifyMailboxTargetChanged(sessionID)
 	}
 	return roots, err
 }
