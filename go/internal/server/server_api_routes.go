@@ -37,7 +37,7 @@ import (
 //	/viewer/sessions/{session_id}/terminal => POST attach_session_terminal [require_session]
 //	/viewer/sessions/{session_id}/terminal/{terminal_id}/input => POST session_terminal_input [require_session]
 //	/viewer/sessions/{session_id}/terminal/{terminal_id} => DELETE end_session_terminal [require_session]
-//	/viewer/audio/transcription-available => GET transcription_available [require_session]
+//	/viewer/audio/transcription-status => GET transcription_status [require_session]
 //	/viewer/audio/transcribe => POST transcribe_audio [require_session, named_body_limit(25 * 1024 * 1024)]
 //	/push/key => GET push_key
 //	/push/status => GET push_device_status
@@ -153,7 +153,7 @@ func router(state *serverState) *Router {
 		Route(post, "/viewer/sessions/{session_id}/terminal", attachSessionTerminal).
 		Route(post, "/viewer/sessions/{session_id}/terminal/{terminal_id}/input", sessionTerminalInput).
 		Route(delete, "/viewer/sessions/{session_id}/terminal/{terminal_id}", endSessionTerminal).
-		Route(get, "/viewer/audio/transcription-available", transcriptionAvailable).
+		Route(get, "/viewer/audio/transcription-status", transcriptionStatus).
 		// The same documented upload limit as the terminal's route.
 		Route(post, "/viewer/audio/transcribe", transcribeAudio, namedBodyLimit(25*1024*1024)).
 		RouteLayer(requireSession)

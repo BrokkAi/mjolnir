@@ -104,10 +104,12 @@ the session's workspace.
 **Dictation.** The microphone button in the composer records what you say;
 press it again and the text is inserted where the cursor is. `Ctrl`/`⌘`
 `Shift` `M` does the same from the keyboard, and the **×** beside the timer
-throws the recording away. The daemon transcribes through a Codex profile
-signed in with a ChatGPT account, so one has to be signed in on the daemon's
-machine; nothing else needs installing. See [Security](/security/) for where
-the audio goes.
+throws the recording away. The daemon transcribes with a Codex profile's
+ChatGPT login or OpenAI API key when it has one, and otherwise with a speech
+engine on its own machine, which the first dictation downloads (about 250 MB);
+the composer says so while it waits. See
+[What transcribes](/terminal-surface/#what-transcribes), and
+[Security](/security/) for where the audio goes.
 
 **Side panel.** Four tabs describe the session you are looking at:
 

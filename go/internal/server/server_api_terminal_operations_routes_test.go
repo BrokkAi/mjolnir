@@ -90,9 +90,9 @@ func (b *terminalRecorder) TerminalWaitCreateSession(ctx context.Context, sessio
 	return nil
 }
 
-func (b *terminalRecorder) TerminalTranscriptionAvailable(ctx context.Context, preferredProfile string) (bool, error) {
-	b.note("transcription_available(%s)", preferredProfile)
-	return true, nil
+func (b *terminalRecorder) TerminalTranscriptionStatus(ctx context.Context, preferredProfile string) (client.TranscriptionStatus, error) {
+	b.note("transcription_status(%s)", preferredProfile)
+	return client.TranscriptionStatus{Backend: client.TranscriptionBackendLocal, LocalEngine: client.LocalSpeechEngineMissing, DownloadBytes: 250079187}, nil
 }
 
 func (b *terminalRecorder) TerminalTranscribeAudio(ctx context.Context, preferredProfile string, audio []byte) (string, error) {
@@ -126,7 +126,7 @@ func TestTerminalRoutesPassTheirPathArgumentsToTheOperationTheyNameAndMapAnIdent
 		{"POST", "/sessions/session-1/lifecycle/destroy-stopped", "", 204, "", "destroy_stopped_session(session-1)"},
 		{"POST", "/sessions/session-1/lifecycle/force-destroy", "", 204, "", "force_destroy_session(session-1)"},
 		{"POST", "/sessions/session-1/create/wait", "", 204, "", "wait_create_session(session-1)"},
-		{"GET", "/audio/transcription-available?preferred_profile=codex", "", 200, "true", "transcription_available(codex)"},
+		{"GET", "/audio/transcription-available?preferred_profile=codex", "", 200, "true", "transcription_status(codex)"},
 		{"POST", "/audio/transcribe?preferred_profile=codex", audio, 200, `{"text":"heard"}`, fmt.Sprintf("transcribe_audio(codex,%d)", len(audio))},
 	} {
 		before := recorded.calls.Len()
@@ -207,7 +207,7 @@ func TestViewerOnlyRoutesAnswerACookieAndRefuseTheAPITokenAndTheLoopbackCredenti
 		call               string
 	}{
 		{"GET", "/viewer/web-access", "", `{"Ready":{"viewer_url":"https://forge.example.ts.net:3765","viewer_code":"123456","qr_login_url":"https://forge.example.ts.net:3765/auth/login?token=secret","fallback_reason":null,"certificate_sha256":null}}`, "web_access"},
-		{"GET", "/viewer/audio/transcription-available?preferred_profile=codex", "", "true", "transcription_available(codex)"},
+		{"GET", "/viewer/audio/transcription-status?preferred_profile=codex", "", `{"backend":"local","local_engine":"missing","download_bytes":250079187,"reason":""}`, "transcription_status(codex)"},
 		{"POST", "/viewer/audio/transcribe?preferred_profile=codex", audio, `{"text":"heard"}`, fmt.Sprintf("transcribe_audio(codex,%d)", len(audio))},
 		{"POST", "/viewer/sessions/session-1/terminal", `{"cols":120,"rows":40}`, "", "attach_session_terminal(session-1,120x40,new)"},
 		{"POST", "/viewer/sessions/session-1/terminal", `{"cols":120,"rows":40,"terminal_id":"abc123","after":4096}`, "", "attach_session_terminal(session-1,120x40,abc123@4096)"},

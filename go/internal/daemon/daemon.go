@@ -291,6 +291,8 @@ type RuntimeState struct {
 	// sessionTerminals is the input connections of the session terminals
 	// viewers are attached to (daemon_session_terminal.go).
 	sessionTerminals async.Mutex[map[string]*sessionTerminalLink]
+	// The local speech engine installation dictation may be waiting on.
+	speech speechInstaller
 	// Resume ownership can precede its durable workspace assignment.
 	workspaceResumeAdmission async.Mutex[map[string]*async.RwLock[struct{}]]
 	// Work waiting for one session's harness to become ready: the prompts a

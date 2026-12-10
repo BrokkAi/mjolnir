@@ -57,7 +57,7 @@ func (b *profileBackend) recordedPreferredProfiles() []profileBackendPreferredPr
 	return append([]profileBackendPreferredProfile(nil), b.preferredProfiles...)
 }
 
-func (b *profileBackend) TerminalTranscriptionAvailable(ctx context.Context, preferredProfile string) (bool, error) {
+func (b *profileBackend) TerminalTranscriptionStatus(ctx context.Context, preferredProfile string) (client.TranscriptionStatus, error) {
 	panic("not implemented")
 }
 

@@ -1,5 +1,9 @@
 // Dictation: record from the microphone, and have the daemon transcribe it.
 //
+// The daemon transcribes with the first of three things it has: a Codex
+// profile's ChatGPT login, a Codex profile's OpenAI API key, or a speech
+// engine it downloads once and runs on its own machine.
+//
 // The browser records with MediaRecorder in whatever container it prefers
 // (WebM in Chromium, MP4 in Safari). The daemon's transcription takes the
 // format the terminal's recorder writes, 16 kHz mono 16-bit PCM in a WAV file,
@@ -8,7 +12,8 @@
 // never leaves the page.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError, getTranscriptionAvailable, transcribeAudio } from '../../api/client';
+import { ApiError, getTranscriptionStatus, transcribeAudio } from '../../api/client';
+import type { TranscriptionStatus } from '../../api/types';
 import { describeError } from './format';
 
 const SAMPLE_RATE = 16_000;
@@ -125,12 +130,26 @@ function transcriptionFailure(error: unknown): string {
   return `Could not transcribe the recording: ${describeError(error)}`;
 }
 
+/**
+ * What to tell the person while the daemon's local speech engine is not
+ * installed yet: their first dictation waits for its download.
+ */
+function firstUseNotice(status: TranscriptionStatus): string | null {
+  if (status.backend !== 'local' || status.local_engine === 'installed') return null;
+  const megabytes = Math.round(status.download_bytes / 1_000_000);
+  return status.local_engine === 'installing'
+    ? `The daemon is downloading its speech model (about ${megabytes} MB). This dictation is transcribed when that finishes.`
+    : `The first dictation downloads a speech model to the daemon's machine (about ${megabytes} MB, once). This one is transcribed when that finishes.`;
+}
+
 export type DictationPhase = 'idle' | 'starting' | 'recording' | 'transcribing';
 
 export interface Dictation {
   phase: DictationPhase;
   /** Whole seconds recorded so far. */
   seconds: number;
+  /** Something the person should know while this dictation runs, which is not a failure. */
+  notice: string | null;
   /** Start recording, or stop and transcribe what was recorded. */
   toggle: () => void;
   /** Stop recording and drop it. */
@@ -147,6 +166,7 @@ export const DICTATE_EVENT = 'mj-dictate';
 export function useDictation(sessionId: string, profileId: string, onText: (text: string) => void, onError: (message: string) => void): Dictation {
   const [phase, setPhase] = useState<DictationPhase>('idle');
   const [seconds, setSeconds] = useState(0);
+  const [notice, setNotice] = useState<string | null>(null);
   // The phase as the callbacks below see it: two clicks in one frame must not
   // both start a recording.
   const current = useRef<DictationPhase>('idle');
@@ -155,6 +175,8 @@ export function useDictation(sessionId: string, profileId: string, onText: (text
   const move = useCallback((next: DictationPhase) => {
     current.current = next;
     setPhase(next);
+    // A notice describes the dictation in progress and ends with it.
+    if (next === 'idle') setNotice(null);
   }, []);
 
   const finish = useCallback(async () => {
@@ -186,18 +208,20 @@ export function useDictation(sessionId: string, profileId: string, onText: (text
     try {
       // Asked before the microphone is opened, so a daemon that cannot
       // transcribe says so before anything is recorded.
-      let available: boolean;
+      let status: TranscriptionStatus;
       try {
-        available = await getTranscriptionAvailable(profileId, controller.signal);
+        status = await getTranscriptionStatus(profileId, controller.signal);
       } catch (error) {
         if (!controller.signal.aborted) onError(transcriptionFailure(error));
         return;
       }
       if (controller.signal.aborted) return;
-      if (!available) {
-        onError('Dictation needs a ChatGPT login on the daemon: it transcribes through a signed-in Codex profile. Sign in to one under Settings, then try again.');
+      if (status.backend === 'none') {
+        // The daemon's reason names all three things it looked for.
+        onError(`Dictation is unavailable: ${status.reason}.`);
         return;
       }
+      setNotice(firstUseNotice(status));
       let started: Recording;
       try {
         started = await startRecording();
@@ -258,5 +282,5 @@ export function useDictation(sessionId: string, profileId: string, onText: (text
   // open for a composer that is gone.
   useEffect(() => discard, [discard, sessionId]);
 
-  return { phase, seconds, toggle, discard };
+  return { phase, seconds, notice, toggle, discard };
 }
