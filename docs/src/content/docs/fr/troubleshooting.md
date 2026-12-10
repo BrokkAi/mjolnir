@@ -88,7 +88,7 @@ Pour un clone adossé au réseau, commitez le travail, faites-en un push et
 choisissez la branche qui le contient ; par défaut, c'est la branche par défaut
 du dépôt distant. Pour travailler directement dans le répertoire choisi avec
 ses modifications actuelles, décochez **Créer une copie de travail isolée** au
-récapitulatif final. Consultez [Cibles](/fr/targets/#bare-runtimes)
+récapitulatif final. Consultez [Cibles](/fr/targets/#environnements-dexécution-bare)
 et [Espaces de travail et bundles](/fr/workspaces-bundles/).
 
 ## Un profil de harness n'est pas authentifié
@@ -228,7 +228,7 @@ chose entre votre clavier et Mjolnir l'intercepte :
 
 Un simple `?` ouvre toujours l'aide lorsque le focus est hors du volet Prompt,
 indépendamment du préfixe. Consultez [Interface du
-terminal](/fr/terminal-surface/#prefix-key) pour la table complète des touches
+terminal](/fr/terminal-surface/#touche-préfixe) pour la table complète des touches
 par défaut et la [Référence de configuration](/fr/configuration/#keys-keys)
 pour réaffecter le préfixe.
 
@@ -468,7 +468,7 @@ mj destroy --session <old-id>
 
 La destruction indexe la conversation dans l'index de l'historique avant de
 supprimer les ressources de la session en échec. Consultez
-[Ce qui survit à un échec](/fr/durability/#what-survives-a-failure) pour les
+[Ce qui survit à un échec](/fr/durability/#ce-qui-survit-à-une-défaillance) pour les
 garanties qui l'entourent.
 
 ## Notifications et Web Push
@@ -493,7 +493,7 @@ le moteur vocal propre au démon qui transcrit, et la première dictée attend l
 téléchargement d'environ 250 MB depuis GitHub : un téléchargement en échec est
 signalé et la dictée suivante réessaie. Ce moteur a besoin de la bibliothèque
 standard C++ (`libstdc++`) sur un hôte de démon Linux. Consultez
-[Dictée vocale](/fr/terminal-surface/#voice-dictation).
+[Dictée vocale](/fr/terminal-surface/#dictée-vocale).
 
 ## Quel build s'exécute
 
@@ -520,7 +520,7 @@ bogue doit donc nommer les deux.
 
 Les versions jusqu'à 3.1.0 étaient compilées à partir du code source Rust
 d'origine de Mjolnir ; consultez
-[Passer d'une version Rust](/fr/install/#moving-from-a-rust-release).
+[Passer d'une version Rust](/fr/install/#passer-dune-version-rust).
 
 ## Recueillir des diagnostics utiles
 

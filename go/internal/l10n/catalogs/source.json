@@ -19,6 +19,13 @@
         ]
       }
     },
+    "age": {
+      "unknown": {
+        "in": [
+          "internal/tui/render_sessions.go"
+        ]
+      }
+    },
     "current workspace": {
       "Current": {
         "in": [
@@ -37,6 +44,13 @@
       "unattached": {
         "in": [
           "internal/tui/workspaces.go"
+        ]
+      }
+    },
+    "initial of the Sessions pane": {
+      "S": {
+        "in": [
+          "internal/tui/render_sessions.go"
         ]
       }
     },
@@ -180,6 +194,40 @@
       "Suspended": {
         "in": [
           "internal/tui/resume.go"
+        ]
+      }
+    },
+    "session filter": {
+      "blocked": {
+        "in": [
+          "internal/tui/lib.go"
+        ]
+      },
+      "done": {
+        "in": [
+          "internal/tui/lib.go"
+        ]
+      },
+      "idle": {
+        "in": [
+          "internal/tui/lib.go"
+        ]
+      },
+      "not idle": {
+        "in": [
+          "internal/tui/lib.go"
+        ]
+      },
+      "working": {
+        "in": [
+          "internal/tui/lib.go"
+        ]
+      }
+    },
+    "short age": {
+      "now": {
+        "in": [
+          "internal/tui/render_sessions.go"
         ]
       }
     },
@@ -454,6 +502,18 @@
       ],
       "other": "%d files"
     },
+    "%d hidden": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ],
+      "other": "%d hidden"
+    },
+    "%d hidden · %s": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ],
+      "other": "%d hidden · %s"
+    },
     "%d hour ago": {
       "in": [
         "internal/tui/resume.go"
@@ -494,8 +554,20 @@
         "internal/tui/resume.go"
       ]
     },
+    "%d open": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ],
+      "other": "%d open"
+    },
+    "%d sess": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
     "%d session": {
       "in": [
+        "internal/tui/render_sessions.go",
         "internal/tui/workspaces.go"
       ],
       "other": "%d sessions"
@@ -510,6 +582,12 @@
         "internal/tui/dialogs_render.go"
       ],
       "other": "%d sub-agents have turns running."
+    },
+    "%d subagent": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ],
+      "other": "%d subagents"
     },
     "%d unreported": {
       "in": [
@@ -541,6 +619,11 @@
       ],
       "other": "%d. %s (%d items)"
     },
+    "%dd": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
     "%dd ago": {
       "in": [
         "internal/tui/decision_cards.go"
@@ -554,7 +637,8 @@
     },
     "%dh": {
       "in": [
-        "internal/tui/render_quotas.go"
+        "internal/tui/render_quotas.go",
+        "internal/tui/render_sessions.go"
       ]
     },
     "%dh ago": {
@@ -571,6 +655,7 @@
     "%dm": {
       "in": [
         "internal/tui/render_quotas.go",
+        "internal/tui/render_sessions.go",
         "internal/tui/session_cpu_report.go"
       ]
     },
@@ -582,6 +667,7 @@
     },
     "%ds": {
       "in": [
+        "internal/tui/render_sessions.go",
         "internal/tui/session_cpu_report.go"
       ]
     },
@@ -609,6 +695,11 @@
     "%s (stale)": {
       "in": [
         "internal/tui/render_quotas.go"
+      ]
+    },
+    "%s (unavailable)": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "%s (unconfigured)": {
@@ -654,6 +745,26 @@
     "%s is unavailable: %s.": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "%s quits": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
+    "%s stopped: %s": {
+      "in": [
+        "internal/tui/dashboard_sessions.go"
+      ]
+    },
+    "%s then Delete session removes it for good.": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
+    "%s to cancel %s": {
+      "in": [
+        "internal/tui/combined.go"
       ]
     },
     "%s tok": {
@@ -819,6 +930,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "Attention: %d": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
     "BANK": {
       "in": [
         "internal/tui/render_quotas.go"
@@ -838,6 +954,11 @@
     "Branch %s tracks missing remote %s.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Bringing your conversation into focus": {
+      "in": [
+        "internal/tui/combined.go"
       ]
     },
     "CPU": {
@@ -943,6 +1064,11 @@
     "Checked creates a clean, separate checkout. Unchecked uses the original directory with its current files.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Checking quota": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "Checking workspace…": {
@@ -1071,6 +1197,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Connecting": {
+      "in": [
+        "internal/tui/lib.go"
+      ]
+    },
     "Container": {
       "in": [
         "internal/tui/palette.go"
@@ -1116,8 +1247,14 @@
         "internal/tui/workspaces.go"
       ]
     },
+    "Conversation": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "Conversation search failed: %s": {
       "in": [
+        "internal/tui/dashboard_sessions.go",
         "internal/tui/resume.go"
       ]
     },
@@ -1148,6 +1285,12 @@
       "in": [
         "internal/tui/notifications_pane.go"
       ]
+    },
+    "Could not interrupt %d of %d turn; %s: %s": {
+      "in": [
+        "internal/tui/dashboard_sessions.go"
+      ],
+      "other": "Could not interrupt %d of %d turns; %s: %s"
     },
     "Could not list suspended sessions: %s": {
       "in": [
@@ -1199,6 +1342,16 @@
         "internal/tui/workspaces.go"
       ]
     },
+    "Create a session to start building.": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
+    "Create a session, or find an existing one, from the buttons above.": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "Create a session, or find an existing one, from the buttons at the left.": {
       "in": [
         "internal/tui/priority_view.go"
@@ -1207,6 +1360,11 @@
     "Create isolated checkout": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Create new work or open a session.": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "Create session": {
@@ -1222,6 +1380,11 @@
     "Current profile ID: %s": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Current stage: %s": {
+      "in": [
+        "internal/tui/combined.go"
       ]
     },
     "Current target ID: %s": {
@@ -1252,6 +1415,11 @@
     "Delete %s?\n\n%s\nResumable histories are preserved.\n%s\nRemove this workspace after all sessions are suspended.": {
       "in": [
         "internal/tui/workspaces.go"
+      ]
+    },
+    "Delete session in the command palette removes it for good.": {
+      "in": [
+        "internal/tui/combined.go"
       ]
     },
     "Delete workspace": {
@@ -1287,6 +1455,11 @@
     "Destroy session…": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Destroying": {
+      "in": [
+        "internal/tui/lib.go"
       ]
     },
     "Destroy…": {
@@ -1351,6 +1524,11 @@
         "internal/tui/palette.go"
       ]
     },
+    "Disk full": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
     "Disks": {
       "in": [
         "internal/tui/render_capacity.go"
@@ -1413,6 +1591,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Elapsed: %s · Profile: %s": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "Enlarge this pane to answer here, or use Go to Session.": {
       "in": [
         "internal/tui/priority_cards.go"
@@ -1426,6 +1609,21 @@
     "Enter creates the workspace · Esc returns to the list": {
       "in": [
         "internal/tui/workspaces.go"
+      ]
+    },
+    "Enter for repair details": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
+    "Enter for repair details · %s settings": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
+    "Enter in Sessions opens its transcript or recovers it on a fresh target.": {
+      "in": [
+        "internal/tui/combined.go"
       ]
     },
     "Enter opens the selected workspace · Tab moves between controls": {
@@ -1448,9 +1646,19 @@
         "internal/tui/dialogs.go"
       ]
     },
+    "Error": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
     "Error: %s": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Esc cancels": {
+      "in": [
+        "internal/tui/combined.go"
       ]
     },
     "Est $": {
@@ -1639,6 +1847,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "Importing": {
+      "in": [
+        "internal/tui/lib.go"
+      ]
+    },
     "Importing session · progress %d/%s": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -1750,6 +1963,16 @@
         "internal/tui/resume.go"
       ]
     },
+    "Launch": {
+      "in": [
+        "internal/tui/lib.go"
+      ]
+    },
+    "Launch %s": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
     "Leave this terminal client; the daemon and its sessions keep running.": {
       "in": [
         "internal/tui/actions.go"
@@ -1850,6 +2073,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Marked this workspace read; questions and failures stay flagged.": {
+      "in": [
+        "internal/tui/dashboard_sessions.go"
+      ]
+    },
     "Mjolnir never destroys a harness's own session.": {
       "in": [
         "internal/tui/resume.go"
@@ -1910,9 +2138,19 @@
         "internal/tui/palette.go"
       ]
     },
+    "Moving": {
+      "in": [
+        "internal/tui/lib.go"
+      ]
+    },
     "Native agents are owned by their parent session": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Needs config repair": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "New login shells will pick up the PATH change.": {
@@ -1986,6 +2224,16 @@
         "internal/tui/resume.go"
       ]
     },
+    "No conversation open": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
+    "No conversation open.": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "No decisions or questions are waiting": {
       "in": [
         "internal/tui/priority_view.go"
@@ -2006,8 +2254,14 @@
         "internal/tui/resume.go"
       ]
     },
+    "No live session": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "No live session in this workspace.": {
       "in": [
+        "internal/tui/combined.go",
         "internal/tui/priority_view.go"
       ]
     },
@@ -2041,6 +2295,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "No messages yet": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
     "No progress for %ds; the filesystem may be stalled.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -2051,6 +2310,16 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "No sessions match · Esc clears the filter": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
+    "No sessions yet": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
     "No suspended sessions": {
       "in": [
         "internal/tui/resume.go"
@@ -2059,6 +2328,11 @@
     "No targets configured.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "No unread sessions in this workspace.": {
+      "in": [
+        "internal/tui/dashboard_sessions.go"
       ]
     },
     "No visible listener was found. It may have exited, or your account may not have permission to inspect it. Retry or use another port.": {
@@ -2101,6 +2375,16 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Nothing is running any more.": {
+      "in": [
+        "internal/tui/dashboard_sessions.go"
+      ]
+    },
+    "Nothing is waiting for you.": {
+      "in": [
+        "internal/tui/dashboard_sessions.go"
+      ]
+    },
     "Nothing needs you": {
       "in": [
         "internal/tui/priority_view.go"
@@ -2109,6 +2393,11 @@
     "Nothing to cancel": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Offline": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "One other update needs you; choose Activity (%s) to see them.": {
@@ -2202,6 +2491,21 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Opening session": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
+    "Operation failed: %s": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
+    "Operation: %s": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "Option %d chosen — Enter or Confirm sends it; Alt+%d clears.": {
       "in": [
         "internal/tui/decision_cards.go"
@@ -2215,6 +2519,11 @@
     "Other viewers and dashboards using that server will be disconnected. Mjolnir will request a graceful stop, then retry this port.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Outside filter": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "PROFILE": {
@@ -2242,6 +2551,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Parked": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
     "Permanently destroy this session, its environment, and its recovery archive?": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -2264,7 +2578,18 @@
     },
     "Press %s to create a session or %s to find one.": {
       "in": [
+        "internal/tui/combined.go",
         "internal/tui/priority_view.go"
+      ]
+    },
+    "Press Enter for recovery, or select another session.": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
+    "Press Tab for Sessions, then Enter on the one to open.": {
+      "in": [
+        "internal/tui/combined.go"
       ]
     },
     "Previous card": {
@@ -2299,7 +2624,8 @@
     },
     "Priority": {
       "in": [
-        "internal/tui/actions.go"
+        "internal/tui/actions.go",
+        "internal/tui/render_sessions.go"
       ]
     },
     "Priority (%d)": {
@@ -2347,6 +2673,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Projects are not grouped in priority order; see Settings → Advanced.": {
+      "in": [
+        "internal/tui/dashboard_sessions.go"
+      ]
+    },
     "Prompts that failed with the previous launch are not resent.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -2370,6 +2701,16 @@
     "Put the keyboard on the workspace tabs.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Q%d": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
+    "Question": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "Queued work was selected for discard.": {
@@ -2447,6 +2788,16 @@
     "Recovering draft · Esc closes this dialog": {
       "in": [
         "internal/tui/workspaces.go"
+      ]
+    },
+    "Recovery copy %s old": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
+    "Recovery unavailable": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "Refresh": {
@@ -2679,6 +3030,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Resuming": {
+      "in": [
+        "internal/tui/lib.go"
+      ]
+    },
     "Resuming will start from a fresh checkout with your conversation history intact.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -2723,6 +3079,11 @@
     "Review check-in (round %d)": {
       "in": [
         "internal/tui/priority_cards.go"
+      ]
+    },
+    "Reviewer question": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "Reviewers · %s": {
@@ -2848,6 +3209,7 @@
     },
     "Searching conversations…": {
       "in": [
+        "internal/tui/render_sessions.go",
         "internal/tui/resume.go"
       ]
     },
@@ -2859,6 +3221,16 @@
     "Select a draft to recover or discard · Esc returns to the list": {
       "in": [
         "internal/tui/workspaces.go"
+      ]
+    },
+    "Select a session to open its conversation.": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
+    "Select another session to keep working.": {
+      "in": [
+        "internal/tui/combined.go"
       ]
     },
     "Select the card above the selected one in Priority.": {
@@ -2932,6 +3304,12 @@
         "internal/tui/priority_cards.go"
       ]
     },
+    "Sent an interrupt to %d turn.": {
+      "in": [
+        "internal/tui/dashboard_sessions.go"
+      ],
+      "other": "Sent an interrupt to %d turns."
+    },
     "Sent — waiting for the card to clear.": {
       "in": [
         "internal/tui/decision_cards.go"
@@ -2947,9 +3325,19 @@
         "internal/tui/actions.go"
       ]
     },
+    "Session failed": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "Session name cannot be empty.": {
       "in": [
         "internal/tui/dialogs.go"
+      ]
+    },
+    "Session stopped": {
+      "in": [
+        "internal/tui/combined.go"
       ]
     },
     "Session: %s": {
@@ -2960,7 +3348,13 @@
     "Sessions": {
       "in": [
         "internal/tui/actions.go",
+        "internal/tui/render_sessions.go",
         "internal/tui/resume.go"
+      ]
+    },
+    "Sessions [%s%d]": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "Sessions pane": {
@@ -3085,6 +3479,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Status": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "Stop and retry": {
       "in": [
         "internal/tui/dialogs.go"
@@ -3128,6 +3527,16 @@
     "Stop this Mjolnir server?": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Stopping": {
+      "in": [
+        "internal/tui/lib.go"
+      ]
+    },
+    "Sub-agent question": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "Sub-agents": {
@@ -3190,6 +3599,11 @@
     "Suspended — resume to answer": {
       "in": [
         "internal/tui/priority_cards.go"
+      ]
+    },
+    "Suspending": {
+      "in": [
+        "internal/tui/lib.go"
       ]
     },
     "Suspending ends that turn, saves a recovery copy, and frees the target.": {
@@ -3334,6 +3748,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The cancel key to cancel %s": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "The configured source does not contain checkpoint base %s.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -3389,6 +3808,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The session's target failed, so there is no conversation to open.": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "The spinner preference is being saved": {
       "in": [
         "internal/tui/actions.go"
@@ -3429,6 +3853,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "This operation is at its commit boundary.": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "This session and %d sub-agent have turns running.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -3453,6 +3882,11 @@
     "This session's turn is running.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "This transition is owned by the daemon; select another session.": {
+      "in": [
+        "internal/tui/combined.go"
       ]
     },
     "This workspace has no detached drafts.": {
@@ -3490,6 +3924,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "Transition · %s": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "Try a command name or a word from its description.": {
       "in": [
         "internal/tui/palette.go"
@@ -3518,6 +3957,11 @@
     "Unpublished work in recovery copy": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "Unreachable": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "Unsent reply kept; Alt+Enter restores it.": {
@@ -3730,9 +4174,19 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "You: ": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
     "Zoom pane": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "[Q %d]": {
+      "in": [
+        "internal/tui/render_sessions.go"
       ]
     },
     "[suspended]": {
@@ -3867,6 +4321,16 @@
         "internal/tui/actions.go"
       ]
     },
+    "expecting the agent to continue": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
+    "failed: %s": {
+      "in": [
+        "internal/tui/render_sessions.go"
+      ]
+    },
     "force-destroyed; nothing is left to restore": {
       "in": [
         "internal/tui/resume.go"
@@ -3884,7 +4348,8 @@
     },
     "included in parent": {
       "in": [
-        "internal/tui/session_cpu_report.go"
+        "internal/tui/session_cpu_report.go",
+        "internal/tui/session_view.go"
       ]
     },
     "just now": {
@@ -4063,6 +4528,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "recovery required": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "refresh": {
       "in": [
         "internal/tui/actions.go"
@@ -4075,6 +4545,7 @@
     },
     "refreshing": {
       "in": [
+        "internal/tui/dashboard_sessions.go",
         "internal/tui/render_capacity.go",
         "internal/tui/render_quota_pools.go",
         "internal/tui/render_quotas.go"
@@ -4130,9 +4601,19 @@
         "internal/tui/actions.go"
       ]
     },
+    "searching…": {
+      "in": [
+        "internal/tui/dashboard_sessions.go"
+      ]
+    },
     "select Sessions, Targets, or Profiles first": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "select another session to switch": {
+      "in": [
+        "internal/tui/combined.go"
       ]
     },
     "send": {
@@ -4190,6 +4671,11 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "the cancel key to cancel %s": {
+      "in": [
+        "internal/tui/combined.go"
+      ]
+    },
     "the session's target is not running": {
       "in": [
         "internal/tui/actions.go"
@@ -4232,6 +4718,7 @@
     },
     "unavailable": {
       "in": [
+        "internal/tui/dashboard_sessions.go",
         "internal/tui/render_capacity.go",
         "internal/tui/render_quota_pools.go",
         "internal/tui/render_quotas.go",
@@ -4251,6 +4738,12 @@
     "view": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "waiting": {
+      "in": [
+        "internal/tui/combined.go",
+        "internal/tui/render_sessions.go"
       ]
     },
     "web": {

@@ -1,0 +1,264 @@
+---
+title: Application de bureau
+description: Une fenêtre de bureau pour Mjolnir, avec une boîte de réception classée selon l'attention requise, des sessions côte à côte, un terminal dans l'espace de travail de chaque session, la dictée, et un panneau pour les modifications, la relecture et les sous-agents.
+sourceHash: "86f54e07b110"
+---
+
+import { Image } from 'astro:assets';
+import changesShot from '../../../assets/screenshots/desktop-changes.png';
+import agentsShot from '../../../assets/screenshots/desktop-agents.png';
+import splitShot from '../../../assets/screenshots/desktop-split.png';
+
+Mjolnir Desktop est une fenêtre ouverte sur le même démon, les mêmes sessions et les mêmes conversations que
+le tableau de bord du terminal et l'[interface web](/fr/web-viewer/). Elle est conçue pour un
+écran large : toutes les sessions dans une barre latérale classée selon ce qui vous attend, la conversation
+au centre, et les modifications, la relecture et les sous-agents de la session à côté.
+
+<figure class="shot">
+  <a class="shot__zoom" href={changesShot.src} aria-label="Ouvrir la capture d'écran de Mjolnir Desktop en taille réelle">
+    <Image src={changesShot} alt="Mjolnir Desktop avec la boîte de réception des sessions à gauche, une conversation au centre et le diff de la session avec les numéros de ligne à droite" />
+  </a>
+</figure>
+
+L'application n'exécute pas elle-même les agents. Les sessions vivent dans le démon et ses
+workers : fermer la fenêtre n'arrête donc rien, et le terminal, l'interface web et
+l'application de bureau peuvent tous être ouverts sur la même session.
+
+## Installer
+
+Il y a deux façons de commencer, et chacune vous donne à la fois l'application et Mjolnir.
+
+**Vous avez déjà Mjolnir.** Exécutez :
+
+```console
+mj app
+```
+
+Cela ouvre l'application de bureau. La première fois, la commande télécharge l'installateur correspondant à votre
+version de `mj`, le vérifie avec la somme de contrôle publiée avec la version, puis
+l'ouvre. Sous Linux, c'est tout ; sous macOS et Windows, terminez l'installation puis
+exécutez de nouveau `mj app`. L'application ouverte utilise le même `mj`, et la même
+`--instance`, que ceux que vous avez exécutés.
+
+**Vous commencez par l'application.** Téléchargez un installateur ci-dessous et ouvrez-le.
+Si Mjolnir n'est pas présent sur l'ordinateur, l'application propose de l'installer avec le propre
+[installateur](/fr/install/) de Mjolnir, puis se connecte.
+
+Les installateurs sont joints à chaque [version publiée sur GitHub](https://github.com/BrokkAi/mjolnir/releases),
+à partir de la première version après 3.1.0 :
+
+| Système | Fichier |
+| --- | --- |
+| macOS | `Mjolnir-Desktop-<version>-mac-arm64.dmg` (Apple silicon) ou `-mac-x64.dmg` (Intel) |
+| Windows | `Mjolnir-Desktop-<version>-win-x64.exe` |
+| Linux | `Mjolnir-Desktop-<version>-linux-x86_64.AppImage` ou `-linux-amd64.deb` |
+
+Sous Windows, l'application installe la [préversion Windows native](/fr/install/#windows-natif-préversion)
+de Mjolnir ; vous pouvez aussi vous connecter à un démon sur une autre machine.
+
+Sous Windows et avec l'AppImage Linux, l'application télécharge les nouvelles versions en
+arrière-plan et les installe lorsque vous la quittez. Le paquet `.deb` et les builds macOS
+non signés ne se mettent pas à jour eux-mêmes : installez le fichier plus récent par-dessus
+l'ancien.
+
+## Se connecter
+
+Au démarrage, l'application cherche la commande `mj` sur cet ordinateur, démarre
+le démon s'il n'est pas en cours d'exécution, et se connecte. Il n'y a rien à configurer.
+Pendant l'attente, la fenêtre indique l'étape en cours et depuis combien de temps elle
+dure, et affiche ce que `mj` signale, par exemple un démon qui démarre encore ou
+une mise à niveau qu'il attend. Le premier démarrage, et le premier après une mise à jour,
+peuvent prendre une minute pendant que le démon met ses données à jour.
+
+S'il n'y a pas de `mj`, l'application propose de l'installer. Si le `mj` trouvé est
+plus ancien que l'application, elle propose de le mettre à jour.
+
+Sur cet ordinateur, l'application se connecte par l'adresse locale propre au démon avec
+l'identifiant qu'affiche `mj daemon endpoint`, et non avec le code à six chiffres : elle n'a donc
+pas besoin de l'[interface web](/fr/web-viewer/) et se connecte même lorsque l'interface web est encore
+en cours de démarrage, est désactivée, ou ne peut pas écouter parce que son port est occupé.
+
+Elle cherche `mj` dans votre `PATH` et dans les répertoires qu'utilisent les installateurs
+(`~/.local/bin`, `~/.cargo/bin`, Homebrew et
+`%LOCALAPPDATA%\Programs\Mjolnir\bin`). Définissez `MJ_BIN` sur le chemin complet de `mj`
+pour en utiliser un autre ; `mj app` le définit pour vous. Démarrez l'application avec
+`--instance <name>`, ou exécutez `mj --instance <name> app`, pour utiliser une
+[instance](/fr/cli-reference/) isolée.
+
+Si le démon redémarre, par exemple pour une mise à niveau, la barre d'état affiche
+**reconnexion** et l'application le retrouve d'elle-même.
+
+### Un démon sur une autre machine
+
+Le nom de la connexion dans la barre d'état ouvre **Connexions au démon**. Ajoutez
+l'adresse de la visionneuse web d'un autre démon, par exemple son adresse Tailscale obtenue avec
+[Démon via SSH](/fr/daemon-ssh/), puis connectez-vous. L'application demande ensuite le code
+de visionneuse de ce démon, qu'affiche `mj daemon status` sur cette machine.
+
+Une fenêtre affiche un seul démon à la fois. Un seul démon gère déjà les sessions sur
+toutes les [cibles](/fr/targets/) qu'il connaît : les sessions locales, en conteneur, SSH et EC2
+apparaissent donc ensemble.
+
+## La fenêtre
+
+**Boîte de réception.** La barre latérale liste toutes les sessions, dans l'ordre **Vous attend**,
+**Non lues**, **Au travail**, **Calmes** et **Suspendues**. Elle peut aussi les regrouper par projet
+ou par cible. Les sous-agents et les relecteurs se placent sous leur parent et restent
+repliés jusqu'à ce que l'un d'eux ait besoin de vous. Le champ de filtre recherche dans les titres,
+les projets et la dernière ligne.
+
+**Conversation.** La transcription, les appels d'outil, les questions et la zone de saisie sont
+les mêmes que dans l'interface web, y compris les pièces jointes, le mode plan, le modèle et l'effort,
+les prompts en file d'attente et le pilotage. Commencez une ligne par `!` pour exécuter une commande shell dans
+l'espace de travail de la session.
+
+**Dictée.** Le bouton micro de la zone de saisie enregistre ce que vous dites ;
+appuyez de nouveau dessus et le texte est inséré à l'emplacement du curseur. `Ctrl`/`⌘`
+`Shift` `M` fait de même au clavier, et le **×** à côté du minuteur
+abandonne l'enregistrement. Le démon transcrit avec la connexion ChatGPT ou la clé d'API OpenAI
+d'un profil Codex lorsqu'il en a une, et sinon avec un moteur de reconnaissance
+vocale sur sa propre machine, que la première dictée télécharge (environ 250 Mo) ;
+la zone de saisie l'indique pendant l'attente. Consultez
+[Qui transcrit](/fr/terminal-surface/#qui-transcrit), et
+[Sécurité](/fr/security/) pour savoir où va l'audio.
+
+**Panneau latéral.** Quatre onglets décrivent la session que vous regardez :
+
+- **Modifications** : le diff de l'arbre de travail, un bloc repliable par fichier, avec les numéros
+  de ligne. Il se recharge à la fin d'un tour.
+- **Relecture** : l'état et le verdict de la [relecture de code](/fr/turn-review/) de la session,
+  ses relecteurs, et un bouton pour en démarrer une.
+- **Agents** : le parent avec ses sous-agents et ses relecteurs.
+- **Infos** : où s'exécute la session, sa branche, sa base et son point de contrôle.
+
+<figure class="shot">
+  <a class="shot__zoom" href={agentsShot.src} aria-label="Ouvrir la capture d'écran des sous-agents en taille réelle">
+    <Image src={agentsShot} alt="Une session dont les deux sous-agents sont imbriqués sous elle dans la barre latérale et listés dans l'onglet Agents du panneau latéral" />
+  </a>
+</figure>
+
+**Terminal.** `Ctrl` `` ` ``, ou le bouton terminal de la barre de titre, ouvre un
+shell sous la conversation. Il démarre dans le répertoire de travail de la session, sur
+la propre cible de la session : à l'intérieur du conteneur pour une session en conteneur, sur
+l'hôte distant pour une session SSH ou EC2. Sur une cible Windows, c'est PowerShell.
+Chaque session a un seul shell : changer de session change donc de terminal. Le
+bouton corbeille le termine.
+
+Lorsque le terminal a le clavier, les touches appartiennent au shell : `Ctrl` `D`,
+`Ctrl` `B` et les autres l'atteignent au lieu des raccourcis de la fenêtre. Copier et
+coller se font avec `Ctrl` `Shift` `C` et `Ctrl` `Shift` `V` (`⌘` `C` et `⌘` `V` sous
+macOS).
+
+Le shell appartient à la session, pas à cette fenêtre. Masquez le tiroir, quittez
+l'application ou redémarrez le démon : il est toujours en cours d'exécution à votre retour,
+avec sa sortie récente à l'écran. Une deuxième fenêtre sur la même session
+affiche le même shell. Mjolnir ne met pas à niveau de lui-même le worker d'une session tant que son shell
+est ouvert : une mise à niveau ne le termine donc pas non plus.
+
+Le shell se termine lorsque vous le terminez, et lorsque la session s'arrête : une suspension, un déplacement
+vers une autre cible ou un autre compte, une destruction, ou un redémarrage du worker que vous demandez.
+Pendant qu'une commande s'exécute dans le terminal, une suspension ou un déplacement le signale et
+attend, comme pour une commande `!` ; un shell qui attend à son invite ne
+les retient pas. Une tâche lancée avec `nohup` survit au shell, comme elle survivrait à une
+fenêtre de terminal fermée, jusqu'à l'arrêt de la session.
+
+**Vue divisée.** Faites un Alt-clic sur une session, ou utilisez le bouton de division de sa ligne, pour
+l'ouvrir à côté de la session courante. Les deux restent actives.
+
+<figure class="shot">
+  <a class="shot__zoom" href={splitShot.src} aria-label="Ouvrir la capture d'écran de la vue divisée en taille réelle">
+    <Image src={splitShot} alt="Deux conversations côte à côte, avec le panneau des modifications affichant le diff de la session active" />
+  </a>
+</figure>
+
+**Actions de la session.** Chaque session a un menu **…** : sur sa ligne dans la barre latérale
+lorsque le pointeur la survole, et sur sa conversation. Un clic droit sur une ligne
+ouvre le même menu. Il permet de démarrer une relecture, de fermer la notification de la session
+ou d'ignorer ses notifications, de faire un push des commits de la session vers une branche, de déplacer
+la session vers une autre cible, et de la renommer, la redémarrer, la suspendre ou la détruire.
+Le menu d'une ligne agit sur la session de cette ligne sans l'ouvrir : vous pouvez ainsi traiter
+la boîte de réception depuis la barre latérale ; il permet aussi d'ouvrir la session à côté de la
+session courante, d'afficher ses modifications et de la reprendre lorsqu'elle est suspendue. Chaque
+action n'apparaît que lorsque le démon indique que la session peut l'accepter.
+
+**Tout le reste.** Nouvelle session, Reprendre, Notifications, Cibles, Quota, Utilisation
+et Paramètres sont les écrans de l'interface web, ouverts depuis la barre de titre ou la palette
+de commandes.
+
+## Ouvrir sur votre téléphone
+
+**Téléphone** dans la barre de titre, et **Ouvrir sur le téléphone** dans la barre d'état, montrent comment
+atteindre les mêmes sessions depuis un téléphone via l'[interface web](/fr/web-viewer/). Lorsque
+le démon sert l'interface web en HTTPS, la fenêtre affiche un code QR : le scanner
+avec l'appareil photo du téléphone ouvre l'interface web déjà connectée. L'adresse et
+le code à six chiffres sont indiqués à côté pour tout autre appareil.
+
+Lorsque l'interface web n'est joignable que depuis cet ordinateur, la fenêtre en indique la raison et
+renvoie vers [Y accéder via Tailscale](/fr/web-viewer/#y-accéder-via-tailscale),
+qui est le moyen le plus rapide d'y remédier.
+
+Le code QR est un identifiant : toute personne qui le scanne peut piloter vos sessions. Consultez
+[Authentification de la visionneuse web](/fr/security/#authentification-et-transport-de-la-visionneuse-web).
+
+## Clavier
+
+| Touches | Action |
+| --- | --- |
+| `Ctrl`/`⌘` `K` | Palette de commandes : aller à une session ou exécuter une commande |
+| `J` / `K` | Session suivante et précédente dans la barre latérale |
+| `N` | Nouvelle session |
+| `.` | Menu d'actions de la session que vous regardez |
+| `Shift` `F10` ou la touche menu | Menu d'actions de la ligne de la barre latérale qui a le focus clavier (Windows et Linux) |
+| `Ctrl`/`⌘` `B` | Afficher ou masquer la barre latérale |
+| `Ctrl`/`⌘` `D` | Afficher ou masquer le panneau latéral |
+| `Ctrl`/`⌘` `\` | Activer ou désactiver la vue divisée |
+| `Ctrl` `` ` `` | Afficher ou masquer le terminal |
+| `Ctrl`/`⌘` `Shift` `M` | Démarrer ou arrêter la dictée |
+| `Ctrl`/`⌘` `,` | Paramètres |
+| `Ctrl`/`⌘` `/` | Cette liste, dans l'application |
+| `Ctrl`/`⌘` `L` | S'absenter |
+| `Esc` | Fermer un écran et revenir à la conversation |
+
+Les touches d'une seule lettre s'appliquent lorsque le curseur n'est pas dans un champ de texte. Le bouton **?**
+à droite de la barre de titre affiche la même liste.
+
+## S'absenter
+
+**S'absenter** dans la barre de titre (ou `Ctrl`/`⌘` `L`, ou la palette de commandes) indique
+à vos agents que vous êtes absent : un agent qui pose une question ou a besoin d'une autorisation est
+invité à faire d'abord un autre travail utile, et s'il redemande, la demande vous attend.
+Pendant votre absence, un écran recouvre la fenêtre et liste les sessions
+qui vous attendent, quelle que soit la façon dont l'absence a été activée : depuis cette fenêtre, un autre client,
+`mj daemon afk on`, ou l'[absence automatique](/fr/notifications/#sabsenter). Appuyez sur `Enter` ou
+`Esc`, ou cliquez sur **Je suis de retour**, pour revenir. Toute touche ou tout clic dans la fenêtre compte
+comme une activité pour l'absence automatique.
+
+## Notifications
+
+Lorsqu'une session commence à avoir besoin de vous alors que la fenêtre est en arrière-plan,
+l'application affiche une notification système ; un clic dessus ouvre cette session. Sous macOS et
+sur les bureaux Linux qui le prennent en charge, le badge du dock compte les sessions qui ont besoin
+de vous. Les sessions réglées sur **Ignorer les notifications** sont exclues des deux.
+
+## Ce qu'elle ne fait pas encore
+
+- Le terminal exige que le worker de la session provienne d'une version qui le prend en charge. Une
+  session démarrée avant conserve son ancien worker jusqu'à sa prochaine période d'inactivité ;
+  le tiroir l'indique, et le terminal fonctionne une fois le worker
+  remplacé.
+- Les boutons de commit et de pull request ne sont pas intégrés. Demandez à l'agent, ou faites un push d'une
+  branche depuis le menu **…**.
+- Un démon par fenêtre : les sessions de plusieurs démons ne sont pas fusionnées dans une même
+  boîte de réception.
+- Les builds macOS ne sont pas signés par Apple tant que la signature n'est pas configurée pour le
+  projet. D'ici là, macOS refuse le premier lancement ; autorisez-le dans **Réglages
+  Système → Confidentialité et sécurité → Ouvrir quand même**.
+
+## Confidentialité et sécurité
+
+L'application ne communique qu'avec le démon auquel vous la connectez, et avec GitHub pour vérifier
+ses propres mises à jour. Elle n'utilise le micro que pendant que vous dictez, et n'envoie
+l'enregistrement qu'à ce démon. Elle conserve sa session de visionneuse dans le processus principal de l'application ; la
+page qui affiche l'interface ne voit jamais d'adresse ni d'identifiant de démon. La
+session d'un démon distant est stockée chiffrée avec le magasin de clés du système
+d'exploitation. Consultez [les limites de sécurité](/fr/security/) pour savoir ce que peut faire une visionneuse connectée.
