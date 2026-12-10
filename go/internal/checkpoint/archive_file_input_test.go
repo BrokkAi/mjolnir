@@ -24,6 +24,7 @@ func (r repeatedByte) Read(buffer []byte) (int, error) {
 }
 
 func TestFileInjectionIsBinaryStreamedAndRequiresExplicitOverwrite(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	original := make([]byte, 131_337)
 	for index := range original {
@@ -98,6 +99,7 @@ func (r *failingReader) Read(buffer []byte) (int, error) {
 }
 
 func TestStreamingWriteRejectsLengthMismatchAndReadErrorWithoutPublishing(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	notPublished := func(name string) {
 		t.Helper()
@@ -135,6 +137,7 @@ func TestStreamingWriteRejectsLengthMismatchAndReadErrorWithoutPublishing(t *tes
 }
 
 func TestFileInjectionRefusesSymlinksIncludingLinksInsideTheWorkspace(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("needs Unix symlinks")
 	}
