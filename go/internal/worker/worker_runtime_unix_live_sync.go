@@ -8,6 +8,7 @@
 package worker
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -65,9 +66,10 @@ func (p *preparedSync) drop() {
 }
 
 // prepareLiveSync stages a sync. It owns permit: on any failure, including a
-// panic, the staging is removed and the lock released, as Rust drops what the
-// function holds.
-func prepareLiveSync(root string, known []core.KnownFile, repositories []core.SyncRepository, reportDirectories *[]string, fields core.SyncWorkerFields, nativeID *string, permit *liveSyncPermit) (*preparedSync, core.RelayResponsePayload, error) {
+// panic or ctx ending, the staging is removed and the lock released before it
+// returns, as Rust drops what the function holds. Ending ctx kills the Git
+// capture in progress and stops staging with ctx's error.
+func prepareLiveSync(ctx context.Context, root string, known []core.KnownFile, repositories []core.SyncRepository, reportDirectories *[]string, fields core.SyncWorkerFields, nativeID *string, permit *liveSyncPermit) (*preparedSync, core.RelayResponsePayload, error) {
 	id := fmt.Sprintf("%d-%d", os.Getpid(), nextPrepare.Add(1))
 	directory := filepath.Join(root, "sync-staging", id)
 	if err := os.MkdirAll(directory, 0o777); err != nil {
@@ -81,7 +83,7 @@ func prepareLiveSync(root string, known []core.KnownFile, repositories []core.Sy
 			prepared.drop()
 		}
 	}()
-	payload, err := prepared.stage(root, known, repositories, reportDirectories, fields, nativeID)
+	payload, err := prepared.stage(ctx, root, known, repositories, reportDirectories, fields, nativeID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -90,7 +92,7 @@ func prepareLiveSync(root string, known []core.KnownFile, repositories []core.Sy
 }
 
 // stage fills the staging directory and describes it.
-func (prepared *preparedSync) stage(root string, known []core.KnownFile, repositories []core.SyncRepository, reportDirectories *[]string, fields core.SyncWorkerFields, nativeID *string) (core.RelayResponsePayload, error) {
+func (prepared *preparedSync) stage(ctx context.Context, root string, known []core.KnownFile, repositories []core.SyncRepository, reportDirectories *[]string, fields core.SyncWorkerFields, nativeID *string) (core.RelayResponsePayload, error) {
 	launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, "launch.json"))
 	if err != nil {
 		return nil, err
@@ -160,8 +162,13 @@ func (prepared *preparedSync) stage(root string, known []core.KnownFile, reposit
 			}
 		}
 	}
+	// Every Git command of the capture ends when ctx does.
+	gitRunner := checkpoint.SystemGit{Context: ctx}
 	git := []core.RepositoryGitCapture{}
 	for _, repository := range repositories {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		id := repository.ID
 		if id != "" && !singleNormalComponent(id) {
 			return nil, errors.New("invalid repository id")
@@ -184,7 +191,7 @@ func (prepared *preparedSync) stage(root string, known []core.KnownFile, reposit
 			// directory inside it.
 			var snapshot checkpoint.WorkspaceSnapshot
 			captured := false
-			checkout, subdirectory, captureErr := checkpoint.CheckoutLocation(checkpoint.SystemGit{}, captureRoot)
+			checkout, subdirectory, captureErr := checkpoint.CheckoutLocation(gitRunner, captureRoot)
 			if captureErr == nil {
 				var originOverride *string
 				required := false
@@ -192,7 +199,7 @@ func (prepared *preparedSync) stage(root string, known []core.KnownFile, reposit
 				switch repository.AcceptedOrigin.Kind {
 				case core.AcceptedOriginKindNotAccepted:
 					if repository.Cutoff == nil && repository.OriginOverride == nil {
-						hasOrigin, err := checkpoint.LiveCheckoutHasOrigin(checkpoint.SystemGit{}, checkout)
+						hasOrigin, err := checkpoint.LiveCheckoutHasOrigin(gitRunner, checkout)
 						if err != nil {
 							captureErr = err
 						} else if !hasOrigin {
@@ -208,7 +215,7 @@ func (prepared *preparedSync) stage(root string, known []core.KnownFile, reposit
 						retain = true
 					}
 				case core.AcceptedOriginKindPresentURLUnknown:
-					hasOrigin, err := checkpoint.LiveCheckoutHasOrigin(checkpoint.SystemGit{}, checkout)
+					hasOrigin, err := checkpoint.LiveCheckoutHasOrigin(gitRunner, checkout)
 					switch {
 					case err != nil:
 						captureErr = err
@@ -218,7 +225,7 @@ func (prepared *preparedSync) stage(root string, known []core.KnownFile, reposit
 					required = true
 				}
 				if captureErr == nil && !retain {
-					snapshot, captureErr = checkpoint.CaptureLiveWorkspaceSnapshotWithCutoff(checkpoint.SystemGit{}, checkout, pack,
+					snapshot, captureErr = checkpoint.CaptureLiveWorkspaceSnapshotWithCutoff(gitRunner, checkout, pack,
 						originOverride, &launch.SessionID, repository.Cutoff, required, repository.Managed)
 					captured = captureErr == nil
 				} else if captureErr == nil {
@@ -227,6 +234,11 @@ func (prepared *preparedSync) stage(root string, known []core.KnownFile, reposit
 					// checkout elsewhere.
 					capture = core.GitCaptureRetained{Checkout: checkout}
 				}
+			}
+			// A capture that was stopped did not fail: the whole sync is
+			// abandoned rather than reported with this repository failed.
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
 			if captureErr != nil {
 				capture = core.GitCaptureFailed{Error: captureErr.Error()}

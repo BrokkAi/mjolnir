@@ -1818,12 +1818,34 @@ func intentToAddPaths(runner GitCommandRunner, checkout string) ([]string, error
 	return paths, nil
 }
 
-// snapshotTempFile is a temporary file a guard removes.
+// snapshotTempFile is a private index a guard removes.
 type snapshotTempFile struct {
 	path string
 }
 
-func (t snapshotTempFile) remove() { os.Remove(t.path) }
+// remove removes the index and sidecars Git writes beside it. Git normally
+// removes them itself, but a cancelled capture can be killed while writing
+// one; the runner has reaped that process group before the guard runs, and no
+// other process uses this private index.
+func (t snapshotTempFile) remove() {
+	removeTemporaryGitIndex(t.path)
+}
+
+// removeTemporaryGitIndex removes an index and its Git-created sidecars.
+// Callers must first ensure that no Git process using the index is running.
+func removeTemporaryGitIndex(path string) {
+	_ = os.Remove(path)
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		return
+	}
+	prefix := filepath.Base(path) + "."
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), prefix) {
+			_ = os.Remove(filepath.Join(filepath.Dir(path), entry.Name()))
+		}
+	}
+}
 
 // privateIndex is a private index beside the real one, which preserves
 // split-index lookup while letting snapshot inspection remove gitlinks or
@@ -1863,8 +1885,8 @@ func privateIndex(runner GitCommandRunner, checkout string) (snapshotTempFile, e
 			temporary.remove()
 			return snapshotTempFile{}, err
 		}
-	} else if err := os.Remove(temporary.path); err != nil {
-		return snapshotTempFile{}, err
+	} else {
+		temporary.remove()
 	}
 	return temporary, nil
 }

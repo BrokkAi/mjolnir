@@ -494,9 +494,9 @@ func renderSettingsDraft(settings client.SettingsText, draft any, path []string,
 		failures := map[string]struct{}{}
 		if options, ok := valueMember(draft, "_reviewer_options").(jsonvalue.Object); ok {
 			for _, member := range options {
-				unavailable, _ := valueMember(member.Value, "unavailable").([]any)
-				for _, reason := range unavailable {
-					if text, ok := reason.(string); ok && !strings.Contains(text, "discovery pending") {
+				failed, _ := valueMember(member.Value, "failed").([]any)
+				for _, reason := range failed {
+					if text, ok := reason.(string); ok {
 						failures[text] = struct{}{}
 					}
 				}
