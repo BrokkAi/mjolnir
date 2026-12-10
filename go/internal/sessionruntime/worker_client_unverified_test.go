@@ -469,6 +469,30 @@ func TestRepairDesyncClassifiesAsVerificationForOlderBuild(t *testing.T) {
 		t.Fatalf("carried transcript = %+v, want the stored item", transcript)
 	}
 
+	// A repair that fails locally (here its checkpoint archive is missing)
+	// says nothing about the worker: even an older build keeps the
+	// ordinary error, so the supervisor does not replace it for nothing.
+	withCheckpoint := record
+	withCheckpoint.Checkpoint = &core.CheckpointMetadata{
+		ArchivePath:   filepath.Join(t.TempDir(), "missing.hel.zip"),
+		Sha256:        strings.Repeat("a", 64),
+		CreatedAt:     "2026-12-10T00:00:00Z",
+		EventFrontier: 1,
+	}
+	if err := store.SaveSession(&withCheckpoint); err != nil {
+		t.Fatal(err)
+	}
+	err = connect(&oldBuild)
+	if _, isVerification := RelayEventVerificationFailure(err); isVerification {
+		t.Fatalf("a local repair failure must keep the ordinary error: %v", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "verify projection repair checkpoint") {
+		t.Fatalf("local repair error = %v, want the checkpoint verification failure", err)
+	}
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+
 	currentBuild := core.WorkerBuildID()
 	err = connect(&currentBuild)
 	if _, isVerification := RelayEventVerificationFailure(err); isVerification {

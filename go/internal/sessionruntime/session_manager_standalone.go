@@ -916,16 +916,21 @@ func (s *StandaloneSession) syncReads(ctx context.Context, actor *GuardianReadAc
 		behindRetention := afterOrdinal < s.Operational.Get().RetainedEventOrdinal()
 		if err := s.RepairProjection(ctx); err != nil {
 			if behindRetention {
-				return syncReadsResult{}, s.repairDesyncFailure(result, afterOrdinal+1, fmt.Errorf("controller store is behind the worker's retained journal for %s at ordinal %d: %v: %w", s.Materialized.SessionID, afterOrdinal, result, err))
+				// Replacing the worker cannot bring back pruned history.
+				return syncReadsResult{}, fmt.Errorf("controller store is behind the worker's retained journal for %s at ordinal %d: %v: %w", s.Materialized.SessionID, afterOrdinal, result, err)
 			}
-			return syncReadsResult{}, s.repairDesyncFailure(result, afterOrdinal+1, fmt.Errorf("controller projection for %s cannot catch up from ordinal %d: %v: %w", s.Materialized.SessionID, afterOrdinal, result, err))
+			// Only the worker refusing the repair's own attach counts;
+			// a local checkpoint or store failure keeps its ordinary error.
+			return syncReadsResult{}, s.olderWorkerRefusal(err, afterOrdinal+1, fmt.Errorf("controller projection for %s cannot catch up from ordinal %d: %v: %w", s.Materialized.SessionID, afterOrdinal, result, err))
 		}
 		repaired = true
 		// Repair rebuilds from the same durable checkpoint every time. If
 		// catch-up still desyncs there, another repair cannot help.
 		frontier := s.Materialized.AppliedEventOrdinal
 		if _, seen := repairedFrontiers[frontier]; seen {
-			return syncReadsResult{}, s.repairDesyncFailure(result, afterOrdinal+1, fmt.Errorf("controller projection for %s cannot catch up: relay history is unreadable and rebuilding from checkpoint frontier %d does not get past it", s.Materialized.SessionID, frontier))
+			// The repair itself succeeded; catch-up from its frontier hit the
+			// worker's refusal again.
+			return syncReadsResult{}, s.olderWorkerRefusal(result, afterOrdinal+1, fmt.Errorf("controller projection for %s cannot catch up: relay history is unreadable and rebuilding from checkpoint frontier %d does not get past it", s.Materialized.SessionID, frontier))
 		}
 		repairedFrontiers[frontier] = struct{}{}
 	}
@@ -966,18 +971,21 @@ func unreadableHistoryRefusal(err error) (core.RelayErrorDetailDesynchronized, b
 	return detail, ok && detail.UnreadableHistory
 }
 
-// repairDesyncFailure classifies err, a failure to catch up past an
-// ordinary desynchronized refusal, for an older-build worker. Such a
-// worker predates the unreadable_history flag: its refusal carries no
-// permission to skip, and repair from below the damage hits the same
-// refusal — but the worker answered, and replacing it with the current
-// build (which sends the flag, or now current falls back to the ordinary
-// error above) is the way past it. Only the older build is classified
-// this way, so the classification cannot loop; a current-build worker
-// keeps today's ordinary error. ordinal is the first event the daemon
-// could not get. No message text is matched.
-func (s *StandaloneSession) repairDesyncFailure(result error, ordinal uint64, err error) error {
-	if RelayDesynchronized(result) && !workerBuildIsCurrent(s.Client.WorkerBuild()) {
+// olderWorkerRefusal classifies err, a failure to catch up, as unverified
+// history when refusal is the worker's own desynchronized refusal and the
+// worker is on an older build. Such a worker predates the
+// unreadable_history flag and checks each event's digest itself, so its
+// refusal of an event this daemon cannot verify looks like ordinary
+// desynchronization, and repair from below the damage meets it again. The
+// worker answered, and replacing it with the current build is the way
+// past: that build names the event with the flag, or, being current, gets
+// the ordinary error, so the classification cannot repeat. refusal must be
+// what the worker said (a repair's attach error, or catch-up's refusal
+// after a successful repair), never a local checkpoint or store failure.
+// ordinal is the first event the daemon could not get. No message text is
+// matched.
+func (s *StandaloneSession) olderWorkerRefusal(refusal error, ordinal uint64, err error) error {
+	if RelayDesynchronized(refusal) && !workerBuildIsCurrent(s.Client.WorkerBuild()) {
 		return &RelayEventVerificationError{Ordinal: ordinal, Err: err}
 	}
 	return err
