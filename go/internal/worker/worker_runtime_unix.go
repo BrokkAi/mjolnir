@@ -2965,7 +2965,7 @@ func harnessSandbox(config *core.WorkerLaunchConfig, launchEnvironment map[strin
 // cannot disagree.
 func acpSessionDirectories(config *core.WorkerLaunchConfig, environment map[string]string) []string {
 	directories := acpAdditionalDirectories(config)
-	extendWritableDirectories(config.Harness, environment, &directories)
+	extendWritableDirectories(config.Harness, config.Cwd, environment, &directories)
 	return directories
 }
 

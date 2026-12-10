@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -562,6 +563,163 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 		toolCacheMust(t, toolCachePrepare(checkout, env))
 		if !strings.Contains(logs.String(), "nested Nx cache mount does not match HOME") {
 			t.Fatalf("expected warning for unused nested Nx cache mount, got %q", logs.String())
+		}
+	})
+}
+
+func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
+	configBaseFor := func(home string) (string, string) {
+		if runtime.GOOS == "darwin" {
+			return filepath.Join(home, "Library", "Application Support"), filepath.Join(home, "Library", "Caches")
+		}
+		return filepath.Join(home, ".config"), filepath.Join(home, ".cache")
+	}
+
+	t.Run("grants_existing_configured_roots_and_ignores_checkout_target_symlink", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		cwd := filepath.Join(root, "checkout")
+		cacheDir := filepath.Join(root, "optane", "mbx-cache")
+		targetRoot := filepath.Join(root, "optane", "mbx-targets")
+		escapeDir := filepath.Join(root, "escape")
+		for _, dir := range []string{home, cwd, cacheDir, targetRoot, escapeDir} {
+			toolCacheMust(t, os.MkdirAll(dir, 0o755))
+		}
+		toolCacheMust(t, os.Symlink(escapeDir, filepath.Join(cwd, "target")))
+		configBase, _ := configBaseFor(home)
+		configPath := filepath.Join(configBase, "mbx", "config.toml")
+		toolCacheMust(t, os.MkdirAll(filepath.Dir(configPath), 0o755))
+		toolCacheMust(t, os.WriteFile(configPath, fmt.Appendf(nil, "cache_dir = %q\n[target]\nroot = %q\n", cacheDir, targetRoot), 0o600))
+
+		env := map[string]string{"HOME": home}
+		want := []string{gitSandboxCanonical(cacheDir), gitSandboxCanonical(targetRoot)}
+		for _, harness := range []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindClaude, core.HarnessKindDsh, core.HarnessKindMuse} {
+			config := launchConfig("/profile")
+			config.Harness = harness
+			config.Cwd = cwd
+			expected := want
+			if harness == core.HarnessKindMuse {
+				expected = nil
+			}
+			if got := acpSessionDirectories(&config, env); !slices.Equal(got, expected) {
+				t.Fatalf("%s acpSessionDirectories = %q, want %q", harness, got, expected)
+			}
+			if got := harnessSandbox(&config, env).directories; !slices.Equal(got, expected) {
+				t.Fatalf("%s harnessSandbox = %q, want %q", harness, got, expected)
+			}
+			if got := reviewerWorkspaceDirectories(&config); len(got) != 0 {
+				t.Fatalf("%s reviewerWorkspaceDirectories = %q, want empty", harness, got)
+			}
+		}
+
+		spec := acpDriveSpec("fake", core.HarnessKindGrok, core.ExecutionPolicyConfiguredApprovals, cwd)
+		spec.Environment = env
+		spec.AdditionalDirectories = slices.Clone(want)
+		negotiated := sessionDirectoriesNegotiate(&spec, nil)
+		if negotiated.Notice == nil {
+			t.Fatal("expected withhold notice")
+		}
+		for _, dir := range want {
+			if !strings.Contains(*negotiated.Notice, "tool cache "+dir) {
+				t.Fatalf("notice %q did not classify %s as tool cache", *negotiated.Notice, dir)
+			}
+		}
+	})
+
+	t.Run("omits_missing_and_cwd_and_deduplicates_symlink_alias", func(t *testing.T) {
+		root := t.TempDir()
+		cacheDir := filepath.Join(root, "cache")
+		alias := filepath.Join(root, "targets-link")
+		toolCacheMust(t, os.MkdirAll(cacheDir, 0o755))
+		toolCacheMust(t, os.Symlink(cacheDir, alias))
+		canonicalCache := gitSandboxCanonical(cacheDir)
+
+		config := launchConfig("/profile")
+		config.Harness = core.HarnessKindCodex
+		config.Cwd = filepath.Join(root, "checkout")
+
+		missingTargetEnv := map[string]string{
+			"MBX_CACHE_DIR":   cacheDir,
+			"MBX_TARGET_ROOT": filepath.Join(root, "missing"),
+		}
+		if got := acpSessionDirectories(&config, missingTargetEnv); !slices.Equal(got, []string{canonicalCache}) {
+			t.Fatalf("missing target = %q, want %q", got, []string{canonicalCache})
+		}
+
+		aliasEnv := map[string]string{
+			"MBX_CACHE_DIR":   cacheDir,
+			"MBX_TARGET_ROOT": alias,
+		}
+		if got := acpSessionDirectories(&config, aliasEnv); !slices.Equal(got, []string{canonicalCache}) {
+			t.Fatalf("alias target = %q, want %q", got, []string{canonicalCache})
+		}
+
+		config.Cwd = alias
+		if got := acpSessionDirectories(&config, aliasEnv); len(got) != 0 {
+			t.Fatalf("cwd alias = %q, want empty", got)
+		}
+	})
+
+	t.Run("uses_existing_defaults_only_when_mbx_is_on_path", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		bin := filepath.Join(root, "bin")
+		_, cacheBase := configBaseFor(home)
+		defaultCache := filepath.Join(cacheBase, "mbx")
+		toolCacheMust(t, os.MkdirAll(defaultCache, 0o755))
+		toolCacheMust(t, os.MkdirAll(bin, 0o755))
+		toolCacheMust(t, os.WriteFile(filepath.Join(bin, "mbx"), []byte("#!/bin/sh\n"), 0o755))
+
+		config := launchConfig("/profile")
+		config.Harness = core.HarnessKindCodex
+		config.Cwd = filepath.Join(root, "checkout")
+
+		if got := acpSessionDirectories(&config, map[string]string{"HOME": home}); len(got) != 0 {
+			t.Fatalf("without mbx on PATH = %q, want empty", got)
+		}
+		want := []string{gitSandboxCanonical(defaultCache)}
+		if got := acpSessionDirectories(&config, map[string]string{"HOME": home, "PATH": bin}); !slices.Equal(got, want) {
+			t.Fatalf("with mbx on PATH = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("skips_mjolnir_staged_build_cache", func(t *testing.T) {
+		root := t.TempDir()
+		cacheDir := filepath.Join(root, "cache")
+		toolCacheMust(t, os.MkdirAll(cacheDir, 0o755))
+		config := launchConfig("/profile")
+		config.Harness = core.HarnessKindCodex
+		config.Cwd = filepath.Join(root, "checkout")
+		for _, marker := range []string{core.SessionMbxBinEnv, "MJ_MBX_CONFIG_DIR"} {
+			env := map[string]string{"MBX_CACHE_DIR": cacheDir, marker: filepath.Join(root, "staged")}
+			if got := acpSessionDirectories(&config, env); len(got) != 0 {
+				t.Fatalf("marker %s: got %q, want empty", marker, got)
+			}
+		}
+	})
+
+	t.Run("malformed_config_warns_without_failing", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		configBase, _ := configBaseFor(home)
+		configPath := filepath.Join(configBase, "mbx", "config.toml")
+		toolCacheMust(t, os.MkdirAll(filepath.Dir(configPath), 0o755))
+		toolCacheMust(t, os.WriteFile(configPath, []byte("cache_dir = [invalid\n"), 0o600))
+
+		var logs bytes.Buffer
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+		t.Cleanup(func() {
+			slog.SetDefault(previous)
+		})
+		config := launchConfig("/profile")
+		config.Harness = core.HarnessKindCodex
+		config.Cwd = filepath.Join(root, "checkout")
+		if got := acpSessionDirectories(&config, map[string]string{"HOME": home}); len(got) != 0 {
+			t.Fatalf("malformed config = %q, want empty", got)
+		}
+		if !strings.Contains(logs.String(), "host mbx configuration is unreadable") {
+			t.Fatalf("expected warning for malformed mbx config, got %q", logs.String())
 		}
 	})
 }

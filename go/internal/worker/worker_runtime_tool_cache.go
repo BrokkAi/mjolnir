@@ -15,11 +15,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 )
@@ -184,16 +186,80 @@ func toolCachePrepare(cwd string, environment map[string]string) error {
 // not a repository root for checkpointing or review discovery. Use the
 // prepared environment so raw SSH home-relative placement has already become
 // absolute.
-func extendWritableDirectories(harness core.HarnessKind, environment map[string]string, directories *[]string) {
+func extendWritableDirectories(harness core.HarnessKind, cwd string, environment map[string]string, directories *[]string) {
 	if harness == core.HarnessKindMuse {
 		return
 	}
+	canonicalCwd := ""
+	if cwd != "" {
+		canonicalCwd = gitSandboxCanonical(cwd)
+	}
+	for _, path := range toolCacheWritableDirectories(environment, true) {
+		if (cwd != "" && (workerRuntimePathEqual(path, cwd) || workerRuntimePathEqual(path, canonicalCwd))) ||
+			slices.ContainsFunc(*directories, func(existing string) bool { return workerRuntimePathEqual(existing, path) }) {
+			continue
+		}
+		*directories = append(*directories, path)
+	}
+}
+
+func toolCacheWritableDirectories(environment map[string]string, warn bool) []string {
+	var directories []string
 	for _, name := range toolCacheDirectoryVariables {
-		path, ok := environment[name]
-		if ok && filepath.IsAbs(path) && !slices.Contains(*directories, path) {
-			*directories = append(*directories, path)
+		if path, ok := environment[name]; ok && filepath.IsAbs(path) {
+			directories = append(directories, path)
 		}
 	}
+	return append(directories, hostMbxWritableDirectories(environment, warn)...)
+}
+
+// hostMbxWritableDirectories returns existing storage directories configured
+// for a host-installed mbx when Mjolnir has not staged a build cache (which
+// supplies MJ_MBX_BIN or MJ_MBX_CONFIG_DIR). Reading trusted host environment
+// and configuration avoids widening the sandbox from repository-controlled
+// target symlinks; omitting missing directories avoids failing ACP adapters
+// that reject nonexistent additionalDirectories.
+func hostMbxWritableDirectories(environment map[string]string, warn bool) []string {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	if environment[core.SessionMbxBinEnv] != "" || environment["MJ_MBX_CONFIG_DIR"] != "" {
+		return nil
+	}
+	var mbxOnPath bool
+	if environment["PATH"] != "" {
+		var findErr error
+		_, mbxOnPath, findErr = harnessinstall.FindCommand("mbx", environment)
+		if findErr != nil && warn {
+			slog.Warn("could not search PATH for mbx; checking explicit mbx storage configuration only", "error", findErr)
+		}
+	}
+	paths, err := buildcache.LocalStoragePathsForEnv(environment, mbxOnPath)
+	if err != nil {
+		if warn {
+			slog.Warn("host mbx configuration is unreadable; continuing without extra mbx sandbox roots", "error", err)
+		}
+		return nil
+	}
+	var directories []string
+	for _, path := range paths {
+		if !filepath.IsAbs(path) {
+			continue
+		}
+		cleaned := filepath.Clean(path)
+		info, err := os.Stat(cleaned)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		resolved := gitSandboxCanonical(cleaned)
+		if !filepath.IsAbs(resolved) || slices.ContainsFunc(directories, func(existing string) bool {
+			return workerRuntimePathEqual(existing, resolved)
+		}) {
+			continue
+		}
+		directories = append(directories, resolved)
+	}
+	return directories
 }
 
 // toolCacheSearchRoots returns root followed by its immediate non-hidden,

@@ -1040,12 +1040,7 @@ func sessionDirectoriesNegotiate(spec *LaunchSpec, capabilities *schema.SessionC
 	if (capabilities != nil && capabilities.AdditionalDirectories != nil) || len(spec.AdditionalDirectories) == 0 {
 		return SessionDirectories{Accepted: slices.Clone(spec.AdditionalDirectories)}
 	}
-	var toolCache []string
-	for _, name := range toolCacheDirectoryVariables {
-		if value, ok := spec.Environment[name]; ok {
-			toolCache = append(toolCache, value)
-		}
-	}
+	toolCache := toolCacheWritableDirectories(spec.Environment, false)
 	described := make([]string, 0, len(spec.AdditionalDirectories))
 	for _, directory := range spec.AdditionalDirectories {
 		kind := "workspace directory"
