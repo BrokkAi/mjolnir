@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func (d *DashboardState) paneSizeMut(pane SupportPane) *core.PaneSize {
@@ -135,7 +136,7 @@ func (d *DashboardState) SetPaneSize(pane SupportPane, size core.PaneSize) {
 func (d *DashboardState) CycleFocusedPaneSize() {
 	pane, ok := d.focus.SupportPane()
 	if !ok {
-		d.SetNotice("Select Sessions, Targets, or Profiles before cycling the pane size.")
+		d.SetNotice(l10n.T("Select Sessions, Targets, or Profiles before cycling the pane size."))
 		return
 	}
 	next := d.PaneSize(pane).Cycled()

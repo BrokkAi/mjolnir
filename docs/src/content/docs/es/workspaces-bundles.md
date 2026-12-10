@@ -150,10 +150,10 @@ Cada repositorio declara exactamente un origen:
 contener `.` ni `..`, y dos rutas de destino no pueden solaparse. Por ejemplo, `api`
 y `api/generated` no pueden coexistir porque una contendría a la otra.
 
-Para un lanzamiento aislado con `mj new --project-directory PATH`, Mjolnir lee la
+Para un inicio aislado con `mj new --project-directory PATH`, Mjolnir lee la
 URL de fetch de `origin` o del único remoto de la copia de trabajo en el host controlador.
 Un proyecto creado así usa esa URL tanto para fetch como para push. La comprobación previa
-interactiva del lanzamiento muestra adónde se hará push.
+interactiva del inicio muestra adónde se hará push.
 
 Consulta la [referencia de configuración](/es/configuration/) para cada forma de origen aceptada
 y cada regla de validación.
@@ -206,7 +206,7 @@ principales distintos siguen siendo proyectos guardados distintos.
 
 Las sesiones aisladas empiezan en la rama predeterminada del remoto de fetch. Los commits locales
 no publicados y los cambios del árbol de trabajo se excluyen; la revisión muestra el origen antes
-del lanzamiento. `git_ref` está obsoleto y se rechaza con indicaciones de migración.
+del inicio. `git_ref` está obsoleto y se rechaza con indicaciones de migración.
 
 Los entornos de ejecución bare funcionan de otra manera. Una nueva sesión bare selecciona un directorio absoluto
 existente en lugar de un bundle configurado. Un directorio bare local puede ser una carpeta
@@ -232,7 +232,7 @@ Podman local, Docker, Podman por SSH, Docker por SSH, Apple container y Apple
 Container en una máquina SSH mantienen todos una caché de objetos de Git de solo lectura en el
 host del contenedor, en `~/.cache/mjolnir/git`. Mjolnir actualiza un espejo bare,
 crea una instantánea aislada por sesión con objetos inmutables enlazados con enlaces duros y
-deja que el clon del destino tome objetos prestados de ella. Si la configuración de la caché no está disponible, el lanzamiento recurre a un
+deja que el clon del destino tome objetos prestados de ella. Si la configuración de la caché no está disponible, el inicio recurre a un
 clon normal por red.
 
 La caché puede contener objetos de repositorios privados y se crea con
@@ -329,7 +329,7 @@ de inicio, no prepara ningún directorio de memoria, desactiva la memoria autom�
 omite las herramientas de historial de `mj-memory`. Los subagentes de la sesión heredan la
 elección, y su memoria ni se lee de la copia canónica del proyecto ni se sincroniza con ella.
 La elección se guarda con la sesión y se conserva al reanudar y al
-Mover. Las demás sesiones no se ven afectadas.
+mover. Las demás sesiones no se ven afectadas.
 
 Para un bundle con varias raíces, el material de todo el bundle está en la raíz virtual y
 el material específico de cada repositorio puede estar bajo `/roots/<repository-id>/`.

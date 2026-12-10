@@ -1,6 +1,6 @@
 ---
 title: "Podman para o Mjolnir"
-description: "Instalação do Podman rootless, pós-condições de verificação e correções para os destinos de contêiner do Mjolnir."
+description: "Instalação do Podman sem root, pós-condições de verificação e correções para os destinos de contêiner do Mjolnir."
 sourceHash: "802f3ad2012e"
 ---
 
@@ -11,20 +11,20 @@ linux` e `mj doctor --json` e depois entregue a página de instruções e a saí
 pós-condições da seção Verificação abaixo passam: para o mesmo usuário sem
 privilégios que vai executar o contêiner no Linux ou no WSL2.
 
-O Mjolnir é compatível com o Podman rootless **4.0.0 ou mais recente**. O Podman 4 é
-o mínimo porque o Mjolnir depende do comportamento de namespaces de usuário rootless
+O Mjolnir é compatível com o Podman sem root **4.0.0 ou mais recente**. O Podman 4 é
+o mínimo porque o Mjolnir depende do comportamento de namespaces de usuário sem root
 e das interfaces da CLI que ele sonda (`podman info`). O Podman 3.x não é um ambiente
 de execução compatível com o Mjolnir.
 
 ## Plataformas
 
-O Mjolnir executa o Podman rootless em hosts Linux, incluindo o WSL2 e hosts Linux
+O Mjolnir executa o Podman sem root em hosts Linux, incluindo o WSL2 e hosts Linux
 remotos acessados via SSH. Use um ambiente de execução Podman em uma máquina SSH para
 executar o mecanismo dela diretamente ([SSH e SSH Podman](/pt-br/ssh/)). No macOS,
 use o Docker ou o Apple container.
 
 Os novos contêineres de sessão são executados com uid e gid `0:0` no mapeamento
-rootless padrão do Podman. O uid 0 do contêiner corresponde à conta que executa o
+sem root padrão do Podman. O uid 0 do contêiner corresponde à conta que executa o
 Mjolnir, portanto os arquivos gravados em montagens bind do host pertencem a essa
 conta. O Mjolnir define `HOME=/home/hel` ao criar esses contêineres, de acordo com o
 diretório home configurado na imagem de referência. As credenciais e os perfis dos
@@ -113,8 +113,8 @@ armazenamento e a intenção durável de recuperação.
 
 A operação é compatível com contêineres Podman/Docker próprios, locais e via SSH,
 cujo espaço de trabalho fica em um volume gravável ou em uma montagem bind. Um espaço
-de trabalho armazenado apenas na camada do contêiner, montagens copy-on-write
-transitórias, contêineres filhos emprestados e configurações de mecanismo não
+de trabalho armazenado apenas na camada do contêiner, montagens de cópia na
+gravação transitórias, contêineres filhos emprestados e configurações de mecanismo não
 compatíveis produzem uma recusa de preservação antes que o worker seja parado. Em
 particular, uma sessão Docker padrão, com o espaço de trabalho na camada do
 contêiner, não pode usar esse caminho de upgrade. Os Apple containers não são
@@ -235,7 +235,7 @@ relação à cota dele em `/proc/key-users`, porque cada contêiner ocupa um key
 sessão e o `podman run` falha com `crun: create keyring` quando a cota se esgota;
 corrija isso no host aumentando `kernel.keys.maxkeys` e `kernel.keys.maxbytes` com o
 sysctl. Ela também informa `fs.inotify.max_user_instances`, que limita as instâncias
-de inotify que o único usuário de login pode ter para todos os contêineres rootless
+de inotify que o único usuário de login pode ter para todos os contêineres sem root
 ao mesmo tempo; abaixo do valor de frota do mj, 8192 (o padrão do Ubuntu é 128), ela
 emite um aviso, porque os observadores de arquivos passam a falhar com
 `Too many open files`. Aumente os dois com o sysctl; os hosts que o mj cria recebem
@@ -262,7 +262,7 @@ scripts/build-daemon-image.sh podman
 
 Defina `[daemon] image` como `localhost/mjolnir/daemon:dev` para usar o build local.
 
-## Instalar o Podman no modo rootless
+## Instalar o Podman no modo sem root
 
 Execute todos os comandos `podman` abaixo como o usuário normal do Mjolnir. Não os
 prefixe com `sudo`.
@@ -270,7 +270,7 @@ prefixe com `sudo`.
 ### Debian e Ubuntu
 
 No Debian 12 ou no Ubuntu 22.04 e mais recentes, instale o Podman e os binários
-auxiliares do modo rootless com:
+auxiliares do modo sem root com:
 
 ```console
 sudo apt update
@@ -284,7 +284,7 @@ Podman 4+ com suporte da distribuição antes de usar o Mjolnir.
 
 ### Fedora
 
-Instale o Podman e os pacotes que fornecem o mapeamento e a rede do modo rootless:
+Instale o Podman e os pacotes que fornecem o mapeamento e a rede do modo sem root:
 
 ```console
 sudo dnf install -y podman shadow-utils slirp4netns ca-certificates
@@ -292,7 +292,7 @@ sudo dnf install -y podman shadow-utils slirp4netns ca-certificates
 
 ### Atribuir intervalos subordinados de UID e GID
 
-Os contêineres rootless precisam de um intervalo subordinado para o usuário do
+Os contêineres sem root precisam de um intervalo subordinado para o usuário do
 Mjolnir em **ambos** os arquivos, `/etc/subuid` e `/etc/subgid`. Primeiro, inspecione
 as entradas atuais:
 
@@ -335,7 +335,7 @@ Esperado: a versão informada é 4.0.0 ou mais recente. Por exemplo,
 `podman version 5.4.2` e `podman version 4.0.3` passam; `3.x` falha. Faça upgrade do
 Podman como descrito acima.
 
-### 2. O modo rootless e os mapeamentos subordinados funcionam
+### 2. O modo sem root e os mapeamentos subordinados funcionam
 
 No Linux e no WSL2:
 
@@ -408,7 +408,7 @@ podman run --rm docker.io/curlimages/curl:8.10.1 \
   -fsSIL --max-time 15 https://github.com/ -o /dev/null
 ```
 
-Esperado: código de saída zero. Isso confirma o DNS, a rede dos contêineres rootless,
+Esperado: código de saída zero. Isso confirma o DNS, a rede dos contêineres sem root,
 os certificados de CA e o acesso HTTPS de saída necessários para clonar os bundles
 do GitHub.
 
@@ -450,7 +450,7 @@ intervalo não usado. Não edite os mapeamentos de outra conta.
 ### O Podman informa o modo rootful ou não consegue se conectar
 
 `podman info` informa `"rootless": false` quando o Podman é executado como root.
-O Mjolnir exige um mecanismo rootless.
+O Mjolnir exige um mecanismo sem root.
 
 No Linux e no WSL2, execute o Mjolnir como o usuário comum, sem `sudo`. Se uma
 conexão remota estiver selecionada, desfaça a seleção e verifique o mecanismo local:
@@ -469,7 +469,7 @@ outra máquina.
 Primeiro, distinga o DNS/TLS do host da rede do contêiner com o comando HTTPS acima.
 Instale `ca-certificates` e `slirp4netns` com os comandos da distribuição se eles
 estiverem ausentes. Os proxies corporativos precisam ser configurados para o ambiente
-do Podman rootless e repassados aos contêineres de acordo com a política da
+do Podman sem root e repassados aos contêineres de acordo com a política da
 organização; nunca coloque credenciais de proxy na configuração do Mjolnir que recebe
 commit.
 
@@ -488,7 +488,7 @@ wsl --shutdown
 Depois, reabra a distribuição Linux, instale o Podman e o `uidmap` dentro dela,
 configure `/etc/subuid` e `/etc/subgid` lá e execute novamente todos os comandos de
 verificação. O Mjolnir usa a CLI do Podman diretamente e não exige um socket da API do
-Podman nem um serviço systemd, mas a rede rootless ainda exige o suporte do kernel do
+Podman nem um serviço systemd, mas a rede sem root ainda exige o suporte do kernel do
 WSL2 e o `slirp4netns` (ou a configuração `pasta` da distribuição). Mantenha os
 repositórios do Mjolnir e o armazenamento do Podman no sistema de arquivos Linux (por
 exemplo, em `~/`), não em `/mnt/c`, para ter permissões Linux corretas e um desempenho
