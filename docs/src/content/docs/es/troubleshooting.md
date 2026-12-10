@@ -224,7 +224,7 @@ Mjolnir la está interceptando:
 La tecla `?` sola sigue abriendo la ayuda mientras el foco está fuera de Prompt,
 con independencia del prefijo. Consulta [Interfaz del terminal](/es/terminal-surface/#prefix-key)
 para la tabla predeterminada completa y la
-[Referencia de configuración](/es/configuration/#keys-keys) para reasignar el
+[Referencia de configuración](/es/configuration/#teclas-keys) para reasignar el
 prefijo.
 
 ## Un cambio en `[keys]` no surtió efecto
