@@ -13,6 +13,7 @@ import type {
   SessionRow,
 } from '../../api/types';
 import { MarkdownContent } from '../../components/MarkdownContent';
+import { t, tc, tf } from '../../l10n';
 import { useUiStore } from '../../stores/useUiStore';
 import { InlineElicitationCard } from './InlineElicitationCard';
 import {
@@ -64,14 +65,14 @@ function LazyMessage({
     return (
       <div className="mt-2 rounded-lg border border-danger/40 bg-danger/10 p-2">
         <p role="alert" className="break-words text-[13px] text-danger">
-          Could not read the message: {error}
+          {tf('Could not read the message: %s', error)}
         </p>
         <button
           type="button"
           onClick={() => setAttempt(value => value + 1)}
           className="mt-1 min-h-9 rounded border border-line bg-surface px-2 text-xs font-semibold text-fg"
         >
-          Retry
+          {t('Retry')}
         </button>
       </div>
     );
@@ -79,13 +80,13 @@ function LazyMessage({
   if (text === null) {
     return (
       <p role="status" className="mt-2 text-[13px] text-muted">
-        Loading message…
+        {t('Loading message…')}
       </p>
     );
   }
   return (
     <div className="mt-2 rounded-lg border border-line bg-bg p-3">
-      <MarkdownContent text={text || 'Message not available.'} compact />
+      <MarkdownContent text={text || t('Message not available.')} compact />
     </div>
   );
 }
@@ -109,7 +110,7 @@ function StackEntryRow({
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <MessageSquare className="size-4 shrink-0 text-muted" aria-hidden />
         <span className="min-w-0 flex-1 break-words text-[13px] font-medium text-fg">
-          {entry.kind === 'needs_input' ? 'Waiting for your input' : 'Important update'}
+          {entry.kind === 'needs_input' ? t('Waiting for your input') : t('Important update')}
         </span>
         {entry.completed_at_ms != null && (
           <span className="inline-flex shrink-0 items-center gap-1 text-[12px] text-muted">
@@ -121,11 +122,11 @@ function StackEntryRow({
           type="button"
           onClick={onToggle}
           aria-expanded={expanded}
-          aria-label={expanded ? 'Hide full message' : 'Show full message'}
+          aria-label={expanded ? t('Hide full message') : t('Show full message')}
           className="inline-flex min-h-11 items-center gap-1 rounded px-1.5 text-xs font-semibold text-accent"
         >
           {expanded ? <ChevronUp className="size-3.5" aria-hidden /> : <ChevronDown className="size-3.5" aria-hidden />}
-          {expanded ? 'Hide' : 'Read'}
+          {expanded ? t('Hide') : tc('show message', 'Read')}
         </button>
       </div>
       {expanded && (
@@ -232,13 +233,13 @@ export function NotificationItem({ item, workspaceName, now }: NotificationItemP
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <MessageSquare className="size-4 shrink-0 text-muted" aria-hidden />
               <span className="min-w-0 flex-1 break-words text-[13px] font-medium text-fg">
-                {form.source === 'review_findings' ? 'Review findings' : 'Form waiting'}
+                {form.source === 'review_findings' ? t('Review findings') : t('Form waiting')}
               </span>
               <button
                 type="button"
                 onClick={() => toggle(formKey)}
                 aria-expanded={expanded.has(formKey)}
-                aria-label={expanded.has(formKey) ? 'Hide form message' : 'Show form message'}
+                aria-label={expanded.has(formKey) ? t('Hide form message') : t('Show form message')}
                 className="inline-flex min-h-11 items-center gap-1 rounded px-1.5 text-xs font-semibold text-accent"
               >
                 {expanded.has(formKey) ? (
@@ -246,7 +247,7 @@ export function NotificationItem({ item, workspaceName, now }: NotificationItemP
                 ) : (
                   <ChevronDown className="size-3.5" aria-hidden />
                 )}
-                {expanded.has(formKey) ? 'Hide' : 'Read'}
+                {expanded.has(formKey) ? t('Hide') : tc('show message', 'Read')}
               </button>
             </div>
             {!expanded.has(formKey) && (
@@ -259,7 +260,7 @@ export function NotificationItem({ item, workspaceName, now }: NotificationItemP
                 <LazyMessage sessionId={row.id} selector={formSelectorValue} />
               ) : (
                 <div className="mt-2 rounded-lg border border-line bg-bg p-3">
-                  <MarkdownContent text={form.message || 'Message not available.'} compact />
+                  <MarkdownContent text={form.message || t('Message not available.')} compact />
                 </div>
               ))}
           </div>
@@ -272,8 +273,8 @@ export function NotificationItem({ item, workspaceName, now }: NotificationItemP
         {!card && !liveElicitation && !fallbackPreview && (
           <p className="text-[13px] text-muted">
             {row.has_error || row.launch_error
-              ? 'This session failed and may need a retry.'
-              : 'This session needs a person.'}
+              ? t('This session failed and may need a retry.')
+              : t('This session needs a person.')}
           </p>
         )}
       </div>
@@ -284,10 +285,10 @@ export function NotificationItem({ item, workspaceName, now }: NotificationItemP
           onClick={open}
           className="min-h-11 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg"
         >
-          {openRouteFor(row) === 'resume' ? 'Resume session' : 'Open conversation'}
+          {openRouteFor(row) === 'resume' ? t('Resume session') : t('Open conversation')}
         </button>
         <span className="text-[12px] text-muted">
-          Updated {relativeTime(sessionTimestamp(row), now)}
+          {tf('Updated %s', relativeTime(sessionTimestamp(row), now))}
         </span>
       </div>
     </article>
