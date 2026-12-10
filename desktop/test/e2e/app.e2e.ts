@@ -69,7 +69,7 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     page.on('pageerror', error => failures.push(String(error)));
 
     // No `mj` command was run by this test: the app started the daemon itself.
-    const status = page.getByTitle('Daemon connection');
+    const status = page.getByTitle(/^Mjolnir this window shows/);
     await status.getByText(/mj \d+\.\d+/).waitFor({ timeout: 120_000 });
     assert.match((await status.textContent()) ?? '', /This computer/);
     await page.getByText('No sessions yet', { exact: true }).waitFor();
@@ -78,6 +78,26 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     // A screen served by the web viewer's own component, through the app's protocol.
     await page.getByTitle('Targets').click();
     await page.getByText('localhost').first().waitFor();
+
+    // Where sessions run is in the sidebar from the start: this computer's
+    // runtimes, the way to put another computer on that list, and the way to
+    // show Mjolnir on another computer in this window instead.
+    const where = page.getByRole('region', { name: 'Where sessions run' });
+    await where.getByText('Mjolnir on This computer').waitFor();
+    await where.getByRole('heading', { name: 'This computer' }).waitFor();
+    await where.getByText('localhost', { exact: true }).waitFor();
+    await where.getByRole('button', { name: /Switch/ }).click();
+    const others = page.getByRole('dialog', { name: 'Mjolnir on other computers' });
+    await others.getByText('connected', { exact: true }).waitFor();
+    await others.getByRole('button', { name: 'Close' }).click();
+    await others.waitFor({ state: 'detached' });
+    await where.getByRole('button', { name: 'Add machine' }).click();
+    const destination = page.getByRole('textbox', { name: /SSH destination/ });
+    await destination.waitFor();
+    assert.equal(await destination.evaluate(element => element === document.activeElement), true);
+    await page.getByTitle('Back to the conversation (Esc)').click();
+    await page.getByText('No sessions yet', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Add machine…' }).waitFor();
 
     // The phone sign-in the daemon reports, read through its viewer-only
     // route. This daemon serves loopback only, so there is no QR code to

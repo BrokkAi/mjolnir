@@ -23,6 +23,7 @@ func liveSyncSHA(data string) string {
 }
 
 func TestLiveSyncTrimsPartialZstdFrame(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "log.zstd")
 	// libzstd's encode_all, which Rust builds the frames with, writes no
@@ -61,6 +62,7 @@ func zstdRunFrame(size uint32) []byte {
 // size), so a log's frame beyond that is cut as a partial frame, and one at
 // the limit is kept.
 func TestLiveSyncTrimsFramesBeyondTheStreamingWindowLimit(t *testing.T) {
+	t.Parallel()
 	encoder := checkpointMust(zstd.NewWriter(nil, zstd.WithEncoderCRC(false)))(t)
 	defer encoder.Close()
 	first := encoder.EncodeAll([]byte("first\n"), nil)
@@ -105,6 +107,7 @@ func TestReplaceWholeStagesABareDestinationInTheCurrentDirectory(t *testing.T) {
 }
 
 func TestLiveSyncSqliteDirectHoldsSnapshotDuringWalCommit(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	db := filepath.Join(dir, "live.db")
 	connection := openTestDatabase(t, db)
@@ -169,6 +172,7 @@ func TestLiveSyncSqliteDirectHoldsSnapshotDuringWalCommit(t *testing.T) {
 }
 
 func TestLiveSyncSqlitePageDeltaReconstructsALiveWalSnapshot(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	home := filepath.Join(dir, "home")
 	data := filepath.Join(home, ".data/opencode")
@@ -271,6 +275,7 @@ func (c *countedReader) Seek(offset int64, whence int) (int64, error) {
 var _ io.ReadSeeker = (*countedReader)(nil)
 
 func TestLiveSyncLargeAppendReadsOnlyTailAndNewBytes(t *testing.T) {
+	t.Parallel()
 	from := 8 * 1024 * 1024
 	data := bytes.Repeat([]byte{'a'}, from)
 	data = append(data, "new bytes"...)

@@ -5,6 +5,7 @@ import { selectedWorkspaceId } from '@/stores/selectors';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { buildTree, lastActivityMs, projectOf, rank, relativeAge, snippet, targetKind, type Tree } from './model';
+import { WhereSessionsRun } from './Runtimes';
 import { openSessionMenuAt, SessionMenuButton, useSessionMenuOpen } from './SessionMenu';
 import { useDesktop, useFocusedSessionId, type GroupBy } from './store';
 import { AttentionGlyph, TargetIcon } from './ui';
@@ -216,7 +217,7 @@ function useNow(intervalMs: number): number {
   return now;
 }
 
-export function Sidebar() {
+export function Sidebar({ onConnections }: { onConnections: () => void }) {
   const rows = useSessionStore(state => state.sessionsById);
   const meta = useSessionStore(state => state.meta);
   const groupBy = useDesktop(state => state.groupBy);
@@ -307,6 +308,7 @@ export function Sidebar() {
           </p>
         )}
       </div>
+      <WhereSessionsRun onConnections={onConnections} />
     </aside>
   );
 }
