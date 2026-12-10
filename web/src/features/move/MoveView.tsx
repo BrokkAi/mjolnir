@@ -131,7 +131,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   useEffect(() => {
     void ensureSessionDetail(sessionId).catch(error => setLocalDetailError(describe(error)));
-  }, [sessionId, ensureSessionDetail, row?.id]);
+  }, [sessionId, ensureSessionDetail]);
 
   useEffect(() => {
     initialized.current = '';

@@ -14,14 +14,22 @@ func TestBrowserFeedScopeAndInternedParity(t *testing.T) {
 	parent := feedRow(t, "parent", "suspended")
 	parent.State = "suspended"
 	child := feedRow(t, "child", "suspended")
-	child.State = "parked"
+	child.State = core.SessionStateParked.AsStr()
 	child.SubagentParentID = &parent.ID
+	child.Verdict.LiveDashboard = true
+	child.Capabilities.Open = true
+	destroyed := feedRow(t, "destroyed", "suspended")
+	destroyed.State = core.SessionStateDestroyedWithDataLoss.AsStr()
+	destroyedNeedsPerson := feedRow(t, "destroyed-alert", "suspended")
+	destroyedNeedsPerson.State = core.SessionStateDestroyedWithDataLoss.AsStr()
+	destroyedNeedsPerson.Verdict.NeedsPerson = true
+	destroyedNeedsPerson.Attention = core.SessionAttentionFailed
 	live := feedRow(t, "live", "running")
 	live.FormHolder = &parent.ID
-	snap := feedSnapshot(1, parent, child, live)
+	snap := feedSnapshot(1, parent, child, destroyed, destroyedNeedsPerson, live)
 	scope := browserFeedScopeOf(&snap)
-	if !scope.includes("parent") || !scope.includes("live") || scope.includes("child") {
-		t.Fatal("incorrect holder or parked membership")
+	if !scope.includes("parent") || !scope.includes("live") || scope.includes("child") || scope.includes("destroyed") || !scope.includes("destroyed-alert") {
+		t.Fatal("incorrect holder, parked child, or destroyed-with-data-loss membership")
 	}
 	keys, err := internedKeysFromSnapshot(&snap, scope)
 	if err != nil {

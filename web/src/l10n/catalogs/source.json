@@ -3396,6 +3396,7 @@
         "desktop/src/app/SidePanel.tsx",
         "desktop/src/app/Sidebar.tsx",
         "web/src/features/conversation/SubagentsSheet.tsx",
+        "web/src/features/dashboard/DashboardView.tsx",
         "web/src/features/resume/SuspendedSessions.tsx"
       ]
     },
@@ -3525,6 +3526,7 @@
       "in": [
         "web/src/features/conversation/SessionDiffSheet.tsx",
         "web/src/features/conversation/SubagentsSheet.tsx",
+        "web/src/features/dashboard/DashboardView.tsx",
         "web/src/features/usage/UsageView.tsx"
       ]
     },
@@ -5118,6 +5120,8 @@
       "in": [
         "desktop/src/app/Conversation.tsx",
         "web/src/features/conversation/ConversationView.tsx",
+        "web/src/features/conversation/SubagentsSheet.tsx",
+        "web/src/features/dashboard/DashboardView.tsx",
         "web/src/features/new-session/NewSessionView.tsx",
         "web/src/features/notifications/InlineElicitationCard.tsx",
         "web/src/features/notifications/NotificationItem.tsx",

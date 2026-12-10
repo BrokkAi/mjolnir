@@ -202,7 +202,7 @@ function Review({ session }: { session: SessionRow }) {
   const rows = useSessionStore(state => state.sessionsById);
   const epoch = useSessionStore(state => state.sessionRemovalEpoch);
   const root = useSessionStore(state => (session.subagent_parent_id && selectSessionRow(state, session.subagent_parent_id)) || session);
-  const page = useViewerPages({ scope: 'children', parent_id: root.id }, true, epoch);
+  const page = useViewerPages({ scope: 'children', parent_id: root.id, child_kind: 'reviewer' }, true, epoch);
   const children = { ...Object.fromEntries(page.rows.map(row => [row.id, row])), ...rows };
   const config = useSessionStore(state => state.meta?.review_config);
   const detail = session.detail === false ? undefined : session;
@@ -284,8 +284,13 @@ function Agents({ session }: { session: SessionRow }) {
   const epoch = useSessionStore(state => state.sessionRemovalEpoch);
   const page = useViewerPages({ scope: 'children', parent_id: root.id }, true, epoch);
   const children = useMemo(
-    () => Object.values({ ...Object.fromEntries(page.rows.map(row => [row.id, row])), ...rows }).filter(row => row.subagent_parent_id === root.id).sort((a, b) => a.created_at.localeCompare(b.created_at)),
-    [rows, page.rows, root.id],
+    () => {
+      const ids = new Set(root.subagent_session_ids ?? []);
+      return Object.values({ ...Object.fromEntries(page.rows.map(row => [row.id, row])), ...rows })
+        .filter(row => row.subagent_parent_id === root.id && (Boolean(rows[row.id]) || ids.has(row.id)))
+        .sort((a, b) => a.created_at.localeCompare(b.created_at));
+    },
+    [rows, page.rows, root.id, root.subagent_session_ids],
   );
   const reviewerIds = new Set(root.reviewer_session_ids ?? []);
   const native = root.detail === false ? [] : root.native_subagents ?? [];

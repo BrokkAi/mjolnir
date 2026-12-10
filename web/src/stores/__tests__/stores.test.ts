@@ -98,7 +98,23 @@ describe('session store: snapshot and stream frames', () => {
     expect(sessions().onDemandSessionsById.s1).toBeUndefined();
     expect(sessions().onDemandSessionsById.s0).toBeDefined();
     await sessions().ensureSessionDetail('s0', { force: true });
-    expect(calls.filter(call => call.url.endsWith('/s0/row'))).toHaveLength(2);
+    expect(calls.filter(call => call.url.endsWith('/s0/row'))).toHaveLength(3);
+  });
+
+  it('revalidates cached stopped rows and evicts them on 404', async () => {
+    sessions().applySnapshot(snapshot([], { sequence: 1 }));
+    let request = 0;
+    mockFetch({ '/api/v1/sessions/s1/row': () => {
+      request++;
+      return request === 3 ? new Response(JSON.stringify({ error: 'Not found' }), { status: 404 }) : jsonResponse({ row: liveRow('s1', { title: `Version ${request}` }) });
+    } });
+    await sessions().ensureSessionDetail('s1');
+    await sessions().ensureSessionDetail('s1');
+    expect(sessions().onDemandSessionsById.s1.title).toBe('Version 2');
+    await expect(sessions().ensureSessionDetail('s1')).rejects.toThrow();
+    expect(sessions().onDemandSessionsById.s1).toBeUndefined();
+    expect(sessions().onDemandOrder).not.toContain('s1');
+    expect(sessions().detailErrors.s1).toBeTruthy();
   });
 
   it('fetches a removed live row into the stopped cache and records missing rows', async () => {

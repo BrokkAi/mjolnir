@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   RawConversionPreview,
@@ -160,6 +160,16 @@ afterEach(() => {
 });
 
 describe('resume and session history', () => {
+  it('removes a resumed live session immediately', async () => {
+    seedStore([]);
+    mockFetch({ '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [suspendedSummary()], total: 1, has_more: false, next_offset: 1 }) });
+    render(<SuspendedSessions workspaceId="w1" />);
+    expect(await screen.findByRole('button', { name: /Paused work/ })).toBeInTheDocument();
+    act(() => useSessionStore.setState({ sessionsById: { s1: liveRow('s1', { capabilities: { ...liveRow('s1').capabilities, resume: false } }) } }));
+    expect(screen.queryByRole('button', { name: /Paused work/ })).not.toBeInTheDocument();
+    expect(screen.getByText('0 suspended sessions')).toBeInTheDocument();
+  });
+
   it('loads suspended sessions in pages', async () => {
     seedStore([]);
     const { urls } = mockFetch({

@@ -140,8 +140,8 @@ func (s browserFeedScope) includes(id string) bool {
 func isDirectlyIncludedInBrowserFeed(s *ViewerSession, decisions map[string]int) bool {
 	decision := decisions[s.ID] > 0
 	exceptional := s.Operation != nil || s.Transitioning || s.MoveRecovery != nil || len(s.PendingElicitations) > 0 || s.NotificationCard != nil || decision || (!s.NotificationsIgnored && s.Verdict.NeedsPerson && (s.Attention == core.SessionAttentionNeedsInput || s.Attention == core.SessionAttentionImportant || s.Attention == core.SessionAttentionFailed || s.Attention == core.SessionAttentionUnreachable))
-	stopped := s.State == "suspended" || s.State == "lost" || s.State == "destroyed_with_data_loss" || (s.SubagentParentID != nil && s.State == "parked")
-	return exceptional || s.Capabilities.Open || s.Verdict.LiveDashboard || !stopped
+	stopped := s.State == "suspended" || s.State == core.SessionStateLost.AsStr() || s.State == core.SessionStateDestroyedWithDataLoss.AsStr() || (s.SubagentParentID != nil && s.State == core.SessionStateParked.AsStr())
+	return exceptional || !stopped
 }
 func browserFeedHolders(s *ViewerSession) []string {
 	var holders []string

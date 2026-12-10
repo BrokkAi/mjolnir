@@ -7,7 +7,7 @@ import { readSelectedWorkspaceId, useUiStore } from '../../../stores/useUiStore'
 import { BottomNav } from '../../../components/shell/BottomNav';
 import { NavContent } from '../../../components/shell/NavContent';
 import { effectiveRoute } from '../../../stores/selectors';
-import { liveRow, metadata, mockFetch } from '../../../test-utils';
+import { jsonResponse, liveRow, metadata, mockFetch } from '../../../test-utils';
 import DashboardView from '../DashboardView';
 
 function hydrate(rows: SessionRow[], overrides: Parameters<typeof metadata>[0] = {}) {
@@ -48,6 +48,34 @@ afterEach(() => {
 });
 
 describe('Workspaces dashboard', () => {
+  it('loads child pages on request, retries failures, and removes deleted children', async () => {
+    const parent = liveRow('parent', { subagent_session_ids: ['c1', 'c2'], reviewer_session_ids: [] });
+    hydrate([parent]);
+    let firstAttempts = 0;
+    let secondAttempts = 0;
+    const { urls } = mockFetch({ '/api/v1/viewer/sessions': url => {
+      const offset = new URL(url, 'http://localhost').searchParams.get('offset');
+      if (offset === '0') {
+        if (++firstAttempts === 1) return new Response(JSON.stringify({ error: 'First page failed' }), { status: 500 });
+        return jsonResponse({ sessions: [liveRow('c1', { title: 'First child' })], total: 2, has_more: true, next_offset: 50 });
+      }
+      if (++secondAttempts === 1) return new Response(JSON.stringify({ error: 'Second page failed' }), { status: 500 });
+      return jsonResponse({ sessions: [liveRow('c2', { title: 'Second child' })], total: 2, has_more: false, next_offset: 51 });
+    } });
+    render(<DashboardView subagentParentId="parent" />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('First page failed');
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('First child')).toBeInTheDocument();
+    expect(urls().filter(url => url.includes('offset=50'))).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Second page failed');
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Second child')).toBeInTheDocument();
+    act(() => useSessionStore.setState(state => ({ sessionsById: { ...state.sessionsById, parent: { ...parent, subagent_session_ids: ['c2'] } } })));
+    expect(screen.queryByText('First child')).not.toBeInTheDocument();
+    expect(screen.getByText('Second child')).toBeInTheDocument();
+  });
+
   it('remembers a workspace across navigation and reload, and falls back when deleted', () => {
     hydrate([]);
     mockFetch({});

@@ -110,7 +110,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
   useEffect(() => {
     const transitioned = wasLive.current.id === sessionId && wasLive.current.live && !inLive;
     wasLive.current = { id: sessionId, live: inLive };
-    if (transitioned || !selectSessionRow(useSessionStore.getState(), sessionId)) {
+    if (!useSessionStore.getState().sessionsById[sessionId]) {
       void useSessionStore.getState().ensureSessionDetail(sessionId, { force: transitioned }).catch(() => {});
     }
   }, [sessionId, inLive]);
@@ -239,7 +239,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
  */
 export function useSplitConversation(id: string | null): void {
   const needsDetail = useSessionStore(state =>
-    id ? !selectSessionRow(state, id) || selectSessionRow(state, id)?.detail === false || state.staleDetailIds[id] === true : false,
+    id && state.sessionsById[id] ? state.sessionsById[id].detail === false || state.staleDetailIds[id] === true : false,
   );
   const version = useSessionStore(state => (id ? state.conversationVersions[id] : undefined));
   const live = useSessionStore(state => state.streamStatus === 'live');

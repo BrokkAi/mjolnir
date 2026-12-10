@@ -2,7 +2,7 @@
 // virtual workspace of a parent's sub-agents / reviewers.
 
 import { ArrowLeft, FolderKanban, Plus, RotateCw, TriangleAlert, X } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { getViewerSessions } from '../../api/client';
 import type { SessionRow, ViewerSession } from '../../api/types';
 import { selectedWorkspaceId } from '../../stores/selectors';
@@ -71,6 +71,12 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
   const noticesValue = useSessionStore(state => state.meta?.notices);
   const failuresValue = useSessionStore(state => state.meta?.launch_failures);
   const [children, setChildren] = useState<Record<string, SessionRow>>({});
+  const [childrenLoading, setChildrenLoading] = useState(false);
+  const [childrenError, setChildrenError] = useState('');
+  const [childrenHasMore, setChildrenHasMore] = useState(false);
+  const [childrenOffset, setChildrenOffset] = useState(0);
+  const [failedOffset, setFailedOffset] = useState(0);
+  const childrenController = useRef<AbortController | null>(null);
   const rows = useSessionStore(state => state.sessionsById);
   const cachedRows = useSessionStore(state => state.onDemandSessionsById);
   const navigate = useUiStore(state => state.navigate);
@@ -89,26 +95,36 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
 
   useEffect(() => {
     if (!subagentParentId) return;
-    const row = selectSessionRow(useSessionStore.getState(), subagentParentId);
+    const row = useSessionStore.getState().sessionsById[subagentParentId];
     if (!row || row.detail === false) {
       void useSessionStore.getState().ensureSessionDetail(subagentParentId).catch(() => {});
     }
   }, [subagentParentId]);
 
+  const loadChildren = async (offset: number, controller: AbortController) => {
+    if (!subagentParentId) return;
+    setChildrenLoading(true);
+    try {
+      const page = await getViewerSessions({ scope: 'children', parent_id: subagentParentId, child_kind: childKind ?? 'subagent', limit: 50, offset }, controller.signal);
+      if (controller.signal.aborted) return;
+      setChildren(previous => ({ ...(offset ? previous : {}), ...Object.fromEntries(page.sessions.map(row => [row.id, row])) }));
+      setChildrenHasMore(page.has_more);
+      setChildrenOffset(page.next_offset);
+      setChildrenError('');
+    } catch (error) {
+      if (!controller.signal.aborted) { setFailedOffset(offset); setChildrenError(error instanceof Error ? error.message : String(error)); }
+    } finally {
+      if (!controller.signal.aborted) setChildrenLoading(false);
+    }
+  };
   useEffect(() => {
     if (!subagentParentId) return;
     const controller = new AbortController();
+    childrenController.current = controller;
     setChildren({});
-    const load = async () => {
-      let offset = 0;
-      do {
-        const page = await getViewerSessions({ scope: 'children', parent_id: subagentParentId, child_kind: childKind ?? 'subagent', limit: 50, offset }, controller.signal);
-        setChildren(previous => ({ ...previous, ...Object.fromEntries(page.sessions.map(row => [row.id, row])) }));
-        if (!page.has_more) break;
-        offset = page.next_offset;
-      } while (!controller.signal.aborted);
-    };
-    void load().catch(error => { if (!controller.signal.aborted) console.warn('Could not load children', error); });
+    setChildrenHasMore(false);
+    setChildrenError('');
+    void loadChildren(0, controller);
     return () => controller.abort();
   }, [subagentParentId, childKind]);
   const workspaces = workspacesValue ?? [];
@@ -125,7 +141,7 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
   const visibleSessions = useMemo(() => {
     if (subagentParentId) {
       return sortSessions(
-        [...new Set([...childIds(parent, reviewer), ...Object.keys(children)])]
+        (parent ? childIds(parent, reviewer) : Object.keys(children))
           .map(id => rows[id] ?? children[id])
           .filter((row): row is SessionRow => Boolean(row)),
       );
@@ -343,18 +359,21 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
         </p>
       )}
 
+      {childrenError && <div role="alert">{childrenError} <button type="button" disabled={childrenLoading} onClick={() => { if (childrenController.current) void loadChildren(failedOffset, childrenController.current); }}>{t('Retry')}</button></div>}
       {visibleSessions.length === 0 ? (
-        <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
-          <FolderKanban className="size-9 text-muted" aria-hidden />
-          <h2 className="text-lg font-semibold text-fg">
-            {subagentParentId ? (reviewer ? t('No reviewers yet') : t('No sub-agents yet')) : t('No sessions here yet')}
-          </h2>
-          <p className="max-w-sm text-sm text-muted">
-            {subagentParentId
-              ? t('When this session delegates work, its children appear here.')
-              : t('Start a new session in this workspace to see it here.')}
-          </p>
-        </section>
+        !childrenError && !childrenLoading && (
+          <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
+            <FolderKanban className="size-9 text-muted" aria-hidden />
+            <h2 className="text-lg font-semibold text-fg">
+              {subagentParentId ? (reviewer ? t('No reviewers yet') : t('No sub-agents yet')) : t('No sessions here yet')}
+            </h2>
+            <p className="max-w-sm text-sm text-muted">
+              {subagentParentId
+                ? t('When this session delegates work, its children appear here.')
+                : t('Start a new session in this workspace to see it here.')}
+            </p>
+          </section>
+        )
       ) : (
         <div className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-2 xl:grid-cols-3">
           {visibleSessions.map(session => (
@@ -368,6 +387,7 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
           ))}
         </div>
       )}
+      {childrenHasMore && <button type="button" disabled={childrenLoading} onClick={() => { if (childrenController.current) void loadChildren(childrenOffset, childrenController.current); }}>{childrenLoading ? t('Loading…') : t('Load more')}</button>}
     </div>
   );
 }

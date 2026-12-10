@@ -100,6 +100,7 @@ function recency(iso: string | undefined): string {
 /** Suspended and resumable sessions, with the resume preflight for the chosen destination. */
 export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsProps) {
   const removalEpoch = useSessionStore(state => state.sessionRemovalEpoch);
+  const sessionsById = useSessionStore(state => state.sessionsById);
   const meta = useSessionStore(state => state.meta);
   const ensureSessionDetail = useSessionStore(state => state.ensureSessionDetail);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
@@ -169,6 +170,12 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
       .catch(error => { if (!controller.signal.aborted) setListError(describe(error)); })
       .finally(() => { if (!controller.signal.aborted) setListLoading(false); });
   };
+  const visibleSuspended = suspended.flatMap(row => {
+    const live = sessionsById[row.id];
+    if (live && live.lifecycle !== 'suspended' && live.capabilities.resume !== true) return [];
+    return [live ?? row];
+  });
+  const visibleTotal = Math.max(0, total - (suspended.length - visibleSuspended.length));
   const selected = useSessionStore(state => selectedId ? selectSessionRow(state, selectedId) : undefined) ?? suspended.find(row => row.id === selectedId);
   const detail = selected && !isSummaryRow(selected) ? selected : undefined;
   const detailLoading = useSessionStore(state =>
@@ -179,7 +186,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
   useEffect(() => {
     if (!selectedId) return;
     void ensureSessionDetail(selectedId).catch(() => {});
-  }, [selectedId, ensureSessionDetail, selected?.detail]);
+  }, [selectedId, ensureSessionDetail]);
 
   useEffect(() => {
     if (!detail || initialized.current === detail.id) return;
@@ -340,12 +347,12 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
           {t('All workspaces')}
         </label>
         <span className="text-xs text-muted">
-          {tn(total, '%d suspended session', '%d suspended sessions', total)}
+          {tn(visibleTotal, '%d suspended session', '%d suspended sessions', visibleTotal)}
         </span>
       </div>
 
       <ul className="flex flex-col gap-1.5" aria-label={t('Suspended sessions')}>
-        {suspended.map(row => (
+        {visibleSuspended.map(row => (
           <li key={row.id}>
             <button
               type="button"
@@ -367,9 +374,9 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
           </li>
         ))}
       </ul>
-      {listError && <p role="alert">{listError}</p>}
+      {listError && <div role="alert"><p>{listError}</p><button type="button" onClick={() => setRefresh(value => value + 1)}>{t('Retry')}</button></div>}
       {hasMore && <button type="button" disabled={listLoading} onClick={loadMore}>{t('Load more')}</button>}
-      {!suspended.length && (
+      {!visibleSuspended.length && (
         <p className="rounded-lg border border-line bg-surface p-4 text-sm text-muted">
           {allWorkspaces ? t('No suspended sessions.') : t('No suspended sessions in this workspace.')}
         </p>

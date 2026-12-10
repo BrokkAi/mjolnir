@@ -247,6 +247,7 @@ export function SubagentsSheet({
   const [nextOffset, setNextOffset] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [loadError, setLoadError] = useState('');
+  const [failedOffset, setFailedOffset] = useState(0);
   const [loadingChildren, setLoadingChildren] = useState(false);
   const controllerRef = useRef<AbortController | null>(null);
   const loadChildren = async (offset: number, controller: AbortController) => {
@@ -259,7 +260,7 @@ export function SubagentsSheet({
       setHasMore(page.has_more);
       setLoadError('');
     } catch (error) {
-      if (!controller.signal.aborted) setLoadError(describeError(error));
+      if (!controller.signal.aborted) { setFailedOffset(offset); setLoadError(describeError(error)); }
     } finally {
       if (!controller.signal.aborted) setLoadingChildren(false);
     }
@@ -273,7 +274,7 @@ export function SubagentsSheet({
     return () => controller.abort();
   }, [sessionId]);
   const navigating = useRef(false);
-  const subagentIds = [...new Set([...subagentSessionIds, ...Object.keys(loaded).filter(id => !reviewerSessionIds.includes(id))])];
+  const subagentIds = subagentSessionIds.filter(id => !reviewerSessionIds.includes(id));
   const total = subagentIds.length + reviewerSessionIds.length + nativeAgents.length;
 
   const openChild = (childId: string, kind: 'subagent' | 'reviewer') => {
@@ -358,7 +359,7 @@ export function SubagentsSheet({
         </section>
       )}
 
-      {loadError && <p role="alert" className="text-sm text-danger">{loadError}</p>}
+      {loadError && <div role="alert" className="text-sm text-danger">{loadError} <button type="button" onClick={() => { if (controllerRef.current) void loadChildren(failedOffset, controllerRef.current); }}>{t('Retry')}</button></div>}
       {hasMore && <button type="button" disabled={loadingChildren} onClick={() => { if (controllerRef.current) void loadChildren(nextOffset, controllerRef.current); }}>{t('Load more')}</button>}
       {nativeAgents.length > 0 && (
         <section>

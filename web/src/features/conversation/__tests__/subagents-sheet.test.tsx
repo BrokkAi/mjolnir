@@ -25,3 +25,11 @@ it('loads child rows on demand and fetches another page', async () => {
   expect(await screen.findByText('Second child')).toBeInTheDocument();
   expect(urls().some(url => url.includes('offset=50'))).toBe(true);
 });
+
+it('drops removed children even if the page remains cached', async () => {
+  mockFetch({ '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [liveRow('child1', { title: 'Old child' })], total: 1, has_more: false, next_offset: 1 }) });
+  const view = render(<SubagentsSheet sessionId="parent" subagentSessionIds={['child1']} onClose={() => {}} />);
+  expect(await screen.findByText('Old child')).toBeInTheDocument();
+  view.rerender(<SubagentsSheet sessionId="parent" subagentSessionIds={[]} onClose={() => {}} />);
+  expect(screen.queryByText('Old child')).not.toBeInTheDocument();
+});

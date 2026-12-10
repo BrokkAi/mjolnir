@@ -137,7 +137,7 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
         id: 'refresh', label: t('Refresh'), icon: <RefreshCw size={14} />,
         run: () => {
           const store = useSessionStore.getState();
-          if (selectSessionRow(store, id)?.detail === false) void store.ensureSessionDetail(id).catch(() => {});
+          if (!store.sessionsById[id] || selectSessionRow(store, id)?.detail === false) void store.ensureSessionDetail(id).catch(() => {});
           void useTranscriptStore.getState().syncConversation(id, { force: true });
         },
       },
@@ -354,6 +354,12 @@ export function SessionMenuHost() {
   const pushId = useDesktop(state => state.pushBranchFor);
   const session = useSessionStore(state => (menu ? selectSessionRow(state, menu.sessionId) : undefined));
   const pushing = useSessionStore(state => (pushId ? selectSessionRow(state, pushId) : undefined));
+  const menuId = menu?.sessionId;
+  useEffect(() => {
+    if (!menuId) return;
+    const store = useSessionStore.getState();
+    if (!store.sessionsById[menuId]) void store.ensureSessionDetail(menuId).catch(() => {});
+  }, [menuId]);
   // A session that goes away takes its menu and its dialog with it.
   useEffect(() => {
     if (menu && !session) useDesktop.getState().set({ sessionMenu: null });

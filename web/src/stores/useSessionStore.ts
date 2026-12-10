@@ -509,16 +509,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   ensureSessionDetail: async (id, options) => {
-    const current = selectSessionRow(get(), id);
-    if (!options?.force && current && current.detail !== false && !get().staleDetailIds[id]) {
-      if (!get().sessionsById[id]) {
-        const order = get().onDemandOrder;
-        if (order[order.length - 1] !== id) {
-          set(state => ({ onDemandOrder: [...state.onDemandOrder.filter(key => key !== id), id] }));
-        }
-      }
-      return current;
-    }
+    const current = get().sessionsById[id];
+    if (!options?.force && current && current.detail !== false && !get().staleDetailIds[id]) return current;
     const active = detailRequests.get(id);
     if (active) {
       await active;
@@ -574,7 +566,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           scheduleDetailRetry(id);
           return;
         }
-        set(state => ({ detailErrors: { ...state.detailErrors, [id]: describe(error) } }));
+        set(state => {
+          if (error instanceof ApiError && error.status === 404 && !state.sessionsById[id]) {
+            const { [id]: _missing, ...onDemandSessionsById } = state.onDemandSessionsById;
+            return { onDemandSessionsById, onDemandOrder: state.onDemandOrder.filter(key => key !== id), detailErrors: { ...state.detailErrors, [id]: describe(error) } };
+          }
+          return { detailErrors: { ...state.detailErrors, [id]: describe(error) } };
+        });
         throw error;
       } finally {
         set(state => {
