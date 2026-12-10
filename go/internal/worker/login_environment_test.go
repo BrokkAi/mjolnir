@@ -24,6 +24,8 @@ func init() {
 			fixedLoginEnvironment = harnessinstall.LoginEnvironmentEnvironment{}
 			for _, name := range []string{
 				"PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TERM",
+				// What Windows calls HOME and TMPDIR.
+				"USERPROFILE", "TEMP", "TMP",
 			} {
 				if value, ok := os.LookupEnv(name); ok {
 					fixedLoginEnvironment[name] = value
