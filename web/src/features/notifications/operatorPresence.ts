@@ -29,7 +29,8 @@ export interface PresenceFailure {
 
 interface PresenceRequestState {
   request: PresenceRequest | null;
-  error: PresenceFailure | null;
+  /** The last refusal, and the presence revision its request was made from. */
+  error: (PresenceFailure & { from: number }) | null;
 }
 
 const usePresenceRequest = create<PresenceRequestState>(() => ({ request: null, error: null }));
@@ -69,7 +70,7 @@ export async function setOperatorAway(away: boolean): Promise<string | null> {
     return null;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (usePresenceRequest.getState().request === sent) usePresenceRequest.setState({ request: null, error: { away, message } });
+    if (usePresenceRequest.getState().request === sent) usePresenceRequest.setState({ request: null, error: { away, message, from: sent.from } });
     return message;
   }
 }
@@ -78,7 +79,7 @@ export interface OperatorAway {
   away: boolean;
   /** The presence a request in flight asks for, or null. */
   pending: boolean | null;
-  /** Why the last request failed. */
+  /** Why the last request failed, until presence changes after it. */
   error: PresenceFailure | null;
 }
 
@@ -90,7 +91,9 @@ export function useOperatorAway(): OperatorAway {
   return {
     away: shownAway({ operator_away: daemonAway, operator_away_revision: revision }, request),
     pending: request && !request.accepted ? request.away : null,
-    error,
+    // A refusal belongs to the period it was made in: once presence changes
+    // anywhere, a later AFK screen must not show it.
+    error: error && (revision ?? 0) === error.from ? { away: error.away, message: error.message } : null,
   };
 }
 

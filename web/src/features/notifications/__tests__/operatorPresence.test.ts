@@ -64,5 +64,11 @@ describe('operator presence', () => {
     expect(result.current.away).toBe(true);
     expect(result.current.pending).toBeNull();
     expect(result.current.error).toEqual({ away: false, message: failure });
+    // Another client ends this period and a new one starts: the old refusal
+    // is not this period's.
+    publish({ operator_away: false, operator_away_revision: 21 });
+    publish({ operator_away: true, operator_away_revision: 22 });
+    expect(result.current.away).toBe(true);
+    expect(result.current.error).toBeNull();
   });
 });
