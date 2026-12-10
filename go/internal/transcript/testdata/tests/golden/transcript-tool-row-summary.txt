@@ -52,6 +52,36 @@ go-dev test
 === go-dev argv command (transcript row) ===
 go-dev vet
 
+=== go directory option (transcript row) ===
+go test
+
+=== go attached directory option (transcript row) ===
+go build
+
+=== go module command (transcript row) ===
+go mod tidy
+
+=== go workspace command (transcript row) ===
+go work sync
+
+=== go tool command (transcript row) ===
+go tool pprof
+
+=== go-dev module command (transcript row) ===
+go-dev mod download
+
+=== go-dev workspace command (transcript row) ===
+go-dev work sync
+
+=== go-dev tool command (transcript row) ===
+go-dev tool pprof
+
+=== golangci-lint shell command (transcript row) ===
+golangci-lint run
+
+=== golangci-lint argv command (transcript row) ===
+golangci-lint fmt
+
 === gh registered namespace (transcript row) ===
 gh pr list
 

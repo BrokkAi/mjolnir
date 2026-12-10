@@ -1401,7 +1401,7 @@ func summarizeShellInvocation(shell string, arguments []invocationArgument, nest
 func isSummaryExecutable(basename string) bool {
 	switch basename {
 	case "git", "gh", "cargo", "rustup", "npm", "pnpm", "yarn", "bun", "uv", "pip", "pip3",
-		"docker", "podman", "nice", "timeout", "ssh", "mbx", "mj", "tmux", "go-dev":
+		"docker", "podman", "nice", "timeout", "ssh", "mbx", "mj", "tmux", "go", "go-dev", "golangci-lint":
 		return true
 	}
 	return false
@@ -1445,6 +1445,8 @@ func allowsSecondVerb(basename, firstVerb string) bool {
 		return in("daemon", "doctor", "ec2", "image", "import", "recover", "review", "setup", "ui", "workspaces")
 	case "rustup":
 		return in("component", "override", "target", "toolchain")
+	case "go", "go-dev":
+		return in("mod", "work", "tool")
 	}
 	return false
 }
@@ -1520,6 +1522,8 @@ func knownOptionArguments(basename string, group *string, arguments []invocation
 	switch basename {
 	case "git":
 		attachedShortValue = hasAnyPrefix("-C", "-c")
+	case "go":
+		attachedShortValue = hasAnyPrefix("-C")
 	case "gh":
 		attachedShortValue = hasAnyPrefix("-R")
 	case "docker", "podman":
@@ -1537,6 +1541,8 @@ func knownOptionArguments(basename string, group *string, arguments []invocation
 	case "git":
 		takesValue = isOneOf("-C", "-c", "--config-env", "--exec-path", "--git-dir", "--namespace",
 			"--super-prefix", "--work-tree")
+	case "go":
+		takesValue = isOneOf("-C")
 	case "gh":
 		takesValue = isOneOf("-R", "--hostname", "--repo", "--jq", "--template")
 	case "cargo":
