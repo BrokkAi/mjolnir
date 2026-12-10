@@ -22,6 +22,7 @@ import (
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -490,6 +491,17 @@ func (p *childStopProbe) StopBorrowedWorkersBeforeQuiesce(context.Context) error
 	return nil
 }
 
+type suspendHandoffProbe struct {
+	childStopProbe
+	gate originDeltaProbe
+}
+
+func (p *suspendHandoffProbe) BeginResumableWork() error { return p.gate.BeginResumableWork() }
+func (p *suspendHandoffProbe) EndResumableWork(label string) error {
+	return p.gate.EndResumableWork(label)
+}
+func (p *suspendHandoffProbe) ShutdownInterrupted() bool { return p.gate.ShutdownInterrupted() }
+
 type originDeltaAfterCancel struct {
 	purpose string
 	cleanup bool
@@ -940,6 +952,14 @@ func TestDeadWorkerSuspendRecoveryWithoutActor(t *testing.T) {
 	testReservedSuspendStop(t, []string{"dead_recovery"})
 }
 
+func TestRecoveredSuspendPreservesActiveReview(t *testing.T) {
+	testReservedSuspendStop(t, []string{"review", "review_nochild"})
+}
+
+func TestRecoveredSuspendLeaseYieldsUpgradeAdmission(t *testing.T) {
+	testReservedSuspendStop(t, []string{"lease_stall"})
+}
+
 func testReservedSuspendStop(t *testing.T, modes []string) {
 	t.Helper()
 	skipLocalBareOnWindows(t)
@@ -987,7 +1007,7 @@ func testReservedSuspendStop(t *testing.T, modes []string) {
 			attempt.operation = "parked-origin-delta-suspend-test"
 		}
 		previous := *controller.State.Sessions.GetShared(id)
-		if os.Getenv(child) == "recovery_busy" || os.Getenv(child) == "recovery_no_lease_busy" || os.Getenv(child) == "dead_recovery" {
+		if os.Getenv(child) == "recovery_busy" || os.Getenv(child) == "recovery_no_lease_busy" || os.Getenv(child) == "dead_recovery" || os.Getenv(child) == "review" || os.Getenv(child) == "review_nochild" || os.Getenv(child) == "lease_stall" {
 			previous.State = core.SessionStateClosing
 		}
 		admission := store.SessionAdmission(id)
@@ -998,7 +1018,7 @@ func testReservedSuspendStop(t *testing.T, modes []string) {
 			lease, err := handle.LeaseConnection(ctx, &admission)
 			requireNoError(t, err)
 			held = controllerRelayLeaseManaged{handle: *handle, lease: lease}
-		} else if os.Getenv(child) != "recovery_no_lease_busy" && os.Getenv(child) != "parked" && os.Getenv(child) != "dead_recovery" {
+		} else if os.Getenv(child) != "recovery_no_lease_busy" && os.Getenv(child) != "parked" && os.Getenv(child) != "dead_recovery" && os.Getenv(child) != "review" && os.Getenv(child) != "review_nochild" && os.Getenv(child) != "lease_stall" {
 			reservation, err := ReserveSuspendIdle(ctx, &admission, &channels.Control, id, false)
 			requireNoError(t, err)
 			if os.Getenv(child) == "legacy" {
@@ -1020,8 +1040,10 @@ func testReservedSuspendStop(t *testing.T, modes []string) {
 		if os.Getenv(child) == "recovery_busy" || os.Getenv(child) == "recovery_no_lease_busy" || os.Getenv(child) == "prechild_busy" {
 			requireNoError(t, os.WriteFile(filepath.Join(data, "hook.busy"), []byte("busy"), 0644))
 		}
-		requireNoError(t, os.WriteFile(filepath.Join(data, "hook.release"), []byte("release"), 0644))
-		executor := &childStopProbe{}
+		if os.Getenv(child) != "lease_stall" {
+			requireNoError(t, os.WriteFile(filepath.Join(data, "hook.release"), []byte("release"), 0644))
+		}
+		executor := &suspendHandoffProbe{}
 		sealed := false
 		manager := &channels.Control
 		if os.Getenv(child) == "parked" || os.Getenv(child) == "dead_recovery" {
@@ -1029,10 +1051,99 @@ func testReservedSuspendStop(t *testing.T, modes []string) {
 			empty := spawnLatchSessionManager(ctx, t)
 			manager = &empty.Control
 		}
+		var reviewer chan error
+		var reviewRoot string
+		if mode := os.Getenv(child); mode == "review" || mode == "review_nochild" || mode == "lease_stall" {
+			reviewRoot = filepath.Join(data, "relay")
+			requireNoError(t, os.MkdirAll(reviewRoot, 0o755))
+			target := LatchRelayTarget(reviewRoot, nil, ReleaseSupportSupported, false)
+			if mode == "review" || mode == "review_nochild" {
+				target.Spec.Args[1] = `if [ -e "$MJ_TEST_LATCH_RELAY_ROOT/block" ]; then touch "$MJ_TEST_LATCH_RELAY_ROOT/reviewer-started"; while [ ! -e "$MJ_TEST_LATCH_RELAY_ROOT/release" ]; do sleep 0.01; done; fi; ` + target.Spec.Args[1]
+			} else {
+				target.Spec.Env["MJ_TEST_CUT_QUIESCE_HOOK"] = filepath.Join(data, "hook")
+				target.Spec.Env["MJ_TEST_CUT_QUIESCE_MODE"] = "lease_stall"
+			}
+			other := spawnLatchSessionManager(ctx, t)
+			sendLatchTargets(t, other, target)
+			otherHandle := waitForLatchSession(ctx, t, other)
+			requireNoError(t, otherHandle.SyncNow(ctx))
+			manager = &other.Control
+			if mode == "review" || mode == "review_nochild" {
+				requireNoError(t, os.WriteFile(filepath.Join(reviewRoot, "block"), nil, 0o644))
+				reviewer = make(chan error, 1)
+				go func() { _, err := otherHandle.Reviewer(ctx, client.ReviewerActionCaptureDelta{}); reviewer <- err }()
+				deadline := time.Now().Add(10 * time.Second)
+				for {
+					if _, err := os.Stat(filepath.Join(reviewRoot, "reviewer-started")); err == nil {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("review did not start")
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			} else {
+				executor.gate.rejectReadmit = true
+				go func() {
+					deadline := time.Now().Add(10 * time.Second)
+					for {
+						if _, err := os.Stat(filepath.Join(data, "hook.lease")); err == nil {
+							if !executor.gate.active.Load() {
+								message := "lease waited without yielding admission"
+								executor.gate.failedAssertion.Store(&message)
+							}
+							executor.gate.shutdown.Store(true)
+							return
+						}
+						if time.Now().After(deadline) {
+							message := "lease did not reach reservation"
+							executor.gate.failedAssertion.Store(&message)
+							executor.gate.shutdown.Store(true)
+							return
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+				}()
+			}
+		}
 		_, stopErr := store.RunAdmitted(ctx, &admission, id, func(ctx context.Context) (struct{}, error) {
-			_, _, err := controller.prepareCheckpointStop(ctx, &admission, id, executor, manager, attempt, &previous, &held, (os.Getenv(child) == "prechild_busy" || os.Getenv(child) == "recovery_busy" || os.Getenv(child) == "recovery_no_lease_busy" || os.Getenv(child) == "parked" || os.Getenv(child) == "dead_recovery"), nil, true, SuspendSettlementSuspend, false, latchExclusivityInterrupt, &sealed, barrier, os.Getenv(child) != "interrupt")
+			_, _, err := controller.prepareCheckpointStop(ctx, &admission, id, executor, manager, attempt, &previous, &held, (os.Getenv(child) == "prechild_busy" || os.Getenv(child) == "recovery_busy" || os.Getenv(child) == "recovery_no_lease_busy" || os.Getenv(child) == "parked" || os.Getenv(child) == "dead_recovery" || os.Getenv(child) == "review" || os.Getenv(child) == "lease_stall"), nil, true, SuspendSettlementSuspend, false, latchExclusivityInterrupt, &sealed, barrier, os.Getenv(child) != "interrupt")
 			return struct{}{}, err
 		})
+		if os.Getenv(child) == "lease_stall" {
+			requireNoError(t, os.WriteFile(filepath.Join(data, "hook.release"), nil, 0o644))
+			requireSuspendPending(t, stopErr)
+			if message := executor.gate.failedAssertion.Load(); message != nil {
+				t.Fatal(*message)
+			}
+			if executor.gate.begun.Load() != 1 || executor.gate.ended.Load() != 1 || executor.children.Load() != 0 || controller.State.Sessions.Index(id).State != core.SessionStateClosing {
+				t.Fatalf("handoff: begun=%d ended=%d children=%d state=%v", executor.gate.begun.Load(), executor.gate.ended.Load(), executor.children.Load(), controller.State.Sessions.Index(id).State)
+			}
+			return
+		}
+		if os.Getenv(child) == "review" || os.Getenv(child) == "review_nochild" {
+			if stopErr == nil || !strings.Contains(stopErr.Error(), "review in progress") || !CheckpointWasDeferred(stopErr) {
+				t.Fatalf("expected review refusal: %v", stopErr)
+			}
+			if executor.children.Load() != 0 || controller.State.Sessions.Index(id).State != core.SessionStateRunning {
+				t.Fatalf("review refusal stopped children or failed to restore: %v", stopErr)
+			}
+			select {
+			case err := <-reviewer:
+				t.Fatalf("review ended before release: %v", err)
+			default:
+			}
+			requireNoError(t, os.WriteFile(filepath.Join(reviewRoot, "release"), nil, 0o644))
+			select {
+			case err := <-reviewer:
+				if err != nil && strings.Contains(err.Error(), "cancelled for session lifecycle") {
+					t.Fatalf("review cancelled: %v", err)
+				}
+			case <-ctx.Done():
+				t.Fatal("review did not finish")
+			}
+			return
+		}
 		if os.Getenv(child) == "dead_recovery" {
 			if _, err := os.Stat(filepath.Join(data, "liveness-checked")); err != nil {
 				t.Fatalf("dead worker liveness was not checked: %v; stop error: %v", err, stopErr)

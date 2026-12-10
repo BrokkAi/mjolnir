@@ -391,6 +391,10 @@ func cutQuiescenceTestHook(request *core.RelayRequestEnvelope, writer io.Writer)
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
+	if _, reserve := request.Request.(core.RelayRequestReserveSuspendIdle); reserve && mode == "lease_stall" {
+		standInMust(os.WriteFile(standInWithExtension(hook, "lease"), []byte("lease"), 0o666), "record idle lease reservation")
+		waitForRelease()
+	}
 	if _, reserve := request.Request.(core.RelayRequestReserveSuspendIdle); reserve && standInExists(standInWithExtension(hook, "busy")) {
 		standInWrite(writer, core.RelayResponseEnvelope{RequestID: request.RequestID, ProtocolVersion: request.ProtocolVersion, Body: core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadSuspendReservation{Refused: core.SuspendBusyReasonRunningOrStartingTurn{}}}}, "write reservation refusal")
 		return true

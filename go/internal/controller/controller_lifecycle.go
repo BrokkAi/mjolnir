@@ -271,6 +271,45 @@ func reserveSuspendCutYielding(ctx context.Context, executor core.CommandExecuto
 	return reserveErr
 }
 
+// acquireSuspendRelayYielding reserves an idle relay without holding upgrade admission.
+func acquireSuspendRelayYielding(ctx context.Context, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, admission *core.SessionAdmission, sessionID string, barrier *string) (controllerRelayLease, error) {
+	if *barrier == "" {
+		var err error
+		*barrier, err = core.NewCommandID("suspend-barrier")
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := executor.BeginResumableWork(); err != nil {
+		return nil, withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
+	}
+	waitCtx, stop := context.WithCancel(ctx)
+	go func() { untilInterrupted(waitCtx, executor); stop() }()
+	handle, err := manager.WaitForSession(waitCtx, sessionID, 5*time.Second)
+	var lease *sessionruntime.ManagedSessionLease
+	if err == nil {
+		lease, err = handle.LeaseConnectionForIdleSuspend(waitCtx, admission, *barrier)
+	}
+	stop()
+	if end := executor.EndResumableWork("acquire the suspend relay"); end != nil {
+		if lease != nil {
+			lease.Close()
+		}
+		return nil, withLifecycleFailureReason(end, sessiontypes.LifecycleFailureReasonSuspendPending)
+	}
+	if err != nil {
+		if executor.ShutdownInterrupted() {
+			return nil, quiescenceHandedOff()
+		}
+		if refusal, ok := core.RefusalOf(err); ok {
+			deferred := CheckpointDeferredHarnessBusy()
+			return nil, refusal.Wrap(&deferred)
+		}
+		return nil, err
+	}
+	return controllerRelayLeaseManaged{handle: *handle, lease: lease}, nil
+}
+
 // waitForReservedCut waits for a reserved suspend barrier to publish its
 // ready cut. Like the quiescence request that follows, the wait yields
 // daemon upgrade admission and ends when a person cancels or shutdown
@@ -389,61 +428,50 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				return reserveSuspendCutYielding(ctx, executor, heldRelay, *barrier)
 			}
 			if hasBeforeClose {
+				var cutErr error
 				if nonInterrupt && !attempt.alreadyQuiescent() && *heldRelay == nil && manager != nil {
-					handle, err := manager.WaitForSession(ctx, sessionID, 5*time.Second)
-					if err == nil {
-						var lease *sessionruntime.ManagedSessionLease
-						lease, err = handle.LeaseConnection(ctx, admission)
-						if err == nil {
-							*heldRelay = controllerRelayLeaseManaged{handle: *handle, lease: lease}
-						}
-					}
-					if err != nil {
-						if ctx.Err() != nil || executor.CancellationRequested() || executor.ShutdownInterrupted() {
-							return false, false, err
-						}
-						// The worker may have exited; the live stop below probes it.
-						slog.Info("could not acquire suspend relay; checking worker liveness", "session_id", sessionID, "error", err)
+					*heldRelay, cutErr = acquireSuspendRelayYielding(ctx, executor, manager, admission, sessionID, &reservationBarrier)
+					if cutErr != nil && !CheckpointWasDeferred(cutErr) && !hasLifecycleFailureReason(cutErr, sessiontypes.LifecycleFailureReasonSuspendPending) && ctx.Err() == nil && !executor.CancellationRequested() && !executor.ShutdownInterrupted() {
+						slog.Info("could not acquire suspend relay; checking worker liveness", "session_id", sessionID, "error", cutErr)
+						cutErr = nil
 					}
 				}
-				if nonInterrupt && !attempt.alreadyQuiescent() && *heldRelay != nil && controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() >= core.RelayCutCheckedQuiesceProtocol {
-					// Work starting after this check is refused at quiescence, but the children may already be stopped.
-					// No stop was requested yet, so any failure leaves the
-					// session live: restore it rather than strand it Closing.
-					if err := reserveCut(&reservationBarrier); err != nil {
-						if hasLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending) {
-							// A handoff took admission: the next daemon
-							// recovers the durable Closing intent.
-							return false, false, err
+				if cutErr == nil && nonInterrupt && !attempt.alreadyQuiescent() && *heldRelay != nil && controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() >= core.RelayCutCheckedQuiesceProtocol {
+					cutErr = reserveCut(&reservationBarrier)
+				}
+				if err := cutErr; err != nil {
+					if hasLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending) {
+						// A handoff took admission: the next daemon
+						// recovers the durable Closing intent.
+						return false, false, err
+					}
+					// A lost relay can mean the worker exited before reservation.
+					dead := false
+					if !CheckpointWasDeferred(err) && !executor.CancellationRequested() && !executor.ShutdownInterrupted() {
+						_, present, probeErr := liveWorkerMode(attempt)
+						dead = probeErr == nil && !present
+					}
+					if dead {
+						dropHeldRelay(heldRelay)
+					} else {
+						// The remote removal can stall, so admission is yielded
+						// around it. A handoff that closes admission meanwhile
+						// owns the durable Closing intent: leave the rollback
+						// to the next daemon's recovery.
+						if begin := executor.BeginResumableWork(); begin != nil {
+							return false, false, withLifecycleFailureReason(begin, sessiontypes.LifecycleFailureReasonSuspendPending)
 						}
-						// A lost relay can mean the worker exited before reservation.
-						dead := false
-						if !CheckpointWasDeferred(err) && !executor.CancellationRequested() && !executor.ShutdownInterrupted() {
-							_, present, probeErr := liveWorkerMode(attempt)
-							dead = probeErr == nil && !present
+						clear := attempt.clearAfterRestart(cleanup)
+						if end := executor.EndResumableWork("clear refused suspend records"); end != nil {
+							return false, false, withLifecycleFailureReason(
+								fmt.Errorf("suspend refusal left to recovery: %s: %w", alternateErrorText(err), end),
+								sessiontypes.LifecycleFailureReasonSuspendPending,
+							)
 						}
-						if dead {
-							dropHeldRelay(heldRelay)
-						} else {
-							// The remote removal can stall, so admission is yielded
-							// around it. A handoff that closes admission meanwhile
-							// owns the durable Closing intent: leave the rollback
-							// to the next daemon's recovery.
-							if begin := executor.BeginResumableWork(); begin != nil {
-								return false, false, withLifecycleFailureReason(begin, sessiontypes.LifecycleFailureReasonSuspendPending)
-							}
-							clear := attempt.clearAfterRestart(cleanup)
-							if end := executor.EndResumableWork("clear refused suspend records"); end != nil {
-								return false, false, withLifecycleFailureReason(
-									fmt.Errorf("suspend refusal left to recovery: %s: %w", alternateErrorText(err), end),
-									sessiontypes.LifecycleFailureReasonSuspendPending,
-								)
-							}
-							if clear != nil {
-								slog.Warn("could not clear an unstarted suspend", "session_id", sessionID, "cleanup", alternateErrorText(clear))
-							}
-							return false, false, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, nil, previous, heldRelay, err)
+						if clear != nil {
+							slog.Warn("could not clear an unstarted suspend", "session_id", sessionID, "cleanup", alternateErrorText(clear))
 						}
+						return false, false, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, nil, previous, heldRelay, err)
 					}
 				}
 				if err := executor.BeginResumableWork(); err != nil {
@@ -485,6 +513,23 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				// daemon may have skipped its idle check for this worker); an
 				// older worker's upgrade keeps its interrupting behavior.
 				cutChecked := quotaMove || (nonInterrupt && *heldRelay != nil && controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() >= core.RelayCutCheckedQuiesceProtocol)
+				acquireRelay := func() error {
+					if nonInterrupt {
+						var err error
+						*heldRelay, err = acquireSuspendRelayYielding(ctx, executor, manager, admission, sessionID, &barrier)
+						return err
+					}
+					handle, err := manager.WaitForSession(ctx, sessionID, 5*time.Second)
+					if err != nil {
+						return err
+					}
+					lease, err := handle.LeaseConnection(ctx, admission)
+					if err != nil {
+						return err
+					}
+					*heldRelay = controllerRelayLeaseManaged{handle: *handle, lease: lease}
+					return nil
+				}
 				stopped := func() error {
 					requiredProtocol, hasRequired := core.SourceCutMachineRequiredProtocol(quotaMove, mirrorSuspend)
 					capable, err := attempt.workerCapable(executor)
@@ -492,19 +537,17 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 						return err
 					}
 					needsUpgrade := !capable
-					if hasRequired && !needsUpgrade && manager != nil {
+					if (nonInterrupt || (hasRequired && !needsUpgrade)) && manager != nil {
 						if *heldRelay == nil {
-							handle, err := manager.WaitForSession(ctx, sessionID, 5*time.Second)
-							if err != nil {
+							if err := acquireRelay(); err != nil {
 								return err
 							}
-							lease, err := handle.LeaseConnection(ctx, admission)
-							if err != nil {
-								return err
-							}
-							*heldRelay = controllerRelayLeaseManaged{handle: *handle, lease: lease}
 						}
-						needsUpgrade = controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() < requiredProtocol
+						protocol := controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion()
+						cutChecked = quotaMove || (nonInterrupt && protocol >= core.RelayCutCheckedQuiesceProtocol)
+						if hasRequired && !needsUpgrade {
+							needsUpgrade = protocol < requiredProtocol
+						}
 					}
 					if needsUpgrade {
 						barrier = ""
@@ -564,15 +607,9 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 					}
 					// Move already holds the source lease. Keep it through stop.
 					if *heldRelay == nil && manager != nil {
-						handle, err := manager.WaitForSession(ctx, sessionID, 5*time.Second)
-						if err != nil {
+						if err := acquireRelay(); err != nil {
 							return err
 						}
-						lease, err := handle.LeaseConnection(ctx, admission)
-						if err != nil {
-							return err
-						}
-						*heldRelay = controllerRelayLeaseManaged{handle: *handle, lease: lease}
 					}
 					if hasRequired && *heldRelay != nil &&
 						controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() < requiredProtocol {
