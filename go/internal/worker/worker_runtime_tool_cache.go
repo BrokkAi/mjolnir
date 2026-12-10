@@ -198,7 +198,12 @@ func resolveSessionDirectories(config *core.WorkerLaunchConfig, environment map[
 			toolCache:  []string{},
 		}
 	}
-	toolCache := toolCacheWritableDirectories(environment, true)
+	existingWritable := make([]string, 0, 1+len(additional))
+	if config.Cwd != "" {
+		existingWritable = append(existingWritable, config.Cwd)
+	}
+	existingWritable = append(existingWritable, additional...)
+	toolCache := toolCacheWritableDirectories(environment, existingWritable, true)
 	canonicalCwd := ""
 	if config.Cwd != "" {
 		canonicalCwd = gitSandboxCanonical(config.Cwd)
@@ -216,29 +221,30 @@ func resolveSessionDirectories(config *core.WorkerLaunchConfig, environment map[
 	}
 }
 
-func toolCacheWritableDirectories(environment map[string]string, warn bool) []string {
+func toolCacheWritableDirectories(environment map[string]string, existingWritable []string, warn bool) []string {
 	directories := []string{}
 	for _, name := range toolCacheDirectoryVariables {
 		if path, ok := environment[name]; ok && filepath.IsAbs(path) {
 			directories = append(directories, path)
 		}
 	}
-	return append(directories, hostMbxWritableDirectories(environment, warn)...)
+	writableParents := slices.Concat(existingWritable, directories)
+	return append(directories, hostMbxWritableDirectories(environment, writableParents, warn)...)
 }
 
 type hostMbxRootCandidate struct {
-	raw       string
-	canonical string
-	consulted []string
-	ok        bool
+	raw           string
+	canonical     string
+	info          os.FileInfo
+	consulted     []os.FileInfo
+	resolvedInfos []os.FileInfo
+	ok            bool
 }
 
-func pathWithinDirectory(parent, child string) bool {
-	rel, err := filepath.Rel(parent, child)
-	if err != nil {
-		return false
-	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+func sameFileIn(list []os.FileInfo, target os.FileInfo) bool {
+	return slices.ContainsFunc(list, func(entry os.FileInfo) bool {
+		return os.SameFile(entry, target)
+	})
 }
 
 func unixRawPathParts(path string) (string, []string) {
@@ -268,72 +274,80 @@ func unixRawPathPrefix(root string, segments []string) string {
 
 // resolveUnixPathWithLookups resolves an absolute Unix directory path left to
 // right via os.Lstat and os.Readlink so symlink expansion and `..` match POSIX
-// semantics without pre-cleaning. It also records every canonical directory
-// whose child entry name (other than `.` or `..`) was consulted, including
-// across multi-hop symlinks starting outside that directory.
-func resolveUnixPathWithLookups(raw string) (canonical string, consulted []string, ok bool) {
+// semantics without pre-cleaning. It records filesystem identities (compared
+// via os.SameFile so case-insensitive volumes and bind mounts match reliably)
+// for every directory whose child entry name (other than `.` or `..`) was
+// consulted and for every directory along the final resolved path.
+func resolveUnixPathWithLookups(raw string) hostMbxRootCandidate {
 	// Matches Linux's MAXSYMLINKS traversal limit (40).
 	const maxSymlinks = 40
+	candidate := hostMbxRootCandidate{raw: raw}
 	resolvedRoot, pending := unixRawPathParts(raw)
+	rootInfo, err := os.Stat(resolvedRoot)
+	if err != nil || !rootInfo.IsDir() {
+		return candidate
+	}
 	slices.Reverse(pending)
 	var resolved []string
+	resolvedInfos := []os.FileInfo{rootInfo}
 	links := 0
-	lastIsDir := true
 	for len(pending) > 0 {
 		segment := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
 		if segment == ".." {
 			if len(resolved) > 0 {
 				resolved = resolved[:len(resolved)-1]
+				resolvedInfos = resolvedInfos[:len(resolvedInfos)-1]
 			}
-			lastIsDir = true
 			continue
 		}
-		parent := unixRawPathPrefix(resolvedRoot, resolved)
-		if !slices.Contains(consulted, parent) {
-			consulted = append(consulted, parent)
+		parentInfo := resolvedInfos[len(resolvedInfos)-1]
+		if !sameFileIn(candidate.consulted, parentInfo) {
+			candidate.consulted = append(candidate.consulted, parentInfo)
 		}
 		next := unixRawPathPrefix(resolvedRoot, append(slices.Clone(resolved), segment))
 		info, err := os.Lstat(next)
 		if err != nil {
-			return "", nil, false
+			return candidate
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			links++
 			if links > maxSymlinks {
-				return "", nil, false
+				return candidate
 			}
 			target, err := os.Readlink(next)
 			if err != nil || target == "" {
-				return "", nil, false
+				return candidate
 			}
 			targetRoot, targetSegs := unixRawPathParts(target)
 			if strings.HasPrefix(target, "/") {
+				nextRootInfo, err := os.Stat(targetRoot)
+				if err != nil || !nextRootInfo.IsDir() {
+					return candidate
+				}
 				resolvedRoot = targetRoot
 				resolved = nil
-				lastIsDir = true
+				resolvedInfos = []os.FileInfo{nextRootInfo}
 			}
 			slices.Reverse(targetSegs)
 			pending = append(pending, targetSegs...)
 			continue
 		}
 		if len(pending) > 0 && !info.IsDir() {
-			return "", nil, false
+			return candidate
 		}
-		lastIsDir = info.IsDir()
 		resolved = append(resolved, segment)
+		resolvedInfos = append(resolvedInfos, info)
 	}
-	if !lastIsDir {
-		return "", nil, false
+	finalInfo := resolvedInfos[len(resolvedInfos)-1]
+	if !finalInfo.IsDir() {
+		return candidate
 	}
-	canonical = unixRawPathPrefix(resolvedRoot, resolved)
-	if len(resolved) == 0 && resolvedRoot == "//" {
-		info, err := os.Stat(canonical)
-		if err != nil || !info.IsDir() {
-			return "", nil, false
-		}
-	}
-	return canonical, consulted, true
+	candidate.canonical = unixRawPathPrefix(resolvedRoot, resolved)
+	candidate.info = finalInfo
+	candidate.resolvedInfos = resolvedInfos
+	candidate.ok = true
+	return candidate
 }
 
 // rawLexicallyEnters reports whether traversing childRaw steps into a child
@@ -354,9 +368,12 @@ func mbxRootNestedUnder(parent, child hostMbxRootCandidate) bool {
 	if rawLexicallyEnters(child.raw, parent.raw) || !parent.ok {
 		return false
 	}
-	return slices.ContainsFunc(child.consulted, func(dir string) bool {
-		return pathWithinDirectory(parent.canonical, dir)
-	})
+	return sameFileIn(child.consulted, parent.info)
+}
+
+type existingWritableRoot struct {
+	raw  string
+	info os.FileInfo
 }
 
 // hostMbxWritableDirectories returns existing canonical storage directories
@@ -366,9 +383,10 @@ func mbxRootNestedUnder(parent, child hostMbxRootCandidate) bool {
 // repository-controlled target symlinks; omitting missing directories avoids
 // creating uninitialized host paths or failing ACP adapters that reject
 // nonexistent additionalDirectories; skipping any root whose resolution looks
-// up an entry inside another mbx root keeps a symlink planted inside a
-// writable cache from gaining its own grant outside it.
-func hostMbxWritableDirectories(environment map[string]string, warn bool) []string {
+// up an entry inside an existing writable root or another mbx root (matched by
+// filesystem identity via os.SameFile) keeps a symlink planted inside any
+// writable directory from gaining its own grant outside it.
+func hostMbxWritableDirectories(environment map[string]string, existingWritable []string, warn bool) []string {
 	if runtime.GOOS == "windows" {
 		return nil
 	}
@@ -390,31 +408,50 @@ func hostMbxWritableDirectories(environment map[string]string, warn bool) []stri
 		}
 		return nil
 	}
+	writableRoots := make([]existingWritableRoot, 0, len(existingWritable))
+	for _, root := range existingWritable {
+		if !filepath.IsAbs(root) {
+			continue
+		}
+		info, statErr := os.Stat(root)
+		if statErr == nil && info.IsDir() {
+			writableRoots = append(writableRoots, existingWritableRoot{raw: root, info: info})
+		}
+	}
 	candidates := make([]hostMbxRootCandidate, 0, len(paths))
 	for _, path := range paths {
 		if !filepath.IsAbs(path) {
 			continue
 		}
-		canonical, consulted, ok := resolveUnixPathWithLookups(path)
-		candidates = append(candidates, hostMbxRootCandidate{
-			raw:       path,
-			canonical: canonical,
-			consulted: consulted,
-			ok:        ok,
-		})
+		candidates = append(candidates, resolveUnixPathWithLookups(path))
 	}
 	var directories []string
+	var grantedInfos []os.FileInfo
 	for i, candidate := range candidates {
 		if !candidate.ok {
 			continue
 		}
 		skip := false
+		for _, root := range writableRoots {
+			if os.SameFile(root.info, candidate.info) {
+				skip = true
+				break
+			}
+			if sameFileIn(candidate.consulted, root.info) {
+				if warn && !sameFileIn(candidate.resolvedInfos, root.info) {
+					slog.Warn("skipping mbx storage directory whose resolved target leaves a writable root",
+						"path", candidate.raw, "parent", root.raw)
+				}
+				skip = true
+				break
+			}
+		}
 		for j, other := range candidates {
-			if i == j {
+			if skip || i == j {
 				continue
 			}
 			if mbxRootNestedUnder(other, candidate) {
-				if warn && (!other.ok || !pathWithinDirectory(other.canonical, candidate.canonical)) {
+				if warn && (!other.ok || !sameFileIn(candidate.resolvedInfos, other.info)) {
 					slog.Warn("skipping mbx storage directory whose resolved target leaves its parent root",
 						"path", candidate.raw, "parent", other.raw)
 				}
@@ -422,12 +459,13 @@ func hostMbxWritableDirectories(environment map[string]string, warn bool) []stri
 				break
 			}
 		}
-		if skip || slices.ContainsFunc(directories, func(existing string) bool {
+		if skip || sameFileIn(grantedInfos, candidate.info) || slices.ContainsFunc(directories, func(existing string) bool {
 			return workerRuntimePathEqual(existing, candidate.canonical)
 		}) {
 			continue
 		}
 		directories = append(directories, candidate.canonical)
+		grantedInfos = append(grantedInfos, candidate.info)
 	}
 	return directories
 }

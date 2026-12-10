@@ -875,4 +875,96 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 			t.Fatalf("cache entry dotdot escape = %q, want %q", got, []string{gitSandboxCanonical(realCache)})
 		}
 	})
+
+	t.Run("skips_mbx_root_traversing_workspace_or_tool_cache_root", func(t *testing.T) {
+		root := t.TempDir()
+		cwd := filepath.Join(root, "checkout")
+		extraWorkspace := filepath.Join(root, "extra")
+		toolCache := filepath.Join(root, "tool-cache")
+		cacheDir := filepath.Join(root, "mbx-cache")
+		outside := filepath.Join(root, "outside")
+		inCheckoutReal := filepath.Join(cwd, "local-targets")
+		for _, dir := range []string{cwd, extraWorkspace, toolCache, cacheDir, outside, inCheckoutReal} {
+			toolCacheMust(t, os.MkdirAll(dir, 0o755))
+		}
+		cwdLink := filepath.Join(cwd, "targets")
+		extraLink := filepath.Join(extraWorkspace, "targets")
+		toolCacheLink := filepath.Join(toolCache, "targets")
+		extViaCwd := filepath.Join(root, "ext-via-cwd")
+		toolCacheMust(t, os.Symlink(outside, cwdLink))
+		toolCacheMust(t, os.Symlink(outside, extraLink))
+		toolCacheMust(t, os.Symlink(outside, toolCacheLink))
+		toolCacheMust(t, os.Symlink(cwdLink, extViaCwd))
+
+		config := launchConfig("/profile")
+		config.Harness = core.HarnessKindCodex
+		config.Cwd = cwd
+		config.AdditionalDirectories = []string{extraWorkspace}
+		canonicalCache := gitSandboxCanonical(cacheDir)
+		want := []string{extraWorkspace, toolCache, canonicalCache}
+
+		for _, targetRoot := range []string{cwdLink, extraLink, toolCacheLink, extViaCwd} {
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			env := map[string]string{
+				"MJ_TOOL_CACHE_DIR": toolCache,
+				"MBX_CACHE_DIR":     cacheDir,
+				"MBX_TARGET_ROOT":   targetRoot,
+			}
+			got := acpSessionDirectories(&config, env)
+			slog.SetDefault(previous)
+			if !slices.Equal(got, want) {
+				t.Fatalf("targetRoot %s: got %q, want %q", targetRoot, got, want)
+			}
+			if !strings.Contains(logs.String(), "leaves a writable root") {
+				t.Fatalf("targetRoot %s: expected warning, got %q", targetRoot, logs.String())
+			}
+		}
+
+		// A real subdirectory inside cwd is already covered and skipped quietly.
+		var logs bytes.Buffer
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+		t.Cleanup(func() {
+			slog.SetDefault(previous)
+		})
+		env := map[string]string{
+			"MJ_TOOL_CACHE_DIR": toolCache,
+			"MBX_CACHE_DIR":     cacheDir,
+			"MBX_TARGET_ROOT":   inCheckoutReal,
+		}
+		if got := acpSessionDirectories(&config, env); !slices.Equal(got, want) {
+			t.Fatalf("in-checkout real target: got %q, want %q", got, want)
+		}
+		if logs.Len() != 0 {
+			t.Fatalf("unexpected warning for in-checkout real target: %q", logs.String())
+		}
+	})
+
+	t.Run("matches_cache_identity_on_case_insensitive_volume", func(t *testing.T) {
+		root := t.TempDir()
+		upper := filepath.Join(root, "Cache")
+		lower := filepath.Join(root, "cache")
+		outside := filepath.Join(root, "outside")
+		toolCacheMust(t, os.MkdirAll(upper, 0o755))
+		toolCacheMust(t, os.MkdirAll(outside, 0o755))
+		upperInfo, err := os.Stat(upper)
+		toolCacheMust(t, err)
+		lowerInfo, err := os.Stat(lower)
+		if err != nil || !os.SameFile(upperInfo, lowerInfo) {
+			t.Skip("filesystem is case-sensitive")
+		}
+		toolCacheMust(t, os.Symlink(outside, filepath.Join(upper, "views")))
+		config := launchConfig("/profile")
+		config.Harness = core.HarnessKindCodex
+		config.Cwd = filepath.Join(root, "checkout")
+		env := map[string]string{
+			"MBX_CACHE_DIR":   upper,
+			"MBX_TARGET_ROOT": filepath.Join(lower, "views"),
+		}
+		if got := acpSessionDirectories(&config, env); !slices.Equal(got, []string{gitSandboxCanonical(upper)}) {
+			t.Fatalf("case-variant nested symlink = %q, want %q", got, []string{gitSandboxCanonical(upper)})
+		}
+	})
 }

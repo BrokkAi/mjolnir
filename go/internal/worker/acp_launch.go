@@ -1044,7 +1044,11 @@ func sessionDirectoriesNegotiate(spec *LaunchSpec, capabilities *schema.SessionC
 	}
 	toolCache := spec.ToolCacheDirectories
 	if toolCache == nil {
-		toolCache = toolCacheWritableDirectories(spec.Environment, false)
+		var existingWritable []string
+		if spec.Cwd != "" {
+			existingWritable = []string{spec.Cwd}
+		}
+		toolCache = toolCacheWritableDirectories(spec.Environment, existingWritable, false)
 	}
 	described := make([]string, 0, len(spec.AdditionalDirectories))
 	for _, directory := range spec.AdditionalDirectories {
