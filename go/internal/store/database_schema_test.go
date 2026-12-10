@@ -206,11 +206,9 @@ func restorePre145ReviewColumns(t testing.TB, connection *Connection) {
 }
 
 // restorePre192AgentTextWatermark rewinds revision 192: the agent text
-// watermark column and its backfill marker. Does nothing to a store that
-// already has that shape.
+// watermark column. Does nothing to a store that already has that shape.
 func restorePre192AgentTextWatermark(t testing.TB, connection *Connection) {
 	t.Helper()
-	schemaTestExec(t, connection, "DROP TABLE IF EXISTS agent_text_backfill_done;")
 	if schemaTestExists(t, connection, "SELECT 1 FROM pragma_table_info('materialized_sessions') WHERE name='last_agent_text_at_ms'") {
 		schemaTestExec(t, connection, "ALTER TABLE materialized_sessions DROP COLUMN last_agent_text_at_ms;")
 	}

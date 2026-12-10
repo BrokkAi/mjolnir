@@ -3,10 +3,8 @@
 package store
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -15,7 +13,6 @@ import (
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
-	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -149,65 +146,5 @@ func TestStartupStepPromptPreservesNilPromptAsNull(t *testing.T) {
 	promptEmpty, ok := decodedEmpty.(StartupStepPrompt)
 	if !ok || promptEmpty.Text != "second" || promptEmpty.Prompt == nil || len(promptEmpty.Prompt) != 0 {
 		t.Fatalf("round-trip empty Prompt = %#v, want non-nil empty Prompt", decodedEmpty)
-	}
-}
-
-func TestAgentTextBackfillMarksEmptyAndPopulatedSessionsDone(t *testing.T) {
-	const child = "MJ_TEST_AGENT_TEXT_BACKFILL"
-	if _, ok := os.LookupEnv(child); !ok {
-		targets.NewIsolatedTest(targets.TestName("store", "TestAgentTextBackfillMarksEmptyAndPopulatedSessionsDone")).
-			Env(child, "1").Env("MJ_INSTANCE", "agent-text-backfill").IsolatedStore(t.TempDir()).Run()
-		return
-	}
-	writer := InstallIsolatedTestWriter()
-	defer writer.Shutdown()
-	for _, id := range []string{"a-text", "b-empty"} {
-		record := session(id, "project")
-		if err := SaveSession(&record); err != nil {
-			t.Fatal(err)
-		}
-	}
-	projection := core.MaterializedSessionEmpty("a-text")
-	projection.AppliedEventOrdinal = 2
-	projection.AppliedEventDigest = EventDigest(2)
-	projection.LastAgentTextAtMs = dtPtr(int64(7))
-	projection.Transcript = []*core.TranscriptItem{
-		{StableID: "text", Position: 1, LatestContentEventOrdinal: dtPtr(uint64(1)), CreatedAtMs: 1, LastChangedAtMs: 7, Body: core.TranscriptBodyAgent{Chunks: []json.RawMessage{json.RawMessage(`{"content":{"type":"text","text":"hello"}}`)}}},
-		{StableID: "image", Position: 2, LatestContentEventOrdinal: dtPtr(uint64(2)), CreatedAtMs: 2, LastChangedAtMs: 9, Body: core.TranscriptBodyAgent{Chunks: []json.RawMessage{json.RawMessage(`{"content":{"type":"image","data":"abc"}}`)}}},
-	}
-	if err := SaveMaterializedSession(&projection); err != nil {
-		t.Fatal(err)
-	}
-	_, err := submitDatabaseWrite("clear watermark", func(c *Connection) (struct{}, error) {
-		_, err := c.Exec("UPDATE materialized_sessions SET last_agent_text_at_ms = NULL WHERE session_id = 'a-text'")
-		return struct{}{}, err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := t.Context()
-	cancelled, cancel := context.WithCancel(ctx)
-	cancel()
-	if _, err := BackfillAgentText(cancelled, "a-text"); !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancelled backfill = %v", err)
-	}
-	for _, want := range []string{"a-text", "b-empty"} {
-		id, found, err := NextAgentTextBackfillSession(ctx, "")
-		if err != nil || !found || id != want {
-			t.Fatalf("next = %q, %v, %v", id, found, err)
-		}
-		got, err := BackfillAgentText(ctx, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want == "a-text" && (got == nil || *got != 7) {
-			t.Fatalf("text watermark = %v", got)
-		}
-		if want == "b-empty" && got != nil {
-			t.Fatalf("empty watermark = %v", got)
-		}
-	}
-	if id, found, err := NextAgentTextBackfillSession(ctx, ""); err != nil || found {
-		t.Fatalf("unexpected next %q %v %v", id, found, err)
 	}
 }

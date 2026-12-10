@@ -5835,8 +5835,9 @@ PRAGMA user_version=%[1]d;`, subagentReportMarksRevision))
 		}
 	}
 
-	// Compatible: old daemons ignore the nullable watermark and their explicit
-	// column writes preserve it. The marker only tracks background backfill.
+	// Compatible, O(1): old daemons ignore the nullable watermark and their
+	// explicit-column writes preserve it. Existing rows stay NULL until the
+	// agent next writes text; there is no backfill.
 	if version < agentTextWatermarkRevision {
 		if err := func() error {
 			tx, err := connection.BeginWith(TransactionImmediate)
@@ -5846,7 +5847,6 @@ PRAGMA user_version=%[1]d;`, subagentReportMarksRevision))
 			defer tx.Rollback()
 			_, err = tx.Exec(fmt.Sprintf(`
 ALTER TABLE materialized_sessions ADD COLUMN last_agent_text_at_ms INTEGER;
-CREATE TABLE agent_text_backfill_done (session_id TEXT PRIMARY KEY REFERENCES materialized_sessions(session_id) ON DELETE CASCADE);
 INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
 PRAGMA user_version=%[1]d;`, agentTextWatermarkRevision))
 			if err != nil {

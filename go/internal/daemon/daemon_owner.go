@@ -557,12 +557,6 @@ func (r *runtimeStateOwner) publishView(sessionID string, view client.ManagedSes
 			QueuedPrompts:       QueuedPromptProjection(session),
 			PendingElicitations: slices.Clone(session.PendingElicitations),
 		}
-		if previous != nil {
-			old := previous.Get().LastAgentTextAtMs
-			if old != nil && (next.LastAgentTextAtMs == nil || *old > *next.LastAgentTextAtMs) {
-				next.LastAgentTextAtMs = old
-			}
-		}
 		if previous != nil && runtimeMaterializedEqual(previous.Get(), &next) {
 			materialized = previous
 		} else {

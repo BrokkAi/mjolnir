@@ -681,69 +681,6 @@ func backfillToolDetails(ctx context.Context, cancellation context.Context) {
 	}
 }
 
-// backfillAgentText is restartable and stops when a handoff starts draining.
-func backfillAgentText(ctx context.Context, cancellation context.Context, state *RuntimeState) {
-	drained, stopWatching := watchDraining(ctx, true)
-	defer stopWatching()
-	if !waitForStartupRecoveryUnlessStopped(ctx, cancellation, drained) {
-		return
-	}
-	work, cancel := context.WithCancel(cancellation)
-	defer cancel()
-	finished := make(chan struct{})
-	defer close(finished)
-	go func() {
-		select {
-		case <-drained:
-			cancel()
-		case <-finished:
-		}
-	}()
-	after := ""
-	for work.Err() == nil {
-		id, found, err := store.NextAgentTextBackfillSession(work, after)
-		if err != nil {
-			if work.Err() == nil {
-				slog.Warn("could not scan agent text backfill", "error", err)
-			}
-			return
-		}
-		if !found {
-			return
-		}
-		after = id
-		stamp, err := store.BackfillAgentText(work, id)
-		if err != nil {
-			if work.Err() == nil {
-				slog.Warn("could not backfill agent text", "session_id", id, "error", err)
-			}
-			continue
-		}
-		if stamp == nil {
-			continue
-		}
-		changed := withOwner(state, func(owner *runtimeStateOwner) bool {
-			view := owner.sessions.GetShared(id)
-			if view == nil || view.Materialized == nil {
-				return false
-			}
-			value := *view.Materialized.Get()
-			if value.LastAgentTextAtMs != nil && *value.LastAgentTextAtMs >= *stamp {
-				return false
-			}
-			value.LastAgentTextAtMs = stamp
-			updated := *view
-			shared := core.NewSharedSnapshot(value)
-			updated.Materialized = &shared
-			owner.sessions.Insert(id, updated)
-			return true
-		})
-		if changed {
-			state.publishRevision()
-		}
-	}
-}
-
 // A service can observe cancellation and finish before the serving loop
 // selects its own cancellation branch. The shared token owns that decision;
 // selecting a completed task alone does not mean the service failed.
