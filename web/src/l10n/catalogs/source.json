@@ -1,5 +1,17 @@
 {
   "contexts": {
+    "checkpoint": {
+      "None": {
+        "in": [
+          "web/src/features/conversation/SessionInfoSheet.tsx"
+        ]
+      },
+      "Present": {
+        "in": [
+          "web/src/features/conversation/SessionInfoSheet.tsx"
+        ]
+      }
+    },
     "current workspace": {
       "Current": {
         "in": [
@@ -28,6 +40,23 @@
         ]
       }
     },
+    "session notice": {
+      "Launch": {
+        "in": [
+          "web/src/features/conversation/SessionInfoSheet.tsx"
+        ]
+      },
+      "Move": {
+        "in": [
+          "web/src/features/conversation/SessionInfoSheet.tsx"
+        ]
+      },
+      "Review": {
+        "in": [
+          "web/src/features/conversation/SessionInfoSheet.tsx"
+        ]
+      }
+    },
     "theme": {
       "Dark": {
         "in": [
@@ -44,14 +73,39 @@
           "web/src/components/shell/NavContent.tsx"
         ]
       }
+    },
+    "turn review": {
+      "Review": {
+        "in": [
+          "web/src/features/conversation/LiveActivityBars.tsx"
+        ]
+      }
     }
   },
   "messages": {
+    "%d linked": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
+      ],
+      "other": "%d linked"
+    },
     "%d needs attention": {
       "in": [
         "web/src/components/shell/NavContent.tsx"
       ],
       "other": "%d need attention"
+    },
+    "%d pending question": {
+      "in": [
+        "web/src/features/conversation/ConversationView.tsx"
+      ],
+      "other": "%d pending questions"
+    },
+    "%d queued prompt": {
+      "in": [
+        "web/src/features/conversation/ConversationView.tsx"
+      ],
+      "other": "%d queued prompts"
     },
     "%d sub-agent has not handed back; suspending stops it.": {
       "in": [
@@ -125,6 +179,11 @@
         "web/src/features/conversation/format.ts"
       ]
     },
+    "%s CPU · %s": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
     "%s GB": {
       "in": [
         "web/src/features/conversation/format.ts"
@@ -150,6 +209,21 @@
         "web/src/features/conversation/CommandPalette.tsx"
       ]
     },
+    "%s · %s vCPU · %s": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "%s · transitioning": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
+      ]
+    },
+    "%s: %s": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
     "%s: conflict resolution is discarded.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
@@ -158,6 +232,16 @@
     "%ss": {
       "in": [
         "web/src/features/conversation/format.ts"
+      ]
+    },
+    "(no later history)": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "(transitioning)": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
     "A container upgrade is in progress.": {
@@ -180,9 +264,24 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "Additional mounts": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "Allocation": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
     "Apply queued": {
       "in": [
         "web/src/features/conversation/turnControls.ts"
+      ]
+    },
+    "At": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
     "Attach file": {
@@ -205,14 +304,49 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "Attention": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
     "Back": {
       "in": [
         "web/src/components/shell/MobileHeader.tsx"
       ]
     },
+    "Back to parent conversation": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Back to parent conversation: %s": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
     "Back to settings": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Background tasks (%d)": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
+    "Base": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "Branch": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "Bundle": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
     "CPUs": {
@@ -227,6 +361,7 @@
     },
     "Cancel": {
       "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx",
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
         "web/src/features/lifecycle/DestroyDialog.tsx",
         "web/src/features/lifecycle/RenameDialog.tsx",
@@ -269,6 +404,11 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "Cancel shell: %s": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
     "Cancel stop": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -291,6 +431,7 @@
     },
     "Change workspace": {
       "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/lifecycle/SessionActionModal.tsx",
         "web/src/features/lifecycle/WorkspacePickerDialog.tsx"
       ]
@@ -303,6 +444,16 @@
     "Checking the workspace…": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Checkout": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "Checkpoint": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
     "Close": {
@@ -319,6 +470,11 @@
     "Commands": {
       "in": [
         "web/src/features/conversation/CommandPalette.tsx"
+      ]
+    },
+    "Configuration": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
     "Connection connecting": {
@@ -363,6 +519,7 @@
     },
     "Container settings": {
       "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
         "web/src/features/lifecycle/SessionActionModal.tsx"
       ]
@@ -387,6 +544,11 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "Copy session ID": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
     "Could not load Mjolnir: %s": {
       "in": [
         "web/src/App.tsx"
@@ -395,6 +557,11 @@
     "Could not load prompt history: %s": {
       "in": [
         "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
+    "Could not load the diff: %s": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
       ]
     },
     "Could not load the translation: %s": {
@@ -407,6 +574,21 @@
         "web/src/features/lifecycle/SessionActionModal.tsx"
       ]
     },
+    "Could not refresh: %s": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Could not restart: %s": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Could not start a review: %s": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
     "Could not start recording: %s": {
       "in": [
         "web/src/features/conversation/dictation.ts"
@@ -415,6 +597,16 @@
     "Could not transcribe the recording: %s": {
       "in": [
         "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "Created": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "Default for the target": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
     "Delivery may already have occurred; retrying can deliver it twice.": {
@@ -427,10 +619,20 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "Destroy": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
     "Destroy session": {
       "in": [
         "web/src/features/lifecycle/DestroyDialog.tsx",
         "web/src/features/lifecycle/SessionActionModal.tsx"
+      ]
+    },
+    "Destroying": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
       ]
     },
     "Dictate": {
@@ -441,6 +643,11 @@
     "Dictation is unavailable: %s.": {
       "in": [
         "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "Diff": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
       ]
     },
     "Disable plan mode": {
@@ -548,9 +755,24 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Failed": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Fetching session detail": {
+      "in": [
+        "web/src/features/conversation/ConversationView.tsx"
+      ]
+    },
     "Files": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Filtered to %s": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
       ]
     },
     "Fix: %s": {
@@ -641,6 +863,21 @@
         "web/src/features/conversation/SteeringNotice.tsx"
       ]
     },
+    "Lifecycle": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "Live": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Load earlier": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
+      ]
+    },
     "Loading": {
       "in": [
         "web/src/App.tsx",
@@ -652,13 +889,41 @@
         "web/src/App.tsx"
       ]
     },
+    "Loading conversation…": {
+      "in": [
+        "web/src/features/conversation/ConversationView.tsx"
+      ]
+    },
+    "Loading diff…": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "Loading native agent history…": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
+      ]
+    },
+    "Loading session details…": {
+      "in": [
+        "web/src/features/conversation/ConversationView.tsx"
+      ]
+    },
     "Loading session…": {
       "in": [
+        "web/src/features/conversation/ConversationView.tsx",
         "web/src/features/lifecycle/SessionActionModal.tsx"
+      ]
+    },
+    "Loading…": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx",
+        "web/src/features/conversation/SubagentsSheet.tsx"
       ]
     },
     "Location": {
       "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx",
         "web/src/features/lifecycle/DestroyDialog.tsx"
       ]
     },
@@ -707,6 +972,11 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "More actions": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
     "More configuration": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -730,7 +1000,18 @@
     "Move session": {
       "in": [
         "web/src/components/shell/routeMeta.ts",
+        "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/lifecycle/WorkspacePickerDialog.tsx"
+      ]
+    },
+    "Moving": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Native sub-agents (%d)": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
       ]
     },
     "Navigation": {
@@ -754,6 +1035,11 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "No history available yet.": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
+      ]
+    },
     "No microphone was found.": {
       "in": [
         "web/src/features/conversation/dictation.ts"
@@ -774,6 +1060,21 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "No sub-agents or reviewers.": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
+      ]
+    },
+    "No tracked changes for this file.": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "No tracked changes.": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
     "No workspaces are available.": {
       "in": [
         "web/src/features/lifecycle/WorkspacePickerDialog.tsx"
@@ -781,7 +1082,8 @@
     },
     "Notices": {
       "in": [
-        "web/src/components/shell/ToastContainer.tsx"
+        "web/src/components/shell/ToastContainer.tsx",
+        "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
     "Offline. Showing the last state received.": {
@@ -799,9 +1101,19 @@
         "web/src/components/shell/MobileHeader.tsx"
       ]
     },
+    "Open review conversation": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
     "Options": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Parent conversation": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
       ]
     },
     "Permanently remove this session, its environment, and its recovery archive. Work held only in the environment will be lost. This also destroys its sub-agents.": {
@@ -831,6 +1143,11 @@
       ],
       "other": "Priority, %d need attention"
     },
+    "Profile": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
     "Project": {
       "in": [
         "web/src/features/conversation/PromptHistoryModal.tsx"
@@ -846,10 +1163,21 @@
         "web/src/features/conversation/PromptHistoryModal.tsx"
       ]
     },
+    "Publication": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "Queued prompts (%d)": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
     "Quota": {
       "in": [
         "web/src/components/shell/NavContent.tsx",
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
     "Raw checkout is kept in place; untracked files and unsupported Git state do not travel with the snapshot.": {
@@ -872,6 +1200,12 @@
         "web/src/components/shell/UpgradeBanner.tsx"
       ]
     },
+    "Refresh": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
     "Reload Mjolnir": {
       "in": [
         "web/src/components/shell/RouteOutlet.tsx"
@@ -892,6 +1226,11 @@
         "web/src/features/conversation/SteeringNotice.tsx"
       ]
     },
+    "Remove queued prompt %d": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
     "Remove the failed attachment before sending.": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -899,6 +1238,7 @@
     },
     "Rename": {
       "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/lifecycle/RenameDialog.tsx"
       ]
     },
@@ -908,9 +1248,19 @@
         "web/src/features/lifecycle/SessionActionModal.tsx"
       ]
     },
+    "Restart": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
     "Resume": {
       "in": [
         "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "Resuming": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
       ]
     },
     "Retained mounts": {
@@ -918,14 +1268,30 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "Retry": {
+      "in": [
+        "web/src/features/conversation/ConversationView.tsx"
+      ]
+    },
     "Retry queued prompt": {
       "in": [
         "web/src/features/conversation/SteeringNotice.tsx"
       ]
     },
+    "Reviewer": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
     "Reviewers": {
       "in": [
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Reviewers (%d)": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
       ]
     },
     "Save a recovery copy and release the environment. You can resume this session later.": {
@@ -951,12 +1317,30 @@
     "Session": {
       "in": [
         "web/src/features/conversation/PromptHistoryModal.tsx",
+        "web/src/features/conversation/SessionInfoSheet.tsx",
         "web/src/features/lifecycle/DestroyDialog.tsx"
+      ]
+    },
+    "Session actions": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
       ]
     },
     "Session destroyed.": {
       "in": [
         "web/src/features/lifecycle/DestroyDialog.tsx"
+      ]
+    },
+    "Session diff": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "Session info": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx",
+        "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
     "Session moved to another workspace.": {
@@ -1015,6 +1399,16 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "Shells (%d)": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
+    "Show all files": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
     "Sign out": {
       "in": [
         "web/src/components/shell/NavContent.tsx"
@@ -1033,6 +1427,16 @@
     "Source directories must exist on the selected target's host.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Start review": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Starting": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
       ]
     },
     "Starting dictation…": {
@@ -1055,6 +1459,16 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "Stop": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
+    "Stop background task: %s": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
     "Stop dictation and insert the text": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -1065,14 +1479,61 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Stop unavailable": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
+    "Stopping": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Stopping…": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
+    "Storage": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
     "Sub-agents": {
       "in": [
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/conversation/ConversationHeader.tsx"
       ]
+    },
+    "Sub-agents & reviewers": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
+      ]
+    },
+    "Sub-agents (%d)": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
+      ]
+    },
+    "Sub-agents and reviewers": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Sub-agents and reviewers, %d active": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ],
+      "other": "Sub-agents and reviewers, %d active"
     },
     "Sub-agents not handed back": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Suspend": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
       ]
     },
     "Suspend session": {
@@ -1091,11 +1552,26 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Suspended": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Suspending": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
     "Suspending also suspends %d child with their own environment and drops their untracked files.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ],
       "other": "Suspending also suspends %d children with their own environments and drops their untracked files."
+    },
+    "Target": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
     },
     "Target image %s": {
       "in": [
@@ -1106,6 +1582,11 @@
       "in": [
         "web/src/components/shell/NavContent.tsx",
         "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "The daemon cannot serve this conversation right now. It will recover when the session is live.": {
+      "in": [
+        "web/src/features/conversation/ConversationView.tsx"
       ]
     },
     "The daemon is downloading its speech model (about %d MB). This dictation is transcribed when that finishes.": {
@@ -1123,6 +1604,11 @@
         "web/src/features/conversation/dictation.ts"
       ]
     },
+    "The head does not descend from the base commit.": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
     "The keep directory holds %s that will not be saved on suspend.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
@@ -1138,6 +1624,11 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "The session reported an error.": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
     "The target did not report container host limits.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
@@ -1151,6 +1642,11 @@
     "Theme": {
       "in": [
         "web/src/components/shell/NavContent.tsx"
+      ]
+    },
+    "This conversation is moving between states. The transcript resumes automatically.": {
+      "in": [
+        "web/src/features/conversation/ConversationView.tsx"
       ]
     },
     "This daemon is too old for dictation. Update Mjolnir on its machine.": {
@@ -1173,14 +1669,45 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "This session failed to launch.": {
+      "in": [
+        "web/src/features/conversation/ConversationView.tsx"
+      ]
+    },
+    "This session has stopped. Its stored history is shown read-only.": {
+      "in": [
+        "web/src/features/conversation/ConversationView.tsx"
+      ]
+    },
     "This session is no longer available, so the action cannot be prepared.": {
       "in": [
         "web/src/features/lifecycle/SessionActionModal.tsx"
       ]
     },
+    "This session is not accepting messages right now.": {
+      "in": [
+        "web/src/features/conversation/ConversationView.tsx"
+      ]
+    },
     "This session is not live.": {
       "in": [
-        "web/src/features/conversation/Composer.tsx"
+        "web/src/features/conversation/Composer.tsx",
+        "web/src/features/conversation/ConversationView.tsx"
+      ]
+    },
+    "This session is starting. The conversation appears once it is live.": {
+      "in": [
+        "web/src/features/conversation/ConversationView.tsx"
+      ]
+    },
+    "This session is suspended. Resume it from its workspace to continue the conversation.": {
+      "in": [
+        "web/src/features/conversation/ConversationView.tsx"
+      ]
+    },
+    "This session is suspending. Its conversation is paused.": {
+      "in": [
+        "web/src/features/conversation/ConversationView.tsx"
       ]
     },
     "This session is transitioning…": {
@@ -1204,14 +1731,27 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "Tracked files (%d)": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
     "Transcribing…": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "Transitioning": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
     "Try again": {
       "in": [
-        "web/src/App.tsx"
+        "web/src/App.tsx",
+        "web/src/features/conversation/ConversationView.tsx",
+        "web/src/features/conversation/SessionDiffSheet.tsx",
+        "web/src/features/conversation/SubagentsSheet.tsx"
       ]
     },
     "Type the command after “!”.": {
@@ -1224,9 +1764,24 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "Untracked files (%d of %d)": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "Untracked files (%d)": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
     "Untracked stashes": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Updated": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
     "Upgrade container": {
@@ -1250,13 +1805,29 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "Waiting for the transcript…": {
+      "in": [
+        "web/src/features/conversation/ConversationView.tsx"
+      ]
+    },
     "When the workspace can be retained, applying changed settings requires replacing the container. Otherwise the settings apply the next time a new environment is created.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "Working": {
+      "in": [
+        "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Working tree changes": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
     "Workspace": {
       "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx",
         "web/src/features/lifecycle/WorkspacePickerDialog.tsx"
       ]
     },
@@ -1271,9 +1842,24 @@
       ],
       "other": "and %d more"
     },
+    "base": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "binary": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
     "failed": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "not loaded": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
       ]
     },
     "stash %s (%s)": {
@@ -1281,9 +1867,29 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "trimmed": {
+      "in": [
+        "web/src/features/conversation/SubagentsSheet.tsx"
+      ]
+    },
     "unauthorized": {
       "in": [
         "web/src/api/client.ts"
+      ]
+    },
+    "verdict": {
+      "in": [
+        "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
+    "working tree": {
+      "in": [
+        "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "· chat %s": {
+      "in": [
+        "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     }
   }
