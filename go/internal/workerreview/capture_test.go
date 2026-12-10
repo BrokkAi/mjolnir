@@ -6,15 +6,11 @@ package workerreview
 
 import (
 	"errors"
-	"fmt"
-	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -36,98 +32,21 @@ func (g versionGit) Run(root string, command *checkpoint.GitCommand) (checkpoint
 // pushTestRepository is push_tests::repository: a temporary directory
 // holding a bare origin.git and its clone, checkout, with one pushed commit
 // on main and origin's HEAD set.
-var repositoryTemplateOnce sync.Once
-var repositoryTemplate string
-var repositoryTemplateErr error
-
-func TestMain(m *testing.M) {
-	code := m.Run()
-	if repositoryTemplate != "" {
-		if err := os.RemoveAll(repositoryTemplate); err != nil {
-			fmt.Fprintln(os.Stderr, "remove repository template:", err)
-			code = 1
-		}
-	}
-	os.Exit(code)
-}
-
 func pushTestRepository(t *testing.T) string {
 	t.Helper()
-	repositoryTemplateOnce.Do(func() {
-		var dir string
-		defer func() {
-			if failure := recover(); failure != nil {
-				repositoryTemplateErr = fmt.Errorf("create repository template: %v", failure)
-			}
-			if repositoryTemplateErr != nil && dir != "" {
-				repositoryTemplateErr = errors.Join(repositoryTemplateErr, os.RemoveAll(dir))
-			}
-		}()
-		dir, repositoryTemplateErr = os.MkdirTemp("", "mj-review-template-")
-		if repositoryTemplateErr != nil {
-			return
-		}
-		origin := filepath.Join(dir, "origin.git")
-		root := filepath.Join(dir, "checkout")
-		if repositoryTemplateErr = os.Mkdir(origin, 0o777); repositoryTemplateErr != nil {
-			return
-		}
-		testsGit(origin, "init", "--bare", "-q", "-b", "main")
-		testsGit(dir, "clone", "-q", origin, root)
-		testsGit(root, "config", "user.name", "Review Test")
-		testsGit(root, "config", "user.email", "review@example.test")
-		if repositoryTemplateErr = os.WriteFile(filepath.Join(root, "tracked.txt"), []byte("base\n"), 0o666); repositoryTemplateErr != nil {
-			return
-		}
-		testsGit(root, "add", "tracked.txt")
-		testsGit(root, "commit", "-qm", "base")
-		testsGit(root, "push", "-q", "origin", "main")
-		testsGit(root, "remote", "set-head", "origin", "main")
-		repositoryTemplate = dir
-	})
-	if repositoryTemplateErr != nil {
-		t.Fatal(repositoryTemplateErr)
-	}
 	temp := t.TempDir()
-	err := filepath.WalkDir(repositoryTemplate, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		rel, err := filepath.Rel(repositoryTemplate, path)
-		if err != nil {
-			return err
-		}
-		if rel == "." {
-			return nil
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		dest := filepath.Join(temp, rel)
-		if entry.IsDir() {
-			return os.Mkdir(dest, info.Mode().Perm())
-		}
-		in, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer in.Close()
-		out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_EXCL, info.Mode().Perm())
-		if err != nil {
-			return err
-		}
-		_, copyErr := io.Copy(out, in)
-		closeErr := out.Close()
-		if copyErr != nil {
-			return copyErr
-		}
-		return closeErr
-	})
-	if err != nil {
+	origin := filepath.Join(temp, "origin.git")
+	root := filepath.Join(temp, "checkout")
+	if err := os.Mkdir(origin, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	testsGit(filepath.Join(temp, "checkout"), "remote", "set-url", "origin", filepath.Join(temp, "origin.git"))
+	testsGit(origin, "init", "--bare", "-q", "-b", "main")
+	testsGit(temp, "clone", "-q", origin, root)
+	testsGit(root, "config", "user.name", "Review Test")
+	testsGit(root, "config", "user.email", "review@example.test")
+	pushTestCommit(t, root, "base")
+	testsGit(root, "push", "-q", "origin", "main")
+	testsGit(root, "remote", "set-head", "origin", "main")
 	return temp
 }
 
