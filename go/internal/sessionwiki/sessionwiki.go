@@ -709,7 +709,10 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 		}
 	}
 	rawInput := member("rawInput")
-	needsDetail := isMj && presentation != nil && presentation.DetailTrimmed && rawInput == nil
+	// Only a tool whose summary shows input fields needs its spill: a
+	// handback, ask_oracle or propose_decision line shows none.
+	needsDetail := isMj && presentation != nil && presentation.DetailTrimmed && rawInput == nil &&
+		brokksessionwiki.MjolnirToolHasSummaryFields(mjTool)
 	name := "other"
 	if kind, ok := member("kind").(string); ok {
 		name = kind
@@ -722,22 +725,6 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 	summary := brokksessionwiki.ToolSummary{
 		Name: name,
 		Args: args,
-	}
-	// Inline mj rows apply their raw input and outcome candidates after
-	// the switch; detail-needing rows defer both to finish().
-	var mjCandidates []string
-	if isMj && !needsDetail {
-		// The full call, decoded when the branches below left it
-		// undecoded: a settled inline row with a title and a compact
-		// presentation keeps its result only in content.
-		full := call
-		if full == nil {
-			var decoded acp.ToolCall
-			if json.Unmarshal(value, &decoded) == nil {
-				full = &decoded
-			}
-		}
-		mjCandidates = mjolnirResultCandidates(member("rawOutput"), full)
 	}
 	if settled {
 		switch {
@@ -774,8 +761,22 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 			setToolOutput(&summary, "", status == "failed" || outcome.IsError())
 		}
 	}
+	// Inline mj rows apply their raw input and outcome now; rows that
+	// need their spill defer both to finish().
 	if isMj && !needsDetail {
-		applyMjolnirSummary(&summary, mjTool, rawInput, mjCandidates)
+		applyMjolnirSummary(&summary, mjTool, rawInput, func() []string {
+			// The full call, decoded when the branches above left it
+			// undecoded: a settled inline row with a title and a compact
+			// presentation keeps its result only in content.
+			full := call
+			if full == nil {
+				var decoded acp.ToolCall
+				if json.Unmarshal(value, &decoded) == nil {
+					full = &decoded
+				}
+			}
+			return mjolnirResultCandidates(member("rawOutput"), full)
+		})
 	}
 	messageIndex := len(x.messages)
 	x.messages = append(x.messages, positionedMessage{
@@ -798,13 +799,14 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 // summary as Args (the brokksessionwiki allowlist extractor owns the
 // projection and the Codex ACP envelope unwrap, so the full input is
 // dropped here), and stores the first outcome-yielding candidate's
-// extracted outcome text for a successful send_message. Shared by the
+// extracted outcome text for a successful send_message; candidates is
+// called only then. Shared by the
 // inline rows in tool() and the deferred detail rows in finish().
-func applyMjolnirSummary(summary *brokksessionwiki.ToolSummary, tool core.MjolnirMCPTool, rawInput any, candidates []string) {
+func applyMjolnirSummary(summary *brokksessionwiki.ToolSummary, tool core.MjolnirMCPTool, rawInput any, candidates func() []string) {
 	summary.Args = brokksessionwiki.MjolnirSummaryArgs(tool, rawInput)
 	if tool.Server == core.SubagentMCPServer && tool.Tool == "send_message" &&
 		summary.IsError != nil && !*summary.IsError {
-		for _, candidate := range candidates {
+		for _, candidate := range candidates() {
 			if outcome, ok := brokksessionwiki.SendMessageOutcomeText(candidate); ok {
 				summary.Outcome = outcome
 				break
@@ -896,14 +898,15 @@ func (x *transcriptIndex[R]) finish(title *string, legacyOutput func(records []R
 				detailRawOutput, _ = object.Get("rawOutput")
 			}
 		}
-		var detailCall *acp.ToolCall
-		var decoded acp.ToolCall
-		if json.Unmarshal(detailValue, &decoded) == nil {
-			detailCall = &decoded
-		}
 		if event, ok := entry.message.Tool.(*brokksessionwiki.ToolEventSummary); ok {
-			applyMjolnirSummary(&event.Summary, pending.tool, rawInput,
-				mjolnirResultCandidates(detailRawOutput, detailCall))
+			applyMjolnirSummary(&event.Summary, pending.tool, rawInput, func() []string {
+				var detailCall *acp.ToolCall
+				var decoded acp.ToolCall
+				if json.Unmarshal(detailValue, &decoded) == nil {
+					detailCall = &decoded
+				}
+				return mjolnirResultCandidates(detailRawOutput, detailCall)
+			})
 			entry.message.Text = brokksessionwiki.RenderSummary(&event.Summary)
 		}
 	}

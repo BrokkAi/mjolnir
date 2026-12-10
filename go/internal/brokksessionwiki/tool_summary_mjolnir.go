@@ -109,6 +109,13 @@ var mjolnirArgAllowlist = map[core.MjolnirMCPTool][]mjolnirArgSpec{
 	},
 }
 
+// MjolnirToolHasSummaryFields is whether a tool's summary shows any
+// field of its input, so a reader knows whether the full input is worth
+// loading.
+func MjolnirToolHasSummaryFields(tool core.MjolnirMCPTool) bool {
+	return len(mjolnirArgAllowlist[tool]) > 0
+}
+
 // MjolnirSummaryArgs projects one Mjolnir MCP call's input onto the
 // allowlist: only the tool's listed keys, each only when its value has
 // the accepted type (string, string array, bool, integer; override

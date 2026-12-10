@@ -922,6 +922,30 @@ func TestProjectedTranscriptSkipsDetailReadsBeforeContextBoundary(t *testing.T) 
 	}
 }
 
+// A trimmed mj row whose summary shows no input field (handback) never
+// queues a spill read; a trimmed fetch row does.
+func TestOnlyMjolnirToolsWithSummaryFieldsReadTheirSpill(t *testing.T) {
+	defer SkipWhileBrokkSessionwikiUnported(t)
+	index := newTranscriptIndex[core.TerminalOutputRecord]()
+	for i, call := range []string{
+		`{"toolCallId":"h","title":"mcp__mj-agents__handback","kind":"other","status":"completed","rawInput":{"message":"report"},"content":[{"type":"content","content":{"type":"text","text":"ok"}}]}`,
+		`{"toolCallId":"f","title":"mcp__mj-agents__fetch","kind":"other","status":"completed","rawInput":{"session_id":"0123456789abcdef","path":"/repo/x"},"content":[{"type":"content","content":{"type":"text","text":"ok"}}]}`,
+	} {
+		item := &core.TranscriptItem{
+			StableID: "tool:" + strconv.Itoa(i), Position: uint64(i + 1), CreatedAtMs: 1000, LastChangedAtMs: 1000,
+			Body: core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(json.RawMessage(call))},
+		}
+		if !transcript.CompactToolCallForRetention(&item.Body) {
+			t.Fatalf("compacting %s changed nothing", item.StableID)
+		}
+		body := item.Body.(core.TranscriptBodyTool)
+		index.tool(item.StableID, item.Position, item.CreatedAtMs, body.Call.Value(), body.Presentation, nil, nil, item)
+	}
+	if len(index.pendingDetails) != 1 || index.pendingDetails[0].tool.Tool != "fetch" {
+		t.Fatalf("pending spill reads = %+v, want only the fetch row", index.pendingDetails)
+	}
+}
+
 func TestATrimmedToolRowShowsTheUnwrappedErrorMessage(t *testing.T) {
 	defer SkipWhileBrokkSessionwikiUnported(t)
 	call := json.RawMessage(`{"toolCallId":"c1","title":"Run mcp_mj-agents_fetch","kind":"other","status":"failed","rawInput":{"session_id":"0123456789abcdef","path":"/repo/x"},"content":[{"type":"content","content":{"type":"text","text":"{\n  \"message\": \"backend exploded\",\n  \"is_error\": true\n}"}}]}`)
