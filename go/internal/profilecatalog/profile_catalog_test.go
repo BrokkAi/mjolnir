@@ -962,3 +962,48 @@ func TestSubagentCandidatesIncludeEveryEnabledProfile(t *testing.T) {
 		}
 	})
 }
+
+func TestCapabilitiesForWaitsForAdoptedOwnerAndRejectsRetired(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		catalog := withProbe(shutdown, func(id string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) { return TestChoices(id), nil }
+		})
+		config := TestConfig([]ProfileCandidate{{ID: "profile", Kind: core.HarnessKindKimi}})
+		published, release := make(chan struct{}), make(chan struct{})
+		var first atomic.Bool
+		catalog.SetPublisher(func() {
+			if first.CompareAndSwap(false, true) {
+				close(published)
+				<-release
+			}
+		})
+		synced := make(chan struct{})
+		go func() { catalog.Sync(&config); close(synced) }()
+		<-published // Sync has published the adoption, but has not spawned probes.
+		adopted, err := catalog.Live()
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := make(chan error, 1)
+		go func() { _, err := catalog.CapabilitiesFor(shutdown, &adopted, "profile"); read <- err }()
+		synctest.Wait()
+		select {
+		case err := <-read:
+			t.Fatalf("adopted profile did not wait for its owner: %v", err)
+		default:
+		}
+		close(release)
+		<-synced
+		if err := <-read; err != nil {
+			t.Fatalf("adopted profile: %v", err)
+		}
+		newer := cloneConfig(&config)
+		profile := newer.Profiles["profile"]
+		profile.Home += "-new"
+		newer.Profiles["profile"] = profile
+		catalog.Sync(&newer)
+		if _, err := catalog.CapabilitiesFor(shutdown, &adopted, "profile"); err == nil || !strings.Contains(err.Error(), "retired") {
+			t.Fatalf("retired profile: %v", err)
+		}
+	})
+}

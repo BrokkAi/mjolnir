@@ -780,6 +780,9 @@ func (c *ProfileCatalog) Sync(config *core.Config) {
 	}
 	live := cloneConfig(config)
 	in.live = &live
+	// Adopt the configuration and claim its discovery owners in one decision.
+	// Attempts are only started after releasing the catalog lock.
+	started := c.claimProfiles(in, &live, nil)
 	unlock()
 	if first {
 		c.startRefreshing()
@@ -788,9 +791,11 @@ func (c *ProfileCatalog) Sync(config *core.Config) {
 	if config.Review.IsLegacy() && c.configPath != nil && !c.legacyReviewUpgradeStarted.Swap(true) {
 		go c.upgradeLegacyReviewUntilDone()
 	}
-	c.Ensure(config)
-	if changed {
+	if changed || len(started) > 0 {
 		c.publish()
+	}
+	for _, claimed := range started {
+		c.spawn(claimed.key, claimed.attempt)
 	}
 }
 
@@ -1005,9 +1010,20 @@ func (c *ProfileCatalog) Ensure(config *core.Config) {
 
 func (c *ProfileCatalog) ensureProfiles(config *core.Config, requested *string) {
 	ensured := cloneConfig(config)
-	shared := &ensured
-	var started []startedAttempt
 	in, unlock := c.lock()
+	started := c.claimProfiles(in, &ensured, requested)
+	unlock()
+	if len(started) > 0 {
+		c.publish()
+	}
+	for _, claimed := range started {
+		c.spawn(claimed.key, claimed.attempt)
+	}
+}
+
+// claimProfiles installs owners and pending attempts; callers hold the lock.
+func (c *ProfileCatalog) claimProfiles(in *inner, shared *core.Config, requested *string) []startedAttempt {
+	var started []startedAttempt
 	for _, id := range slices.Sorted(maps.Keys(shared.Profiles)) {
 		profile := shared.Profiles[id]
 		if requested != nil {
@@ -1068,13 +1084,7 @@ func (c *ProfileCatalog) ensureProfiles(config *core.Config, requested *string) 
 			started = append(started, startedAttempt{key: key, attempt: attempt})
 		}
 	}
-	unlock()
-	if len(started) > 0 {
-		c.publish()
-	}
-	for _, claimed := range started {
-		c.spawn(claimed.key, claimed.attempt)
-	}
+	return started
 }
 
 // settledDigest is the digest key's entry was probed from, if one is
