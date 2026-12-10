@@ -732,6 +732,9 @@ type LaunchBundle struct {
 	ID                string             `json:"id"`
 	PrimaryRepository string             `json:"primary_repository"`
 	Repositories      []LaunchRepository `json:"repositories"`
+	// DefaultContainerSize is the bundle's configured default container
+	// size, when it sets one.
+	DefaultContainerSize *core.HostContainerSize `json:"default_container_size,omitempty" serde:"default"`
 }
 
 // LaunchRepository is one repository of a LaunchBundle. Rust:

@@ -162,6 +162,7 @@ func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T
 			materialized, err := controller.ResumeSessionWithConfirmedLoss(
 				ctx, id, "codex", "podman", store.SessionResumeOptions{}, nil, nil,
 				preflightProbe(0), func() {},
+				nil,
 			)
 			return preflightResumeOutcome{materialized: materialized, err: err}
 		}).unpack()
@@ -268,6 +269,7 @@ func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T
 			materialized, err := controller.ResumeSessionWithConfirmedLoss(
 				ctx, id, "codex", "podman", store.SessionResumeOptions{}, nil, loss,
 				resumeExecutor, func() { accepted.Store(true) },
+				nil,
 			)
 			return preflightResumeOutcome{materialized: materialized, err: err}
 		}).unpack()
@@ -418,6 +420,7 @@ func TestLostRawLegacyArchiveRestoresHistoryOnFreshOrigin(t *testing.T) {
 			materialized, err := controller.ResumeSessionWithConfirmedLoss(
 				ctx, id, "codex", "podman", store.SessionResumeOptions{}, nil, loss,
 				resumeExecutor, func() { accepted.Store(true) },
+				nil,
 			)
 			return preflightResumeOutcome{materialized: materialized, err: err}
 		}).unpack()

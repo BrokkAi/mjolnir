@@ -111,12 +111,38 @@ func hostCapacityForTarget(metadata *wiretypes.RuntimeMetadata, targetID string)
 }
 
 type targetContainerSizing struct {
+	// remembered is the host's saved size, reported only when it is the
+	// tier that governs this target's default (neither the bundle nor the
+	// target configures a size). Reporting it otherwise would let a
+	// remembered-first reader re-apply the stale row over config.
 	remembered *core.HostContainerSize
 	capacity   *core.HostContainerCapacity
 	def        core.HostContainerSize
+	source     core.ContainerSizeSource
+	// The tiers def was resolved from, kept so a launch admission can
+	// re-resolve the same default against its own capacity sample instead
+	// of the published reading this snapshot used.
+	bundle        *core.HostContainerSize
+	targetDefault *core.HostContainerSize
+	rememberedRaw *core.HostContainerSize
 }
 
-func snapshotTargetContainerSizing(template core.TargetTemplate, metadata *wiretypes.RuntimeMetadata, host *wiretypes.RuntimeHostCapacity) (targetContainerSizing, bool) {
+// resolveWithLimits re-resolves this sizing's default against the given
+// host totals (nil for no clamp), through the one resolver.
+func (sizing targetContainerSizing) resolveWithLimits(limits *core.HostContainerSize) core.ResolvedContainerSize {
+	return core.ResolveDefaultContainerSize(core.ContainerSizeDefaults{
+		Bundle:     sizing.bundle,
+		Target:     sizing.targetDefault,
+		Remembered: sizing.rememberedRaw,
+		Limits:     limits,
+	})
+}
+
+// snapshotTargetContainerSizing resolves a target's default container size
+// from the bundle default (nil when there is no session or bundle), the
+// target's configured size, the host's remembered size and the host's
+// latest totals, through the one resolver.
+func snapshotTargetContainerSizing(template core.TargetTemplate, metadata *wiretypes.RuntimeMetadata, host *wiretypes.RuntimeHostCapacity, bundle *core.HostContainerSize) (targetContainerSizing, bool) {
 	container := template.Container()
 	if container == nil {
 		return targetContainerSizing{}, false
@@ -140,11 +166,19 @@ func snapshotTargetContainerSizing(template core.TargetTemplate, metadata *wiret
 		total := capacity.Total
 		limits = &total
 	}
-	return targetContainerSizing{
-		remembered: remembered,
-		capacity:   capacity,
-		def:        core.ResolveDefaultContainerSize(container.DefaultHostContainerSize(), remembered, limits),
-	}, true
+	sizing := targetContainerSizing{
+		capacity:      capacity,
+		bundle:        bundle,
+		targetDefault: container.DefaultHostContainerSize(),
+		rememberedRaw: remembered,
+	}
+	resolved := sizing.resolveWithLimits(limits)
+	sizing.def = resolved.Size
+	sizing.source = resolved.Source
+	if resolved.Source == core.ContainerSizeSourceRemembered {
+		sizing.remembered = remembered
+	}
+	return sizing, true
 }
 
 // Turn one lifecycle operation into the projection a phone follows.
@@ -408,7 +442,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		}
 		target.ResourceAllocationKind = core.ResourceAllocationKindFrom(template)
 		host := hostCapacityForTarget(metadata, target.ID)
-		if sizing, ok := snapshotTargetContainerSizing(template, metadata, host); ok {
+		if sizing, ok := snapshotTargetContainerSizing(template, metadata, host, nil); ok {
 			target.RememberedContainerSize = sizing.remembered
 			target.ContainerHostLimits = nil
 			if sizing.capacity != nil {

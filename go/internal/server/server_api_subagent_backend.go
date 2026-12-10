@@ -105,6 +105,11 @@ type SubagentBackend interface {
 	// configured bundle selects at most one GitHub App installation. The
 	// error is a *sessionruntime.GithubBundleSelectionError.
 	ValidateGithubBundle(ctx context.Context, bundleID string) error
+	// BundleContainerSize is the configured default container size of a
+	// bundle, read from live config at call time — never from the async
+	// viewer snapshot: bundle resolution may have just consolidated an
+	// alias into this bundle, and the size must be the transferred one.
+	BundleContainerSize(ctx context.Context, bundleID string) (*core.HostContainerSize, error)
 	// GithubToken returns one currently valid token for an owner installation
 	// or a set of repositories (owner, name pairs) that resolve to one
 	// installation.
@@ -404,6 +409,10 @@ func (SubagentBackendDefaults) WaitRevision(sessionID string) (*uint64, error) {
 
 func (SubagentBackendDefaults) ValidateGithubBundle(ctx context.Context, bundleID string) error {
 	return nil
+}
+
+func (SubagentBackendDefaults) BundleContainerSize(ctx context.Context, bundleID string) (*core.HostContainerSize, error) {
+	return nil, nil
 }
 
 func (SubagentBackendDefaults) GithubToken(ctx context.Context, owner *string, repositories [][2]string) (string, error) {

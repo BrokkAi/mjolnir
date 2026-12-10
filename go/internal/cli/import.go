@@ -440,10 +440,7 @@ func resolveImportBundle(config *core.Config, transcript *mjimport.ClaudeTranscr
 	case mjimport.BundleResolutionExisting:
 		return string(resolved), nil, nil
 	case mjimport.BundleResolutionSynthesized:
-		if config.Bundles == nil {
-			config.Bundles = map[string]core.ProjectBundle{}
-		}
-		config.Bundles[resolved.ID] = resolved.Bundle
+		config.ReplaceBundle(resolved.ID, resolved.Bundle)
 		bundle := resolved.Bundle
 		return resolved.ID, &bundle, nil
 	}

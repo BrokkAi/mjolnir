@@ -46,9 +46,10 @@ func launchOptions(snapshot *ViewerSnapshot, preferencesPath string) LaunchOptio
 			})
 		}
 		bundles = append(bundles, LaunchBundle{
-			ID:                bundle.ID,
-			PrimaryRepository: bundle.PrimaryRepository,
-			Repositories:      repositories,
+			ID:                   bundle.ID,
+			PrimaryRepository:    bundle.PrimaryRepository,
+			Repositories:         repositories,
+			DefaultContainerSize: bundle.DefaultContainerSize,
 		})
 	}
 	hosts := make([]LaunchHost, 0, len(snapshot.Capacity))

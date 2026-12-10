@@ -2119,26 +2119,32 @@ func TestResolveDefaultContainerSizePreservesPrecedenceAndClamping(t *testing.T)
 	size := func(cpus, memoryGiB uint64) HostContainerSize {
 		return HostContainerSize{Cpus: cpus, MemoryBytes: memoryGiB << 30}
 	}
-	if got := ResolveDefaultContainerSize(nil, nil, nil); got != size(4, 8) {
-		t.Fatalf("baseline %+v", got)
+	check := func(what string, defaults ContainerSizeDefaults, want HostContainerSize, source ContainerSizeSource) {
+		t.Helper()
+		got := ResolveDefaultContainerSize(defaults)
+		if got.Size != want || got.Source != source {
+			t.Fatalf("%s: got %+v (%s), want %+v (%s)", what, got.Size, got.Source, want, source)
+		}
 	}
+	check("baseline", ContainerSizeDefaults{}, size(4, 8), ContainerSizeSourceBaseline)
 
 	var template ContainerTemplate
 	if err := json.Unmarshal([]byte(`{"cpus":"16","memory":"32768m"}`), &template); err != nil {
 		t.Fatal(err)
 	}
 	configured := template.DefaultHostContainerSize()
-	if got := ResolveDefaultContainerSize(configured, nil, nil); got != size(16, 32) {
-		t.Fatalf("configured %+v", got)
-	}
 	remembered, limits := size(6, 64), size(4, 48)
-	if got := ResolveDefaultContainerSize(configured, &remembered, &limits); got != size(4, 48) {
-		t.Fatalf("remembered and clamped %+v", got)
-	}
+	bundle := size(24, 96)
+
+	check("target", ContainerSizeDefaults{Target: configured}, size(16, 32), ContainerSizeSourceTarget)
+	// A remembered row never beats a configured target or bundle size.
+	check("target over remembered", ContainerSizeDefaults{Target: configured, Remembered: &remembered}, size(16, 32), ContainerSizeSourceTarget)
+	check("bundle over target and remembered", ContainerSizeDefaults{Bundle: &bundle, Target: configured, Remembered: &remembered}, size(24, 96), ContainerSizeSourceBundle)
+	check("remembered", ContainerSizeDefaults{Remembered: &remembered}, size(6, 64), ContainerSizeSourceRemembered)
+	check("remembered clamped", ContainerSizeDefaults{Remembered: &remembered, Limits: &limits}, size(4, 48), ContainerSizeSourceRemembered)
+	check("bundle clamped", ContainerSizeDefaults{Bundle: &bundle, Target: configured, Limits: &limits}, size(4, 48), ContainerSizeSourceBundle)
 	zero := size(0, 0)
-	if got := ResolveDefaultContainerSize(configured, nil, &zero); got != (HostContainerSize{Cpus: 1, MemoryBytes: 1}) {
-		t.Fatalf("zero limits %+v", got)
-	}
+	check("zero limits", ContainerSizeDefaults{Bundle: &bundle, Limits: &zero}, HostContainerSize{Cpus: 1, MemoryBytes: 1}, ContainerSizeSourceBundle)
 	if got, err := ParseContainerMemory("16Gi"); err != nil || got != 16<<30 {
 		t.Fatalf("16Gi = %d, %v", got, err)
 	}

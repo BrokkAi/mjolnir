@@ -590,7 +590,6 @@ func ViewerSnapshotFromConfigRecords(
 				remembered = &value
 			}
 		}
-		viewerTarget.RememberedContainerSize = remembered
 		if reason, ok := core.ContainerMemoryHardLimitReason(target); ok {
 			explanation := reason.Explanation()
 			viewerTarget.ContainerMemoryHardLimitReason = &explanation
@@ -600,10 +599,20 @@ func ViewerSnapshotFromConfigRecords(
 			if container := target.Container(); container != nil {
 				templateDefault = container.DefaultHostContainerSize()
 			}
-			size := core.ResolveDefaultContainerSize(templateDefault, remembered, nil)
+			// No session here, so no bundle default. The remembered size
+			// is reported only when it governs this target's default;
+			// a configured target size outranks it (see
+			// ResolveDefaultContainerSize).
+			resolved := core.ResolveDefaultContainerSize(core.ContainerSizeDefaults{
+				Target:     templateDefault,
+				Remembered: remembered,
+			})
+			if resolved.Source == core.ContainerSizeSourceRemembered {
+				viewerTarget.RememberedContainerSize = remembered
+			}
 			var allocation core.SessionResourceAllocation = core.SessionResourceAllocationContainer{
-				Cpus:        size.Cpus,
-				MemoryBytes: size.MemoryBytes,
+				Cpus:        resolved.Size.Cpus,
+				MemoryBytes: resolved.Size.MemoryBytes,
 			}
 			viewerTarget.DefaultResourceAllocation = &allocation
 		}
@@ -615,7 +624,7 @@ func ViewerSnapshotFromConfigRecords(
 	var bundles []ViewerBundle
 	for _, id := range slices.Sorted(maps.Keys(config.Bundles)) {
 		bundle := config.Bundles[id]
-		viewerBundle := ViewerBundle{ID: id, PrimaryRepository: bundle.PrimaryRepo}
+		viewerBundle := ViewerBundle{ID: id, PrimaryRepository: bundle.PrimaryRepo, DefaultContainerSize: bundle.DefaultHostContainerSize()}
 		for _, repository := range bundle.Repositories {
 			viewerBundle.Repositories = append(viewerBundle.Repositories, ViewerRepository{
 				ID:          repository.ID,
@@ -1247,7 +1256,8 @@ type ViewerTarget struct {
 	ResourceAllocationKind   core.ResourceAllocationKind `json:"resource_allocation_kind" serde:"default"`
 	RequiresProjectDirectory bool                        `json:"requires_project_directory"`
 	// RememberedContainerSize is the size last selected for this target's
-	// physical container host.
+	// physical container host, reported only when it governs this
+	// target's default (the target configures no size of its own).
 	RememberedContainerSize *core.HostContainerSize `json:"remembered_container_size,omitempty" serde:"default"`
 	// ContainerHostLimits is the latest reported host CPU and memory totals,
 	// when available.
@@ -1280,6 +1290,10 @@ type ViewerBundle struct {
 	ID                string             `json:"id"`
 	PrimaryRepository string             `json:"primary_repository"`
 	Repositories      []ViewerRepository `json:"repositories"`
+	// DefaultContainerSize is the bundle's configured default container
+	// size (`[bundles.<id>]` cpus/memory), when it sets one. Surfaces show
+	// it; the create path reads the size from live config instead.
+	DefaultContainerSize *core.HostContainerSize `json:"default_container_size,omitempty" serde:"default"`
 }
 
 // ViewerRepository is one repository of a bundle. Rust: deny_unknown_fields.
