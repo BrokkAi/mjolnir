@@ -45,10 +45,12 @@ export function AwayScreen() {
     if (!away) return;
     const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     // The screen owns every key while it shows, so nothing typed reaches the
-    // message box or a shortcut under it. Enter and Escape come back.
+    // message box or a shortcut under it. Enter and Escape come back. Copy
+    // still works, so an error shown here can be copied.
     const onKey = (event: KeyboardEvent) => {
-      event.preventDefault();
       event.stopPropagation();
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c') return;
+      event.preventDefault();
       if (event.key === 'Enter' || event.key === 'Escape') comeBack();
     };
     window.addEventListener('keydown', onKey, true);
