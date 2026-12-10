@@ -11,7 +11,7 @@ import { WhereSessionsRun } from './Runtimes';
 import { openSessionMenuAt, SessionMenuButton, useSessionMenuOpen } from './SessionMenu';
 import { useDesktop, useFocusedSessionId, type GroupBy } from './store';
 import { AttentionGlyph, TargetIcon } from './ui';
-import { useViewerPages } from './useViewerPages';
+import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
 
 let suspendedRows: SessionRow[] = [];
 
@@ -230,8 +230,7 @@ export function Sidebar({ onConnections }: { onConnections: () => void }) {
   const filter = useDesktop(state => state.filter);
   const collapsed = useDesktop(state => state.collapsed);
   const width = useDesktop(state => state.sidebarWidth);
-  const epoch = useSessionStore(state => state.sessionRemovalEpoch);
-  const suspended = useViewerPages({ scope: 'suspended', q: filter.trim() || undefined }, !isGroupFolded(collapsed, 'suspended') || Boolean(filter.trim()), epoch);
+  const suspended = useViewerSessionsPage({ scope: 'suspended', q: filter.trim() || undefined }, { enabled: !isGroupFolded(collapsed, 'suspended') || Boolean(filter.trim()) });
   suspendedRows = suspended.rows;
   const { set, setCollapsed } = useDesktop.getState();
   const now = useNow(30_000);

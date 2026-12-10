@@ -6,12 +6,10 @@ import {
   ListChecks,
   LoaderCircle,
 } from 'lucide-react';
-import { splitStreamingMarkdownBlocks } from './streamingMarkdown';
 import { MarkdownContent } from '../../components/MarkdownContent';
 import type { BrowserTranscriptEntry, TranscriptDisclosure } from '../../api/types';
 import { ToolCard } from './ToolCard';
 import { useThrottledValue } from './useThrottledValue';
-import { STREAM_MARKDOWN_INTERVAL_MS } from './useConversationScroll';
 import { TranscriptTimestamp } from './TranscriptTimestamp';
 import { t, tc, tf, tn } from '../../l10n';
 
@@ -55,13 +53,13 @@ function isErrorTone(tone: string): boolean {
   return tone === 'failed' || tone === 'error' || tone === 'danger';
 }
 
-const MemoMarkdownBlock = memo(function MemoMarkdownBlock({ text }: { text: string }) { return <MarkdownContent text={text} />; });
+export function streamingMarkdownIntervalMs(length: number): number {
+  return length <= 2000 ? 100 : Math.min(1000, Math.round((length / 2000) * 100));
+}
 
-/** The newest reply re-parses Markdown at most ten times a second. */
 function StreamingMarkdown({ text }: { text: string }) {
-  const throttled = useThrottledValue(text, STREAM_MARKDOWN_INTERVAL_MS);
-  const { stableBlocks, tail } = splitStreamingMarkdownBlocks(throttled);
-  return <>{stableBlocks.map((block, index) => <MemoMarkdownBlock key={index} text={block} />)}{tail && <MarkdownContent text={tail} />}</>;
+  const throttled = useThrottledValue(text, streamingMarkdownIntervalMs(text.length));
+  return <MarkdownContent text={throttled} />;
 }
 
 function Disclosure({ disclosure, onBeforeExpand }: { disclosure: TranscriptDisclosure; onBeforeExpand: () => void }) {

@@ -10,7 +10,7 @@ import { DiffView } from './DiffView';
 import { snippet } from './model';
 import { useDesktop, type PanelMode } from './store';
 import { AttentionGlyph, Button, IconButton, withElements } from './ui';
-import { useViewerPages } from './useViewerPages';
+import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
 
 function Empty({ children }: { children: ReactNode }) {
   return <div className="px-4 py-8 text-center text-muted">{children}</div>;
@@ -200,9 +200,8 @@ function SessionLine({ row, label, active }: { row: SessionRow; label: string; a
 
 function Review({ session }: { session: SessionRow }) {
   const rows = useSessionStore(state => state.sessionsById);
-  const epoch = useSessionStore(state => state.sessionRemovalEpoch);
   const root = useSessionStore(state => (session.subagent_parent_id && selectSessionRow(state, session.subagent_parent_id)) || session);
-  const page = useViewerPages({ scope: 'children', parent_id: root.id, child_kind: 'reviewer' }, true, epoch);
+  const page = useViewerSessionsPage({ scope: 'children', parent_id: root.id, child_kind: 'reviewer' });
   const children = { ...Object.fromEntries(page.rows.map(row => [row.id, row])), ...rows };
   const config = useSessionStore(state => state.meta?.review_config);
   const detail = session.detail === false ? undefined : session;
@@ -281,8 +280,7 @@ const NATIVE_TONE: Record<NativeAgent['state'], string> = {
 function Agents({ session }: { session: SessionRow }) {
   const rows = useSessionStore(state => state.sessionsById);
   const root = useSessionStore(state => (session.subagent_parent_id && selectSessionRow(state, session.subagent_parent_id)) || session);
-  const epoch = useSessionStore(state => state.sessionRemovalEpoch);
-  const page = useViewerPages({ scope: 'children', parent_id: root.id }, true, epoch);
+  const page = useViewerSessionsPage({ scope: 'children', parent_id: root.id });
   const children = useMemo(
     () => {
       const ids = new Set(root.subagent_session_ids ?? []);

@@ -48,6 +48,25 @@ afterEach(() => {
 });
 
 describe('Workspaces dashboard', () => {
+  it('refreshes the child page when a live child parks', async () => {
+    const parent = liveRow('parent', { subagent_session_ids: ['c1'] });
+    hydrate([parent, liveRow('c1', { title: 'Live child', subagent_parent_id: 'parent' })]);
+    let calls = 0;
+    mockFetch({ '/api/v1/viewer/sessions': () => {
+      calls++;
+      return jsonResponse({ sessions: calls === 1
+        ? [liveRow('c1', { title: 'Stale child' })]
+        : [liveRow('c1', { title: 'Parked child' }), liveRow('c2', { title: 'New parked child' })], total: 2, has_more: false });
+    } });
+    render(<DashboardView subagentParentId="parent" />);
+    expect(screen.getByText('Live child')).toBeInTheDocument();
+    await waitFor(() => expect(calls).toBe(1));
+    act(() => useSessionStore.setState(state => ({ sessionsById: { parent: { ...parent, subagent_session_ids: ['c1', 'c2'] } }, sessionRemovalEpoch: state.sessionRemovalEpoch + 1 })));
+    expect(await screen.findByText('Parked child')).toBeInTheDocument();
+    expect(screen.getByText('New parked child')).toBeInTheDocument();
+    expect(screen.queryByText('Stale child')).not.toBeInTheDocument();
+  });
+
   it.each(['pending', 'loaded', 'error'])('clears child state on leaving a %s child dashboard', async mode => {
     hydrate([liveRow('parent', { workspace_id: 'w2', subagent_session_ids: ['c1'] })]);
     mockFetch({ '/api/v1/viewer/sessions': () => {

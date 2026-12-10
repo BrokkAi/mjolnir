@@ -73,6 +73,10 @@ You can observe the improvement both by opening the web viewer against a large s
   Rationale: Prevents skipped or duplicated rows when suspended sessions are resumed/destroyed or children change attention rank between page requests.
   Date/Author: 2026-12-10 / Parent orchestrator (Round 2 review)
 
+- Decision: Unify all paginated `getViewerSessions` callers (`SuspendedSessions`, `SubagentsSheet`, `DashboardView`, and desktop `Sidebar`/`SidePanel`) onto a single shared `web/src/features/useViewerSessionsPage.ts` hook (removing `desktop/src/app/useViewerPages.ts`), and replace the custom regex `streamingMarkdown.ts` block splitter with length-adaptive throttling (`streamingMarkdownIntervalMs` in `TranscriptRow.tsx`, 100 ms up to 2 KB scaling linearly to 1,000 ms at 20 KB+).
+  Rationale: Selected by the user on the Round-3 review check-in (`dec_a6e09db691a82dfd65f86bb63c29e819`). Eliminates divergent refresh/abort/cleanup bugs across the four paginated views by construction (automatic `sessionRemovalEpoch` refresh in one place) and removes all custom CommonMark nesting edge cases while capping streaming re-parse CPU even on single long code fences.
+  Date/Author: 2026-12-10 / User decision + Parent orchestrator (Round 3 check-in)
+
 ## Outcomes & Retrospective
 
 All three implementation milestones are complete and validated against focused Go tests (`store`, `server`, `daemon`), full web checks (`l10n`, `typecheck`, 34 Vitest files / 346 tests, production Vite bundle rebuild into `go/internal/server/data/web/dist`), and desktop `node:test` suites (10/10 passing; note `desktop/node_modules` could not install offline due to uncached `webcrypto-core-1.9.2`).

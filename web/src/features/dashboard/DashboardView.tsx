@@ -1,9 +1,9 @@
+import { useViewerSessionsPage } from '../useViewerSessionsPage';
 // Workspaces: the default all-workspaces dashboard, one workspace, or the
 // virtual workspace of a parent's sub-agents / reviewers.
 
 import { ArrowLeft, FolderKanban, Plus, RotateCw, TriangleAlert, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { getViewerSessions } from '../../api/client';
+import { useEffect, useMemo, useState } from 'react';
 import type { SessionRow, ViewerSession } from '../../api/types';
 import { selectedWorkspaceId } from '../../stores/selectors';
 import { selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
@@ -70,13 +70,8 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
   const workspacesValue = useSessionStore(state => state.meta?.workspaces);
   const noticesValue = useSessionStore(state => state.meta?.notices);
   const failuresValue = useSessionStore(state => state.meta?.launch_failures);
-  const [children, setChildren] = useState<Record<string, SessionRow>>({});
-  const [childrenLoading, setChildrenLoading] = useState(false);
-  const [childrenError, setChildrenError] = useState('');
-  const [childrenHasMore, setChildrenHasMore] = useState(false);
-  const [childrenCursor, setChildrenCursor] = useState<string | undefined>();
-  const [failedCursor, setFailedCursor] = useState<string | undefined>();
-  const childrenController = useRef<AbortController | null>(null);
+  const page = useViewerSessionsPage(subagentParentId ? { scope: 'children', parent_id: subagentParentId, child_kind: childKind ?? 'subagent' } : null, { enabled: Boolean(subagentParentId) });
+  const children = useMemo(() => Object.fromEntries(page.rows.map(row => [row.id, row])), [page.rows]);
   const rows = useSessionStore(state => state.sessionsById);
   const cachedRows = useSessionStore(state => state.onDemandSessionsById);
   const navigate = useUiStore(state => state.navigate);
@@ -101,36 +96,6 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
     }
   }, [subagentParentId]);
 
-  const loadChildren = async (cursor: string | undefined, controller: AbortController) => {
-    if (!subagentParentId) return;
-    setChildrenLoading(true);
-    try {
-      const page = await getViewerSessions({ scope: 'children', parent_id: subagentParentId, child_kind: childKind ?? 'subagent', limit: 50, cursor }, controller.signal);
-      if (controller.signal.aborted) return;
-      setChildren(previous => ({ ...(cursor ? previous : {}), ...Object.fromEntries(page.sessions.map(row => [row.id, row])) }));
-      setChildrenHasMore(page.has_more);
-      setChildrenCursor(page.next_cursor);
-      setChildrenError('');
-    } catch (error) {
-      if (!controller.signal.aborted) { setFailedCursor(cursor); setChildrenError(error instanceof Error ? error.message : String(error)); }
-    } finally {
-      if (!controller.signal.aborted) setChildrenLoading(false);
-    }
-  };
-  useEffect(() => {
-    childrenController.current = null;
-    setChildren({});
-    setChildrenLoading(false);
-    setChildrenError('');
-    setChildrenHasMore(false);
-    setChildrenCursor(undefined);
-    setFailedCursor(undefined);
-    if (!subagentParentId) return;
-    const controller = new AbortController();
-    childrenController.current = controller;
-    void loadChildren(undefined, controller);
-    return () => controller.abort();
-  }, [subagentParentId, childKind]);
   const workspaces = workspacesValue ?? [];
   const workspaceNames = useMemo(() => {
     const names: Record<string, string> = {};
@@ -363,9 +328,9 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
         </p>
       )}
 
-      {childrenError && <div role="alert">{childrenError} <button type="button" disabled={childrenLoading} onClick={() => { if (childrenController.current) void loadChildren(failedCursor, childrenController.current); }}>{t('Retry')}</button></div>}
+      {page.error && <div role="alert">{page.error} <button type="button" disabled={page.loading} onClick={page.retry}>{t('Retry')}</button></div>}
       {visibleSessions.length === 0 ? (
-        !childrenError && !childrenLoading && (
+        !page.error && !page.loading && (
           <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
             <FolderKanban className="size-9 text-muted" aria-hidden />
             <h2 className="text-lg font-semibold text-fg">
@@ -391,7 +356,7 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
           ))}
         </div>
       )}
-      {childrenHasMore && <button type="button" disabled={childrenLoading} onClick={() => { if (childrenController.current) void loadChildren(childrenCursor, childrenController.current); }}>{childrenLoading ? t('Loading…') : t('Load more')}</button>}
+      {page.hasMore && <button type="button" disabled={page.loading} onClick={page.loadMore}>{page.loading ? t('Loading…') : t('Load more')}</button>}
     </div>
   );
 }

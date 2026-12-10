@@ -1,3 +1,4 @@
+import { useViewerSessionsPage } from '../useViewerSessionsPage';
 import { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
@@ -6,8 +7,8 @@ import {
   MessagesSquare,
   Users,
 } from 'lucide-react';
-import { getNativeAgentHistory, getToolDetail, getViewerSessions } from '../../api/client';
-import type { NativeAgent, NativeHistoryItem, ToolCallDetailResponse, SessionRow } from '../../api/types';
+import { getNativeAgentHistory, getToolDetail } from '../../api/client';
+import type { NativeAgent, NativeHistoryItem, ToolCallDetailResponse } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { OverlaySheet } from './OverlaySheet';
@@ -243,36 +244,8 @@ export function SubagentsSheet({
   onClose,
 }: SubagentsSheetProps) {
   const rows = useSessionStore(state => state.sessionsById);
-  const [loaded, setLoaded] = useState<Record<string, SessionRow>>({});
-  const [nextCursor, setNextCursor] = useState<string | undefined>();
-  const [hasMore, setHasMore] = useState(false);
-  const [loadError, setLoadError] = useState('');
-  const [failedCursor, setFailedCursor] = useState<string | undefined>();
-  const [loadingChildren, setLoadingChildren] = useState(false);
-  const controllerRef = useRef<AbortController | null>(null);
-  const loadChildren = async (cursor: string | undefined, controller: AbortController) => {
-    setLoadingChildren(true);
-    try {
-      const page = await getViewerSessions({ scope: 'children', parent_id: sessionId, limit: 50, cursor }, controller.signal);
-      if (controller.signal.aborted) return;
-      setLoaded(previous => ({ ...(cursor ? previous : {}), ...Object.fromEntries(page.sessions.map(row => [row.id, row])) }));
-      setNextCursor(page.next_cursor);
-      setHasMore(page.has_more);
-      setLoadError('');
-    } catch (error) {
-      if (!controller.signal.aborted) { setFailedCursor(cursor); setLoadError(describeError(error)); }
-    } finally {
-      if (!controller.signal.aborted) setLoadingChildren(false);
-    }
-  };
-  useEffect(() => {
-    const controller = new AbortController();
-    controllerRef.current = controller;
-    setLoaded({});
-    setHasMore(false);
-    void loadChildren(undefined, controller);
-    return () => controller.abort();
-  }, [sessionId]);
+  const page = useViewerSessionsPage({ scope: 'children', parent_id: sessionId });
+  const loaded = Object.fromEntries(page.rows.map(row => [row.id, row]));
   const navigating = useRef(false);
   const subagentIds = subagentSessionIds.filter(id => !reviewerSessionIds.includes(id));
   const total = subagentIds.length + reviewerSessionIds.length + nativeAgents.length;
@@ -359,8 +332,8 @@ export function SubagentsSheet({
         </section>
       )}
 
-      {loadError && <div role="alert" className="text-sm text-danger">{loadError} <button type="button" onClick={() => { if (controllerRef.current) void loadChildren(failedCursor, controllerRef.current); }}>{t('Retry')}</button></div>}
-      {hasMore && <button type="button" disabled={loadingChildren} onClick={() => { if (controllerRef.current) void loadChildren(nextCursor, controllerRef.current); }}>{t('Load more')}</button>}
+      {page.error && <div role="alert" className="text-sm text-danger">{page.error} <button type="button" onClick={page.retry}>{t('Retry')}</button></div>}
+      {page.hasMore && <button type="button" disabled={page.loading} onClick={page.loadMore}>{t('Load more')}</button>}
       {nativeAgents.length > 0 && (
         <section>
           <h3 className="mb-1 text-[11px] uppercase tracking-wide text-muted">
