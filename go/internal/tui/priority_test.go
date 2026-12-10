@@ -2800,6 +2800,56 @@ func TestDecisionsInlineFormBindsToPublishedRequestID(t *testing.T) {
 	if !anyLineContains(lines, "Allow reviewer command?") {
 		t.Fatalf("expected reviewer permission form inline:\n%s", strings.Join(lines, "\n"))
 	}
+
+	// When the daemon publishes `review.<role>.<inner>` from review metadata
+	// with a reviewer holder whose transcript lacks the raw request, Decisions
+	// must route the inline form to the reviewed parent that holds the review
+	// projection so the operator can answer immediately.
+	reviewerChild := "q2"
+	metaPerm := booleanQuestion("meta-perm", false)
+	metaPerm.Message = "Allow reviewer metadata permission?"
+	prefixedMeta := metaPerm
+	prefixedMeta.ID = "review." + reviewerChild + "." + metaPerm.ID
+	formMeta := wiretypes.CardFormElicitation(&prefixedMeta, 500)
+	var metaCards core.SnapshotMap[string, wiretypes.NotificationCard]
+	metaCards.Insert("q1", wiretypes.NotificationCard{
+		SinceMs: 100,
+		Badge:   core.NotificationKindNeedsInput,
+		Holder:  &reviewerChild,
+		Form:    &formMeta,
+	})
+	dashboard.SetNotificationCards(&metaCards)
+	reviewView := wiretypes.RuntimeReviewView{
+		ChildSessionID: &reviewerChild,
+		SessionID:      "q1",
+		ReviewID:       "rev-1",
+		Phase:          core.TurnReviewPhaseRunning{},
+		Roles: []core.RoleStatus{{
+			Role:           "reviewer",
+			ChildSessionID: &reviewerChild,
+		}},
+		Questions: []wiretypes.ReviewerQuestion{{
+			Role:    reviewerChild,
+			Request: metaPerm,
+		}},
+	}
+	(*dashboard.sessionReviewsField.Mut())["q1"] = []wiretypes.RuntimeReviewView{reviewView}
+	parentChat, _ := formChat("q1", booleanQuestion("unrelated", false))
+	parentChat.ApplyReviewViews([]wiretypes.RuntimeReviewView{reviewView})
+	childChat, _ := formChat("q2", booleanQuestion("child-other", false))
+	if session, ok := dashboard.NotificationFormSession(); !ok || session != "q1" {
+		t.Fatalf("NotificationFormSession() = (%q, %v), want (q1, true)", session, ok)
+	}
+	lines = terminal.drawCombined(dashboard, map[string]*chat.ActiveChat{
+		"q1": parentChat,
+		"q2": childChat,
+	})
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("expected reviewed parent's inline reviewer permission form to render")
+	}
+	if !anyLineContains(lines, "Allow reviewer metadata permission?") {
+		t.Fatalf("expected parent-projected reviewer permission form inline:\n%s", strings.Join(lines, "\n"))
+	}
 }
 
 func TestLegacyElicitationSkipExpiresWhenRequestChanges(t *testing.T) {

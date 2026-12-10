@@ -1162,11 +1162,54 @@ func (d *DashboardState) cardFormRequested(entry *NotificationEntry) bool {
 	return card != nil && d.selectedNotificationItem(entry) == len(card.Entries)
 }
 
+func (d *DashboardState) sessionHasPendingElicitationID(sessionID, requestID, inner string) bool {
+	if _, pending, ok := d.PendingElicitations(sessionID); ok {
+		for index := range pending {
+			id := pending[index].ID
+			if id == requestID || (inner != "" && id == inner) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (d *DashboardState) sessionHasReviewerQuestion(sessionID, requestID, role, inner string) bool {
+	if d.sessionHasPendingElicitationID(sessionID, requestID, "") {
+		return true
+	}
+	for _, review := range d.sessionReviews(sessionID) {
+		switch review.Phase.(type) {
+		case core.TurnReviewPhaseWritingBrief, core.TurnReviewPhaseRunning:
+		default:
+			continue
+		}
+		for _, question := range review.Questions {
+			if review.OwnsReviewer(question.Role) && question.Role == role && question.Request.ID == inner && !core.IsPlanReviewID(question.Request.ID) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // notificationFormDestination is the session whose chat holds the entry's
 // form: the form item's destination, wherever earlier stack items point.
+// When a reviewer permission (`review.<role>.<inner>`) is published from
+// review metadata with a reviewer holder whose transcript lacks the raw
+// request, resolve it to the reviewed parent that projects and answers it.
 func (d *DashboardState) notificationFormDestination(entry *NotificationEntry) string {
 	if card := entry.published; card != nil && card.Form != nil {
-		return card.ItemDestination(entry.sessionID, len(card.Entries))
+		destination := card.ItemDestination(entry.sessionID, len(card.Entries))
+		if destination != entry.sessionID {
+			if role, inner, isReviewer := wiretypes.ParseReviewerQuestionID(card.Form.RequestID); isReviewer {
+				if !d.sessionHasPendingElicitationID(destination, card.Form.RequestID, inner) &&
+					d.sessionHasReviewerQuestion(entry.sessionID, card.Form.RequestID, role, inner) {
+					return entry.sessionID
+				}
+			}
+		}
+		return destination
 	}
 	return d.notificationDestination(entry)
 }
