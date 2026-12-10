@@ -133,6 +133,18 @@ func IsUnsealedCancelledMove(operation *core.MoveOperation) bool {
 		operation.RecoverySession == nil
 }
 
+// closeRefusedByUnsealedMove is whether a close of the Move's session is
+// certain to be refused with LifecycleFailureReasonUnsealedMoveSource: the
+// Move was cancelled across targets before it sealed a checkpoint. An
+// archive written before sealing cannot authorize teardown, because even a
+// Closed source might contain work newer than its checkpoint. An in-place
+// Move is reconciled with its worker instead, so its outcome is not known
+// without asking. SettleSupersededMoveForClose refuses by this predicate and
+// the suspend preflight reports it.
+func closeRefusedByUnsealedMove(operation *core.MoveOperation) bool {
+	return IsUnsealedCancelledMove(operation) && !operation.InPlace
+}
+
 //sumtype:decl
 type InPlaceMoveReconciliation interface{ isInPlaceMoveReconciliation() }
 

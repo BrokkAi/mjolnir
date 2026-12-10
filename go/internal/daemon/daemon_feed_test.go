@@ -992,6 +992,8 @@ func TestBrowserProjectionPublishesAPreviewWithoutOtherChangesAndRejectsStaleRes
 }
 
 func TestResolvedProjectIdentityExpiresWithItsCheckoutInputs(t *testing.T) {
+	// Serving the browser views writes the store.
+	isolateTestStore(t)
 	skipWhenUnported(t, func() {
 		id := "project-session"
 		record := feedRecord(id, core.SessionStateRunning)
