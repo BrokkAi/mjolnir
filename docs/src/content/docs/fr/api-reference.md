@@ -477,7 +477,7 @@ de postérieur, puis extrait `at`. L'espace de travail contient alors :
 - l'historique complet jusqu'à `at` et `base` : les deux commits et chaque
   commit, arbre et blob ancêtre, avec leurs véritables ID d'objet. Il n'est pas superficiel. `base` n'a pas besoin d'être un ancêtre de `at` ; il est conservé comme la référence
   `refs/mj/base`.
-- la `branch` que vous avez nommée, ou un HEAD détaché.
+- la `branch` que vous avez nommée, ou une HEAD détachée.
 - aucun dépôt distant `origin`, aucune branche de suivi distante, aucune
   étiquette ni aucune autre référence.
 

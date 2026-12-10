@@ -46,7 +46,7 @@ que vous rattachez — votre ordinateur portable, des machines Linux via SSH ou 
   [mémoire de projet](/fr/workspaces-bundles/) canonique est préparée dans chaque session et
   fusionnée en trois points entre les sessions, les harness et les hôtes.
 - **Déplacer des sessions entre hôtes (ou de profil sur place) :** démarrez une tâche sur votre
-  ordinateur portable, puis **Déplacez** la même session logique vers une puissante machine de compilation SSH ou un
+  ordinateur portable, puis **Déplacez** la même session logique vers une puissante machine de build SSH ou un
   hôte EC2. Un déplacement vers un autre hôte capture un point de contrôle de l'état Git et
   reconstruit la session sur le nouvel hôte ; un déplacement sur place, sur le même hôte,
   interrompt le tour actif pour changer de profil ou de harness tout en conservant intacts la
@@ -143,7 +143,7 @@ Mjolnir traite vos abonnements comme un seul pool et en tire jusqu'au dernier ce
   ce qui est soit du gaspillage (si l'opérateur ne donne aucune consigne), soit fastidieux
   (s'il en donne). Mjolnir répartit plutôt
   les sous-agents entre des rôles explicites **`straightforward`** (modèle rapide et bon marché pour l'exploration
-  délimitée, les compilations, les tests et les modifications mécaniques) et **`subtle`** (modèle
+  délimitée, les builds, les tests et les modifications mécaniques) et **`subtle`** (modèle
   de pointe pour l'implémentation sur plusieurs fichiers et la conception ambiguë), plus un
   conseiller **`oracle`** facultatif en lecture seule. Le parent fait un choix sémantique
   clair ; Mjolnir dirige chaque enfant vers l'abonnement admissible qui a le
@@ -269,7 +269,7 @@ sans extraction fragile de l'affichage :
 | **Applications de bureau et mobiles** | Bureau Electron + applications natives iOS et Android | [Application de bureau](/fr/desktop/) Electron, tableau de bord du terminal, et [interface web](/fr/web-viewer/) pour navigateur/PWA avec Web Push chiffré |
 | **État et synchronisation multi-hôte** | `statev2.sqlite` isolé par hôte ; la recherche n'interroge que les hôtes en ligne ; les fils restent sur un seul hôte | Stockage central du démon + [mémoire de projet](/fr/workspaces-bundles/) partagée ; **Déplacer** entre hôtes avec point de contrôle ; `mj ec2` intégré |
 | **Durabilité aux redémarrages** | Redémarrer le serveur T3 interrompt les tours actifs | Le `mj-worker` côté hôte garde actifs les tours, les files, les questions et les relectures à travers les redémarrages et mises à niveau du démon |
-| **Isolation et vitesse de compilation** | Arbres de travail Git + bacs à sable des fournisseurs sur l'hôte | Conteneurs Podman, Docker et Apple jetables avec clones indépendants, cache partagé des objets Git et cache de compilation `mbx` partagé |
+| **Isolation et vitesse de build** | Arbres de travail Git + bacs à sable des fournisseurs sur l'hôte | Conteneurs Podman, Docker et Apple jetables avec clones indépendants, cache partagé des objets Git et cache de compilation `mbx` partagé |
 | **Abonnements multiples** | proxy externe (`CLIProxyAPI`) ; les attentes de réinitialisation restent sur le même compte | Répartition de charge intégrée tenant compte du quota, sondes sur incident 429, déplacement automatique sur place, tableau de bord d'utilisation, et parité des outils et de la mémoire entre harness |
 | **Sous-agents** | `delegate_task` avec choix explicite du fournisseur et du modèle | Rôles sémantiques avec une répartition de charge élaborée |
 | **Relecture de code** | Interface de PR/diff pensée pour les humains + guide de relecture | Relecteurs BYOK multi-fournisseurs en parallèle (jusqu'à 3), imposés par un hook Git pre-push (`mj-review`) |

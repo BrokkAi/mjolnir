@@ -20,7 +20,7 @@ ne peut pas être défini sans Simple. Ces choix s'appliquent à toutes les cibl
 à moins que vous ne sépariez les cibles YOLO, comme décrit ci-dessous.
 
 Les parents utilisent **Simple** pour les tâches bornées qui suivent un seul chemin clair,
-comme localiser et cartographier du code, exécuter des commandes exactes de compilation, de test ou de contrôle,
+comme localiser et cartographier du code, exécuter des commandes exactes de build, de test ou de contrôle,
 et de petites modifications mécaniques. Ils utilisent **Délicat** pour une implémentation sur plusieurs fichiers,
 même à partir d'une conception arrêtée, les opérations ou dépannages en plusieurs étapes,
 les diagnostics ambigus, les choix de conception et le travail à fort risque de bugs subtils.

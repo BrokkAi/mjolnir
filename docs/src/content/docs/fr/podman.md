@@ -75,7 +75,7 @@ privé distinct, adossé au disque, sur `/tmp`. Le répertoire parent `/workspac
 reste sur la couche overlay inscriptible du conteneur ; les anciennes sessions dont
 l'espace de travail enregistré est `/workspace` conservent cet emplacement de montage. `/tmp` a le mode
 1777 et son contenu est exclu des points de contrôle. Chaque session reçoit un volume
-différent : des compilations simultanées ne partagent donc jamais un répertoire cible Cargo. À l'arrêt,
+différent : des builds simultanés ne partagent donc jamais un répertoire cible Cargo. À l'arrêt,
 Mjolnir prend et vérifie d'abord le point de contrôle, arrête exactement ce conteneur, et
 marque la session comme arrêtée. Il supprime ensuite le conteneur, les volumes de l'espace de travail et temporaire, et
 le snapshot du cache Git, dans une opération d'arrière-plan supervisée. Une suppression lente du stockage
@@ -112,7 +112,7 @@ couche du conteneur ne peut pas utiliser cette voie de mise à niveau. Les conte
 Les bacs à sable Nitro (`kind = "nitro"`) sont pris en charge : le disque racine du bac à sable est
 remplacé sur place par un clone de la nouvelle image, ses volumes d'espace de travail et `/tmp`
 sont conservés, et l'ancien disque racine reste sur l'hôte jusqu'à ce que le nouveau worker
-soit prêt. Il n'existe pas de solution de repli destructrice.
+soit prêt. Il n'existe pas de repli destructeur.
 
 Prévisualisez et mettez en file d'attente via la CLI :
 
@@ -134,8 +134,8 @@ workspace_storage = { kind = "container-layer" }
 
 Le mode couche du conteneur existe pour la compatibilité ; `/tmp` reçoit toujours un stockage
 temporaire natif. Il fait supprimer par `podman rm`
-toute l'arborescence de l'espace de travail et peut donc rendre le nettoyage lent après de grosses
-compilations.
+toute l'arborescence de l'espace de travail et peut donc rendre le nettoyage lent après de gros
+builds.
 
 ### Stockage d'espace de travail facultatif géré par l'hôte
 

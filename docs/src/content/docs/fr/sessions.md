@@ -14,7 +14,7 @@ Chaque ligne de session du terminal commence par un symbole d'état fixe. Les sy
 | --- | --- |
 | `◐` | Au travail, y compris les relectures et les commandes en arrière-plan |
 | `!` | En attente de votre saisie ou d'une décision de relecture |
-| `✓` | Inactive avec une activité non lue, ou relecture terminée sans remarque |
+| `✓` | Inactive avec une activité non lue, ou relecture terminée sans constat |
 | `○` | Inactive sans activité non lue, y compris un sous-agent en veille (sa ligne indique « En veille ») |
 | `·` | Activité pas encore disponible |
 | `?` | Déconnectée ou injoignable |
@@ -43,7 +43,7 @@ Une session a besoin de votre attention lorsqu'elle vous attend au lieu de trava
 
 1. `×` **En échec** : la session, son dernier arrêt ou déplacement, ou sa relecture a échoué.
 2. `?` **Injoignable** : le worker ne peut pas être joint, donc rien de ce qui est affiché sur la session n'est à jour.
-3. `!` **Saisie requise** : l'agent a posé une question, ou une relecture a produit des remarques auxquelles répondre.
+3. `!` **Saisie requise** : l'agent a posé une question, ou une relecture a produit des constats auxquels répondre.
 4. `✓` **Non lue** : le tour s'est terminé et personne n'a lu ce qu'il a dit.
 
 Une session au travail, en cours de démarrage, en cours de suspension ou déjà lue n'a besoin d'aucune attention.
@@ -103,7 +103,7 @@ Appuyez sur `Esc` pour annuler le tour actif de l'agent ou la commande shell. Ce
 
 Un tour se termine normalement lorsque le harness répond. Si le processus du pont du harness se termine, si sa connexion se ferme ou si le worker redémarre, Mjolnir signale un tour en échec en quelques secondes, avec la raison dans `mj wait` et dans la transcription. Des limites facultatives de blocage et la classification des tours activée par clé peuvent aussi mettre fin au tour suivi par Mjolnir, comme décrit ci-dessous.
 
-Le silence est une autre affaire. Un tour peut ne rien envoyer du tout pendant longtemps tout en étant parfaitement sain, car une compilation de vingt minutes ne produit aucun trafic de protocole. À moins que le classifieur de tours n'identifie avec certitude une demande de saisie de votre part, Mjolnir signale le silence et vous laisse la décision. Dès qu'un tour en cours est resté au repos pendant une minute, `mj sessions --session <id>` affiche `running, no harness activity for about N minutes`, `mj wait` dit la même chose dans son message d'expiration, et la ligne de la session dans les interfaces du terminal et web affiche une horloge `Quiet` à côté des horloges du tour et de l'étape. Si vous décidez que le tour ne reviendra pas, terminez-le avec `mj interrupt-turn` ou `Esc`.
+Le silence est une autre affaire. Un tour peut ne rien envoyer du tout pendant longtemps tout en étant parfaitement sain, car un build de vingt minutes ne produit aucun trafic de protocole. À moins que le classifieur de tours n'identifie avec certitude une demande de saisie de votre part, Mjolnir signale le silence et vous laisse la décision. Dès qu'un tour en cours est resté au repos pendant une minute, `mj sessions --session <id>` affiche `running, no harness activity for about N minutes`, `mj wait` dit la même chose dans son message d'expiration, et la ligne de la session dans les interfaces du terminal et web affiche une horloge `Quiet` à côté des horloges du tour et de l'étape. Si vous décidez que le tour ne reviendra pas, terminez-le avec `mj interrupt-turn` ou `Esc`.
 
 Il arrive qu'un adaptateur écrive son message final et fasse un commit, puis n'envoie pas la réponse qui clôt le tour. Après un long silence, lorsque plus rien n'est en cours d'exécution et que la dernière réponse ressemble à un compte rendu, le classifieur Jev (voir ci-dessous) peut mettre fin au tour suivi. La connexion au harness reste ouverte : une réponse tardive peut donc encore apparaître dans la transcription. L'option `MJ_TURN_STALL_TIMEOUT_MS` fait échouer un tour avec la raison `harness_inactive` après le silence configuré. Elle est désactivée par défaut, car elle met aussi fin à des tours sains qui sont simplement lents.
 
@@ -428,7 +428,7 @@ Ce qui voyage, c'est l'état Git de la copie de travail : les commits absents de
 indexées et non indexées des fichiers suivis, et les arbres de travail liés situés dans la
 copie de travail. `$MJ_KEEP_DIR` voyage lorsque la session est déplacée vers une autre machine ;
 la suspension ne l'enregistre pas. Les fichiers non suivis sont perdus à moins d'avoir d'abord été ajoutés avec `git add`.
-Les fichiers ignorés par Git — sortie de compilation, fichiers `.env`, `node_modules` — ne sont jamais
+Les fichiers ignorés par Git — sortie de build, fichiers `.env`, `node_modules` — ne sont jamais
 conservés, et tout ce qui se trouve hors de la copie de travail reste sur place. Les étapes d'installation et les fichiers
 situés ailleurs sur l'hôte ne sont pas migrés. Un déplacement sur place conserve l'environnement :
 ces fichiers restent donc sur le disque.

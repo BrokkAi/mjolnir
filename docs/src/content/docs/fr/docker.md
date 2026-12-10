@@ -90,7 +90,7 @@ couche du conteneur, des montages temporaires en copie sur écriture, des conten
 des paramètres de moteur non pris en charge produisent un refus de préservation avant l'arrêt du
 worker. En particulier, une session Docker par défaut dont l'espace de travail se trouve dans la
 couche du conteneur ne peut pas utiliser cette voie de mise à niveau. Les conteneurs Apple ne sont pas pris en charge.
-Il n'existe pas de solution de repli destructrice.
+Il n'existe pas de repli destructeur.
 
 Prévisualisez et mettez en file d'attente via la CLI :
 
