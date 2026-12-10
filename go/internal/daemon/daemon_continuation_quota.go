@@ -364,6 +364,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 			currentProfile string
 			found          bool
 			handedBack     bool
+			deleted        bool
 		}
 		read, err := spawnBlockingJoin(ctx, "load quota turn profile", func() (provenance, error) {
 			turnProfile, currentProfile, found, err := store.LoadSessionTurnProfileCurrent(id, turn.Key)
@@ -372,16 +373,22 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 			}
 			storedHandback := false
 			if facts.checkStoredReport {
-				report, err := store.LoadSubagentReport(id)
+				record, report, err := store.LoadSubagentWithReport(id)
 				if err != nil {
 					return provenance{}, err
 				}
+				if record == nil {
+					return provenance{deleted: true}, nil
+				}
 				storedHandback = report.Handback != nil && report.Handback.Answers(turn.Key)
 			}
-			return provenance{turnProfile, currentProfile, found, storedHandback}, nil
+			return provenance{turnProfile, currentProfile, found, storedHandback, false}, nil
 		})
 		if err != nil {
 			return nil, err
+		}
+		if read.deleted {
+			return planObsolete{}, nil
 		}
 		handedBack = handedBack || read.handedBack
 		if read.found && read.turnProfile != read.currentProfile {

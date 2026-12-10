@@ -5508,16 +5508,12 @@ func (a *ApiBackend) SubagentReport(ctx context.Context, sessionID string) (*ser
 		}
 	}
 	return apiBlocking(ctx, "load sub-agent report", func() (*server.SubagentReportRecord, error) {
-		record, err := store.LoadSubagent(sessionID)
+		record, report, err := store.LoadSubagentWithReport(sessionID)
 		if err != nil {
 			return nil, err
 		}
 		if record == nil {
 			return nil, nil
-		}
-		report, err := store.LoadSubagentReport(sessionID)
-		if err != nil {
-			return nil, err
 		}
 		return &server.SubagentReportRecord{HasHandback: record.HandbackTool, Report: report}, nil
 	})
