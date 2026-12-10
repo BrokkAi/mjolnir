@@ -951,6 +951,17 @@ func TestWikiRestorePreservesLegacyResponseAndReturnsOptedInRegistration(t *test
 	if bundleRequests[0].ResourceAllocation != nil {
 		t.Fatalf("resource allocation = %#v, want nil (the daemon resolves the bundle-aware default)", bundleRequests[0].ResourceAllocation)
 	}
+
+	// An unknown target is refused here with a 400, before the daemon is
+	// asked to restore — so it never finds or creates the archived
+	// project's bundle (writing bundle config) for a launch that cannot run.
+	unknown := request(bundleApp, http.MethodPost, "/api/v1/wiki/sessions/archive%2Fsession/restore", bundleHeaders, `{"profile_id":"codex-1","target_id":"no-such-target"}`)
+	if unknown.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", unknown.Code, unknown.Body.String())
+	}
+	if got := len(bundleBackend.wikiRestoreRequests.All()); got != 1 {
+		t.Fatalf("%d restore requests, want 1 (no dispatch for an unknown target)", got)
+	}
 }
 
 // Hard-won: b9a90454: dashboard-created sessions were published with their IDs as titles.

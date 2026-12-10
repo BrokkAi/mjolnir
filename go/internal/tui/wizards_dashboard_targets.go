@@ -284,13 +284,16 @@ func (d *DashboardState) initializeWizardResources(wizard WizardDraft) Dashboard
 		return DashboardActionNone{}
 	}
 	action := d.prepareWizardTarget(wizard)
+	if core.IsContainerTarget(targets[targetID]) {
+		d.validateWizardResources(wizard)
+	}
 	return action
 }
 
 func (d *DashboardState) prepareWizardTarget(wizard WizardDraft) DashboardAction {
 	previous := wizard.PreviousAllocation(d)
 	targetIndex := wizard.Target(d)
-	prepared, sizingError, action := d.prepareTarget(targetIndex, previous, wizard.BundleContainerSize(d))
+	prepared, sizingError, action := d.prepareTarget(targetIndex, previous)
 	allocation, failure := wizard.SizingMut()
 	*allocation = prepared
 	*failure = sizingError
@@ -298,26 +301,19 @@ func (d *DashboardState) prepareWizardTarget(wizard WizardDraft) DashboardAction
 	editor := wizard.ResourceEditorMut()
 	editor.reset(wizard.ResourceAllocation())
 	editor.targetID = &targetID
-	// A prepared size is validated exactly as typed fields are, so a
-	// default that breaks a hard host limit (or the new-session minimum)
-	// blocks advance here instead of launching into a daemon refusal.
-	// Every preparation path runs this: first arrival at the target step,
-	// target reselection, and bundle-change re-preparation.
-	if core.IsContainerTarget(d.config.Get().Targets[targetID]) {
-		d.validateWizardResources(wizard)
-	}
 	return action
 }
 
 // prepareTarget is the sizing for the target at targetIndex. A container
 // previous allocation — the size a session being resumed or moved already
 // ran with — is explicit for that session and wins outright, clamped to
-// the host. Otherwise the resolver picks among bundleSize (the selected
-// bundle's configured size), the target's configured size, the remembered
-// host size, and the baseline. Rust writes the allocation and sizing error
-// through `&mut Option` parameters; Go returns them (nil for None) with
-// the action.
-func (d *DashboardState) prepareTarget(targetIndex int, previous core.SessionResourceAllocation, bundleSize *core.HostContainerSize) (allocation core.SessionResourceAllocation, sizingError *string, action DashboardAction) {
+// the host. Otherwise the resolver picks among the target's configured
+// size, the remembered host size, and the baseline; the bundle tier
+// stays nil here — a bundle's configured size does not size sessions
+// from the wizard. Rust writes the allocation and sizing error through
+// `&mut Option` parameters; Go returns them (nil for None) with the
+// action.
+func (d *DashboardState) prepareTarget(targetIndex int, previous core.SessionResourceAllocation) (allocation core.SessionResourceAllocation, sizingError *string, action DashboardAction) {
 	targets := d.config.Get().Targets
 	targetID := nthKey(targets, targetIndex)
 	target := targets[targetID]
@@ -342,7 +338,7 @@ func (d *DashboardState) prepareTarget(targetIndex int, previous core.SessionRes
 			templateDefault = container.DefaultHostContainerSize()
 		}
 		resolved := core.ResolveDefaultContainerSize(core.ContainerSizeDefaults{
-			Bundle:     bundleSize,
+			Bundle:     nil,
 			Target:     templateDefault,
 			Remembered: d.rememberedContainerSize(target),
 			Limits:     limits,
@@ -369,9 +365,10 @@ func (d *DashboardState) rememberedContainerSize(target core.TargetTemplate) *co
 }
 
 // wizardDefaultSizeSource is the tier wizard's current default size comes
-// from: bundle config, target config, the remembered host size, or the
-// baseline. It asks the resolver without limits — clamping never changes
-// the tier — so precedence keeps one owner.
+// from: target config, the remembered host size, or the baseline. It
+// asks the resolver without limits — clamping never changes the tier —
+// so precedence keeps one owner. The bundle tier stays nil, as in
+// prepareTarget.
 func (d *DashboardState) wizardDefaultSizeSource(wizard WizardDraft) core.ContainerSizeSource {
 	target, ok := d.config.Get().Targets[wizard.TargetID(d)]
 	if !ok {
@@ -382,15 +379,15 @@ func (d *DashboardState) wizardDefaultSizeSource(wizard WizardDraft) core.Contai
 		templateDefault = container.DefaultHostContainerSize()
 	}
 	return core.ResolveDefaultContainerSize(core.ContainerSizeDefaults{
-		Bundle:     wizard.BundleContainerSize(d),
+		Bundle:     nil,
 		Target:     templateDefault,
 		Remembered: d.rememberedContainerSize(target),
 	}).Source
 }
 
 // rememberSizeTakesEffect reports whether saving wizard's size as the
-// host's remembered default can ever apply. Config ranks above the
-// remembered row, so with a bundle or target size configured the
+// host's remembered default can ever apply. Target config ranks above
+// the remembered row, so with a target size configured the
 // save-as-default choice would do nothing.
 func (d *DashboardState) rememberSizeTakesEffect(wizard WizardDraft) bool {
 	switch d.wizardDefaultSizeSource(wizard) {
@@ -400,40 +397,6 @@ func (d *DashboardState) rememberSizeTakesEffect(wizard WizardDraft) bool {
 		return true
 	}
 	return true
-}
-
-// reprepareNewWizardSizeForBundle re-prepares the new-session wizard's
-// size after its bundle changed. The target step runs before the bundle
-// step, so the size was prepared against the previously selected bundle;
-// a size the user edited on the target step is theirs and stays. The
-// re-prepared size is validated (prepareWizardTarget does) so the sizing
-// error is current, but highlighting a bundle never changes step: the
-// user may browse past a bundle whose size cannot launch to one that
-// fits. confirmPreparedSize decides at confirm time.
-func (d *DashboardState) reprepareNewWizardSizeForBundle(wizard *NewWizard) {
-	if wizard.resourceEditor.edited {
-		return
-	}
-	d.prepareWizardTarget(wizard)
-}
-
-// confirmPreparedSize is the one place that decides whether the prepared
-// size may proceed past a confirm point (leaving the bundle step, a
-// created bundle's jump to review, launching from review). The size was
-// validated when prepared or edited; when a container target's size
-// cannot launch, it returns the wizard to the size editor with that
-// error instead of letting it reach the review. Targets that take no
-// size always confirm.
-func (d *DashboardState) confirmPreparedSize(wizard *NewWizard) bool {
-	if !core.IsContainerTarget(d.config.Get().Targets[wizard.target]) {
-		return true
-	}
-	if wizard.resourceAllocation != nil {
-		return true
-	}
-	wizard.SetStep(WizardStepTarget)
-	wizard.form.Focus(WizardControlResourceCpu)
-	return false
 }
 
 // hostLimits is the logical cores and total memory of the host that runs

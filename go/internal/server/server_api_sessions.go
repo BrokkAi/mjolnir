@@ -1049,6 +1049,12 @@ func wikiRestore(ctx context.Context, state *serverState, r *http.Request) (*Res
 		if err := requireNamedProfile(&snapshot, request.ProfileID); err != nil {
 			return nil, err
 		}
+		// Refuse an unknown or unrunnable target here, before the daemon
+		// can find or create the archived project's bundle (writing
+		// bundle config) for a launch that will only fail.
+		if _, err := requireLaunchableTarget(&snapshot, request.TargetID); err != nil {
+			return nil, err
+		}
 		// An omitted allocation stays omitted: the daemon resolves the
 		// default after it has identified the archived project's bundle,
 		// so a bundle-configured size is not pre-empted here by the

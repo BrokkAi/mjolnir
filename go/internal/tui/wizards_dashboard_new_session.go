@@ -70,10 +70,6 @@ func (d *DashboardState) advanceNewWizardStep(wizard *NewWizard) DashboardAction
 		d.mode = ModeNew{wizard}
 		return action
 	case WizardStepBundle:
-		if !d.confirmPreparedSize(wizard) {
-			d.mode = ModeNew{wizard}
-			return DashboardActionNone{}
-		}
 		wizard.step = WizardStepReview
 		wizard.form.Focus(WizardControlSubmit)
 		d.mode = ModeNew{wizard}
@@ -264,13 +260,6 @@ func (d *DashboardState) preflightCreateSessionAction(wizard *NewWizard) Dashboa
 	targetTemplateID := wizard.target
 	target, present := config.Targets[targetTemplateID]
 	if !present {
-		d.mode = ModeNew{wizard}
-		return DashboardActionNone{}
-	}
-	// Launching from review is a confirm point: a size that stopped
-	// being launchable since the bundle step (or arrived via a path
-	// that skipped it) goes back to the size editor, never to Create.
-	if !d.confirmPreparedSize(wizard) {
 		d.mode = ModeNew{wizard}
 		return DashboardActionNone{}
 	}
@@ -473,9 +462,9 @@ func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) Da
 		mounts = slices.Clone(wizard.mounts.mounts)
 	}
 	return DashboardActionCreateSession{
-		// The checkbox is hidden when config (bundle, then target) already
-		// decides the default; a tick from before the bundle changed must
-		// not ride along invisibly.
+		// The checkbox is hidden when the target's configured size
+		// already decides the default; a tick must not ride along
+		// invisibly.
 		RememberContainerSize: wizard.rememberContainerSize && d.rememberSizeTakesEffect(wizard),
 		Subagents:             wizard.subagents.createSelection(),
 		Oracle:                wizard.subagents.createOracle(),
@@ -776,11 +765,6 @@ func (d *DashboardState) ApplyCreatedBundle(config core.Config, bundleID string)
 	d.invalidateNewRemotePreflight(wizard)
 	wizard.bundle = index
 	wizard.step = WizardStepReview
-	// Creating a bundle confirms it: re-prepare for the new bundle, then
-	// the confirm check sends an unlaunchable size back to the editor
-	// instead of leaving the wizard on the review.
-	d.reprepareNewWizardSizeForBundle(wizard)
-	d.confirmPreparedSize(wizard)
 	d.notices.Set(fmt.Sprintf("Selected project %s.", bundleID))
 	d.mode = ModeNew{wizard}
 	return DashboardActionNone{}
@@ -817,7 +801,6 @@ func (d *DashboardState) ApplyRemovedBundle(config core.Config, bundleID string)
 		wizard.bundleRemovalOutcome = nil
 		bundles := len(d.config.Get().Bundles)
 		wizard.bundle = min(wizard.bundle, max(bundles-1, 0))
-		d.reprepareNewWizardSizeForBundle(wizard)
 		d.invalidateNewRemotePreflight(wizard)
 		if bundles == 0 {
 			wizard.form.Focus(WizardControlAdd)
