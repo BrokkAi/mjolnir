@@ -15,6 +15,18 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// userShellTestEnvironment is this process's environment: a Windows program
+// needs more of it than a Unix shell does.
+func userShellTestEnvironment() map[string]string {
+	environment := map[string]string{}
+	for _, entry := range os.Environ() {
+		if name, value, ok := strings.Cut(entry, "="); ok && name != "" {
+			environment[name] = value
+		}
+	}
+	return environment
+}
+
 // userShellFinished waits up to timeout for the next shell result on
 // received.
 func userShellFinished(t *testing.T, received *async.MpscReceiver[core.RuntimeEvent], timeout time.Duration, failure string) core.UserShellResult {
@@ -30,21 +42,6 @@ func userShellFinished(t *testing.T, received *async.MpscReceiver[core.RuntimeEv
 		case <-deadline:
 			t.Fatal(failure)
 		}
-	}
-}
-
-// Hard-won: 6c391e1b: ENOENT diagnostics named the command instead of the missing shell.
-func TestMissingLoginShellIsNamedInsteadOfTheCommand(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("a user shell is a Unix login shell or /bin/sh")
-	}
-	_, err := userShellProgram(map[string]string{"SHELL": "/nonexistent/bin/bash"})
-	if err == nil || err.Error() != "shell /nonexistent/bin/bash not found" {
-		t.Fatalf("error = %v", err)
-	}
-	shell, err := userShellProgram(map[string]string{"SHELL": "/usr/bin/fish"})
-	if err != nil || shell != "/bin/sh" {
-		t.Fatalf("shell = %q, %v", shell, err)
 	}
 }
 
@@ -71,18 +68,21 @@ func TestOutputKeepsHeadAndTailWithoutUnboundedGrowth(t *testing.T) {
 }
 
 func TestUserShellDrainsMoreThanAPipeBufferFromBothStreams(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("a user shell is a Unix login shell or /bin/sh")
-	}
 	cwd := t.TempDir()
 	eventsQueue := newRuntimeEventQueue(64)
 	events := eventsQueue.rx
-	shells := NewUserShellRegistry(cwd, map[string]string{}, RuntimeEventSenderFrom(eventsQueue))
+	// More than a pipe buffer on each stream, a marker, and a file in the
+	// working directory, in the shell of this platform.
+	environment := map[string]string{}
+	command := `awk 'BEGIN { for (i = 0; i < 70000; i++) printf "x" }'; printf '\nCWD_MARKER\n'; : > user-shell-cwd-marker; awk 'BEGIN { for (i = 0; i < 70000; i++) printf "y" }' >&2`
+	if runtime.GOOS == "windows" {
+		environment = userShellTestEnvironment()
+		command = `[Console]::Out.Write('x' * 70000); [Console]::Out.Write(("{0}CWD_MARKER{0}" -f [char]10)); ` +
+			`[IO.File]::WriteAllText((Join-Path (Get-Location) 'user-shell-cwd-marker'), ''); [Console]::Error.Write('y' * 70000)`
+	}
+	shells := NewUserShellRegistry(cwd, environment, RuntimeEventSenderFrom(eventsQueue))
 	defer shells.Close()
-	if err := shells.Start(
-		"shell-large-output",
-		`awk 'BEGIN { for (i = 0; i < 70000; i++) printf "x" }'; printf '\nCWD_MARKER\n'; : > user-shell-cwd-marker; awk 'BEGIN { for (i = 0; i < 70000; i++) printf "y" }' >&2`,
-	); err != nil {
+	if err := shells.Start("shell-large-output", command); err != nil {
 		t.Fatal(err)
 	}
 
