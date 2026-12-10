@@ -139,6 +139,9 @@ func TestACodexLoginNearExpiryIsRotatedBeforeTheUsageQuery(t *testing.T) {
 	// Ten minutes left on a one-hour token: inside the one-hour margin.
 	writeCodexAuth(t, directory, 600*time.Second, 3_000*time.Second)
 	environment, log := fakeCodexAppServer(directory, `#!/bin/sh
+started=no
+[ -e "$CODEX_USAGE_TEST_LOG.starts" ] && started=yes
+printf 'start\n' >> "$CODEX_USAGE_TEST_LOG.starts"
 read_and_log() {
 IFS= read -r line || exit 1
 printf '%s\n' "$line" >> "$CODEX_USAGE_TEST_LOG"
@@ -147,12 +150,15 @@ read_and_log
 printf '%s\n' '{"id":1,"result":{}}'
 read_and_log
 read_and_log
-printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"access_token":"rotated"}}' > "$CODEX_AUTH_FILE"
+if [ "$started" = no ]; then
+printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"access_token":"rotated","refresh_token":"rotated-refresh"}}' > "$CODEX_AUTH_FILE"
+printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
+IFS= read -r line
+exit 0
+fi
 printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
 read_and_log
-printf '%s\n' '{"id":3,"result":{"account":{"type":"chatgpt"}}}'
-read_and_log
-printf '%s\n' '{"id":4,"result":{"rateLimitResetCredits":{"availableCount":1},"rateLimits":{"primary":{"usedPercent":25,"windowDurationMins":300},"credits":{"hasCredits":true,"unlimited":false,"balance":"12.75"}}}}'
+printf '%s\n' '{"id":3,"result":{"rateLimitResetCredits":{"availableCount":1},"rateLimits":{"primary":{"usedPercent":25,"windowDurationMins":300},"credits":{"hasCredits":true,"unlimited":false,"balance":"12.75"}}}}'
 `)
 
 	outcome := pollCodexProfile(t.Context(), directory, environment)
@@ -176,7 +182,7 @@ printf '%s\n' '{"id":4,"result":{"rateLimitResetCredits":{"availableCount":1},"r
 	}
 
 	messages := codexRequestLog(t, log)
-	if len(messages) != 5 {
+	if len(messages) != 7 {
 		t.Fatalf("%d messages", len(messages))
 	}
 	for index, want := range []struct {
@@ -184,10 +190,11 @@ printf '%s\n' '{"id":4,"result":{"rateLimitResetCredits":{"availableCount":1},"r
 		value   any
 	}{
 		{"/method", "initialize"}, {"/method", "initialized"}, {"/method", "account/read"},
-		{"/params/refreshToken", true}, {"/method", "account/read"}, {"/params/refreshToken", false},
+		{"/params/refreshToken", true}, {"/method", "initialize"}, {"/method", "initialized"},
+		{"/method", "account/read"}, {"/params/refreshToken", false},
 		{"/method", "account/rateLimits/read"},
 	} {
-		message := messages[[]int{0, 1, 2, 2, 3, 3, 4}[index]]
+		message := messages[[]int{0, 1, 2, 2, 3, 4, 5, 5, 6}[index]]
 		if got := codexMessage(message, want.pointer); got != want.value {
 			t.Fatalf("message %d %s = %v", index, want.pointer, got)
 		}

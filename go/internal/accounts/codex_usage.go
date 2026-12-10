@@ -106,6 +106,8 @@ func (l CodexLauncher) prepare(ctx context.Context, env map[string]string) (*quo
 // CodexUsageClient is a running `codex app-server` the quota poller reuses.
 type CodexUsageClient struct {
 	child *targets.ProxyChild
+	// loginFingerprint is the refresh token observed when this process started.
+	loginFingerprint *uint64
 	// launcher is which launcher started this client; a poll that asks for
 	// another one replaces it.
 	launcher     CodexLauncher
@@ -495,7 +497,7 @@ func codexParseResponse(message any, expectedID uint64) (any, bool, error) {
 // codexUsageStart starts the client when there is none for launcher.
 // Installation is preparation, outside the app-server request deadline.
 // A prepared program is taken over by the client it starts.
-func codexUsageStart(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram) error {
+func codexUsageStart(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram, fingerprint *uint64) error {
 	if stale := *client; stale != nil && !stale.matchesLauncher(launcher) {
 		*client = nil
 		stale.Shutdown(ctx, logger)
@@ -519,6 +521,7 @@ func codexUsageStart(ctx context.Context, logger *slog.Logger, client **CodexUsa
 		return err
 	}
 	*client = started
+	started.loginFingerprint = fingerprint
 	return nil
 }
 
@@ -563,8 +566,8 @@ type codexRequestOutcome struct {
 // the deadline. A request still running at the deadline is abandoned with
 // its client, which the caller then discards; the client is stopped before
 // this returns, so the abandoned request ends with its pipes.
-func codexBoundedRequest(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram, request func(ctx context.Context, ready *CodexUsageClient) error) codexRequestOutcome {
-	if err := codexUsageStart(ctx, logger, client, cwd, env, launcher, prepared); err != nil {
+func codexBoundedRequest(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram, fingerprint *uint64, request func(ctx context.Context, ready *CodexUsageClient) error) codexRequestOutcome {
+	if err := codexUsageStart(ctx, logger, client, cwd, env, launcher, prepared, fingerprint); err != nil {
 		return codexRequestOutcome{err: err}
 	}
 	// The request works on its own copy of the slot, so discarding the
@@ -595,9 +598,9 @@ func codexBoundedRequest(ctx context.Context, logger *slog.Logger, client **Code
 // refreshWithCacheRoot refreshes a persistent app-server client, recreating
 // it after transport or protocol failures. Calls are made serially by the
 // session worker.
-func refreshWithCacheRoot(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram) (CodexUsageStatus, *LoginRefreshFailure) {
+func refreshWithCacheRoot(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram, fingerprint *uint64) (CodexUsageStatus, *LoginRefreshFailure) {
 	var report CodexUsageReport
-	outcome := codexBoundedRequest(ctx, logger, client, cwd, env, launcher, prepared, func(ctx context.Context, ready *CodexUsageClient) error {
+	outcome := codexBoundedRequest(ctx, logger, client, cwd, env, launcher, prepared, fingerprint, func(ctx context.Context, ready *CodexUsageClient) error {
 		var err error
 		report, err = ready.query(ctx, logger)
 		return err
@@ -647,8 +650,8 @@ func (f *LoginRefreshFailure) Error() string { return f.Detail }
 // expiry at the same instant both try to spend the same token, one wins, and
 // the loser's turn dies. Rotating early on the host, so the sync can push
 // the new file, keeps container copies away from that instant.
-func refreshLoginWithCacheRoot(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram) *LoginRefreshFailure {
-	outcome := codexBoundedRequest(ctx, logger, client, cwd, env, launcher, prepared, func(ctx context.Context, ready *CodexUsageClient) error {
+func refreshLoginWithCacheRoot(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, cwd string, env map[string]string, launcher CodexLauncher, prepared **quotaProgram, fingerprint *uint64) *LoginRefreshFailure {
+	outcome := codexBoundedRequest(ctx, logger, client, cwd, env, launcher, prepared, fingerprint, func(ctx context.Context, ready *CodexUsageClient) error {
 		return ready.refreshToken(ctx)
 	})
 	if outcome.timedOut {

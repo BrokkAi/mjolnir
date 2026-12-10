@@ -60,13 +60,13 @@ func fakeCodexEnv(temp, script string) (map[string]string, string) {
 
 func codexRefreshInTemp(client **CodexUsageClient, cwd string, env map[string]string) CodexUsageStatus {
 	var prepared *quotaProgram
-	status, _ := refreshWithCacheRoot(context.Background(), slog.Default(), client, cwd, env, CodexLauncherHost, &prepared)
+	status, _ := refreshWithCacheRoot(context.Background(), slog.Default(), client, cwd, env, CodexLauncherHost, &prepared, nil)
 	return status
 }
 
 func codexRefreshLoginInTemp(client **CodexUsageClient, cwd string, env map[string]string) *LoginRefreshFailure {
 	var prepared *quotaProgram
-	return refreshLoginWithCacheRoot(context.Background(), slog.Default(), client, cwd, env, CodexLauncherHost, &prepared)
+	return refreshLoginWithCacheRoot(context.Background(), slog.Default(), client, cwd, env, CodexLauncherHost, &prepared, nil)
 }
 
 func codexShutdown(t *testing.T, client **CodexUsageClient) {
@@ -453,7 +453,7 @@ IFS= read -r line
 	launcher := codexLauncherProgram(filepath.Join(
 		core.ManagedHarnessInstallDir(codexTestCacheRoot(temp), core.HarnessKindCodex),
 		filepath.FromSlash(core.CodexCLIEntrypoint)))
-	if err := codexUsageStart(ctx, slog.Default(), &codex, temp, env, launcher, &prepared); err != nil {
+	if err := codexUsageStart(ctx, slog.Default(), &codex, temp, env, launcher, &prepared, nil); err != nil {
 		t.Fatalf("started client: %v", err)
 	}
 	if _, err := codexUsagePrepare(ctx, &codex); err != nil {
@@ -661,6 +661,95 @@ IFS= read -r line
 	}
 }
 
+func TestCodexCachedLoginReplacement(t *testing.T) {
+	for _, proactive := range []bool{false, true} {
+		for _, during := range []bool{false, true} {
+			t.Run(fmt.Sprintf("proactive_%t_during_%t", proactive, during), func(t *testing.T) {
+				dir := t.TempDir()
+				path := filepath.Join(dir, "auth.json")
+				writeCodexAuth(t, dir, 10*time.Hour, time.Hour)
+				env, log := fakeCodexAppServer(dir, `#!/bin/sh
+starts="$CODEX_USAGE_TEST_LOG.starts"
+old=no
+[ ! -e "$starts" ] && old=yes
+printf 'start\n' >> "$starts"
+IFS= read -r line
+printf '%s\n' '{"id":1,"result":{}}'
+IFS= read -r line
+IFS= read -r line
+if [ "$old" = yes ]; then
+  printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
+  IFS= read -r line
+  printf '%s\n' '{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":10,"windowDurationMins":300}}}}'
+  IFS= read -r line
+  if [ -e "$SWAP" ]; then /bin/cp "$REPLACEMENT" "$CODEX_AUTH_FILE"; fi
+  printf '%s\n' 'ERROR failed to refresh token while getting account: Failed to refresh token: 403 Forbidden: forbidden' >&2
+  printf '%s\n' '{"id":4,"result":{"account":null}}'
+else
+  printf '%s\n' '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
+  case "$line" in
+    *'"refreshToken":true'*)
+      IFS= read -r line
+      printf '%s\n' '{"id":3,"result":{"account":{"type":"chatgpt"}}}'
+      IFS= read -r line
+      printf '%s\n' '{"id":4,"result":{"rateLimits":{"primary":{"usedPercent":10,"windowDurationMins":300}}}}'
+      ;;
+    *)
+      IFS= read -r line
+      printf '%s\n' '{"id":3,"result":{"rateLimits":{"primary":{"usedPercent":10,"windowDurationMins":300}}}}'
+      ;;
+  esac
+fi
+IFS= read -r line
+`)
+				env["SWAP"], env["REPLACEMENT"] = filepath.Join(dir, "swap"), filepath.Join(dir, "replacement")
+				root := managedCodexCacheRoot(dir)
+				var client *CodexUsageClient
+				if _, err := refreshCodexChatGPT(t.Context(), slog.Default(), &client, "test", path, dir, env, &root); err != nil {
+					t.Fatal(err)
+				}
+				if client == nil {
+					t.Fatal("missing cached process")
+				}
+				if proactive {
+					writeCodexAuth(t, dir, 10*time.Minute, time.Hour)
+				}
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				replacement := strings.Replace(string(data), `"refresh_token":"refresh"`, `"refresh_token":"replacement"`, 1)
+				if replacement == string(data) {
+					t.Fatal("missing refresh token")
+				}
+				if during {
+					if err := os.WriteFile(env["REPLACEMENT"], []byte(replacement), 0600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(env["SWAP"], nil, 0600); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.WriteFile(path, []byte(replacement), 0600); err != nil {
+					t.Fatal(err)
+				}
+				_, err = refreshCodexChatGPT(t.Context(), slog.Default(), &client, "test", path, dir, env, &root)
+				if client != nil {
+					client.Shutdown(t.Context(), slog.Default())
+				}
+				if err != nil {
+					t.Fatalf("replacement login: %v", err)
+				}
+				if got := codexStarts(log); got != 2 {
+					t.Fatalf("starts = %d", got)
+				}
+				if rec := refusalRecordFor(core.HarnessKindCodex, path).refused(); rec != nil {
+					t.Fatalf("replacement poisoned: %#v", rec)
+				}
+			})
+		}
+	}
+}
+
 func TestCodexRefreshRefusalSlotAndRetries(t *testing.T) {
 	for _, tc := range []struct {
 		name, message      string
@@ -811,7 +900,7 @@ IFS= read -r line
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	var codex *CodexUsageClient
 	var prepared *quotaProgram
-	failure := refreshLoginWithCacheRoot(context.Background(), logger, &codex, temp, env, CodexLauncherHost, &prepared)
+	failure := refreshLoginWithCacheRoot(context.Background(), logger, &codex, temp, env, CodexLauncherHost, &prepared, nil)
 	if failure == nil || !failure.ClientRejected || failure.Refusal != nil {
 		t.Fatalf("%#v", failure)
 	}
@@ -839,7 +928,7 @@ IFS= read -r line
 `)
 	var codex *CodexUsageClient
 	var prepared *quotaProgram
-	failure := refreshLoginWithCacheRoot(context.Background(), slog.Default(), &codex, temp, env, CodexLauncherHost, &prepared)
+	failure := refreshLoginWithCacheRoot(context.Background(), slog.Default(), &codex, temp, env, CodexLauncherHost, &prepared, nil)
 	if failure == nil || failure.Refusal != (RefusalKindHTTP{Status: 400}) {
 		t.Fatalf("%#v", failure)
 	}
@@ -867,7 +956,7 @@ IFS= read -r line
 `)
 	var codex *CodexUsageClient
 	var prepared *quotaProgram
-	failure := refreshLoginWithCacheRoot(context.Background(), slog.Default(), &codex, temp, env, CodexLauncherHost, &prepared)
+	failure := refreshLoginWithCacheRoot(context.Background(), slog.Default(), &codex, temp, env, CodexLauncherHost, &prepared, nil)
 	if failure == nil || failure.Refusal != nil || failure.ClientRejected {
 		t.Fatalf("%#v", failure)
 	}

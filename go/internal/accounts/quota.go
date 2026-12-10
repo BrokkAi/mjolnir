@@ -1091,6 +1091,7 @@ func refreshCodexChatGPTWithPrepare(ctx context.Context, logger *slog.Logger, co
 	var failedRotation *string
 	rec := refusalRecordFor(core.HarnessKindCodex, credentialPath)
 	login, spent, refused := readCodexRefusal(rec, credentialPath)
+	discardCodexIfLoginChanged(ctx, logger, codexClient, launcher, &prepared, spent)
 	decision := codexLoginDecision(login, spent, refused.fingerprintOf())
 	if spent != nil && refused != nil && *spent == refused.fingerprint {
 		reason := refused.kind.describe()
@@ -1098,15 +1099,22 @@ func refreshCodexChatGPTWithPrepare(ctx context.Context, logger *slog.Logger, co
 		logger.Warn("renewal waits for the Codex login to change", "profile_id", quotaDisplay(profileID), "refusal", quotaDisplay(reason))
 	} else if _, ok := decision.(core.RefreshDecisionExchange); ok {
 		startedHere := *codexClient == nil
-		failure := refreshLoginWithCacheRoot(ctx, logger, codexClient, cwd, maps.Clone(environment), launcher, &prepared)
+		failure := refreshLoginWithCacheRoot(ctx, logger, codexClient, cwd, maps.Clone(environment), launcher, &prepared, spent)
 		if failure == nil {
 			rec.recordExchange(spent, false, nil)
+			_, spent, refused = readCodexRefusal(rec, credentialPath)
+			discardCodexIfLoginChanged(ctx, logger, codexClient, launcher, &prepared, spent)
+			if spent != nil && refused != nil && *spent == refused.fingerprint {
+				reason := refused.kind.describe()
+				failedRotation = &reason
+			}
 			slog.Info("refreshed Codex login ahead of expiry", "profile_id", quotaDisplay(profileID))
 		} else {
+			changed := false
 			if failure.Refusal != nil {
-				recordCodexRefusal(rec, credentialPath, spent, failure.Refusal)
+				changed = recordCodexRefusal(rec, credentialPath, spent, failure.Refusal)
 			}
-			if failure.Refusal != nil || failure.ClientRejected {
+			if (failure.Refusal != nil && (!changed || startedHere)) || failure.ClientRejected {
 				reason := failure.Reason
 				failedRotation = &reason
 			}
@@ -1149,9 +1157,17 @@ func refreshCodexChatGPTWithPrepare(ctx context.Context, logger *slog.Logger, co
 		status = CodexUsageStatusUnavailable{Reason: *failedRotation}
 	} else {
 		var failure *LoginRefreshFailure
-		status, failure = refreshWithCacheRoot(ctx, logger, codexClient, cwd, environment, launcher, &prepared)
+		cached := *codexClient != nil
+		status, failure = refreshWithCacheRoot(ctx, logger, codexClient, cwd, environment, launcher, &prepared, spent)
 		if failure != nil && failure.Refusal != nil {
-			recordCodexRefusal(rec, credentialPath, spent, failure.Refusal)
+			changed := recordCodexRefusal(rec, credentialPath, spent, failure.Refusal)
+			if changed && cached {
+				credentialGuard.Release()
+				credentialGuard = nil
+				prepared.release()
+				prepared = nil
+				return refreshCodexChatGPTWithPrepare(ctx, logger, codexClient, profileID, credentialPath, cwd, environment, cacheRoot, prepare)
+			}
 		}
 	}
 	credentialGuard.Release()
@@ -1198,18 +1214,35 @@ func codexRefreshFingerprint(login []byte) (*uint64, bool) {
 }
 
 // A concurrent login outside the sidecar lock may have replaced the token.
-func recordCodexRefusal(rec *refusalRecord, path string, spent *uint64, kind RefusalKind) {
+func recordCodexRefusal(rec *refusalRecord, path string, spent *uint64, kind RefusalKind) bool {
 	if spent == nil {
-		return
+		return false
 	}
 	login, err := os.ReadFile(path)
 	if err != nil {
-		return
+		return false
 	}
 	current, ok := codexRefreshFingerprint(login)
 	if ok && current != nil && *current == *spent {
 		rec.recordExchange(spent, true, kind)
 	}
+	return ok && current != nil && *current != *spent
+}
+
+func discardCodexIfLoginChanged(ctx context.Context, logger *slog.Logger, client **CodexUsageClient, launcher CodexLauncher, prepared **quotaProgram, fingerprint *uint64) {
+	if *client == nil {
+		return
+	}
+	bound := (*client).loginFingerprint
+	if bound != nil && fingerprint != nil && *bound == *fingerprint {
+		return
+	}
+	if *prepared == nil {
+		*prepared = (*client).preparedProgram(launcher)
+	}
+	stale := *client
+	*client = nil
+	stale.Shutdown(ctx, logger)
 }
 
 // recentQuotaHistory is this profile's probes saved since since, newest

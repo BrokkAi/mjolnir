@@ -340,11 +340,35 @@ func classifyRefreshAnswer(status int, body string) refreshAnswer {
 		if nonRefreshTokenFault(words, sentences) {
 			return refreshAnswer{verdict: refreshVerdictRetry}
 		}
+		if negatedGrantFault(sentences) {
+			return refreshAnswer{verdict: refreshVerdictRetry}
+		}
 	}
 	if status == 401 || status == 403 {
 		return refreshAnswer{verdict: refreshVerdictRefused}
 	}
 	return refreshAnswer{verdict: refreshVerdictRetry}
+}
+
+// An explicitly negated grant fault is contrary evidence, not a bare 401.
+func negatedGrantFault(sentences [][]string) bool {
+	for _, sentence := range sentences {
+		var positive []string
+		negated := false
+		for _, word := range sentence {
+			if slices.Contains(negationWords, word) {
+				negated = true
+				continue
+			}
+			if word != "t" {
+				positive = append(positive, word)
+			}
+		}
+		if negated && grantFault([][]string{positive}) {
+			return true
+		}
+	}
+	return false
 }
 
 // Every recognized OAuth code is interpreted alike in every error field.

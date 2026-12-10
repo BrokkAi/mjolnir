@@ -1179,6 +1179,11 @@ func TestClassifyRefreshAnswerContract(t *testing.T) {
 		{400, `Invalid request for refresh grant`, refreshVerdictRetry, ""},
 		{400, `The refresh token you provided has expired`, refreshVerdictRefused, ""},
 		{400, `The refresh token has not been revoked`, refreshVerdictRetry, ""},
+		{401, `The refresh token has not been revoked`, refreshVerdictRetry, ""},
+		{403, `The refresh token has not been revoked`, refreshVerdictRetry, ""},
+		{401, `{"error_description":"The refresh token isn't expired"}`, refreshVerdictRetry, ""},
+		{403, `{"message":"The refresh token was never revoked"}`, refreshVerdictRetry, ""},
+		{401, `{"error":"invalid_grant","message":"The refresh token has not been revoked"}`, refreshVerdictRefused, "invalid_grant"},
 		{400, `The refresh token isn't expired`, refreshVerdictRetry, ""},
 		{400, `Invalid refresh token`, refreshVerdictRefused, ""},
 	}
