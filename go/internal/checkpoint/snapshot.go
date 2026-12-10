@@ -1850,7 +1850,51 @@ func workingState(runner GitCommandRunner, checkout string, skipped bool) (*stri
 	if state == "" {
 		return nil, nil
 	}
+	// stash create stores each changed file converted; the state carries the
+	// file's bytes on disk instead (raw_worktree.go).
+	work := state + "^{tree}"
+	tree, err := rawWorktreeTree(runner, checkout, state+"^1", state+"^2", work)
+	if err != nil {
+		return nil, err
+	}
+	if tree != work {
+		if state, err = stashWithTree(runner, checkout, state, tree); err != nil {
+			return nil, err
+		}
+	}
 	return &state, nil
+}
+
+// stashWithTree is the stash commit state with its tree replaced, keeping
+// its parents, identity, dates and message.
+func stashWithTree(runner GitCommandRunner, checkout string, state string, tree string) (string, error) {
+	commit, err := gitBytes(runner, checkout, []string{"cat-file", "commit", state}, nil, "read the working state commit")
+	if err != nil {
+		return "", err
+	}
+	header, rest, found := bytes.Cut(commit, []byte("\n"))
+	if !found || !bytes.HasPrefix(header, []byte("tree ")) {
+		return "", fmt.Errorf("working state commit %s does not begin with its tree", state)
+	}
+	replaced := append([]byte("tree "+tree+"\n"), rest...)
+	output, err := gitBytes(runner, checkout, []string{"hash-object", "-t", "commit", "-w", "--stdin"}, replaced,
+		"record the working state commit")
+	if err != nil {
+		return "", err
+	}
+	return trimOutput(output, "decode the working state commit id")
+}
+
+// applyWorkingState restores a working state onto the HEAD it was captured
+// at, then writes the bytes on disk it carries for each changed file over
+// the files Git converted (raw_worktree.go).
+func applyWorkingState(runner GitCommandRunner, checkout string, state string) error {
+	// stash apply hands the staged changes to git apply, whose
+	// apply.whitespace=fix or error must not edit or refuse them.
+	if _, err := gitText(runner, checkout, []string{"-c", "apply.whitespace=nowarn", "stash", "apply", "--index", state}); err != nil {
+		return err
+	}
+	return writeRawWorktreeFiles(runner, checkout, state+"^1", state+"^2", state)
 }
 
 func relativeLocalRemote(remote string) bool {
@@ -5695,7 +5739,7 @@ func RestoreWorkspaceSnapshotAt(runner GitCommandRunner, snapshot WorkspaceSnaps
 		return nil, err
 	}
 	if metadata.WorkingState != nil {
-		if _, err := gitText(runner, destination, []string{"stash", "apply", "--index", *metadata.WorkingState}); err != nil {
+		if err := applyWorkingState(runner, destination, *metadata.WorkingState); err != nil {
 			return nil, err
 		}
 	}
@@ -5731,7 +5775,7 @@ func RestoreWorkspaceSnapshotAt(runner GitCommandRunner, snapshot WorkspaceSnaps
 			return nil, err
 		}
 		if tree.WorkingState != nil {
-			if _, err := gitText(runner, path, []string{"stash", "apply", "--index", *tree.WorkingState}); err != nil {
+			if err := applyWorkingState(runner, path, *tree.WorkingState); err != nil {
 				return nil, err
 			}
 		}
