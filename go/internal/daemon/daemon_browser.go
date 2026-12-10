@@ -5,10 +5,12 @@
 package daemon
 
 import (
+	"context"
 	"maps"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -121,8 +123,16 @@ func (b *browserInputs) sameAs(other *browserInputs) bool {
 		b.notices.Equal(other.notices, func(x, y *[]wiretypes.RuntimeNotice) bool { return slices.Equal(*x, *y) })
 }
 
+type browserConversationDemand struct {
+	active     bool
+	generation uint64
+}
+
 type browserState struct {
-	inputs browserInputs
+	viewers          int
+	demandGeneration uint64
+	demandTx         *async.WatchSender[browserConversationDemand]
+	inputs           browserInputs
 	// The conversation endpoint reads the latest transcript. History needs
 	// only the summary that the session row reads.
 	transcripts *async.WatchSender[core.SnapshotMap[string, client.WebBrowserTranscript]]
@@ -133,7 +143,9 @@ func defaultBrowserState() browserState {
 	transcripts, initial := async.NewWatch(core.NewSnapshotMap[string, client.WebBrowserTranscript]())
 	// Rust keeps only the sender; receivers come from `subscribe`.
 	initial.Close()
-	return browserState{transcripts: transcripts}
+	demand, rx := async.NewWatch(browserConversationDemand{})
+	rx.Close()
+	return browserState{transcripts: transcripts, demandTx: demand}
 }
 
 func (b *browserState) capture(owner *runtimeStateOwner, before *wiretypes.RuntimeProjection, records *core.SnapshotMap[string, core.SessionRecord]) browserInputs {
@@ -219,7 +231,43 @@ func (r *RuntimeState) browserConversations() *async.WatchReceiver[core.Snapshot
 	return receiver
 }
 
-func (r *RuntimeState) installBrowserConversation(id string, key conversationProjectionKey, transcriptArg client.WebBrowserTranscript) {
+func (r *RuntimeState) browserConversationDemandWatch() *async.WatchReceiver[browserConversationDemand] {
+	var rx *async.WatchReceiver[browserConversationDemand]
+	r.browser.With(func(b *browserState) { rx = b.demandTx.Subscribe() })
+	return rx
+}
+
+func (r *RuntimeState) acquireBrowserConversations() (uint64, func()) {
+	var gen uint64
+	r.browser.With(func(b *browserState) {
+		b.viewers++
+		if b.viewers == 1 {
+			b.demandGeneration++
+			if b.demandGeneration == 0 {
+				b.demandGeneration++
+			}
+			b.demandTx.SendReplace(browserConversationDemand{true, b.demandGeneration})
+		}
+		gen = b.demandGeneration
+	})
+	return gen, sync.OnceFunc(func() {
+		r.browser.With(func(b *browserState) {
+			b.viewers--
+			if b.viewers != 0 {
+				return
+			}
+			b.demandTx.SendReplace(browserConversationDemand{false, b.demandGeneration})
+			changed := b.inputs.conversations.Len() != 0 || b.transcripts.Borrow().Len() != 0
+			if changed {
+				b.inputs.conversations = core.NewSnapshotMap[string, conversationPreview]()
+				b.transcripts.SendReplace(core.NewSnapshotMap[string, client.WebBrowserTranscript]())
+				r.publishRevision()
+			}
+		})
+	})
+}
+
+func (r *RuntimeState) installBrowserConversation(id string, key conversationProjectionKey, transcriptArg client.WebBrowserTranscript, demandGen uint64) {
 	withOwner(r, func(owner *runtimeStateOwner) struct{} {
 		record := owner.controller().State.Sessions.GetShared(id)
 		if record == nil || !record.State.IsActive() {
@@ -234,6 +282,9 @@ func (r *RuntimeState) installBrowserConversation(id string, key conversationPro
 			return struct{}{}
 		}
 		r.browser.With(func(browser *browserState) {
+			if demandGen == 0 || browser.viewers == 0 || browser.demandGeneration != demandGen {
+				return
+			}
 			if previous := browser.inputs.conversations.GetShared(id); previous != nil &&
 				(key.ordinal < previous.key.ordinal ||
 					(key.ordinal == previous.key.ordinal && (key == previous.key || key != latest))) {
@@ -273,4 +324,108 @@ func (r *RuntimeState) recordBrowserAction(id *string, errorArg *string, launchF
 		})
 		return struct{}{}
 	})
+}
+
+type browserProjectionCapture struct {
+	materialized core.MaterializedSession
+	key          conversationProjectionKey
+	generation   uint64
+	found        bool
+}
+
+func (r *RuntimeState) captureBrowserProjection(id string) browserProjectionCapture {
+	return withOwner(r, func(owner *runtimeStateOwner) browserProjectionCapture {
+		record := owner.controller().State.Sessions.GetShared(id)
+		tail := owner.transcripts.GetShared(id)
+		if record == nil || !record.State.IsActive() || tail == nil {
+			return browserProjectionCapture{}
+		}
+		m := tail.Materialized()
+		capture := browserProjectionCapture{materialized: m, key: conversationProjectionKeyOf(&m), found: true}
+		r.browser.With(func(b *browserState) {
+			if b.viewers > 0 {
+				capture.generation = b.demandGeneration
+			}
+		})
+		return capture
+	})
+}
+func (r *RuntimeState) projectBrowserConversation(ctx context.Context, id string) (*client.WebBrowserTranscript, error) {
+	capture := r.captureBrowserProjection(id)
+	if !capture.found {
+		return nil, nil
+	}
+	job := core.SpawnBlockingIn(ctx, func() client.WebBrowserTranscript {
+		var p client.BrowserTranscriptProjector
+		return p.Project(&capture.materialized)
+	})
+	projected, err := job.Join(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if capture.generation != 0 {
+		r.installBrowserConversation(id, capture.key, projected, capture.generation)
+	}
+	return &projected, nil
+}
+func (r *RuntimeState) browserSnapshotViews(ctx context.Context) (server.BrowserViews, error) {
+	views, err := r.browserViews(nil)
+	if err != nil {
+		return views, err
+	}
+	type item struct {
+		id      string
+		capture browserProjectionCapture
+	}
+	items := withOwner(r, func(owner *runtimeStateOwner) []item {
+		var result []item
+		r.browser.With(func(b *browserState) {
+			if b.viewers > 0 {
+				return
+			}
+			for id, tail := range owner.transcripts.All() {
+				row := views.Current.Sessions.Rows.GetShared(id)
+				if row == nil || row.ConversationAvailable || row.State == string(core.SessionStateStopped) {
+					continue
+				}
+				record := owner.controller().State.Sessions.GetShared(id)
+				if record == nil || !record.State.IsActive() {
+					continue
+				}
+				m := tail.Materialized()
+				result = append(result, item{id, browserProjectionCapture{materialized: m, key: conversationProjectionKeyOf(&m)}})
+			}
+		})
+		return result
+	})
+	if len(items) == 0 {
+		return views, nil
+	}
+	job := core.SpawnBlockingIn(ctx, func() map[string]conversationPreview {
+		previews := make(map[string]conversationPreview, len(items))
+		for _, i := range items {
+			if ctx.Err() != nil {
+				break
+			}
+			var p client.BrowserTranscriptProjector
+			projected := p.Project(&i.capture.materialized)
+			previews[i.id] = conversationPreviewOf(i.capture.key, &projected)
+		}
+		return previews
+	})
+	previews, err := job.Join(ctx)
+	if err != nil {
+		return views, err
+	}
+	if err = ctx.Err(); err != nil {
+		return views, err
+	}
+	snapshot := *views.Current
+	views.Current = &snapshot
+	for id, preview := range previews {
+		if row := views.Current.Sessions.Rows.GetMut(id); row != nil {
+			applyConversationPreview(row, &preview)
+		}
+	}
+	return views, nil
 }

@@ -122,7 +122,13 @@ func clearSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 // snapshot is `GET /api/v1/snapshot`.
 func snapshot(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	projection, err := func() (jsonvalue.Object, error) {
-		views, err := state.browser.Views(nil)
+		var views BrowserViews
+		var err error
+		if state.browser.SnapshotViews != nil {
+			views, err = state.browser.SnapshotViews(ctx)
+		} else {
+			views, err = state.browser.Views(nil)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -806,6 +812,13 @@ func conversation(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	conversations := state.conversationRx.Borrow()
 	transcript := conversations.GetShared(sessionID)
+	if transcript == nil && state.browser.ProjectConversation != nil {
+		transcript, err = state.browser.ProjectConversation(ctx, sessionID)
+		if err != nil {
+			slog.Error("could not project conversation", "error", err)
+			return nil, newApiError(http.StatusInternalServerError, "could not create conversation")
+		}
+	}
 	if transcript == nil {
 		return nil, apiErrorNotFound("conversation unavailable")
 	}
@@ -1438,6 +1451,10 @@ func handlersEvents(ctx context.Context, state *serverState, r *http.Request) (*
 // ends when send says the client or the server is gone, or on an encoding
 // failure.
 func publishBrowserChanges(ctx context.Context, state *serverState, source BrowserSource, requestedCursor *wiretypes.RuntimeCursor, reconnectCardsSynced bool, send func(SSEEvent) bool) {
+	if source.WatchConversations != nil {
+		release := source.WatchConversations()
+		defer release()
+	}
 	revisions := source.Revisions.Clone()
 	defer revisions.Close()
 	// Transcripts publish on their own channel and can advance without a

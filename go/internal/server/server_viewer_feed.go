@@ -6,6 +6,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -40,8 +42,11 @@ type ReadBrowserViews func(cursor *wiretypes.RuntimeCursor) (BrowserViews, error
 // BrowserSource is where the browser feed reads: a revision that moves when
 // anything is published, and a reader of the retained captures.
 type BrowserSource struct {
-	Revisions *async.WatchReceiver[uint64]
-	Views     ReadBrowserViews
+	WatchConversations  func() func()
+	ProjectConversation func(context.Context, string) (*client.WebBrowserTranscript, error)
+	SnapshotViews       func(context.Context) (BrowserViews, error)
+	Revisions           *async.WatchReceiver[uint64]
+	Views               ReadBrowserViews
 }
 
 // encodedFrame is one server-sent event: its id and data.

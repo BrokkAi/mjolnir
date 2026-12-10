@@ -6,6 +6,7 @@ package server
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
@@ -693,4 +694,25 @@ func hashedAssetPath(t *testing.T, extension string) string {
 	}
 	t.Fatalf("the build ships no hashed %s bundle", extension)
 	return ""
+}
+
+func TestOnDemandBrowserReads(t *testing.T) {
+	app := newPlainViewerApp(t)
+	var conversationCalled, snapshotCalled bool
+	app.server.options.browser.ProjectConversation = func(ctx context.Context, id string) (*client.WebBrowserTranscript, error) {
+		conversationCalled = id == "session-1"
+		return &client.WebBrowserTranscript{LatestSeq: 42}, nil
+	}
+	original := app.server.options.browser.Views
+	app.server.options.browser.SnapshotViews = func(ctx context.Context) (BrowserViews, error) { snapshotCalled = true; return original(nil) }
+	app.handler = serve(app.server.options)
+	cookie := loginCookie(t, app.handler)
+	response := request(app.handler, http.MethodGet, "/api/v1/conversations/session-1", cookieHeader(cookie), "")
+	if response.Code != http.StatusOK || !conversationCalled || jsonBody(t, response)["latest_seq"] != float64(42) {
+		t.Fatalf("conversation fallback: status %d called %v", response.Code, conversationCalled)
+	}
+	response = request(app.handler, http.MethodGet, "/api/v1/snapshot", cookieHeader(cookie), "")
+	if response.Code != http.StatusOK || !snapshotCalled {
+		t.Fatalf("snapshot hook: status %d called %v", response.Code, snapshotCalled)
+	}
 }

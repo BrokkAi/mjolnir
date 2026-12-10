@@ -39,33 +39,38 @@ func (c *conversationProjectionKey) isNewerThan(other *conversationProjectionKey
 }
 
 type conversationProjectionRequest struct {
-	materialized core.MaterializedSession
-	key          conversationProjectionKey
-	generation   uint64
+	demandGeneration uint64
+	materialized     core.MaterializedSession
+	key              conversationProjectionKey
+	generation       uint64
 }
 
 type conversationProjectionResult struct {
-	sessionID  string
-	key        conversationProjectionKey
-	generation uint64
-	result     async.Result[client.WebBrowserTranscript]
+	demandGeneration uint64
+	sessionID        string
+	key              conversationProjectionKey
+	generation       uint64
+	result           async.Result[client.WebBrowserTranscript]
 }
 
 // Owns the one-at-a-time/latest-state scheduling for each session. The
 // control loop remains the sole owner of these maps; background tasks only
 // return completed browser projections through `results`.
 type conversationProjectionDispatcher struct {
-	projectors map[string]*async.Mutex[client.BrowserTranscriptProjector]
-	inFlight   map[string]struct {
+	demandGeneration uint64
+	projectors       map[string]*async.Mutex[client.BrowserTranscriptProjector]
+	inFlight         map[string]struct {
 		V0 conversationProjectionKey
 		V1 uint64
 	}
-	pending     map[string]conversationProjectionRequest
-	completed   map[string]conversationProjectionKey
-	generations map[string]uint64
-	permits     *async.Semaphore
-	results     async.MpscSender[conversationProjectionResult]
-	shutdown    context.Context
+	pending      map[string]conversationProjectionRequest
+	completed    map[string]conversationProjectionKey
+	generations  map[string]uint64
+	permits      *async.Semaphore
+	results      async.MpscSender[conversationProjectionResult]
+	shutdown     context.Context
+	demandCtx    context.Context
+	demandCancel context.CancelFunc
 }
 
 // Rust: `ConversationProjectionDispatcher::new`.
@@ -101,9 +106,10 @@ func (c *conversationProjectionDispatcher) enqueue(materialized core.Materialize
 			pending, queued := c.pending[sessionID]
 			if !queued || pending.generation != generation || key.isNewerThan(&pending.key) {
 				c.pending[sessionID] = conversationProjectionRequest{
-					materialized: materialized,
-					key:          key,
-					generation:   generation,
+					demandGeneration: c.demandGeneration,
+					materialized:     materialized,
+					key:              key,
+					generation:       generation,
 				}
 			}
 		}
@@ -114,9 +120,10 @@ func (c *conversationProjectionDispatcher) enqueue(materialized core.Materialize
 		V1 uint64
 	}{key, generation}
 	c.start(conversationProjectionRequest{
-		materialized: materialized,
-		key:          key,
-		generation:   generation,
+		demandGeneration: c.demandGeneration,
+		materialized:     materialized,
+		key:              key,
+		generation:       generation,
 	})
 }
 
@@ -124,6 +131,10 @@ func (c *conversationProjectionDispatcher) enqueue(materialized core.Materialize
 // launch the newest coalesced request. Returning `None` means the task
 // failed or no longer belongs to the current in-flight request.
 func (c *conversationProjectionDispatcher) finish(result conversationProjectionResult, sessionActive bool) (string, conversationProjectionKey, client.WebBrowserTranscript, bool) {
+	if result.demandGeneration != c.demandGeneration {
+		slog.Debug("discarding superseded browser projection", "session_id", result.sessionID)
+		return "", conversationProjectionKey{}, client.WebBrowserTranscript{}, false
+	}
 	expected, found := c.inFlight[result.sessionID]
 	delete(c.inFlight, result.sessionID)
 	if !found || expected.V0 != result.key || expected.V1 != result.generation {
@@ -164,6 +175,36 @@ func (c *conversationProjectionDispatcher) finish(result conversationProjectionR
 	return sessionID, key, projected, true
 }
 
+func (c *conversationProjectionDispatcher) clear(next uint64) {
+	if c.demandCancel != nil {
+		c.demandCancel()
+		c.demandCancel = nil
+		c.demandCtx = nil
+	}
+	if len(c.inFlight) == 0 {
+		c.generations = map[string]uint64{}
+	} else {
+		for id := range c.generations {
+			if _, ok := c.inFlight[id]; ok {
+				c.generations[id]++
+			} else {
+				delete(c.generations, id)
+			}
+		}
+	}
+	c.projectors = map[string]*async.Mutex[client.BrowserTranscriptProjector]{}
+	c.pending = map[string]conversationProjectionRequest{}
+	c.completed = map[string]conversationProjectionKey{}
+	c.inFlight = map[string]struct {
+		V0 conversationProjectionKey
+		V1 uint64
+	}{}
+	c.demandGeneration = next
+	if next != 0 {
+		c.demandCtx, c.demandCancel = context.WithCancel(c.shutdown)
+	}
+}
+
 // Drop queued/completed state after a controller reload removes a
 // session. An in-flight task is allowed to finish; `finish` receives the
 // current active-state guard and discards its result.
@@ -187,14 +228,21 @@ func (c *conversationProjectionDispatcher) start(request conversationProjectionR
 	generation := request.generation
 	permits := c.permits
 	results := c.results
-	shutdown := c.shutdown
+	demandCtx := c.demandCtx
+	if demandCtx == nil {
+		demandCtx = c.shutdown
+	}
 	goLogged("conversation projection", func() {
-		permit, err := permits.Acquire(shutdown)
+		permit, err := permits.Acquire(demandCtx)
 		if err != nil {
-			// Shutdown ended the wait for a permit.
+			// Shutdown or ended browser demand canceled the wait for a permit.
 			return
 		}
-		projection := core.SpawnBlockingIn(shutdown, func() client.WebBrowserTranscript {
+		if demandCtx.Err() != nil {
+			permit.Release()
+			return
+		}
+		projection := core.SpawnBlockingIn(demandCtx, func() client.WebBrowserTranscript {
 			started := time.Now()
 			guard := projector.Lock()
 			defer projector.Unlock()
@@ -217,8 +265,8 @@ func (c *conversationProjectionDispatcher) start(request conversationProjectionR
 		} else {
 			result.Value = transcript
 		}
-		message := conversationProjectionResult{sessionID: sessionID, key: key, generation: generation, result: result}
-		if err := results.Send(shutdown, message); err != nil && shutdown.Err() == nil {
+		message := conversationProjectionResult{demandGeneration: request.demandGeneration, sessionID: sessionID, key: key, generation: generation, result: result}
+		if err := results.Send(demandCtx, message); err != nil && demandCtx.Err() == nil {
 			slog.Debug("browser transcript projection result dropped after server shutdown", "error", err)
 		}
 	})

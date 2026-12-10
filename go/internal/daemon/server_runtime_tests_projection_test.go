@@ -151,3 +151,21 @@ func TestForgottenProjectionCannotRepopulateAfterASameCursorResume(t *testing.T)
 		t.Fatalf("in flight = %+v, want none", dispatcher.inFlight)
 	}
 }
+
+func TestProjectionClearDoesNotDisturbNewDemand(t *testing.T) {
+	results, _ := async.NewMpsc[conversationProjectionResult](1)
+	d := newConversationProjectionDispatcherWithPermits(results, projectionShutdown(t), 0)
+	d.clear(1)
+	m := materializedAt(1)
+	d.enqueue(m)
+	old := conversationProjectionResult{sessionID: m.SessionID, key: conversationProjectionKeyOf(&m), demandGeneration: 1}
+	d.clear(2)
+	if len(d.projectors) != 0 || len(d.pending) != 0 || len(d.completed) != 0 || len(d.inFlight) != 0 {
+		t.Fatal("clear retained projection state")
+	}
+	d.enqueue(m)
+	d.finish(old, true)
+	if len(d.inFlight) != 1 || len(d.projectors) != 1 {
+		t.Fatal("old result disturbed new demand")
+	}
+}

@@ -923,7 +923,9 @@ func TestBrowserProjectionPublishesAPreviewWithoutOtherChangesAndRejectsStaleRes
 		key := func(ordinal uint64, digest string) conversationProjectionKey {
 			return conversationProjectionKey{ordinal: ordinal, digest: digest}
 		}
-		state.installBrowserConversation(id, key(2, "newer"), transcript(2, "newer-preview"))
+		generation, release := state.acquireBrowserConversations()
+		defer release()
+		state.installBrowserConversation(id, key(2, "newer"), transcript(2, "newer-preview"), generation)
 		if changed, err := revisions.HasChanged(); err != nil || !changed {
 			t.Fatalf("installing a preview published no revision: %v, %v", changed, err)
 		}
@@ -958,7 +960,7 @@ func TestBrowserProjectionPublishesAPreviewWithoutOtherChangesAndRejectsStaleRes
 			ordinal uint64
 			digest  string
 		}{{1, "older"}, {2, "obsolete-digest"}} {
-			state.installBrowserConversation(id, key(stale.ordinal, stale.digest), transcript(stale.ordinal, "obsolete-preview"))
+			state.installBrowserConversation(id, key(stale.ordinal, stale.digest), transcript(stale.ordinal, "obsolete-preview"), generation)
 		}
 		if changed, err := revisions.HasChanged(); err != nil || changed {
 			t.Fatalf("a stale preview published a revision: %v, %v", changed, err)
@@ -1842,4 +1844,78 @@ func TestTheTerminalFeedFollowsLiveSessionsAndDropsStoppedOnes(t *testing.T) {
 			t.Fatal("the dismissed view differs from scoping from scratch")
 		}
 	})
+}
+
+func TestBrowserDemandAndOnDemandProjection(t *testing.T) {
+	id := "session"
+	records := core.NewStateState()
+	records.EnvironmentOwners.Insert(id, id)
+	records.Sessions.Insert(id, feedRecord(id, core.SessionStateRunning))
+	records.EnvironmentOwners.Insert("stopped", "stopped")
+	records.Sessions.Insert("stopped", feedRecord("stopped", core.SessionStateStopped))
+	state := testRuntimeStateHolding(t, records)
+	tail := core.MaterializedSessionEmpty(id)
+	feedWithOwner(state, func(owner *runtimeStateOwner) {
+		owner.transcripts.Insert(id, wiretypes.SessionTailOf(&tail, &core.ProjectionWindow{}, 20))
+		stoppedTail := core.MaterializedSessionEmpty("stopped")
+		owner.transcripts.Insert("stopped", wiretypes.SessionTailOf(&stoppedTail, &core.ProjectionWindow{}, 20))
+	})
+	stopped, err := state.projectBrowserConversation(t.Context(), "stopped")
+	if err != nil || stopped != nil {
+		t.Fatalf("inactive projection: %v %v", stopped, err)
+	}
+	before, err := state.browserViews(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projected, err := state.projectBrowserConversation(t.Context(), id)
+	if err != nil || projected == nil {
+		t.Fatalf("projection: %v %v", projected, err)
+	}
+	views, err := state.browserSnapshotViews(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := views.Current.Sessions.Rows.GetShared(id); row == nil || !row.ConversationAvailable {
+		t.Fatal("snapshot lacks preview")
+	}
+	if row := before.Current.Sessions.Rows.GetShared(id); row == nil || row.ConversationAvailable {
+		t.Fatal("retained snapshot mutated")
+	}
+	state.browser.With(func(b *browserState) {
+		if b.inputs.conversations.Len() != 0 || b.transcripts.Borrow().Len() != 0 {
+			t.Error("on-demand read populated cache")
+		}
+	})
+	revisions := state.Revisions()
+	defer revisions.Close()
+	revisions.BorrowAndUpdate()
+	gen, release := state.acquireBrowserConversations()
+	state.installBrowserConversation(id, conversationProjectionKeyOf(&tail), *projected, gen)
+	revisions.BorrowAndUpdate()
+	release()
+	release()
+	if changed, _ := revisions.HasChanged(); !changed {
+		t.Fatal("clearing cache did not publish")
+	}
+	state.browser.With(func(b *browserState) {
+		if b.inputs.conversations.Len() != 0 || b.transcripts.Borrow().Len() != 0 {
+			t.Error("release retained cache")
+		}
+	})
+	gen2, release2 := state.acquireBrowserConversations()
+	if gen2 == gen || gen2 == 0 {
+		t.Fatal("generation did not advance")
+	}
+	state.installBrowserConversation(id, conversationProjectionKeyOf(&tail), *projected, gen)
+	state.browser.With(func(b *browserState) {
+		if b.transcripts.Borrow().Len() != 0 {
+			t.Error("stale projection installed")
+		}
+	})
+	revisions.BorrowAndUpdate()
+	release2()
+	if changed, _ := revisions.HasChanged(); changed {
+		t.Fatal("empty release published revision")
+	}
 }
