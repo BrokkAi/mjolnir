@@ -3,6 +3,7 @@
 package store
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 
@@ -122,11 +123,38 @@ func deliverReviewVerdictWith(conn *Connection, sessionID, reviewID string, stat
 				} else {
 					target := core.ReviewCheckinTargetUser
 					findings.Evidence.CheckinDecisionIDs = nil
-					if subagent != nil && subagent.HandbackTool {
+					if subagent == nil {
+						target = core.ReviewCheckinTargetCard
+					} else if subagent.HandbackTool {
 						target = core.ReviewCheckinTargetParent
 					}
+					var cardID *string
+					if existing {
+						// A previously queued verdict is immutable. Keep its gate consistent
+						// with the instructions the worker may already have received.
+						var encoded string
+						if err := tx.QueryRow("SELECT event_json FROM mailbox_outbox WHERE event_key=?1 AND target_session_id=?2", event.Key, sessionID).Scan(&encoded); err != nil {
+							return result, err
+						}
+						var prior core.MailboxEvent
+						if err := json.Unmarshal([]byte(encoded), &prior); err != nil {
+							return result, fmt.Errorf("decode existing review verdict: %w", err)
+						}
+						if priorBody, ok := prior.Body.(core.MailboxEventBodyReviewVerdict); ok {
+							if priorFindings, ok := priorBody.Verdict.(core.ReviewVerdictFindings); ok && priorFindings.Evidence.Checkin != nil {
+								target = *priorFindings.Evidence.Checkin
+								if id := priorFindings.Evidence.CheckinDecisionIDs[body.Repository]; id != "" {
+									cardID = &id
+								}
+							}
+						}
+					}
+					if existing && chain.CheckinTarget != nil {
+						target = *chain.CheckinTarget
+						cardID = chain.CheckinDecisionID
+					}
 					if chain, exists := updated.ReviewChains[body.Repository]; exists && findings.Evidence.ChainRound != nil && chain.Round == *findings.Evidence.ChainRound && chain.IsArmed() {
-						chain.CheckinDecisionID = nil
+						chain.CheckinDecisionID = cardID
 						chain.CheckinTarget = &target
 						updated.ReviewChains[body.Repository] = chain
 						result.chains[body.Repository] = chain

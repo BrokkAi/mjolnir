@@ -205,3 +205,30 @@ func TestReviewChainHeadsRoundTripAndRecordOnlyTheLatestReview(t *testing.T) {
 		t.Fatalf("an empty head replaced the commit with %q", got)
 	}
 }
+
+func TestSupervisorCheckinKeepsCardTargetPaused(t *testing.T) {
+	card, user, parent := ReviewCheckinTargetCard, ReviewCheckinTargetUser, ReviewCheckinTargetParent
+	state := TurnReviewState{ReviewChains: map[string]ReviewChainState{
+		"/card":   {Round: 3, CheckinTarget: &card},
+		"/user":   {Round: 3, CheckinTarget: &user},
+		"/parent": {Round: 3, CheckinTarget: &parent},
+		"/legacy": {Round: 3},
+	}}
+	roots := state.RecordSupervisorCheckinRoots()
+	if len(roots) != 3 {
+		t.Fatalf("cleared roots: %v", roots)
+	}
+	chain := state.ReviewChains["/card"]
+	if !chain.IsArmed() {
+		t.Fatal("card gate cleared")
+	}
+	if state.ClearSupervisorRoots([]string{"/card"}) {
+		t.Fatal("replayed reply cleared card gate")
+	}
+	for _, root := range []string{"/user", "/parent", "/legacy"} {
+		chain := state.ReviewChains[root]
+		if chain.IsArmed() {
+			t.Fatalf("%s stayed paused", root)
+		}
+	}
+}

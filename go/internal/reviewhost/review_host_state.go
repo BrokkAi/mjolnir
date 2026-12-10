@@ -376,7 +376,7 @@ func (s *HostState) CheckinRefusal(sessionID string, roots []string) error {
 	if len(blocked) == 0 {
 		return nil
 	}
-	var cards, parent, direct, legacy []string
+	var cards, parent, needsCard, direct, legacy []string
 	for _, armed := range blocked {
 		chain := owner.Part.ReviewChains[armed.Root]
 		name := fmt.Sprintf("%s (round %d)", armed.Root, armed.Round)
@@ -387,6 +387,8 @@ func (s *HostState) CheckinRefusal(sessionID string, roots []string) error {
 			legacy = append(legacy, name)
 		case *chain.CheckinTarget == core.ReviewCheckinTargetParent:
 			parent = append(parent, name)
+		case *chain.CheckinTarget == core.ReviewCheckinTargetCard:
+			needsCard = append(needsCard, name)
 		default:
 			direct = append(direct, name)
 		}
@@ -398,8 +400,11 @@ func (s *HostState) CheckinRefusal(sessionID string, roots []string) error {
 	if len(parent) > 0 {
 		clauses = append(clauses, fmt.Sprintf("Review paused for %s; wait for or close running workers, summarize recurring findings, evidence and your recommendation, and call `handback` to check in with your parent for approval.", strings.Join(parent, ", ")))
 	}
+	if len(needsCard) > 0 {
+		clauses = append(clauses, fmt.Sprintf("Review paused for %s; freeze edits to paused roots and call `propose_decision` with `review_checkin: true`, `review_root` when multiple roots are paused, and concrete situation-specific options, findings, evidence and your recommendation. Continue independent work while waiting for the user to answer the card.", strings.Join(needsCard, ", ")))
+	}
 	if len(direct) > 0 {
-		clauses = append(clauses, fmt.Sprintf("Review paused for %s; freeze edits to paused roots and call `propose_decision` with `review_checkin: true`, `review_root` when multiple roots are paused, and concrete situation-specific options, findings, evidence and your recommendation. Continue independent work while waiting. Alternatively report options in chat and end your turn to await a direct reply; an answer to a question tool does not resume reviews.", strings.Join(direct, ", ")))
+		clauses = append(clauses, fmt.Sprintf("Review paused for %s; report recurring findings, evidence and options to the user, ask for approval on how to proceed, and end your turn (an answer to a question tool does not resume reviews).", strings.Join(direct, ", ")))
 	}
 	if len(legacy) > 0 {
 		clauses = append(clauses, fmt.Sprintf("Review paused for %s; report to the user and end your turn (an answer to a question tool does not resume reviews), or hand back to your parent if you are a sub-agent with `handback`.", strings.Join(legacy, ", ")))

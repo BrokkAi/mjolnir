@@ -151,12 +151,13 @@ func TestSupervisorCheckinSaveFailureKeepsGate(t *testing.T) {
 }
 
 func TestReviewCheckinRefusalMatchesGateTarget(t *testing.T) {
-	user, parent, card := core.ReviewCheckinTargetUser, core.ReviewCheckinTargetParent, "dec_review_card"
+	user, parent, cardTarget, card := core.ReviewCheckinTargetUser, core.ReviewCheckinTargetParent, core.ReviewCheckinTargetCard, "dec_review_card"
 	state := &HostState{ReviewState: map[string]*SessionReviews{"s": {Part: core.TurnReviewState{ReviewChains: map[string]core.ReviewChainState{
-		"/card":   {Round: 3, CheckinDecisionID: &card, CheckinTarget: &user},
-		"/parent": {Round: 3, CheckinTarget: &parent},
-		"/direct": {Round: 3, CheckinTarget: &user},
-		"/legacy": {Round: 3},
+		"/card":       {Round: 3, CheckinDecisionID: &card, CheckinTarget: &user},
+		"/parent":     {Round: 3, CheckinTarget: &parent},
+		"/direct":     {Round: 3, CheckinTarget: &user},
+		"/needs-card": {Round: 3, CheckinTarget: &cardTarget},
+		"/legacy":     {Round: 3},
 	}}}}}
 	for _, tc := range []struct {
 		root            string
@@ -164,7 +165,8 @@ func TestReviewCheckinRefusalMatchesGateTarget(t *testing.T) {
 	}{
 		{"/card", []string{"dec_review_card", "append_decision_context", "Continue independent work"}, []string{"handback"}},
 		{"/parent", []string{"handback", "parent"}, []string{"append_decision_context"}},
-		{"/direct", []string{"propose_decision", "end your turn"}, []string{"append_decision_context", "handback"}},
+		{"/direct", []string{"user", "end your turn"}, []string{"append_decision_context", "handback"}},
+		{"/needs-card", []string{"propose_decision", "review_checkin"}, []string{"end your turn", "handback"}},
 		{"/legacy", []string{"user", "end your turn"}, []string{"append_decision_context"}},
 	} {
 		err := state.CheckinRefusal("s", []string{tc.root})
@@ -216,12 +218,12 @@ func TestReviewChainDeliveryDefersSupervisorCheckin(t *testing.T) {
 	environment.finalSaveGate = nil
 	environment.mu.Unlock()
 	gate.release()
-	if err := <-result; err != nil && strings.Contains(err.Error(), "Review paused") {
-		t.Fatalf("queued supervisor reply did not clear gate: %v", err)
+	if err := <-result; err == nil || !strings.Contains(err.Error(), "Review paused") {
+		t.Fatalf("queued supervisor reply cleared card gate: %v", err)
 	}
 	saved := environment.storedState()
 	chain := saved.ReviewChains["/workspace/app"]
-	if chain.IsArmed() || chain.CheckinDecisionID != nil {
+	if !chain.IsArmed() || chain.CheckinDecisionID != nil || chain.CheckinTarget == nil || *chain.CheckinTarget != core.ReviewCheckinTargetCard {
 		t.Fatalf("delivery metadata lost: %#v", chain)
 	}
 	gaShutdown(t, host)
@@ -438,12 +440,13 @@ func TestBespokeReviewCheckinLifecycle(t *testing.T) {
 	for _, id := range []string{"one", "two", "three"} {
 		state.RecordFindingsRound([]string{"/repo"}, id)
 	}
-	target := core.ReviewCheckinTargetUser
+	target := core.ReviewCheckinTargetCard
 	chain := state.ReviewChains["/repo"]
 	chain.CheckinTarget = &target
 	state.ReviewChains["/repo"] = chain
 	environment.setState(state)
 	host := SpawnIn(manager.control, pushConfig(), environment)
+	host.RecordSupervisorCheckin(session)
 	proposal := core.DecisionProposalInput{ReviewCheckin: true, Headline: "Which cache design?", Options: []core.DecisionOption{{ID: "drop_cache", Label: "Drop cache", Consequence: "Simpler updates"}, {ID: "keep_cache", Label: "Keep cache", Consequence: "Lower latency"}}}
 	in := store.ProposeDecisionInput{SessionID: session, RequestID: "first", Proposal: proposal}
 	first, err := host.ProposeReviewCheckin(testContext(t), in)
@@ -472,6 +475,7 @@ func TestBespokeReviewCheckinLifecycle(t *testing.T) {
 	if got := environment.storedState().ReviewChains["/repo"]; !got.IsArmed() || got.CheckinDecisionID != nil {
 		t.Fatalf("withdrawal disarmed gate: %#v", got)
 	}
+	host.RecordSupervisorCheckin(session)
 	third := in
 	third.RequestID = "third"
 	card, err := host.ProposeReviewCheckin(testContext(t), third)
@@ -535,4 +539,32 @@ func TestReviewCheckinCardEventsWaitForGateBarriers(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWithdrawLegacyReviewCheckinKeepsCardGate(t *testing.T) {
+	session := testSessionID("legacy-card-withdraw")
+	manager := newFakeManager(t, session)
+	environment := newFakeEnvironment()
+	target := core.ReviewCheckinTargetUser
+	id := "dec_review_legacy"
+	state := core.TurnReviewState{ReviewChains: map[string]core.ReviewChainState{"/repo": {Round: 3, CheckinTarget: &target, CheckinDecisionID: &id}}}
+	environment.setState(state)
+	environment.mu.Lock()
+	environment.cards[id] = core.DecisionCard{DecisionID: id, SessionID: session, Kind: core.DecisionCardKindReviewCheckin, Status: core.DecisionCardStatusOpen, ReviewRoot: "/repo", ReviewRound: 3}
+	environment.mu.Unlock()
+	host := SpawnIn(manager.control, pushConfig(), environment)
+	if _, err := host.WithdrawReviewCheckin(testContext(t), session, id, "/repo", 3); err != nil {
+		t.Fatal(err)
+	}
+	host.RecordSupervisorCheckin(session)
+	proposal := store.ProposeDecisionInput{SessionID: session, RequestID: "new", Proposal: core.DecisionProposalInput{ReviewCheckin: true, Headline: "Choose", Options: []core.DecisionOption{{ID: "drop", Label: "Drop cache"}}}}
+	out, err := host.ProposeReviewCheckin(testContext(t), proposal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := environment.storedState().ReviewChains["/repo"]
+	if !got.IsArmed() || got.CheckinTarget == nil || *got.CheckinTarget != core.ReviewCheckinTargetCard || got.CheckinDecisionID == nil || *got.CheckinDecisionID != out.Card.DecisionID {
+		t.Fatalf("gate: %#v", got)
+	}
+	gaShutdown(t, host)
 }

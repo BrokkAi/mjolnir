@@ -793,7 +793,7 @@ func (e *fakeEnvironment) DeliverVerdict(session, reviewID string, state *core.T
 					events[i] = event
 					continue
 				}
-				target := core.ReviewCheckinTargetUser
+				target := core.ReviewCheckinTargetCard
 				findings.Evidence.CheckinDecisionIDs = nil
 				body.Verdict = findings
 				event.Body = body

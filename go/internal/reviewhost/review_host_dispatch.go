@@ -329,6 +329,8 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 		if chain, ok := candidate.ReviewChains[event.Root]; ok && chain.CheckinDecisionID != nil && *chain.CheckinDecisionID == event.DecisionID {
 			candidate.ReviewChains = maps.Clone(candidate.ReviewChains)
 			chain.CheckinDecisionID = nil
+			target := core.ReviewCheckinTargetCard
+			chain.CheckinTarget = &target
 			candidate.ReviewChains[event.Root] = chain
 			state = &candidate
 		}
@@ -442,6 +444,8 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 					if event.WithdrawalOutcome.Status == "withdrawn" {
 						if chain, ok := owner.Part.ReviewChains[event.Root]; ok && chain.CheckinDecisionID != nil && *chain.CheckinDecisionID == event.DecisionID {
 							chain.CheckinDecisionID = nil
+							target := core.ReviewCheckinTargetCard
+							chain.CheckinTarget = &target
 							owner.Part.ReviewChains[event.Root] = chain
 						}
 					}
