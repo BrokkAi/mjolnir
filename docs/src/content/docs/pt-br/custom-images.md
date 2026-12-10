@@ -1,7 +1,7 @@
 ---
 title: Imagens de contêiner personalizadas
 description: O que uma imagem de contêiner precisa fornecer para funcionar com qualquer ambiente de execução de contêiner local ou via SSH.
-sourceHash: "830f4c86d1ca"
+sourceHash: "cef989d3a600"
 ---
 
 Por padrão, o Mjolnir usa `ghcr.io/brokkai/mjolnir/session-base:latest` para as
@@ -69,7 +69,7 @@ de baixar um arquivo inutilizável.
 Um `opencode` incluído na imagem precisa ser o OpenCode 2, porque cada sessão
 importa os logins dele com `opencode auth import` antes de iniciar.
 
-A imagem de sessão padrão do Mjolnir inclui o `@brokkai/dsh-acp@0.8.2`. Em uma
+A imagem de sessão padrão do Mjolnir inclui o `@brokkai/dsh-acp@0.8.4`. Em uma
 imagem personalizada, o Mjolnir reutiliza um `dsh-acp` compatível no `PATH`
 quando disponível; caso contrário, instala o pacote npm fixado no próprio cache
 gerenciado de harness. O pacote empacota os binários da versão e o ambiente de
@@ -132,7 +132,7 @@ continuam preparados em `/var/lib/hel/profiles/<session>`. Os workers e perfis
 enviados passam a pertencer ao usuário configurado do contêiner antes que as
 permissões deles sejam restringidas. Os contêineres existentes mantêm o usuário
 da imagem e o HOME registrados quando são retomados; o Podman exec herda os dois
-da configuração do contêiner. O Docker e o Apple Container continuam sendo
+da configuração do contêiner. O Docker e o Apple container continuam sendo
 executados com o usuário configurado da imagem; nesses mecanismos, esse usuário
 precisa de acesso de gravação a `/workspace` e `/var/lib/hel`.
 
@@ -147,7 +147,7 @@ alterar os proprietários das camadas da imagem.
 Nada no contrato do contêiner exige qualquer um dos dois, mas a imagem de
 referência inclui ambos para que estejam sempre disponíveis. Isso evita depender
 da instalação de pacotes em tempo de execução, que pode estar indisponível com o
-usuário configurado da imagem no Docker ou no Apple Container.
+usuário configurado da imagem no Docker ou no Apple container.
 
 O Chromium do Playwright precisa de um conjunto de bibliotecas compartilhadas do
 X11, do GTK e de fontes que a maioria das imagens base omite. A imagem de

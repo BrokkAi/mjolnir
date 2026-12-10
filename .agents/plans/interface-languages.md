@@ -18,7 +18,7 @@ The first milestone is visible on its own: set `language = "fr"` in `config.toml
 - [ ] Milestone 2: the rest of the dashboard and conversation view (`go/internal/tui`, `go/internal/chat`) and the settings descriptors and formatters in `go/internal/client`.
 - [ ] Milestone 3: labels in `go/internal/core` and `go/internal/wiretypes` that the terminal renders, plus counts, durations, relative times and dates.
 - [ ] Milestone 4: the `mj` command line (help text and runtime messages).
-- [ ] Milestone 5: the web viewer and the desktop wrapper.
+- [x] (2026-12-10) Milestone 5: the web viewer and the desktop app (1378 web messages): `web/src/l10n` and its checker, the configured language carried in the snapshot, every `web/src` feature and the desktop window, terminal frame and native menus in French, Spanish and Brazilian Portuguese. Still English: what the daemon sends (Milestone 6) and the settings pages until the server renders them with the browser's Localizer (in progress with the settings conversion).
 - [ ] After Milestones 2 and 5 land: catch forgotten text. Extend both checkers to flag a plain string literal passed to a call that draws text (Go: `SetNotice`, `RawLine`, `RawText`, `StyledSpan`, `StyledLine`, button and field labels; web: JSX text and `aria-label`, `title`, `placeholder` attributes), and add one pseudo-language golden of the main dashboard and of the web shell, where every translated message is marked so any unmarked English on screen stands out.
 - [ ] Milestone 6: text the daemon writes for a person (refusals, notices, setup checks, transcript system lines).
 - [ ] Milestone 7: turn on automatic detection for the finished languages; add further languages.

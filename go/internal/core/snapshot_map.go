@@ -415,11 +415,58 @@ func (m SnapshotMap[K, V]) Equal(other SnapshotMap[K, V], eq func(a, b *V) bool)
 	return equal
 }
 
+func appendSerdePlainString(dst []byte, s string) ([]byte, error) {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c >= 0x7f || c == '"' || c == '\\' {
+			encoded, err := SerdeJSON(s)
+			if err != nil {
+				return nil, err
+			}
+			return append(dst, encoded...), nil
+		}
+	}
+	dst = append(dst, '"')
+	dst = append(dst, s...)
+	return append(dst, '"'), nil
+}
+
+func marshalStringSnapshotMap[V ~string](m SnapshotMap[string, V]) ([]byte, error) {
+	buf := make([]byte, 0, m.Len()*48+2)
+	buf = append(buf, '{')
+	first := true
+	var err error
+	for key, value := range m.All() {
+		if !first {
+			buf = append(buf, ',')
+		}
+		first = false
+		if buf, err = appendSerdePlainString(buf, key); err != nil {
+			return nil, err
+		}
+		buf = append(buf, ':')
+		if value == nil {
+			buf = append(buf, "null"...)
+			continue
+		}
+		if buf, err = appendSerdePlainString(buf, string(*value)); err != nil {
+			return nil, err
+		}
+	}
+	return append(buf, '}'), nil
+}
+
 // MarshalJSON writes the map as a JSON object, with members ordered as
 // encoding/json orders a Go map's.
 func (m SnapshotMap[K, V]) MarshalJSON() ([]byte, error) {
 	if m.IsEmpty() {
 		return []byte("{}"), nil
+	}
+	switch typed := any(m).(type) {
+	case SnapshotMap[string, SessionAttention]:
+		return marshalStringSnapshotMap(typed)
+	case SnapshotMap[string, string]:
+		return marshalStringSnapshotMap(typed)
 	}
 	entries := make(map[K]*V, m.Len())
 	for key, value := range m.All() {

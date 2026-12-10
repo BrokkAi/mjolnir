@@ -1,7 +1,7 @@
 ---
 title: Relecture de code
 description: Configurer les relecteurs et faire relire le travail commité avant le push.
-sourceHash: "24ec97a5f60c"
+sourceHash: "37148dfb2846"
 ---
 
 Mjolnir fait relire le travail commité avant le push dès que des relecteurs sont configurés. Un relecteur s'exécute comme une session enfant masquée et utilise le modèle et l'effort choisis pour son emplacement de relecteur. Ouvrez **Relecteurs** sur la bordure inférieure du prompt pour lire sa conversation.
@@ -44,7 +44,7 @@ La relecture exige une copie de travail Git commitée. Les modifications suivies
 
 ## Point d'étape au cycle 3
 
-Après trois cycles consécutifs de relecture avant push avec constats sur la racine d'arbre de travail d'une session de premier niveau, reviewhost arme atomiquement l'état de relecture, renvoie STOP et crée une carte de décision **Point d'étape de relecture · Cycle 3** qui ne peut être ni fermée ni retirée. Elle comprend une synthèse et les options **Continuer**, **Repenser la conception** et **Faire un push d'un sous-ensemble propre**. L'agent gèle les modifications de cette racine, enrichit la carte avec `append_decision_context` et poursuit le travail indépendant sur d'autres racines ou tâches. Votre réponse déverrouille atomiquement exactement cette racine et ce cycle, et transmet la réponse par la boîte aux lettres durable. Les sous-agents dotés de `handback` font le point avec leur parent ; les autres sous-agents passent par le point d'étape avec réponse de l'utilisateur.
+Après trois cycles consécutifs de relecture avant push avec constats sur une racine d'arbre de travail, reviewhost met en pause les relectures suivantes de cette racine. L'agent gèle les modifications, examine les constats récurrents et propose une carte de décision de point d'étape de relecture avec des options concrètes, leurs compromis, des éléments probants et une recommandation. Il peut poursuivre le travail indépendant pendant que vous décidez. Votre réponse déverrouille cette racine et ce cycle, et parvient à l'agent par la boîte aux lettres durable. Si les options changent, l'agent peut retirer la carte et en proposer une autre ; le verrou reste en pause. Les sessions de premier niveau se déverrouillent par la carte de point d'étape. Les sous-agents dotés de `handback` font le point avec leur parent ; les autres sous-agents attendent une réponse directe de l'utilisateur.
 
 ## Demander une relecture
 

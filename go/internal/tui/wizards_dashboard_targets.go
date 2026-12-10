@@ -6,7 +6,6 @@
 package tui
 
 import (
-	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -53,10 +53,6 @@ type wizardReturn struct {
 	targetID  *string
 }
 
-// installEngineHint is how a computer with no container engine gets a
-// container runtime. Mjolnir adds the runtime itself once an engine is there.
-const installEngineHint = "Install Podman or Docker to run sessions in a container here"
-
 // loneRuntimeNote is what a wizard says where its target step would have
 // been, when that step was skipped because it offered one runtime: where the
 // session runs, and how to get somewhere else to run it. The target step is
@@ -71,12 +67,13 @@ func (d *DashboardState) loneRuntimeNote(wizard WizardDraft) (string, bool) {
 	}
 	targetID := wizard.TargetID(d)
 	if _, local := d.config.Get().Targets[targetID].(core.TargetTemplateLocalBare); local && d.noContainerEngineHere() {
-		return fmt.Sprintf(
-			"Runs on %s, directly on this computer: no other runtime was found. %s, or choose Add machine… to run them on another computer.",
-			targetID, installEngineHint,
+		// Mjolnir adds a container runtime itself once an engine is there.
+		return l10n.F(
+			"Runs on %s, directly on this computer: no other runtime was found. Install Podman or Docker to run sessions in a container here, or choose Add machine… to run them on another computer.",
+			targetID,
 		), true
 	}
-	return fmt.Sprintf(
+	return l10n.F(
 		"Runs on %s, the only runtime available. Choose Add machine… to run sessions on another computer.",
 		targetID,
 	), true
@@ -150,11 +147,11 @@ func (d *DashboardState) TakeWizardReturn() (DashboardAction, bool) {
 				return d.beginMoveOf(*record), true
 			}
 		case AvailabilityBlocked:
-			d.SetNotice("Move is unavailable now: " + availability.Reason + ".")
+			d.SetNotice(l10n.F("Move is unavailable now: %s.", availability.Reason))
 			return DashboardActionNone{}, true
 		case AvailabilityHidden:
 		}
-		d.SetNotice("This session can no longer be moved.")
+		d.SetNotice(l10n.T("This session can no longer be moved."))
 		return DashboardActionNone{}, true
 	default:
 		return d.beginResumeInWorkspace(back.sessionID, back.workspaceID), true

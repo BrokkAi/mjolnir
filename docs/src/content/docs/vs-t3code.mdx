@@ -16,7 +16,7 @@ that matter.
 ## What T3 Code does better than Mjolnir
 
 **T3 Code has native iOS and Android apps, and a more mature desktop app.**
-Mjolnir's [desktop app](/desktop/) is new and has no built-in terminal yet, and
+Mjolnir's [desktop app](/desktop/) is new, and
 on phones Mjolnir is a browser app, not a store app. If a store-distributed
 phone app is your top priority, T3 Code wins.
 
@@ -59,7 +59,7 @@ you attach—your laptop, Linux boxes over SSH, or on-demand cloud instances:
   working, and your agents never drop a turn. Restarting a T3 server interrupts
   active turns.
 - **Built-in `mj ec2` host provisioning:** When local machines run out of CPU
-  or RAM, `mj ec2` can `create`, `list`, `tune`, and `destroy` 
+  or RAM, `mj ec2` can `create`, `list`, `tune`, and `destroy`
   cloud hosts straight from Mjolnir without turning every VM into a pet server
   ([AWS EC2](/aws/)).
 
@@ -129,7 +129,7 @@ out of them ([Usage and quota](/usage-and-quota/)):
 
 - **Quota-aware load balancing and fault-driven probes:** Mjolnir tracks 5h
   and weekly windows and burn-rate pace
-  all your accounts. New work uses recent demand to automatically pick the best healthy pool by
+  across all your accounts. New work uses recent demand to automatically pick the best healthy pool by
   role rather than blind round-robin, handles `429`/overload responses, and strictly gates paid credit
   overages.
 - **In-place automove on quota stops:** When a session hits a long-window
@@ -147,7 +147,7 @@ out of them ([Usage and quota](/usage-and-quota/)):
   optional read-only **`oracle`** advisor. The parent makes a clean semantic
   choice; Mjolnir routes each child to whichever eligible subscription has the
   most quota, parks finished children to free memory, wakes them as needed via mid-turn
-  mailboxes, and attaches facts about agents state (like still-running tests) alongside their report.
+  mailboxes, and attaches facts about agents' state (like still-running tests) alongside their report.
   In our benchmarks, [letting Opus drive cheaper cross-provider sub-agents](https://blog.slopcop.com/a-cheapskates-guide-to-coding-with-expensive-models/) cut
   spend by **~60% with zero loss in intelligence** (at roughly 2× wall-clock
   latency for the delegated tasks).
@@ -285,5 +285,5 @@ without brittle scraping:
    [Apple container](/apple-container/)) or an [SSH](/ssh/) / [EC2](/aws/) host
    so agents stop running bare on your workstation.
 4. Click **Autoconfigure** under **Settings → Code Review**, open the
-   [Web UI](/web-viewer/) over Tailscale HTTPS, and turn on Web Push in the
+   [Web UI](/web-viewer/) over Tailscale HTTPS, and turn on Web Push in
    [Priority](/notifications/).

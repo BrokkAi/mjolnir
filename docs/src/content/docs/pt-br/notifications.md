@@ -1,14 +1,14 @@
 ---
 title: Prioridade e cartões de decisão
 description: Fazer a triagem dos cartões de decisão e das notificações na Prioridade, com suporte a Web Push e ao modo ausente.
-sourceHash: "5344cb290eeb"
+sourceHash: "01f06d609a98"
 ---
 
 O Mjolnir reúne as decisões e a atenção das sessões na **Prioridade**, no dashboard do terminal e na [interface web](/pt-br/web-viewer/). **Atividade** é um fluxo cronológico e rolável, com os itens mais recentes primeiro, de cartões de decisão totalmente expandidos, notificações, formulários, atualizações importantes e falhas; em caso de empate, os cartões de decisão vêm antes das notificações. **Decisões** mostra os cartões de decisão abertos, totalmente expandidos e agrupados por sessão, com as setas Anterior e Próxima para passar de um a outro. Perguntas em prosa não relacionadas continuam visíveis ao lado dos cartões abertos.
 
 ## Cartões de decisão
 
-Os agentes de nível superior usam `propose_decision` para apresentar um título imutável e de uma a nove opções rotuladas com suas consequências, uma recomendação opinativa, Markdown estruturado e tabelas comparativas, além de perguntas e respostas de contexto pré-carregadas com citações. O `append_decision_context` adiciona evidências ou perguntas e respostas sem alterar as opções; o `withdraw_decision` retira um cartão. Subagentes gerenciados e orquestradores não recebem essas ferramentas: eles se reportam ao agente líder deles.
+Os agentes de nível superior usam `propose_decision` para apresentar um título imutável e de uma a nove opções rotuladas com suas consequências, uma recomendação opinativa, Markdown estruturado e tabelas comparativas, além de perguntas e respostas de contexto pré-carregadas com citações. O `append_decision_context` adiciona evidências ou perguntas e respostas sem alterar as opções; o `withdraw_decision` retira um cartão. Em uma consulta de revisão pausada, o agente propõe um cartão com opções adaptadas aos achados; retirá-lo deixa a revisão pausada até que um substituto seja respondido. Subagentes gerenciados e orquestradores não recebem essas ferramentas: eles se reportam ao agente líder deles.
 
 Escolha uma opção, envie uma Resposta rápida em linha ou dispense um cartão elegível. A resposta entra na caixa de correio durável da sessão como entrada confiável do usuário: ela chega a um agente em execução no próximo limite entre chamadas de ferramenta quando há hooks configurados, ou desperta imediatamente uma sessão ociosa. Os agentes podem continuar trabalhos independentes enquanto você decide. Os cartões de decisão funcionam independentemente do classificador de turnos GLiDE.
 
@@ -48,7 +48,7 @@ O Web Push envia uma notificação ao navegador ou ao dispositivo quando uma ses
 
 O Web Push exige um contexto seguro no navegador, as APIs Notifications e Push do navegador e um service worker ativo. Use HTTPS; o navegador pode considerar seguro o HTTP simples no loopback apenas nesse mesmo dispositivo, portanto ele não torna segura a conexão de um celular remoto. Um certificado HTTPS do Tailscale ou um certificado TLS configurado explicitamente fornece HTTPS para dispositivos remotos. No iOS, abra o site no Safari, use **Adicionar à Tela de Início** e ative as notificações no Web App instalado.
 
-Uma notificação push abre a sessão correspondente na interface web. Se a Prioridade já estiver aberta, o clique coloca o foco nela e navega dentro do aplicativo, de modo que um rascunho não enviado é preservado.
+Uma notificação push abre a sessão correspondente na interface web. Se a interface web já estiver aberta, o clique coloca o foco nela e navega dentro do aplicativo, de modo que um rascunho não enviado é preservado.
 
 ## Supressão, privacidade e solução de problemas
 

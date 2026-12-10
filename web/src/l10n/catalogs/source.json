@@ -17,13 +17,6 @@
         ]
       }
     },
-    "capacity reading": {
-      "Stale": {
-        "in": [
-          "web/src/features/targets/TargetsView.tsx"
-        ]
-      }
-    },
     "checkpoint": {
       "None": {
         "in": [
@@ -159,6 +152,23 @@
         ]
       }
     },
+    "profile availability": {
+      "Available": {
+        "in": [
+          "web/src/features/quota/QuotaView.tsx"
+        ]
+      },
+      "Missing": {
+        "in": [
+          "web/src/features/quota/QuotaView.tsx"
+        ]
+      },
+      "Unknown": {
+        "in": [
+          "web/src/features/quota/QuotaView.tsx"
+        ]
+      }
+    },
     "prompt history scope": {
       "All": {
         "in": [
@@ -170,6 +180,14 @@
       "none": {
         "in": [
           "web/src/features/new-session/NewSessionView.tsx"
+        ]
+      }
+    },
+    "reading": {
+      "Stale": {
+        "in": [
+          "web/src/features/quota/QuotaView.tsx",
+          "web/src/features/targets/TargetsView.tsx"
         ]
       }
     },
@@ -451,6 +469,12 @@
       ],
       "other": "%d awaiting you"
     },
+    "%d banked reset": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ],
+      "other": "%d banked resets"
+    },
     "%d changed": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
@@ -547,6 +571,12 @@
       ],
       "other": "%d pending questions"
     },
+    "%d profile": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ],
+      "other": "%d profiles"
+    },
     "%d queued": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx"
@@ -565,6 +595,12 @@
         "web/src/features/resume/SuspendedSessions.tsx"
       ],
       "other": "%d queued prompts"
+    },
+    "%d reporting quota": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ],
+      "other": "%d reporting quota"
     },
     "%d review": {
       "in": [
@@ -701,6 +737,11 @@
         "desktop/src/app/model.ts"
       ]
     },
+    "%dd %dh": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
     "%dd ago": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx",
@@ -718,6 +759,11 @@
         "desktop/src/app/model.ts"
       ]
     },
+    "%dh %dm": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
     "%dh ago": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx",
@@ -733,7 +779,8 @@
     "%dm": {
       "in": [
         "desktop/src/app/model.ts",
-        "web/src/features/conversation/format.ts"
+        "web/src/features/conversation/format.ts",
+        "web/src/features/quota/QuotaView.tsx"
       ]
     },
     "%dm %ds": {
@@ -923,6 +970,11 @@
         "desktop/src/app/Away.tsx"
       ]
     },
+    "%s remaining": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
     "%s reserved": {
       "in": [
         "web/src/features/targets/TargetsView.tsx"
@@ -946,6 +998,16 @@
     "%s suggestions": {
       "in": [
         "web/src/features/new-session/PathInput.tsx"
+      ]
+    },
+    "%s usage": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
+    "%s used": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
       ]
     },
     "%s via %s": {
@@ -980,6 +1042,7 @@
     },
     "%s%%": {
       "in": [
+        "web/src/features/quota/QuotaView.tsx",
         "web/src/features/targets/TargetsView.tsx"
       ]
     },
@@ -1692,6 +1755,12 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Checking notifications…": {
+      "in": [
+        "web/src/features/push/PushBanner.tsx",
+        "web/src/features/push/useWebPush.ts"
+      ]
+    },
     "Checking response": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx"
@@ -2114,6 +2183,11 @@
         "web/src/stores/useSessionStore.ts"
       ]
     },
+    "Could not load notification support. Reload and try again.": {
+      "in": [
+        "web/src/features/push/useWebPush.ts"
+      ]
+    },
     "Could not load prompt history: %s": {
       "in": [
         "web/src/features/conversation/PromptHistoryModal.tsx"
@@ -2453,6 +2527,11 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Disable": {
+      "in": [
+        "web/src/features/push/PushBanner.tsx"
+      ]
+    },
     "Disable plan mode": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -2529,6 +2608,11 @@
         "desktop/src/app/SessionMenu.tsx"
       ]
     },
+    "Dismiss notification prompt": {
+      "in": [
+        "web/src/features/push/PushBanner.tsx"
+      ]
+    },
     "Draft not saved — will retry when online": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -2561,6 +2645,16 @@
         "web/src/features/settings/GitIdentityCard.tsx"
       ]
     },
+    "Enable": {
+      "in": [
+        "web/src/features/push/PushBanner.tsx"
+      ]
+    },
+    "Enable notifications first.": {
+      "in": [
+        "web/src/features/push/useWebPush.ts"
+      ]
+    },
     "Enable plan mode": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -2575,6 +2669,11 @@
     "Enabled": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Enabled on this device": {
+      "in": [
+        "web/src/features/push/useWebPush.ts"
       ]
     },
     "End AFK": {
@@ -2818,6 +2917,11 @@
     "Full output is unavailable": {
       "in": [
         "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "Get notified on this device when a session needs you.": {
+      "in": [
+        "web/src/features/push/PushBanner.tsx"
       ]
     },
     "Git has no complete commit author on this host, so sessions may be unable to commit. Set one below.": {
@@ -3242,6 +3346,11 @@
         "web/src/features/usage/UsageView.tsx"
       ]
     },
+    "Last check failed": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
     "Launch": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -3353,6 +3462,11 @@
     "Loading question…": {
       "in": [
         "web/src/features/notifications/InlineElicitationCard.tsx"
+      ]
+    },
+    "Loading quota…": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
       ]
     },
     "Loading session details…": {
@@ -3859,6 +3973,11 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "No profiles are configured.": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
     "No profiles configured": {
       "in": [
         "web/src/features/move/MoveView.tsx",
@@ -3889,6 +4008,16 @@
     "No providers over 100%": {
       "in": [
         "web/src/features/usage/UsageView.tsx"
+      ]
+    },
+    "No quota has been reported for this profile.": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
+    "No quota windows reported.": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
       ]
     },
     "No recovery copy is saved; only the session history can be resumed.": {
@@ -3992,6 +4121,11 @@
         "desktop/src/app/App.tsx"
       ]
     },
+    "Not enabled (permission: %s)": {
+      "in": [
+        "web/src/features/push/useWebPush.ts"
+      ]
+    },
     "Not reported": {
       "in": [
         "web/src/features/targets/TargetsView.tsx"
@@ -4018,6 +4152,41 @@
         "web/src/features/conversation/SessionInfoSheet.tsx",
         "web/src/features/dashboard/DashboardView.tsx",
         "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Notification delivery: %s": {
+      "in": [
+        "web/src/features/push/useWebPush.ts"
+      ]
+    },
+    "Notification permission was not granted. Allow it in this browser’s site settings to enable notifications.": {
+      "in": [
+        "web/src/features/push/useWebPush.ts"
+      ]
+    },
+    "Notification support did not initialize. Reload and try again.": {
+      "in": [
+        "web/src/features/push/useWebPush.ts"
+      ]
+    },
+    "Notifications are blocked in this browser’s site settings.": {
+      "in": [
+        "web/src/features/push/useWebPush.ts"
+      ]
+    },
+    "Notifications are unavailable in this browser.": {
+      "in": [
+        "web/src/features/push/useWebPush.ts"
+      ]
+    },
+    "Notifications are unavailable on this device.": {
+      "in": [
+        "web/src/features/push/useWebPush.ts"
+      ]
+    },
+    "Notifications need a supported browser and HTTPS. On iOS, add Mjolnir to the Home Screen.": {
+      "in": [
+        "web/src/features/push/useWebPush.ts"
       ]
     },
     "Off": {
@@ -4426,6 +4595,11 @@
         "web/src/features/resume/WikiPanel.tsx"
       ]
     },
+    "Projects may exhaust before reset": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
     "Prompt history": {
       "in": [
         "web/src/features/conversation/PromptHistoryModal.tsx"
@@ -4465,6 +4639,11 @@
     "Push branch…": {
       "in": [
         "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "Push notifications": {
+      "in": [
+        "web/src/features/push/PushBanner.tsx"
       ]
     },
     "Pushed %s to %s.": {
@@ -4519,7 +4698,8 @@
         "desktop/src/app/Chrome.tsx",
         "web/src/components/shell/NavContent.tsx",
         "web/src/components/shell/routeMeta.ts",
-        "web/src/features/conversation/SessionInfoSheet.tsx"
+        "web/src/features/conversation/SessionInfoSheet.tsx",
+        "web/src/features/quota/QuotaView.tsx"
       ]
     },
     "Quota limit · reset time unknown": {
@@ -4530,6 +4710,26 @@
     "Quota limit · resumes %s": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Quota pools": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
+    "Quota windows": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
+    "Rate limited": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
+    "Rate limited until %s": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
       ]
     },
     "Raw checkout is kept in place; untracked files and unsupported Git state do not travel with the snapshot.": {
@@ -4597,6 +4797,7 @@
         "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/conversation/SessionDiffSheet.tsx",
+        "web/src/features/quota/QuotaView.tsx",
         "web/src/features/settings/GuardianStatsCard.tsx",
         "web/src/features/usage/UsageView.tsx"
       ]
@@ -4614,6 +4815,21 @@
     "Refresh changes": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "Refresh quota for %s": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
+    "Refreshed %s": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
+    "Refreshed unknown": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
       ]
     },
     "Refreshing": {
@@ -4756,6 +4972,21 @@
         "web/src/features/targets/TargetsView.tsx"
       ]
     },
+    "Reset due": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
+    "Reset time unavailable": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
+    "Resets in %s": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
     "Resource overrides": {
       "in": [
         "web/src/features/resume/SuspendedSessions.tsx"
@@ -4882,6 +5113,7 @@
         "web/src/features/new-session/NewSessionView.tsx",
         "web/src/features/notifications/InlineElicitationCard.tsx",
         "web/src/features/notifications/NotificationItem.tsx",
+        "web/src/features/push/PushBanner.tsx",
         "web/src/features/resume/SuspendedSessions.tsx"
       ]
     },
@@ -5120,6 +5352,11 @@
       "in": [
         "web/src/features/conversation/Composer.tsx",
         "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
+    "Send test": {
+      "in": [
+        "web/src/features/push/PushBanner.tsx"
       ]
     },
     "Sending answer…": {
@@ -5818,6 +6055,11 @@
         "desktop/src/app/TerminalDrawer.tsx"
       ]
     },
+    "Test notification requested.": {
+      "in": [
+        "web/src/features/push/useWebPush.ts"
+      ]
+    },
     "That code is not correct. Check the six digits and try again.": {
       "in": [
         "web/src/features/auth/LoginView.tsx"
@@ -5861,6 +6103,11 @@
     "The Web UI is starting…": {
       "in": [
         "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "The app is still preparing notifications. Reload and try again.": {
+      "in": [
+        "web/src/features/push/useWebPush.ts"
       ]
     },
     "The code is printed by `mj daemon status` on the daemon's machine.": {
@@ -6461,6 +6708,7 @@
     },
     "Unavailable: ": {
       "in": [
+        "web/src/features/quota/QuotaView.tsx",
         "web/src/features/targets/TargetsView.tsx"
       ]
     },
@@ -6871,6 +7119,11 @@
         "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
+    "less than a minute": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
     "new": {
       "in": [
         "desktop/src/app/DiffView.tsx"
@@ -6881,6 +7134,11 @@
         "web/src/features/conversation/UnifiedDiffView.tsx"
       ]
     },
+    "next check %s": {
+      "in": [
+        "web/src/features/quota/QuotaView.tsx"
+      ]
+    },
     "not loaded": {
       "in": [
         "web/src/features/conversation/SubagentsSheet.tsx"
@@ -6888,7 +7146,8 @@
     },
     "now": {
       "in": [
-        "desktop/src/app/model.ts"
+        "desktop/src/app/model.ts",
+        "web/src/features/quota/QuotaView.tsx"
       ]
     },
     "on pace · safe": {

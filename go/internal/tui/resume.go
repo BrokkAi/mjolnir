@@ -944,7 +944,7 @@ func formatLastActive(now time.Time, thenMs int64) string {
 		elapsedMs = nowMs - thenMs
 	}
 	if elapsedMs > sevenDaysMs {
-		return then.In(now.Location()).Format("Jan 2, 2006")
+		return core.FormatDisplayTime(then.In(now.Location()), "Jan 2, 2006")
 	}
 
 	seconds := elapsedMs / 1_000

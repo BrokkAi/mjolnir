@@ -1,7 +1,7 @@
 ---
 title: Referencia de la CLI
 description: Comandos públicos de mj para el tablero, la configuración inicial, el diagnóstico, el inicio de sesión, la importación, los puntos de control, el control del daemon y la recuperación.
-sourceHash: "5abad645894a"
+sourceHash: "43d1ee3e725d"
 ---
 
 Ejecutar `mj` sin subcomando inicia el daemon por usuario cuando hace falta y abre el tablero en el terminal. Si no existe ningún espacio de trabajo, crea uno con el nombre del directorio actual y lo deja listo para una nueva sesión explícita. En caso contrario, abre el espacio de trabajo solicitado o el que se abrió más recientemente. La interfaz del terminal necesita al menos 60 columnas, y 80 para que la barra lateral Sesiones se sitúe junto a la conversación.
@@ -94,7 +94,7 @@ mj doctor instructions --platform linux
 mj doctor instructions --platform macos
 ```
 
-Doctor comprueba la compatibilidad de la configuración, la autenticación de los harness, los binarios del worker, los entornos de ejecución de contenedores, los destinos SSH, los requisitos previos de AWS y la compatibilidad con Apple Container. Los resultados se clasifican como listo, advertencia, corregible o no compatible.
+Doctor comprueba la compatibilidad de la configuración, la autenticación de los harness, los binarios del worker, los entornos de ejecución de contenedores, los destinos SSH, los requisitos previos de AWS y la compatibilidad con Apple container. Los resultados se clasifican como listo, advertencia, corregible o no compatible.
 
 `doctor instructions` imprime los pasos de preparación para un host Linux o macOS. Las skills de agente existentes pueden seguir usando `mj setup instructions`.
 
@@ -906,4 +906,4 @@ La mayor parte del comportamiento corresponde a la [configuración](/es/configur
 
 Definir `MJ_WORKER_URL` requiere `MJ_WORKER_SHA256`; no se acepta un worker descargado sin verificar. Un digest definido sin una URL se ignora.
 
-Ejecuta `mj <command> --help` para ver la grafía de Clap en la versión instalada y el resumen de opciones. Continúa con la [solución de problemas](/es/troubleshooting/) para los registros, el diagnóstico de los destinos y los fallos habituales de los comandos.
+Ejecuta `mj <command> --help` para ver la grafía exacta de la versión instalada y el resumen de opciones. Continúa con la [solución de problemas](/es/troubleshooting/) para los registros, el diagnóstico de los destinos y los fallos habituales de los comandos.
