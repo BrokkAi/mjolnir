@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -1004,9 +1005,40 @@ func (w *WorkspaceInventory) UnmarshalJSON(data []byte) error {
 // children.
 type captureGit struct {
 	inner GitCommandRunner
+	// sshCommands is each repository's configured SSH command, read once
+	// per capture rather than by a Git process before every command.
+	sshCommands *repositorySSHCommands
 }
 
-func newCaptureGit(inner GitCommandRunner) captureGit { return captureGit{inner: inner} }
+func newCaptureGit(inner GitCommandRunner) captureGit {
+	return captureGit{inner: inner, sshCommands: &repositorySSHCommands{byRepository: map[string]*repositorySSHCommand{}}}
+}
+
+// repositorySSHCommands owns the answer for each repository a capture runs
+// Git in. The capture's commands run concurrently; the first to ask for a
+// repository reads its configuration and the others wait for that answer.
+type repositorySSHCommands struct {
+	mutex        sync.Mutex
+	byRepository map[string]*repositorySSHCommand
+}
+
+type repositorySSHCommand struct {
+	once  sync.Once
+	value *string
+	err   error
+}
+
+func (c *repositorySSHCommands) lookup(runner GitCommandRunner, repository string, env [][2]string) (*string, error) {
+	c.mutex.Lock()
+	entry := c.byRepository[repository]
+	if entry == nil {
+		entry = &repositorySSHCommand{}
+		c.byRepository[repository] = entry
+	}
+	c.mutex.Unlock()
+	entry.once.Do(func() { entry.value, entry.err = configuredSSHCommand(runner, repository, env) })
+	return entry.value, entry.err
+}
 
 func (g captureGit) Run(repository string, command *GitCommand) (GitOutput, error) {
 	prepared, err := g.prepareCommand(repository, command)
@@ -1030,7 +1062,7 @@ func (g captureGit) prepareCommand(repository string, command *GitCommand) (GitC
 		Stdin:     command.Stdin,
 		Env:       slices.Clone(command.Env),
 	}
-	if err := honorRepositorySSH(g.inner, repository, &prepared); err != nil {
+	if err := honorSSHCommand(g.inner, repository, &prepared, g.sshCommands.lookup); err != nil {
 		return GitCommand{}, err
 	}
 	// Snapshot packs must hydrate promised objects they carry. The -c
@@ -1045,30 +1077,52 @@ func (g captureGit) prepareCommand(repository string, command *GitCommand) (GitC
 // runner supplies its default SSH command. The explicit process environment
 // still wins.
 func honorRepositorySSH(runner GitCommandRunner, repository string, command *GitCommand) error {
+	return honorSSHCommand(runner, repository, command, configuredSSHCommand)
+}
+
+// honorSSHCommand is honorRepositorySSH with the repository's configured
+// command read by lookup.
+func honorSSHCommand(
+	runner GitCommandRunner,
+	repository string,
+	command *GitCommand,
+	lookup func(GitCommandRunner, string, [][2]string) (*string, error),
+) error {
 	if _, set := os.LookupEnv("GIT_SSH_COMMAND"); set {
 		return nil
 	}
 	if slices.ContainsFunc(command.Env, func(pair [2]string) bool { return pair[0] == "GIT_SSH_COMMAND" }) {
 		return nil
 	}
-	configured, err := runner.Run(repository, &GitCommand{
-		Arguments: []string{"config", "--get", "core.sshCommand"},
-		Env:       slices.Clone(command.Env),
-	})
-	if err != nil {
+	value, err := lookup(runner, repository, command.Env)
+	if err != nil || value == nil {
 		return err
 	}
-	if configured.Status != 0 && configured.Status != 1 {
-		return gitFailure("read source SSH command", &configured)
-	}
-	if configured.Status == 0 {
-		value, err := core.FromGitBytes(bytes.TrimSuffix(configured.Stdout, []byte("\n")))
-		if err != nil {
-			return err
-		}
-		command.Env = append(command.Env, [2]string{"GIT_SSH_COMMAND", value})
-	}
+	command.Env = append(command.Env, [2]string{"GIT_SSH_COMMAND", *value})
 	return nil
+}
+
+// configuredSSHCommand is the core.sshCommand Git reads in repository, nil
+// when none is set.
+func configuredSSHCommand(runner GitCommandRunner, repository string, env [][2]string) (*string, error) {
+	configured, err := runner.Run(repository, &GitCommand{
+		Arguments: []string{"config", "--get", "core.sshCommand"},
+		Env:       slices.Clone(env),
+	})
+	if err != nil {
+		return nil, err
+	}
+	if configured.Status != 0 && configured.Status != 1 {
+		return nil, gitFailure("read source SSH command", &configured)
+	}
+	if configured.Status == 1 {
+		return nil, nil
+	}
+	value, err := core.FromGitBytes(bytes.TrimSuffix(configured.Stdout, []byte("\n")))
+	if err != nil {
+		return nil, err
+	}
+	return &value, nil
 }
 
 func gitPath(runner GitCommandRunner, checkout string, name string) (string, error) {
@@ -1853,7 +1907,7 @@ func workingState(runner GitCommandRunner, checkout string, skipped bool) (*stri
 	// stash create stores each changed file converted; the state carries the
 	// file's bytes on disk instead (raw_worktree.go).
 	work := state + "^{tree}"
-	tree, err := rawWorktreeTree(runner, checkout, state+"^1", state+"^2", work)
+	tree, err := rawWorktreeTree(runner, checkout, nil, state+"^1", state+"^2", work)
 	if err != nil {
 		return nil, err
 	}
@@ -1894,7 +1948,7 @@ func applyWorkingState(runner GitCommandRunner, checkout string, state string) e
 	if _, err := gitText(runner, checkout, []string{"-c", "apply.whitespace=nowarn", "stash", "apply", "--index", state}); err != nil {
 		return err
 	}
-	return writeRawWorktreeFiles(runner, checkout, state+"^1", state+"^2", state)
+	return writeRawWorktreeFiles(runner, checkout, nil, state+"^1", state+"^2", state)
 }
 
 func relativeLocalRemote(remote string) bool {
