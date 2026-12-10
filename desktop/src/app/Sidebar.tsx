@@ -183,10 +183,12 @@ function Row({ row, tree, depth, now, meta }: RowProps) {
           </div>
         </div>
         {/* The row's handles take the place of its age while the pointer is on it. They are not tab
-            stops: the keyboard opens the same menu with the context-menu key on a focused row. */}
+            stops, because one that had the focus would vanish with it when the pointer left: the
+            keyboard opens the same menu with the context-menu key on a focused row. */}
         <div className={`absolute right-1.5 top-1.5 items-center gap-0.5 rounded bg-surface ${menuOpen ? 'flex' : 'hidden group-hover:flex'}`}>
           <button
             type="button"
+            tabIndex={-1}
             title="Open beside the current session (Alt-click)"
             aria-label="Open in split view"
             onClick={event => {
@@ -197,7 +199,7 @@ function Row({ row, tree, depth, now, meta }: RowProps) {
           >
             <Columns2 size={13} />
           </button>
-          <SessionMenuButton sessionId={row.id} from="row" size={13} className="rounded p-0.5 hover:text-fg" />
+          <SessionMenuButton sessionId={row.id} from="row" size={13} tabStop={false} className="rounded p-0.5 hover:text-fg" />
         </div>
       </div>
       {!folded && kids.map(kid => <Row key={kid.id} row={kid} tree={tree} depth={depth + 1} now={now} meta={meta} />)}

@@ -50,11 +50,12 @@ export function useSessionMenuOpen(sessionId: string, from: Opener): boolean {
 }
 
 /** The … control that opens a session's menu. The header and the sidebar row style it differently. */
-export function SessionMenuButton({ sessionId, from, size, className }: { sessionId: string; from: Opener; size: number; className: string }) {
+export function SessionMenuButton({ sessionId, from, size, className, tabStop = true }: { sessionId: string; from: Opener; size: number; className: string; tabStop?: boolean }) {
   const open = useSessionMenuOpen(sessionId, from);
   return (
     <button
       type="button"
+      tabIndex={tabStop ? undefined : -1}
       title="Session actions"
       aria-label="Session actions"
       aria-haspopup="menu"
