@@ -593,6 +593,10 @@ func (d *SetupDialog) save(capabilities *core.ProfileCapabilitiesSnapshot) Dashb
 		return DashboardActionNone{}
 	}
 	d.saving = true
+	// What the acknowledgement reports on: a machine check that answers
+	// while the save is in flight adds runtimes to the draft, not to the
+	// saved file.
+	d.savedDraft = setupValueClone(d.draft)
 	notice := l10n.T("Saving settings…")
 	d.notice = &notice
 	encoded, err := json.Marshal(config)

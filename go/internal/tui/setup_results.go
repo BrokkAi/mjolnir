@@ -116,7 +116,7 @@ func (d *DashboardState) MbxInstallStarted(generation uint64, key any, machineID
 	if offer.machineID != machineID || !setupValueEqual(offer.key, key) {
 		return false
 	}
-	host := machineHostLabel(machineID, offer.machine)
+	host := client.MachineLabel(machineID, offer.machine)
 	dialog.mbxInstall = &MbxInstallState{
 		key:       setupValueClone(key),
 		machineID: machineID,
@@ -294,6 +294,8 @@ func (d *DashboardState) SetupSaved(generation uint64, config core.Config, err e
 		// What the person just did is add a machine, so the notice is
 		// about that machine: what it runs, or that it is being asked,
 		// with the answer to follow (reportAwaitedMachines).
+		case added != "" && jevChanged:
+			d.SetNotice(l10n.F("Saved. %s Running sessions follow the new Jev setting after their next resume or restart.", added))
 		case added != "":
 			d.SetNotice(l10n.F("Saved. %s", added))
 		case jevChanged:
@@ -316,19 +318,22 @@ func (d *DashboardState) SetupSaved(generation uint64, config core.Config, err e
 	}
 }
 
-// awaitAddedMachines notes the machines dialog's save added, and asks for
-// the check that answers for them. A machine is only useful through its
+// awaitAddedMachines notes the machines dialog's save added, which the
+// daemon's next check answers for. A machine is only useful through its
 // runtimes. One whose page was checked before the save has them in the
-// draft already; one that was not gets them from that check, and without it
-// would sit unseen until a picker next opened. Returns what to say about
-// them, empty when the save added none.
+// saved draft already; one that was not gets them from that check. Returns
+// what to say about them, empty when the save added none.
 //
 // What was added is read from the draft that was saved. The configuration
 // the acknowledgement carries is the controller's, which the runtime feed
 // may not have brought up to the save yet.
 func (d *DashboardState) awaitAddedMachines(dialog *SetupDialog) string {
+	saved := dialog.savedDraft
+	if saved == nil {
+		saved = dialog.draft
+	}
 	var added []string
-	if machines, ok := setupValueObject(setupValueGet(dialog.draft, "machines")); ok {
+	if machines, ok := setupValueObject(setupValueGet(saved, "machines")); ok {
 		for _, member := range machines {
 			if _, known := dialog.openedMachines[core.MachineID(member.Key)]; known || member.Key == core.LocalMachineID {
 				continue
@@ -340,39 +345,24 @@ func (d *DashboardState) awaitAddedMachines(dialog *SetupDialog) string {
 		return ""
 	}
 	slices.Sort(added)
-	if d.awaitedMachines == nil {
-		d.awaitedMachines = map[string]bool{}
-	}
 	var sentences, waiting []string
 	for _, id := range added {
-		// Awaited either way: until the configuration has the machine, a
-		// picker must not decide there is nowhere else to run
-		// (savedMachinePending).
-		d.awaitedMachines[id] = false
-		if runtimes := dialog.machineRuntimeIDs(id); len(runtimes) > 0 {
+		if runtimes := client.MachineRuntimeIDs(saved, id); len(runtimes) > 0 {
 			sentences = append(sentences, l10n.F("%s runs %s.", id, strings.Join(runtimes, ", ")))
 			continue
 		}
 		waiting = append(waiting, id)
+		if d.awaitedMachines == nil {
+			d.awaitedMachines = map[string]bool{}
+		}
+		d.awaitedMachines[id] = false
 	}
+	// The daemon asks a machine it has just been given what it runs
+	// (ReloadController), so there is nothing to request here.
 	if len(waiting) > 0 {
 		sentences = append(sentences, l10n.F("Checking what %s can run…", strings.Join(waiting, ", ")))
 	}
-	d.wantAvailabilityCheck()
 	return strings.Join(sentences, " ")
-}
-
-// savedMachinePending is whether a machine a save added has yet to reach
-// this dashboard's configuration. The save is acknowledged before the
-// runtime feed delivers what it wrote, so for a moment the configuration
-// here is the one from before the save.
-func (d *DashboardState) savedMachinePending() bool {
-	for _, configured := range d.awaitedMachines {
-		if !configured {
-			return true
-		}
-	}
-	return false
 }
 
 // reportAwaitedMachines says why a machine the person just added runs
@@ -409,51 +399,6 @@ func (d *DashboardState) reportAwaitedMachines() {
 			d.SetFailureNotice(l10n.F("Machine %s has no runtime: %s", id, reason))
 		}
 	}
-}
-
-// addProbedRuntimes adds to the draft the runtimes probe found on its
-// machine that the machine does not run yet, and returns their ids. current
-// is the draft as a configuration, and gains them too, so the next machine
-// is decided against what this one added. A probe that did not answer adds
-// nothing.
-func (d *SetupDialog) addProbedRuntimes(current *core.Config, probe *wiretypes.MachineRuntimeProbe) []string {
-	answered, ok := probe.Finding.(wiretypes.MachineFindingAnswered)
-	if !ok {
-		return nil
-	}
-	runtimes := answered.Runtimes
-	machineAdditions := current.MachineRuntimeAdditions(probe.MachineID, probe.Machine,
-		func(yield func(string, core.TargetTemplate) bool) {
-			for _, runtime := range runtimes {
-				if !yield(runtime.First, runtime.Second) {
-					return
-				}
-			}
-		})
-	if len(machineAdditions) == 0 {
-		return nil
-	}
-	if current.Targets == nil {
-		current.Targets = map[string]core.TargetTemplate{}
-	}
-	maps.Copy(current.Targets, machineAdditions)
-	// Stored against the draft's own machines, so each runtime names
-	// the machine it was found on.
-	stored := core.DefaultConfig()
-	stored.Machines = maps.Clone(current.Machines)
-	stored.Targets = machineAdditions
-	storedValue, encodeErr := setupValueTo(stored)
-	if encodeErr != nil {
-		panic(fmt.Sprintf("config serializes: %v", encodeErr))
-	}
-	var added []string
-	if entries, ok := setupValueObject(setupValueGet(storedValue, "targets")); ok {
-		for _, member := range entries {
-			setupValueInsert(&d.draft, []string{"targets"}, member.Key, member.Value)
-			added = append(added, member.Key)
-		}
-	}
-	return added
 }
 
 // setupDialogUnder is the Settings dialog mode shows, or the one a question
@@ -577,7 +522,10 @@ func (d *DashboardState) SetupDiscovered(generation uint64, detection SetupDetec
 				runtime.Label = l10n.F("%s on %s", runtime.Label, probe.MachineID)
 				rejectedRuntimes = append(rejectedRuntimes, runtime)
 			}
-			machineAdded := dialog.addProbedRuntimes(&current, &probe)
+			machineAdded, err := client.AddProbedRuntimes(&dialog.draft, &current, &probe)
+			if err != nil {
+				panic(fmt.Sprintf("a parsed draft takes its runtimes: %v", err))
+			}
 			dialog.noteMachineAnswer(&probe, machineAdded)
 			added = append(added, machineAdded...)
 		}
@@ -633,7 +581,7 @@ func machineWithoutRuntimeNote(dashboard *DashboardState, dialog *SetupDialog, i
 		// Asked from its page and it did not answer: saving would find
 		// the same.
 		if finding, unreachable := dialog.machineUnreachable(id); unreachable {
-			return unreachableSentence(id, finding), true
+			return client.UnreachableMachineSentence(id, finding), true
 		}
 		return l10n.T("Save it to find what it can run, or open it and choose Test."), true
 	}

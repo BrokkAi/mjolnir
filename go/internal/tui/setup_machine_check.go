@@ -9,10 +9,7 @@
 package tui
 
 import (
-	"fmt"
-	"reflect"
 	"slices"
-	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -61,7 +58,7 @@ func (d *SetupDialog) currentMachineCheck(machineID string) (machineCheck, bool)
 		return machineCheck{}, false
 	}
 	machine, ok := d.sshMachine(machineID)
-	return check, ok && reflect.DeepEqual(machine.SSH, check.ssh)
+	return check, ok && core.SSHConnectionEqual(machine.SSH, check.ssh)
 }
 
 // machineUnreachable is the failure of machineID's last check, when it is
@@ -111,7 +108,7 @@ func (d *SetupDialog) machineChecked(machineID string, detection SetupDetection,
 	// The connection was edited while it was asked: the answer is for a
 	// host this draft no longer names.
 	machine, ok := d.sshMachine(machineID)
-	if !asked || !ok || !reflect.DeepEqual(machine.SSH, check.ssh) {
+	if !asked || !ok || !core.SSHConnectionEqual(machine.SSH, check.ssh) {
 		return
 	}
 	index := slices.IndexFunc(detection.Machines, func(probe wiretypes.MachineRuntimeProbe) bool {
@@ -129,9 +126,12 @@ func (d *SetupDialog) machineChecked(machineID string, detection SetupDetection,
 			d.notice = &notice
 			return
 		}
-		added = d.addProbedRuntimes(&current, probe)
-		root := []string{}
-		client.Expand(&d.draft, &root)
+		added, err = client.AddProbedRuntimes(&d.draft, &current, probe)
+		if err != nil {
+			notice := l10n.F("Could not add the runtimes of %s: %s", machineID, err.Error())
+			d.notice = &notice
+			return
+		}
 	}
 	d.noteMachineAnswer(probe, added)
 }
@@ -139,94 +139,20 @@ func (d *SetupDialog) machineChecked(machineID string, detection SetupDetection,
 // noteMachineAnswer keeps what probe's machine answered, and the runtimes
 // the answer added, for that machine's page. Detect runtimes asks every
 // machine and a machine's own check asks one; both answers are recorded
-// here, so the page shows whichever came last. An answer for a machine the
-// draft has since changed or dropped is not kept.
+// here, so the page shows whichever came last. An answer is about a
+// connection, so one for a machine whose connection the draft has since
+// changed, or that the draft has dropped, is not kept.
 func (d *SetupDialog) noteMachineAnswer(probe *wiretypes.MachineRuntimeProbe, added []string) {
 	machineID := probe.MachineID.String()
 	machine, ok := d.sshMachine(machineID)
-	if !ok || !setupMachineEqual(probe.Machine, machine) {
+	asked, isSSH := probe.Machine.(core.MachineSsh)
+	if !ok || !isSSH || !core.SSHConnectionEqual(asked.SSH, machine.SSH) {
 		return
 	}
 	if d.machineChecks == nil {
 		d.machineChecks = map[string]machineCheck{}
 	}
 	d.machineChecks[machineID] = machineCheck{ssh: machine.SSH, finding: probe.Finding, added: added}
-}
-
-// machineRuntimeIDs is the runtimes the draft has on machineID, in id order.
-func (d *SetupDialog) machineRuntimeIDs(machineID string) []string {
-	var ids []string
-	if targets, ok := setupValueObject(setupValueGet(d.draft, "targets")); ok {
-		for _, member := range targets {
-			if setupValueEqual(setupValueGet(member.Value, "machine"), machineID) {
-				ids = append(ids, member.Key)
-			}
-		}
-	}
-	slices.Sort(ids)
-	return ids
-}
-
-// unreachableSentence is why a machine's check failed and what to do about
-// it, as sentences that follow its name.
-func unreachableSentence(name string, finding wiretypes.MachineFindingUnreachable) string {
-	failure := l10n.F("SSH to %s failed", name)
-	if finding.AnsweredNothing {
-		failure = l10n.F("%s did not answer", name)
-	}
-	return setupSentence(fmt.Sprintf("%s. %s", failure, strings.TrimSpace(finding.Detail)), finding.Remediation)
-}
-
-// setupSentence is text as a sentence, followed by then as another when
-// there is one.
-func setupSentence(text string, then string) string {
-	result := strings.TrimSpace(text)
-	if !strings.HasSuffix(result, ".") {
-		result += "."
-	}
-	if then = strings.TrimSpace(then); then != "" {
-		result += " " + then
-		if !strings.HasSuffix(result, ".") {
-			result += "."
-		}
-	}
-	return result
-}
-
-// rejectedRuntimeLines is what a machine's page says about the runtimes it
-// answered it cannot run. A machine with nothing to run gets each reason and
-// fix, because one of them is what stands between it and a session. One
-// that runs something gets their names only: an engine that is simply not
-// installed there is no fault, and its full preflight failure would bury the
-// line that says what was found. Detect runtimes keeps every reason.
-func rejectedRuntimeLines(rejected []wiretypes.RejectedRuntime, runsSomething bool) []chat.Line {
-	if len(rejected) == 0 {
-		return nil
-	}
-	if runsSomething {
-		labels := make([]string, 0, len(rejected))
-		for _, runtime := range rejected {
-			labels = append(labels, runtime.Label)
-		}
-		return []chat.Line{chat.StyledLine(
-			l10n.F("Not usable there: %s. Detect runtimes on the Runtimes page says why.", strings.Join(labels, ", ")),
-			chat.Muted(),
-		)}
-	}
-	var lines []chat.Line
-	for _, runtime := range rejected {
-		remediation := ""
-		if runtime.Remediation != nil {
-			remediation = *runtime.Remediation
-		}
-		// A detail that names its runtime needs no label before it.
-		detail := strings.TrimSpace(runtime.Detail)
-		if !strings.HasPrefix(detail, runtime.Label) {
-			detail = l10n.F("%s: %s", runtime.Label, detail)
-		}
-		lines = append(lines, chat.StyledLine(setupSentence(detail, remediation), chat.Muted()))
-	}
-	return lines
 }
 
 // machineCheckLines is what the open machine page says about its last
@@ -244,24 +170,22 @@ func (d *SetupDialog) machineCheckLines(width int) []chat.Line {
 		return nil
 	}
 	machine, _ := d.machine(machineID)
-	name := machineHostLabel(machineID, machine)
-	var lines []chat.Line
-	switch finding := check.finding.(type) {
-	case nil:
-		lines = append(lines, chat.StyledLine(l10n.F("Asking %s what it can run…", name), chat.Muted()))
-	case wiretypes.MachineFindingUnreachable:
-		lines = append(lines, chat.StyledLine(unreachableSentence(name, finding), setupWarning()))
-	case wiretypes.MachineFindingAnswered:
-		runtimes := strings.Join(d.machineRuntimeIDs(machineID), ", ")
-		switch {
-		case runtimes == "":
-			lines = append(lines, chat.StyledLine(l10n.F("%s answered, but nothing on it can run a session.", name), setupWarning()))
-		case len(check.added) > 0:
-			lines = append(lines, chat.RawLine(l10n.F("%s answered. Added its runtimes: %s. Save to use them.", name, runtimes)))
-		default:
-			lines = append(lines, chat.RawLine(l10n.F("%s answered. Its runtimes: %s.", name, runtimes)))
-		}
-		lines = append(lines, rejectedRuntimeLines(finding.Rejected, runtimes != "")...)
+	answer := client.DescribeMachineAnswer(
+		client.MachineLabel(machineID, machine),
+		check.finding,
+		client.MachineRuntimeIDs(d.draft, machineID),
+		len(check.added) > 0,
+	)
+	headline := chat.RawLine(answer.Headline)
+	switch {
+	case answer.Warning:
+		headline = chat.StyledLine(answer.Headline, setupWarning())
+	case check.finding == nil:
+		headline = chat.StyledLine(answer.Headline, chat.Muted())
+	}
+	lines := []chat.Line{headline}
+	for _, detail := range answer.Details {
+		lines = append(lines, chat.StyledLine(detail, chat.Muted()))
 	}
 	return chat.WrapLines(lines, width)
 }

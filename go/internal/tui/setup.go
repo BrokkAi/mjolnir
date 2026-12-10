@@ -399,6 +399,8 @@ type SetupDialog struct {
 	// configuration. A profile added in this draft has no entry on disk for
 	// `mj login --profile` to find.
 	savedProfiles map[string]struct{}
+	// savedDraft is the draft the save in flight wrote, nil before one.
+	savedDraft any
 	// openedMachines are the machines the configuration had when this
 	// Settings opened, so a save can tell which ones it added. Unlike the
 	// saved profile shapes it is never refreshed: the runtime feed may
