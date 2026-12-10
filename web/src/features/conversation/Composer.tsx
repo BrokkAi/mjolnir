@@ -160,9 +160,11 @@ export interface ComposerProps {
   session: ViewerSession;
   /** Re-attach the transcript to the end after an accepted submission. */
   onFollowBottom?: () => void;
+  /** Show the microphone button. Only the desktop app offers dictation; the web viewer does not. */
+  offerDictation?: boolean;
 }
 
-export function Composer({ session, onFollowBottom }: ComposerProps) {
+export function Composer({ session, onFollowBottom, offerDictation = false }: ComposerProps) {
   const capabilities = session.capabilities;
   const transitioning = Boolean(session.transitioning || session.verdict.transition);
   const canPrompt = capabilities.open && capabilities.prompt && !transitioning;
@@ -273,7 +275,7 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
     [setText],
   );
   const dictation = useDictation(session.id, session.profile_id, insertDictation, setError);
-  const canDictate = useMemo(dictationSupported, []);
+  const canDictate = useMemo(() => offerDictation && dictationSupported(), [offerDictation]);
 
   const commands = useMemo(() => session.available_commands ?? [], [session.available_commands]);
   const matches = useMemo(

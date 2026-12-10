@@ -199,7 +199,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
         <>
           <LiveActivityBars session={detail} />
           <ElicitationHost session={detail} />
-          <Composer session={detail} onFollowBottom={scroll.follow} />
+          <Composer session={detail} onFollowBottom={scroll.follow} offerDictation />
         </>
       ) : (
         <p className="shrink-0 border-t border-line bg-surface px-3 py-3 text-center text-[12px] text-muted">
