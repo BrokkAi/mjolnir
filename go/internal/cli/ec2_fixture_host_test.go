@@ -22,44 +22,76 @@ func ec2ScriptLines(lines ...string) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
-// ec2SCPFixture copies the uploaded file into the fake host's home.
-const ec2SCPFixture = `#!/usr/bin/python3
-import os, pathlib, shutil, sys
-source = pathlib.Path(sys.argv[-2])
-remote = sys.argv[-1].split(':', 1)[1]
-dest = pathlib.Path(os.environ['MJ_EC2_FIXTURE_CHILD']) / 'remote-home' / remote
-dest.parent.mkdir(parents=True, exist_ok=True)
-shutil.copyfile(source, dest)
-`
+// ec2FixtureShellDirectory sets $fixture, in a shell fake, to the fixture
+// directory as the shell spells it. Git's shell on Windows takes the
+// directory's Windows name but prints and joins paths its own way
+// (`/c/Users/...`), and the fake host's paths must be that shell's.
+const ec2FixtureShellDirectory = `fixture=$(cd -- "$MJ_EC2_FIXTURE_CHILD" && pwd) || exit 1`
+
+// ec2SCPFixture copies the uploaded file into the fake host's home: a
+// relative destination is under that home, and an absolute one is the
+// fake host's own path for it.
+var ec2SCPFixture = ec2ScriptLines(
+	ec2FixtureShellDirectory,
+	`source= remote=`,
+	`for argument do source=$remote; remote=$argument; done`,
+	`remote=${remote#*:}`,
+	`case $remote in /*) destination=$remote ;; *) destination=$fixture/remote-home/$remote ;; esac`,
+	`mkdir -p -- "${destination%/*}" && cat -- "$source" > "$destination"`,
+)
 
 // ec2SSHFixture runs the remote command of an ssh invocation on this
 // computer, in the fake host's home.
 var ec2SSHFixture = ec2ScriptLines(
-	"#!/bin/sh",
-	`printf '%s\n' "$*" >> "$MJ_EC2_FIXTURE_CHILD/ssh-calls"`,
+	ec2FixtureShellDirectory,
+	`printf '%s\n' "$*" >> "$fixture/ssh-calls"`,
 	`case " $* " in *' -O check '*) exit 0 ;; *' ControlMaster=yes '*) exit 0 ;; esac`,
-	`export HOME="$MJ_EC2_FIXTURE_CHILD/remote-home" SHELL=/bin/bash`,
+	`export HOME="$fixture/remote-home" SHELL=/bin/bash`,
 	`cd "$HOME" || exit 1`,
-	`export PATH="$MJ_EC2_FIXTURE_CHILD/remote-bin:$PATH"`,
+	`export PATH="$fixture/remote-bin:$PATH"`,
 	`unset XDG_CONFIG_HOME XDG_DATA_HOME`,
 	`for remote_command do :; done`,
 	// The host's boot ID lives in a fixture file that a reboot replaces.
-	`[ -e "$MJ_EC2_FIXTURE_CHILD/boot_id" ] || echo boot-1 > "$MJ_EC2_FIXTURE_CHILD/boot_id"`,
-	`remote_command=$(printf '%s' "$remote_command" | sed "s#/proc/sys/kernel/random/boot_id#$MJ_EC2_FIXTURE_CHILD/boot_id#g")`,
+	`[ -e "$fixture/boot_id" ] || echo boot-1 > "$fixture/boot_id"`,
+	`remote_command=$(printf '%s' "$remote_command" | sed "s#/proc/sys/kernel/random/boot_id#$fixture/boot_id#g")`,
 	`case "$remote_command" in`,
-	`*worker-binaries/.upload-*mkdir*|*mkdir*worker-binaries/.upload-*) if [ -e "$MJ_EC2_FIXTURE_CHILD/parallel-podman" ]; then touch "$HOME/worker-started"; tries=0; while [ ! -e "$HOME/pull-started" ]; do tries=$((tries+1)); [ "$tries" -lt 500 ] || exit 99; sleep 0.01; done; fi; exec sh -c "$remote_command" ;;`,
-	`*hel-mbx-stage*) if [ -e "$MJ_EC2_FIXTURE_CHILD/fail-mbx-upload" ]; then sh -c "$remote_command"; exit 1; fi; exec sh -c "$remote_command" ;;`,
-	`*'systemctl --no-block reboot'*) echo boot-2 > "$MJ_EC2_FIXTURE_CHILD/boot_id" ;;`,
+	`*worker-binaries/.upload-*mkdir*|*mkdir*worker-binaries/.upload-*) if [ -e "$fixture/parallel-podman" ]; then touch "$HOME/worker-started"; tries=0; while [ ! -e "$HOME/pull-started" ]; do tries=$((tries+1)); [ "$tries" -lt 500 ] || exit 99; sleep 0.01; done; fi; exec sh -c "$remote_command" ;;`,
+	`*hel-mbx-stage*) if [ -e "$fixture/fail-mbx-upload" ]; then sh -c "$remote_command"; exit 1; fi; exec sh -c "$remote_command" ;;`,
+	`*'systemctl --no-block reboot'*) echo boot-2 > "$fixture/boot_id" ;;`,
 	`*dmesg*) printf '6.18.56-126.188.amzn2023\nnitro_enclaves: CMA pool: 49152 MiB reserved\n' ;;`,
 	// `tune` pipes the sysctl script to `sudo bash -s`; capture it
 	// instead of running it on the test host.
-	`*'sudo bash -s'*) printf 'MJOLNIR-SSH-SESSION-STARTED\n'; cat > "$MJ_EC2_FIXTURE_CHILD/tune-script" ;;`,
+	`*'sudo bash -s'*) printf 'MJOLNIR-SSH-SESSION-STARTED\n'; cat > "$fixture/tune-script" ;;`,
 	"*'cat /proc/sys/fs/inotify/max_user_instances'*) printf 'fs.inotify.max_user_instances=8192\nkernel.keys.maxkeys=4096\n' ;;",
 	`*microvm*"'image' 'inspect'"*) exit 125 ;;`,
-	`*microvm*"'pull'"*) if [ -e "$MJ_EC2_FIXTURE_CHILD/parallel-pulls" ]; then marker=$(printf '%s' "$remote_command" | cksum | cut -d' ' -f1); mkdir -p "$HOME/pull-barrier"; touch "$HOME/pull-barrier/$marker"; tries=0; while [ "$(ls "$HOME/pull-barrier" | wc -l)" -lt 2 ]; do tries=$((tries+1)); [ "$tries" -lt 500 ] || exit 99; sleep 0.01; done; touch "$HOME/pull-barrier/$marker.done"; fi ;;`,
+	`*microvm*"'pull'"*) if [ -e "$fixture/parallel-pulls" ]; then marker=$(printf '%s' "$remote_command" | cksum | cut -d' ' -f1); mkdir -p "$HOME/pull-barrier"; touch "$HOME/pull-barrier/$marker"; tries=0; while [ "$(ls "$HOME/pull-barrier" | wc -l)" -lt 2 ]; do tries=$((tries+1)); [ "$tries" -lt 500 ] || exit 99; sleep 0.01; done; touch "$HOME/pull-barrier/$marker.done"; fi ;;`,
 	`*) exec sh -c "$remote_command" ;;`,
 	`esac`,
 )
+
+// ec2InstallPythonFake installs, under name in bin, a fake command written in
+// Python: program, saved beside it as <name>.py and run by this machine's
+// python3 under the name this machine gives the file. On Windows the fake
+// runs from Git's shell, which rewrites any argument of a native program that
+// looks like a POSIX path; MSYS2_ARG_CONV_EXCL keeps the arguments as given.
+func ec2InstallPythonFake(t *testing.T, bin, name, program string) {
+	t.Helper()
+	python, err := exec.LookPath("python3")
+	if err == nil {
+		python, err = filepath.Abs(python)
+	}
+	if err != nil {
+		t.Fatalf("the fake %s needs python3: %v", name, err)
+	}
+	source := filepath.Join(bin, name+".py")
+	if err := os.WriteFile(source, []byte(program), 0o666); err != nil {
+		t.Fatalf("write the fake %s: %v", name, err)
+	}
+	core.InstallScriptOnlyFake(bin, name, ec2ScriptLines(
+		`export MSYS2_ARG_CONV_EXCL='*'`,
+		"exec "+core.PosixQuote(python)+" "+core.PosixQuote(source)+` "$@"`,
+	))
+}
 
 // ec2WriteExecutable writes an executable fixture. The write and the close
 // happen with the fork lock held, so no process this test binary starts
@@ -141,15 +173,14 @@ func ec2FixtureOutput(t *testing.T, expectedWarning string) *core.ProcessOutput 
 	if err := os.Chmod(cachedMbx, 0o755); err != nil {
 		t.Fatalf("make the cached mbx executable: %v", err)
 	}
-	for _, fixture := range []struct{ name, body string }{
-		{"aws", ec2AWSFixture},
-		{"scp", ec2SCPFixture},
-		{"ssh", ec2SSHFixture},
-		{"podman", ec2PodmanFixture},
-		{"cloud-init", ec2ScriptLines("#!/bin/sh", `printf 'status: done\n'`)},
-	} {
-		ec2WriteExecutable(t, filepath.Join(bin, fixture.name), fixture.body)
-	}
+	// The code under test finds these on PATH, so each is a fake command
+	// (an executable launcher on Windows); the fake host's shell finds
+	// Podman and cloud-init on the same PATH.
+	ec2InstallPythonFake(t, bin, "aws", ec2AWSFixture)
+	ec2InstallPythonFake(t, bin, "podman", ec2PodmanFixture)
+	core.InstallScriptOnlyFake(bin, "scp", ec2SCPFixture)
+	core.InstallScriptOnlyFake(bin, "ssh", ec2SSHFixture)
+	core.InstallScriptOnlyFake(bin, "cloud-init", ec2ScriptLines(`printf 'status: done\n'`))
 	paths := []string{bin}
 	// The fake host must not find the developer's own mbx (for example
 	// in ~/.cargo/bin), which mj refuses to manage; CI has none.
