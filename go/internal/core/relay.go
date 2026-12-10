@@ -343,7 +343,10 @@ const (
 	// reviewed commit has landed on the remote default branch so the next
 	// review resets those chains and their declined findings.
 	RelayReviewLandingProtocol uint32 = 113
-	RelayProtocolVersion       uint32 = RelayReviewLandingProtocol
+	// RelaySyncRepositoryBorrowedProtocol: SyncRepository.borrowed carries
+	// the daemon's owns-environment decision per repository (#1873).
+	RelaySyncRepositoryBorrowedProtocol uint32 = 114
+	RelayProtocolVersion                uint32 = RelaySyncRepositoryBorrowedProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

@@ -726,6 +726,8 @@ func (l *delegationLoop) runJob(ctx context.Context, parent string, work job, de
 			core.SubagentToolActionCloseAgent,
 			// A temporary copy is safe to repeat after handoff.
 			core.SubagentToolActionFetch,
+			// A bounded remote read is safe to repeat after handoff.
+			core.SubagentToolActionReadRemote,
 			// Hydration and registration are idempotent and safe to repeat after handoff.
 			core.SubagentToolActionSubscribeGithub:
 		default:

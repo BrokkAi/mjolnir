@@ -1054,6 +1054,66 @@ func TestAnUnconfirmedCloseSaysItIsStillClosingRatherThanAccepted(t *testing.T) 
 	}
 }
 
+// A dry-run close parses and reaches the worker like any other close; a
+// non-boolean dry_run is refused before anything is sent. An unanswered
+// preview must not borrow the still_closing reply: a dry run never stops
+// the child, so wait-for-stop guidance would leave the parent waiting
+// forever. It answers dry_run_unanswered instead, on both the timeout
+// and the acknowledged-but-unanswered paths.
+func TestCloseDryRunArgumentsAreAcceptedAndValidated(t *testing.T) {
+	checkUnanswered := func(value any, isError bool) {
+		t.Helper()
+		if !isError {
+			t.Fatalf("an unanswered dry-run preview is a tool error: %v", value)
+		}
+		if subagentText(value, "status") != "dry_run_unanswered" || subagentValue(value, "closed") != false || subagentValue(value, "dry_run") != true || subagentText(value, "child_session_id") != "c1" {
+			t.Fatal(value)
+		}
+		note := subagentText(value, "note")
+		if !strings.Contains(note, "Nothing was changed") || !strings.Contains(note, "dry_run again") {
+			t.Fatalf("note = %q, want nothing-changed plus a safe retry", note)
+		}
+		if next := subagentText(value, "next_action"); strings.Contains(next, "stopping") || strings.Contains(next, "replacement") {
+			t.Fatalf("next_action %q carries wait-for-stop guidance for a dry run", next)
+		}
+	}
+
+	socket := subagentSocket(t)
+	// Fake worker: take the close and never confirm it.
+	subagentSilentWorker(t, socket)
+	value, isError, err := subagentCallWithBudget(socket, nil, core.SubagentMcpRoleParent,
+		`{"name":"close","arguments":{"child_session_id":"c1","dry_run":true}}`, ProgressSilent(50*time.Millisecond), 200*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkUnanswered(value, isError)
+
+	// Fake worker: acknowledge the preview without ever answering it.
+	ackSocket := subagentSocket(t)
+	listener := subagentListen(t, ackSocket)
+	worker := subagentServeOne(listener, func(conn net.Conn, reader *bufio.Reader, _ []byte) error {
+		if _, err := conn.Write([]byte(`{"accepted":true}` + "\n")); err != nil {
+			return err
+		}
+		_, _ = reader.Read(make([]byte, 1))
+		return nil
+	})
+	value, isError, err = subagentCallWithBudget(ackSocket, nil, core.SubagentMcpRoleParent,
+		`{"name":"close","arguments":{"child_session_id":"c1","dry_run":true}}`, ProgressSilent(50*time.Millisecond), 30*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkUnanswered(value, isError)
+	if err := <-worker; err != nil && err != io.EOF {
+		t.Fatal(err)
+	}
+
+	if _, _, err := subagentCallWithBudget(socket, nil, core.SubagentMcpRoleParent,
+		`{"name":"close","arguments":{"child_session_id":"c1","dry_run":"yes"}}`, ProgressSilent(50*time.Millisecond), 200*time.Millisecond); err == nil {
+		t.Fatal("a non-boolean dry_run was accepted")
+	}
+}
+
 // A close only answers once Mjolnir has confirmed it, so the confirmed
 // answer is the one a parent may act on. Nothing may manufacture an
 // "accepted" answer while the close is still outstanding.

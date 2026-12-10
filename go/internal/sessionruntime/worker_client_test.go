@@ -7340,6 +7340,92 @@ func TestFinalLiveSyncFailedRepositoryDoesNotPublish(t *testing.T) {
 	<-responder
 }
 
+// liveSyncBorrowedPeer is a worker from before protocol 114: it answers
+// every repository borrowed, as a managed-subagent worker did when the
+// launch marker alone decided (#1873).
+func liveSyncBorrowedPeer() sessiontypes.RelaySessionTarget {
+	script := `import json,sys
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req['request']['method']
+    if method == 'hello':
+        payload = {'type':'hello','data':{'negotiated':104,'relay_version':'old-worker','session_id':sys.argv[1]}}
+    elif method == 'prepare_sync':
+        repos = req['request']['params']['repositories']
+        assert [r['id'] for r in repos] == ['primary', 'secondary']
+        assert all('borrowed' not in r for r in repos)
+        git = [{'id':r['id'],'capture':{'type':'borrowed'}} for r in repos]
+        payload = {'type':'sync_prepared','data':{'prepare_id':'fixture','files':[],'worker_fields_ordinal':1,'git':git}}
+    elif method == 'release_sync':
+        payload = {'type':'sync_released'}
+    else:
+        raise RuntimeError(method)
+    print(json.dumps({'request_id':req['request_id'],'protocol_version':104,'result':'ok','payload':payload}),flush=True)
+`
+	return sessiontypes.RelaySessionTarget{
+		SessionID: SessionID,
+		Spec:      core.NewCommandSpec("python3", []string{"-u", "-c", script, SessionID}),
+	}
+}
+
+// Hard-won: #1873: an environment-owning sub-agent's final sync captured no repositories
+func TestFinalLiveSyncBorrowedRepositoryDoesNotPublish(t *testing.T) {
+	const child = "MJ_TEST_FINAL_SYNC_BORROWED_CAPTURE"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, "TestFinalLiveSyncBorrowedRepositoryDoesNotPublish", map[string]string{
+			child:         "1",
+			"MJ_INSTANCE": "final-sync-borrowed-capture",
+		})
+		return
+	}
+	ctx := context.Background()
+	writer := store.InstallIsolatedTestWriter()
+	defer func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Errorf("shutdown test writer: %v", err)
+		}
+	}()
+	session := store.CheckpointTestSession(SessionID)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	var slot core.ProjectMemorySyncSlot
+	guard, err := slot.Checkpoint(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Release()
+	var repositories []core.SyncRepository
+	for _, id := range []string{"primary", "secondary"} {
+		repositories = append(repositories, core.SyncRepository{ID: id, Checkout: id, Primary: id == "primary"})
+	}
+	projection := async.NewUnbounded[ProjectionRequest]()
+	responder := make(chan struct{})
+	go func() {
+		defer close(responder)
+		if request, ok := projection.Recv(ctx); ok {
+			request.Reply.Send(nil)
+		}
+	}()
+	peer := liveSyncBorrowedPeer()
+	_, err = runFinalLiveSync(ctx, &peer, guard, "final", SyncInputs{Repositories: repositories}, false, projection)
+	if err == nil {
+		t.Fatal("a borrowed repository capture published")
+	}
+	if !strings.Contains(err.Error(), "primary") || !strings.Contains(err.Error(), "borrowed") {
+		t.Fatalf("%v", err)
+	}
+	record, err := store.LoadPublishedGeneration(SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record != nil {
+		t.Fatalf("generation %d published", record.Generation)
+	}
+	projection.Close()
+	<-responder
+}
+
 // blobPeer is how a worker serving ReadTurnBlobs behaves: honestly, or lying.
 type blobPeer int
 
