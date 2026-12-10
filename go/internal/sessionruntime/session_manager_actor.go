@@ -405,11 +405,8 @@ func (evAborted) isActorEvent()       {}
 // sessionActor is the state one session's actor owns. Only its goroutine
 // reads or writes any of it.
 type sessionActor struct {
-	onSyncCompleted   func()
 	onTickFailed      func()
 	reconnectInterval time.Duration
-	pollInterval      time.Duration
-	quietPollInterval time.Duration
 	ctx               context.Context
 	target            sessiontypes.RelaySessionTarget
 	commands          *ActorCommandQueue
@@ -1159,7 +1156,7 @@ func (a *sessionActor) handleReturned(returned ReturnedConnection) {
 	// on demand, so the drain needs no special case.
 	a.connection = returned.Connection
 	a.failures = 0
-	a.schedule.after(a.pollDelay())
+	a.schedule.after(sessionSyncInterval)
 	// A returned lease is the point a lifecycle stops owning the worker:
 	// retry the repair such a lifecycle deferred. A repair that already ran
 	// on this connection needs no idempotent second admission RPC.
@@ -1268,7 +1265,7 @@ func (a *sessionActor) handleMemoryDone(taskErr error) {
 func (a *sessionActor) handleTick() (stop bool) {
 	// Every outcome below either replaces this deadline or keeps it, so no
 	// path leaves one that has already passed.
-	a.schedule.after(a.pollDelay())
+	a.schedule.after(sessionSyncInterval)
 	a.lifecycle.SetRetirementRequested(a.retirement.Borrow())
 	if a.lifecycle.ShouldStop() {
 		return true
@@ -1287,9 +1284,6 @@ func (a *sessionActor) handleTick() (stop bool) {
 	}
 	if tick.err == nil {
 		a.tickSucceeded(tick)
-		if a.onSyncCompleted != nil {
-			a.onSyncCompleted()
-		}
 		return false
 	}
 	stop = a.tickFailed(tick.err)
@@ -3035,13 +3029,6 @@ func (s *syncSchedule) noLaterThan(delay time.Duration) {
 	}
 }
 
-func (a *sessionActor) pollDelay() time.Duration {
-	if a.pollInterval != 0 {
-		return a.pollInterval
-	}
-	return sessionSyncInterval
-}
-
 // syncDelay is how long until the next sync of this connection.
 //
 // While the worker has work under way, its events stream in and the actor
@@ -3057,13 +3044,11 @@ func (a *sessionActor) pollDelay() time.Duration {
 func (a *sessionActor) syncDelay() time.Duration {
 	switch {
 	case a.connection == nil:
-		return a.pollDelay()
+		return sessionSyncInterval
 	case a.connection.FollowsClosely():
-		return a.pollDelay()
+		return sessionSyncInterval
 	case a.connection.WaitsForChanges():
 		return changeWaitSyncInterval
-	case a.quietPollInterval != 0:
-		return a.quietPollInterval
 	}
 	return quietSessionSyncInterval
 }

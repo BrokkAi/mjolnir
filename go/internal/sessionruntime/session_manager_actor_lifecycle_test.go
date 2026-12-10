@@ -64,7 +64,7 @@ func TestSuppressedRecoveryPreservesHelloBackoff(t *testing.T) {
 		},
 	}
 	var failures atomic.Int64
-	actor := smStartActorWithSyncObserver(t, target, 500*time.Millisecond, 0, 0, nil, func() { failures.Add(1) })
+	actor := smStartActorWithFailureObserver(t, target, 500*time.Millisecond, func() { failures.Add(1) })
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for {

@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -100,14 +99,10 @@ func smStartActor(t *testing.T, target sessiontypes.RelaySessionTarget) *smActor
 }
 
 func smStartActorWithReconnect(t *testing.T, target sessiontypes.RelaySessionTarget, interval time.Duration) *smActorChannels {
-	return smStartActorWithCadence(t, target, interval, 0, 0)
+	return smStartActorWithFailureObserver(t, target, interval, nil)
 }
 
-func smStartActorWithCadence(t *testing.T, target sessiontypes.RelaySessionTarget, interval, poll, quiet time.Duration) *smActorChannels {
-	return smStartActorWithSyncObserver(t, target, interval, poll, quiet, nil, nil)
-}
-
-func smStartActorWithSyncObserver(t *testing.T, target sessiontypes.RelaySessionTarget, interval, poll, quiet time.Duration, onSyncCompleted, onTickFailed func()) *smActorChannels {
+func smStartActorWithFailureObserver(t *testing.T, target sessiontypes.RelaySessionTarget, interval time.Duration, onTickFailed func()) *smActorChannels {
 	t.Helper()
 	commandsTx, commandsRx := async.NewMpsc[ActorCommand](4)
 	releases := async.NewUnbounded[ReturnedConnection]()
@@ -122,11 +117,8 @@ func smStartActorWithSyncObserver(t *testing.T, target sessiontypes.RelaySession
 		defer close(done)
 		queue := NewActorCommandQueue(commandsRx, target.SessionID)
 		actor := newSessionActor(ctx, target, queue, releases, retirementRx, viewTx, updatesTx, recoveryRx)
-		actor.onSyncCompleted = onSyncCompleted
 		actor.onTickFailed = onTickFailed
 		actor.reconnectInterval = interval
-		actor.pollInterval = poll
-		actor.quietPollInterval = quiet
 		defer queue.Close()
 		defer updatesTx.Release()
 		actor.run()
@@ -701,8 +693,7 @@ func TestAQuietSessionStopsPollingItsWorkerUntilWorkIsInFlight(t *testing.T) {
 	relayRoot := t.TempDir()
 	target := LeasedRelayTarget(relayRoot)
 	target.Spec.Env[core.RelaySessionConfigured] = "1"
-	var completed atomic.Int64
-	actor := smStartActorWithSyncObserver(t, target, 0, 37500*time.Microsecond, 500*time.Millisecond, func() { completed.Add(1) }, nil)
+	actor := smStartActor(t, target)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	views := actor.view
@@ -716,17 +707,11 @@ func TestAQuietSessionStopsPollingItsWorkerUntilWorkIsInFlight(t *testing.T) {
 
 	// The delegation connection reads the queue and acknowledges that read as
 	// it connects; count what the quiet session costs after that.
-	time.Sleep(250 * time.Millisecond)
-	beforeSyncs := completed.Load()
+	time.Sleep(time.Second)
 	before := smRelayRequestsLogged(relayRoot)
-	time.Sleep(750 * time.Millisecond)
-	idle := smRelayRequestsLogged(relayRoot) - before
-	idleSyncs := completed.Load() - beforeSyncs
-	// The window can straddle two 500 ms ticks, and may include one
-	// extra sync on a delegation update. A sync in flight at either edge
-	// can contribute requests without yet incrementing the counter.
-	if idleSyncs > 3 || idle > int(6*(idleSyncs+2)) {
-		t.Fatalf("a quiet session made %d requests and completed %d syncs in 750 ms", idle, idleSyncs)
+	time.Sleep(3 * time.Second)
+	if idle := smRelayRequestsLogged(relayRoot) - before; idle > 6 {
+		t.Fatalf("a quiet session made %d relay requests in 3 s; it should make at most one sync", idle)
 	}
 
 	response := smSubmit(t, actor.commands, smPrompt("hello"))
@@ -741,15 +726,12 @@ func TestAQuietSessionStopsPollingItsWorkerUntilWorkIsInFlight(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("an accepted prompt with no harness to run it is work in flight: %v", err)
 	}
-	beforeSyncs = completed.Load()
 	before = smRelayRequestsLogged(relayRoot)
-	// Thirty-two fast intervals leave ample room for slow scheduling while
-	// still distinguishing the 500 ms quiet cadence from active polling.
-	time.Sleep(1200 * time.Millisecond)
-	working := smRelayRequestsLogged(relayRoot) - before
-	workingSyncs := completed.Load() - beforeSyncs
-	if workingSyncs < 8 || working < 12 {
-		t.Fatalf("a session with work in flight made %d requests and completed %d syncs in 1200 ms", working, workingSyncs)
+	// Measure over three intervals' worth of a loaded runner: one late tick
+	// must not look like the cadence stayed slow.
+	time.Sleep(3 * time.Second)
+	if working := smRelayRequestsLogged(relayRoot) - before; working < 30 {
+		t.Fatalf("a session with work in flight made only %d relay requests in 3 s", working)
 	}
 }
 
