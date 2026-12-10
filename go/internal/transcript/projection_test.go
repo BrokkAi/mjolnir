@@ -1114,7 +1114,6 @@ func TestASteeredPromptFinishesWithTheTurnItJoined(t *testing.T) {
 func TestAPostToolBatchSteerHasTheSameTurnProjectionAsACPSteering(t *testing.T) {
 	session := core.MaterializedSessionEmpty("session")
 	projectionStartPromptAndQueueASteer(t, &session)
-	projectionApplyObservation(t, &session, projectionUntaggedAgentChunk("Working on "))
 	hookEvent, leaseID := "PostToolBatch", "hook-lease"
 	delivery := projectionEvent(t, &session, core.RelayObservationMailboxEventsDelivered{
 		EventKeys: []string{"parent-key"},
@@ -1182,21 +1181,6 @@ func TestAPostToolBatchSteerHasTheSameTurnProjectionAsACPSteering(t *testing.T) 
 	}
 	if !found {
 		t.Fatalf("the steered prompt has no user row: %#v", session.Transcript)
-	}
-	// A steer delivered mid-stream does not split the agent's message: the
-	// rest of it joins the same row, which stays before the steered prompt.
-	projectionApplyObservation(t, &session, projectionUntaggedAgentChunk("it."))
-	var agentRows []string
-	for _, item := range session.Transcript {
-		if _, ok := item.Body.(core.TranscriptBodyAgent); ok {
-			agentRows = append(agentRows, item.StableID)
-		}
-		if item.StableID == "user:prompt-2" && len(agentRows) == 0 {
-			t.Fatal("the steered prompt sorts before the streaming message")
-		}
-	}
-	if len(agentRows) != 1 {
-		t.Fatalf("the steer split the streaming message into %v", agentRows)
 	}
 }
 

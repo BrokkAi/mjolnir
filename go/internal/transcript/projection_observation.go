@@ -189,6 +189,7 @@ func projectSteeredPrompt(
 		SteeredInto:       steeredInto,
 	}
 	mutation.ActiveTurn = &turn
+	closeStreams(index, mutation, event.RecordedAtMs)
 	content, err := queuedContentRaw(entry.Content)
 	if err != nil {
 		return err
