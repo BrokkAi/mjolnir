@@ -664,7 +664,7 @@ func TestBrokenDelegationTransportPreservesWorkerControlAndIdleReservation(t *te
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	reserved, err := connection.ReserveIdle(ctx, "idle-despite-delegation-failure")
+	reserved, err := connection.ReserveIdle(ctx, "idle-despite-delegation-failure", false)
 	if err != nil || !reserved {
 		t.Fatalf("delegation failures must not block the worker's atomic idle reservation: %v %v", reserved, err)
 	}

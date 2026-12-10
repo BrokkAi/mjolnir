@@ -49,6 +49,17 @@ func (d *DashboardState) beginSettingsSection(section string, entry *string) {
 	d.takeSetupSubagentChoices()
 }
 
+// beginAddMachine opens Settings on Machines with the prompt for a new
+// machine's SSH destination already up: the one step every Add machine
+// control leads to, wherever it sits.
+func (d *DashboardState) beginAddMachine() {
+	d.beginSettingsSection("machines", nil)
+	if dialog := setupDialogMut(d.mode); dialog != nil {
+		dialog.add()
+		dialog.prepare()
+	}
+}
+
 // beginStagedSettings opens Settings on the page of the first edit with
 // every edit staged in the draft, unsaved. An open Settings keeps its other
 // unsaved edits and takes these as well. Nothing changes when any edit does
@@ -790,7 +801,18 @@ func (d *DashboardState) applySetupInteraction(dialog *SetupDialog, interaction 
 			chat.TextFieldApply(editor.input.text(), edit.Edit)
 		}
 	case activates(SetupControlField, SetupControlApply):
-		dialog.notice = setupErrorNotice(dialog.applyEditor())
+		addingMachine := dialog.editor != nil && dialog.editor.adding && slices.Equal(dialog.editor.path, []string{"machines"})
+		err := dialog.applyEditor()
+		dialog.notice = setupErrorNotice(err)
+		// A machine just added is asked at once what it can run: that it
+		// answers is the first thing its page should say.
+		if machineID, ok := dialog.machinePage(); ok && addingMachine && err == nil {
+			action = dialog.beginMachineCheck(machineID)
+		}
+	case activates(SetupControlCheckMachine):
+		if machineID, ok := dialog.machinePage(); ok {
+			action = dialog.beginMachineCheck(machineID)
+		}
 	case activates(SetupControlManagedSetup):
 		dialog.beginManagedSetup()
 	case activates(SetupControlManagedContinue) && dialog.managedSetup != nil:

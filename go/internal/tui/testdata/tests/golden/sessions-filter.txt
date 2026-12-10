@@ -30,7 +30,7 @@
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -72,7 +72,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -115,7 +115,7 @@ click=(6,3); action=None; filter retained=true
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -158,7 +158,7 @@ click=(19,3); action=None; filter retained=true
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -201,7 +201,7 @@ chip=(21,3) glyph='×'; action=None; filter active=false
 |                                      ||Press Tab for Sessions, then Enter on the one to open.                        |
 |                                      |+------------------------------------------------------------------------------+
 |                                      |+ Targets v ------------------------------------------------------------ -   = +
-|                                      ||  Host / fleet  Targets  CPU  RAM                                             |
+|                                      ||  Host / fleet  Targets  CPU  RAM                                 Add machine |
 |                                      |+------------------------------------------------------------------------------+
 |                                      |+ Profiles v (not refreshed)-------------------------------------------- -   = +
 |                                      ||ANTHROPIC                                                                     |
@@ -243,7 +243,7 @@ Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c 
 |                                      ||Press Tab for Sessions, then Enter on the one to open.                        |
 |                                      |+------------------------------------------------------------------------------+
 |                                      |+ Targets v ------------------------------------------------------------ -   = +
-|                                      ||  Host / fleet  Targets  CPU  RAM                                             |
+|                                      ||  Host / fleet  Targets  CPU  RAM                                 Add machine |
 |                                      |+------------------------------------------------------------------------------+
 |                                      |+ Profiles v (not refreshed)-------------------------------------------- -   = +
 |                                      ||ANTHROPIC                                                                     |
@@ -286,7 +286,7 @@ click=(6,3); action=None; filter retained=true
 |                                      ||Press Tab for Sessions, then Enter on the one to open.                        |
 |                                      |+------------------------------------------------------------------------------+
 |                                      |+ Targets v ------------------------------------------------------------ -   = +
-|                                      ||  Host / fleet  Targets  CPU  RAM                                             |
+|                                      ||  Host / fleet  Targets  CPU  RAM                                 Add machine |
 |                                      |+------------------------------------------------------------------------------+
 |                                      |+ Profiles v (not refreshed)-------------------------------------------- -   = +
 |                                      ||ANTHROPIC                                                                     |
@@ -329,7 +329,7 @@ click=(19,3); action=None; filter retained=true
 |                                      ||Press Tab for Sessions, then Enter on the one to open.                        |
 |                                      |+------------------------------------------------------------------------------+
 |                                      |+ Targets v ------------------------------------------------------------ -   = +
-|                                      ||  Host / fleet  Targets  CPU  RAM                                             |
+|                                      ||  Host / fleet  Targets  CPU  RAM                                 Add machine |
 |                                      |+------------------------------------------------------------------------------+
 |                                      |+ Profiles v (not refreshed)-------------------------------------------- -   = +
 |                                      ||ANTHROPIC                                                                     |
@@ -372,7 +372,7 @@ chip=(21,3) glyph='x'; action=None; filter active=false
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -415,7 +415,7 @@ Sessions action row: "│ Create   Open   Filter: ___________________│"; filte
 │                                      ││Press Tab for Sessions, then Enter on │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU  RAM                                             │
+│  Host / fleet  Targets  CPU  RAM                                 Add machine │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                                     │
@@ -458,7 +458,7 @@ Sessions action row: "│ Create   Open   Filter: _____________│"; filter acti
 │                  ││Press Tab for Sessions, then Enter on the one to open.                                                                │
 │                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                  │╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                  ││  Host / fleet  Targets  CPU  RAM                                                                                     │
+│                  ││  Host / fleet  Targets  CPU  RAM                                                                         Add machine │
 │                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                  │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                  ││ANTHROPIC                                                                                                             │
@@ -502,7 +502,7 @@ click Filter input: None; editing: true
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -545,7 +545,7 @@ query/cursor: ("nomatch", 7); hidden sessions: 0; row: "│ Create   Open   Filt
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -588,7 +588,7 @@ filter active: false
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -630,7 +630,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                            ││Press ctrl+b c to create a session or ctrl+b g to find one.                                 │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -672,7 +672,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                      ││Press ctrl+b c to create a session or │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU  RAM                                             │
+│  Host / fleet  Targets  CPU  RAM                                 Add machine │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                                     │
@@ -714,7 +714,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                            ││Press ctrl+b c to create a session or ctrl+b g to find one.                                 │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -756,7 +756,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                            ││Press ctrl+b c to create a session or ctrl+b g to find one.                                 │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -798,7 +798,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                            ││Press ctrl+b c to create a session or ctrl+b g to find one.                                 │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -840,7 +840,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                            ││Press ctrl+b c to create a session or ctrl+b g to find one.                                 │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -882,7 +882,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                            ││Press ctrl+b c to create a session or ctrl+b g to find one.                                 │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -924,7 +924,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                  ││Press ctrl+b c to create a session or ctrl+b g to find one.                                                           │
 │                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                  │╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                  ││  Host / fleet  Targets  CPU  RAM                                                                                     │
+│                  ││  Host / fleet  Targets  CPU  RAM                                                                         Add machine │
 │                  │╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                  │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                  ││ANTHROPIC                                                                                                             │
@@ -938,14 +938,15 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Workspaces ──────╮╭ Conversation ───────────────────────────────────────────────────────────────────────────────────────────── 1 waiting ╮
 │ default ▾      ≡ ││                                                                                                                      │
 ╰──────────────────╯│                                                                                                                      │
-╭ S ·  × ▁   ▄   □ ╮│                                                                                                                      │
+╭ S ·  ×                                                                                                                                   │
 │New Open                                                                                                                                  │
-│? Syncin                                                                                                                                  │
-│? Priori  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
-│No sessi  │                                                                                                                   │           │
-│· Esc cl  │  Live · 1   Suspended · 0   Import · 0   Archived · 0                                                             │           │
-│filter    │                                                                                                                   │           │
-│          │ Search: needle                                                                                                    │           │
+│? Syncin  ╭ × Sessions ───────────────────────────────────────────────────────────────────────────────────────────────────────╮           │
+│? Priori  │                                                                                                                   │           │
+│No sessi  │  Live · 1   Suspended · 0   Import · 0   Archived · 0                                                             │           │
+│· Esc cl  │                                                                                                                   │           │
+│filter    │ Search: needle                                                                                                    │           │
+│          │                                                                                                                   │           │
+│          │ ☐ User messages only                                                                                              │           │
 │          │                                                                                                                   │           │
 │          │ ╭ 1 match · ? Syncing session index… ───────────────────────────────────────────────────────────────────────────╮ │           │
 │          │ │  WORKSPACE                 LAST ACTIVE     SESSION                                                            │ │           │
@@ -959,19 +960,18 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │          │ ╭ Transcript · no hits ─────────────────────────────────────────────────────────────────────────────────────────╮ │           │
 │          │ │Loading the matching passages…                                                                                 │ │           │
 │          │ │                                                                                                               │ │           │
-│          │ │                                                                                                               │ │           │
 │          │ │                                                                                                               │ │  ─────────╯
 │          │ │                                                                                                               │ │  ─────────╮
+│          │ │                                                                                                               │ │           │
 │          │ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ │           │
-│          │                                                                                                                   │           │
 │          │                                                                                                                   │  ─────────╯
-│          │                                         hel · Publication status unknown                                          │  ── ▁   ▄ ╮
-│          │                                                                                                                   │           │
-│          │   Cancel     Open                                                                                                 │  ─────────╯
-│          ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  ── ▁   ▄ ╮
+│          │                                                                                                                   │  ── ▁   ▄ ╮
+│          │                                         hel · Publication status unknown                                          │   machine │
+│          │                                                                                                                   │  ─────────╯
+│          │   Cancel     Open                                                                                                 │  ── ▁   ▄ ╮
+│          ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯           │
 │                                                                                                                                          │
 │                                                                                                                                          │
-│                  ││OPENAI                                                                                                                │
 │                  ││ + 2 refreshing…                                                                                                      │
 ╰──────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · o next (?1) · b panes · q detach · : / ? palette
@@ -1008,7 +1008,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                  ││Press  │                                                                                  │                           │
 │                  │╰─────  │                                                                                  │  ─────────────────────────╯
 │                  │╭ Targ  │   Cancel     Next                                                                │  ────────────────── ▁   ▄ ╮
-│                  ││  Hos  ╰──────────────────────────────────────────────────────────────────────────────────╯                           │
+│                  ││  Hos  ╰──────────────────────────────────────────────────────────────────────────────────╯               Add machine │
 │                  │╰─────                                                                                        ─────────────────────────╯
 │                  │╭ Prof                                                                                        ────────────────── ▁   ▄ ╮
 │                  ││ANTHROPIC                                                                                                             │
@@ -1051,7 +1051,7 @@ single bare target preflight preserves matched workspace: elsewhere
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -1094,7 +1094,7 @@ input/cursor: "alpha beta gamma"@15
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -1137,7 +1137,7 @@ input/cursor: "alpha beta gamma"@16
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -1180,7 +1180,7 @@ input/cursor: "alpha beta gamma"@0
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -1223,7 +1223,7 @@ input/cursor: "alpha beta gamma"@16
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -1266,7 +1266,7 @@ input/cursor: "alpha beta gamma"@0
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -1309,7 +1309,7 @@ input/cursor: "alpha beta gamma"@16
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -1352,7 +1352,7 @@ input/cursor: "alpha beta gamma"@15
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -1395,7 +1395,7 @@ input/cursor: "alpha beta gamma"@16
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -1438,7 +1438,7 @@ input/cursor: "alpha beta gamma"@11
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -1481,7 +1481,7 @@ input/cursor: "alpha beta gamma"@6
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -1524,7 +1524,7 @@ input/cursor: "alpha beta gamma"@10
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -1567,7 +1567,7 @@ input/cursor: "alpha betagamma"@10
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -1610,7 +1610,7 @@ input/cursor: "alpha betgamma"@9
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -1653,7 +1653,7 @@ input/cursor: "alpha begamma"@8
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -1696,7 +1696,7 @@ input/cursor: "alpha gamma"@6
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -1739,7 +1739,7 @@ input/cursor: "alpha "@6
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -1782,7 +1782,7 @@ input/cursor: "alpha "@0
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -1825,7 +1825,7 @@ input/cursor: "xalpha "@1
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -1868,7 +1868,7 @@ input/cursor: "alpha "@0
 │                                            ││                                                                                            │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -1911,7 +1911,7 @@ query/cursor after Up: ("alpha ", 0)
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -1954,7 +1954,7 @@ editing after slash: true
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -1997,7 +1997,7 @@ query after Enter: ("q", 1); editing: false
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -2040,7 +2040,7 @@ editing after slash: true
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -2083,7 +2083,7 @@ filter active: false
 |                                            ||Press Tab for Sessions, then Enter on the one to open.                                      |
 |                                            |+--------------------------------------------------------------------------------------------+
 |                                            |+ Targets v -------------------------------------------------------------------------- -   = +
-|                                            ||  Host / fleet  Targets  CPU  RAM                                                           |
+|                                            ||  Host / fleet  Targets  CPU  RAM                                               Add machine |
 |                                            |+--------------------------------------------------------------------------------------------+
 |                                            |+ Profiles v (not refreshed)---------------------------------------------------------- -   = +
 |                                            ||ANTHROPIC                                                                                   |
@@ -2126,7 +2126,7 @@ filter row: "| Create   Open   Filter: q _________________|"; ASCII: true
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -2169,7 +2169,7 @@ hidden sessions: 0
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │

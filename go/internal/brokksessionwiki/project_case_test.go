@@ -1,9 +1,10 @@
 // Port of the tests in brokk-sessionwiki 0.34.30 tests/project_case.rs.
 //
-// On a case-insensitive filesystem (WSL's /mnt/<drive>, macOS by default) a
-// shell can `cd` into the same directory spelled `apo` or `APO`, and each tool
-// records what it was given. One project then split into case-variant rows: on
-// the machine this was found, 14 groups, one of them 23 + 514 sessions.
+// On a case-insensitive filesystem (NTFS, WSL's /mnt/<drive>, macOS by
+// default) a shell can `cd` into the same directory spelled `apo` or `APO`,
+// and each tool records what it was given. One project then split into
+// case-variant rows: on the machine this was found, 14 groups, one of them
+// 23 + 514 sessions.
 
 package brokksessionwiki
 
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -24,6 +26,24 @@ func caseInsensitive(t *testing.T, dir string) bool {
 	}
 	_, err := os.Stat(filepath.Join(dir, "caseprobe"))
 	return err == nil
+}
+
+// skipUnlessRespelled skips a test of the respelling on a case-sensitive
+// filesystem, where ProjectKey does none.
+func skipUnlessRespelled(t *testing.T, base string) {
+	t.Helper()
+	if !caseInsensitive(t, base) {
+		t.Skipf("%s is case-sensitive", base)
+	}
+}
+
+// recordedVariant is base/tail as a tool may record that directory: tail in
+// another case, `/` between components, and on Windows a lower-case drive
+// letter (`c:/Users/...`). Elsewhere base has no volume and `/` already
+// separates it, so the variant is base + "/" + tail.
+func recordedVariant(base, tail string) string {
+	volume := filepath.VolumeName(base)
+	return strings.ToLower(volume) + filepath.ToSlash(base[len(volume):]) + "/" + tail
 }
 
 // caseScratch is a canonical scratch directory. SESSIONWIKI_CASE_DIR lets a
@@ -51,11 +71,9 @@ func TestACaseVariantOfAnExistingDirectoryTakesItsOnDiskCase(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(base, "MyProject/APO"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if !caseInsensitive(t, base) {
-		t.Skipf("%s is case-sensitive", base)
-	}
-	variant := fmt.Sprintf("%s/myproject/apo", base)
-	if got, want := ProjectKey(variant), fmt.Sprintf("%s/MyProject/APO", base); got != want {
+	skipUnlessRespelled(t, base)
+	variant := recordedVariant(base, "myproject/apo")
+	if got, want := ProjectKey(variant), filepath.Join(base, "MyProject", "APO"); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
@@ -65,7 +83,8 @@ func TestAPathSpelledAsOnDiskOrMissingIsLeftAlone(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(base, "Exact"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	exact := fmt.Sprintf("%s/Exact", base)
+	// Spelled as on disk, which on Windows separates components with `\`.
+	exact := filepath.Join(base, "Exact")
 	if got := ProjectKey(exact); got != exact {
 		t.Fatalf("got %q, want %q", got, exact)
 	}
@@ -94,7 +113,7 @@ func TestTwoDirectoriesThatDifferOnlyInCaseAreNotMerged(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"Proj", "proj"} {
-		p := fmt.Sprintf("%s/%s", base, name)
+		p := filepath.Join(base, name)
 		if got := ProjectKey(p); got != p {
 			t.Fatalf("got %q, want %q", got, p)
 		}
@@ -104,7 +123,7 @@ func TestTwoDirectoriesThatDifferOnlyInCaseAreNotMerged(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(base, "Only"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	other := fmt.Sprintf("%s/only", base)
+	other := filepath.Join(base, "only")
 	if got := ProjectKey(other); got != other {
 		t.Fatalf("got %q, want %q", got, other)
 	}
@@ -117,24 +136,25 @@ func TestOpeningAnIndexRespellsVariantsRecordedBeforeTheFix(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(base, "MyProject/APO"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if !caseInsensitive(t, base) {
-		t.Skipf("%s is case-sensitive", base)
-	}
+	skipUnlessRespelled(t, base)
 	t.Setenv("SESSIONWIKI_DATA", t.TempDir())
 	conn, err := Open()
 	if err != nil {
 		t.Fatal(err)
 	}
-	real := fmt.Sprintf("%s/MyProject/APO", base)
-	variant := fmt.Sprintf("%s/myproject/apo", base)
+	real := filepath.Join(base, "MyProject", "APO")
+	variant := recordedVariant(base, "myproject/apo")
 	for _, row := range [][2]string{{"a", real}, {"b", variant}, {"c", variant}} {
 		mustExec(t, conn,
 			`INSERT INTO files(path, mtime, size, session_id, tool, project, title, started, msg_count, kind)
              VALUES (?1, 0, 0, ?2, 'codex', ?3, ?2, '2026-09-01T00:00:00+00:00', 1, 'main')`,
 			fmt.Sprintf("/store/%s.jsonl", row[0]), row[0], row[1])
 	}
-	// As an index written by an older version: never respelled.
-	mustExec(t, conn, "DELETE FROM meta WHERE key = 'project_case_upto'")
+	// As an index written by an older version: its rows were checked under
+	// the mark of the rule that left Windows paths as recorded, never by
+	// this one.
+	mustExec(t, conn, "DELETE FROM meta WHERE key = 'project_spelling_upto'")
+	mustExec(t, conn, "INSERT OR REPLACE INTO meta(key, value) SELECT 'project_case_upto', max(rowid) FROM files")
 	conn.Close()
 
 	conn, err = Open()
@@ -166,9 +186,7 @@ func TestAVariantWrittenAfterThePassIsRespelledOnTheNextOpen(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(base, "MyProject/APO"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if !caseInsensitive(t, base) {
-		t.Skipf("%s is case-sensitive", base)
-	}
+	skipUnlessRespelled(t, base)
 	t.Setenv("SESSIONWIKI_DATA", t.TempDir())
 	// The first open checks an existing row and records how far it got.
 	conn, err := Open()
@@ -184,8 +202,8 @@ func TestAVariantWrittenAfterThePassIsRespelledOnTheNextOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	again.Close()
-	real := fmt.Sprintf("%s/MyProject/APO", base)
-	variant := fmt.Sprintf("%s/myproject/apo", base)
+	real := filepath.Join(base, "MyProject", "APO")
+	variant := recordedVariant(base, "myproject/apo")
 	conn, err = Open()
 	if err != nil {
 		t.Fatal(err)

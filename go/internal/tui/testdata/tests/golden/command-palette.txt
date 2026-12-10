@@ -1,7 +1,7 @@
 === prefix+? alias (120x40) ===
 ╭ Workspaces ──                                                                                          ──────────────╮
 │ default                                                                                                              │
-╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 49 commands ╮                │
+╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 50 commands ╮                │
 ╭ Sessions ────  │Search commands…                                                                    │                │
 │ Create   Open  │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
 │○ Priority      │› Suspend session…                                                  ctrl+b shift+x ▐│                │
@@ -30,10 +30,10 @@
 │                │  Previous pane                                                   ctrl+b shift+tab ││                │
 │                │  Pane size                                                         ctrl+b shift+z ││  ──────────────╯
 │                │  Pane preset                                                             ctrl+b b ││  ─────── ▁   ▄ ╮
-│                │  Settings  ────────────────────────────────────────────────────────────────────── ││                │
+│                │  Settings  ────────────────────────────────────────────────────────────────────── ││    Add machine │
 │                │  Manage agent profiles                                                            ││  ──────────────╯
-│                │  Manage machines                                                                  ││  ─────── ▁   ▄ ╮
-│                │  Manage runtimes                                                                   │                │
+│                │  Add machine                                                                      ││  ─────── ▁   ▄ ╮
+│                │  Manage machines                                                                   │                │
 │                │Save a recovery copy and release the environment. Resume this session later.        │                │
 │                │  Run                                                                               │                │
 │                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
@@ -42,7 +42,7 @@ Enter open · /                                                                 
 === prefix+: alias (120x40) ===
 ╭ Workspaces ──                                                                                          ──────────────╮
 │ default                                                                                                              │
-╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 49 commands ╮                │
+╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 50 commands ╮                │
 ╭ Sessions ────  │Search commands…                                                                    │                │
 │ Create   Open  │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
 │○ Priority      │› Suspend session…                                                  ctrl+b shift+x ▐│                │
@@ -71,10 +71,10 @@ Enter open · /                                                                 
 │                │  Previous pane                                                   ctrl+b shift+tab ││                │
 │                │  Pane size                                                         ctrl+b shift+z ││  ──────────────╯
 │                │  Pane preset                                                             ctrl+b b ││  ─────── ▁   ▄ ╮
-│                │  Settings  ────────────────────────────────────────────────────────────────────── ││                │
+│                │  Settings  ────────────────────────────────────────────────────────────────────── ││    Add machine │
 │                │  Manage agent profiles                                                            ││  ──────────────╯
-│                │  Manage machines                                                                  ││  ─────── ▁   ▄ ╮
-│                │  Manage runtimes                                                                   │                │
+│                │  Add machine                                                                      ││  ─────── ▁   ▄ ╮
+│                │  Manage machines                                                                   │                │
 │                │Save a recovery copy and release the environment. Resume this session later.        │                │
 │                │  Run                                                                               │                │
 │                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
@@ -101,7 +101,7 @@ Enter open · /                                                                 
 │                                      ││                                                                              │
 │                                                                                                                      │
 │                                                                                                                      │
-│                ╭ × ✦ Commands ───────────────────────────────────────────────────────── 49 commands ╮                │
+│                ╭ × ✦ Commands ───────────────────────────────────────────────────────── 50 commands ╮                │
 │                │Search commands…                                                                    │                │
 │                │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
 │                │› Suspend session…                                                  ctrl+b shift+x  │                │
@@ -132,6 +132,7 @@ Enter open · /                                                                 
 │                │  Pane preset                                                             ctrl+b b  │                │
 │                │  Settings  ──────────────────────────────────────────────────────────────────────  │                │
 │                │  Manage agent profiles                                                             │                │
+│                │  Add machine                                                                       │                │
 │                │  Manage machines                                                                   │                │
 │                │  Manage runtimes                                                                   │                │
 │                │  Open settings                                                           ctrl+b s  │                │
@@ -165,14 +166,13 @@ Enter open · /                                                                 
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
-│                                      ││                                                                              │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ No conversation open ────────────────────────────────────────────────────────╮
 │                                      ││No conversation open.                                                         │
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -197,7 +197,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                      ││                                                                              │
 │                                                                                                                      │
 │                                                                                                                      │
-│                ╭ × ✦ Commands ───────────────────────────────────────────────────────── 49 commands ╮                │
+│                ╭ × ✦ Commands ───────────────────────────────────────────────────────── 50 commands ╮                │
 │                │Search commands…                                                                    │                │
 │                │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
 │                │› Suspend session…                                                  ctrl+b shift+x  │                │
@@ -228,6 +228,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                │  Pane preset                                                             ctrl+b b  │                │
 │                │  Settings  ──────────────────────────────────────────────────────────────────────  │                │
 │                │  Manage agent profiles                                                             │                │
+│                │  Add machine                                                                       │                │
 │                │  Manage machines                                                                   │                │
 │                │  Manage runtimes                                                                   │                │
 │                │  Open settings                                                           ctrl+b s  │                │
@@ -256,14 +257,13 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                │Save a recovery copy and release the environment. Resume this session later.        │                │
 │                │  Run                                                                               │                │
 │                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
-│                                                                                                                      │
 │                                                                                                        ──────────────╯
-│                                      │╭ No conversation open ────────────────────────────────────────────────────────╮
+│                                                                                                        ──────────────╮
 │                                      ││No conversation open.                                                         │
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -308,7 +308,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -340,12 +340,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                │unread marker                                                                       │                │
 │                │  Sessions pane  ─────────────────────────────────────────────────────────────────  │                │
 │                │› Mark all read                                                           ctrl+b a  │                │
-│                │Clear the unread marker on every session in this workspace at once; questions, failu│                │
+│                │Clear the unread marker on every session in this workspace at once; questions,      │                │
+│                │failures, and unreachable sessions stay flagged.                                    │                │
 │                │  Run                                                                               │                │
 │                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
 │                                                                                                                      │
 │                                                                                                                      │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ No conversation open ────────────────────────────────────────────────────────╮
@@ -353,7 +353,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -384,7 +384,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                                                                                                      │
 │                                                                                                        ──────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -417,7 +417,7 @@ mode after selecting Open settings: "Setup"
 │           │   Session History                 Keeps every session                                        │           │
 │           │   Web Access                      On · 127.0.0.1:3765                                        │  ─────────╯
 │           │                                                                                              │  ── ▁   ▄ ╮
-│           │   Display                                                                                    │           │
+│           │   Display                                                                                    │   machine │
 │           │   Interface                       Monochrome (NO_COLOR; configured: Midnight) · sidebar left │  ─────────╯
 │           │   Notifications                   Terminal                                                   │  ── ▁   ▄ ╮
 │           │   Advanced                        All off                                                    │           │
@@ -429,7 +429,7 @@ Enter open                                                                      
 === non-container session commands (120x44) ===
 ╭ Workspaces ──                                                                                          ──────────────╮
 │ default                                                                                                              │
-╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 46 commands ╮                │
+╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 47 commands ╮                │
 ╭ Sessions ────  │Search commands…                                                                    │                │
 │ Create   Open  │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
 │○ Priority      │› Restart agent                                                                    ▐│                │
@@ -457,15 +457,15 @@ Enter open                                                                      
 │                │  Pane preset                                                             ctrl+b b ││                │
 │                │  Settings  ────────────────────────────────────────────────────────────────────── ││                │
 │                │  Manage agent profiles                                                            ││  ──────────────╯
-│                │  Manage machines                                                                  ││  ──────────────╮
+│                │  Add machine                                                                      ││  ──────────────╮
+│                │  Manage machines                                                                  ││                │
 │                │  Manage runtimes                                                                  ││                │
-│                │  Open settings                                                           ctrl+b s ││                │
-│                │  Next spinner style                                                               ││  ──────────────╯
-│                │  Anywhere  ────────────────────────────────────────────────────────────────────── ││  ─────── ▁   ▄ ╮
-│                │  Show Priority                                                     ctrl+b shift+p ││                │
-│                │  Go AFK                                                                           ││  ──────────────╯
-│                │  Rename workspace…                                                 ctrl+b shift+w ││  ─────── ▁   ▄ ╮
-│                │  Delete workspace…                                                 ctrl+b shift+d  │                │
+│                │  Open settings                                                           ctrl+b s ││  ──────────────╯
+│                │  Next spinner style                                                               ││  ─────── ▁   ▄ ╮
+│                │  Anywhere  ────────────────────────────────────────────────────────────────────── ││    Add machine │
+│                │  Show Priority                                                     ctrl+b shift+p ││  ──────────────╯
+│                │  Go AFK                                                                           ││  ─────── ▁   ▄ ╮
+│                │  Rename workspace…                                                 ctrl+b shift+w  │                │
 │                │Restart the worker and harness inside the existing environment.                     │                │
 │                │  Run                                                                               │                │
 │                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
@@ -507,7 +507,7 @@ Enter open · /                                                                 
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -553,7 +553,7 @@ suspend action: SuspendPreflight { session_id: "session-1", request_id: 1 }
 │                                                                                                                      │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -601,7 +601,7 @@ command session id after Escape: Some("session-1")
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │

@@ -171,7 +171,9 @@ func TestMuseNativeSearchAndImportAgreeOnTheXdgRoot(t *testing.T) {
 		if resolved, err := brokksessionwiki.CanonicalizeAsRecorded(path); err == nil {
 			return resolved
 		}
-		return path
+		// A root that does not exist yet is compared as a path, whichever
+		// separators joined it.
+		return filepath.Clean(path)
 	}
 	if canonical(indexRoot) != canonical(importRoot) {
 		t.Errorf("native search and import must agree on Muse's XDG data directory on every OS: %q and %q", indexRoot, importRoot)
@@ -358,7 +360,7 @@ func TestNativeProfilesSearchAndReconcileOnlyTheirOwnHome(t *testing.T) {
 			}
 		}
 
-		rows, err := queryRowsFrom(connection, "remember", 100, map[string]struct{}{}, false,
+		rows, err := queryRowsFrom(connection, "remember", 100, map[string]struct{}{}, false, false,
 			newQueryVisibility(&topLevelSnapshot{}, mjimport.NewNativeScanCache()))
 		if err != nil {
 			t.Fatalf("query the rows: %v", err)

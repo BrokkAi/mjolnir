@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os/exec"
 
-	"github.com/charmbracelet/x/xpty"
 	"golang.org/x/sys/windows"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -19,22 +18,17 @@ import (
 // root's exit has to trigger.
 const loginConsoleClosesOnExit = true
 
-// startLoginTerminal opens a ConPTY and starts command on it.
+// startLoginTerminal starts command on a ConPTY.
 func startLoginTerminal(command *exec.Cmd, cols, rows uint16) (loginPty, *loginProcess, error) {
-	pty, err := xpty.NewConPty(loginTerminalSize(cols, rows))
+	pty, err := core.StartOnPTY(command, cols, rows)
 	if err != nil {
-		return nil, nil, err
-	}
-	if err := pty.Start(command); err != nil {
-		_ = pty.Close()
 		return nil, nil, err
 	}
 	return pty, &loginProcess{child: command, armed: true}, nil
 }
 
-// loginReadEnded: a closed ConPTY output pipe reads as the end of output.
 func loginReadEnded(err error) bool {
-	return errors.Is(err, windows.ERROR_BROKEN_PIPE)
+	return core.PTYReadEnded(err)
 }
 
 // loginKillGroup: Windows has no process group to kill; the child is killed

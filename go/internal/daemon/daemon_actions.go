@@ -6,14 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
-	"path/filepath"
 	"reflect"
-	"slices"
-	"strings"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/anvilclient"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -93,59 +88,6 @@ func isUpgradeHandoffRefusal(errorArg error) bool {
 	}
 	code, ok := refusal.Code()
 	return ok && code == core.HandoffRefusalCode
-}
-
-// Credential selection lives on the machine owning the profiles.
-func transcriptionAuth(config *core.Config, preferred string) (string, bool) {
-	return availableAuth(authPaths(config, preferred))
-}
-
-// Find candidate Codex subscription auth files, preferring the session's
-// current profile and then sorting all remaining profile IDs.
-func authPaths(config *core.Config, preferred string) []string {
-	var ids []string
-	for id, profile := range config.Profiles {
-		if profile.Kind == core.HarnessKindCodex {
-			ids = append(ids, id)
-		}
-	}
-	slices.SortFunc(ids, func(left, right string) int {
-		if leftOther, rightOther := left != preferred, right != preferred; leftOther != rightOther {
-			if leftOther {
-				return 1
-			}
-			return -1
-		}
-		return strings.Compare(left, right)
-	})
-	paths := make([]string, len(ids))
-	for i, id := range ids {
-		profile := config.Profiles[id]
-		paths[i] = filepath.Join(profile.Home, profile.Kind.CredentialFileName())
-	}
-	return paths
-}
-
-// Return the first auth file containing complete ChatGPT-subscription OAuth
-// tokens. API-key auth files are deliberately skipped.
-func availableAuth(paths []string) (string, bool) {
-	for _, path := range paths {
-		auth, err := anvilclient.ReadAuthDotJSONAt(path)
-		if err != nil {
-			slog.Warn("could not inspect Codex dictation credentials", "error", err.Error())
-			continue
-		}
-		if auth == nil || auth.Tokens == nil {
-			continue
-		}
-		tokens := auth.Tokens
-		if strings.TrimSpace(tokens.AccessToken) != "" &&
-			strings.TrimSpace(tokens.RefreshToken) != "" &&
-			strings.TrimSpace(tokens.AccountID) != "" {
-			return path, true
-		}
-	}
-	return "", false
 }
 
 func (r *RuntimeState) dismissNotification(ctx context.Context, sessionID string, target core.NotificationDismissal) (uint64, error) {

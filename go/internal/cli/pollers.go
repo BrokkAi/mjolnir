@@ -101,6 +101,16 @@ func applyWorkerPollUpdate(dashboard *tui.DashboardState, update daemonfeed.Work
 			update.SessionID[:min(len(update.SessionID), 8)],
 			failure.Message,
 		))
+	case failure != nil && failure.Kind == wiretypes.ViewErrorKindUnverifiedEvents:
+		// The worker answered; its events failed verification. A live
+		// poll fact like projection integrity, never persisted.
+		dashboard.MarkTranscriptUnavailable(update.SessionID)
+		dashboard.ClearSessionUnreachable(update.SessionID)
+		dashboard.SetNotice(fmt.Sprintf(
+			"Session %s: %s",
+			update.SessionID[:min(len(update.SessionID), 8)],
+			failure.Message,
+		))
 	case failure == nil:
 		dashboard.ReportSessionReachable(update.SessionID)
 	}

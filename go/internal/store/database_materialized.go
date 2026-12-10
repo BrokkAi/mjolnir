@@ -2785,6 +2785,8 @@ func installLiveSessionBaselineTo(path string, materialized *core.MaterializedSe
 		return false, err
 	}
 	defer tx.Rollback()
+	committed := false
+	defer trackTxMailboxTargets(tx)(&committed)
 	installed, err := installLiveSessionBaselineWith(tx, materialized, baseline, expectedGeneration)
 	if err != nil {
 		return false, err
@@ -2792,9 +2794,7 @@ func installLiveSessionBaselineTo(path string, materialized *core.MaterializedSe
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
-	if installed && len(materialized.PendingElicitations) != 0 {
-		NotifyMailboxOutboxChanged()
-	}
+	committed = true
 	return installed, nil
 }
 
@@ -2897,6 +2897,8 @@ type ProjectionPage struct {
 	inputRequiredEventFrontier uint64
 	operatorAwayEventFrontier  uint64
 	dirty                      bool
+	mailboxChanged             bool
+	reportChanged              bool
 	pending                    core.MaterializedSessionMutation
 	// pendingTranscript is keyed by stable id; Flush writes it in key order,
 	// as Rust's BTreeMap iterates.
@@ -2975,6 +2977,9 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 			sessionID, eventOrdinal, p.appliedDigest, previousEventDigest)
 	}
 
+	if len(mutation.MailboxDeliveries) > 0 || mutation.ClearMailbox {
+		p.mailboxChanged = true
+	}
 	for _, delivery := range mutation.MailboxDeliveries {
 		now := int64(0)
 		if mutation.LastActivityAtMs != nil {
@@ -3233,6 +3238,7 @@ func (p *ProjectionPage) Flush() error {
 		}
 	}
 	if p.pending.QueuedPrompts != nil {
+		p.reportChanged = true
 		if err := replaceMaterializedQueue(tx, sessionID, *p.pending.QueuedPrompts); err != nil {
 			return err
 		}
@@ -3251,6 +3257,9 @@ func (p *ProjectionPage) Flush() error {
 		if err := insertAPIEvent(tx, sessionID, pending.recordedAtMs, pending.event); err != nil {
 			return err
 		}
+	}
+	if len(p.pendingTurns) > 0 {
+		p.reportChanged = true
 	}
 	for i := range p.pendingTurns {
 		turn := &p.pendingTurns[i]
@@ -3372,6 +3381,8 @@ func applyProjectionPageWith[T any](connection *Connection, sessionID string, ex
 	// Rolling back on failure leaves the projection at the frontier the relay
 	// last saw acknowledged.
 	defer transaction.Rollback()
+	committed := false
+	defer trackTxMailboxTargets(transaction)(&committed)
 	page, err := loadProjectionPage(transaction, sessionID, expectedGeneration)
 	if err != nil {
 		return zero, err
@@ -3386,26 +3397,18 @@ func applyProjectionPageWith[T any](connection *Connection, sessionID string, ex
 	if err := commitProjectionPage(page); err != nil {
 		return zero, err
 	}
+	committed = true
+	if page.reportChanged && !page.mailboxChanged {
+		NotifyReportTargetChanged(page.sessionID)
+	}
 	return filled, nil
 }
 
 func commitProjectionPage(page *ProjectionPage) error {
-	questions := false
-	for _, pending := range page.pendingEvents {
-		switch event := pending.event.(type) {
-		case core.ApiEventDataInputRequired:
-			questions = questions || event.Request != nil
-		case core.ApiEventDataInputResolved:
-			questions = true
-		}
+	if page.mailboxChanged {
+		recordTxMailboxTarget(page.transaction, page.sessionID)
 	}
-	if err := page.transaction.Commit(); err != nil {
-		return err
-	}
-	if questions {
-		NotifyMailboxOutboxChanged()
-	}
-	return nil
+	return page.transaction.Commit()
 }
 
 func loadProjectionPage(transaction *sql.Tx, sessionID string, expectedGeneration uint64) (*ProjectionPage, error) {
@@ -3653,24 +3656,145 @@ type ChildReportView struct {
 	Handback          *core.SubagentHandback
 }
 
-func projectedTurns(connection Queryer, sessionID string) ([]core.MaterializedTurnOutcome, error) {
-	bodies, err := valuesQueryMap(connection,
-		"SELECT body FROM session_turn_usage WHERE session_id=?1 ORDER BY completed_ordinal DESC",
-		[]any{sessionID}, func(rows *sql.Rows) (string, error) {
-			var body string
-			err := rows.Scan(&body)
-			return body, err
-		})
+// projectedTurnSummary holds only fields used to select and classify a turn.
+// latestFull retains the decoded materialized_sessions.last_turn_outcome_json
+// row so choosing it avoids decoding it a second time.
+type projectedTurnSummary struct {
+	core.MaterializedTurnOutcome
+	latestFull *core.MaterializedTurnOutcome
+	usageKey   string
+}
+
+const projectedTurnQuery = `SELECT command_id,
+ CASE json_type(body, '$.raw_outcome.command_id') WHEN 'text' THEN json_extract(body, '$.raw_outcome.command_id') ELSE 1 END,
+ CASE COALESCE(json_type(body, '$.raw_outcome.accepted_ordinal'), 'null') WHEN 'integer' THEN json_extract(body, '$.raw_outcome.accepted_ordinal') WHEN 'null' THEN NULL ELSE 'invalid' END,
+ CASE COALESCE(json_type(body, '$.raw_outcome.turn_start_position'), 'null') WHEN 'integer' THEN json_extract(body, '$.raw_outcome.turn_start_position') WHEN 'null' THEN NULL ELSE 'invalid' END,
+ CASE json_type(body, '$.raw_outcome.completed_ordinal') WHEN 'integer' THEN json_extract(body, '$.raw_outcome.completed_ordinal') ELSE 'invalid' END,
+ CASE json_type(body, '$.raw_outcome.completed_at_ms') WHEN 'integer' THEN json_extract(body, '$.raw_outcome.completed_at_ms') ELSE 'invalid' END,
+ CASE json_type(body, '$.raw_outcome.outcome.kind') WHEN 'text' THEN json_extract(body, '$.raw_outcome.outcome.kind') ELSE 1 END,
+ CASE COALESCE(json_type(body, '$.raw_outcome.outcome.stop_reason'), 'null') WHEN 'text' THEN json_extract(body, '$.raw_outcome.outcome.stop_reason') WHEN 'null' THEN NULL ELSE 1 END,
+ CASE COALESCE(json_type(body, '$.raw_outcome.outcome.message'), 'null') WHEN 'text' THEN json_extract(body, '$.raw_outcome.outcome.message') WHEN 'null' THEN NULL ELSE 1 END,
+ CASE COALESCE(json_type(body, '$.raw_outcome.outcome.reason'), 'null') WHEN 'text' THEN json_extract(body, '$.raw_outcome.outcome.reason') WHEN 'null' THEN NULL ELSE 1 END,
+ json_type(body, '$.raw_outcome.diagnostic'),
+ CASE COALESCE(json_type(body, '$.raw_outcome.diagnostic.message'), 'null') WHEN 'text' THEN json_extract(body, '$.raw_outcome.diagnostic.message') WHEN 'null' THEN NULL ELSE 1 END
+FROM session_turn_usage
+WHERE session_id=?1
+ORDER BY completed_ordinal DESC`
+
+// summaryFromColumns returns false for unusual values so the original decoder
+// owns their interpretation and errors, including unsigned values above MaxInt64.
+func summaryFromColumns(v [11]any) (projectedTurnSummary, bool) {
+	var s projectedTurnSummary
+	id, ok := v[0].(string)
+	if !ok {
+		return s, false
+	}
+	s.CommandID = id
+	optionalOrdinal := func(value any, target **uint64) bool {
+		if value == nil {
+			return true
+		}
+		n, ok := value.(int64)
+		if !ok || n < 0 {
+			return false
+		}
+		u := uint64(n)
+		*target = &u
+		return true
+	}
+	if !optionalOrdinal(v[1], &s.AcceptedOrdinal) || !optionalOrdinal(v[2], &s.TurnStartPosition) {
+		return s, false
+	}
+	completed, ok := v[3].(int64)
+	if !ok || completed < 0 {
+		return s, false
+	}
+	s.CompletedOrdinal = uint64(completed)
+	if _, ok := v[4].(int64); !ok {
+		return s, false
+	}
+	kind, ok := v[5].(string)
+	if !ok {
+		return s, false
+	}
+	var reason *core.OutcomeReason
+	if v[8] != nil {
+		text, ok := v[8].(string)
+		if !ok {
+			return s, false
+		}
+		r := core.OutcomeReason(text)
+		reason = &r
+	}
+	switch kind {
+	case "completed":
+		stop, ok := v[6].(string)
+		if !ok {
+			return s, false
+		}
+		s.Outcome = core.TurnOutcomeKindCompleted{StopReason: stop}
+	case "rejected", "interrupted":
+		message, ok := v[7].(string)
+		if !ok {
+			return s, false
+		}
+		if kind == "rejected" {
+			s.Outcome = core.TurnOutcomeKindRejected{Message: message, Reason: reason}
+		} else {
+			s.Outcome = core.TurnOutcomeKindInterrupted{Message: message, Reason: reason}
+		}
+	default:
+		return s, false
+	}
+	if v[9] != nil && v[9] != "null" {
+		if v[9] != "object" {
+			return s, false
+		}
+		message, ok := v[10].(string)
+		if !ok {
+			return s, false
+		}
+		s.Diagnostic = &core.TurnDiagnostic{Message: message}
+	}
+	return s, true
+}
+
+func projectedTurnSummaries(connection Queryer, sessionID string) ([]projectedTurnSummary, error) {
+	// Keep the row key for the exceptional full-decoder path; the body is
+	// never copied into Go for normal historical rows.
+	rows, err := connection.Query(projectedTurnQuery, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	turns := make([]core.MaterializedTurnOutcome, 0, len(bodies))
-	for _, body := range bodies {
-		turn, err := deserializeTurnOutcome(body)
+	var turns []projectedTurnSummary
+	var fallbackIdx []int
+	for rows.Next() {
+		var key string
+		var v [11]any
+		if err := rows.Scan(&key, &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7], &v[8], &v[9], &v[10]); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		turn, ok := summaryFromColumns(v)
+		turn.usageKey = key
+		if !ok {
+			fallbackIdx = append(fallbackIdx, len(turns))
+		}
+		turns = append(turns, turn)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	for _, idx := range fallbackIdx {
+		var body string
+		if err := connection.QueryRow("SELECT body FROM session_turn_usage WHERE session_id=?1 AND command_id=?2", sessionID, turns[idx].usageKey).Scan(&body); err != nil {
+			return nil, err
+		}
+		full, err := deserializeTurnOutcome(body)
 		if err != nil {
 			return nil, err
 		}
-		turns = append(turns, turn)
+		turns[idx].MaterializedTurnOutcome = full
 	}
 	// A restored or seeded projection may contain its latest turn without a
 	// usage row. Its own latest turn precedes retained historical usage.
@@ -3680,11 +3804,12 @@ func projectedTurns(connection Queryer, sessionID string) ([]core.MaterializedTu
 		return nil, err
 	}
 	if latest != nil {
-		turn, err := deserializeTurnOutcome(*latest)
+		full, err := deserializeTurnOutcome(*latest)
 		if err != nil {
 			return nil, err
 		}
-		turns = slices.DeleteFunc(turns, func(existing core.MaterializedTurnOutcome) bool { return existing.CommandID == turn.CommandID })
+		turn := projectedTurnSummary{MaterializedTurnOutcome: full, latestFull: &full}
+		turns = slices.DeleteFunc(turns, func(existing projectedTurnSummary) bool { return existing.CommandID == turn.CommandID })
 		turns = slices.Insert(turns, 0, turn)
 	}
 	return turns, nil
@@ -3726,7 +3851,7 @@ func turnHandbacks(connection Queryer, sessionID string) (map[string]core.Subage
 // LoadProjectedMailboxDeliveries reads the delivery facts and their current
 // turn outcomes in one store snapshot.
 func LoadProjectedMailboxDeliveries(connection Queryer, sessionID string) ([]ProjectedMailboxDelivery, error) {
-	turns, err := projectedTurns(connection, sessionID)
+	turns, err := projectedTurnSummaries(connection, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -3737,7 +3862,7 @@ func LoadProjectedMailboxDeliveries(connection Queryer, sessionID string) ([]Pro
 	return loadProjectedMailboxDeliveriesFromParts(connection, sessionID, turns, reports)
 }
 
-func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID string, turns []core.MaterializedTurnOutcome, reports map[string]core.SubagentHandback) ([]ProjectedMailboxDelivery, error) {
+func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID string, turns []projectedTurnSummary, reports map[string]core.SubagentHandback) ([]ProjectedMailboxDelivery, error) {
 	var activeJSON *string
 	err := connection.QueryRow("SELECT active_turn_json FROM materialized_sessions WHERE session_id=?1", sessionID).Scan(&activeJSON)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -3767,7 +3892,7 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 	// turn the parent sees, and a later (older) entry says whether an
 	// interrupted or cancelled attempt preceded it.
 	type rootTurn struct {
-		turn                          *core.MaterializedTurnOutcome
+		turn                          *projectedTurnSummary
 		earlierInterruptedOrCancelled bool
 	}
 	turnsByRoot := map[string]*rootTurn{}
@@ -3803,7 +3928,7 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 	if err != nil {
 		return nil, err
 	}
-	unanswered := func(turn *core.MaterializedTurnOutcome) bool {
+	unanswered := func(turn *projectedTurnSummary) bool {
 		completed, ok := turn.Outcome.(core.TurnOutcomeKindCompleted)
 		return ok && completed.StopReason == core.PromptUnansweredStopReason
 	}
@@ -3890,39 +4015,78 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 		}
 	}
 	type outboxRow struct {
-		eventKey        string
-		eventJSON       string
-		accepted        bool
-		failure         *string
-		acceptedOrdinal *uint64
+		eventKey                                string
+		accepted                                bool
+		failure                                 *string
+		acceptedOrdinal                         *uint64
+		created, bodyType, senderType, senderID any
 	}
 	outboxRows, err := valuesQueryMap(connection,
-		"SELECT event_key,event_json,accepted_at IS NOT NULL,failure,accepted_ordinal FROM mailbox_outbox WHERE target_session_id=?1 ORDER BY event_key",
+		`SELECT event_key, accepted_at IS NOT NULL, failure, accepted_ordinal,
+		 CASE json_type(event_json, '$.created_at_ms') WHEN 'integer' THEN json_extract(event_json, '$.created_at_ms') ELSE 'invalid' END,
+		 CASE json_type(event_json, '$.body')
+		      WHEN 'object' THEN CASE json_type(event_json, '$.body.type') WHEN 'text' THEN json_extract(event_json, '$.body.type') ELSE 1 END
+		      ELSE CASE WHEN json_type(event_json, '$.body') IS NULL THEN NULL ELSE 1 END END,
+		 CASE json_type(event_json, '$.body.from.type') WHEN 'text' THEN json_extract(event_json, '$.body.from.type') END,
+		 CASE json_type(event_json, '$.body.from.id') WHEN 'text' THEN json_extract(event_json, '$.body.from.id') END
+		FROM mailbox_outbox WHERE target_session_id=?1`,
 		[]any{sessionID}, func(rows *sql.Rows) (outboxRow, error) {
 			var row outboxRow
-			err := rows.Scan(&row.eventKey, &row.eventJSON, &row.accepted, &row.failure, &row.acceptedOrdinal)
+			err := rows.Scan(&row.eventKey, &row.accepted, &row.failure, &row.acceptedOrdinal, &row.created, &row.bodyType, &row.senderType, &row.senderID)
 			return row, err
 		})
 	if err != nil {
 		return nil, err
 	}
 	for _, row := range outboxRows {
-		var event core.MailboxEvent
-		if err := json.Unmarshal([]byte(row.eventJSON), &event); err != nil {
-			return nil, err
+		created, valid := row.created.(int64)
+		valid = valid && created >= 0
+		bodyType, hasBody := row.bodyType.(string)
+		if !hasBody && row.bodyType != nil {
+			valid = false
 		}
+		fromParent := bodyType == "parent_message"
 		var senderSessionID *string
-		if body, ok := event.Body.(core.MailboxEventBodySessionMessage); ok && body.From.Type == core.SenderSession {
-			id := body.From.ID
-			senderSessionID = &id
+		if bodyType == "session_message" {
+			switch row.senderType {
+			case string(core.SenderSession):
+				id, ok := row.senderID.(string)
+				valid = valid && ok
+				if ok {
+					senderSessionID = &id
+				}
+			case string(core.SenderUser):
+			default:
+				valid = false
+			}
+		}
+		var createdAtMs uint64
+		if valid {
+			createdAtMs = uint64(created)
+		} else {
+			var body string
+			if err := connection.QueryRow("SELECT event_json FROM mailbox_outbox WHERE event_key=?1", row.eventKey).Scan(&body); err != nil {
+				return nil, err
+			}
+			var event core.MailboxEvent
+			if err := json.Unmarshal([]byte(body), &event); err != nil {
+				return nil, err
+			}
+			createdAtMs = event.CreatedAtMs
+			fromParent = event.IsParentMessage()
+			if body, ok := event.Body.(core.MailboxEventBodySessionMessage); ok && body.From.Type == core.SenderSession {
+				id := body.From.ID
+				senderSessionID = &id
+			} else {
+				senderSessionID = nil
+			}
 		}
 		if existing, ok := deliveries[row.eventKey]; ok {
-			createdAtMs := event.CreatedAtMs
 			existing.CreatedAtMs = &createdAtMs
 			if existing.SenderSessionID == nil {
 				existing.SenderSessionID = senderSessionID
 			}
-			existing.FromParent = existing.FromParent || event.IsParentMessage()
+			existing.FromParent = existing.FromParent || fromParent
 			if existing.AcceptedOrdinal == nil &&
 				existing.CarrierCommandID == nil &&
 				existing.Status == core.ProjectedMailboxStatusUnknown {
@@ -3949,12 +4113,11 @@ func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID strin
 		case row.accepted:
 			status = core.ProjectedMailboxStatusUnknown
 		}
-		createdAtMs := event.CreatedAtMs
 		deliveries[row.eventKey] = ProjectedMailboxDelivery{
 			EventKey:         row.eventKey,
 			CreatedAtMs:      &createdAtMs,
 			SenderSessionID:  senderSessionID,
-			FromParent:       event.IsParentMessage(),
+			FromParent:       fromParent,
 			DeliveryPath:     nil,
 			Status:           status,
 			CarrierCommandID: nil,
@@ -3994,14 +4157,14 @@ func LoadChildReportView(connection Queryer, sessionID string) (*ChildReportView
 	if err != nil {
 		return nil, err
 	}
-	turns, err := projectedTurns(connection, sessionID)
+	turns, err := projectedTurnSummaries(connection, sessionID)
 	if err != nil {
 		return nil, err
 	}
 	return loadChildReportViewFromParts(connection, sessionID, turns, reports)
 }
 
-func loadChildReportViewFromParts(connection Queryer, sessionID string, turns []core.MaterializedTurnOutcome, reports map[string]core.SubagentHandback) (*ChildReportView, error) {
+func loadChildReportViewFromParts(connection Queryer, sessionID string, turns []projectedTurnSummary, reports map[string]core.SubagentHandback) (*ChildReportView, error) {
 	var err error
 	for _, turn := range turns {
 		root := core.CarriedCommand(turn.CommandID)
@@ -4037,10 +4200,23 @@ func loadChildReportViewFromParts(connection Queryer, sessionID string, turns []
 		} else if finalMessage, err = lastMaterializedAgentMessageWithin(connection, sessionID, start, turn.CompletedOrdinal); err != nil {
 			return nil, err
 		}
+		var full core.MaterializedTurnOutcome
+		if turn.latestFull != nil {
+			full = *turn.latestFull
+		} else {
+			var body string
+			if err := connection.QueryRow("SELECT body FROM session_turn_usage WHERE session_id=?1 AND command_id=?2", sessionID, turn.usageKey).Scan(&body); err != nil {
+				return nil, err
+			}
+			full, err = deserializeTurnOutcome(body)
+			if err != nil {
+				return nil, err
+			}
+		}
 		return &ChildReportView{
-			Turn:              turn,
+			Turn:              full,
 			CommandID:         turn.CommandID,
-			Outcome:           turn.Outcome,
+			Outcome:           full.Outcome,
 			TurnStartPosition: start,
 			CompletedOrdinal:  turn.CompletedOrdinal,
 			FinalMessage:      finalMessage,
@@ -4120,7 +4296,7 @@ func loadChildProgressSnapshotsFrom(path string, ids []string) (map[string]Child
 		if err != nil {
 			return nil, err
 		}
-		turns, err := projectedTurns(connection, id)
+		turns, err := projectedTurnSummaries(connection, id)
 		if err != nil {
 			return nil, err
 		}

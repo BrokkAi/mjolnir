@@ -38,6 +38,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -667,6 +668,7 @@ type CommandRequestReloadLaunchConfig struct {
 	Command               *string
 	Args                  *[]string
 	AdditionalDirectories []string
+	ToolCacheDirectories  []string
 	SupervisorSpec        *ReloadSupervisorSpec
 	Leases                ReloadLeases
 	// OnRestart is the harness state the coordinator installs at this
@@ -961,6 +963,7 @@ type SessionRestartReloadLaunchConfig struct {
 	Command               *string
 	Args                  *[]string
 	AdditionalDirectories []string
+	ToolCacheDirectories  []string
 	SupervisorSpec        *ReloadSupervisorSpec
 	Leases                ReloadLeases
 	OnRestart             *HarnessReloadTransition
@@ -1008,6 +1011,7 @@ type launchConfigReload struct {
 	command               *string
 	args                  *[]string
 	additionalDirectories []string
+	toolCacheDirectories  []string
 	supervisorSpec        *ReloadSupervisorSpec
 	leases                ReloadLeases
 	onRestart             *HarnessReloadTransition
@@ -1302,6 +1306,7 @@ func runInner(ctx context.Context, spec LaunchSpec, requests *async.MpscReceiver
 			}
 			spec.Cwd = launchConfig.Cwd
 			spec.AdditionalDirectories = reload.additionalDirectories
+			spec.ToolCacheDirectories = reload.toolCacheDirectories
 			spec.Harness = launchConfig.Harness
 			spec.InitialModel = launchConfig.InitialModel
 			spec.ExecutionPolicy = launchConfig.ExecutionPolicy
@@ -1386,14 +1391,10 @@ func bridgeExecutable(command string, environment map[string]string) (string, er
 	if !ok {
 		return exec.LookPath(command)
 	}
-	for _, directory := range filepath.SplitList(path) {
-		if directory == "" {
-			directory = "."
-		}
-		candidate := filepath.Join(directory, command)
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-			return candidate, nil
-		}
+	// The platform's own search: on Windows a bare name is found by its
+	// executable extension, and no file there carries an execute bit.
+	if program, found := harnessinstall.FindExecutableOnPath(command, path, true); found {
+		return program, nil
 	}
 	return "", &exec.Error{Name: command, Err: exec.ErrNotFound}
 }
@@ -1813,6 +1814,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests *async.MpscReceiv
 				command:               restart.Command,
 				args:                  restart.Args,
 				additionalDirectories: restart.AdditionalDirectories,
+				toolCacheDirectories:  restart.ToolCacheDirectories,
 				supervisorSpec:        restart.SupervisorSpec,
 				leases:                restart.Leases,
 				onRestart:             restart.OnRestart,

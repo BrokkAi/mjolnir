@@ -239,11 +239,11 @@ type ExportRuntime interface {
 	// (Rust provides a default body.)
 	WikiSyncWatch(ctx context.Context, epoch string, after uint64) (client.WikiSyncStatus, error)
 	// (Rust provides a default body.)
-	WikiSearch(ctx context.Context, query string, limit int) (client.WikiSearchPage, error)
+	WikiSearch(ctx context.Context, query string, limit int, userOnly bool) (client.WikiSearchPage, error)
 	// (Rust provides a default body.)
 	WikiBrief(ctx context.Context, wikiID string, maxChars int) (string, bool, error)
 	// (Rust provides a default body.)
-	WikiHits(ctx context.Context, wikiID string, query string, contextMessages int, perMessageChars int) (client.WikiHitTranscript, bool, error)
+	WikiHits(ctx context.Context, wikiID string, query string, contextMessages int, perMessageChars int, userOnly bool) (client.WikiHitTranscript, bool, error)
 	// (Rust provides a default body.)
 	WikiSession(ctx context.Context, wikiID string) (client.WikiSessionInfo, bool, error)
 	// (Rust provides a default body.)
@@ -696,8 +696,8 @@ func (r *RuntimeState) WikiSyncWatch(ctx context.Context, epoch string, after ui
 }
 
 // Rust: `ExportRuntime::wiki_search`.
-func (r *RuntimeState) WikiSearch2(ctx context.Context, query string, limit int) (client.WikiSearchPage, error) {
-	return r.WikiSearch(ctx, query, limit)
+func (r *RuntimeState) WikiSearch2(ctx context.Context, query string, limit int, userOnly bool) (client.WikiSearchPage, error) {
+	return r.WikiSearch(ctx, query, limit, userOnly)
 }
 
 // Rust: `ExportRuntime::wiki_brief`.
@@ -706,8 +706,8 @@ func (r *RuntimeState) WikiBrief2(ctx context.Context, wikiID string, maxChars i
 }
 
 // Rust: `ExportRuntime::wiki_hits`.
-func (r *RuntimeState) WikiHits2(ctx context.Context, wikiID string, query string, contextMessages int, perMessageChars int) (client.WikiHitTranscript, bool, error) {
-	return r.WikiHits(ctx, wikiID, query, contextMessages, perMessageChars)
+func (r *RuntimeState) WikiHits2(ctx context.Context, wikiID string, query string, contextMessages int, perMessageChars int, userOnly bool) (client.WikiHitTranscript, bool, error) {
+	return r.WikiHits(ctx, wikiID, query, contextMessages, perMessageChars, userOnly)
 }
 
 // Rust: `ExportRuntime::wiki_session`.
@@ -2164,14 +2164,28 @@ func (a *ApiBackend) notificationChildren(ctx context.Context, parentID string, 
 	for _, relation := range relations {
 		reportable = append(reportable, relation.ChildSessionID)
 	}
-	inputs, err := a.subagentInputProgressAmong(ctx, parentID, reportable)
+	snapshot, found, err := a.subagentQueueSnapshot(ctx, parentID)
 	if err != nil {
 		return inputProgress{}, nil, err
 	}
-	observed, starts, err := a.childSnapshots(ctx, reportable)
+	inputs := inputProgress{}
+	if found {
+		inputs = inputProgressFromSnapshot(&snapshot)
+	}
+	observed, starts, deliveries, err := a.childSnapshotsWithDeliveries(ctx, reportable, nil)
 	if err != nil {
 		return inputProgress{}, nil, err
 	}
+	var messages []store.SubagentMailboxMessage
+	if deliveriesNeedTimestamps(deliveries) {
+		messages, err = apiBlocking(ctx, "read sub-agent mailbox messages", func() ([]store.SubagentMailboxMessage, error) {
+			return store.SubagentMailboxMessages(parentID)
+		})
+		if err != nil {
+			return inputProgress{}, nil, err
+		}
+	}
+	inputs.addMailboxMessages(messages, deliveries)
 	type observedChild struct {
 		summary  *core.MaterializedSessionSummary
 		progress childProgress
@@ -2299,7 +2313,7 @@ func (a *ApiBackend) orchestratorActiveChildren(ctx context.Context, orchestrato
 }
 
 // The children of the parent that the parent's worker queue names, whether as
-// a message still waiting or as the outcome of one. The queue lives in the
+// a message still waiting or as a failed delivery. The queue lives in the
 // parent's worker, so a change to it moves no counter in the store.
 func (a *ApiBackend) queuedChildren(ctx context.Context, parentID string) ([]string, error) {
 	snapshot, found, err := a.subagentQueueSnapshot(ctx, parentID)
@@ -2312,7 +2326,10 @@ func (a *ApiBackend) queuedChildren(ctx context.Context, parentID string) ([]str
 		named[id] = struct{}{}
 	}
 	for id := range progress.deliveries {
-		named[id] = struct{}{}
+		for range progress.FailedDeliveries(id) {
+			named[id] = struct{}{}
+			break
+		}
 	}
 	return slices.Sorted(maps.Keys(named)), nil
 }
@@ -2408,11 +2425,21 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 		switch child.progress.Report.(type) {
 		case core.ReportStatePending, core.ReportStateHeld:
 			reconciledChildren.memory[id] = struct{}{}
+			if child.progress.recheckAtMs > 0 {
+				if scheduler, ok := a.exports.(interface{ ScheduleMailboxRecheck(time.Time, string) }); ok {
+					scheduler.ScheduleMailboxRecheck(time.UnixMilli(child.progress.recheckAtMs), parentID)
+				}
+			}
 		case core.ReportStateDelivered, core.ReportStateFallback:
 			// A delivered or fallen-back report is settled: it rests on
 			// the stored handback and last turn, which the counters cover.
 		}
-		if child.progress.memoryDependent {
+		// A pending worker-queue request holds an unchecked change until it
+		// leaves the queue; durable queued outbox rows already move report
+		// marks when they settle. An already checked child needs no
+		// invalidation: without a store write its settled inputs remain the
+		// same when the request clears.
+		if child.progress.memoryDependent || inputs.hasPendingQueueRequest(id) {
 			reconciledChildren.memory[id] = struct{}{}
 		}
 		switch {
@@ -2440,14 +2467,12 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 					continue
 				}
 			}
-			if inputs.QueueKnown() {
-				for failed := range inputs.FailedDeliveries(id) {
-					notice, err := failedDeliveryNotice(&inputs, child, &failed)
-					if err != nil {
-						return reconciled{}, err
-					}
-					failures = append(failures, notice)
+			for failed := range inputs.FailedDeliveries(id) {
+				notice, err := failedDeliveryNotice(&inputs, child, &failed)
+				if err != nil {
+					return reconciled{}, err
 				}
+				failures = append(failures, notice)
 			}
 			// A queued handback holds only the finish, and only as "not
 			// finished yet": its report is still to come, so completion
@@ -2574,6 +2599,12 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 	}
 	for _, notice := range failures {
 		reconciledChildren.memory[notice.Report.ChildSessionID] = struct{}{}
+	}
+	if !inputs.QueueKnown() {
+		// Failed deliveries are emitted only once the parent's worker queue is
+		// read; keeping children with untold projected failures in memory
+		// ensures they are revisited when that snapshot returns.
+		failures = nil
 	}
 	if len(ready) == 0 && len(failures) == 0 {
 		return reconciledChildren, nil
@@ -3349,7 +3380,8 @@ type childProgress struct {
 	// Stable terminal-failure generation even when the turn has no span.
 	LastCompletedOrdinal *uint64
 	// Where the child's report stands after its last finished turn.
-	Report core.ReportState
+	Report      core.ReportState
+	recheckAtMs int64
 	// The newest prompt the parent gave the child, by acceptance ordinal.
 	AwaitedOrdinal *uint64
 	// The outcome owning the child's answer.
@@ -3539,12 +3571,28 @@ func assembleChildProgress(facts childProgressFacts, liveness *core.Liveness) ch
 		held := *facts.last
 		answer = &held
 	}
+	evaluatedAtMs := core.EpochMillis()
+	report := core.ReportStateOf(facts.handbackTool, facts.report, facts.last, liveness, inFlight, evaluatedAtMs)
+	var recheckAtMs int64
+	switch state := report.(type) {
+	case core.ReportStatePending:
+		if !state.Remind && facts.report.Reminder != nil && !slices.Contains(inFlight, facts.report.Reminder.CommandID) {
+			if deadline := core.SaturatingAddInt64(facts.report.Reminder.SentAtMs, core.HandbackReminderGraceMs); deadline > evaluatedAtMs {
+				recheckAtMs = deadline
+			}
+		}
+	case core.ReportStateHeld:
+		if state.GiveUpAtMs > evaluatedAtMs {
+			recheckAtMs = state.GiveUpAtMs
+		}
+	}
 	return childProgress{
+		recheckAtMs:          recheckAtMs,
 		reportView:           childReportSelectionUnloaded{},
 		unansweredEventKeys:  nil,
 		FinishedSpan:         finishedSpan,
 		LastCompletedOrdinal: lastCompleted,
-		Report:               core.ReportStateOf(facts.handbackTool, facts.report, facts.last, liveness, inFlight, core.EpochMillis()),
+		Report:               report,
 		AwaitedOrdinal:       facts.report.AwaitedOrdinal,
 		Answer:               answer,
 		state:                childStateNoFailure{},
@@ -5734,8 +5782,8 @@ func (a *ApiBackend) WikiSyncWatch(ctx context.Context, epoch string, after uint
 }
 
 // Rust: `SubagentBackend::wiki_search`.
-func (a *ApiBackend) WikiSearch(ctx context.Context, query string, limit int) (client.WikiSearchPage, error) {
-	return a.exports.WikiSearch(ctx, query, limit)
+func (a *ApiBackend) WikiSearch(ctx context.Context, query string, limit int, userOnly bool) (client.WikiSearchPage, error) {
+	return a.exports.WikiSearch(ctx, query, limit, userOnly)
 }
 
 // Rust: `SubagentBackend::request_ui`.
@@ -5764,8 +5812,8 @@ func (a *ApiBackend) WikiBrief(ctx context.Context, wikiID string, maxChars int)
 
 // Rust: `SubagentBackend::wiki_hits`.
 // Rust: `SubagentBackend::wiki_hits`.
-func (a *ApiBackend) WikiHits(ctx context.Context, wikiID string, query string, contextMessages int, perMessageChars int) (*client.WikiHitTranscript, error) {
-	hits, found, err := a.exports.WikiHits(ctx, wikiID, query, contextMessages, perMessageChars)
+func (a *ApiBackend) WikiHits(ctx context.Context, wikiID string, query string, contextMessages int, perMessageChars int, userOnly bool) (*client.WikiHitTranscript, error) {
+	hits, found, err := a.exports.WikiHits(ctx, wikiID, query, contextMessages, perMessageChars, userOnly)
 	if err != nil || !found {
 		return nil, err
 	}

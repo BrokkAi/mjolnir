@@ -8,43 +8,151 @@
 package controller
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
-const subagentParkMarker = "MJ_TEST_SUBAGENT_PARK_CHILD"
+const (
+	subagentParkMarker = "MJ_TEST_SUBAGENT_PARK_CHILD"
+	// subagentParkPlacementKey names the placement a child run is on.
+	subagentParkPlacementKey = "MJ_TEST_SUBAGENT_PARK_PLACEMENT"
+)
+
+// parkPlacement is the target the park tests' parent and child run on.
+// Rust has only the local bare one, which it compiles for Unix only.
+type parkPlacement string
+
+const (
+	// parkOnLocalBare: worker roots under the test's directory on this
+	// machine. A Windows controller runs no local bare sessions
+	// (core.HostRunsWorkers), so only a Unix host has it.
+	parkOnLocalBare parkPlacement = "local-bare"
+	// parkInContainer: the parent's Docker container, which the child
+	// borrows, as a sub-agent child does. Every controller has it. The
+	// tests' executors and a stand-in `docker` play the container
+	// (parkContainer).
+	parkInContainer parkPlacement = "container"
+)
+
+const (
+	parkParentID              = "parent-1"
+	parkContainerTemplateID   = "docker"
+	parkContainerFileSystem   = "park-container"
+	parkContainerRelayProgram = "stand-in-relay.json"
+)
+
+// parkPlacements are the placements this host runs.
+func parkPlacements() []parkPlacement {
+	if core.HostRunsWorkers {
+		return []parkPlacement{parkOnLocalBare, parkInContainer}
+	}
+	return []parkPlacement{parkInContainer}
+}
 
 // subagentParkInChild runs the calling test alone, with a store of its own
-// (Rust: `isolated`), and reports whether this process is that run.
+// (Rust: `isolated`), once on each placement this host runs, and reports
+// whether this process is one of those runs.
 func subagentParkInChild(t *testing.T) bool {
 	t.Helper()
 	if _, ok := os.LookupEnv(subagentParkMarker); ok {
 		return true
 	}
-	directory := t.TempDir()
-	worker := filepath.Join(directory, "worker-source")
-	requireNoError(t, os.WriteFile(worker, []byte(core.WorkerBuildStamp()), 0o644))
-	runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("controller::subagent_park::tests", t.Name())).
-		Env(subagentParkMarker, "1").
-		Env("MJ_WORKER_BINARY", worker).
-		Env("MJ_INSTANCE", "durable-unpark-test").
-		IsolatedStore(directory))
+	for _, placement := range parkPlacements() {
+		directory := t.TempDir()
+		worker := filepath.Join(directory, "worker-source")
+		requireNoError(t, os.WriteFile(worker, []byte(core.WorkerBuildStamp()), 0o644))
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("controller::subagent_park::tests", t.Name())).
+			Env(subagentParkMarker, "1").
+			Env(subagentParkPlacementKey, string(placement)).
+			Env("MJ_WORKER_BINARY", worker).
+			Env("MJ_INSTANCE", "durable-unpark-test").
+			IsolatedStore(directory))
+	}
 	return false
 }
 
-// A parent, and the stand-in relay's session registered as its child on a
-// bare target under `root`, with a report it handed back.
+// currentParkPlacement is the placement of this child run.
+func currentParkPlacement(t *testing.T) parkPlacement {
+	t.Helper()
+	switch placement := parkPlacement(os.Getenv(subagentParkPlacementKey)); placement {
+	case parkOnLocalBare, parkInContainer:
+		return placement
+	default:
+		t.Fatalf("%s names no park placement: %q", subagentParkPlacementKey, placement)
+		return ""
+	}
+}
+
+// placeParkSession puts session on this run's placement: its own worker root
+// under root, or the parent's container. The local bare placement leaves the
+// session's template as it is.
+func placeParkSession(t *testing.T, session *core.SessionRecord, root string) {
+	t.Helper()
+	switch currentParkPlacement(t) {
+	case parkOnLocalBare:
+		session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, session.ID)}
+	case parkInContainer:
+		container, err := core.ResourceName(parkParentID)
+		requireNoError(t, err)
+		var owner *string
+		if session.ID != parkParentID {
+			parent := parkParentID
+			owner = &parent
+		}
+		session.TargetTemplateID = parkContainerTemplateID
+		session.Target = core.TargetLocatorLocalDocker{ContainerID: container, BorrowedFrom: owner}
+	}
+}
+
+// parkContainerTemplate is the template the parent's container was created
+// from.
+func parkContainerTemplate() core.TargetTemplateLocalDocker {
+	return core.TargetTemplateLocalDocker{ContainerTemplate: core.ContainerTemplate{
+		Image:            core.DefaultSessionImage,
+		PullPolicy:       core.ImagePullPolicyAuto,
+		WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{},
+	}}
+}
+
+// parkHostPath is where a path of the child's target is on this machine.
+func parkHostPath(t *testing.T, path string) string {
+	t.Helper()
+	if currentParkPlacement(t) == parkOnLocalBare {
+		return path
+	}
+	return newParkContainer(t).path(path)
+}
+
+// parkWorkerRootOnHost is the recorded child's worker root on this
+// machine.
+func parkWorkerRootOnHost(t *testing.T, controller *Controller) string {
+	t.Helper()
+	_, workerRoot, err := controller.workerPlacement(context.Background(), core.LatchRelaySession)
+	requireNoError(t, err)
+	return parkHostPath(t, workerRoot)
+}
+
+// A parent, and the stand-in relay's session registered as its child on this
+// run's placement, with a report it handed back.
 func registerParkChild(t *testing.T, root string) {
 	t.Helper()
-	parent := store.CheckpointTestSession("parent-1")
+	parent := store.CheckpointTestSession(parkParentID)
 	requireNoError(t, store.SaveSession(&parent))
 	child := store.CheckpointTestSession(core.LatchRelaySession)
-	child.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, core.LatchRelaySession)}
+	placeParkSession(t, &child, root)
 	record := core.SubagentRecord{
 		TaskType:         nil,
 		SpawnWorktree:    nil,
@@ -52,7 +160,7 @@ func registerParkChild(t *testing.T, root string) {
 		Kind:             core.SubagentKindWorker,
 		ReviewerLaunch:   nil,
 		ChildSessionID:   core.LatchRelaySession,
-		ParentSessionID:  "parent-1",
+		ParentSessionID:  parkParentID,
 		TaskName:         "map the parser",
 		ProfileID:        "codex",
 		Model:            nil,
@@ -82,5 +190,212 @@ func loadedParkController(t *testing.T) Controller {
 	t.Helper()
 	state, err := store.LoadState()
 	requireNoError(t, err)
-	return Controller{Config: core.DefaultConfig(), State: state}
+	config := core.DefaultConfig()
+	if currentParkPlacement(t) == parkInContainer {
+		config.Targets[parkContainerTemplateID] = parkContainerTemplate()
+	}
+	return Controller{Config: config, State: state}
+}
+
+// parkContainer plays the parent's container for the parkInContainer
+// placement. Its file system is a directory of the child run's data
+// directory. answer carries out there the commands the controller sends the
+// container through a test's executor, and answers the probes as an image of
+// this build does. The relay connection the controller starts itself goes to
+// the stand-in `docker` that installParkContainerRelay puts on PATH.
+type parkContainer struct {
+	t    *testing.T
+	root string
+}
+
+// newParkContainer is the container of this child run, nil on the local
+// bare placement.
+func newParkContainer(t *testing.T) *parkContainer {
+	t.Helper()
+	if currentParkPlacement(t) != parkInContainer {
+		return nil
+	}
+	return &parkContainer{t: t, root: filepath.Join(core.CurrentDataLayout().Root(), parkContainerFileSystem)}
+}
+
+// path is where a path of the container is on this machine.
+func (c *parkContainer) path(path string) string {
+	return filepath.Join(c.root, filepath.FromSlash(path))
+}
+
+var parkLaunchConfigWrite = regexp.MustCompile(`cat > '([^']+)\.next'`)
+
+// answer carries out command when it is one of the container's, and
+// reports whether it was. Rust's `assert!` is `t.Errorf` here: answer runs
+// on goroutines of the code under test.
+func (c *parkContainer) answer(command *core.CommandSpec) (core.CommandOutput, bool) {
+	if command.Program != "docker" || len(command.Args) == 0 {
+		return core.CommandOutput{}, false
+	}
+	done := func(stdout []byte, err error) (core.CommandOutput, bool) {
+		if err != nil {
+			c.t.Errorf("the stand-in container could not %s: %v", command.Purpose, err)
+			return core.CommandOutput{Status: 1, Stdout: []byte{}, Stderr: []byte(err.Error())}, true
+		}
+		return core.CommandOutput{Status: 0, Stdout: stdout, Stderr: []byte{}}, true
+	}
+	args := command.Args
+	last := args[len(args)-1]
+	if args[0] == "cp" && len(args) == 3 {
+		_, destination, found := strings.Cut(args[2], ":")
+		if !found {
+			return done(nil, fmt.Errorf("no container path in %q", args[2]))
+		}
+		return done(nil, parkCopy(args[1], c.path(destination)))
+	}
+	switch command.Purpose {
+	case "inspect session container storage":
+		return done([]byte("[]"), nil)
+	case "read the container image's worker build":
+		return done([]byte(core.WorkerBuildID()+"\n"), nil)
+	case "create target worker directories":
+		for index := len(args) - 1; args[index] != "-p"; index-- {
+			if err := os.MkdirAll(c.path(args[index]), 0o777); err != nil {
+				return done(nil, err)
+			}
+		}
+		return done([]byte{}, nil)
+	case "replace stale Mjolnir worker launch config":
+		match := parkLaunchConfigWrite.FindStringSubmatch(strings.Join(args, " "))
+		body, ok := command.SensitiveStdin()
+		if match == nil || !ok {
+			return done(nil, fmt.Errorf("no launch configuration in %q", args))
+		}
+		return done([]byte{}, os.WriteFile(c.path(match[1]), body, 0o666))
+	case "read parked Move worker launch config":
+		body, err := os.ReadFile(c.path(last))
+		return done(body, err)
+	case "read staged native login":
+		// The script's arguments: ownership.json, the staged login, its
+		// home and the login's parent.
+		ownership, err := parkReadIfPresent(c.path(args[len(args)-4]))
+		if err != nil {
+			return done(nil, err)
+		}
+		login, err := parkReadIfPresent(c.path(args[len(args)-3]))
+		if err != nil {
+			return done(nil, err)
+		}
+		return done(append(append(ownership, 0), login...), nil)
+	case "replace profile configuration while retaining native state",
+		"match uploaded files to the worker directory owner",
+		"restrict harness profile permissions",
+		"remove stale private worker staging",
+		"link image worker and collect store":
+		// Permissions, owners and the image's worker store: nothing a test
+		// reads.
+		return done([]byte{}, nil)
+	}
+	return core.CommandOutput{}, false
+}
+
+// parkReadIfPresent is the file's contents, or nothing when it is absent.
+func parkReadIfPresent(path string) ([]byte, error) {
+	body, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return []byte{}, nil
+	}
+	return body, err
+}
+
+// parkCopy is `docker cp`: a file to a file, or a directory's contents
+// (`<directory>/.`, as the controller spells it on every host) into a
+// directory.
+func parkCopy(source string, destination string) error {
+	directory, contents := strings.CutSuffix(source, "/.")
+	if !contents {
+		body, err := os.ReadFile(source)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(destination), 0o777); err != nil {
+			return err
+		}
+		return os.WriteFile(destination, body, 0o666)
+	}
+	return filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(directory, path)
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return os.MkdirAll(filepath.Join(destination, relative), 0o777)
+		}
+		return parkCopy(path, filepath.Join(destination, relative))
+	})
+}
+
+// parkContainerRelaySource is the stand-in `docker` of the parkInContainer
+// placement, after sessionruntime.StandInProgram's prelude. The controller
+// starts one program in the container itself, the worker proxy of its relay
+// connection: this runs the stand-in relay instead, this test binary run
+// again, as the local bare placement's `hel` does. It reads the relay's
+// environment from parkContainerRelayProgram at every start, so a test can
+// change it between connections, and passes on the relay's protocol lines
+// only, as `grep '^{'` does for `hel`.
+const parkContainerRelaySource = `import json, subprocess
+args = sys.argv[1:]
+if len(args) < 6 or args[:2] != ["exec", "-i"] or not args[3].endswith("/hel") or args[4:6] != ["worker", "proxy"]:
+    sys.stderr.write("the stand-in container runs only the worker proxy, not %%r\n" %% (args,))
+    sys.exit(125)
+with open(%q, "rb") as spec:
+    relay = json.load(spec)
+env = dict(os.environ)
+env.update(relay["env"])
+child = subprocess.Popen([relay["program"], "-test.run", "^" + relay["test"] + "$", "-test.v"], env=env, stdout=subprocess.PIPE)
+for line in child.stdout:
+    if line.startswith(b"{"):
+        sys.stdout.buffer.write(line)
+        sys.stdout.flush()
+sys.exit(child.wait())
+`
+
+// parkContainerRelay is what the stand-in `docker` starts.
+type parkContainerRelay struct {
+	Program string            `json:"program"`
+	Test    string            `json:"test"`
+	Env     map[string]string `json:"env"`
+}
+
+// installParkContainerRelay puts the stand-in `docker` first on this
+// process's PATH, serving the relay with env.
+func installParkContainerRelay(t *testing.T, env map[string]string) {
+	t.Helper()
+	container := newParkContainer(t)
+	requireNoError(t, os.MkdirAll(container.root, 0o777))
+	writeParkContainerRelay(t, env)
+	bin := t.TempDir()
+	sessionruntime.StandInProgram(bin, "docker",
+		fmt.Sprintf(parkContainerRelaySource, filepath.Join(container.root, parkContainerRelayProgram)))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// writeParkContainerRelay sets the environment the stand-in `docker` serves
+// the relay with from its next start.
+func writeParkContainerRelay(t *testing.T, env map[string]string) {
+	t.Helper()
+	program, err := os.Executable()
+	requireNoError(t, err)
+	encoded, err := json.Marshal(parkContainerRelay{Program: program, Test: LatchRelayChildTest, Env: env})
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(filepath.Join(newParkContainer(t).root, parkContainerRelayProgram), encoded, 0o666))
+}
+
+// readParkContainerRelay is the environment the stand-in `docker` serves the
+// relay with.
+func readParkContainerRelay(t *testing.T) map[string]string {
+	t.Helper()
+	encoded, err := os.ReadFile(filepath.Join(newParkContainer(t).root, parkContainerRelayProgram))
+	requireNoError(t, err)
+	var relay parkContainerRelay
+	requireNoError(t, json.Unmarshal(encoded, &relay))
+	return relay.Env
 }

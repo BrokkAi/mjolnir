@@ -937,7 +937,8 @@ func (a *ApiBackend) submitChildInput(ctx context.Context, child string, message
 	// decide whether this request still needs a relay submission.
 	if err := handle.SyncNow(ctx); err != nil {
 		if failed := handle.View().Error; failed != nil &&
-			(failed.Kind == wiretypes.ViewErrorKindProjectionIntegrity || failed.Kind == wiretypes.ViewErrorKindTargetMissing) {
+			(failed.Kind == wiretypes.ViewErrorKindProjectionIntegrity || failed.Kind == wiretypes.ViewErrorKindTargetMissing ||
+				failed.Kind == wiretypes.ViewErrorKindUnverifiedEvents) {
 			return nil, false, err
 		}
 		// Sync has no delivery side effect. A park may reserve the
@@ -1247,6 +1248,9 @@ func promptAcceptance(ctx context.Context, child string, command string) (uint64
 // Rust derives: Default
 type inputProgress struct {
 	pending map[string][]string
+	// Children with a pending request read from the parent worker's in-memory
+	// queue (as opposed to durable queued mailbox rows tracked by store marks).
+	queuePending map[string]struct{}
 	// Each delivery is the JSON object `list_agents` shows for one message
 	// (Rust holds `serde_json::Value`s, which are always objects here).
 	deliveries map[string][]jsonvalue.Object
@@ -1257,9 +1261,10 @@ type inputProgress struct {
 // Rust: `InputProgress::from_snapshot`.
 func inputProgressFromSnapshot(snapshot *core.ManagedSessionSnapshot) inputProgress {
 	progress := inputProgress{
-		pending:    map[string][]string{},
-		deliveries: map[string][]jsonvalue.Object{},
-		queueKnown: true,
+		pending:      map[string][]string{},
+		queuePending: map[string]struct{}{},
+		deliveries:   map[string][]jsonvalue.Object{},
+		queueKnown:   true,
 	}
 	requests := slices.Clone(*snapshot.SubagentRequests.Get())
 	slices.SortStableFunc(requests, func(left, right core.SubagentToolRequest) int {
@@ -1275,8 +1280,10 @@ func inputProgressFromSnapshot(snapshot *core.ManagedSessionSnapshot) inputProgr
 		switch action := request.Action.(type) {
 		case core.SubagentToolActionSendInput:
 			progress.pending[action.ChildSessionID] = append(progress.pending[action.ChildSessionID], request.RequestID)
+			progress.queuePending[action.ChildSessionID] = struct{}{}
 		case core.SubagentToolActionSendMessage:
 			progress.pending[action.ChildSessionID] = append(progress.pending[action.ChildSessionID], request.RequestID)
+			progress.queuePending[action.ChildSessionID] = struct{}{}
 		default:
 		}
 	}
@@ -1332,6 +1339,17 @@ func inputProgressFromSnapshot(snapshot *core.ManagedSessionSnapshot) inputProgr
 	return progress
 }
 
+func deliveriesNeedTimestamps(projected map[string][]store.ProjectedMailboxDelivery) bool {
+	for _, deliveries := range projected {
+		for _, delivery := range deliveries {
+			if (delivery.FromParent || delivery.SenderSessionID != nil) && delivery.CreatedAtMs == nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (i *inputProgress) addMailboxMessages(messages []store.SubagentMailboxMessage, projected map[string][]store.ProjectedMailboxDelivery) {
 	if i.pending == nil {
 		i.pending = map[string][]string{}
@@ -1341,10 +1359,14 @@ func (i *inputProgress) addMailboxMessages(messages []store.SubagentMailboxMessa
 	}
 	type timestampKey struct{ target, event string }
 	timestamps := map[timestampKey]uint64{}
-	for _, row := range messages {
-		var event core.MailboxEvent
-		if err := json.Unmarshal([]byte(row.EventJSON), &event); err == nil {
-			timestamps[timestampKey{row.TargetSessionID, row.EventKey}] = event.CreatedAtMs
+	if deliveriesNeedTimestamps(projected) {
+		for _, row := range messages {
+			var event struct {
+				CreatedAtMs uint64 `json:"created_at_ms"`
+			}
+			if err := json.Unmarshal([]byte(row.EventJSON), &event); err == nil {
+				timestamps[timestampKey{row.TargetSessionID, row.EventKey}] = event.CreatedAtMs
+			}
 		}
 	}
 	for _, child := range slices.Sorted(maps.Keys(projected)) {
@@ -1475,6 +1497,11 @@ func (i *inputProgress) sortDeliveries() {
 			return strings.Compare(leftText, rightText)
 		})
 	}
+}
+
+func (i *inputProgress) hasPendingQueueRequest(child string) bool {
+	_, ok := i.queuePending[child]
+	return ok
 }
 
 // The child's state with queued messages taken into account. A message

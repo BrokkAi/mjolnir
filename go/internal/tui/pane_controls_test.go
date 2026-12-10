@@ -261,6 +261,7 @@ var paneControlsTitleMenus = []struct {
 		"Targets",
 		FocusTargets,
 		[]paneControlsSetupEntry{
+			{"Add machine…", CommandIdAddMachine, "machines"},
 			{"Runtimes…", CommandIdManageTargets, "targets"},
 			{"Machines…", CommandIdManageMachines, "machines"},
 		},
@@ -276,12 +277,14 @@ var paneControlsTitleMenus = []struct {
 
 // User request 2026-09-25: the Targets and Profiles titles are dropdowns.
 // Clicking one opens a small menu hanging under that title, with Refresh and
-// then Runtimes… and Machines… (Targets) or Settings… (Profiles), and leaves
-// the keyboard where it was. Refresh runs the refresh `prefix+shift+r` runs.
-// Each later entry opens Setup on the page its command opens: Runtimes… as
-// "Manage runtimes" and Machines… as "Manage machines" (Targets), Settings…
-// as "Manage agent profiles" (Profiles). The number keys pick a title-menu
-// entry directly: 1 is Refresh, and 2 and 3 are Runtimes… and Machines… on
+// then Add machine…, Runtimes… and Machines… (Targets) or Settings…
+// (Profiles), and leaves the keyboard where it was. Refresh runs the refresh
+// `prefix+shift+r` runs. Each later entry opens Setup on the page its
+// command opens: Add machine… on Machines with the prompt for a new
+// machine's SSH destination up, Runtimes… as "Manage runtimes" and Machines…
+// as "Manage machines" (Targets), Settings… as "Manage agent profiles"
+// (Profiles). The number keys pick a title-menu entry directly: 1 is
+// Refresh, and 2, 3 and 4 are Add machine…, Runtimes… and Machines… on
 // Targets. The keyboard path: `.` on the focused pane opens the same menu,
 // Enter runs the entry under the cursor, and Esc closes it without running
 // anything. Minimized Targets and Profiles are the last rows above the

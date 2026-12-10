@@ -3869,7 +3869,13 @@ func askPrepareUpgrade(ctx context.Context, metadata *client.DaemonMetadata) (cl
 	return daemon.RequestSingle(ctx, client.DaemonActionPrepareUpgrade{})
 }
 
-func askForHandoff(ctx context.Context, metadata *client.DaemonMetadata) (handoffAskOutcome, error) {
+func askForHandoff(ctx context.Context, owner *client.DaemonMetadata) (handoffAskOutcome, error) {
+	// The askers below can still be running when this returns: they end at
+	// their next look at the cancelled context. They read a copy this call
+	// owns, never the caller's record, which the caller is free to change
+	// once the call is over.
+	snapshot := *owner
+	metadata := &snapshot
 	waiting, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type answer struct {

@@ -393,6 +393,9 @@ const (
 	// RelayStateProjectionIntegrity: the event stream did not line up with
 	// what the daemon had projected.
 	RelayStateProjectionIntegrity RelayState = "projection_integrity"
+	// RelayStateUnverifiedEvents: the worker answered, but its events
+	// failed the daemon's digest-chain verification.
+	RelayStateUnverifiedEvents RelayState = "unverified_events"
 )
 
 // RelayStateOf is the state of a view: a recorded error outranks the
@@ -406,6 +409,8 @@ func RelayStateOf(connected bool, viewError *wiretypes.ViewError) RelayState {
 			return RelayStateTargetMissing
 		case wiretypes.ViewErrorKindProjectionIntegrity:
 			return RelayStateProjectionIntegrity
+		case wiretypes.ViewErrorKindUnverifiedEvents:
+			return RelayStateUnverifiedEvents
 		}
 	}
 	if connected {
@@ -1144,8 +1149,9 @@ type FinishedReviewQuery struct {
 
 // WikiSearchQuery is the query of the wiki search. Rust: deny_unknown_fields.
 type WikiSearchQuery struct {
-	Q     *string `json:"q" serde:"default"`
-	Limit *uint   `json:"limit" serde:"default"`
+	Q        *string `json:"q" serde:"default"`
+	Limit    *uint   `json:"limit" serde:"default"`
+	UserOnly *bool   `json:"user_only" serde:"default"`
 }
 
 // WikiBriefQuery is the query of the wiki brief. Rust: deny_unknown_fields.
@@ -1164,4 +1170,5 @@ type WikiHitsQuery struct {
 	Q               string `json:"q"`
 	ContextMessages *uint  `json:"context_messages" serde:"default"`
 	PerMessageChars *uint  `json:"per_message_chars" serde:"default"`
+	UserOnly        *bool  `json:"user_only" serde:"default"`
 }

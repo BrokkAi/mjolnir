@@ -18,7 +18,7 @@
 │             │                                                                      │  o open.    │
 ╰───────────  │                                                                      │  ───────────╯
 ╭ Targets ▾   │                                                                      │  ──── ▁   ▄ ╮
-│  Host / fl  │  Cancel     Retry suspension     Suspend without checkpoint…         │             │
+│  Host / fl  │  Cancel     Retry suspension     Suspend without checkpoint…         │  dd machine │
 ╰───────────  ╰──────────────────────────────────────────────────────────────────────╯  ───────────╯
 ╭ Profiles ▾                                                                            ──── ▁   ▄ ╮
 │ANTHROPIC                                                                                         │
@@ -49,7 +49,7 @@ action: Suspend { session_id: "session-1", consent: SuspendConsent { interrupt: 
 │             │c Cancel  ·  d Discard 7 files and continue                           │  o open.    │
 ╰───────────  │                                                                      │  ───────────╯
 ╭ Targets ▾   │                                                                      │  ──── ▁   ▄ ╮
-│  Host / fl  │                                                                      │             │
+│  Host / fl  │                                                                      │  dd machine │
 ╰───────────  │                                                                      │  ───────────╯
 ╭ Profiles ▾  │  Cancel     Discard 7 files and continue                             │  ──── ▁   ▄ ╮
 │ANTHROPIC    ╰──────────────────────────────────────────────────────────────────────╯             │
@@ -79,7 +79,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │             │                                                                      │  o open.    │
 ╰───────────  │                                                                      │  ───────────╯
 ╭ Targets ▾   │                                                                      │  ──── ▁   ▄ ╮
-│  Host / fl  │                                                                      │             │
+│  Host / fl  │                                                                      │  dd machine │
 ╰───────────  │                                                                      │  ───────────╯
 ╭ Profiles ▾  │  Cancel     Continue anyway                                          │  ──── ▁   ▄ ╮
 │ANTHROPIC    ╰──────────────────────────────────────────────────────────────────────╯             │
@@ -109,7 +109,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │             │  and 2 more (v to view all)                                          │  o open.    │
 ╰───────────  │                                                                      │  ───────────╯
 ╭ Targets ▾   │c Cancel  ·  s Suspend                                                │  ──── ▁   ▄ ╮
-│  Host / fl  │                                                                      │             │
+│  Host / fl  │                                                                      │  dd machine │
 ╰───────────  │                                                                      │  ───────────╯
 ╭ Profiles ▾  │  Cancel     Suspend                                                  │  ──── ▁   ▄ ╮
 │ANTHROPIC    ╰──────────────────────────────────────────────────────────────────────╯             │
@@ -139,7 +139,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │             │  scratch-6.txt                                                       │  o open.    │
 ╰───────────  │  scratch-7.txt                                                       │  ───────────╯
 ╭ Targets ▾   │                                                                      │  ──── ▁   ▄ ╮
-│  Host / fl  │c Cancel  ·  s Suspend                                                │             │
+│  Host / fl  │c Cancel  ·  s Suspend                                                │  dd machine │
 ╰───────────  │                                                                      │  ───────────╯
 ╭ Profiles ▾  │  Cancel     Suspend                                                  │  ──── ▁   ▄ ╮
 │ANTHROPIC    ╰──────────────────────────────────────────────────────────────────────╯             │
@@ -169,7 +169,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │             │Suspend (history only)…                                               │  o open.    │
 ╰───────────  │                                                                      │  ───────────╯
 ╭ Targets ▾   │                                                                      │  ──── ▁   ▄ ╮
-│  Host / fl  │                                                                      │             │
+│  Host / fl  │                                                                      │  dd machine │
 ╰───────────  │  Cancel                                                              │  ───────────╯
 ╭ Profiles ▾  │  Fix safe blockers                                                   │  ──── ▁   ▄ ╮
 │ANTHROPIC    │  Ask session to fix                                                  │             │
@@ -199,7 +199,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │             │c Cancel  ·  f Fix safe blockers  ·  a Ask session to fix  ·  s       │  o open.    │
 ╰───────────  │Suspend (history only)…                                               │  ───────────╯
 ╭ Targets ▾   │                                                                      │  ──── ▁   ▄ ╮
-│  Host / fl  │                                                                      │             │
+│  Host / fl  │                                                                      │  dd machine │
 ╰───────────  │  Cancel                                                              │  ───────────╯
 ╭ Profiles ▾  │  Fix safe blockers                                                   │  ──── ▁   ▄ ╮
 │ANTHROPIC    │  Ask session to fix                                                  │             │
@@ -229,7 +229,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │             │                                                                      │  o open.    │
 ╰───────────  │                                                                      │  ───────────╯
 ╭ Targets ▾   │                                                                      │  ──── ▁   ▄ ╮
-│  Host / fl  │                                                                      │             │
+│  Host / fl  │                                                                      │  dd machine │
 ╰───────────  │                                                                      │  ───────────╯
 ╭ Profiles ▾  │  Back     Suspend with history only                                  │  ──── ▁   ▄ ╮
 │ANTHROPIC    ╰──────────────────────────────────────────────────────────────────────╯             │
@@ -259,7 +259,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │             │                                                                      │  o open.    │
 ╰───────────  │                                                                      │  ───────────╯
 ╭ Targets ▾   │                                                                      │  ──── ▁   ▄ ╮
-│  Host / fl  │                                                                      │             │
+│  Host / fl  │                                                                      │  dd machine │
 ╰───────────  │                                                                      │  ───────────╯
 ╭ Profiles ▾  │  Cancel     Continue anyway                                          │  ──── ▁   ▄ ╮
 │ANTHROPIC    ╰──────────────────────────────────────────────────────────────────────╯             │
@@ -296,7 +296,7 @@ action: None
 │                ╰────────────────────────────────────────────────────────────────────────────────────╯                │
 │                                                                                                        ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -333,7 +333,7 @@ action: TestTarget { target_id: "podman" }
 │                ╰────────────────────────────────────────────────────────────────────────────────────╯                │
 │                                                                                                        ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -369,7 +369,7 @@ Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q d
 │                                                                                                                      │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -405,7 +405,7 @@ Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q d
 │                                                                                                                      │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -444,7 +444,7 @@ action: None
 │                ╰────────────────────────────────────────────────────────────────────────────────────╯                │
 │                                                                                                        ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -471,7 +471,7 @@ action: ProbeGitStatus { session_id: "session-1" }
 │         │                                                                              │  en.    │
 ╰───────  │                                                                              │  ───────╯
 ╭ Target  │  Refresh (r)     Close                                                       │   ▁   ▄ ╮
-│  Host   ╰──────────────────────────────────────────────────────────────────────────────╯         │
+│  Host   ╰──────────────────────────────────────────────────────────────────────────────╯  achine │
 ╰───────                                                                                    ───────╯
 ╭ Profil                                                                                     ▁   ▄ ╮
 │ANTHROPIC                                                                                         │
@@ -497,7 +497,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │         │modified src/module-07.rs         +8 −7                                      ││  en.    │
 ╰───────  │modified src/module-08.rs         +9 −8                                      ││  ───────╯
 ╭ Target  │modified src/module-09.rs        +10 −9                                      ││   ▁   ▄ ╮
-│  Host   │modified src/module-10.rs       +11 −10                                      ││         │
+│  Host   │modified src/module-10.rs       +11 −10                                      ││  achine │
 ╰───────  │modified src/module-11.rs       +12 −11                                      ││  ───────╯
 ╭ Profil  │modified src/module-12.rs       +13 −12                                      ││   ▁   ▄ ╮
 │ANTHROP  │modified src/module-13.rs       +14 −13                                       │         │
@@ -523,7 +523,7 @@ Enter op
 │         │modified src/module-17.rs       +18 −17                                      ▐│  en.    │
 ╰───────  │modified src/module-18.rs       +19 −18                                      ││  ───────╯
 ╭ Target  │modified src/module-19.rs       +20 −19                                      ││   ▁   ▄ ╮
-│  Host   │modified src/module-20.rs       +21 −20                                      ││         │
+│  Host   │modified src/module-20.rs       +21 −20                                      ││  achine │
 ╰───────  │modified src/module-21.rs       +22 −21                                      ││  ───────╯
 ╭ Profil  │modified src/module-22.rs       +23 −22                                      ││   ▁   ▄ ╮
 │ANTHROP  │modified src/module-23.rs       +24 −23                                       │         │
@@ -551,7 +551,7 @@ action: None
 │                                      ││Press Tab for Sessions, then Enter on the one to open.    │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU  RAM                                                                 │
+│  Host / fleet  Targets  CPU  RAM                                                     Add machine │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)──────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                                                         │
@@ -576,12 +576,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  │          │Recent messages                                                       │             │
 │             │  Anywhere  ────────────────────────────────────────────────────────  │             │
 │             │› Recent messages                                                     │  ───────────╯
-│             │Show the last notices the footer reported, newest first, including fai│  ───────────╮
-│             │  Run                                                                 │             │
-│             ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ───────────────╯  o open.    │
-╰───────────                                                                            ───────────╯
+│             │Show the last notices the footer reported, newest first, including    │  ───────────╮
+│             │failures that replaced each other.                                    │             │
+│             │  Run                                                                 │  o open.    │
+╰───────────  ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ───────────────╯  ───────────╯
 ╭ Targets ▾                                                                             ──── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU  RAM                                                                 │
+│  Host / fl                                                                            dd machine │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)──────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                                                         │
@@ -612,7 +612,7 @@ action: None
 │         ????? ago Build step 06 failed: the remote worker could not start its checkout or│  en.    │
 ╰───────  │load the requested profile                                                    │  ───────╯
 ╭ Target  ????? ago Build step 05 failed: the remote worker could not start its checkout or│   ▁   ▄ ╮
-│  Host   │                                                                              │         │
+│  Host   │                                                                              │  achine │
 ╰───────  │  Close                                                                       │  ───────╯
 ╭ Profil  ╰──────────────────────────────────────────────────────────────────────────────╯   ▁   ▄ ╮
 │ANTHROP                                                                                           │
@@ -642,7 +642,7 @@ action: None
 │         ????? ago Build step 01 failed: the remote worker could not start its checkout or│  en.    │
 ╰───────  │load the requested profile                                                    │  ───────╯
 ╭ Target  ????? ago Build step 00 failed: the remote worker could not start its checkout or│   ▁   ▄ ╮
-│  Host   │                                                                              │         │
+│  Host   │                                                                              │  achine │
 ╰───────  │  Close                                                                       │  ───────╯
 ╭ Profil  ╰──────────────────────────────────────────────────────────────────────────────╯   ▁   ▄ ╮
 │ANTHROP                                                                                           │
@@ -673,15 +673,15 @@ action: None
 │                │  Anywhere  ──────────────────────────────────────────────────────────────────────  │                │
 │  · CPU sessio  │› CPU by session                                                                    │                │
 │  Idle  podman  │Show live sessions grouped by machine, with each session's CPU share over about the │                │
-│  │ No message  │  Run                                                                               │                │
-│  │             ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
-│                                                                                                        ──────────────╯
+│  │ No message  │last hour, highest first.                                                           │                │
+│  │             │  Run                                                                               │                │
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
 │  · CPU sessio                                                                                          ──────────────╮
-│  Idle  podman [8]  codex-1           ││No conversation open.                                                         │
+│  Idle  podman                                                                                                        │
 │  │ No messages yet                   ││Press Tab for Sessions, then Enter on the one to open.                        │
 │  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│› · ACP pretty name            23%  ⋯ ││  Host / fleet  Targets  CPU  RAM                                             │
+│› · ACP pretty name            23%  ⋯ ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │  Idle  podman [9]  codex-1           │╰──────────────────────────────────────────────────────────────────────────────╯
 │  │ No messages yet                   │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │  │                                   ││ANTHROPIC                                                                     │
@@ -720,7 +720,7 @@ action: None
 │  │ No me  │  CPU session 10  [codex-1]  9.0% hourly (process tree)                                       │           │
 │  │        │                                                                                              │  ─────────╯
 │           │  CPU session 09  [codex-1]  8.9% hourly (process tree)                                       │  ── ▁   ▄ ╮
-│› · ACP p  │                                                                                              │           │
+│› · ACP p  │                                                                                              │   machine │
 │  Idle  p  │  CPU session 08  [codex-1]  8.8% hourly (process tree)                                       │  ─────────╯
 │  │ No me  │                                                                                              │  ── ▁   ▄ ╮
 │  │        │←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes                                            │           │
@@ -758,7 +758,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  │ No me  │  CPU session 06  [codex-1]  8.6% hourly (process tree)                                       │           │
 │  │        │                                                                                              │  ─────────╯
 │           │  CPU session 05  [codex-1]  8.5% hourly (process tree)                                       │  ── ▁   ▄ ╮
-│› · ACP p  │                                                                                              │           │
+│› · ACP p  │                                                                                              │   machine │
 │  Idle  p  │  CPU session 04  [codex-1]  8.4% hourly (process tree)                                       │  ─────────╯
 │  │ No me  │                                                                                              │  ── ▁   ▄ ╮
 │  │        │←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes                                            │           │
@@ -797,7 +797,7 @@ action: None
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -1557,7 +1557,7 @@ notice while the check runs: Some("Still checking the Git identity on this host�
 │                   │Email: ada.example.com                                    │   one to open.    │
 ╰─────────────────  │                                                          │  ─────────────────╯
 ╭ Targets ▾ ──────  │                                                          │  ────────── ▁   ▄ ╮
-│  Host / fleet  T  │                                                          │                   │
+│  Host / fleet  T  │                                                          │       Add machine │
 ╰─────────────────  │  Skip     Save                                           │  ─────────────────╯
 ╭ Profiles ▾ (not   ╰──────────────────────────────────────────────────────────╯  ────────── ▁   ▄ ╮
 │ANTHROPIC                                                                                         │
@@ -1585,7 +1585,7 @@ escape while saving: None
 │                   │Email: ada.example.com                                    │   one to open.    │
 ╰─────────────────  │                                                          │  ─────────────────╯
 ╭ Targets ▾ ──────  │Saving Git identity…                                      │  ────────── ▁   ▄ ╮
-│  Host / fleet  T  │                                                          │                   │
+│  Host / fleet  T  │                                                          │       Add machine │
 ╰─────────────────  │  Skip     Save                                           │  ─────────────────╯
 ╭ Profiles ▾ (not   ╰──────────────────────────────────────────────────────────╯  ────────── ▁   ▄ ╮
 │ANTHROPIC                                                                                         │
@@ -1611,7 +1611,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                   │Email: ada.example.com                                    │   one to open.    │
 ╰─────────────────  │                                                          │  ─────────────────╯
 ╭ Targets ▾ ──────  │Git email "ada.example.com" needs an @                    │  ────────── ▁   ▄ ╮
-│  Host / fleet  T  │                                                          │                   │
+│  Host / fleet  T  │                                                          │       Add machine │
 ╰─────────────────  │  Skip     Save                                           │  ─────────────────╯
 ╭ Profiles ▾ (not   ╰──────────────────────────────────────────────────────────╯  ────────── ▁   ▄ ╮
 │ANTHROPIC                                                                                         │

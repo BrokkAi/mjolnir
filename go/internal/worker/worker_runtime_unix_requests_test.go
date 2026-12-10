@@ -29,7 +29,7 @@ func handleRequest(ctx context.Context, relay *RelayCell, envelope core.RelayReq
 
 func TestStopBackgroundTaskRollsBackClaudeAckWhenCutReplayFails(t *testing.T) {
 	root := t.TempDir()
-	durable, err := DurableRelayOpen(root, "018f9dd2-a3b4-7c8d-9000-123456789abc", "1.0.0")
+	durable, err := openRelay(t, root, "018f9dd2-a3b4-7c8d-9000-123456789abc", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +304,7 @@ func TestCredentialInstallReportsTheNewerFileFoundAfterWaitingForNativeLock(t *t
 	}
 	data := base64.StdEncoding.EncodeToString(incoming)
 	relayRoot := t.TempDir()
-	relay, err := DurableRelayOpen(relayRoot, "credential-lock-race", "fixture")
+	relay, err := openRelay(t, relayRoot, "credential-lock-race", "fixture")
 	if err != nil {
 		t.Fatal(err)
 	}

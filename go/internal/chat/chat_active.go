@@ -343,6 +343,9 @@ func applySessionView(state *ChatState, view client.ManagedSessionView, err erro
 		case wiretypes.ViewErrorKindProjectionIntegrity:
 			slog.Error("chat transcript projection failed", "detail", detail)
 			state.setConnectionNotice("transcript projection failed: " + detail)
+		case wiretypes.ViewErrorKindUnverifiedEvents:
+			slog.Warn("chat session worker events failed verification", "detail", detail)
+			state.setConnectionNotice(detail)
 		}
 	}
 	return true

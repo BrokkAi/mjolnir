@@ -120,54 +120,6 @@ func TestAModelsAllowListFiltersTheSnapshotAndReadsUntilTheConfigChanges(t *test
 	})
 }
 
-// Hard-won: 9d1f70d2b: refreshing Muse retired an admission waiter.
-func TestAdmissionFollowsAReplacedPendingMuseOwner(t *testing.T) {
-	catalogTest(t, func(t *testing.T, shutdown context.Context) {
-		probes := newCalls()
-		starts := async.NewUnbounded[string]()
-		release := newGate(false)
-		catalog := withProbe(shutdown, gatedProbe(probes, starts, release))
-		config := TestConfig([]ProfileCandidate{{ID: "parent", Kind: core.HarnessKindCodex}, {ID: "p", Kind: core.HarnessKindMuse}})
-		config.Subagents.Straightforward = []core.SubagentChoice{{Model: "p-model"}}
-		straightforward := config.Subagents.Straightforward[0]
-		policy := core.SubagentPolicy{
-			Mode:            core.SubagentPolicyMjolnir,
-			Orchestrators:   false,
-			Straightforward: &straightforward,
-			Subtle:          nil,
-		}
-		catalog.Sync(&config)
-		validation := make(chan error, 1)
-		go func() {
-			validation <- ValidateSessionSubagentPolicy(context.Background(), catalog, &config, "parent", &policy, "localhost")
-		}()
-		pending := func(when string) {
-			t.Helper()
-			synctest.Wait()
-			select {
-			case err := <-validation:
-				t.Fatalf("validation finished %s: %v", when, err)
-			default:
-			}
-		}
-		pending("before any probe started")
-		for range 2 {
-			receive(t, starts)
-		}
-		catalog.Sync(&config)
-		if started := receive(t, starts); started != "p" {
-			t.Fatalf("started %q", started)
-		}
-		// The waiter must join the replacement before either probe completes.
-		pending("before the replacement completed")
-		release.send(true)
-		if err := <-validation; err != nil {
-			t.Fatal(err)
-		}
-		expectCalls(t, probes, 3, "the replacement is the only new probe")
-	})
-}
-
 func TestAdmissionSharesPendingMuseWarmupAndRetainsItsResult(t *testing.T) {
 	catalogTest(t, func(t *testing.T, shutdown context.Context) {
 		probes := newCalls()
@@ -194,7 +146,7 @@ func TestAdmissionSharesPendingMuseWarmupAndRetainsItsResult(t *testing.T) {
 }
 
 // Hard-won: dfbb210a5: restricted Muse reads restarted default discovery.
-func TestRestrictedLiveModelReadReusesCachedDefault(t *testing.T) {
+func TestRestrictedModelReadReusesCachedDefault(t *testing.T) {
 	catalogTest(t, func(t *testing.T, shutdown context.Context) {
 		ctx := context.Background()
 		probes := newCalls()

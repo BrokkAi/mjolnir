@@ -25,7 +25,7 @@ action: SelectWorkspace { workspace_id: "alpha" }
 │                                      ││Press ctrl+b c to create a session or ctrl+b g to find one.         │
 ╰──────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU  RAM                                                                           │
+│  Host / fleet  Targets  CPU  RAM                                                               Add machine │
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                                                                   │
@@ -60,7 +60,7 @@ action: SelectWorkspace { workspace_id: "beta" }
 │                                      ││Press ctrl+b c to create a session or ctrl+b g to find one.         │
 ╰──────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU  RAM                                                                           │
+│  Host / fleet  Targets  CPU  RAM                                                               Add machine │
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                                                                   │
@@ -95,7 +95,7 @@ action: LoadWorkspaceManagement { generation: 1 }
 │              │                                                                             │  one.         │
 ╰────────────  │                                                                             │  ─────────────╯
 ╭ Targets ▾ ─  │                                                                             │  ────── ▁   ▄ ╮
-│  Host / fle  │                                                                             │               │
+│  Host / fle  │                                                                             │   Add machine │
 ╰────────────  │                                                                             │  ─────────────╯
 ╭ Profiles ▾   │                                                                             │  ────── ▁   ▄ ╮
 │ANTHROPIC     │                                                                             │               │
@@ -130,7 +130,7 @@ action: None
 │              │                                                                             │  one.         │
 ╰────────────  │                                                                             │  ─────────────╯
 ╭ Targets ▾ ─  │Draft session · terminal composer (PID 4100)                                 │  ────── ▁   ▄ ╮
-│  Host / fle  │Detached draft preview                                                       │               │
+│  Host / fle  │Detached draft preview                                                       │   Add machine │
 ╰────────────  │                                                                             │  ─────────────╯
 ╭ Profiles ▾   │                                                                             │  ────── ▁   ▄ ╮
 │ANTHROPIC     │                                                                             │               │
@@ -165,7 +165,7 @@ action: None
 │              │                                                                             │  one.         │
 ╰────────────  │                                                                             │  ─────────────╯
 ╭ Targets ▾ ─  │unattached · web viewer                                                      │  ────── ▁   ▄ ╮
-│  Host / fle  │Unattached draft preview                                                     │               │
+│  Host / fle  │Unattached draft preview                                                     │   Add machine │
 ╰────────────  │                                                                             │  ─────────────╯
 ╭ Profiles ▾   │                                                                             │  ────── ▁   ▄ ╮
 │ANTHROPIC     │                                                                             │               │
@@ -201,7 +201,7 @@ action: DiscardWorkspaceDrafts { generation: 1, workspace_id: "beta", draft_id: 
 │              │                                                                             │  one.         │
 ╰────────────  │                                                                             │  ─────────────╯
 ╭ Targets ▾ ─  │                                                                             │  ────── ▁   ▄ ╮
-│  Host / fle  │                                                                             │               │
+│  Host / fle  │                                                                             │   Add machine │
 ╰────────────  │                                                                             │  ─────────────╯
 ╭ Profiles ▾   │                                                                             │  ────── ▁   ▄ ╮
 │ANTHROPIC     │                                                                             │               │
@@ -235,7 +235,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 │                                      ││Press ctrl+b c to create a session or ctrl+b g to find one.         │
 ╰──────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU  RAM                                                                           │
+│  Host / fleet  Targets  CPU  RAM                                                               Add machine │
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                                                                   │
@@ -269,7 +269,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 │                                                     ││Press ctrl+b c to create a session or ctrl+b g to    │
 ╰─────────────────────────────────────────────────────╯╰─────────────────────────────────────────────────────╯
 ╭ Targets ▾ ────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU  RAM                                                                           │
+│  Host / fleet  Targets  CPU  RAM                                                               Add machine │
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                                                                   │
@@ -303,7 +303,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 │                                                     ││Press ctrl+b c to create a session or ctrl+b g to    │
 ╰─────────────────────────────────────────────────────╯╰─────────────────────────────────────────────────────╯
 ╭ Targets ▾ ────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU  RAM                                                                           │
+│  Host / fleet  Targets  CPU  RAM                                                               Add machine │
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                                                                   │
@@ -337,7 +337,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 │                                                     ││Press ctrl+b c to create a session or ctrl+b g to    │
 ╰─────────────────────────────────────────────────────╯╰─────────────────────────────────────────────────────╯
 ╭ Targets ▾ ────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU  RAM                                                                           │
+│  Host / fleet  Targets  CPU  RAM                                                               Add machine │
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                                                                   │
@@ -371,7 +371,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 │                                                     ││Press ctrl+b c to create a session or ctrl+b g to    │
 ╰─────────────────────────────────────────────────────╯╰─────────────────────────────────────────────────────╯
 ╭ Targets ▾ ────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU  RAM                                                                           │
+│  Host / fleet  Targets  CPU  RAM                                                               Add machine │
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                                                                   │
@@ -405,7 +405,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 │                  ││Press ctrl+b c to create a session or ctrl+b g to find one.                             │
 │                  │╰────────────────────────────────────────────────────────────────────────────────────────╯
 │                  │╭ Targets ▾ ────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                  ││  Host / fleet  Targets  CPU  RAM                                                       │
+│                  ││  Host / fleet  Targets  CPU  RAM                                           Add machine │
 │                  │╰────────────────────────────────────────────────────────────────────────────────────────╯
 │                  │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────── ▁   ▄ ╮
 │                  ││ANTHROPIC                                                                               │
@@ -439,7 +439,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 ││Project 17 界             │trl+b c to create a session or ctrl+b g to find one.                             │
 ││Project 18 界             │─────────────────────────────────────────────────────────────────────────────────╯
 ││Project 19 界             │s ▾ ────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-││Project 20 界             │/ fleet  Targets  CPU  RAM                                                       │
+││Project 20 界             │/ fleet  Targets  CPU  RAM                                           Add machine │
 ││Project 21 界             │─────────────────────────────────────────────────────────────────────────────────╯
 ││Project 22 界             │es ▾ (not refreshed)────────────────────────────────────────────────────── ▁   ▄ ╮
 ││Project 23 界  (current)  │IC                                                                               │
@@ -474,7 +474,7 @@ dropdown action: SelectWorkspace { workspace_id: "workspace-0" }
 │                  ││Press ctrl+b c to create a session or ctrl+b g to find one.                             │
 │                  │╰────────────────────────────────────────────────────────────────────────────────────────╯
 │                  │╭ Targets ▾ ────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                  ││  Host / fleet  Targets  CPU  RAM                                                       │
+│                  ││  Host / fleet  Targets  CPU  RAM                                           Add machine │
 │                  │╰────────────────────────────────────────────────────────────────────────────────────────╯
 │                  │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────── ▁   ▄ ╮
 │                  ││ANTHROPIC                                                                               │

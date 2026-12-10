@@ -79,7 +79,7 @@ func holdTitleRecorded(t *testing.T, relay *DurableRelay, text string) bool {
 
 func holdConfigured(t *testing.T, root string) *DurableRelay {
 	t.Helper()
-	relay, err := DurableRelayOpen(root, session, "1.0.0")
+	relay, err := openRelay(t, root, session, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestCleanShutdownPersistsHeldOutputUnlessCloseSealedTheCut(t *testing.T) {
 			t.Fatal(err)
 		}
 		relay.Shutdown()
-		reopened, err := DurableRelayOpen(temp, session, "1.0.0")
+		reopened, err := openRelay(t, temp, session, "1.0.0")
 		if err != nil {
 			t.Fatal(err)
 		}

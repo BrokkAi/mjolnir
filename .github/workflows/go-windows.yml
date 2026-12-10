@@ -87,26 +87,17 @@ jobs:
         go -C voice-worker vet ./...
         go -C voice-worker test -count=1 ./...
 
-    # Every package of the module except the ones named here, so a new
-    # package is covered without editing this file. The excluded packages are
-    # the controller and daemon side and the session importers: their tests
-    # fail on a Windows host today, mostly on POSIX paths joined with the
-    # host's separator and on stores left open when a test removes its
-    # directory, as the Rust build's did (#1261). #1910 lists them; take a
-    # package off this list when its tests pass here.
+    # Every package of the module (#1910 took the last ones through).
     #
     # A failing package does not stop the others, and a failing step above
     # does not stop this one, so one run reports every failure. The limit is
-    # per package: the slowest one here took under five minutes
-    # (internal/core, run 48360199577).
+    # per package: the slowest one here took 741 seconds
+    # (internal/worker, run 48568981682).
     - name: go test
       if: ${{ !cancelled() && inputs.isolate == '' }}
       env:
         CGO_ENABLED: "0"
-        NOT_ON_WINDOWS: brokksessionwiki|buildcache|checkpoint|cli|client|controller|daemon|harnessinstall|mjimport|sessionruntime|sessionwiki|store|worker
-      run: |
-        $packages = go list ./... | Where-Object { $_ -notmatch "/internal/($env:NOT_ON_WINDOWS)$" }
-        go test -count=1 -timeout 20m $packages
+      run: go test -count=1 -timeout 20m ./...
 
     # Manual dispatch only. A panic or a timeout ends a package's test process
     # and hides every test after it; this names every failing test of the

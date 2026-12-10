@@ -116,6 +116,16 @@ func newOperationLab(t *testing.T) *operationLab {
 	return &operationLab{directory: directory, origin: origin, source: source, base: base}
 }
 
+// operationConflictedPaths are the paths both histories change, which every
+// stopped operation below leaves in conflict. operationApply writes no `link`
+// on Windows, so it does not conflict there.
+func operationConflictedPaths() []string {
+	if runtime.GOOS == "windows" {
+		return []string{"a.txt", "m.txt"}
+	}
+	return []string{"a.txt", "link", "m.txt"}
+}
+
 // operationApply writes each path, deleting it for nil. `link` is a symbolic
 // link to the named target where the platform has them.
 func operationApply(t testing.TB, repository string, changes []operationChange) {
@@ -450,7 +460,7 @@ func TestACloneStoppedInAConflictedMergeDropsOperationAndPreservesConflictedFile
 	operationStepStops(t, lab.source, "merge", "--autostash", "side")
 	operationPartlyResolve(t, lab.source)
 
-	restored, _ := operationRoundTripDroppedOperation(t, lab, "merge", []string{"a.txt", "link", "m.txt"})
+	restored, _ := operationRoundTripDroppedOperation(t, lab, "merge", operationConflictedPaths())
 	if head := gitLine(restored, "rev-parse", "HEAD"); head != diverged.main {
 		t.Fatalf("HEAD %s, want %s", head, diverged.main)
 	}
@@ -464,7 +474,7 @@ func TestACloneStoppedInACherryPickSequenceDropsOperationAndPreservesConflictedF
 	operationStepStops(t, lab.source, "cherry-pick", diverged.sideFirst, diverged.sideTip)
 	operationPartlyResolve(t, lab.source)
 
-	restored, _ := operationRoundTripDroppedOperation(t, lab, "cherry-pick", []string{"a.txt", "link", "m.txt"})
+	restored, _ := operationRoundTripDroppedOperation(t, lab, "cherry-pick", operationConflictedPaths())
 	if head := gitLine(restored, "rev-parse", "HEAD"); head != diverged.main {
 		t.Fatalf("HEAD %s, want %s", head, diverged.main)
 	}
@@ -477,7 +487,7 @@ func TestACloneStoppedInAConflictedRevertDropsOperationAndPreservesConflictedFil
 	operationStepStops(t, lab.source, "revert", reverted)
 	operationPartlyResolve(t, lab.source)
 
-	restored, _ := operationRoundTripDroppedOperation(t, lab, "revert", []string{"a.txt", "link", "m.txt"})
+	restored, _ := operationRoundTripDroppedOperation(t, lab, "revert", operationConflictedPaths())
 	if head := gitLine(restored, "rev-parse", "HEAD"); head != later {
 		t.Fatalf("HEAD %s, want %s", head, later)
 	}
@@ -491,7 +501,7 @@ func TestACloneStoppedInARebaseDropsOperationAndPreservesConflictedFiles(t *test
 		operationStepStops(t, lab.source, "rebase", backend, "--autostash", "main")
 		operationPartlyResolve(t, lab.source)
 
-		operationRoundTripDroppedOperation(t, lab, "rebase", []string{"a.txt", "link", "m.txt"})
+		operationRoundTripDroppedOperation(t, lab, "rebase", operationConflictedPaths())
 	}
 }
 

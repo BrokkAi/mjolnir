@@ -34,7 +34,7 @@
 │                                      ││                                      │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU  RAM                                             │
+│  Host / fleet  Targets  CPU  RAM                                 Add machine │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                                     │
@@ -79,7 +79,7 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then : / ? 
 │                                      ││                                                                              │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -112,7 +112,7 @@ open Rename action: None
 │                       ╰──────────────────────────────────────────────────────────────────────╯                       │
 │                                                                                                 ─────────────────────╯
 │                                                                                                 ────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -145,7 +145,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  Idle  podman [1]  codex-1           ▐│Press Tab for Sessions, then Enter on the one to open.                        │
 │  │ No messages yet                   ▐╰──────────────────────────────────────────────────────────────────────────────╯
 │  │                                   ▐╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ▐│  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ▐│  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │  · ACP pretty name                 ⋯ ▐╰──────────────────────────────────────────────────────────────────────────────╯
 │  Idle  podman [2]  codex-1           │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │  │ No messages yet                   ││ANTHROPIC                                                                     │
@@ -215,7 +215,7 @@ restore pane preset action: None
 │  Idle  podman [1]  codex-1           ▐│Press Tab for Sessions, then Enter on the one to open.                        │
 │  │ No messages yet                   ▐╰──────────────────────────────────────────────────────────────────────────────╯
 │  │                                   ▐╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ▐│  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ▐│  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │  · ACP pretty name                 ⋯ ▐╰──────────────────────────────────────────────────────────────────────────────╯
 │  Idle  podman [2]  codex-1           │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │  │ No messages yet                   ││ANTHROPIC                                                                     │
@@ -261,7 +261,7 @@ restored transcript area at height 32: Rect { x: 40, y: 0, width: 80, height: 18
 │  │ No messages yet                   ││Press Tab for Sessions, then Enter on the one to open.                        │
 │  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  · ACP pretty name                 ⋯ ││  Host / fleet  Targets  CPU  RAM                                             │
+│  · ACP pretty name                 ⋯ ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │  Idle  podman [2]  codex-1           │╰──────────────────────────────────────────────────────────────────────────────╯
 │  │ No messages yet                   │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │  │                                   ││ANTHROPIC                                                                     │
@@ -355,7 +355,7 @@ restore pane preset action: None
 │  │ No messages yet                   ││Press Tab for Sessions, then Enter on the one to open.                        │
 │  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  · ACP pretty name                 ⋯ ││  Host / fleet  Targets  CPU  RAM                                             │
+│  · ACP pretty name                 ⋯ ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │  Idle  podman [2]  codex-1           │╰──────────────────────────────────────────────────────────────────────────────╯
 │  │ No messages yet                   │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │  │                                   ││ANTHROPIC                                                                     │
@@ -418,7 +418,7 @@ dashboard geometry at 59 columns: (None, None, false)
 │Press Tab for Sessions, then Enter on the one to open.              │
 ╰────────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets     CPU          RAM                        │
+│  Host / fleet  Targets     CPU          RAM            Add machine │
 │  local         podman [Y]  unavailable                             │
 ╰────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)────────────────────────────────── ▁   ▄ ╮
@@ -450,7 +450,7 @@ dashboard geometry at 70 columns: (Some([Rect { x: 0, y: 3, width: 70, height: 7
 │                                      ││Press Tab for Sessions, then Enter on │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets     CPU          RAM                                  │
+│  Host / fleet  Targets     CPU          RAM                      Add machine │
 │  local         podman [Y]  unavailable                                       │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
@@ -483,7 +483,7 @@ daemon stamp changes for a Go daemon: true
 │                                      ││Press Tab for Sessions, then Enter on │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets     CPU          RAM                                  │
+│  Host / fleet  Targets     CPU          RAM                      Add machine │
 │  local         podman [Y]  unavailable                                       │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
@@ -515,7 +515,7 @@ daemon stamp changes for a daemon that names no build: true
 │                                      ││Press Tab for Sessions, then Enter on │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets     CPU          RAM                                  │
+│  Host / fleet  Targets     CPU          RAM                      Add machine │
 │  local         podman [Y]  unavailable                                       │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
@@ -547,7 +547,7 @@ daemon stamp changes for no daemon answering: true
 │                                      ││Press Tab for Sessions, then Enter on │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets     CPU          RAM                                  │
+│  Host / fleet  Targets     CPU          RAM                      Add machine │
 │  local         podman [Y]  unavailable                                       │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮

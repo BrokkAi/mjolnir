@@ -1,6 +1,7 @@
 import { useEffect, type ReactNode } from 'react';
 import { reconcilePendingPush } from '../../features/push/useWebPush';
 import { SessionActionModal } from '../../features/lifecycle/SessionActionModal';
+import { useOperatorActivity } from '../../features/notifications/operatorPresence';
 import { useUiStore } from '../../stores/useUiStore';
 import { BottomNav } from './BottomNav';
 import { DesktopSidebar } from './DesktopSidebar';
@@ -21,6 +22,8 @@ import { useVisualViewportInset } from './useVisualViewportInset';
 export function AppShell({ children }: { children: ReactNode }) {
   useVisualViewportInset();
   useConversationRoute();
+  // Input on any screen counts as presence for auto-AFK, not only on Priority.
+  useOperatorActivity();
   // Settle leftover Web Push intent when signed in, and whenever the person
   // comes back to the page or the network returns.
   useEffect(() => {

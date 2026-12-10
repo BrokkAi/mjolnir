@@ -1054,7 +1054,7 @@ func TestWikiEpisodeAndStreamRequestsExposeHandoffWithoutReconnect(t *testing.T)
 	defer cancel()
 	_, syncErr := client.WikiSyncRequest(ctx)
 	_, watchErr := client.WikiSyncWatch(ctx, "original", 17)
-	_, searchErr := client.WikiSearch(ctx, "words", 2)
+	_, searchErr := client.WikiSearch(ctx, "words", 2, false)
 	_, streamErr := client.GetStream(ctx, "/api/v1/events")
 	for _, err := range []error{syncErr, watchErr, searchErr, streamErr} {
 		var failure *HttpApiError

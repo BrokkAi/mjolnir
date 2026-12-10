@@ -339,7 +339,7 @@ func (a *KimiCode) Parse(path string) (*Session, error) {
 	}
 	project := ""
 	for _, cwd := range candidates {
-		if filepath.IsAbs(cwd) {
+		if recordedAbsolute(cwd) {
 			project = cwd
 			break
 		}

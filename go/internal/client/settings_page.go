@@ -95,7 +95,7 @@ func RootGroup(key string) string {
 // deprecated stopped-session flag that Advanced now owns.
 func HiddenRootKey(key string) bool {
 	switch key {
-	case "version", "advanced", "sessions_side", "spinner", "theme", "keys",
+	case "version", "advanced", "language", "sessions_side", "spinner", "theme", "keys",
 		"__guardian_gpus", "_subagent_options", "_reviewer_options", "_review_action_reason":
 		return true
 	}
@@ -137,7 +137,7 @@ func VisibleKeys(path []string, value any) []string {
 		return keys
 	}
 	if slices.Equal(path, []string{"interface"}) {
-		return []string{"prefix", "sessions_side", "spinner", "theme"}
+		return []string{"prefix", "language", "sessions_side", "spinner", "theme"}
 	}
 	switch typed := value.(type) {
 	case []any:

@@ -89,7 +89,7 @@ func TestSubAgentsOpenFromAChordAndAreListedInThePalette(t *testing.T) {
 	if hiddenFromPalette(CommandIdOpenSubagents) {
 		t.Fatal("the palette lists Sub-agents")
 	}
-	wzContains(t, spec(CommandIdOpenSubagents).label, "Sub-agents")
+	wzContains(t, string(spec(CommandIdOpenSubagents).label), "Sub-agents")
 	footer := combinedFooterText(dashboard, 400)
 	wzContains(t, footer, "shift+a sub-agents")
 	wzAction(t, dashboard.DispatchCommand(CommandIdOpenSubagents), DashboardActionOpenSubagents{ParentID: parent})

@@ -421,7 +421,8 @@ func TestAConversionPreviewCountsUnpushedCommitsAndDirtyFiles(t *testing.T) {
 	}
 	workspace, err := core.NewContainerWorkspace(session.ID)
 	requireNoError(t, err)
-	if want := filepath.Join(workspace, filepath.Base(checkout)); preview.Destination != want {
+	// The destination is a path in the container, joined as the preview joins it.
+	if want := core.Join(workspace, filepath.Base(checkout)); preview.Destination != want {
 		t.Fatalf("destination = %q, want %q", preview.Destination, want)
 	}
 }

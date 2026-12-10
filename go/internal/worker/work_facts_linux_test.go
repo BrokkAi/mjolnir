@@ -116,7 +116,7 @@ func TestTheWatcherCountsRealProcessesAndIgnoresAReusedPid(t *testing.T) {
 	}()
 	// The third identity names a live pid with a start it never had.
 	facts.Identities = append(facts.Identities, core.ProcessIdentity{Pid: pids[0], Start: "not-the-start-of-that-process"})
-	relay, err := DurableRelayOpen(t.TempDir(), session, "test")
+	relay, err := openRelay(t, t.TempDir(), session, "test")
 	if err != nil {
 		t.Fatal(err)
 	}

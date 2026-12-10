@@ -47,6 +47,8 @@ func TestQuotaMovePreflightRefusesARecordedHandback(t *testing.T) {
 	root := t.TempDir()
 	relay, err := worker.DurableRelayOpen(root, MoveQueueSessionID, "test")
 	requireNoError(t, err)
+	// Windows cannot remove the directory while the relay holds its database.
+	t.Cleanup(relay.Shutdown)
 	operational := relay.OperationalState()
 	protocol := core.RelayProtocolVersion
 	operational.RelayProtocolVersion = &protocol

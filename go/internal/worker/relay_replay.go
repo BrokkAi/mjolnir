@@ -7,6 +7,8 @@
 package worker
 
 import (
+	"errors"
+
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -25,7 +27,13 @@ type rawRelayAttach struct {
 func (a *rawRelayAttach) finishPayload() (core.RelayResponsePayload, error) {
 	page, err := a.page.decode(a.afterOrdinal, a.afterDigest)
 	if err != nil {
-		return nil, err
+		// One self-invalid event mid-page: serve the readable prefix
+		// before it as a normal page, and let the next attach (whose
+		// first event is the damaged one) refuse and name it.
+		var corrupt *unreadableRelayOutbox
+		if !errors.As(err, &corrupt) || !corrupt.skipsSelfInvalidEvent() || len(page.events) == 0 {
+			return nil, err
+		}
 	}
 	digest, err := core.RelayStateDigest(&a.state)
 	if err != nil {
@@ -67,16 +75,25 @@ func (a *rawRelayAttach) finish() (core.RelayResponseEnvelope, error) {
 }
 
 // desynchronizedAfterUnreadableOutbox is the refusal an attach gets when the
-// outbox cannot be read past its cursor: the cursor to resume at, which skips
-// the damage.
-func (r *DurableRelay) desynchronizedAfterUnreadableOutbox(afterOrdinal uint64, afterDigest string, recoverAfter uint64, message string) (core.RelayProtocolError, error) {
-	earliestAvailable, earliestDigest, err := r.db.recoveryCursorAfter(recoverAfter)
-	if err != nil {
-		return core.RelayProtocolError{}, err
+// outbox cannot be read past its cursor. For one self-invalid event the
+// cursor named is that event itself, by its ordinal and stored row digest:
+// the daemon tombstones exactly that event and resumes after it (its
+// successors link to the stored digest, and validateCursor accepts it).
+// Other damage keeps the recovery cursor past the unreadable run, without
+// the unreadable_history flag; the frontier-digest-mismatch case lands
+// there too, naming the snapshot frontier, which attaching after accepts.
+func (r *DurableRelay) desynchronizedAfterUnreadableOutbox(afterOrdinal uint64, afterDigest string, corrupt *unreadableRelayOutbox) (core.RelayProtocolError, error) {
+	earliestAvailable, earliestDigest := corrupt.unreadableOrdinal, corrupt.unreadableDigest
+	if !corrupt.skipsSelfInvalidEvent() {
+		var err error
+		earliestAvailable, earliestDigest, err = r.db.recoveryCursorAfter(corrupt.recoverAfter)
+		if err != nil {
+			return core.RelayProtocolError{}, err
+		}
 	}
 	return core.NewRelayProtocolError(
 		core.RelayErrorCodeDesynchronized,
-		message,
+		corrupt.detail,
 		false,
 		core.RelayErrorDetailDesynchronized{
 			RequestedAfter:    afterOrdinal,
@@ -85,6 +102,10 @@ func (r *DurableRelay) desynchronizedAfterUnreadableOutbox(afterOrdinal uint64, 
 			EarliestDigest:    earliestDigest,
 			Latest:            r.snapshot.LatestOrdinal,
 			LatestDigest:      r.snapshot.LatestDigest,
+			// Only a named self-invalid event may be tombstoned; a
+			// recovery cursor is ordinary desynchronization, which the
+			// daemon answers with reload or repair.
+			UnreadableHistory: corrupt.skipsSelfInvalidEvent(),
 		},
 	), nil
 }

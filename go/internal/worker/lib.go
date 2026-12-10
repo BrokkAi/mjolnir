@@ -92,6 +92,12 @@ func childCommand(program string, args []string, environment map[string]string) 
 // reaped, as Rust's concurrent drain and wait require. Stdin stays the null
 // device.
 func startWithOutputPipes(command *exec.Cmd) (stdout, stderr *os.File, err error) {
+	return startWithOutputPipesUsing(command, core.SpawnChild)
+}
+
+// startWithOutputPipesUsing is startWithOutputPipes with the caller's way of
+// starting the child, for one that must be placed somewhere as it starts.
+func startWithOutputPipesUsing(command *exec.Cmd, spawn func(*exec.Cmd) error) (stdout, stderr *os.File, err error) {
 	stdoutRead, stdoutWrite, err := os.Pipe()
 	if err != nil {
 		return nil, nil, err
@@ -104,7 +110,7 @@ func startWithOutputPipes(command *exec.Cmd) (stdout, stderr *os.File, err error
 	}
 	command.Stdout = stdoutWrite
 	command.Stderr = stderrWrite
-	err = core.SpawnChild(command)
+	err = spawn(command)
 	// The child holds its own copies of the write ends; ours would keep the
 	// pipes open after it and its descendants exit.
 	stdoutWrite.Close()

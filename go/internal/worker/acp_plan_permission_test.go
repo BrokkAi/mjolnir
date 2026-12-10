@@ -312,7 +312,7 @@ func TestANonPlanPermissionRequestIsAnsweredByTheUser(t *testing.T) {
 
 // Hard-won: ebb2e9611: a late old bridge resolution cancelled a reused permission ID.
 func TestPermissionIDsSurviveBridgeRestartWithoutConsumingTheNewQuestion(t *testing.T) {
-	relay, err := DurableRelayOpen(t.TempDir(), "permission-restart", "test")
+	relay, err := openRelay(t, t.TempDir(), "permission-restart", "test")
 	if err != nil {
 		t.Fatal(err)
 	}

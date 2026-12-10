@@ -370,13 +370,19 @@ func (c *RelayClient) decodeAttachment(request core.RelayRequest, response core.
 	for index := range events {
 		event := &events[index]
 		if err := core.ValidateRelayEvent(cursor.Ordinal, cursor.Digest, event); err != nil {
-			return client.RelayAttachment{}, fmt.Errorf("verify relay attachment event chain: %w", err)
+			return client.RelayAttachment{}, &RelayEventVerificationError{
+				Ordinal: event.Ordinal,
+				Err:     fmt.Errorf("verify relay attachment event chain: %w", err),
+			}
 		}
 		cursor.Ordinal = event.Ordinal
 		cursor.Digest = event.Digest
 	}
 	if cursor.Ordinal != throughOrdinal || cursor.Digest != throughDigest {
-		return client.RelayAttachment{}, errors.New("relay attachment frontier does not match its event chain")
+		return client.RelayAttachment{}, &RelayEventVerificationError{
+			Ordinal: throughOrdinal,
+			Err:     errors.New("relay attachment frontier does not match its event chain"),
+		}
 	}
 	c.latestOrdinal = state.Get().LatestOrdinal
 	c.latestDigest = state.Get().LatestDigest
@@ -412,7 +418,7 @@ func catchUpFromAttachment(afterOrdinal uint64, afterDigest string, first client
 		ThroughDigest:  first.ThroughDigest,
 	}, &previous, &frontier)
 	if err != nil {
-		return RelayCatchUp{}, err
+		return RelayCatchUp{}, &RelayEventVerificationError{Ordinal: frontier.Ordinal, Err: err}
 	}
 	return RelayCatchUp{State: first.State, Frontier: frontier, FirstPage: firstPage}, nil
 }
@@ -429,11 +435,15 @@ func (c *RelayClient) NextCatchUpPage(ctx context.Context, previous *core.RelayC
 	if err != nil {
 		return RelayEventPage{}, err
 	}
-	return ClipCatchUpPage(RelayEventPage{
+	page, err := ClipCatchUpPage(RelayEventPage{
 		Events:         attachment.Events,
 		ThroughOrdinal: attachment.ThroughOrdinal,
 		ThroughDigest:  attachment.ThroughDigest,
 	}, previous, frontier)
+	if err != nil {
+		return RelayEventPage{}, &RelayEventVerificationError{Ordinal: frontier.Ordinal, Err: err}
+	}
+	return page, nil
 }
 
 func (c *RelayClient) Acknowledge(ctx context.Context, throughOrdinal uint64, throughDigest string) (core.RelayCursor, error) {
@@ -1958,8 +1968,23 @@ func (c *RelayClient) ReserveSuspendIdle(ctx context.Context, commandID string) 
 	return 0, nil, errors.New("relay returned an unexpected suspend reservation response")
 }
 
-func (c *RelayClient) ReserveIdle(ctx context.Context, commandID string) (bool, error) {
-	payload, err := c.Call(ctx, core.RelayRequestReserveIdle{CommandID: commandID})
+// CheckpointBarrierReadyOn is whether an operational state publishes a
+// ready checkpoint barrier for commandID: the barrier is held and its
+// ready cursor is published, so work admitted behind it cannot start. An
+// accepted ReserveIdle alone does not prove this; the worker publishes
+// readiness once the barrier actually holds.
+func CheckpointBarrierReadyOn(operational *core.RelayOperationalState, commandID string) bool {
+	return operational.CheckpointBarrier != nil && *operational.CheckpointBarrier == commandID &&
+		operational.CheckpointReady != nil
+}
+
+func (c *RelayClient) ReserveIdle(ctx context.Context, commandID string, unrequested bool) (bool, error) {
+	payload, err := c.Call(ctx, core.RelayRequestReserveIdle{
+		CommandID: commandID,
+		// An older worker refuses a field it does not know, and hosts no
+		// session terminal for the field to protect.
+		Unrequested: unrequested && c.protocolVersion >= core.RelaySessionTerminalProtocol,
+	})
 	if err != nil {
 		return false, err
 	}
@@ -1968,3 +1993,28 @@ func (c *RelayClient) ReserveIdle(ctx context.Context, commandID string) (bool, 
 	}
 	return false, errors.New("relay returned an unexpected idle reservation response")
 }
+
+// SessionTerminal runs one operation on the session terminal the worker
+// hosts. A read waits for output up to core.RelayChangeWaitBound, so it is
+// given that long on top of an ordinary request's time.
+func (c *RelayClient) SessionTerminal(ctx context.Context, request core.RelayRequestSessionTerminal) (core.RelayResponsePayloadSessionTerminal, error) {
+	if !core.RelayRequestSupportedAt(request, c.protocolVersion) {
+		return core.RelayResponsePayloadSessionTerminal{}, ErrSessionTerminalUnsupported
+	}
+	timeout := c.requestTimeout
+	if request.Operation == core.RelaySessionTerminalRead {
+		timeout += core.RelayChangeWaitBound
+	}
+	payload, err := c.CallWithTimeout(ctx, request, timeout)
+	if err != nil {
+		return core.RelayResponsePayloadSessionTerminal{}, err
+	}
+	if terminal, ok := payload.(core.RelayResponsePayloadSessionTerminal); ok {
+		return terminal, nil
+	}
+	return core.RelayResponsePayloadSessionTerminal{}, errors.New("relay returned an unexpected session terminal response")
+}
+
+// ErrSessionTerminalUnsupported: the session's worker was started by a build
+// that does not host a terminal.
+var ErrSessionTerminalUnsupported = errors.New("the session's worker predates the session terminal")

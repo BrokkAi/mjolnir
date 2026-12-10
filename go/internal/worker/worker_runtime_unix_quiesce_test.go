@@ -27,7 +27,7 @@ func quiesceTestRequest(root string, barrier string, cut core.RelayCursor) core.
 func quiesceTestOpen(t *testing.T) (string, *DurableRelay) {
 	t.Helper()
 	root := t.TempDir()
-	relay, err := DurableRelayOpen(root, "quiesce-test", "1.0.0")
+	relay, err := openRelay(t, root, "quiesce-test", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}

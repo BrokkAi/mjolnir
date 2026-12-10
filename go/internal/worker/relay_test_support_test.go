@@ -267,3 +267,41 @@ func consumeTestClaudeStop(relay *DurableRelay, sessionID string) bool {
 	update := standInSessionUpdate(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"**Task stopped by user:** sleeper."}}`)
 	return relay.consumeClaudeStopAcknowledgement(&sessionID, &update)
 }
+
+// closedWithTest ends an opened relay's hold on its root when the test ends.
+// Rust closed relay.db when the relay dropped; here an open one outlives the
+// test, and Windows cannot remove a directory that holds an open file. The
+// cleanup runs before the test's directories go, and after those of whatever
+// the test built on the relay later. Shutdown twice is harmless, so a test
+// that shuts its relay down to reopen the root is unaffected.
+func closedWithTest(t testing.TB, relay *DurableRelay, err error) (*DurableRelay, error) {
+	if err == nil {
+		t.Cleanup(relay.Shutdown)
+	}
+	return relay, err
+}
+
+func openRelay(t testing.TB, root, sessionID, relayVersion string) (*DurableRelay, error) {
+	relay, err := DurableRelayOpen(root, sessionID, relayVersion)
+	return closedWithTest(t, relay, err)
+}
+
+func openRelayForHarness(t testing.TB, root, sessionID, relayVersion string, harness core.HarnessKind, initialCommands []core.InitialWorkerCommand) (*DurableRelay, error) {
+	relay, err := DurableRelayOpenForHarness(root, sessionID, relayVersion, harness, initialCommands)
+	return closedWithTest(t, relay, err)
+}
+
+func openRelayForHarnessWithParkedMove(t testing.TB, root, sessionID, relayVersion string, harness core.HarnessKind, initialCommands []core.InitialWorkerCommand, parkedMove *core.ParkedMoveLaunch) (*DurableRelay, error) {
+	relay, err := DurableRelayOpenForHarnessWithParkedMove(root, sessionID, relayVersion, harness, initialCommands, parkedMove)
+	return closedWithTest(t, relay, err)
+}
+
+func openRelayForCheckpoint(t testing.TB, root, sessionID, relayVersion string) (*DurableRelay, error) {
+	relay, err := DurableRelayOpenForCheckpoint(root, sessionID, relayVersion)
+	return closedWithTest(t, relay, err)
+}
+
+func openRelayForCheckpointWithInitialCommands(t testing.TB, root, sessionID, relayVersion string, initialCommands []core.InitialWorkerCommand) (*DurableRelay, error) {
+	relay, err := DurableRelayOpenForCheckpointWithInitialCommands(root, sessionID, relayVersion, initialCommands)
+	return closedWithTest(t, relay, err)
+}

@@ -90,6 +90,11 @@ func quiescedRequestClass(request core.RelayRequest) quiescedRequest {
 		core.RelayRequestReadFileAttachment,
 		core.RelayRequestProjectMemorySnapshot,
 		core.RelayRequestCpuUsage,
+		// The session terminal is the person's own shell, outside the relay's
+		// state: typing into one that exists changes nothing a checkpoint
+		// reads from the relay, and starting one asks the relay for an
+		// admission, which a quiesced worker refuses.
+		core.RelayRequestSessionTerminal,
 		core.RelayRequestCredentialState,
 		core.RelayRequestReadCredentials,
 		core.RelayRequestReadRetiredLogins,
@@ -303,7 +308,7 @@ func (r *DurableRelay) reserveIdleAfterAntigravityRefresh(envelope core.RelayReq
 		commandID = reserve.CommandID
 	case core.RelayRequestReserveSuspendIdle:
 		commandID = reserve.CommandID
-	case core.RelayRequestAbortLiveBaseline, core.RelayRequestAckMailbox, core.RelayRequestAckRetiredLogin, core.RelayRequestAcknowledge, core.RelayRequestAntigravityStop, core.RelayRequestAttach, core.RelayRequestAttachmentPresent, core.RelayRequestAwsCredentialsScope, core.RelayRequestAwsCredentialsState, core.RelayRequestBeginLiveBaseline, core.RelayRequestClaimSubagentRequests, core.RelayRequestCommandRetentionStatus, core.RelayRequestCompleteGuardianRequest, core.RelayRequestCompleteHistoryRequest, core.RelayRequestCompleteSubagentRequest, core.RelayRequestCpuUsage, core.RelayRequestCredentialState, core.RelayRequestDiscardHeldMoveCommands, core.RelayRequestDrainMailbox, core.RelayRequestFileAttachmentPresent, core.RelayRequestGithubTokenState, core.RelayRequestGuardianRequests, core.RelayRequestHello, core.RelayRequestHistoryQuery, core.RelayRequestHistoryRequests, core.RelayRequestHoldInPlaceMoveDispatch, core.RelayRequestInstallAttachment, core.RelayRequestInstallAwsCredentials, core.RelayRequestInstallCredentials, core.RelayRequestInstallFileAttachment, core.RelayRequestInstallGithubToken, core.RelayRequestInstallProjectMemorySnapshot, core.RelayRequestInstallPromptContext, core.RelayRequestInstallSkills, core.RelayRequestInstallSlopcopLogin, core.RelayRequestPollSubagentQueue, core.RelayRequestPrepareSync, core.RelayRequestProjectMemorySnapshot, core.RelayRequestProjectMemoryTransfer, core.RelayRequestReadAttachment, core.RelayRequestReadCheckpointMailbox, core.RelayRequestReadCheckpointMailboxPage, core.RelayRequestReadCheckpointNativeUse, core.RelayRequestReadCheckpointQuotaInput, core.RelayRequestReadCredentials, core.RelayRequestReadFileAttachment, core.RelayRequestReadLiveBaselinePage, core.RelayRequestReadPendingElicitation, core.RelayRequestReadQueuedCommand, core.RelayRequestReadRetiredLogins, core.RelayRequestReadSyncRange, core.RelayRequestReleaseInPlaceMoveDispatch, core.RelayRequestReleaseSync, core.RelayRequestRemoveAwsCredentials, core.RelayRequestRemoveGithubToken, core.RelayRequestRemoveSlopcopLogin, core.RelayRequestReplaceProjectMemoryTree, core.RelayRequestRequestQuiesce, core.RelayRequestRespondElicitation, core.RelayRequestRestartHarnessInPlace, core.RelayRequestReviewer, core.RelayRequestSetOperatorAway, core.RelayRequestSetSubagentAdmission, core.RelayRequestSkillsState, core.RelayRequestSlopcopLoginState, core.RelayRequestStatus, core.RelayRequestStopBackgroundTask, core.RelayRequestSubagentRequests, core.RelayRequestSubmit, core.RelayRequestSubmitFront, core.RelayRequestSubmitPeerMailbox, core.RelayRequestUpdateCommandRetention, core.RelayRequestWaitForChange:
+	case core.RelayRequestAbortLiveBaseline, core.RelayRequestAckMailbox, core.RelayRequestAckRetiredLogin, core.RelayRequestAcknowledge, core.RelayRequestAntigravityStop, core.RelayRequestAttach, core.RelayRequestAttachmentPresent, core.RelayRequestAwsCredentialsScope, core.RelayRequestAwsCredentialsState, core.RelayRequestBeginLiveBaseline, core.RelayRequestClaimSubagentRequests, core.RelayRequestCommandRetentionStatus, core.RelayRequestCompleteGuardianRequest, core.RelayRequestCompleteHistoryRequest, core.RelayRequestCompleteSubagentRequest, core.RelayRequestCpuUsage, core.RelayRequestCredentialState, core.RelayRequestDiscardHeldMoveCommands, core.RelayRequestDrainMailbox, core.RelayRequestFileAttachmentPresent, core.RelayRequestGithubTokenState, core.RelayRequestGuardianRequests, core.RelayRequestHello, core.RelayRequestHistoryQuery, core.RelayRequestHistoryRequests, core.RelayRequestHoldInPlaceMoveDispatch, core.RelayRequestInstallAttachment, core.RelayRequestInstallAwsCredentials, core.RelayRequestInstallCredentials, core.RelayRequestInstallFileAttachment, core.RelayRequestInstallGithubToken, core.RelayRequestInstallProjectMemorySnapshot, core.RelayRequestInstallPromptContext, core.RelayRequestInstallSkills, core.RelayRequestInstallSlopcopLogin, core.RelayRequestPollSubagentQueue, core.RelayRequestPrepareSync, core.RelayRequestProjectMemorySnapshot, core.RelayRequestProjectMemoryTransfer, core.RelayRequestReadAttachment, core.RelayRequestReadCheckpointMailbox, core.RelayRequestReadCheckpointMailboxPage, core.RelayRequestReadCheckpointNativeUse, core.RelayRequestReadCheckpointQuotaInput, core.RelayRequestReadCredentials, core.RelayRequestReadFileAttachment, core.RelayRequestReadLiveBaselinePage, core.RelayRequestReadPendingElicitation, core.RelayRequestReadQueuedCommand, core.RelayRequestReadRetiredLogins, core.RelayRequestReadSyncRange, core.RelayRequestReleaseInPlaceMoveDispatch, core.RelayRequestReleaseSync, core.RelayRequestRemoveAwsCredentials, core.RelayRequestRemoveGithubToken, core.RelayRequestRemoveSlopcopLogin, core.RelayRequestReplaceProjectMemoryTree, core.RelayRequestRequestQuiesce, core.RelayRequestRespondElicitation, core.RelayRequestRestartHarnessInPlace, core.RelayRequestReviewer, core.RelayRequestSessionTerminal, core.RelayRequestSetOperatorAway, core.RelayRequestSetSubagentAdmission, core.RelayRequestSkillsState, core.RelayRequestSlopcopLoginState, core.RelayRequestStatus, core.RelayRequestStopBackgroundTask, core.RelayRequestSubagentRequests, core.RelayRequestSubmit, core.RelayRequestSubmitFront, core.RelayRequestSubmitPeerMailbox, core.RelayRequestUpdateCommandRetention, core.RelayRequestWaitForChange:
 		panic("unreachable: idle reservation only")
 	}
 	if r.isQuiesced() {
@@ -726,6 +731,12 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 			// Without a harness there is no verdict.
 			refusedIdle = !alreadyAccepted || len(r.activeMonitors) > 0 || len(r.reviewerAdmissions) > 0
 		}
+		// A shell a person holds open is work a replacement nobody asked for
+		// must not end; it cannot be started again. A replacement the person
+		// asked for ends it, as it ends everything else the worker runs.
+		if request.Unrequested && r.sessionTerminals > 0 {
+			refusedIdle = true
+		}
 		if refusedIdle {
 			payload = core.RelayResponsePayloadIdleReservation{}
 		} else {
@@ -766,7 +777,8 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 		core.RelayRequestHistoryQuery, core.RelayRequestCompleteHistoryRequest, core.RelayRequestCompleteGuardianRequest,
 		core.RelayRequestInstallProjectMemorySnapshot,
 		core.RelayRequestReplaceProjectMemoryTree, core.RelayRequestCompleteSubagentRequest, core.RelayRequestPollSubagentQueue,
-		core.RelayRequestWaitForChange, core.RelayRequestSetSubagentAdmission, core.RelayRequestSetOperatorAway:
+		core.RelayRequestWaitForChange, core.RelayRequestSetSubagentAdmission, core.RelayRequestSetOperatorAway,
+		core.RelayRequestSessionTerminal:
 		return core.RelayError(core.RelayErrorCodeInvalidState,
 			"connection-only requests must be handled by the live relay transport", false, nil), nil
 	case core.RelayRequestSubagentRequests:
@@ -840,7 +852,7 @@ func (r *DurableRelay) attach(afterOrdinal uint64, afterDigest string, knownStat
 	if err != nil {
 		var corrupt *unreadableRelayOutbox
 		if errors.As(err, &corrupt) {
-			refusal, err := r.desynchronizedAfterUnreadableOutbox(afterOrdinal, afterDigest, corrupt.recoverAfter, corrupt.detail)
+			refusal, err := r.desynchronizedAfterUnreadableOutbox(afterOrdinal, afterDigest, corrupt)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -1138,6 +1150,16 @@ func (r *DurableRelay) suspendBusyReason(preparation core.HarnessPreparation) co
 	return r.suspendBusyReasonIgnoringBarrier(preparation, nil)
 }
 
+// sessionTerminalJobCount is the session terminals with a command in the
+// foreground. A shell waiting at its prompt is not work; what a person runs
+// in one is, as a `!` command is.
+func (r *DurableRelay) sessionTerminalJobCount() int {
+	if r.sessionTerminalJobs == nil {
+		return 0
+	}
+	return r.sessionTerminalJobs()
+}
+
 // suspendBusyReasonIgnoringBarrier is suspendBusyReason when the checkpoint
 // barrier named ignoreBarrier is the suspend's own and does not count.
 func (r *DurableRelay) suspendBusyReasonIgnoringBarrier(preparation core.HarnessPreparation, ignoreBarrier *string) core.SuspendBusyReason {
@@ -1213,6 +1235,7 @@ func (r *DurableRelay) suspendBusyReasonIgnoringBarrier(preparation core.Harness
 		{state.NativeAgentCount, "native agent(s)"},
 		{len(state.ActiveAgentTerminals), "agent terminal(s)"},
 		{len(state.ActiveUserShells), "open user shell(s)"},
+		{r.sessionTerminalJobCount(), "command(s) running in the session terminal"},
 	} {
 		if kind.count > 0 {
 			active = append(active, fmt.Sprintf("%d %s", kind.count, kind.name))

@@ -944,6 +944,8 @@ export interface DecisionCard {
 export interface SnapshotMetadata {
   decision_cards?: DecisionCard[];
   operator_away: boolean;
+  /** Counts presence changes; absent from daemons older than this field. */
+  operator_away_revision?: number;
   auto_afk_minutes: number;
   profile_capabilities: ProfileCapabilitiesSnapshot;
   last_subagent_policies: Record<string, SubagentPolicy>;
@@ -2086,4 +2088,43 @@ export interface SessionUsageReport {
   quota_usage?: { profile: string; consumed_basis_points: number | null; covered_seconds?: number; partial: boolean; monthly_price_usd: number | null }[];
   quota_projections?: { profile_id: string; window_label: string; is_short_window?: boolean; is_weekly_window?: boolean; remaining_percent: number; resets_at_epoch_seconds: number | null; observed_pct_per_hour: number | null; sustainable_pct_per_hour: number | null; pace_ratio: number | null; projected_exhaustion_epoch_seconds: number | null }[];
   cost_usd_ticks: CostUsdTicks;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Phone access and dictation (signed-in viewers only)                        */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * How another device reaches this daemon's Web UI (`client.WebViewerAccess`,
+ * externally tagged). `Ready.qr_login_url` signs a device in by itself and is
+ * present only when the Web UI is served over HTTPS; `viewer_code` is the
+ * six-digit code the sign-in page asks for.
+ */
+export type WebViewerAccess =
+  | 'Starting'
+  | {
+      Ready: {
+        viewer_url: string;
+        viewer_code: string;
+        qr_login_url: string | null;
+        /** Why the Web UI is not reachable from other devices, when it is not. */
+        fallback_reason: string | null;
+      };
+    }
+  | { Failed: { address: string; message: string; port_conflict: boolean } }
+  | { Unavailable: string };
+
+/**
+ * What the daemon would transcribe a recording with (`client.TranscriptionStatus`):
+ * a Codex profile's ChatGPT login, a Codex profile's OpenAI API key, or the
+ * speech engine it runs on its own machine, which it downloads the first time.
+ */
+export interface TranscriptionStatus {
+  backend: 'chatgpt' | 'openai_api_key' | 'local' | 'none';
+  /** For the local backend; empty otherwise. `missing` means the next transcription downloads it. */
+  local_engine: 'installed' | 'installing' | 'missing' | '';
+  /** Size of that download, while the local engine is not installed. */
+  download_bytes: number;
+  /** Why nothing can transcribe, for the backend `none`. */
+  reason: string;
 }

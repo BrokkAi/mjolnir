@@ -7,7 +7,10 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 type SpinnerStyle string
@@ -271,6 +274,41 @@ func DefaultThemeChoice() ThemeChoice { return ThemeChoiceFixed{Value: DefaultUi
 
 func themeChoiceIsDefault(choice ThemeChoice) bool {
 	return choice == nil || choice == DefaultThemeChoice()
+}
+
+// LanguageChoice is the language the interface is shown in: `auto`, which
+// follows each client's own environment, or the tag of a language Mjolnir has
+// (l10n.Languages).
+type LanguageChoice string
+
+// LanguageChoiceAuto follows the environment of whichever client draws.
+const LanguageChoiceAuto LanguageChoice = l10n.Auto
+
+// DefaultLanguageChoice is LanguageChoice's Default.
+func DefaultLanguageChoice() LanguageChoice { return LanguageChoiceAuto }
+
+func (c LanguageChoice) isDefault() bool { return c == "" || c == DefaultLanguageChoice() }
+
+// LanguageChoiceAll is every choice, `auto` first.
+func LanguageChoiceAll() []LanguageChoice {
+	all := []LanguageChoice{LanguageChoiceAuto}
+	for _, language := range l10n.Languages() {
+		all = append(all, LanguageChoice(language))
+	}
+	return all
+}
+
+func (c *LanguageChoice) UnmarshalText(text []byte) error {
+	all := LanguageChoiceAll()
+	if slices.Contains(all, LanguageChoice(text)) {
+		*c = LanguageChoice(text)
+		return nil
+	}
+	names := make([]string, len(all))
+	for i, choice := range all {
+		names[i] = string(choice)
+	}
+	return serdeUnknownVariant(string(text), names...)
 }
 
 type SessionsSide string

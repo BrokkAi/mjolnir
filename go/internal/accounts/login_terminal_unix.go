@@ -10,8 +10,6 @@ import (
 	"os/exec"
 	"syscall"
 
-	"github.com/charmbracelet/x/xpty"
-
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -19,47 +17,18 @@ import (
 // root exits.
 const loginConsoleClosesOnExit = false
 
-// startLoginTerminal opens the PTY and starts command on it as a session
-// leader with the terminal as its controlling terminal, as portable-pty's
-// spawn_command does. The parent keeps only the master.
+// startLoginTerminal starts command on a pseudo-terminal, as portable-pty's
+// spawn_command does.
 func startLoginTerminal(command *exec.Cmd, cols, rows uint16) (loginPty, *loginProcess, error) {
-	pty, err := xpty.NewUnixPty(loginTerminalSize(cols, rows))
+	pty, err := core.StartOnPTY(command, cols, rows)
 	if err != nil {
 		return nil, nil, err
 	}
-	slave := pty.Slave()
-	command.Stdin, command.Stdout, command.Stderr = slave, slave, slave
-	if command.SysProcAttr == nil {
-		command.SysProcAttr = &syscall.SysProcAttr{}
-	}
-	command.SysProcAttr.Setsid = true
-	command.SysProcAttr.Setctty = true
-	// The controlling terminal is the child's stdin.
-	command.SysProcAttr.Ctty = 0
-	if err := command.Start(); err != nil {
-		_ = pty.Close()
-		return nil, nil, err
-	}
-	// Rust drops the slave once the child holds it, so the master reports
-	// EIO when the last process on the terminal exits.
-	_ = slave.Close()
-	return &loginUnixMaster{pty: pty}, &loginProcess{child: command, armed: true}, nil
+	return pty, &loginProcess{child: command, armed: true}, nil
 }
 
-// loginUnixMaster is the master alone: the slave was closed after the
-// spawn, so closing the PTY closes only the master.
-type loginUnixMaster struct {
-	pty *xpty.UnixPty
-}
-
-func (m *loginUnixMaster) Read(buffer []byte) (int, error)  { return m.pty.Master().Read(buffer) }
-func (m *loginUnixMaster) Write(buffer []byte) (int, error) { return m.pty.Master().Write(buffer) }
-func (m *loginUnixMaster) Close() error                     { return m.pty.Master().Close() }
-func (m *loginUnixMaster) Resize(width, height int) error   { return m.pty.Resize(width, height) }
-
-// loginReadEnded: Linux reports EIO when the last PTY slave closes.
 func loginReadEnded(err error) bool {
-	return errors.Is(err, syscall.EIO)
+	return core.PTYReadEnded(err)
 }
 
 func loginKillGroup(pid int) {

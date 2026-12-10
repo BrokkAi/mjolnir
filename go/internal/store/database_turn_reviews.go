@@ -324,7 +324,7 @@ func saveTurnReviewStateInWith(path, sessionID string, state *core.TurnReviewSta
 		return err
 	}
 	if queued {
-		NotifyMailboxOutboxChanged()
+		NotifyMailboxTargetChanged(sessionID)
 	}
 	return nil
 }

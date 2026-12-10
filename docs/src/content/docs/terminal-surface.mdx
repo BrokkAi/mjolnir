@@ -181,8 +181,11 @@ Pane-specific actions are deliberately small:
 The Targets and Profiles titles are also menus, marked `▾`. Click a title, or
 press `.` while its pane has focus, to open the menu under it. **Refresh** asks
 every target for its capacity and availability and every profile for its quota
-again, the same as `prefix+shift+r`. In the Targets menu, **Runtimes…** opens
-Settings on the Runtimes page and **Machines…** opens it on the Machines page.
+again, the same as `prefix+shift+r`. In the Targets menu, **Add machine…** asks
+for the SSH destination of another computer to run sessions on, **Runtimes…**
+opens Settings on the Runtimes page and **Machines…** opens it on the Machines
+page. The Targets pane also has **Add machine** at the right of its heading
+row. See [Run on another machine](/targets/#run-on-another-machine).
 In the Profiles menu, **Settings…** opens Settings on the Agent Profiles page.
 The number keys pick an entry directly: `1` is Refresh, and so on down the
 menu. `Esc` closes the menu without doing anything.
@@ -451,11 +454,30 @@ Toggling the transcript between rendered and raw text (`prefix+t`) and starting 
 
 Press `prefix+m` to start recording and again to finish; the microphone button
 also toggles recording. Dictation needs the optional `mj-voice-worker` beside
-`mj`, or a path supplied in `MJ_VOICE_WORKER`, plus microphone access and a
-Codex profile signed in with a ChatGPT account on the daemon. The helper
-captures audio on the client; the daemon sends it for Codex transcription and
-the returned text enters the prompt. See [Security](/security/) for data flow
+`mj`, or a path supplied in `MJ_VOICE_WORKER`, plus microphone access. The
+helper captures audio on the client; the daemon transcribes it and the
+returned text enters the prompt. See [Security](/security/) for data flow
 and [Troubleshooting](/troubleshooting/) for setup problems.
+
+### What transcribes
+
+The daemon transcribes for the terminal, the [desktop app](/desktop/) and the
+[Web UI](/web-viewer/) alike, with the first of these it has:
+
+1. **A Codex profile signed in with a ChatGPT account.** The session's own
+   profile is tried first, then the others.
+2. **A Codex profile that authenticates with an OpenAI API key**: one signed
+   in to Codex with a key, or one whose provider is OpenAI's own API. OpenAI
+   bills the key for each transcription.
+3. **A speech engine on the daemon's own machine.** It needs no account, and
+   the recording does not leave that machine. The first dictation downloads
+   it from GitHub: about 250 MB, the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)
+   engine and a multilingual Whisper model, each checked against a digest
+   pinned in Mjolnir and kept in Mjolnir's cache directory. That first
+   dictation waits for the download; later ones do not. The engine is slower
+   and less accurate than the other two, and it works out the language by
+   itself. It runs on Linux and macOS (x86-64 and ARM64) and on Windows
+   (x86-64).
 
 ## Clipboard images
 

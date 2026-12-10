@@ -153,7 +153,12 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 			}
 			return review
 		},
-		revisions.notifier(),
+		func() {
+			revisions.publish()
+			if runtime, ok := reviewerRuntime.Get(); ok && runtime != nil {
+				runtime.mailboxWake.wakeUnchecked()
+			}
+		},
 		sessionGate,
 		reviewerRuntime,
 	)
@@ -192,6 +197,7 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 		quotaTelemetry:        accounts.NewQuotaTelemetryStore(),
 		quotaReserveRefresh:   quotaReserveRefresh,
 	}
+	state.rejectedLogins.Logins.OnChange = state.mailboxWake.wakeUnchecked
 	state.nextNoticeID.Store(1)
 	*state.configMutation.Lock() = clock
 	state.configMutation.Unlock()
@@ -203,6 +209,7 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 	initLocked(&state.sourceStopRecovery, map[string]sourceStopRecoveryState{})
 	initLocked(&state.workspaceCloses, map[string]*atomic.Bool{})
 	initLocked(&state.loginTerminals, map[string]loginInput{})
+	initLocked(&state.sessionTerminals, map[string]*sessionTerminalLink{})
 	initLocked(&state.workspaceResumeAdmission, map[string]*async.RwLock[struct{}]{})
 	initLocked(&state.startupPrompts, map[string]startupQueue{})
 	initLocked(&state.startupDeliveryGates, map[string]weak.Pointer[async.Mutex[struct{}]]{})
@@ -393,11 +400,11 @@ func (r *RuntimeState) Wiki() *sessionwiki.WikiIndexer {
 
 // Search the user's SessionWiki index, with this daemon's own live
 // sessions marked so a surface can resume them instead of restoring them.
-func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int) (client.WikiSearchPage, error) {
+func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int, userOnly bool) (client.WikiSearchPage, error) {
 	live := r.liveSessionIDs()
 	status := r.wiki.Status()
 	rows, err := blocking(ctx, func() ([]client.WikiRow, error) {
-		return sessionwiki.QueryRows(query, limit, live, false)
+		return sessionwiki.QueryRows(query, limit, live, false, userOnly)
 	})
 	if err != nil {
 		return client.WikiSearchPage{}, err
@@ -406,10 +413,10 @@ func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int) 
 }
 
 // Search the live sessions from the index as it stands.
-func (r *RuntimeState) SessionTextSearch(ctx context.Context, query string) (client.SessionTextSearchPage, error) {
+func (r *RuntimeState) SessionTextSearch(ctx context.Context, query string, userOnly bool) (client.SessionTextSearchPage, error) {
 	live := r.liveSessionIDs()
 	matches, err := blocking(ctx, func() ([]client.SessionTextMatch, error) {
-		return sessionwiki.SessionTextMatches(query, live)
+		return sessionwiki.SessionTextMatches(query, live, userOnly)
 	})
 	if err != nil {
 		return client.SessionTextSearchPage{}, err
@@ -436,9 +443,9 @@ func (r *RuntimeState) WikiBrief(ctx context.Context, wikiID string, maxChars in
 
 // The passages of one indexed session that match a query, or `None` when
 // the index holds no session with that id.
-func (r *RuntimeState) WikiHits(ctx context.Context, wikiID string, query string, contextMessages int, perMessageChars int) (client.WikiHitTranscript, bool, error) {
+func (r *RuntimeState) WikiHits(ctx context.Context, wikiID string, query string, contextMessages int, perMessageChars int, userOnly bool) (client.WikiHitTranscript, bool, error) {
 	hits, err := blocking(ctx, func() (*client.WikiHitTranscript, error) {
-		return sessionwiki.TranscriptHits(wikiID, query, contextMessages, perMessageChars)
+		return sessionwiki.TranscriptHits(wikiID, query, contextMessages, perMessageChars, userOnly)
 	})
 	if err != nil || hits == nil {
 		return client.WikiHitTranscript{}, false, err

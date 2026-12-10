@@ -6,6 +6,7 @@
 package tui
 
 import (
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -27,6 +28,124 @@ func (d *DashboardState) selectWizardTarget(wizard WizardDraft, index int) Dashb
 		}
 	}
 	return d.keep(wizard)
+}
+
+// wizardReturn names the session wizard that Add machine… left for Settings,
+// so the same wizard can open again once Settings closes.
+//
+// It holds the wizard's identity, not the wizard. A draft indexes into the
+// configuration and is owed answers by background work; one set aside while
+// Settings rewrites that configuration would come back pointing at other
+// rows and waiting for answers that were dropped. Opening the wizard again
+// from the configuration as it then is cannot go stale that way, and its
+// target step lists what the new machine runs.
+type wizardReturn struct {
+	// resume is false for New session, whose other fields are unset.
+	resume      bool
+	sessionID   string
+	workspaceID string
+	source      ResumeSource
+	title       string
+	moving      bool
+	// profileID and targetID are the draft's choices, which an archive has
+	// no record to read again from.
+	profileID *string
+	targetID  *string
+}
+
+// installEngineHint is how a computer with no container engine gets a
+// container runtime. Mjolnir adds the runtime itself once an engine is there.
+const installEngineHint = "Install Podman or Docker to run sessions in a container here"
+
+// loneRuntimeNote is what a wizard says where its target step would have
+// been, when that step was skipped because it offered one runtime: where the
+// session runs, and how to get somewhere else to run it. The target step is
+// the only place a wizard lists runtimes, so skipping it would otherwise
+// hide that there can be others. False when the step was shown, or was
+// skipped because the choice is fixed: a sub-agent moves on its parent's
+// target.
+func (d *DashboardState) loneRuntimeNote(wizard WizardDraft) (string, bool) {
+	back := wizard.Return(d)
+	if !wizard.TargetStepSkipped() || (back.moving && d.state.Get().Subagents.ContainsKey(back.sessionID)) {
+		return "", false
+	}
+	targetID := wizard.TargetID(d)
+	if _, local := d.config.Get().Targets[targetID].(core.TargetTemplateLocalBare); local && d.noContainerEngineHere() {
+		return fmt.Sprintf(
+			"Runs on %s, directly on this computer: no other runtime was found. %s, or choose Add machine… to run them on another computer.",
+			targetID, installEngineHint,
+		), true
+	}
+	return fmt.Sprintf(
+		"Runs on %s, the only runtime available. Choose Add machine… to run sessions on another computer.",
+		targetID,
+	), true
+}
+
+// addMachineNote is the note a step shows with its Add machine…, when it
+// shows one: loneRuntimeNote on the first step that follows a skipped target
+// step. New session reaches its project step first; Resume and Move have
+// only the review. The target step itself has the button and no note.
+func (d *DashboardState) addMachineNote(wizard WizardDraft) (string, bool) {
+	switch wizard.Step() {
+	case WizardStepProjectDirectory:
+		return d.loneRuntimeNote(wizard)
+	case WizardStepReview:
+		if wizard.Return(d).resume {
+			return d.loneRuntimeNote(wizard)
+		}
+	default:
+	}
+	return "", false
+}
+
+// offersAddMachine is whether wizard shows Add machine… on its current step:
+// on the target step, and wherever addMachineNote stands in for it.
+func (d *DashboardState) offersAddMachine(wizard WizardDraft) bool {
+	if wizard.Step() == WizardStepTarget {
+		return true
+	}
+	_, noted := d.addMachineNote(wizard)
+	return noted
+}
+
+// addMachineFromWizard leaves wizard for Settings' new-machine prompt, and
+// notes which wizard to open again when Settings closes (TakeWizardReturn).
+func (d *DashboardState) addMachineFromWizard(wizard WizardDraft) DashboardAction {
+	back := wizard.Return(d)
+	// As Cancel leaves it, so nothing the draft asked for can land later.
+	d.CancelModal()
+	d.beginAddMachine()
+	d.wizardReturn = &back
+	return DashboardActionNone{}
+}
+
+// TakeWizardReturn opens again the wizard Add machine… left, once Settings
+// and anything it opened have closed, however they closed: saved, discarded
+// or cancelled. The dashboard loop polls this after every event, as it does
+// TakeUIFollowup, so there is one place the return is decided. A sign-in
+// queued by that Settings goes first; the wizard follows it.
+func (d *DashboardState) TakeWizardReturn() (DashboardAction, bool) {
+	if d.wizardReturn == nil || d.ModalOpen() || d.pendingSetupLogin != nil {
+		return nil, false
+	}
+	back := *d.wizardReturn
+	d.wizardReturn = nil
+	switch {
+	case !back.resume:
+		// Go mode's wizard is the same one with the recipe's choices.
+		return d.changeGoSetup(), true
+	case back.source == ResumeSourceArchive:
+		return d.beginArchiveRestore(back.sessionID, back.title, back.profileID, back.targetID), true
+	case back.moving:
+		record := d.SessionRecord(back.sessionID)
+		if record == nil {
+			return DashboardActionNone{}, true
+		}
+		return d.beginMoveOf(*record), true
+	default:
+		return d.beginResumeInWorkspace(back.sessionID, back.workspaceID), true
+	}
 }
 
 // beginProjectDirectoryChecks starts checks for the local directories of
@@ -176,6 +295,12 @@ func (d *DashboardState) resumeTargetIncompatibility(sessionID string, targetID 
 func (d *DashboardState) loneTarget(wizard WizardDraft) (int, bool) {
 	config := d.config.Get()
 	for range config.MachinesWithoutRuntimes() {
+		return 0, false
+	}
+	// A machine just saved is on its way here with its runtimes: the step
+	// is shown while it might gain a choice, as it is for a target no check
+	// has answered for.
+	if d.savedMachinePending() {
 		return 0, false
 	}
 	ids := slices.Sorted(maps.Keys(config.Targets))

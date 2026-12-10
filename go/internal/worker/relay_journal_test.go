@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -30,7 +31,7 @@ func (r *DurableRelay) retainedEventBodyCount() int {
 
 func journalTestOpen(t *testing.T, root, sessionID, version string) *DurableRelay {
 	t.Helper()
-	relay, err := DurableRelayOpen(root, sessionID, version)
+	relay, err := openRelay(t, root, sessionID, version)
 	if err != nil {
 		t.Fatalf("open relay at %s: %v", root, err)
 	}
@@ -792,6 +793,9 @@ func TestAcknowledgementGarbageCollectsWithoutACheckpoint(t *testing.T) {
 		detail.EarliestAvailable != ready.Ordinal {
 		t.Fatalf("stale attach = %#v", stale.Body)
 	}
+	if detail.UnreadableHistory {
+		t.Fatalf("ordinary desynchronization must not flag unreadable_history: %#v", detail)
+	}
 }
 
 func TestFailedGCPersistenceKeepsCommandIdempotencyInMemory(t *testing.T) {
@@ -1069,6 +1073,9 @@ func TestRestoredRelayRebuildsAQueuedConfigurationChange(t *testing.T) {
 // no journal behind it, and no later resume could reopen that.
 // Hard-won: 2e7f5ec9: a detached worker recreated a closed session root and broke the next resume.
 func TestRelayWritesFailInsteadOfRecreatingADeletedWorkerRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not remove a root whose relay.db is open, so teardown cannot delete it under a live relay")
+	}
 	temp := t.TempDir()
 	root := filepath.Join(temp, "worker-root")
 	relay := journalTestOpen(t, root, session, "1.0.0")
@@ -1112,7 +1119,7 @@ func TestRestoredRelayRejectsAnInvalidCanonicalFrontier(t *testing.T) {
 	} {
 		temp := t.TempDir()
 		journalTestWriteFile(t, core.RestoredRelaySeedPath(temp), []byte(seed))
-		_, err := DurableRelayOpen(temp, session, "1.0.0")
+		_, err := openRelay(t, temp, session, "1.0.0")
 		if err == nil {
 			t.Fatalf("invalid frontier should fail: %s", seed)
 		}

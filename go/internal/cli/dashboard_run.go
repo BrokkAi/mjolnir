@@ -920,6 +920,14 @@ func (c *dashboardContext) runActions(ctx context.Context, chatOutcome chat.Chat
 			return err
 		}
 	}
+	// A session wizard that left for Settings through its own Add machine…
+	// opens again once Settings has closed. It is the person's own flow, so
+	// it goes before anything an agent asked for.
+	if reopen, ok := c.dashboard.TakeWizardReturn(); ok {
+		if err := applyDashboardAction(ctx, c, reopen); err != nil {
+			return err
+		}
+	}
 	// Requests an agent made for the person run as their keys would, after
 	// the person's own input; one held behind a dialog runs once the dialog
 	// has closed.
