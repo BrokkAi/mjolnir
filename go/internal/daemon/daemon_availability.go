@@ -215,6 +215,24 @@ type installedEngines struct {
 	checkedReport *setup.AvailabilityReport
 }
 
+func currentEnvPath() *string {
+	pathValue, pathSet := os.LookupEnv("PATH")
+	if !pathSet {
+		return nil
+	}
+	return &pathValue
+}
+
+func (i *installedEngines) isFresh(report *setup.AvailabilityReport, path *string) bool {
+	if report != nil && i.checkedReport != report {
+		return false
+	}
+	if i.checkedAt == nil {
+		return true
+	}
+	return optionalStringEqual(i.path, path) && time.Since(*i.checkedAt) < CapacityPollInterval
+}
+
 func (i *installedEngines) observeCheck(report *setup.AvailabilityReport) {
 	if report != nil && i.checkedReport != report {
 		i.checkedReport = report
@@ -371,17 +389,17 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 		projection.Profiles[id] = verdict
 	}
 	unreachable := map[string]*unreachableMachine{}
-	pathValue, pathSet := os.LookupEnv("PATH")
-	var path *string
-	if pathSet {
-		path = &pathValue
-	}
+	path := currentEnvPath()
+	hasLocalEngine := false
 	// Whether a local container engine is installed, decided over every
 	// local container runtime below: none of them, and at least one.
 	localContainers, localEngineInstalled := 0, false
 	for _, id := range slices.Sorted(maps.Keys(config.Targets)) {
 		target := config.Targets[id]
 		engine := localEngineName(target)
+		if _, found := targets.LocalEngineCommand(target); found {
+			hasLocalEngine = true
+		}
 		installedMissing := engines.runtimeMissing(target, path)
 		if installedMissing {
 			projection.UninstalledEngines[id] = struct{}{}
@@ -497,6 +515,11 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 		})
 		projection.MachinesWithoutRuntime[name] = reason
 		projection.TargetNotes = append(projection.TargetNotes, note)
+	}
+	if !hasLocalEngine {
+		engines.checkedAt = nil
+		engines.path = nil
+		engines.missing = nil
 	}
 	return projection
 }
