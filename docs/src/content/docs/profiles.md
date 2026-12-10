@@ -812,7 +812,7 @@ For DSH, configure `kind = "dsh"`, for example with
 `home = "/home/me/.dsh"`. Detection accepts DeepSeek's own `dsh` CLI, its
 `~/.dsh` home, or `DEEPSEEK_API_KEY` in the environment Mjolnir started with,
 so a key alone is enough to be offered a profile. DSH runs BrokkAi's
-[dsh-acp](https://github.com/BrokkAi/dsh-acp) 0.8.2, which serves the pinned
+[dsh-acp](https://github.com/BrokkAi/dsh-acp) 0.8.4, which serves the pinned
 official DSH runtime over ACP. DSH owns model calls, the agent loop, tools,
 permissions, MCP clients, session persistence, and plugins; dsh-acp owns the
 ACP protocol and replay projection. It is not the DeepSeek harness earlier
@@ -1294,7 +1294,7 @@ OpenCode downloads the pinned OpenCode 2 package for the platform from npm
 and verifies it in-process. Linux and macOS, on x86-64 and ARM64, are supported.
 The pinned installation disables OpenCode's self-update so a running session
 never replaces its own binary.
-Mjolnir manages `@brokkai/dsh-acp@0.8.2` in its harness cache and bakes it into
+Mjolnir manages `@brokkai/dsh-acp@0.8.4` in its harness cache and bakes it into
 session images. A compatible `dsh-acp` already on the target's `PATH` may be
 reused; otherwise Mjolnir installs the pinned package. It needs Node.js 24.9 or
 newer. Mjolnir reuses a compatible system Node.js or supplies its managed Node.js

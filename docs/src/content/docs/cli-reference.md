@@ -840,4 +840,4 @@ Most behavior belongs in [configuration](/configuration/). These environment var
 
 Setting `MJ_WORKER_URL` requires `MJ_WORKER_SHA256`; an unverified downloaded worker is not accepted. A digest set without a URL is ignored.
 
-Run `mj <command> --help` for Clap's installed-version spelling and option summary. Continue to [troubleshooting](/troubleshooting/) for logs, target diagnosis, and common command failures.
+Run `mj <command> --help` for the installed version's exact spelling and option summary. Continue to [troubleshooting](/troubleshooting/) for logs, target diagnosis, and common command failures.
