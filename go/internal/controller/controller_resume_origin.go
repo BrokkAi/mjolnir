@@ -250,7 +250,7 @@ func (v *VerifiedResumeOrigin) save(controller *Controller) (SavedResumeOrigin, 
 		bundle = cloneBundle(bundle)
 		bundle.Repositories[index].Github = cloneOptionalString(v.replacement.Github)
 		bundle.Repositories[index].Local = cloneOptionalString(v.replacement.Local)
-		config.Bundles[configBundleID] = bundle
+		config.ReplaceBundle(configBundleID, bundle)
 		return struct{}{}, nil
 	})
 	if err != nil {

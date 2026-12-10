@@ -3,6 +3,7 @@ package wiretypes
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
@@ -22,10 +23,23 @@ func SettingsEqual(a, b any) bool {
 		if len(leftKeys) != len(rightKeys) {
 			return false
 		}
+		// Object.Get scans the members, so looking up each key in turn is
+		// quadratic: the runtime feed compares maps with thousands of
+		// sessions on every capture. Objects without repeated keys that hold
+		// them in the same order, as one encoder writes the same type, pair
+		// by position; any others are compared through an index.
+		if len(leftKeys) == len(left) && len(rightKeys) == len(right) && slices.Equal(leftKeys, rightKeys) {
+			for i := range left {
+				if !SettingsEqual(left[i].Value, right[i].Value) {
+					return false
+				}
+			}
+			return true
+		}
+		leftValues, rightValues := settingsMembers(left), settingsMembers(right)
 		for _, key := range leftKeys {
-			leftValue, _ := left.Get(key)
-			rightValue, found := right.Get(key)
-			if !found || !SettingsEqual(leftValue, rightValue) {
+			rightValue, found := rightValues[key]
+			if !found || !SettingsEqual(leftValues[key], rightValue) {
 				return false
 			}
 		}
@@ -46,6 +60,16 @@ func SettingsEqual(a, b any) bool {
 		return true
 	}
 	return jsonvalue.Equal(a, b)
+}
+
+// settingsMembers is each key of o with the value Object.Get reads for it:
+// a repeated key's last one.
+func settingsMembers(o jsonvalue.Object) map[string]any {
+	values := make(map[string]any, len(o))
+	for _, member := range o {
+		values[member.Key] = member.Value
+	}
+	return values
 }
 
 // SettingsToValue is serde_json::to_value: v as the Value its serialization

@@ -205,6 +205,17 @@ func restorePre145ReviewColumns(t testing.TB, connection *Connection) {
              ALTER TABLE turn_review_state DROP COLUMN open_reviews;`)
 }
 
+// restorePre191SubagentReportMarks rewinds revision 191: the report counters
+// and every trigger that moves them. Does nothing to a store that already has
+// that shape.
+func restorePre191SubagentReportMarks(t testing.TB, connection *Connection) {
+	t.Helper()
+	for _, name := range subagentReportMarkTriggerNames() {
+		schemaTestExec(t, connection, "DROP TRIGGER IF EXISTS "+name+";")
+	}
+	schemaTestExec(t, connection, "DROP INDEX IF EXISTS subagent_report_marks_unchecked; DROP TABLE IF EXISTS subagent_report_marks;")
+}
+
 func restorePre190ReviewCheckinCards(t testing.TB, connection *Connection) {
 	t.Helper()
 	if !schemaTestExists(t, connection, "SELECT 1 FROM pragma_table_info('decision_cards') WHERE name='kind'") {
@@ -2795,6 +2806,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < subagentReportMarksRevision {
+		restorePre191SubagentReportMarks(t, connection)
+	}
 	if version < reviewCheckinCardsRevision {
 		restorePre190ReviewCheckinCards(t, connection)
 	}

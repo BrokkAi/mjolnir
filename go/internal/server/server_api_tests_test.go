@@ -41,7 +41,9 @@ func startRequest(app http.Handler, body string) *httptest.ResponseRecorder {
 }
 
 func TestOptionsListWhatACallerMayLaunchWithoutLeakingConfiguration(t *testing.T) {
-	app, _ := apiApp(t, &FakeBackend{}, nil)
+	app, _ := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
+		snapshot.Bundles[0].DefaultContainerSize = &core.HostContainerSize{Cpus: 8, MemoryBytes: 16 * 1024 * 1024 * 1024}
+	})
 
 	response := getWith(app, "/api/v1/options", apiBearer)
 	if response.Code != http.StatusOK {
@@ -68,6 +70,16 @@ func TestOptionsListWhatACallerMayLaunchWithoutLeakingConfiguration(t *testing.T
 	bundles := valueMember(body, "bundles").([]any)
 	if valueMember(bundles[0], "id") != "hel" {
 		t.Fatalf("bundles = %v", bundles)
+	}
+	bundleSize := valueMember(bundles[0], "default_container_size")
+	if bundleSize == nil {
+		t.Fatalf("bundles[0] has no default_container_size: %v", bundles[0])
+	}
+	if got := mustMarshal(t, valueMember(bundleSize, "cpus")); got != "8" {
+		t.Fatalf("default_container_size.cpus = %s, want 8", got)
+	}
+	if got := mustMarshal(t, valueMember(bundleSize, "memory_bytes")); got != "17179869184" {
+		t.Fatalf("default_container_size.memory_bytes = %s, want 17179869184", got)
 	}
 	repositories := valueMember(bundles[0], "repositories").([]any)
 	if valueMember(repositories[0], "github") != "owner/hel" {

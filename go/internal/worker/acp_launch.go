@@ -257,6 +257,10 @@ type LaunchSpec struct {
 	// ManagedSubagent: this session belongs to another Mjolnir session,
 	// independently of its MCP role.
 	ManagedSubagent bool
+	// TaskName is the managed child's task name from its peer identity,
+	// when it has one. A new Codex session opened for such a child is
+	// titled with it before its first prompt (see renameNewCodexSession).
+	TaskName        *string
 	InstructionRole *core.InstructionRole
 	// SubagentMCPSocket is the private Mjolnir socket: parent delegation or
 	// child handback.
@@ -313,6 +317,18 @@ type LaunchSpec struct {
 	// coordinator.
 	Verdict     VerdictSource
 	StallPolicy *core.StallPolicy
+}
+
+// launchTaskName is this worker's task name from its peer identity file,
+// or nil when it has none (not a managed child, or an older launch that
+// recorded none). A missing name only ever skips the explicit titling of
+// a new Codex session; it never fails startup.
+func launchTaskName(root string) *string {
+	var peer core.WorkerPeerInfo
+	if !readOptionalJSON(filepath.Join(root, core.WorkerPeerFile), &peer) {
+		return nil
+	}
+	return peer.TaskName
 }
 
 // Clone is LaunchSpec's derived Clone: the copy shares the handles Rust

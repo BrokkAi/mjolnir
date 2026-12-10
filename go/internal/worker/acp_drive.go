@@ -1376,6 +1376,9 @@ type responseTap struct {
 	onResponse func(success bool)
 	// watching are the watched requests by their id.
 	watching map[string]func(success bool)
+	// writtenWatchers are one-shot signals that an outgoing request with
+	// their method has been written to the transport.
+	writtenWatchers []writtenWatcher
 
 	// The rest belongs to the connection's reader, its only caller.
 	// rest is what is left of the frame being handed out, and after the
@@ -1401,6 +1404,33 @@ func newResponseTap(transport ByteStreams) *responseTap {
 		watching:     map[string]func(bool){},
 		outputClosed: make(chan struct{}),
 	}
+}
+
+// writtenWatcher is one watchWritten registration.
+type writtenWatcher struct {
+	method string
+	ch     chan struct{}
+}
+
+// watchWritten registers a one-shot signal closed once an outgoing
+// request with method has been written to the transport. The returned
+// cancel removes the registration; after the signal fires it is a no-op.
+func (t *responseTap) watchWritten(method string) (<-chan struct{}, func()) {
+	ch := make(chan struct{})
+	t.mu.Lock()
+	t.writtenWatchers = append(t.writtenWatchers, writtenWatcher{method: method, ch: ch})
+	t.mu.Unlock()
+	cancel := func() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		for index, watcher := range t.writtenWatchers {
+			if watcher.ch == ch {
+				t.writtenWatchers = slices.Delete(t.writtenWatchers, index, index+1)
+				return
+			}
+		}
+	}
+	return ch, cancel
 }
 
 // expect watches the response to the next request sent with method.
@@ -1475,19 +1505,40 @@ type tapOutgoing struct{ tap *responseTap }
 
 func (w tapOutgoing) Write(p []byte) (int, error) {
 	t := w.tap
+	var frame struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+	}
+	// A frame is parsed only while something watches outgoing requests.
 	t.mu.Lock()
-	if t.expecting != "" {
-		var frame struct {
-			ID     json.RawMessage `json:"id"`
-			Method string          `json:"method"`
-		}
-		if json.Unmarshal(p, &frame) == nil && frame.Method == t.expecting && len(frame.ID) > 0 {
-			t.watching[canonicalID(frame.ID)] = t.onResponse
-			t.expecting, t.onResponse = "", nil
-		}
+	watched := t.expecting != "" || len(t.writtenWatchers) > 0
+	t.mu.Unlock()
+	request := watched && json.Unmarshal(p, &frame) == nil && len(frame.ID) > 0
+	t.mu.Lock()
+	if t.expecting != "" && request && frame.Method == t.expecting {
+		t.watching[canonicalID(frame.ID)] = t.onResponse
+		t.expecting, t.onResponse = "", nil
 	}
 	t.mu.Unlock()
-	return t.out.Write(p)
+	n, err := t.out.Write(p)
+	if err == nil && request {
+		t.mu.Lock()
+		var fire []chan struct{}
+		kept := make([]writtenWatcher, 0, len(t.writtenWatchers))
+		for _, watcher := range t.writtenWatchers {
+			if watcher.method == frame.Method {
+				fire = append(fire, watcher.ch)
+			} else {
+				kept = append(kept, watcher)
+			}
+		}
+		t.writtenWatchers = kept
+		t.mu.Unlock()
+		for _, ch := range fire {
+			close(ch)
+		}
+	}
+	return n, err
 }
 
 func (w tapOutgoing) Close() error {

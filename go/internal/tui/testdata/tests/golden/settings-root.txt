@@ -410,7 +410,7 @@ modal body: Rect { x: 3, y: 3, width: 94, height: 24 }
   │ Projects can contain one or more repositories. Choose the main repository where the agent    │
   │ starts.                                                                                      │
   │                                                                                              │
-  │   hel                             2 settings  ›                                     Create   │
+  │   hel                             4 settings  ›                                     Create   │
   │                                                                                              │
   │                                                                                              │
   │                                                                                              │
@@ -668,7 +668,7 @@ action: None; new entry: true
   │ Projects can contain one or more repositories. Choose the main repository where the agent    │
   │ starts.                                                                                      │
   │                                                                                              │
-  │   hel                             2 settings  ›                                     Create   │
+  │   hel                             4 settings  ›                                     Create   │
   │                                                                                              │
   │                                                                                              │
   │                                                                                              │
@@ -695,7 +695,7 @@ entry editor adding: false
   │ Projects can contain one or more repositories. Choose the main repository where the agent    │
   │ starts.                                                                                      │
   │                                                                                              │
-  │   hel                             2 settings  ›                                     Create   │
+  │   hel                             4 settings  ›                                     Create   │
   │                                                                                              │
   │                                                                                              │
   │                                                                                              │

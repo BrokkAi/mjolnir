@@ -1420,6 +1420,97 @@ func TestBundleRequiresExistingPrimaryRepository(t *testing.T) {
 	configTestContains(t, configTestValidateError(t, config), "does not exist")
 }
 
+func TestBundleRejectsUndersizedDefaultContainerSize(t *testing.T) {
+	config := configTestSampleConfig()
+	configTestSetBundle(&config, func(bundle *ProjectBundle) {
+		bundle.CPUs = configTestPtr("1")
+		bundle.Memory = configTestPtr("8g")
+	})
+	configTestContains(t, configTestValidateError(t, config), `bundle "hel" default container size: cpus 1 is below the minimum of 2`)
+
+	config = configTestSampleConfig()
+	configTestSetBundle(&config, func(bundle *ProjectBundle) {
+		bundle.CPUs = configTestPtr("4")
+		bundle.Memory = configTestPtr("2g")
+	})
+	configTestContains(t, configTestValidateError(t, config), `bundle "hel" default container size: memory "2g" is below the minimum of 4 GiB`)
+
+	// Exactly the minimum is usable and validates.
+	config = configTestSampleConfig()
+	configTestSetBundle(&config, func(bundle *ProjectBundle) {
+		bundle.CPUs = configTestPtr("2")
+		bundle.Memory = configTestPtr("4g")
+	})
+	if err := config.Validate(); err != nil {
+		t.Fatalf("the minimum bundle size must validate: %v", err)
+	}
+}
+
+func TestReplaceBundlePreservesConfiguredSizing(t *testing.T) {
+	replacement := ProjectBundle{PrimaryRepo: "app"}
+	sized := func(cpus, memory string) ProjectBundle {
+		return ProjectBundle{CPUs: configTestPtr(cpus), Memory: configTestPtr(memory)}
+	}
+	config := Config{Bundles: map[string]ProjectBundle{
+		"sized": sized("20", "64g"),
+		"alias": sized("8", "16g"),
+	}}
+	// A sizeless replacement (a snapshot/catalog copy) keeps the entry's
+	// own configured sizing.
+	config.ReplaceBundle("sized", replacement)
+	if got := config.Bundles["sized"]; got.CPUs == nil || *got.CPUs != "20" || got.Memory == nil || *got.Memory != "64g" {
+		t.Fatalf("sized after sizeless replacement = %+v, want its 20/64g sizing kept", got)
+	}
+	// With no entry of its own, the fallback (alias) sizing is inherited.
+	config.ReplaceBundle("canon", replacement, "alias")
+	if got := config.Bundles["canon"]; got.CPUs == nil || *got.CPUs != "8" || got.Memory == nil || *got.Memory != "16g" {
+		t.Fatalf("canon = %+v, want the alias 8/16g sizing inherited", got)
+	}
+	// The entry's own sizing beats the fallback.
+	config.ReplaceBundle("sized", replacement, "alias")
+	if got := config.Bundles["sized"]; got.CPUs == nil || *got.CPUs != "20" {
+		t.Fatalf("sized with alias fallback = %+v, want its own 20 kept", got)
+	}
+	// A replacement's own sizing wins outright.
+	own := replacement
+	own.CPUs, own.Memory = configTestPtr("4"), configTestPtr("8g")
+	config.ReplaceBundle("sized", own, "alias")
+	if got := config.Bundles["sized"]; got.CPUs == nil || *got.CPUs != "4" || got.Memory == nil || *got.Memory != "8g" {
+		t.Fatalf("sized with own sizing = %+v, want 4/8g", got)
+	}
+	// A nil Bundles map is initialized.
+	empty := Config{}
+	empty.ReplaceBundle("x", replacement, "alias")
+	if got, ok := empty.Bundles["x"]; !ok || got.CPUs != nil {
+		t.Fatalf("empty config replacement = %+v (present=%v), want a sizeless entry", got, ok)
+	}
+}
+
+func TestSameRepositoryDefinitionIgnoresSizingButNotDestinationSpelling(t *testing.T) {
+	repo := ProjectRepository{ID: "app", Destination: "src/repo"}
+	bundle := ProjectBundle{
+		PrimaryRepo:  "app",
+		Repositories: []ProjectRepository{repo},
+		CPUs:         configTestPtr("8"),
+		Memory:       configTestPtr("16g"),
+	}
+	// A sizing-only difference (a snapshot/catalog copy carries no
+	// cpus/memory) is the same repository definition.
+	sizeless := bundle
+	sizeless.CPUs, sizeless.Memory = nil, nil
+	if !bundle.SameRepositoryDefinition(sizeless) {
+		t.Fatal("a sizing-only difference must be the same repository definition")
+	}
+	// Destinations compare literally, as the catalog key hashes them:
+	// `src/repo` and `src//repo` are different definitions even though
+	// they clean to the same path.
+	respelled := sizeless
+	respelled.Repositories = []ProjectRepository{{ID: "app", Destination: "src//repo"}}
+	if bundle.SameRepositoryDefinition(respelled) {
+		t.Fatal("src/repo vs src//repo must not be the same repository definition")
+	}
+}
+
 func TestBundleConfigRoundTripRemovesHTTPUserinfoAndKeepsSSHUser(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	config := configTestSampleConfig()
