@@ -22,6 +22,7 @@ import type {
 } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
+import { NoContainerEngine } from '../../components/NoContainerEngine';
 import { activeLocale } from '../../l10n';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
@@ -472,7 +473,7 @@ function AvailabilityNotes() {
 export default function TargetsView(_props: TargetsViewProps) {
   const meta = useSessionStore(state => state.meta);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
-  const navigate = useUiStore(state => state.navigate);
+  const addMachine = useUiStore(state => state.addMachine);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -521,13 +522,14 @@ export default function TargetsView(_props: TargetsViewProps) {
             Sessions run on this computer or on any machine you can SSH to, directly or in its Podman or Docker.
             Adding a machine lists what it can run here.
           </p>
+          {meta.no_container_engine && <NoContainerEngine />}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {/* The list shows only where a session can run today, so the way
               to put another computer on it sits beside the list. */}
           <button
             type="button"
-            onClick={() => navigate({ name: 'settings', path: ['machines'] })}
+            onClick={() => addMachine({ name: 'targets' })}
             className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-line px-3 text-sm font-semibold text-fg hover:bg-raised"
           >
             <Plus className="size-4" aria-hidden />

@@ -168,8 +168,10 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 	})
 	runtimeOwner.sessionGate = sessionGate
 	owner := async.NewMutex(runtimeOwner)
-	var quotaReserveRefresh *async.Notify
-	owner.With(func(held *runtimeStateOwner) { quotaReserveRefresh = held.quotaReserveRefresh })
+	var quotaReserveRefresh, machineGained *async.Notify
+	owner.With(func(held *runtimeStateOwner) {
+		quotaReserveRefresh, machineGained = held.quotaReserveRefresh, held.machineGained
+	})
 	recentLaunch, recentLaunchReceiver := async.NewWatch[*core.RecentLaunch](nil)
 	recentLaunchReceiver.Close()
 	state := &RuntimeState{
@@ -196,6 +198,7 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 		powerRanking:          accounts.PowerRankingStoreOpen(core.CurrentDataLayout().Root(), core.EpochSeconds()),
 		quotaTelemetry:        accounts.NewQuotaTelemetryStore(),
 		quotaReserveRefresh:   quotaReserveRefresh,
+		machineGained:         machineGained,
 	}
 	state.rejectedLogins.Logins.OnChange = state.mailboxWake.wakeUnchecked
 	state.nextNoticeID.Store(1)

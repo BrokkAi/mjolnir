@@ -200,7 +200,9 @@ type ViewerSnapshot struct {
 	DisabledProfileIDs      map[string]struct{}          `json:"-"`
 	Targets                 []ViewerTarget               `json:"targets"`
 	TargetAvailabilityNotes []wiretypes.AvailabilityNote `json:"target_availability_notes,omitempty" serde:"default"`
-	Bundles                 []ViewerBundle               `json:"bundles"`
+	// NoContainerEngine is the daemon's RuntimeAvailability.NoContainerEngine.
+	NoContainerEngine bool           `json:"no_container_engine,omitempty" serde:"default"`
+	Bundles           []ViewerBundle `json:"bundles"`
 	// ReviewConfig is the bounded part of `[review]` needed to report whether
 	// review is armed. Reviewer model and effort remain controller-private.
 	ReviewConfig ViewerReviewConfig `json:"review_config" serde:"default"`
