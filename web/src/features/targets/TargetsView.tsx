@@ -255,7 +255,7 @@ function HostCapacityCard({
         </div>
         <div className="flex shrink-0 flex-wrap justify-end gap-1">
           {capacity.refreshing && <Chip tone="warn">{t('Refreshing')}</Chip>}
-          {capacity.stale && <Chip tone="warn">{tc('capacity reading', 'Stale')}</Chip>}
+          {capacity.stale && <Chip tone="warn">{tc('reading', 'Stale')}</Chip>}
           {capacity.has_error && <Chip tone="danger">{t('Probe failed')}</Chip>}
         </div>
       </div>

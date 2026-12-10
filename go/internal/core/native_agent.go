@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 type NativeAgentCapabilities struct {
@@ -67,14 +68,16 @@ func (a *NativeAgentAvailability) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// Label is the availability as the terminal shows it, in the interface's
+// language.
 func (a NativeAgentAvailability) Label() string {
 	switch a {
 	case NativeAgentAvailabilityAvailable:
-		return "reusable"
+		return l10n.T("reusable")
 	case NativeAgentAvailabilityUnknown:
-		return "availability unknown"
+		return l10n.T("availability unknown")
 	case NativeAgentAvailabilityUnavailable:
-		return "unavailable"
+		return l10n.T("unavailable")
 	}
 	panic(fmt.Sprintf("unclassified native agent availability %v", a))
 }
@@ -142,19 +145,20 @@ func (a *NativeAgent) FinishReplay() {
 }
 
 // ActivityLabel is what the agent is doing or how its work ended: "working",
-// "completed", "failed", "interrupted" or "disconnected".
+// "completed", "failed", "interrupted" or "disconnected", in the interface's
+// language.
 func (a *NativeAgent) ActivityLabel() string {
 	switch a.State {
 	case NativeAgentStateRunning:
-		return "working"
+		return l10n.Tc("native agent state", "working")
 	case NativeAgentStateCompleted:
-		return "completed"
+		return l10n.Tc("native agent state", "completed")
 	case NativeAgentStateFailed:
-		return "failed"
+		return l10n.Tc("native agent state", "failed")
 	case NativeAgentStateCancelled:
-		return "interrupted"
+		return l10n.Tc("native agent state", "interrupted")
 	case NativeAgentStateDisconnected:
-		return "disconnected"
+		return l10n.Tc("native agent state", "disconnected")
 	}
 	panic(fmt.Sprintf("unclassified native agent state %v", a.State))
 }
