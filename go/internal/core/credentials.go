@@ -1440,6 +1440,19 @@ type RejectedLogins struct {
 	// last: what every pass takes its targets from and what every entry
 	// change is judged against. Nil before the first.
 	published *TargetPublication
+	// OnChange fires (while the holder's lock may be held) whenever stored
+	// login-refusal, delivery, or verdict-relevant worker state changes.
+	OnChange func()
+}
+
+func (r *RejectedLogins) notifyChanged() {
+	if r.OnChange != nil {
+		r.OnChange()
+	}
+}
+
+func rejectedLoginStringPtrEqual(a, b *string) bool {
+	return (a == nil) == (b == nil) && (a == nil || *a == *b)
 }
 
 // TargetPublication is one consumed publication of the credential targets,
@@ -1866,11 +1879,15 @@ func (r *RejectedLogins) putDelivery(pass PassTarget, fingerprint string, state 
 	if r.deliveries == nil {
 		r.deliveries = map[string]*loginDelivery{}
 	}
+	prev, hadPrev := r.deliveries[pass.Target.SessionID]
 	r.deliveries[pass.Target.SessionID] = &loginDelivery{
 		target:      *pass.Target,
 		generation:  pass.Generation,
 		fingerprint: fingerprint,
 		state:       state,
+	}
+	if !hadPrev || prev.target.ProfileID != pass.Target.ProfileID || prev.fingerprint != fingerprint || prev.state != state {
+		r.notifyChanged()
 	}
 }
 
@@ -1908,46 +1925,71 @@ func (r *RejectedLogins) DeliveryMismatch(target *CredentialSyncTarget, fingerpr
 func (r *RejectedLogins) ObserveWorker(profileID, sessionID string, publication *WorkerPublication) {
 	// No publication: the worker disconnected or the actor retired.
 	if publication == nil {
-		delete(r.heldLogins, sessionID)
+		if _, existed := r.heldLogins[sessionID]; existed {
+			delete(r.heldLogins, sessionID)
+			r.notifyChanged()
+		}
 		return
 	}
 	if r.heldLogins == nil {
 		r.heldLogins = map[string]workerView{}
 	}
-	r.heldLogins[sessionID] = workerView{
+	prev, hadPrev := r.heldLogins[sessionID]
+	next := workerView{
 		profileID:       profileID,
 		held:            credentialsCloneString(publication.Held),
 		retryIntent:     credentialsCloneString(publication.RetryIntent),
 		observedThrough: publication.ObservedThrough,
 	}
-	if publication.Held == nil {
-		return
+	r.heldLogins[sessionID] = next
+	// Only treat observedThrough advancement as a verdict change when the
+	// session has an active authentication failure waiting on it, so steady
+	// transcript streaming does not trigger report wakes.
+	changed := !hadPrev || prev.profileID != next.profileID ||
+		!rejectedLoginStringPtrEqual(prev.held, next.held) ||
+		!rejectedLoginStringPtrEqual(prev.retryIntent, next.retryIntent) ||
+		(prev.observedThrough != next.observedThrough && len(r.failures[sessionID]) > 0)
+	if publication.Held != nil {
+		if delivery, ok := r.deliveries[sessionID]; ok &&
+			delivery.target.ProfileID == profileID && delivery.fingerprint == *publication.Held &&
+			delivery.state == LoginDeliveryState(LoginDeliveryStatePending{}) {
+			delivery.state = loginDeliveryStateWorkerHoldsCurrentLogin()
+			changed = true
+		}
 	}
-	if delivery, ok := r.deliveries[sessionID]; ok &&
-		delivery.target.ProfileID == profileID && delivery.fingerprint == *publication.Held &&
-		delivery.state == LoginDeliveryState(LoginDeliveryStatePending{}) {
-		delivery.state = loginDeliveryStateWorkerHoldsCurrentLogin()
+	if changed {
+		r.notifyChanged()
 	}
 }
 
 func (r *RejectedLogins) RetainHeldLogins(keep func(string) bool) {
+	removed := false
 	for id := range r.heldLogins {
 		if !keep(id) {
 			delete(r.heldLogins, id)
+			removed = true
 		}
+	}
+	if removed {
+		r.notifyChanged()
 	}
 }
 
 func (r *RejectedLogins) RetainDeliveries(exists func(string) bool) {
+	removed := false
 	for id := range r.deliveries {
 		if !exists(id) {
 			delete(r.deliveries, id)
+			removed = true
 		}
 	}
 	for id := range r.rejections {
 		if !exists(id) {
 			delete(r.rejections, id)
 		}
+	}
+	if removed {
+		r.notifyChanged()
 	}
 	r.RetainHeldLogins(exists)
 }
@@ -1961,7 +2003,11 @@ func (r *RejectedLogins) RetainDeliveries(exists func(string) bool) {
 func (r *RejectedLogins) UnreadableDelivery(pass PassTarget, reason string) {
 	if r.mayChange(DeliveryChangeConclude, pass) {
 		if delivery, ok := r.deliveries[pass.Target.SessionID]; ok {
-			delivery.state = LoginDeliveryStateConcluded{Reason: reason}
+			next := LoginDeliveryStateConcluded{Reason: reason}
+			if delivery.state != next {
+				delivery.state = next
+				r.notifyChanged()
+			}
 		}
 	} else if r.mayChange(DeliveryChangeRegister, pass) {
 		r.putDelivery(pass, "", LoginDeliveryStateConcluded{Reason: reason})
@@ -1977,7 +2023,11 @@ func (r *RejectedLogins) EndDelivery(pass PassTarget, fingerprint *string, reaso
 	}
 	delivery, ok := r.deliveries[pass.Target.SessionID]
 	if ok && (fingerprint == nil || delivery.fingerprint == *fingerprint) {
-		delivery.state = LoginDeliveryStateConcluded{Reason: reason}
+		next := LoginDeliveryStateConcluded{Reason: reason}
+		if delivery.state != next {
+			delivery.state = next
+			r.notifyChanged()
+		}
 	}
 }
 
@@ -2001,6 +2051,7 @@ func (r *RejectedLogins) Accept(profileID string, cause *CredentialSyncCause) {
 			profileID:   profileID,
 			fingerprint: credentialsCloneString(cause.LoginFingerprint),
 		}
+		r.notifyChanged()
 	}
 }
 
@@ -2019,23 +2070,33 @@ func (r *RejectedLogins) Supersede(sessionID string, ordinal uint64) {
 	if !ok {
 		return
 	}
+	removed := false
 	for previous := range session {
 		if previous < ordinal {
 			delete(session, previous)
+			removed = true
 		}
 	}
 	if len(session) == 0 {
 		delete(r.failures, sessionID)
+	}
+	if removed {
+		r.notifyChanged()
 	}
 }
 
 // RetainFailures: a sync finishing after removal cannot revive a retired
 // decision.
 func (r *RejectedLogins) RetainFailures(keep func(string) bool) {
+	removed := false
 	for id := range r.failures {
 		if !keep(id) {
 			delete(r.failures, id)
+			removed = true
 		}
+	}
+	if removed {
+		r.notifyChanged()
 	}
 	r.RetainDeliveries(keep)
 }
@@ -2054,6 +2115,12 @@ func (r *RejectedLogins) Conclude(result *CredentialSyncResult, profile *Harness
 	if cause == nil || cause.Reason != CredentialSyncReasonAuthenticationFailure {
 		return nil
 	}
+	changed := false
+	defer func() {
+		if changed {
+			r.notifyChanged()
+		}
+	}()
 	conclusion := r.syncConclusion(result, cause, profile)
 	if refused, ok := conclusion.(loginConclusionRefused); ok && profile != nil {
 		entry := rejectedLoginProfile{
@@ -2068,6 +2135,7 @@ func (r *RejectedLogins) Conclude(result *CredentialSyncResult, profile *Harness
 				r.profiles = map[string]rejectedLoginProfile{}
 			}
 			r.profiles[result.ProfileID] = entry
+			changed = true
 		}
 	}
 	failure, ok := r.failures[cause.SessionID][cause.Ordinal]
@@ -2076,6 +2144,7 @@ func (r *RejectedLogins) Conclude(result *CredentialSyncResult, profile *Harness
 	}
 	verdict := conclusion.verdict()
 	failure.conclusion = conclusion
+	changed = true
 	return verdict
 }
 

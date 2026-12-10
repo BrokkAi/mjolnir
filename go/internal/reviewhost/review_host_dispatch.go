@@ -591,6 +591,7 @@ func (s *HostState) restoreGroups(ctx context.Context, event HostEventRestoreGro
 		s.CloseNextSweptChild()
 	}
 	s.StartupReady = true
+	defer s.notifyChanged()
 	handbacks := s.DeferredHandbacks
 	s.DeferredHandbacks = nil
 	for _, deferred := range handbacks {
@@ -610,6 +611,7 @@ func (s *HostState) startupRecoveryFailed(reason string) {
 	failure := "review startup recovery failed: " + reason
 	s.StartupFailure = &failure
 	s.StartupReady = true
+	defer s.notifyChanged()
 	handbacks := s.DeferredHandbacks
 	s.DeferredHandbacks = nil
 	for _, deferred := range handbacks {

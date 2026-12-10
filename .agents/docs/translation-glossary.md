@@ -1,6 +1,6 @@
 # Translating Mjolnir's interface
 
-Read this before adding or changing an entry in `go/internal/l10n/catalogs/` or `web/src/l10n/catalogs/`. The mechanism is described in `.agents/plans/interface-languages.md`. A message both catalogs hold (a view's name, `Usage Dashboard`) reads the same in both.
+Read this before adding or changing an entry in `go/internal/l10n/catalogs/` or `web/src/l10n/catalogs/`. The mechanism is described in `.agents/plans/interface-languages.md`. A message both catalogs hold (a view's name, `Usage Dashboard`) reads the same in both. The documentation site follows the same terms and rules; how to translate one of its pages is in `.agents/docs/docs-translation.md`.
 
 ## Rules for every language
 
@@ -80,6 +80,23 @@ A counted message has one form per plural category of the language. French uses 
 | to refresh | actualiser | actualizar | atualizar |
 | unread | non lu | no leído | não lido |
 | straightforward / subtle (sub-agent task kinds) | simple / délicat | sencillo / sutil | simples / sutil |
+| control plane | plan de contrôle | plano de control | plano de controle |
+| coding agent | agent de code | agente de código | agente de código |
+| dashboard | tableau de bord | tablero | dashboard |
+| terminal | terminal (le) | terminal (el) | terminal (o) |
+| wizard | assistant | asistente | assistente |
+| prompt (what a person sends the agent) | prompt | prompt | prompt |
+| Web UI | interface web | interfaz web | interface web |
+| project | projet | proyecto | projeto |
+| bundle (a named set of repositories) | bundle | bundle | bundle |
+| repository | dépôt | repositorio | repositório |
+| host | hôte | host | host |
+| bare (the runtime) | bare | bare | bare |
+| checkpoint | point de contrôle | punto de control | ponto de controle |
+| recovery archive | archive de récupération | archivo de recuperación | arquivo de recuperação |
+| credentials | identifiants | credenciales | credenciais |
+| guardian (the Mjolnir guardian) | gardien | guardián | guardião |
+| commit / push (Git) | commit / push | commit / push | commit / push |
 
 ## Everyday interface words
 
