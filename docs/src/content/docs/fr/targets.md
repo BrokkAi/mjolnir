@@ -178,7 +178,7 @@ isolation est cette même relecture, avec le bac à sable maintenu activé.
 Codex, Claude Code, Grok Build, Muse Code et Antigravity apportent leur propre
 gardien sur les cibles sans isolation. Le gardien de Claude Code est son mode
 Auto, sauf si le profil règle
-[`claude_permission_mode`](/fr/profiles/#choose-claudes-permission-mode) sur
+[`claude_permission_mode`](/fr/profiles/#choisir-le-mode-dautorisation-de-claude) sur
 Accepter les modifications ou Manuel. Kimi Code demande avant d'utiliser des
 outils selon ses règles d'autorisation, OpenCode demande avant chaque appel
 d'outil susceptible d'atteindre l'extérieur de l'espace de travail (un hook que
