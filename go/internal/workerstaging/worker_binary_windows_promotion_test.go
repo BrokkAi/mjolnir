@@ -444,3 +444,35 @@ func TestWindowsRemoveRunningPin(t *testing.T) {
 		t.Fatalf("running entry removed: %v", err)
 	}
 }
+
+func TestWindowsStoreReclaimsInterruptedLinkInPinDirectory(t *testing.T) {
+	base := t.TempDir()
+	store := filepath.Join(base, "store")
+	pins := filepath.Join(base, "external-pins")
+	data := []byte("verified worker")
+	digest := fmt.Sprintf("%x", sha256.Sum256(data))
+	entry := filepath.Join(store, digest, "hel.exe")
+	for _, d := range []string{filepath.Dir(entry), pins} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(entry, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(pins, ".hel-link-crashed")
+	if err := os.Link(entry, stale); err != nil {
+		t.Fatal(err)
+	}
+	pin := filepath.Join(pins, "pin.exe")
+	if err := LinkWindowsWorker(store, digest, pin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale link remains: %v", err)
+	}
+	count, err := windowsLinkCount(entry)
+	if err != nil || count != 2 {
+		t.Fatalf("links = %d: %v", count, err)
+	}
+}

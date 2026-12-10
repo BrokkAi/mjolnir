@@ -692,7 +692,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		leaf("prepare-harness", "Prepare an exact managed harness without starting a session worker", false,
 			func(flags *pflag.FlagSet) { path(flags, &prepareHarness.config, "config", "") },
 			func() workerCommand { return prepareHarness }),
-		leaf("windows-store", "Mutate the Windows worker binary store", false,
+		leaf("windows-store", "Mutate the Windows worker binary store", true,
 			func(flags *pflag.FlagSet) {
 				addClapArg(flags, clapStringValue{&windowsStore.store}, clapArgSpec{id: "store", long: "store", action: clapSet, nonEmpty: true})
 				addClapArg(flags, clapStringValue{&windowsStore.upload}, clapArgSpec{id: "upload", long: "upload", action: clapSet, nonEmpty: true})

@@ -131,6 +131,9 @@ func TestABuildMissingFromTheWindowsStoreIsUploadedOnceVerifiedAndLinked(t *test
 		t.Fatal(err)
 	}
 	seen := host.seen
+	if !strings.Contains(seen[0].script, "FileNotFoundException") || !strings.Contains(seen[0].script, "DirectoryNotFoundException") || !strings.Contains(seen[0].script, "exit 75") {
+		t.Fatalf("missing-file race handling: %s", seen[0].script)
+	}
 	if len(seen) != 5 {
 		t.Fatalf("%d commands", len(seen))
 	}

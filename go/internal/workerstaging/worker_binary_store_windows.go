@@ -247,6 +247,20 @@ func linkWindowsEntry(entry, root string) error {
 	if err := os.MkdirAll(filepath.Dir(root), 0700); err != nil {
 		return err
 	}
+	// Every creator holds the store lock, so no matching temporary link can
+	// still belong to an active installation once we acquire it.
+	entries, err := os.ReadDir(filepath.Dir(root))
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), ".hel-link-") {
+			continue
+		}
+		if err := os.Remove(filepath.Join(filepath.Dir(root), e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
 	entryInfo, err := os.Stat(entry)
 	if err != nil {
 		return err

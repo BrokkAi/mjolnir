@@ -104,7 +104,7 @@ func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarg
 	if err != nil {
 		return err
 	}
-	script := targets.PowershellHomePath + "$ErrorActionPreference = 'Stop'; $s = P " + literal + "; if (-not (Test-Path -LiteralPath $s -PathType Leaf)) { exit 75 }; if ((Get-FileHash -LiteralPath $s -Algorithm SHA256).Hash.ToLowerInvariant() -ne " + dg + ") { exit 77 }"
+	script := targets.PowershellHomePath + "$ErrorActionPreference = 'Stop'; $s = P " + literal + "; try { if (-not (Test-Path -LiteralPath $s -PathType Leaf)) { exit 75 }; if ((Get-FileHash -LiteralPath $s -Algorithm SHA256).Hash.ToLowerInvariant() -ne " + dg + ") { exit 77 } } catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; if ($e -is [IO.FileNotFoundException] -or $e -is [IO.DirectoryNotFoundException] -or (($e.HResult -band 0xFFFF) -in 2, 3)) { exit 75 }; throw }"
 	check := core.SSHWindowsPowershellCommand(core.SshTrafficClassControl, ssh, script, nil).WithPurpose("check shared Mjolnir worker")
 	output, err := executor.Execute(&check)
 	if err != nil {
