@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -193,10 +192,10 @@ func copyTestBinary(path string) error {
 }
 
 // standInContainerShell is the POSIX shell the stand-in container runs
-// scripts with (sessionruntime.POSIXShell).
+// scripts with (core.POSIXShell).
 func standInContainerShell(t *testing.T) string {
 	t.Helper()
-	shell, err := sessionruntime.POSIXShell()
+	shell, err := core.POSIXShell()
 	fencedMustNoError(t, "find a POSIX shell", err)
 	return shell
 }

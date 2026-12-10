@@ -214,6 +214,7 @@ type delegationTestExports struct {
 	record func(string) (core.SessionRecord, bool)
 }
 
+func (delegationTestExports) HoldChildInput(string) func() { return func() {} }
 func (delegationTestExports) InProgressCloseKind(string) (core.CloseKind, bool) {
 	return "", false
 }
@@ -258,7 +259,7 @@ func (b *busyThenParkedExports) SessionRecord(sessionID string) (core.SessionRec
 	return runtimeTestSession(sessionID, "workspace", core.SessionStateRunning), true
 }
 
-func (b *busyThenParkedExports) ParkSubagent(context.Context, string) (controller.ParkOutcome, error) {
+func (b *busyThenParkedExports) ParkSubagent(context.Context, string, uint64) (controller.ParkOutcome, error) {
 	if b.parks.Add(1)-1 == 0 {
 		return controller.ParkOutcomeBusy, nil
 	}
@@ -619,7 +620,7 @@ func (*parkedParentsExports) SessionRecord(sessionID string) (core.SessionRecord
 	return runtimeTestSession(sessionID, "workspace", core.SessionStateRunning), true
 }
 
-func (*parkedParentsExports) ParkSubagent(context.Context, string) (controller.ParkOutcome, error) {
+func (*parkedParentsExports) ParkSubagent(context.Context, string, uint64) (controller.ParkOutcome, error) {
 	return controller.ParkOutcomeParked, nil
 }
 
@@ -705,7 +706,7 @@ func (e *toggleParentExports) SessionRecord(sessionID string) (core.SessionRecor
 	return runtimeTestSession(sessionID, "workspace", state), true
 }
 
-func (e *toggleParentExports) ParkSubagent(context.Context, string) (controller.ParkOutcome, error) {
+func (e *toggleParentExports) ParkSubagent(context.Context, string, uint64) (controller.ParkOutcome, error) {
 	e.parks.Add(1)
 	return controller.ParkOutcomeParked, nil
 }
@@ -900,13 +901,19 @@ func (h *heldChild) parentView(execution core.MaterializedExecutionState, latest
 // finishes every stop it issued is in stoppedTasks.
 func (h *heldChild) park() (controller.ParkOutcome, error) {
 	h.t.Helper()
+	return h.parkJudged(10)
+}
+
+// parkJudged is park decided on the child's completed turn `judged`.
+func (h *heldChild) parkJudged(judged uint64) (controller.ParkOutcome, error) {
+	h.t.Helper()
 	type parked struct {
 		outcome controller.ParkOutcome
 		err     error
 	}
 	finished := make(chan parked, 1)
 	go func() {
-		outcome, err := h.state.ParkSubagent(h.t.Context(), "child")
+		outcome, err := h.state.ParkSubagent(h.t.Context(), "child", judged)
 		finished <- parked{outcome, err}
 	}()
 	for {
@@ -1410,7 +1417,25 @@ func TestTheParkStopsAToldChildsBackgroundTasksUnlessWorkIsWaiting(t *testing.T)
 		}
 		recordMailboxReceipt(t, event.Key, "command", 3)
 
-		// Idle and nothing waiting: every task the worker can stop is stopped.
+		// Routing input holds the precheck until delivery has finished.
+		release := held.state.HoldChildInput("child")
+		outcome, err = held.park()
+		if err != nil || outcome != controller.ParkOutcomeBusy || len(held.manager.stoppedTasks) != 0 {
+			t.Fatalf("held park = %v, %v; stopped %v", outcome, err, held.manager.stoppedTasks)
+		}
+		release()
+		release()
+		// The child has completed a newer turn that left its own task: a park
+		// judged on the older turn stops nothing.
+		newer := turnAt(t, "turn-11", 11, 2, nil)
+		held.childEndedWith(&newer, append(slices.Clone(tasks), task("task-11", true)), false)
+		_, _ = held.parkJudged(10)
+		if len(held.manager.stoppedTasks) != 0 {
+			t.Fatalf("stale park stopped %v", held.manager.stoppedTasks)
+		}
+		// Idle at the judged turn and nothing waiting: every task the worker
+		// can stop is stopped.
+		held.childEndedWith(&turn, tasks, false)
 		_, _ = held.park()
 		if !slices.Equal(held.manager.stoppedTasks, []string{"task-1"}) {
 			t.Fatalf("stopped %v, want [task-1]", held.manager.stoppedTasks)
@@ -1584,7 +1609,7 @@ func TestAParentMessageInTheOutboxPreventsThePark(t *testing.T) {
 		if _, err := store.EnqueueMailboxEvent(event.Key, "child", string(encoded), true, false); err != nil {
 			t.Fatal(err)
 		}
-		outcome, err := held.state.ParkSubagent(t.Context(), "child")
+		outcome, err := held.state.ParkSubagent(t.Context(), "child", 10)
 		if err != nil || outcome != controller.ParkOutcomeBusy {
 			t.Fatalf("park = %v, %v, want Busy", outcome, err)
 		}
@@ -1761,6 +1786,298 @@ func TestOrchestratorAwaitsLiveDepthTwoChildrenAndUndeliveredMail(t *testing.T) 
 		requireCompletion[childCompletionAwaitingChildren](t, doneMail, nil)
 		if len(sentMail) != 0 {
 			t.Fatalf("sent %+v", sentMail)
+		}
+	})
+}
+
+// Settled observations wait for a new publication, while busy retries retain their backoff.
+func TestDelegationCompletionObservationAndRetry(t *testing.T) {
+	if !isolatedHeldTest(t, "delegation-observation-retry-1807") {
+		return
+	}
+	skipWhenUnported(t, func() {
+		installIsolatedWriter(t)
+		held := newHeldChild(t, "observation retry")
+		ctx := t.Context()
+		pol := newPolicy(held.state, &held.manager.control, ctx, nil)
+		loop := newDelegationLoop(ctx, held.state, &pol)
+		calls := 0
+		result := childCompletion(childCompletionSettled{})
+		var block chan struct{}
+		loop.complete = func(_ context.Context, id string, _ sessionruntime.DelegationObservation) (childCompletion, error) {
+			if id != "child" {
+				return nil, fmt.Errorf("unexpected child %s", id)
+			}
+			if block != nil {
+				<-block
+			}
+			return result, nil
+		}
+		run := func(want bool) {
+			t.Helper()
+			loop.startCompletions()
+			if got := !loop.completions.IsEmpty(); got != want {
+				t.Fatalf("dispatched = %v, want %v", got, want)
+			}
+			if want {
+				joined, ok := loop.completions.JoinNext(ctx)
+				if !ok {
+					t.Fatal("missing completion")
+				}
+				calls++
+				loop.completionFinished(joined)
+			}
+		}
+		turn10 := turnAt(t, "turn10", 10, 1, nil)
+		obs10 := delegationNoopObservation(&turn10)
+		loop.observed("child", &obs10)
+		run(true)
+		run(false)
+		loop.observed("child", nil)
+		loop.observed("child", &obs10)
+		result = childCompletionRetryPark{}
+		run(true)
+		run(false)
+		loop.observed("child", &obs10)
+		run(false)
+		retry := loop.retry["child"]
+		past := time.Now().Add(-time.Second)
+		retry.at = &past
+		loop.retry["child"] = retry
+		run(true)
+		run(false)
+		turn11 := turnAt(t, "turn11", 11, 2, nil)
+		obs11 := delegationNoopObservation(&turn11)
+		loop.observed("child", &obs11)
+		result = childCompletionSettled{}
+		run(true)
+		run(false)
+		// A publication concurrent with a judgement must not be lost.
+		loop.observed("child", &obs11)
+		block = make(chan struct{})
+		loop.startCompletions()
+		if loop.completions.IsEmpty() {
+			t.Fatal("expected blocked completion")
+		}
+		loop.observed("child", &obs11)
+		close(block)
+		joined, ok := loop.completions.JoinNext(ctx)
+		if !ok {
+			t.Fatal("missing blocked completion")
+		}
+		calls++
+		loop.completionFinished(joined)
+		block = nil
+		run(true)
+		run(false)
+		fresh := newDelegationLoop(ctx, held.state, &pol)
+		fresh.complete = loop.complete
+		loop = fresh
+		loop.observed("child", &obs10)
+		run(true)
+		if calls != 7 {
+			t.Fatalf("completions = %d, want 7", calls)
+		}
+	})
+}
+
+// Re-judging a reported turn parks again without creating another parent report.
+func TestRejudgingSettledChildDoesNotDuplicateReport(t *testing.T) {
+	if !isolatedHeldTest(t, "delegation-rejudge-report-1807") {
+		return
+	}
+	skipWhenUnported(t, func() {
+		installIsolatedWriter(t)
+		held := newHeldChild(t, "rejudge report")
+		turn := turnAt(t, "turn", 10, 1, nil)
+		held.childEnded(&turn)
+		recorded, err := store.RecordSubagentHandback("child", &core.SubagentHandback{CommandID: "turn", Message: "done", RecordedAtMs: 1})
+		if err != nil || !recorded {
+			t.Fatalf("record handback: %v, %v", recorded, err)
+		}
+		held.parentView(core.MaterializedExecutionStateRunning{StartedAtMs: 1}, 1, nil)
+		done, sent := held.settle(livenessOfWork(10, 0), &turn)
+		requireCompletion[childCompletionSettled](t, done, nil)
+		if len(sent) != 0 || held.parks.parks.Load() != 1 {
+			t.Fatalf("first: submissions %v, parks %d", sent, held.parks.parks.Load())
+		}
+		mail, err := store.LoadReportMail("parent", "child")
+		if err != nil || mail == nil {
+			t.Fatalf("report: %v, %v", mail, err)
+		}
+		recordMailboxReceipt(t, mail.Key, "report-command", 12)
+		done, sent = held.settle(livenessOfWork(10, 0), &turn)
+		requireCompletion[childCompletionSettled](t, done, nil)
+		if len(sent) != 0 || held.parks.parks.Load() != 2 {
+			t.Fatalf("second: submissions %v, parks %d", sent, held.parks.parks.Load())
+		}
+		if relation := storedChild(t); relation.NoticedTurn == nil || *relation.NoticedTurn != 10 {
+			t.Fatalf("noticed turn = %v", relation.NoticedTurn)
+		}
+		conn, err := store.OpenConnection(store.DatabasePath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		var count int
+		if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE target_session_id = ?", "parent").Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 1 {
+			t.Fatalf("parent outbox rows = %d, want 1", count)
+		}
+	})
+}
+
+// A pending peer wake prevents parking until it is accepted or refused.
+func TestPeerWakeOutboxPreventsPark(t *testing.T) {
+	if !isolatedHeldTest(t, "delegation-peer-wake-1807") {
+		return
+	}
+	skipWhenUnported(t, func() {
+		installIsolatedWriter(t)
+		held := newHeldChild(t, "peer wake")
+		enqueue := func(key string, unpark bool) {
+			t.Helper()
+			event := core.MailboxEvent{Key: key, Source: "mjolnir", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodySessionMessage{From: core.Sender{Type: core.SenderSession}, Text: "hello"}}
+			encoded, err := core.SerdeJSON(&event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.EnqueueMailboxEvent(key, "child", string(encoded), true, unpark); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check := func(want bool) {
+			t.Helper()
+			got, err := store.ChildHasUndeliveredMail("child")
+			if err != nil || got != want {
+				t.Fatalf("undelivered = %v, %v, want %v", got, err, want)
+			}
+		}
+		enqueue("session-message-accepted", true)
+		check(true)
+		outcome, err := held.state.ParkSubagent(t.Context(), "child", 10)
+		if err != nil || outcome != controller.ParkOutcomeBusy {
+			t.Fatalf("park = %v, %v, want Busy", outcome, err)
+		}
+		recordMailboxReceipt(t, "session-message-accepted", "peer-command", 3)
+		check(false)
+		enqueue("session-message-failed", true)
+		check(true)
+		if err := store.MarkMailboxEventFailed("session-message-failed", "refused"); err != nil {
+			t.Fatal(err)
+		}
+		check(false)
+		enqueue("session-message-no-unpark", false)
+		check(false)
+	})
+}
+
+// Reopened observations re-park a settled child without repeating its report.
+func TestCoordinatorReparksReobservedChild(t *testing.T) {
+	if !isolatedHeldTest(t, "delegation-loop-repark-1807") {
+		return
+	}
+	skipWhenUnported(t, func() {
+		installIsolatedWriter(t)
+		held := newHeldChildWith(t, "loop repark", false, false)
+		held.parentView(core.MaterializedExecutionStateRunning{StartedAtMs: 1}, 1, nil)
+		turn := turnAt(t, "turn10", 10, 1, nil)
+		held.childEnded(&turn)
+		if ok, err := store.RecordSubagentHandback("child", &core.SubagentHandback{CommandID: "turn10", Message: "done", RecordedAtMs: 1}); err != nil || !ok {
+			t.Fatalf("handback: %v %v", ok, err)
+		}
+		feed, updates := sessionruntime.DelegationChannel()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		pol := newPolicy(held.state, &held.manager.control, ctx, func(controller.Controller) []accounts.QuotaRefreshRequest { return nil })
+		pol.Services.Backend = held.backend
+		reviewHostReady(t, held.state)
+		done := make(chan error, 1)
+		go func() { done <- delegationRun(context.Background(), held.state, *updates, pol, ctx) }()
+		defer func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Errorf("loop: %v", err)
+			}
+		}()
+		conn, err := store.OpenConnection(store.DatabasePath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		count := func() int {
+			var n int
+			if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE target_session_id = ?", "parent").Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		wait := func(parks int64, rows int) {
+			t.Helper()
+			deadline := time.Now().Add(10 * time.Second)
+			for time.Now().Before(deadline) {
+				if held.parks.parks.Load() == parks && count() == rows {
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			t.Fatalf("parks = %d, rows = %d; want %d, %d", held.parks.parks.Load(), count(), parks, rows)
+		}
+		observe := func(turn core.MaterializedTurnOutcome) client.ManagedSessionView {
+			v := readyStartupView()
+			v.Snapshot.Materialized.LastTurnOutcome = &turn
+			op := *v.Snapshot.Operational.Get()
+			op.LatestOrdinal = turn.CompletedOrdinal
+			op.WorkLiveness = livenessOfWork(turn.CompletedOrdinal, 0)
+			v.Snapshot.Operational = core.NewSharedSnapshot(op)
+			return v
+		}
+		pub := feed.Register("child")
+		view := observe(turn)
+		pub.Publish(&view)
+		wait(1, 1)
+		pub.Close()
+		pub = feed.Register("child")
+		pub.Publish(&view)
+		wait(2, 1)
+		if r := storedChild(t); r.NoticedTurn == nil || *r.NoticedTurn != 10 {
+			t.Fatalf("noticed = %v", r.NoticedTurn)
+		}
+		time.Sleep(1500 * time.Millisecond)
+		if held.parks.parks.Load() != 2 {
+			t.Fatalf("unexpected parks: %d", held.parks.parks.Load())
+		}
+		pub.Close()
+		pub = feed.Register("child")
+		active := readyStartupView()
+		active.Snapshot.Materialized.Execution = core.MaterializedExecutionStateRunning{StartedAtMs: 2}
+		pub.Publish(&active)
+		// An active observation must not start another park.
+		time.Sleep(1500 * time.Millisecond)
+		if held.parks.parks.Load() != 2 {
+			t.Fatalf("parked active child: %d", held.parks.parks.Load())
+		}
+		turn = turnAt(t, "turn11", 11, 2, nil)
+		held.childEnded(&turn)
+		if ok, err := store.RecordSubagentHandback("child", &core.SubagentHandback{CommandID: "turn11", Message: "done again", RecordedAtMs: 2}); err != nil || !ok {
+			t.Fatalf("handback: %v %v", ok, err)
+		}
+		view = observe(turn)
+		pub.Publish(&view)
+		wait(3, 2)
+		pub.Close()
+		requestCtx, requestCancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer requestCancel()
+		for {
+			request, ok := held.manager.requests.Recv(requestCtx)
+			if !ok {
+				break
+			}
+			if _, submitted := request.(sessionruntime.RemoteSessionRequestSubmit); submitted {
+				t.Fatalf("unexpected submission: %v", request)
+			}
 		}
 	})
 }
