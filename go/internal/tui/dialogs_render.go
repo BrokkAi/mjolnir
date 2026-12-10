@@ -1860,7 +1860,7 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 			lines = append(lines, chat.RawLine(fmt.Sprintf(".mj/keep/ size: %d bytes (not saved on suspend)", preflight.KeepDirBytes)))
 		}
 	}
-	if warningText, ok := core.OwningChildrenSuspendWarning(preflight.OwningChildrenToSuspend); ok {
+	if warningText, ok := core.DisplayOwningChildrenSuspendWarning(preflight.OwningChildrenToSuspend); ok {
 		lines = append(lines, chat.StyledLine(warningText, warning))
 	}
 	if preflight.Interrupting {

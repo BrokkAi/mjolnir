@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/tailscale/hujson"
 	"go.yaml.in/yaml/v4"
 )
@@ -1284,7 +1285,15 @@ func (k HarnessKind) InstallAdvice() string {
 // Messages that say no agent was found use it, so each one names every agent
 // Mjolnir looks for. The explicitly configured native Muse adapter is left
 // out.
-func HarnessKindEveryDisplayNameOr() string {
+//
+// It is in English: the daemon's setup checks use it.
+func HarnessKindEveryDisplayNameOr() string { return harnessKindEveryNameOr(l10n.For(l10n.English)) }
+
+// DisplayHarnessKindEveryNameOr is HarnessKindEveryDisplayNameOr joined in
+// the interface's language, for the terminal.
+func DisplayHarnessKindEveryNameOr() string { return harnessKindEveryNameOr(l10n.Current()) }
+
+func harnessKindEveryNameOr(l l10n.Localizer) string {
 	names := make([]string, 0, len(HarnessKindAll))
 	for _, kind := range HarnessKindAll {
 		if kind.DiscoveredBySetup() {
@@ -1294,7 +1303,7 @@ func HarnessKindEveryDisplayNameOr() string {
 	if len(names) == 0 {
 		panic("a detected harness exists")
 	}
-	return strings.Join(names[:len(names)-1], ", ") + ", or " + names[len(names)-1]
+	return l.F("%s, or %s", strings.Join(names[:len(names)-1], ", "), names[len(names)-1])
 }
 
 // ExecutionEnforcement is how this harness realizes a target-level execution

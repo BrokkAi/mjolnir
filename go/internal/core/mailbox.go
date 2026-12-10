@@ -130,43 +130,29 @@ func (e *MailboxEvent) MessageText() (string, bool) {
 }
 
 // MessageLabel is the human sender label; the event retains the complete
-// session identity.
-func (e *MailboxEvent) MessageLabel() string {
-	sender := "external source"
-	if _, ok := e.Body.(MailboxEventBodyParentMessage); ok {
-		sender = "your parent agent"
-	} else if body, ok := e.Body.(MailboxEventBodySessionMessage); ok {
-		if body.From.Type == SenderSession {
-			sender = body.From.Title
-			if strings.TrimSpace(body.From.Title) == "" {
-				sender = body.From.ID
-			}
-		} else {
-			sender = "the user"
-		}
-	}
-	sender = strings.Join(mailboxLines(SanitizeTerminalText(sender)), " ")
-	return "Message from " + sender
-}
+// session identity. It is in English: the API, the web viewer's history and
+// the session wiki carry it.
+func (e *MailboxEvent) MessageLabel() string { return e.messageLabel(l10n.For(l10n.English)) }
 
 // DisplayMessageLabel is MessageLabel in the interface's language, for the
-// terminal's conversation view. MessageLabel stays English: the API, the web
-// viewer's history and the session wiki carry it.
-func (e *MailboxEvent) DisplayMessageLabel() string {
+// terminal's conversation view.
+func (e *MailboxEvent) DisplayMessageLabel() string { return e.messageLabel(l10n.Current()) }
+
+func (e *MailboxEvent) messageLabel(l l10n.Localizer) string {
 	switch body := e.Body.(type) {
 	case MailboxEventBodyParentMessage:
-		return l10n.T("Message from your parent agent")
+		return l.T("Message from your parent agent")
 	case MailboxEventBodySessionMessage:
 		if body.From.Type != SenderSession {
-			return l10n.T("Message from the user")
+			return l.T("Message from the user")
 		}
 		sender := body.From.Title
 		if strings.TrimSpace(body.From.Title) == "" {
 			sender = body.From.ID
 		}
-		return l10n.F("Message from %s", strings.Join(mailboxLines(SanitizeTerminalText(sender)), " "))
+		return l.F("Message from %s", strings.Join(mailboxLines(SanitizeTerminalText(sender)), " "))
 	default:
-		return l10n.T("Message from external source")
+		return l.T("Message from external source")
 	}
 }
 

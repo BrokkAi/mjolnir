@@ -804,7 +804,7 @@ func providerPools(config *core.Config, quotas map[string]wiretypes.ProfileQuota
 		case quota.Error != nil:
 			var known bool
 			if label, known = quota.RefusedCheckWithoutReading(now); !known {
-				if label, known = quota.ErrorLabel(); !known {
+				if label, known = quota.DisplayErrorLabel(); !known {
 					panic("errored report has a label")
 				}
 			}
@@ -918,7 +918,7 @@ func providerPools(config *core.Config, quotas map[string]wiretypes.ProfileQuota
 						notes = append(notes, window.Label+" unknown")
 					}
 				}
-				rate, hasRate := quota.RateLimitLabel(now)
+				rate, hasRate := quota.DisplayRateLimitLabel(now)
 				switch {
 				case hasRate && quota.Extra != nil:
 					notes = append(notes, rate+" · "+*quota.Extra)

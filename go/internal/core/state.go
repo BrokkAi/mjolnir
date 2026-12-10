@@ -3208,17 +3208,28 @@ func (c *HostContainerCapacity) RefusalMessage(allocation SessionResourceAllocat
 // this allocation asks for more RAM than is left, or false when it fits. CPU
 // never warns: it is shared by design and always overcommits. An incomplete
 // budget has nothing left, so it warns that the RAM left is unknown; a
-// surface that already says so itself skips it.
+// surface that already says so itself skips it. It is in English: the daemon
+// logs it and returns it with an admission.
 func (c *HostContainerCapacity) OvercommitWarning(allocation SessionResourceAllocation) (string, bool) {
+	return c.overcommitWarning(allocation, l10n.For(l10n.English))
+}
+
+// DisplayOvercommitWarning is OvercommitWarning in the interface's language,
+// for the terminal's launch wizard.
+func (c *HostContainerCapacity) DisplayOvercommitWarning(allocation SessionResourceAllocation) (string, bool) {
+	return c.overcommitWarning(allocation, l10n.Current())
+}
+
+func (c *HostContainerCapacity) overcommitWarning(allocation SessionResourceAllocation, l l10n.Localizer) (string, bool) {
 	container, ok := allocation.(SessionResourceAllocationContainer)
 	if !ok || c.Remaining.MemoryBytes >= container.MemoryBytes {
 		return "", false
 	}
 	if c.Complete {
-		return fmt.Sprintf("Asks for more RAM than the %s GiB left on this host; it will still start.",
+		return l.F("Asks for more RAM than the %s GiB left on this host; it will still start.",
 			FloorGibTenths(c.Remaining.MemoryBytes)), true
 	}
-	return "A live container on this host has no recorded size, so the RAM left is unknown; it will still start.", true
+	return l.T("A live container on this host has no recorded size, so the RAM left is unknown; it will still start."), true
 }
 
 // ClampContainerSize clamps a container size to a host reading, preserving

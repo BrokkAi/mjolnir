@@ -1,5 +1,42 @@
 {
   "contexts": {
+    "changed file": {
+      "added": {
+        "in": [
+          "internal/core/local_git.go"
+        ]
+      },
+      "conflict": {
+        "in": [
+          "internal/core/local_git.go"
+        ]
+      },
+      "copied": {
+        "in": [
+          "internal/core/local_git.go"
+        ]
+      },
+      "deleted": {
+        "in": [
+          "internal/core/local_git.go"
+        ]
+      },
+      "modified": {
+        "in": [
+          "internal/core/local_git.go"
+        ]
+      },
+      "new": {
+        "in": [
+          "internal/core/local_git.go"
+        ]
+      },
+      "renamed": {
+        "in": [
+          "internal/core/local_git.go"
+        ]
+      }
+    },
     "launch stage": {
       "Boot": {
         "in": [
@@ -190,6 +227,25 @@
       "working": {
         "in": [
           "internal/core/native_agent.go"
+        ]
+      }
+    },
+    "quota": {
+      "idle": {
+        "in": [
+          "internal/wiretypes/quota.go"
+        ]
+      },
+      "n/a": {
+        "in": [
+          "internal/wiretypes/quota.go"
+        ]
+      }
+    },
+    "quoted title": {
+      "\"%s\"": {
+        "in": [
+          "internal/core/subagent.go"
         ]
       }
     },
@@ -384,9 +440,24 @@
     }
   },
   "messages": {
+    " That is a large history; consider pushing first.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
     " · %d of %d working": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "%.1f KB": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
+    "%.1f MB": {
+      "in": [
+        "internal/core/state_session_move.go"
       ]
     },
     "%.1fG": {
@@ -427,9 +498,20 @@
       ],
       "other": "%d commands"
     },
+    "%d commit not on %s travels in the checkpoint.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ],
+      "other": "%d commits not on %s travel in the checkpoint."
+    },
     "%d cores on %s": {
       "in": [
         "internal/core/targets_capacity_report.go"
+      ]
+    },
+    "%d more": {
+      "in": [
+        "internal/core/subagent.go"
       ]
     },
     "%d mount": {
@@ -437,6 +519,12 @@
         "internal/tui/palette.go"
       ],
       "other": "%d mounts"
+    },
+    "%d staged, %d unstaged, and %d untracked file (%s) will be copied into the container. Ignored files such as build output, .env, and node_modules will not.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ],
+      "other": "%d staged, %d unstaged, and %d untracked files (%s) will be copied into the container. Ignored files such as build output, .env, and node_modules will not."
     },
     "%dB": {
       "in": [
@@ -473,6 +561,11 @@
         "internal/tui/palette.go"
       ]
     },
+    "%s and %s": {
+      "in": [
+        "internal/core/subagent.go"
+      ]
+    },
     "%s at %s": {
       "in": [
         "internal/tui/palette.go"
@@ -491,6 +584,21 @@
     "%s is unavailable: %s.": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "%s stays on this machine and will no longer track this session. Edits made in the container do not come back automatically; push the branch or move the session back.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
+    "%s, or %s": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "A live container on this host has no recorded size, so the RAM left is unknown; it will still start.": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "Add SSH hosts or EC2 launch templates and edit their shared settings.": {
@@ -521,6 +629,11 @@
     "Anywhere": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Asks for more RAM than the %s GiB left on this host; it will still start.": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "Branch": {
@@ -611,6 +724,16 @@
     "Clear the unread marker on every session in this workspace at once; questions, failures, and unreachable sessions stay flagged.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Clone %s (default branch %s) into %s on branch %s; push to %s.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
+    "Clone %s (default branch %s) into %s on branch a detached head; push to %s.": {
+      "in": [
+        "internal/core/state_session_move.go"
       ]
     },
     "Clone of %s": {
@@ -887,6 +1010,11 @@
     "Ignore notifications": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Important update": {
+      "in": [
+        "internal/core/notification_message.go"
       ]
     },
     "Installing %s": {
@@ -1725,6 +1853,12 @@
         "internal/core/usage_report.go"
       ]
     },
+    "Sub-agent %s has not handed back; suspending stops it": {
+      "in": [
+        "internal/core/subagent.go"
+      ],
+      "other": "Sub-agents %s have not handed back; suspending stops them"
+    },
     "Sub-agents": {
       "in": [
         "internal/tui/actions.go",
@@ -1739,6 +1873,16 @@
     "Suspend session…": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Suspending also suspends %d children with their own environments and drops their untracked files.": {
+      "in": [
+        "internal/core/suspend_consent.go"
+      ]
+    },
+    "Suspending also suspends one child with its own environment and drops that child's untracked files.": {
+      "in": [
+        "internal/core/suspend_consent.go"
       ]
     },
     "Suspend…": {
@@ -1897,6 +2041,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Waiting for your input": {
+      "in": [
+        "internal/core/notification_message.go"
+      ]
+    },
     "Walk the sessions that need a person in the other direction.": {
       "in": [
         "internal/tui/actions.go"
@@ -1992,6 +2141,16 @@
         "internal/tui/actions.go"
       ]
     },
+    "login expired": {
+      "in": [
+        "internal/wiretypes/quota.go"
+      ]
+    },
+    "login required": {
+      "in": [
+        "internal/wiretypes/quota.go"
+      ]
+    },
     "menu": {
       "in": [
         "internal/tui/actions.go"
@@ -2045,6 +2204,16 @@
     "panes": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "quota check refused · next in %d min": {
+      "in": [
+        "internal/wiretypes/quota.go"
+      ]
+    },
+    "rate limited": {
+      "in": [
+        "internal/wiretypes/quota.go"
       ]
     },
     "read": {
@@ -2200,7 +2369,8 @@
     "unavailable": {
       "in": [
         "internal/core/native_agent.go",
-        "internal/core/targets_capacity_report.go"
+        "internal/core/targets_capacity_report.go",
+        "internal/wiretypes/quota.go"
       ]
     },
     "view": {

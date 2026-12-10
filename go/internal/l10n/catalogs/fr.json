@@ -1,5 +1,14 @@
 {
   "contexts": {
+    "changed file": {
+      "added": "ajouté",
+      "conflict": "conflit",
+      "copied": "copié",
+      "deleted": "supprimé",
+      "modified": "modifié",
+      "new": "nouveau",
+      "renamed": "renommé"
+    },
     "launch stage": {
       "Boot": "Amorcer",
       "Clone": "Cloner",
@@ -44,6 +53,13 @@
       "failed": "en échec",
       "interrupted": "interrompu",
       "working": "au travail"
+    },
+    "quota": {
+      "idle": "inactif",
+      "n/a": "n.d."
+    },
+    "quoted title": {
+      "\"%s\"": "« %s »"
     },
     "refresh age": {
       "unknown": "inconnu"
@@ -97,7 +113,10 @@
   },
   "language": "fr",
   "messages": {
+    " That is a large history; consider pushing first.": " C'est un long historique ; pensez à pousser d'abord.",
     " · %d of %d working": " · %d sur %d au travail",
+    "%.1f KB": "%.1f Ko",
+    "%.1f MB": "%.1f Mo",
     "%.1fG": "%.1fG",
     "%.1fK": "%.1fK",
     "%.1fM": "%.1fM",
@@ -114,10 +133,19 @@
       "one": "%d commande",
       "other": "%d commandes"
     },
+    "%d commit not on %s travels in the checkpoint.": {
+      "one": "%d commit absent de %s part dans la copie de récupération.",
+      "other": "%d commits absents de %s partent dans la copie de récupération."
+    },
     "%d cores on %s": "%d cœurs sur %s",
+    "%d more": "%d de plus",
     "%d mount": {
       "one": "%d montage",
       "other": "%d montages"
+    },
+    "%d staged, %d unstaged, and %d untracked file (%s) will be copied into the container. Ignored files such as build output, .env, and node_modules will not.": {
+      "one": "Fichiers copiés dans le conteneur : indexés %d, non indexés %d, non suivis %d (%s). Les fichiers ignorés, comme les résultats de compilation, .env et node_modules, ne seront pas copiés.",
+      "other": "Fichiers copiés dans le conteneur : indexés %d, non indexés %d, non suivis %d (%s). Les fichiers ignorés, comme les résultats de compilation, .env et node_modules, ne seront pas copiés."
     },
     "%dB": "%do",
     "%dh ago": "il y a %d h",
@@ -126,16 +154,21 @@
     "%s %s free of %s%s": "%s %s libres sur %s%s",
     "%s (in place)": "%s (sur place)",
     "%s GiB memory": "%s Gio de mémoire",
+    "%s and %s": "%s et %s",
     "%s at %s": "%s à %s",
     "%s from %s": "%s depuis %s",
     "%s is retired: the main area shows one view at a time.": "%s est retirée : la zone principale affiche une seule vue à la fois.",
     "%s is unavailable: %s.": "%s est indisponible : %s.",
+    "%s stays on this machine and will no longer track this session. Edits made in the container do not come back automatically; push the branch or move the session back.": "%s reste sur cette machine et ne suivra plus cette session. Les modifications faites dans le conteneur ne reviennent pas automatiquement ; poussez la branche ou ramenez la session.",
+    "%s, or %s": "%s ou %s",
+    "A live container on this host has no recorded size, so the RAM left is unknown; it will still start.": "Un conteneur actif sur cet hôte n'a pas de taille enregistrée, donc la RAM restante est inconnue ; elle démarrera quand même.",
     "Add SSH hosts or EC2 launch templates and edit their shared settings.": "Ajouter des hôtes SSH ou des modèles de lancement EC2 et modifier leurs paramètres partagés.",
     "Add a runtime (the engine or directory a target runs in) and choose the machine it runs on.": "Ajouter un environnement d'exécution (le moteur ou le répertoire dans lequel une cible s'exécute) et choisir la machine qui l'héberge.",
     "Add machine": "Ajouter une machine",
     "Add or edit agent accounts, harnesses, and environment settings.": "Ajouter ou modifier les comptes d'agent, les harness et les paramètres d'environnement.",
     "Answer this request in the session.": "Répondez à cette demande dans la session.",
     "Anywhere": "Partout",
+    "Asks for more RAM than the %s GiB left on this host; it will still start.": "Demande plus de RAM que les %s Gio restants sur cet hôte ; elle démarrera quand même.",
     "Branch": "Branche",
     "CPU": "CPU",
     "CPU by session": "CPU par session",
@@ -154,6 +187,8 @@
     "Clear & Next": "Effacer & suivante",
     "Clear & Next in the Priority view.": "Effacer la carte et passer à la suivante dans la vue Priorité.",
     "Clear the unread marker on every session in this workspace at once; questions, failures, and unreachable sessions stay flagged.": "Effacer d'un coup le marqueur non lu de toutes les sessions de cet espace de travail ; les questions, les échecs et les sessions injoignables restent signalés.",
+    "Clone %s (default branch %s) into %s on branch %s; push to %s.": "Cloner %s (branche par défaut %s) dans %s sur la branche %s ; pousser vers %s.",
+    "Clone %s (default branch %s) into %s on branch a detached head; push to %s.": "Cloner %s (branche par défaut %s) dans %s sur une HEAD détachée ; pousser vers %s.",
     "Clone of %s": "Clone de %s",
     "Close pane": "Fermer le volet",
     "Closing": "Fermeture",
@@ -209,6 +244,7 @@
     "Ignore": "Ignorer",
     "Ignore Session": "Ignorer la session",
     "Ignore notifications": "Ignorer les notifications",
+    "Important update": "Mise à jour importante",
     "Installing %s": "Installation de %s",
     "Intent-to-add files": "Fichiers marqués intent-to-add",
     "Interrupt all": "Tout interrompre",
@@ -376,9 +412,15 @@
     "Stop the running turn of the selected session and of every sub-agent under it, after you confirm. The sessions keep running.": "Arrêter le tour en cours de la session sélectionnée et de tous ses sous-agents, après votre confirmation. Les sessions continuent de fonctionner.",
     "Stopped": "Arrêtée",
     "Straightforward subagents": "Sous-agents simples",
+    "Sub-agent %s has not handed back; suspending stops it": {
+      "one": "Le sous-agent %s n'a pas rendu son travail ; la suspension l'arrête",
+      "other": "Les sous-agents %s n'ont pas rendu leur travail ; la suspension les arrête"
+    },
     "Sub-agents": "Sous-agents",
     "Subtle subagents": "Sous-agents délicats",
     "Suspend session…": "Suspendre la session…",
+    "Suspending also suspends %d children with their own environments and drops their untracked files.": "La suspension suspend aussi %d enfants qui ont leur propre environnement et supprime leurs fichiers non suivis.",
+    "Suspending also suspends one child with its own environment and drops that child's untracked files.": "La suspension suspend aussi un enfant qui a son propre environnement et supprime ses fichiers non suivis.",
     "Suspend…": "Suspendre…",
     "Swap pane down": "Échanger avec le volet du dessous",
     "Swap pane left": "Échanger avec le volet de gauche",
@@ -410,6 +452,7 @@
     "Waiting for another image pull": "En attente d'une autre récupération d'image",
     "Waiting for shared target content": "En attente du contenu partagé de la cible",
     "Waiting for the daemon to confirm your return": "En attente de la confirmation de votre retour par le démon",
+    "Waiting for your input": "En attente de votre réponse",
     "Walk the sessions that need a person in the other direction.": "Parcourir dans l'autre sens les sessions qui ont besoin de quelqu'un.",
     "Web viewer": "Visionneuse web",
     "Workspaces": "Espaces de travail",
@@ -429,6 +472,8 @@
     "disk full": "disque plein",
     "disk low": "disque presque plein",
     "expand/collapse": "déplier/replier",
+    "login expired": "connexion expirée",
+    "login required": "connexion requise",
     "menu": "menu",
     "next": "suivant",
     "next (%s%d)": "suivant (%s%d)",
@@ -440,6 +485,8 @@
     "palette": "palette",
     "pane": "volet",
     "panes": "volets",
+    "quota check refused · next in %d min": "vérification du quota refusée · prochaine dans %d min",
+    "rate limited": "limite de requêtes atteinte",
     "read": "lu",
     "recover the failed transition first": "récupérez d'abord la transition en échec",
     "refresh": "actualiser",

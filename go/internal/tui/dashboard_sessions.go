@@ -1780,13 +1780,13 @@ func (d *DashboardState) profileQuotaCells(id string) (PickerCell, PickerCell) {
 		return plain("refreshing")
 	}
 	if quota.Error != nil {
-		label, ok := quota.ErrorLabel()
+		label, ok := quota.DisplayErrorLabel()
 		if !ok {
 			label = "unavailable"
 		}
 		return plain(label)
 	}
-	if label, ok := quota.WindowlessLabel(); ok {
+	if label, ok := quota.DisplayWindowlessLabel(); ok {
 		return plain(label)
 	}
 	if quota.Harness == core.HarnessKindAntigravity {

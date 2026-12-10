@@ -663,7 +663,7 @@ func detectionNotice(scope DetectScope, foundAny bool, added []string, rejected 
 			sentences = append(sentences, fmt.Sprintf(
 				"No coding agent installation was found on this machine. Add a profile, choose "+
 					"Sign in, or install %s, sign in to it once, and choose Detect profiles again.",
-				core.HarnessKindEveryDisplayNameOr(),
+				core.DisplayHarnessKindEveryNameOr(),
 			))
 		case scope == DetectScopeProfiles:
 			sentences = append(sentences, "Every coding agent found on this machine already has a profile.")

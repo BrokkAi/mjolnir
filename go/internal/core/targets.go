@@ -213,105 +213,60 @@ func (s *ProvisionStage) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Label is the stage's name in launch progress.
-func (s ProvisionStage) Label() string {
-	switch s.Kind {
-	case ProvisionStagePullingImage:
-		return "Pull image"
-	case ProvisionStageWaitingForImagePull:
-		return "Waiting for another image pull"
-	case ProvisionStageWaitingForContainerUpgrade:
-		return "Container upgrade pending; waiting for accepted work"
-	case ProvisionStageWaitingForWorkerStore:
-		return "Waiting for shared target content"
-	case ProvisionStageWaitingForSshConnection:
-		return "Waiting for an SSH connection to open"
-	case ProvisionStageWaitingForStartSlot:
-		return "Waiting for a start slot"
-	case ProvisionStageProvisioning:
-		return "Provision"
-	case ProvisionStageBooting:
-		return "Boot"
-	case ProvisionStageCloning:
-		return "Clone"
-	case ProvisionStageSyncing:
-		return "Sync"
-	case ProvisionStageRestoring:
-		return "Restore"
-	case ProvisionStageStarting:
-		return "Start"
-	case ProvisionStageInstalling:
-		return "Installing " + s.Harness.DisplayName()
-	case ProvisionStagePreparingHarness:
-		return fmt.Sprintf("Preparing %s: %s", s.Harness.DisplayName(), s.Step)
-	case ProvisionStageCompacting:
-		return "Compact"
-	case ProvisionStageRecoveryCopy:
-		return "Recovery copy"
-	case ProvisionStageVerifying:
-		return "Verify"
-	case ProvisionStageClosing:
-		return "Shut down agent"
-	case ProvisionStageStoppingTarget:
-		return "Stop target"
-	case ProvisionStageRemovingContainer:
-		return "Remove container"
-	case ProvisionStageRemovingStorage:
-		return "Remove container storage"
-	default:
-		return "Clean cache"
-	}
-}
+// Label is the stage's name in launch progress, in English: the daemon logs
+// it and sends it to the web viewer and the API.
+func (s ProvisionStage) Label() string { return s.label(l10n.For(l10n.English)) }
 
 // DisplayLabel is Label in the interface's language, for the terminal's
-// launch progress. Label stays English because the daemon logs it and sends
-// it to the web viewer and the API.
-func (s ProvisionStage) DisplayLabel() string {
+// launch progress.
+func (s ProvisionStage) DisplayLabel() string { return s.label(l10n.Current()) }
+
+func (s ProvisionStage) label(l l10n.Localizer) string {
 	switch s.Kind {
 	case ProvisionStagePullingImage:
-		return l10n.T("Pull image")
+		return l.T("Pull image")
 	case ProvisionStageWaitingForImagePull:
-		return l10n.T("Waiting for another image pull")
+		return l.T("Waiting for another image pull")
 	case ProvisionStageWaitingForContainerUpgrade:
-		return l10n.T("Container upgrade pending; waiting for accepted work")
+		return l.T("Container upgrade pending; waiting for accepted work")
 	case ProvisionStageWaitingForWorkerStore:
-		return l10n.T("Waiting for shared target content")
+		return l.T("Waiting for shared target content")
 	case ProvisionStageWaitingForSshConnection:
-		return l10n.T("Waiting for an SSH connection to open")
+		return l.T("Waiting for an SSH connection to open")
 	case ProvisionStageWaitingForStartSlot:
-		return l10n.T("Waiting for a start slot")
+		return l.T("Waiting for a start slot")
 	case ProvisionStageProvisioning:
-		return l10n.Tc("launch stage", "Provision")
+		return l.Tc("launch stage", "Provision")
 	case ProvisionStageBooting:
-		return l10n.Tc("launch stage", "Boot")
+		return l.Tc("launch stage", "Boot")
 	case ProvisionStageCloning:
-		return l10n.Tc("launch stage", "Clone")
+		return l.Tc("launch stage", "Clone")
 	case ProvisionStageSyncing:
-		return l10n.Tc("launch stage", "Sync")
+		return l.Tc("launch stage", "Sync")
 	case ProvisionStageRestoring:
-		return l10n.Tc("launch stage", "Restore")
+		return l.Tc("launch stage", "Restore")
 	case ProvisionStageStarting:
-		return l10n.Tc("launch stage", "Start")
+		return l.Tc("launch stage", "Start")
 	case ProvisionStageInstalling:
-		return l10n.F("Installing %s", s.Harness.DisplayName())
+		return l.F("Installing %s", s.Harness.DisplayName())
 	case ProvisionStagePreparingHarness:
-		return l10n.F("Preparing %s: %s", s.Harness.DisplayName(), s.Step)
+		return l.F("Preparing %s: %s", s.Harness.DisplayName(), s.Step)
 	case ProvisionStageCompacting:
-		return l10n.Tc("launch stage", "Compact")
+		return l.Tc("launch stage", "Compact")
 	case ProvisionStageRecoveryCopy:
-		return l10n.T("Recovery copy")
+		return l.T("Recovery copy")
 	case ProvisionStageVerifying:
-		return l10n.Tc("launch stage", "Verify")
+		return l.Tc("launch stage", "Verify")
 	case ProvisionStageClosing:
-		return l10n.T("Shut down agent")
+		return l.T("Shut down agent")
 	case ProvisionStageStoppingTarget:
-		return l10n.T("Stop target")
+		return l.T("Stop target")
 	case ProvisionStageRemovingContainer:
-		return l10n.T("Remove container")
+		return l.T("Remove container")
 	case ProvisionStageRemovingStorage:
-		return l10n.T("Remove container storage")
+		return l.T("Remove container storage")
 	default:
-		return l10n.T("Clean cache")
+		return l.T("Clean cache")
 	}
 }
 
