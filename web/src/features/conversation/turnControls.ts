@@ -1,4 +1,5 @@
 import type { RelayCommand, TurnControlKind, ViewerSession } from '../../api/types';
+import { t } from '../../l10n';
 
 /**
  * What the composer offers for the turn the session currently shows.
@@ -21,10 +22,10 @@ export interface TurnControlView {
   legacyInterrupt: boolean;
 }
 
-const PRIMARY_LABELS: Record<TurnControlKind, string> = {
-  steer: 'Steer',
-  apply_queued: 'Apply queued',
-  interrupt: 'Interrupt',
+const PRIMARY_LABELS: Record<TurnControlKind, () => string> = {
+  steer: () => t('Steer'),
+  apply_queued: () => t('Apply queued'),
+  interrupt: () => t('Interrupt'),
 };
 
 export function turnControlView(session: ViewerSession): TurnControlView {
@@ -53,7 +54,7 @@ export function turnControlView(session: ViewerSession): TurnControlView {
     message: published.message ?? '',
     primary:
       !held && primary && primary.kind !== 'interrupt'
-        ? { kind: primary.kind, label: PRIMARY_LABELS[primary.kind] ?? primary.kind, command: primary.command }
+        ? { kind: primary.kind, label: PRIMARY_LABELS[primary.kind]?.() ?? primary.kind, command: primary.command }
         : null,
     interrupt,
     legacyInterrupt: false,

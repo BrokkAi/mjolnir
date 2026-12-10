@@ -3,6 +3,7 @@ import { AlertTriangle } from 'lucide-react';
 import type { ViewerSession } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { describeError } from './format';
+import { t } from '../../l10n';
 import { turnControlTarget, turnControlView } from './turnControls';
 
 /**
@@ -56,20 +57,20 @@ export function SteeringNotice({ session }: { session: ViewerSession }) {
           <p className="flex items-start gap-1.5">
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warn" aria-hidden />
             <span className="min-w-0 break-words">
-              {steering.message || 'Steering failed; the prompt remains queued.'}
-              {uncertain && ' Delivery may already have occurred; retrying can deliver it twice.'}
+              {steering.message || t('Steering failed; the prompt remains queued.')}
+              {uncertain && ` ${t('Delivery may already have occurred; retrying can deliver it twice.')}`}
             </span>
           </p>
           {!held && (
             <div className="mt-1.5 flex flex-wrap gap-1.5">
               <button type="button" onClick={() => setDismissed(signature)} className={buttonClass}>
-                Keep queued
+                {t('Keep queued')}
               </button>
               {sameTurn && controls.interrupt ? (
                 <button
                   type="button"
                   disabled={busy}
-                  title="Interrupt this turn; queued input stays ordered."
+                  title={t('Interrupt this turn; queued input stays ordered.')}
                   onClick={() =>
                     void run(() =>
                       useSessionStore.getState().dispatchAction({
@@ -81,7 +82,7 @@ export function SteeringNotice({ session }: { session: ViewerSession }) {
                   }
                   className={buttonClass}
                 >
-                  Interrupt
+                  {t('Interrupt')}
                 </button>
               ) : (
                 uncertain &&
@@ -101,7 +102,7 @@ export function SteeringNotice({ session }: { session: ViewerSession }) {
                       }
                       className={buttonClass}
                     >
-                      Retry queued prompt
+                      {t('Retry queued prompt')}
                     </button>
                     <button
                       type="button"
@@ -117,7 +118,7 @@ export function SteeringNotice({ session }: { session: ViewerSession }) {
                       }
                       className={buttonClass}
                     >
-                      Remove queued prompt
+                      {t('Remove queued prompt')}
                     </button>
                   </>
                 )
