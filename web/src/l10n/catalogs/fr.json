@@ -668,6 +668,7 @@
     "Could not start a review: %s": "Impossible de lancer une relecture : %s",
     "Could not start recording: %s": "Impossible de démarrer l'enregistrement : %s",
     "Could not transcribe the recording: %s": "Impossible de transcrire l'enregistrement : %s",
+    "Could not update notifications: %s": "Impossible de mettre à jour les notifications : %s",
     "Coverage": "Couverture",
     "Create a workspace first: run `mj workspaces create <name>`.": "Créez d'abord un espace de travail : exécutez `mj workspaces create <name>`.",
     "Create an isolated managed checkout": "Créer une copie de travail gérée isolée",

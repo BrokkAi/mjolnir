@@ -168,6 +168,26 @@ describe('session store: snapshot and stream frames', () => {
     expect(sessions().staleDetailIds.s1).toBe(true);
   });
 
+  it('does not let a late setNotificationsIgnored response overwrite a stream update', async () => {
+    const base = liveRow('s1', { notifications_ignored: false });
+    sessions().applySnapshot(snapshot([base], { sequence: 1 }));
+    let resolveMute!: () => void;
+    mockFetch({
+      '/api/v1/actions': () =>
+        new Promise<Response>(resolve => {
+          resolveMute = () => resolve(new Response(null, { status: 202 }));
+        }),
+    });
+
+    const pending = sessions().setNotificationsIgnored('s1', true);
+    sessions().applyFrame(delta(1, 2, { sessions: [['s1', { ...base, notifications_ignored: true }]] }));
+    sessions().applyFrame(delta(2, 3, { sessions: [['s1', { ...base, notifications_ignored: false }]] }));
+    resolveMute();
+    await pending;
+
+    expect(sessions().sessionsById.s1.notifications_ignored).toBe(false);
+  });
+
   it('mounts the detail row from the first answer even when the stream moved the row mid-fetch, then reads it again once after a backoff', async () => {
     vi.useFakeTimers();
     try {

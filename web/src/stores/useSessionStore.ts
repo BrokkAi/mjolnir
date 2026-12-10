@@ -88,6 +88,8 @@ interface SessionState {
   /** Fetch detail for a summary row or a stale detail row; resolves with the fresh row. */
   ensureSessionDetail: (id: string) => Promise<SessionRow | undefined>;
   dispatchAction: (action: ControllerAction) => Promise<ActionResult>;
+  /** Toggle server mute state and reflect it optimistically unless the stream already moved this row. */
+  setNotificationsIgnored: (id: string, ignored: boolean) => Promise<void>;
   /** Record a conversation version seen outside the stream; never lowers a known `latest_seq`. */
   noteConversationVersion: (id: string, version: ConversationVersion) => void;
   handleSignedOut: () => void;
@@ -112,6 +114,7 @@ function upsertSortedDecisionCard(cards: readonly DecisionCard[], card: Decision
 
 let stream: ViewerEventStream | undefined;
 const detailRequests = new Map<string, Promise<void>>();
+const muteRequests = new Map<string, number>();
 /** Wait before reading a row again after the stream moved it mid-fetch; one timer per session. */
 export const DETAIL_RETRY_BACKOFF_MS = 1000;
 const detailRetries = new Map<string, ReturnType<typeof setTimeout>>();
@@ -258,6 +261,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     bootGeneration += 1;
     stopStream();
     detailRequests.clear();
+    muteRequests.clear();
     for (const id of [...detailRetries.keys()]) cancelDetailRetry(id);
     decisionCardBatch = null;
     // Nothing from the previous viewer survives a sign-out in this tab.
@@ -502,6 +506,34 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   },
 
   dispatchAction: action => postAction(action),
+
+  setNotificationsIgnored: async (id, ignored) => {
+    const generation = bootGeneration;
+    const startEpoch = get().detailEpochs[id] ?? 0;
+    const seq = (muteRequests.get(id) ?? 0) + 1;
+    muteRequests.set(id, seq);
+    try {
+      await postAction({
+        action: 'set-session-notifications-ignored',
+        session_id: id,
+        ignored,
+      });
+      set(state => {
+        if (generation !== bootGeneration || muteRequests.get(id) !== seq) return state;
+        if ((state.detailEpochs[id] ?? 0) !== startEpoch) return state;
+        const current = state.sessionsById[id];
+        if (!current || (current.notifications_ignored === true) === ignored) return state;
+        return {
+          sessionsById: {
+            ...state.sessionsById,
+            [id]: { ...current, notifications_ignored: ignored } as SessionRow,
+          },
+        };
+      });
+    } finally {
+      if (muteRequests.get(id) === seq) muteRequests.delete(id);
+    }
+  },
 
   noteConversationVersion: (id, version) =>
     set(state => {

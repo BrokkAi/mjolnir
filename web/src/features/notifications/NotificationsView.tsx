@@ -108,25 +108,14 @@ export default function NotificationsView(_props: NotificationsViewProps) {
   const sessionsById = useSessionStore(state => state.sessionsById);
   const decisionCards = useSessionStore(state => state.decisionCards);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
+  const setNotificationsIgnored = useSessionStore(state => state.setNotificationsIgnored);
   const navigate = useUiStore(state => state.navigate);
   const tab = useUiStore(state => state.priorityTab);
   const setTab = useUiStore(state => state.setPriorityTab);
 
   const [accepted, setAccepted] = useState<Record<string, AcceptedDismissal>>({});
-  const [muted, setMuted] = useState<Record<string, boolean>>({});
-  // Retire optimistic overrides once the server stream catches up so later
-  // changes made from another client (e.g. unmuting in the TUI) are not masked.
+  // Retire optimistic dismissals once the server stream moves past the dismissed target.
   useEffect(() => {
-    setMuted(current => {
-      let changed = false;
-      const next: Record<string, boolean> = {};
-      for (const [id, ignored] of Object.entries(current)) {
-        const row = sessionsById[id];
-        if (!row || notificationsIgnored(row) === ignored) changed = true;
-        else next[id] = ignored;
-      }
-      return changed ? next : current;
-    });
     setAccepted(current => {
       let changed = false;
       const next: Record<string, AcceptedDismissal> = {};
@@ -144,15 +133,7 @@ export default function NotificationsView(_props: NotificationsViewProps) {
   const setActiveDecisionId = useUiStore(state => state.setActiveDecisionId);
   useRememberedScroll(rootRef, tab, navRef);
 
-  const rows = useMemo<SessionRow[]>(
-    () =>
-      Object.values(sessionsById).map(row => {
-        const override = muted[row.id];
-        if (override === undefined || notificationsIgnored(row) === override) return row;
-        return { ...row, notifications_ignored: override } as SessionRow;
-      }),
-    [muted, sessionsById],
-  );
+  const rows = useMemo<SessionRow[]>(() => Object.values(sessionsById), [sessionsById]);
 
   const items = useMemo(() => inboxItems(rows, accepted), [accepted, rows]);
   const rowMap = useMemo(() => new Map(rows.map(row => [row.id, row])), [rows]);
@@ -289,17 +270,9 @@ export default function NotificationsView(_props: NotificationsViewProps) {
 
   const onMute = useCallback(
     async (row: SessionRow) => {
-      const ignored = !notificationsIgnored(row);
-      await dispatchAction({
-        action: 'set-session-notifications-ignored',
-        session_id: row.id,
-        ignored,
-      });
-      const latest = useSessionStore.getState().sessionsById[row.id];
-      if (!latest || notificationsIgnored(latest) === ignored) return;
-      setMuted(current => ({ ...current, [row.id]: ignored }));
+      await setNotificationsIgnored(row.id, !notificationsIgnored(row));
     },
-    [dispatchAction],
+    [setNotificationsIgnored],
   );
 
   const awaitingCount = useMemo(() => {

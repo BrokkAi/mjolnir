@@ -3,6 +3,7 @@
 // inferred from a status string.
 
 import {
+  BellOff,
   Bot,
   ChevronRight,
   Ellipsis,
@@ -159,6 +160,7 @@ export interface SessionCardProps {
 export function SessionCard({ session, workspaceName }: SessionCardProps) {
   const navigate = useUiStore(state => state.navigate);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
+  const setNotificationsIgnored = useSessionStore(state => state.setNotificationsIgnored);
   const [menuOpen, setMenuOpen] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const wrapper = useRef<HTMLDivElement>(null);
@@ -228,6 +230,25 @@ export function SessionCard({ session, workspaceName }: SessionCardProps) {
             workspaceId: session.workspace_id ?? '',
             sessionId: session.id,
           }),
+      });
+    }
+    if (session.state !== 'launching') {
+      const ignored = notificationsIgnored(session);
+      list.push({
+        id: 'notifications_ignored',
+        label: ignored ? t('Unmute') : t('Mute'),
+        run: async () => {
+          setPending('notifications_ignored');
+          try {
+            await setNotificationsIgnored(session.id, !ignored);
+          } catch (error) {
+            useUiStore
+              .getState()
+              .pushToast('error', tf('Could not update notifications: %s', error instanceof Error ? error.message : String(error)));
+          } finally {
+            setPending(null);
+          }
+        },
       });
     }
     if (can.rename === true) {
@@ -306,7 +327,7 @@ export function SessionCard({ session, workspaceName }: SessionCardProps) {
         navigate({ name: 'conversation', sessionId: session.id });
       }
     }
-  }, [can.change_workspace, can.container_settings, can.destroy, can.move_session, can.rename, can.restart, can.suspend, canOpen, dispatchAction, hasWorkers, navigate, openDestination, reviewerIds.length, activeReviewers, reviewWorking, session.id, session.title, session.workspace_id, workers]);
+  }, [can.change_workspace, can.container_settings, can.destroy, can.move_session, can.rename, can.restart, can.suspend, canOpen, dispatchAction, hasWorkers, navigate, openDestination, reviewerIds.length, activeReviewers, reviewWorking, session.id, session.notifications_ignored, session.state, session.title, session.workspace_id, setNotificationsIgnored, workers]);
 
   const open = () => {
     if (openDestination === 'resume') {
@@ -391,8 +412,14 @@ export function SessionCard({ session, workspaceName }: SessionCardProps) {
         )}
       </div>
 
-      {(questions > 0 || queued > 0 || workers > 0 || activeReviewers > 0 || reviewWorking) && (
+      {(questions > 0 || queued > 0 || workers > 0 || activeReviewers > 0 || reviewWorking || notificationsIgnored(session)) && (
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {notificationsIgnored(session) && (
+            <span className="inline-flex min-h-8 items-center gap-1 rounded-full border border-line bg-raised px-2 text-[12px] font-medium text-muted">
+              <BellOff className="size-3.5" aria-hidden />
+              {t('Muted')}
+            </span>
+          )}
           {questions > 0 && (
             <span
               data-testid="elicitation-pill"

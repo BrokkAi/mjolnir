@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NotificationCard, SessionRow } from '../../../api/types';
 import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
-import { liveRow, metadata, mockFetch } from '../../../test-utils';
+import { liveRow, metadata, mockFetch, snapshot } from '../../../test-utils';
 import NotificationsView from '../NotificationsView';
 import { NotificationItem } from '../NotificationItem';
 import { inboxItems } from '../notificationsLogic';
@@ -295,8 +295,8 @@ describe('Notifications inbox', () => {
     expect(within(screen.getByRole('tabpanel', { name: 'Activity' })).getByRole('button', { name: 'Decisions (1)' })).toBeInTheDocument();
   });
 
-  it('does not mask a later unmute when the stream confirms mute before the HTTP response or on a cardless summary row', async () => {
-    // 1. Live row where the stream confirms mute before the HTTP 202 resolves.
+  it('preserves a newer server unmute when the stream advances before the Mute response resolves or on a cardless summary row', async () => {
+    // 1. Live row where the stream delivers both mute and a later unmute before HTTP 202 resolves.
     const live = liveRow('s1', {
       title: 'Live',
       attention: 'important',
@@ -317,7 +317,9 @@ describe('Notifications inbox', () => {
       pending_elicitation_count: 0,
       pending_elicitation_ids: [],
     };
-    hydrate([live, summary]);
+    useSessionStore.getState().handleSignedOut();
+    useSessionStore.getState().applySnapshot(snapshot([live, summary], { sequence: 1, meta: { server_time_ms: NOW } }));
+    useSessionStore.setState({ auth: 'signed_in' });
     let resolveLiveMute!: () => void;
     mockFetch({
       '/api/v1/actions': (_url, init) => {
@@ -334,35 +336,51 @@ describe('Notifications inbox', () => {
 
     fireEvent.click(within(screen.getByTestId('notification-s1')).getByRole('button', { name: 'Mute' }));
     act(() => {
-      useSessionStore.setState(state => ({
-        sessionsById: { ...state.sessionsById, s1: { ...live, notifications_ignored: true } },
-      }));
+      useSessionStore.getState().applyFrame({
+        kind: 'delta',
+        from: { incarnation: 'inc', sequence: 1 },
+        cursor: { incarnation: 'inc', sequence: 2 },
+        metadata: metadata({ server_time_ms: NOW, revision: 2 }),
+        sessions: [['s1', { ...live, notifications_ignored: true }]],
+        detail_changed: [],
+        interned: {},
+      });
+      useSessionStore.getState().applyFrame({
+        kind: 'delta',
+        from: { incarnation: 'inc', sequence: 2 },
+        cursor: { incarnation: 'inc', sequence: 3 },
+        metadata: metadata({ server_time_ms: NOW, revision: 3 }),
+        sessions: [['s1', { ...live, notifications_ignored: false }]],
+        detail_changed: [],
+        interned: {},
+      });
     });
     await act(async () => {
       resolveLiveMute();
-    });
-    await waitFor(() => expect(screen.queryByTestId('notification-s1')).not.toBeInTheDocument());
-    act(() => {
-      useSessionStore.setState(state => ({
-        sessionsById: { ...state.sessionsById, s1: { ...live, notifications_ignored: false } },
-      }));
     });
     expect(screen.getByTestId('notification-s1')).toBeInTheDocument();
 
     fireEvent.click(within(screen.getByTestId('notification-s2')).getByRole('button', { name: 'Mute' }));
     await waitFor(() => expect(screen.queryByTestId('notification-s2')).not.toBeInTheDocument());
     act(() => {
-      useSessionStore.setState(state => ({
-        sessionsById: {
-          ...state.sessionsById,
-          s2: { ...summary, notifications_ignored: true },
-        },
-      }));
-    });
-    act(() => {
-      useSessionStore.setState(state => ({
-        sessionsById: { ...state.sessionsById, s2: summary },
-      }));
+      useSessionStore.getState().applyFrame({
+        kind: 'delta',
+        from: { incarnation: 'inc', sequence: 3 },
+        cursor: { incarnation: 'inc', sequence: 4 },
+        metadata: metadata({ server_time_ms: NOW, revision: 4 }),
+        sessions: [['s2', { ...summary, notifications_ignored: true }]],
+        detail_changed: [],
+        interned: {},
+      });
+      useSessionStore.getState().applyFrame({
+        kind: 'delta',
+        from: { incarnation: 'inc', sequence: 4 },
+        cursor: { incarnation: 'inc', sequence: 5 },
+        metadata: metadata({ server_time_ms: NOW, revision: 5 }),
+        sessions: [['s2', summary]],
+        detail_changed: [],
+        interned: {},
+      });
     });
     expect(screen.getByTestId('notification-s2')).toBeInTheDocument();
   });
