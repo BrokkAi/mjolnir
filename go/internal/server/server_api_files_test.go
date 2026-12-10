@@ -50,6 +50,9 @@ func fetchedFixture(t *testing.T, kind checkpoint.FetchedKind, path string, payl
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The backend serves copies (copyFetchedPath), so nothing else closes
+	// the source, and Windows cannot remove a directory holding an open file.
+	t.Cleanup(func() { _ = fetched.Close() })
 	return fetched
 }
 
