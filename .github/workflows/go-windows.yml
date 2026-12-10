@@ -97,8 +97,8 @@ jobs:
     #
     # A failing package does not stop the others, and a failing step above
     # does not stop this one, so one run reports every failure. The limit is
-    # per package: the slowest one here took under five minutes
-    # (internal/core, run 48360199577).
+    # per package: the slowest one here took 741 seconds
+    # (internal/worker, run 48568981682).
     - name: go test
       if: ${{ !cancelled() && inputs.isolate == '' }}
       env:
