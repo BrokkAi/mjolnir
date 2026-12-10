@@ -19,73 +19,9 @@ func MaterializedSessionFromLiveBaseline(baseline *core.LiveSessionBaseline) (co
 		return core.MaterializedSession{}, errors.New("worker has not recorded its startup event; wait for worker startup to complete, then adopt")
 	}
 	projection := core.MaterializedSessionEmpty(state.SessionID)
-	projection.AppliedEventOrdinal = state.LatestOrdinal
-	projection.AppliedEventDigest = state.LatestDigest
-	values := make(map[string]any, len(state.Config))
-	for key, value := range state.Config {
-		values[key] = value
-	}
-	optionValues, err := ConfigurationValues(state.ConfigOptions)
+	now, err := applyLiveBaselineOperationalState(&projection, baseline)
 	if err != nil {
 		return core.MaterializedSession{}, err
-	}
-	maps.Copy(values, optionValues)
-	effective := core.EffectiveSessionConfigFromOperational(state.Config, state.ConfigOptions)
-	for _, selector := range []struct {
-		canonical string
-		value     *string
-	}{{"model", effective.Model}, {"effort", effective.Effort}} {
-		option := core.FindSessionConfigOption(state.ConfigOptions, selector.canonical)
-		if option == nil {
-			continue
-		}
-		if option.Select != nil {
-			if selector.value != nil {
-				values[string(option.ID)] = *selector.value
-				values[selector.canonical] = *selector.value
-			} else {
-				delete(values, string(option.ID))
-				delete(values, selector.canonical)
-			}
-		} else if value, ok := values[string(option.ID)]; ok {
-			values[selector.canonical] = value
-		}
-	}
-	// CurrentModeUpdate changes the legacy mode without reissuing the option
-	// catalogue. Its accepted value is newer than that catalogue's mode value.
-	if mode, ok := state.Config["mode"]; ok {
-		values["mode"] = mode
-	} else if state.Modes != nil {
-		values["mode"] = string(state.Modes.CurrentModeID)
-	}
-	delete(values, core.ProjectionKey)
-	delete(values, HandoffStateKey)
-	projection.Configuration.Values = values
-	if state.Goal.Known {
-		goal := state.Goal
-		projection.Configuration.Goal = &goal
-	}
-	now := core.EpochMillis()
-	projection.LastActivityAtMs = &now
-	projection.Execution = core.MaterializedExecutionStateIdle{}
-	projection.PendingElicitations = slices.Clone(baseline.Questions)
-	for i := range baseline.Queue {
-		queued := &baseline.Queue[i]
-		var kind core.QueuedCommandKind = core.QueuedCommandKindPrompt{}
-		if config, ok := queued.Command.(core.RelayCommandSetConfig); ok {
-			kind = core.QueuedCommandKindSetConfig{Key: config.Key, Value: config.Value}
-		}
-		content, err := QueuedCommandContent(queued.CommandID, queued.Command)
-		if err != nil {
-			return core.MaterializedSession{}, err
-		}
-		projection.QueuedPrompts = append(projection.QueuedPrompts, core.MaterializedQueuedPrompt{
-			CommandID:       queued.CommandID,
-			Kind:            kind,
-			Content:         queuedContentValues(content),
-			QueuedAtMs:      queued.CreatedAtMs,
-			AcceptedOrdinal: queued.AcceptedOrdinal,
-		})
 	}
 	beforeLatest := max(state.LatestOrdinal-1, 1)
 	for i := range baseline.DeliveredInitialPrompts {
@@ -139,4 +75,160 @@ func MaterializedSessionFromLiveBaseline(baseline *core.LiveSessionBaseline) (co
 		return core.MaterializedSession{}, err
 	}
 	return projection, nil
+}
+
+// AdvanceMaterializedSessionPastUnreadableHistory builds the projection
+// after stepping past journal damage the worker flagged unreadable. The
+// existing transcript stays; everything operational (execution, which a
+// quiescent cut leaves idle, configuration, goal, pending questions and
+// queued prompts) comes from the baseline, exactly as
+// MaterializedSessionFromLiveBaseline takes it. A turn the old projection
+// still shows active is closed at the new frontier with an interrupted
+// outcome whose message says the outcome is unknown: its completion event
+// is among the skipped, so no outcome was ever projected.
+// One system item at the frontier names the skipped range, so the gap
+// stays visible instead of reading as a silent jump.
+func AdvanceMaterializedSessionPastUnreadableHistory(existing *core.MaterializedSession, baseline *core.LiveSessionBaseline, skippedFrom, skippedThrough uint64) (core.MaterializedSession, error) {
+	if existing == nil || baseline == nil {
+		return core.MaterializedSession{}, errors.New("unreadable-history cut needs an existing projection and a live baseline")
+	}
+	state := &baseline.State
+	if state.LatestOrdinal == 0 {
+		return core.MaterializedSession{}, errors.New("worker has not recorded its startup event; wait for worker startup to complete, then adopt")
+	}
+	if existing.SessionID != state.SessionID {
+		return core.MaterializedSession{}, fmt.Errorf("live baseline for %s cannot advance projection of %s past unreadable history", state.SessionID, existing.SessionID)
+	}
+	if skippedFrom == 0 || skippedFrom > skippedThrough || skippedThrough != state.LatestOrdinal {
+		return core.MaterializedSession{}, fmt.Errorf("skipped range %d-%d does not end at the baseline frontier %d", skippedFrom, skippedThrough, state.LatestOrdinal)
+	}
+	if state.LatestOrdinal <= existing.AppliedEventOrdinal {
+		return core.MaterializedSession{}, fmt.Errorf("baseline frontier %d does not advance projection at %d past unreadable history", state.LatestOrdinal, existing.AppliedEventOrdinal)
+	}
+	// Clone the collections the cut replaces or appends to; transcript
+	// items keep sharing, as a projection clone does.
+	projection := *existing
+	projection.Transcript = slices.Clone(existing.Transcript)
+	active := existing.ActiveTurn
+	now, err := applyLiveBaselineOperationalState(&projection, baseline)
+	if err != nil {
+		return core.MaterializedSession{}, err
+	}
+	if active != nil {
+		projection.ActiveTurn = nil
+		start := active.TurnStartPosition
+		projection.LastTurnOutcome = &core.MaterializedTurnOutcome{
+			CommandID:         active.CommandID,
+			AcceptedOrdinal:   active.AcceptedOrdinal,
+			TurnStartPosition: &start,
+			CompletedOrdinal:  state.LatestOrdinal,
+			CompletedAtMs:     now,
+			Outcome:           core.TurnOutcomeKindInterrupted{Message: "outcome unknown: the turn's completion was among the skipped events"},
+		}
+	}
+	count := skippedThrough - skippedFrom + 1
+	var text string
+	if count == 1 {
+		text = fmt.Sprintf("1 event (%d) could not be verified and was skipped", skippedFrom)
+	} else {
+		text = fmt.Sprintf("%d events (%d\u2013%d) could not be verified and were skipped", count, skippedFrom, skippedThrough)
+	}
+	projection.Transcript = append(projection.Transcript, &core.TranscriptItem{
+		StableID:        fmt.Sprintf("system:unreadable-history-skipped:%d-%d", skippedFrom, skippedThrough),
+		Position:        state.LatestOrdinal,
+		CreatedAtMs:     now,
+		LastChangedAtMs: now,
+		Body:            core.TranscriptBodySystem{Text: text},
+	})
+	if err := projection.Validate(); err != nil {
+		return core.MaterializedSession{}, err
+	}
+	return projection, nil
+}
+
+// applyLiveBaselineOperationalState overwrites the operational half of
+// projection from a live baseline cut: the applied cursor, configuration
+// and goal, idle execution, pending questions and queued prompts. It
+// returns the receipt time it stamped, for the caller's transcript items.
+// Both live-cut builders share it so the two cuts cannot drift apart on
+// what the worker's current state means.
+func applyLiveBaselineOperationalState(projection *core.MaterializedSession, baseline *core.LiveSessionBaseline) (int64, error) {
+	state := &baseline.State
+	projection.AppliedEventOrdinal = state.LatestOrdinal
+	projection.AppliedEventDigest = state.LatestDigest
+	values := make(map[string]any, len(state.Config))
+	for key, value := range state.Config {
+		values[key] = value
+	}
+	optionValues, err := ConfigurationValues(state.ConfigOptions)
+	if err != nil {
+		return 0, err
+	}
+	maps.Copy(values, optionValues)
+	effective := core.EffectiveSessionConfigFromOperational(state.Config, state.ConfigOptions)
+	for _, selector := range []struct {
+		canonical string
+		value     *string
+	}{{"model", effective.Model}, {"effort", effective.Effort}} {
+		option := core.FindSessionConfigOption(state.ConfigOptions, selector.canonical)
+		if option == nil {
+			continue
+		}
+		if option.Select != nil {
+			if selector.value != nil {
+				values[string(option.ID)] = *selector.value
+				values[selector.canonical] = *selector.value
+			} else {
+				delete(values, string(option.ID))
+				delete(values, selector.canonical)
+			}
+		} else if value, ok := values[string(option.ID)]; ok {
+			values[selector.canonical] = value
+		}
+	}
+	// CurrentModeUpdate changes the legacy mode without reissuing the option
+	// catalogue. Its accepted value is newer than that catalogue's mode value.
+	if mode, ok := state.Config["mode"]; ok {
+		values["mode"] = mode
+	} else if state.Modes != nil {
+		values["mode"] = string(state.Modes.CurrentModeID)
+	}
+	delete(values, core.ProjectionKey)
+	delete(values, HandoffStateKey)
+	projection.Configuration.Values = values
+	if state.Goal.Known {
+		goal := state.Goal
+		projection.Configuration.Goal = &goal
+	} else {
+		projection.Configuration.Goal = nil
+	}
+	now := core.EpochMillis()
+	// The activity watermark never moves backwards: an existing projection
+	// keeps its later receipt time if the wall clock stepped back.
+	if projection.LastActivityAtMs == nil || now > *projection.LastActivityAtMs {
+		stamped := now
+		projection.LastActivityAtMs = &stamped
+	}
+	projection.Execution = core.MaterializedExecutionStateIdle{}
+	projection.PendingElicitations = slices.Clone(baseline.Questions)
+	projection.QueuedPrompts = nil
+	for i := range baseline.Queue {
+		queued := &baseline.Queue[i]
+		var kind core.QueuedCommandKind = core.QueuedCommandKindPrompt{}
+		if config, ok := queued.Command.(core.RelayCommandSetConfig); ok {
+			kind = core.QueuedCommandKindSetConfig{Key: config.Key, Value: config.Value}
+		}
+		content, err := QueuedCommandContent(queued.CommandID, queued.Command)
+		if err != nil {
+			return 0, err
+		}
+		projection.QueuedPrompts = append(projection.QueuedPrompts, core.MaterializedQueuedPrompt{
+			CommandID:       queued.CommandID,
+			Kind:            kind,
+			Content:         queuedContentValues(content),
+			QueuedAtMs:      queued.CreatedAtMs,
+			AcceptedOrdinal: queued.AcceptedOrdinal,
+		})
+	}
+	return now, nil
 }

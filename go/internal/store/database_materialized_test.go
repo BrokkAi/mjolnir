@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 func TestTranscriptPageAndOldUnsettledScanUseMetadataIndexes(t *testing.T) {
@@ -192,6 +193,95 @@ func installLiveSessionBaselineTest(path string, materialized *core.Materialized
 		return false, err
 	}
 	return installLiveSessionBaselineTo(path, materialized, baseline, generation)
+}
+
+// installLiveSessionBaselineOverHistoryTest installs a live-baseline cut
+// over existing history at the path's current generation.
+func installLiveSessionBaselineOverHistoryTest(path string, materialized *core.MaterializedSession, baseline *core.LiveSessionBaseline, previous core.RelayCursor) (bool, error) {
+	connection, err := open(path)
+	if err != nil {
+		return false, err
+	}
+	generation, err := generationWith(connection, materialized.SessionID)
+	if closeErr := connection.Close(); closeErr != nil && err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return false, err
+	}
+	return installLiveSessionBaselineOverHistoryTo(path, materialized, baseline, generation, previous)
+}
+
+// The over-history install refuses any stored cursor other than the
+// expected previous one, and installs atomically over the expected cursor,
+// keeping the existing transcript items.
+func TestLiveBaselineOverHistoryInstallsOnlyOverTheExpectedCursor(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite")
+	record := session("over-history", "project")
+	if err := saveNewSessionTo(path, &record, nil, false, false); err != nil {
+		t.Fatal(err)
+	}
+	existing := core.MaterializedSessionEmpty("over-history")
+	existing.AppliedEventOrdinal = 2
+	existing.AppliedEventDigest = EventDigest(2)
+	existing.Transcript = []*core.TranscriptItem{{
+		StableID:        "system:warning:before",
+		Position:        1,
+		CreatedAtMs:     10,
+		LastChangedAtMs: 10,
+		Body:            core.TranscriptBodySystem{Text: "warning: before"},
+	}}
+	if err := SaveMaterializedSessionTo(path, &existing); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := core.NewRelaySnapshot("over-history")
+	state := snapshot.OperationalState()
+	state.LatestOrdinal = 3
+	state.LatestDigest = EventDigest(3)
+	baseline := core.LiveSessionBaseline{
+		State:                   state,
+		DeliveredInitialPrompts: []core.LiveQueuedCommand{},
+		Queue:                   []core.LiveQueuedCommand{},
+		Questions:               []core.ElicitationRequest{},
+	}
+	advanced, err := transcript.AdvanceMaterializedSessionPastUnreadableHistory(&existing, &baseline, 3, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong := core.RelayCursor{Ordinal: 2, Digest: EventDigest(99)}
+	if installed, err := installLiveSessionBaselineOverHistoryTest(path, &advanced, &baseline, wrong); err != nil || installed {
+		t.Fatalf("wrong previous cursor: installed=%v err=%v, want refusal", installed, err)
+	}
+	stored, err := LoadMaterializedSessionFrom(path, "over-history")
+	if err != nil || stored == nil || stored.AppliedEventOrdinal != 2 {
+		t.Fatalf("refusal rewrote the projection: %+v, %v", stored, err)
+	}
+	previous := core.RelayCursor{Ordinal: 2, Digest: EventDigest(2)}
+	if installed, err := installLiveSessionBaselineOverHistoryTest(path, &advanced, &baseline, previous); err != nil || !installed {
+		t.Fatalf("expected cursor: installed=%v err=%v", installed, err)
+	}
+	stored, err = LoadMaterializedSessionFrom(path, "over-history")
+	if err != nil || stored == nil {
+		t.Fatalf("load installed projection: %v, %v", stored, err)
+	}
+	if stored.AppliedEventOrdinal != 3 || stored.AppliedEventDigest != EventDigest(3) {
+		t.Fatalf("installed cursor = %d/%s, want 3/%s", stored.AppliedEventOrdinal, stored.AppliedEventDigest, EventDigest(3))
+	}
+	if len(stored.Transcript) != 2 || stored.Transcript[0].StableID != "system:warning:before" {
+		t.Fatalf("existing transcript not kept: %+v", stored.Transcript)
+	}
+	notice := stored.Transcript[1]
+	if notice.StableID != "system:unreadable-history-skipped:3-3" || notice.Position != 3 {
+		t.Fatalf("notice = %+v", notice)
+	}
+	if body, ok := notice.Body.(core.TranscriptBodySystem); !ok || body.Text != "1 event (3) could not be verified and was skipped" {
+		t.Fatalf("notice body = %#v", notice.Body)
+	}
+	// A second install over the same previous cursor refuses: the stored
+	// cursor has moved to the cut frontier.
+	if installed, err := installLiveSessionBaselineOverHistoryTest(path, &advanced, &baseline, previous); err != nil || installed {
+		t.Fatalf("repeat install: installed=%v err=%v, want refusal", installed, err)
+	}
 }
 
 // repairMaterializedSessionIfCurrentTest is Rust's

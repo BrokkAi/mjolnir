@@ -85,6 +85,9 @@ func (r *DurableRelay) desynchronizedAfterUnreadableOutbox(afterOrdinal uint64, 
 			EarliestDigest:    earliestDigest,
 			Latest:            r.snapshot.LatestOrdinal,
 			LatestDigest:      r.snapshot.LatestDigest,
+			// The worker detected the damage itself; the daemon cuts past
+			// it from a live baseline instead of repairing from below.
+			UnreadableHistory: true,
 		},
 	), nil
 }

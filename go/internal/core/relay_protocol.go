@@ -5113,6 +5113,13 @@ type RelayErrorDetailDesynchronized struct {
 	EarliestDigest    string `json:"earliest_digest"`
 	Latest            uint64 `json:"latest"`
 	LatestDigest      string `json:"latest_digest"`
+	// UnreadableHistory marks a refusal whose cause is journal damage the
+	// worker itself detected: the events between the requested cursor and
+	// EarliestAvailable fail the worker's own digest check. Only the
+	// unreadable-outbox producer sets it; ordinary desynchronization (cursor
+	// behind retention or unknown) leaves it false. Absent decodes as false,
+	// so older workers keep the ordinary meaning.
+	UnreadableHistory bool `json:"unreadable_history,omitempty"`
 }
 
 func (RelayErrorDetailDesynchronized) isRelayErrorDetail() {}

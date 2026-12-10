@@ -1741,6 +1741,9 @@ func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
 			t.Fatalf("%s: recovery cursor %d/%s, want %d/%s", corruption,
 				detail.EarliestAvailable, detail.EarliestDigest, expected.Ordinal, expected.Digest)
 		}
+		if !detail.UnreadableHistory {
+			t.Fatalf("%s: unreadable-outbox refusal does not flag unreadable_history: %#v", corruption, detail)
+		}
 		var attachErr error
 		raw, err := relay.takeRawAttach(&request, nil)
 		switch {
