@@ -170,7 +170,8 @@ func mjolnirToolArg(tool core.MjolnirMCPTool, summary *ToolSummary) string {
 // as JSON once; the candidates, in order, are the value itself, its
 // `structuredContent`, and the first text item's text parsed as JSON
 // (the items are the value itself when it is an array, else its `content`
-// array) — the shapes the daemon answer actually arrives in. The first
+// array), then the same for its `result` object — the shapes the daemon
+// answer actually arrives in. The first
 // candidate with a single-token top-level status wins; a per-recipient
 // result list (`session_ids`) has none and yields nothing.
 func sendMessageOutcome(summary *ToolSummary) (string, bool) {
@@ -194,22 +195,32 @@ func SendMessageOutcomeText(output string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	candidates := []any{result, jsIndex(result, "structuredContent")}
-	var items []any
-	if array, isArray := jsArray(result); isArray {
-		items = array
-	} else {
-		items, _ = jsArray(jsIndex(result, "content"))
+	// The value itself and its `result` object (the Codex ACP rawOutput
+	// envelope) are examined the same way: each is a candidate with its
+	// own structuredContent and first content text item.
+	containers := []any{result}
+	if inner := jsIndex(result, "result"); inner != nil {
+		containers = append(containers, inner)
 	}
-	for _, item := range items {
-		text, hasText := jsStr(jsIndex(item, "text"))
-		if !hasText {
-			continue
+	var candidates []any
+	for _, container := range containers {
+		candidates = append(candidates, container, jsIndex(container, "structuredContent"))
+		var items []any
+		if array, isArray := jsArray(container); isArray {
+			items = array
+		} else {
+			items, _ = jsArray(jsIndex(container, "content"))
 		}
-		if parsed, ok := jsParse(strings.TrimSpace(text)); ok {
-			candidates = append(candidates, parsed)
+		for _, item := range items {
+			text, hasText := jsStr(jsIndex(item, "text"))
+			if !hasText {
+				continue
+			}
+			if parsed, ok := jsParse(strings.TrimSpace(text)); ok {
+				candidates = append(candidates, parsed)
+			}
+			break
 		}
-		break
 	}
 	for _, candidate := range candidates {
 		status, ok := identifierText(jsIndex(candidate, "status"))

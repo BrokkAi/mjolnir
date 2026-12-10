@@ -609,6 +609,7 @@ func TestToolDisplayTitleStripsRunPrefixForToolNamesOnly(t *testing.T) {
 		{"Run mj-agents_spawn_worker [in_progress]", "mj_spawn_worker [in_progress]"},
 		{"mcp  mj-agents  spawn worker", "mj_spawn_worker"},
 		{"mcp  mj-agents  fetch /repo/x", "mj_fetch /repo/x"},
+		{"mcp  mj-agents  fetch /repo/file  name", "mj_fetch /repo/file  name"},
 		{"mcp  mj-agents  append decision context", "mj_append_decision_context"},
 		{"mcp  mj-agents  read remote /repo/big.go", "mj_read_remote /repo/big.go"},
 		{"mcp  mj-review  request review", "mj_request_review"},

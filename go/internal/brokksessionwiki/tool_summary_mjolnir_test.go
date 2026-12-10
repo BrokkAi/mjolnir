@@ -160,6 +160,8 @@ func TestSendMessageOutcomeRendersOnlyOnSuccess(t *testing.T) {
 			"→ mj-agents.send_message(01234567, accepted via mailbox) ⇒ ok · 1 line"},
 		{"mcp__mj-agents__send_message", `{"structuredContent":{"status":"queued","via":"mailbox"}}`, false,
 			"→ mj-agents.send_message(01234567, queued via mailbox) ⇒ ok · 1 line"},
+		{"mcp__mj-agents__send_message", `{"result":{"content":[{"type":"text","text":"{\"status\":\"accepted\",\"via\":\"mailbox\"}"}]},"error":null}`, false,
+			"→ mj-agents.send_message(01234567, accepted via mailbox) ⇒ ok · 1 line"},
 	}
 	for _, c := range cases {
 		summary := summaryOf(c.name, summaryJSON(t, args), summaryStrPtr(c.output), summaryBoolPtr(c.isError))

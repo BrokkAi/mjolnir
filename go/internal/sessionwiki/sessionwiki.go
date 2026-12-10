@@ -743,10 +743,21 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 	var args any = jsonvalue.Object{{Key: "description", Value: description}}
 	if isMj {
 		name = mjTool.Server + "." + mjTool.Tool
+		args = jsonvalue.Object{}
 		if rawInput != nil {
 			args = rawInput
-		} else {
-			args = jsonvalue.Object{}
+			// Codex ACP wraps the arguments in an envelope:
+			// {"server":…,"tool":…,"arguments":{…}}.
+			if object, ok := rawInput.(jsonvalue.Object); ok {
+				_, hasServer := object.Get("server")
+				_, hasTool := object.Get("tool")
+				arguments, hasArguments := object.Get("arguments")
+				if hasServer && hasTool && hasArguments {
+					if _, isObject := arguments.(jsonvalue.Object); isObject {
+						args = arguments
+					}
+				}
+			}
 		}
 	}
 	summary := brokksessionwiki.ToolSummary{

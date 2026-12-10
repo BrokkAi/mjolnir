@@ -195,9 +195,20 @@ func parseDSHMjolnirTitle(title string) (MjolnirMCPTool, string, bool) {
 		if !mjolnirMCPKnownTool(server, tool) {
 			continue
 		}
+		// The argument suffix comes from the original text after the
+		// matched tool words, internal whitespace preserved.
+		remaining := after
+		for range count {
+			remaining = strings.TrimLeft(remaining, " \t")
+			if end := strings.IndexFunc(remaining, unicode.IsSpace); end >= 0 {
+				remaining = remaining[end:]
+			} else {
+				remaining = ""
+			}
+		}
 		suffix := ""
-		if count < len(words) {
-			suffix = " " + strings.Join(words[count:], " ")
+		if argument := strings.TrimLeft(remaining, " \t"); argument != "" {
+			suffix = " " + argument
 		}
 		return MjolnirMCPTool{Server: server, Tool: tool}, suffix, true
 	}
