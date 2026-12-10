@@ -7,7 +7,7 @@ sourceHash: "2588d968f7a0"
 Un environnement d'exécution est un modèle d'exécution nommé sous
 `[targets.<id>]`, qui désigne la machine sur laquelle il s'exécute sous
 `[machines.<id>]`. Une session combine un [profil](/fr/profiles/), une cible, et
-soit un [bundle](/fr/workspaces-bundles/#bundles-define-managed-projects)
+soit un [bundle](/fr/workspaces-bundles/#les-bundles-définissent-les-projets-gérés)
 configuré, soit un répertoire de projet existant. La cible détermine où
 s'exécute le travail, quelle isolation contient les actions sans restriction de
 l'agent, comment l'espace de travail est créé et ce qui est supprimé après un
