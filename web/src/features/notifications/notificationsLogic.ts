@@ -3,7 +3,6 @@
 
 import type {
   DecisionCard,
-  NotificationDismissal,
   NotificationMessageSelector,
   NotificationStackEntry,
   SessionAttention,
@@ -19,11 +18,6 @@ export interface InboxItem {
   timestamp: number;
 }
 
-export interface AcceptedDismissal {
-  target: string;
-  card: boolean;
-}
-
 const BADGE_RANK: Record<InboxBadge, number> = {
   needs_input: 0,
   important: 1,
@@ -36,43 +30,35 @@ function isFailedAttention(attention: SessionAttention | undefined): boolean {
   return attention === 'failed' || attention === 'unreachable';
 }
 
-/** A session whose failure needs a person, not merely a status row. */
-export function isFailedSession(row: SessionRow): boolean {
-  return isFailedAttention(row.attention);
-}
-
-/**
- * The dismissal the daemon currently publishes. A card owns its own dismissal;
- * a failed session without a card falls back to the row's dismissal.
- */
-export function publishedDismissal(row: SessionRow): NotificationDismissal | null {
-  if (row.notification_card) return row.notification_card.dismissal;
-  if (!isFailedSession(row)) return null;
-  return row.notification_dismissal ?? null;
-}
-
-/** The target a Dismiss button would send right now. */
-export function dismissalTarget(row: SessionRow): NotificationDismissal | null {
-  return row.notification_card
-    ? row.notification_card.dismissal
-    : row.notification_dismissal ?? null;
-}
-
-export function acceptedMatches(
-  row: SessionRow,
-  accepted: Record<string, AcceptedDismissal>,
-): boolean {
-  const seen = accepted[row.id];
-  if (!seen) return false;
-  return (
-    seen.card === Boolean(row.notification_card) &&
-    seen.target === JSON.stringify(publishedDismissal(row))
-  );
-}
-
 /** `notifications_ignored` is a detail-only field; summary rows may omit it. */
 export function notificationsIgnored(row: SessionRow): boolean {
   return (row as { notifications_ignored?: boolean }).notifications_ignored === true;
+}
+
+/**
+ * Whether the session has a live vanilla elicitation waiting for the person.
+ * The daemon is the single owner of this fact: it publishes
+ * `notification_card.form` with source `elicitation` only for a person-owned
+ * elicitation (on the holder, or on an unmuted ancestor when the holder is a
+ * muted subagent). Pending-elicitation counts alone must not be trusted — a
+ * subagent whose elicitation routes to its parent still carries them, with
+ * no form published. A muted session's elicitation is not shown.
+ */
+export function hasLiveElicitation(row: SessionRow): boolean {
+  return !notificationsIgnored(row) && row.notification_card?.form?.source === 'elicitation';
+}
+
+/** When the live elicitation was raised; the key Decisions orders it by. */
+export function elicitationTimestamp(row: SessionRow): number {
+  const card = row.notification_card;
+  if (card?.form?.raised_at_ms && card.form.raised_at_ms > 0) return card.form.raised_at_ms;
+  if (card?.since_ms && card.since_ms > 0) return card.since_ms;
+  return sessionTimestamp(row);
+}
+
+/** The Decisions entry id for a session's elicitation. */
+export function elicitationEntryId(sessionId: string): string {
+  return `elicitation:${sessionId}`;
 }
 
 export function sessionTimestamp(row: SessionRow): number {
@@ -121,12 +107,10 @@ export function badgeTone(badge: InboxBadge): string {
 
 /**
  * Every session needing attention, newest first, with priority breaking ties.
- * Ignored and already-dismissed notifications do not appear.
+ * Muted notifications do not appear. Activity is a pure feed: nothing here
+ * is dismissed or muted from the card itself.
  */
-export function inboxItems(
-  rows: Iterable<SessionRow>,
-  accepted: Record<string, AcceptedDismissal> = {},
-): InboxItem[] {
+export function inboxItems(rows: Iterable<SessionRow>): InboxItem[] {
   const items: InboxItem[] = [];
   for (const row of rows) {
     if (notificationsIgnored(row)) continue;
@@ -138,7 +122,6 @@ export function inboxItems(
       attention === 'important' ||
       isFailedAttention(attention);
     if (!include) continue;
-    if (acceptedMatches(row, accepted)) continue;
     items.push({
       row,
       badge: inboxBadge(row),
@@ -209,30 +192,61 @@ export function priorityEntries(
   );
 }
 
+/** One thing the Decisions tab asks the person to answer, newest first. */
+export type DecisionEntry =
+  | { kind: 'card'; id: string; timestampMs: number; card: DecisionCard }
+  | { kind: 'elicitation'; id: string; timestampMs: number; row: SessionRow };
+
 export interface DecisionSessionGroup {
   sessionId: string;
   row: SessionRow;
-  /** Newest first. */
+  /** Open Decision Cards for the session, newest first. */
   cards: DecisionCard[];
+  /** The session's live vanilla elicitation row, when it has one. */
+  elicitation: SessionRow | null;
+  /** Cards plus the elicitation, in the order the Decisions tab shows them. */
+  entries: DecisionEntry[];
   newestTimestampMs: number;
 }
 
 /**
- * Visible Decision Cards grouped by session: groups newest first (by their
- * newest card, then session id), cards within a group newest first (then id).
- * A card whose session has no row is skipped.
+ * Visible Decision Cards and live vanilla elicitations grouped by session:
+ * groups newest first (by their newest entry, then session id), entries
+ * within a group newest first (Decision Cards before the elicitation on a
+ * tie, then id). A card whose session has no row is skipped; an elicitation
+ * row carries its own session row. A session contributes at most one
+ * elicitation entry, however many requests are pending: the elicitation
+ * host walks them one at a time.
  */
 export function decisionSessionGroups(
   cards: readonly DecisionCard[],
   rowById: ReadonlyMap<string, SessionRow>,
+  elicitationRows: readonly SessionRow[] = [],
 ): DecisionSessionGroup[] {
   const bySession = new Map<string, DecisionSessionGroup>();
+  const groupFor = (sessionId: string, row: SessionRow): DecisionSessionGroup => {
+    const existing = bySession.get(sessionId);
+    if (existing) return existing;
+    const group: DecisionSessionGroup = {
+      sessionId,
+      row,
+      cards: [],
+      elicitation: null,
+      entries: [],
+      newestTimestampMs: 0,
+    };
+    bySession.set(sessionId, group);
+    return group;
+  };
   for (const card of cards) {
     const row = rowById.get(card.session_id);
     if (!row) continue;
-    const group = bySession.get(card.session_id);
-    if (group) group.cards.push(card);
-    else bySession.set(card.session_id, { sessionId: card.session_id, row, cards: [card], newestTimestampMs: 0 });
+    groupFor(card.session_id, row).cards.push(card);
+  }
+  for (const row of elicitationRows) {
+    if (!hasLiveElicitation(row)) continue;
+    const known = rowById.get(row.id) ?? row;
+    groupFor(row.id, known).elicitation = known;
   }
   const groups = Array.from(bySession.values());
   for (const group of groups) {
@@ -241,7 +255,28 @@ export function decisionSessionGroups(
         right.created_at_ms - left.created_at_ms ||
         (left.decision_id < right.decision_id ? -1 : left.decision_id > right.decision_id ? 1 : 0),
     );
-    group.newestTimestampMs = group.cards[0].created_at_ms;
+    const entries: DecisionEntry[] = group.cards.map(card => ({
+      kind: 'card',
+      id: card.decision_id,
+      timestampMs: card.created_at_ms,
+      card,
+    }));
+    if (group.elicitation) {
+      entries.push({
+        kind: 'elicitation',
+        id: elicitationEntryId(group.sessionId),
+        timestampMs: elicitationTimestamp(group.elicitation),
+        row: group.elicitation,
+      });
+    }
+    entries.sort(
+      (left, right) =>
+        right.timestampMs - left.timestampMs ||
+        (left.kind === right.kind ? 0 : left.kind === 'card' ? -1 : 1) ||
+        (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
+    );
+    group.entries = entries;
+    group.newestTimestampMs = entries[0]?.timestampMs ?? 0;
   }
   return groups.sort(
     (left, right) =>
@@ -250,9 +285,12 @@ export function decisionSessionGroups(
   );
 }
 
-/** The cards in the order the Decisions tab shows them, for Previous and Next. */
-export function flattenDecisionGroups(groups: readonly DecisionSessionGroup[]): DecisionCard[] {
-  return groups.flatMap(group => group.cards);
+/**
+ * The entries in the order the Decisions tab shows them, for Previous and
+ * Next and for the tab badge count.
+ */
+export function flattenDecisionGroups(groups: readonly DecisionSessionGroup[]): DecisionEntry[] {
+  return groups.flatMap(group => group.entries);
 }
 
 /** The lazy full-message selector for one stack entry. */
