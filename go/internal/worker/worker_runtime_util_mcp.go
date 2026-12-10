@@ -387,8 +387,8 @@ func (c *UtilMCPController) reconcile(harness core.HarnessKind, environment map[
 }
 
 // stopMonitor stops one monitor through the service this controller
-// currently runs, as monitor_stop does. It is the LaunchSpec stopper behind
-// a utility monitor's background-task stop target.
+// currently runs, as monitor_stop does. The background-task stop handler
+// calls it on its request goroutine, never through the ACP command loop.
 func (c *UtilMCPController) stopMonitor(ctx context.Context, taskID string) error {
 	c.mu.Lock()
 	guard := c.service

@@ -1368,7 +1368,7 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 		}
 		return nil, false, nil
 	case CommandRequestStopBackgroundTask:
-		resolveBackgroundTaskStop(ctx, connection, s.sessionID, s.terminals, s.spec.StopMonitor, request.Target, request.Resolved)
+		resolveBackgroundTaskStop(ctx, connection, s.sessionID, s.terminals, request.Target, request.Resolved)
 		return nil, false, nil
 	case CommandRequestReloadLaunchConfig:
 		var resumeSession *string
@@ -2250,7 +2250,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 						"operation", "resolve_elicitation", "elicitation_id", command.ElicitationID)
 				}
 			case CommandRequestStopBackgroundTask:
-				resolveBackgroundTaskStop(ctx, connection, s.sessionID, s.terminals, s.spec.StopMonitor, command.Target, command.Resolved)
+				resolveBackgroundTaskStop(ctx, connection, s.sessionID, s.terminals, command.Target, command.Resolved)
 			case CommandRequestReloadLaunchConfig:
 				command.refuse("cannot reload launch configuration while a turn is active")
 			}
