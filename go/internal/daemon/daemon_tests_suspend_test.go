@@ -851,10 +851,11 @@ func TestSpawnOrchestratorChecksDestinationAndPersistsOnlyExplicitRepositoryBund
 
 // The orchestrator a parent spawns is sized from the bundle it is created
 // with, ahead of the destination target's default and the host's remembered
-// row -- the same resolution list_targets reports for that target. The
-// bundle here configures a size below the useful minimum, so a spawn sized
-// from anything else (baseline 4/8, target default, remembered row) would
-// pass the minimum check and fail later at placement instead.
+// row -- the same resolution list_targets reports for that target. Bundle
+// sizes below the useful minimum are refused by config validation now, so
+// the spawn probe uses a plain (sizeless) bundle on a target configured
+// below the minimum: a spawn sized from the baseline or the remembered row
+// instead would pass the minimum check and fail later at placement.
 func TestSpawnOrchestratorSizesTheChildFromTheParentBundleDefault(t *testing.T) {
 	suspendSkipUnlessUnix(t)
 	if !inIsolatedParkedTest(t) {
@@ -865,18 +866,22 @@ func TestSpawnOrchestratorSizesTheChildFromTheParentBundleDefault(t *testing.T) 
 	defer cancel()
 	config := core.DefaultConfig()
 	config.Targets["local"] = core.TargetTemplateLocalBare{}
-	template, err := core.UnmarshalTargetTemplateJSON([]byte(`{"kind": "local-podman"}`))
+	template, err := core.UnmarshalTargetTemplateJSON([]byte(`{"kind": "local-podman", "cpus": "1", "memory": "2g"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	config.Targets["container"] = template
-	bundleCPUs, bundleMemory := "1", "2g"
+	bundleCPUs, bundleMemory := "20", "64g"
 	github := "https://github.com/example/p1.git"
 	config.Bundles["sized"] = core.ProjectBundle{
 		PrimaryRepo:  "app",
 		Repositories: []core.ProjectRepository{{ID: "app", Github: &github, Destination: "app"}},
 		CPUs:         &bundleCPUs,
 		Memory:       &bundleMemory,
+	}
+	config.Bundles["plain"] = core.ProjectBundle{
+		PrimaryRepo:  "app",
+		Repositories: []core.ProjectRepository{{ID: "app", Github: &github, Destination: "app"}},
 	}
 	config = config.WithLocalTargets()
 	for id := range config.DefaultTargets {
@@ -893,7 +898,7 @@ func TestSpawnOrchestratorSizesTheChildFromTheParentBundleDefault(t *testing.T) 
 	parent := runtimeTestSession(parentID, workspace.ID, core.SessionStateRunning)
 	policy := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Orchestrators: true}
 	parent.Subagents = &policy
-	parent.BundleID = "sized"
+	parent.BundleID = "plain"
 	parent.Project = &core.ProjectBundleSnapshot{
 		Bundle: core.ProjectBundle{
 			PrimaryRepo:  "app",
@@ -913,7 +918,7 @@ func TestSpawnOrchestratorSizesTheChildFromTheParentBundleDefault(t *testing.T) 
 	if !sized {
 		t.Fatal("the container target has no sizing")
 	}
-	if want := (core.HostContainerSize{Cpus: 1, MemoryBytes: 2 << 30}); sizing.def != want || sizing.source != core.ContainerSizeSourceBundle {
+	if want := (core.HostContainerSize{Cpus: 20, MemoryBytes: 64 << 30}); sizing.def != want || sizing.source != core.ContainerSizeSourceBundle {
 		t.Fatalf("sizing = %+v (%s), want the bundle default %+v (bundle)", sizing.def, sizing.source, want)
 	}
 
@@ -933,7 +938,7 @@ func TestSpawnOrchestratorSizesTheChildFromTheParentBundleDefault(t *testing.T) 
 		t.Fatal("the spawn was accepted, want the bundle-sized minimum refusal")
 	}
 	if text := errorChainText(failure); !strings.Contains(text, "at least 2 CPUs") || strings.Contains(text, "placement backend") {
-		t.Fatalf("the spawn failed with %q, want the minimum-size refusal from the bundle default", text)
+		t.Fatalf("the spawn failed with %q, want the minimum-size refusal from the resolved default", text)
 	}
 }
 

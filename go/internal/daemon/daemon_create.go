@@ -275,12 +275,13 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		}
 		bundleID, project = parent.BundleID, inherited
 	}
-	var allocation core.SessionResourceAllocation
-	if sizing, sized := snapshotTargetContainerSizing(template, &projection.Metadata, hostCapacityForTarget(&projection.Metadata, targetID), config.BundleContainerSize(bundleID)); sized {
-		allocation = core.SessionResourceAllocationContainer{Cpus: sizing.def.Cpus, MemoryBytes: sizing.def.MemoryBytes}
-	}
-	if allocation != nil {
-		if err := validateMinimumContainerAllocation(allocation); err != nil {
+	sizing, sized := snapshotTargetContainerSizing(template, &projection.Metadata, hostCapacityForTarget(&projection.Metadata, targetID), config.BundleContainerSize(bundleID))
+	if sized {
+		// The published-resolution size is checked now, before placement
+		// selection; admission re-resolves against its own capacity sample
+		// and re-checks the clamped result there.
+		published := core.SessionResourceAllocationContainer{Cpus: sizing.def.Cpus, MemoryBytes: sizing.def.MemoryBytes}
+		if err := validateMinimumContainerAllocation(published); err != nil {
 			return core.SubagentRecord{}, err
 		}
 	}
@@ -323,7 +324,23 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		}
 		selection = &chosen
 	}
-	capacity, err := r.admitContainerLaunch(ctx, targetID, allocation, nil, nil, nil)
+	// Admission resolves the child's default from its own capacity sample
+	// (see admitContainerLaunchResolvingDefault); the allocation it returns
+	// is the one the placement below stores on the child.
+	var allocation core.SessionResourceAllocation
+	var capacity containerAdmission
+	if sized {
+		capacity, allocation, err = r.admitContainerLaunchResolvingDefault(ctx, targetID, func(limits *core.HostContainerSize) (core.SessionResourceAllocation, error) {
+			resolved := sizing.resolveWithLimits(limits)
+			candidate := core.SessionResourceAllocationContainer{Cpus: resolved.Size.Cpus, MemoryBytes: resolved.Size.MemoryBytes}
+			if err := validateMinimumContainerAllocation(candidate); err != nil {
+				return nil, err
+			}
+			return candidate, nil
+		}, nil, nil, nil)
+	} else {
+		capacity, err = r.admitContainerLaunch(ctx, targetID, nil, nil, nil, nil)
+	}
 	if err != nil {
 		return core.SubagentRecord{}, err
 	}

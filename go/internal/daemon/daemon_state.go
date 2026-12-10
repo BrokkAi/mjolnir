@@ -556,7 +556,7 @@ func (r *RuntimeState) wikiRestoreAllocation(ctx context.Context, request client
 	if request.ResourceAllocation != nil {
 		return request.ResourceAllocation, nil
 	}
-	limits := r.containerHostLimits(request.TargetTemplateID)
+	limits := r.containerHostLimitsSampled(ctx, request.TargetTemplateID)
 	return blocking(ctx, func() (core.SessionResourceAllocation, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {

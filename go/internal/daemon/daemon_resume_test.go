@@ -1742,6 +1742,81 @@ func TestReserveResumeContainerCapacityResolvesTheSizelessDefaultOnce(t *testing
 	}
 }
 
+// With nothing published yet, the sizeless default is resolved inside
+// admission from the sample admission itself takes, so the reserved (and
+// returned) allocation is clamped to those totals — not left unclamped
+// for the sampled admission to refuse.
+func TestReserveResumeContainerCapacityClampsToTheAdmissionSample(t *testing.T) {
+	suspendSkipUnlessUnix(t)
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), resumeTestTimeout)
+	defer cancel()
+
+	config := core.DefaultConfig()
+	podman, err := core.UnmarshalTargetTemplateJSON([]byte(`{"kind":"local-podman"}`))
+	resumeMust(t, err)
+	config.Targets["podman"] = podman
+	bundleCPUs, bundleMemory := "20", "64g"
+	github := "https://github.com/example/p1.git"
+	config.Bundles["sized"] = core.ProjectBundle{
+		PrimaryRepo:  "app",
+		Repositories: []core.ProjectRepository{{ID: "app", Github: &github, Destination: "app"}},
+		CPUs:         &bundleCPUs,
+		Memory:       &bundleMemory,
+	}
+	resumeMust(t, config.Save())
+	workspace, err := store.CreateWorkspace("Sampled sizeless resume")
+	resumeMust(t, err)
+	session := runtimeTestSession("sampled-sizeless-resume", workspace.ID, core.SessionStateStopped)
+	session.BundleID = "sized"
+	session.TargetTemplateID = "podman"
+	resumeSaveSession(t, &session)
+	state := testRuntimeStateLoadingTheStore(t)
+
+	if limits := state.containerHostLimits("podman"); limits != nil {
+		t.Fatalf("published limits = %+v, want none before the feed is set", limits)
+	}
+	target := core.DeploymentCapacityTarget{
+		ID:        "local",
+		Host:      "local",
+		TargetIDs: []string{"podman"},
+		Kind:      core.DeploymentCapacityKindHost,
+		Local:     true,
+	}
+	usage := core.DeploymentCapacityUsage{
+		CPUPercent:       ptrTo(uint8(0)),
+		MemoryTotalBytes: 40 << 30,
+		LogicalCores:     4,
+		Storage:          []core.HostStorageSample{},
+	}
+	targetsTx, _ := async.NewWatch(capacityProbeSet{targets: []core.DeploymentCapacityTarget{target}})
+	reading := defaultCapacityReading()
+	reading.latest.Usage = &usage
+	_, states := async.NewWatch(capacityReadings{"local": reading})
+	refresh, _ := async.NewWatch(uint64(0))
+	if !state.capacity.Set(capacityFeed{targets: targetsTx.Subscribe(), states: states, refresh: refresh}) {
+		t.Fatal("the capacity feed was already set")
+	}
+
+	_, held, allocation, err := state.reserveResumeContainerCapacity(ctx, &client.ResumeSessionRequest{
+		SessionID:        session.ID,
+		WorkspaceID:      workspace.ID,
+		ProfileID:        session.LastProfile,
+		TargetTemplateID: "podman",
+	})
+	resumeMust(t, err)
+	want := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 40 << 30})
+	if !reflect.DeepEqual(allocation, want) {
+		t.Fatalf("reserved allocation = %#v, want %#v (bundle default clamped to the admission sample)", allocation, want)
+	}
+	if !held {
+		t.Fatal("the reservation was not held")
+	}
+}
+
 func TestQueuedResumeRechecksStateAfterSuspendBeforeReservingCapacity(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the Rust test is unix only")

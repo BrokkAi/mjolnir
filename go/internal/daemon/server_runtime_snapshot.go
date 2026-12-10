@@ -119,6 +119,23 @@ type targetContainerSizing struct {
 	capacity   *core.HostContainerCapacity
 	def        core.HostContainerSize
 	source     core.ContainerSizeSource
+	// The tiers def was resolved from, kept so a launch admission can
+	// re-resolve the same default against its own capacity sample instead
+	// of the published reading this snapshot used.
+	bundle        *core.HostContainerSize
+	targetDefault *core.HostContainerSize
+	rememberedRaw *core.HostContainerSize
+}
+
+// resolveWithLimits re-resolves this sizing's default against the given
+// host totals (nil for no clamp), through the one resolver.
+func (sizing targetContainerSizing) resolveWithLimits(limits *core.HostContainerSize) core.ResolvedContainerSize {
+	return core.ResolveDefaultContainerSize(core.ContainerSizeDefaults{
+		Bundle:     sizing.bundle,
+		Target:     sizing.targetDefault,
+		Remembered: sizing.rememberedRaw,
+		Limits:     limits,
+	})
 }
 
 // snapshotTargetContainerSizing resolves a target's default container size
@@ -149,21 +166,19 @@ func snapshotTargetContainerSizing(template core.TargetTemplate, metadata *wiret
 		total := capacity.Total
 		limits = &total
 	}
-	resolved := core.ResolveDefaultContainerSize(core.ContainerSizeDefaults{
-		Bundle:     bundle,
-		Target:     container.DefaultHostContainerSize(),
-		Remembered: remembered,
-		Limits:     limits,
-	})
-	if resolved.Source != core.ContainerSizeSourceRemembered {
-		remembered = nil
+	sizing := targetContainerSizing{
+		capacity:      capacity,
+		bundle:        bundle,
+		targetDefault: container.DefaultHostContainerSize(),
+		rememberedRaw: remembered,
 	}
-	return targetContainerSizing{
-		remembered: remembered,
-		capacity:   capacity,
-		def:        resolved.Size,
-		source:     resolved.Source,
-	}, true
+	resolved := sizing.resolveWithLimits(limits)
+	sizing.def = resolved.Size
+	sizing.source = resolved.Source
+	if resolved.Source == core.ContainerSizeSourceRemembered {
+		sizing.remembered = remembered
+	}
+	return sizing, true
 }
 
 // Turn one lifecycle operation into the projection a phone follows.

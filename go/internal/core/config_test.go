@@ -1420,6 +1420,32 @@ func TestBundleRequiresExistingPrimaryRepository(t *testing.T) {
 	configTestContains(t, configTestValidateError(t, config), "does not exist")
 }
 
+func TestBundleRejectsUndersizedDefaultContainerSize(t *testing.T) {
+	config := configTestSampleConfig()
+	configTestSetBundle(&config, func(bundle *ProjectBundle) {
+		bundle.CPUs = configTestPtr("1")
+		bundle.Memory = configTestPtr("8g")
+	})
+	configTestContains(t, configTestValidateError(t, config), `bundle "hel" default container size: cpus 1 is below the minimum of 2`)
+
+	config = configTestSampleConfig()
+	configTestSetBundle(&config, func(bundle *ProjectBundle) {
+		bundle.CPUs = configTestPtr("4")
+		bundle.Memory = configTestPtr("2g")
+	})
+	configTestContains(t, configTestValidateError(t, config), `bundle "hel" default container size: memory "2g" is below the minimum of 4 GiB`)
+
+	// Exactly the minimum is usable and validates.
+	config = configTestSampleConfig()
+	configTestSetBundle(&config, func(bundle *ProjectBundle) {
+		bundle.CPUs = configTestPtr("2")
+		bundle.Memory = configTestPtr("4g")
+	})
+	if err := config.Validate(); err != nil {
+		t.Fatalf("the minimum bundle size must validate: %v", err)
+	}
+}
+
 func TestBundleConfigRoundTripRemovesHTTPUserinfoAndKeepsSSHUser(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	config := configTestSampleConfig()

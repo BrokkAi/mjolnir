@@ -382,7 +382,7 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 	if selection.TargetTemplateID != nil {
 		destinationTarget = *selection.TargetTemplateID
 	}
-	limits := r.containerHostLimits(destinationTarget)
+	limits := r.containerHostLimitsSampled(ctx, destinationTarget)
 	preparation, err := blocking(ctx, func() (core.MovePreparation, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {

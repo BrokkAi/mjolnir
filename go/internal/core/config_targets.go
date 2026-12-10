@@ -301,8 +301,18 @@ func (p ProjectBundle) validate(bundleID string) error {
 	if len(p.Repositories) == 0 {
 		return fmt.Errorf("bundle %s must contain at least one repository", debugString(bundleID))
 	}
-	if _, err := parseConfiguredContainerSize(p.CPUs, p.Memory); err != nil {
+	size, err := parseConfiguredContainerSize(p.CPUs, p.Memory)
+	if err != nil {
 		return fmt.Errorf("bundle %s default container size: %w", debugString(bundleID), err)
+	}
+	// A bundle default outranks usable target defaults, and launches
+	// refuse a size below the useful minimum — so refuse it here, against
+	// the same minimum admission enforces, instead of failing every launch.
+	if size != nil && size.Cpus < MinimumContainerCpus {
+		return fmt.Errorf("bundle %s default container size: cpus %d is below the minimum of %d", debugString(bundleID), size.Cpus, MinimumContainerCpus)
+	}
+	if size != nil && size.MemoryBytes < MinimumContainerMemoryBytes {
+		return fmt.Errorf("bundle %s default container size: memory %s is below the minimum of %d GiB", debugString(bundleID), debugString(*p.Memory), MinimumContainerMemoryBytes/gibBytes)
 	}
 
 	ids := map[string]bool{}
