@@ -17,6 +17,18 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// Hard-won: 6c391e1b: ENOENT diagnostics named the command instead of the missing shell.
+func TestMissingLoginShellIsNamedInsteadOfTheCommand(t *testing.T) {
+	_, err := userShellProgram(map[string]string{"SHELL": "/nonexistent/bin/bash"})
+	if err == nil || err.Error() != "shell /nonexistent/bin/bash not found" {
+		t.Fatalf("error = %v", err)
+	}
+	shell, err := userShellProgram(map[string]string{"SHELL": "/usr/bin/fish"})
+	if err != nil || shell != "/bin/sh" {
+		t.Fatalf("shell = %q, %v", shell, err)
+	}
+}
+
 func TestUserShellRestoresGithubWrapperAfterLoginProfile(t *testing.T) {
 	cwd := t.TempDir()
 	worker := t.TempDir()

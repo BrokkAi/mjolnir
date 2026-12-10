@@ -234,6 +234,38 @@ func TestACloseWaitsForCancellationBeforeRecovery(t *testing.T) {
 	})
 }
 
+// The unverified swap revalidates its bare reservation with the same
+// check before stopping the worker (see reservedBarrierValid): a harness
+// turn that starts after the ready cursor — even one that has already
+// settled, so the worker looks idle behind the barrier again — must
+// defer. Mirror of TestAHarnessTurnStartedDuringCaptureAbandonsTheArchive
+// for the path that never syncs.
+func TestAReservedBarrierRejectsHarnessTurnStartedAfterReadyCursor(t *testing.T) {
+	skipWhenUnported(t, func() {
+		cursor := core.RelayCursor{Ordinal: 220, Digest: strings.Repeat("a", 64)}
+		snapshot := checkpointBarrierSnapshot(t, &cursor)
+		ready := cursor
+		acpReady := true
+		operational := snapshot.Operational.Mut()
+		operational.CheckpointReady = &ready
+		operational.ACPReady = &acpReady
+
+		started := cursor.Ordinal
+		operational.LastHarnessTurnStartedOrdinal = &started
+		valid, err := reservedBarrierValid(operational, core.HarnessKindCodex, core.WorkerReplacementAutomaticUpgrade, "checkpoint-1", &cursor)
+		if err != nil || !valid {
+			t.Fatalf("a turn that started at or before the cursor keeps the reservation: valid=%v err=%v", valid, err)
+		}
+
+		after := cursor.Ordinal + 1
+		operational.LastHarnessTurnStartedOrdinal = &after
+		valid, err = reservedBarrierValid(operational, core.HarnessKindCodex, core.WorkerReplacementAutomaticUpgrade, "checkpoint-1", &cursor)
+		if err != nil || valid {
+			t.Fatalf("a turn that started after the cursor must defer without stopping the worker: valid=%v err=%v", valid, err)
+		}
+	})
+}
+
 // The barrier freezes Mjolnir's dispatch, not the harness. A turn the harness
 // started on its own after the cursor was captured may have written to
 // the workspace while it was staged, so that archive is abandoned.

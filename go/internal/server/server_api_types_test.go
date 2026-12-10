@@ -73,6 +73,7 @@ func TestRelayHealthNamesEachWayTheLiveViewCanBeUnusable(t *testing.T) {
 		{wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "ssh: connection refused"}, RelayStateUnreachable},
 		{wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: "container gone"}, RelayStateTargetMissing},
 		{wiretypes.ViewError{Kind: wiretypes.ViewErrorKindProjectionIntegrity, Message: "digest mismatch"}, RelayStateProjectionIntegrity},
+		{wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnverifiedEvents, Message: "worker events failed verification: relay event 5236 digest is invalid"}, RelayStateUnverifiedEvents},
 	} {
 		detail := attempt.err.Detail()
 		// Connected plus an error is what a relay that dropped mid-turn looks

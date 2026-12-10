@@ -3235,9 +3235,13 @@ const (
 	// policy.
 	OrchestratorsProtocol         = SupervisorsProtocol + 1
 	preHTTPSessionActionsProtocol = OrchestratorsProtocol + 1
-	// ProtocolVersion: SshHostBare adds a locator variant that older
+	// sshHostBareProtocol: SshHostBare adds a locator variant that older
 	// clients cannot decode.
-	ProtocolVersion = preHTTPSessionActionsProtocol + 7
+	sshHostBareProtocol = preHTTPSessionActionsProtocol + 7
+	// ProtocolVersion: the runtime feed's view error gains the
+	// unverified_events kind, which older clients reject; they get the
+	// incompatibility error instead of an undecodable feed.
+	ProtocolVersion = sshHostBareProtocol + 1
 	MaxFrameBytes   = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.

@@ -793,6 +793,9 @@ func TestAcknowledgementGarbageCollectsWithoutACheckpoint(t *testing.T) {
 		detail.EarliestAvailable != ready.Ordinal {
 		t.Fatalf("stale attach = %#v", stale.Body)
 	}
+	if detail.UnreadableHistory {
+		t.Fatalf("ordinary desynchronization must not flag unreadable_history: %#v", detail)
+	}
 }
 
 func TestFailedGCPersistenceKeepsCommandIdempotencyInMemory(t *testing.T) {

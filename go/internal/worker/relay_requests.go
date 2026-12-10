@@ -840,7 +840,7 @@ func (r *DurableRelay) attach(afterOrdinal uint64, afterDigest string, knownStat
 	if err != nil {
 		var corrupt *unreadableRelayOutbox
 		if errors.As(err, &corrupt) {
-			refusal, err := r.desynchronizedAfterUnreadableOutbox(afterOrdinal, afterDigest, corrupt.recoverAfter, corrupt.detail)
+			refusal, err := r.desynchronizedAfterUnreadableOutbox(afterOrdinal, afterDigest, corrupt)
 			if err != nil {
 				return nil, nil, err
 			}

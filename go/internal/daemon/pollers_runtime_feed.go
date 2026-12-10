@@ -70,6 +70,8 @@ func viewErrorDebug(err *wiretypes.ViewError) string {
 		variant = "TargetMissing"
 	case wiretypes.ViewErrorKindProjectionIntegrity:
 		variant = "ProjectionIntegrity"
+	case wiretypes.ViewErrorKindUnverifiedEvents:
+		variant = "UnverifiedEvents"
 	default:
 		panic(fmt.Sprintf("unclassified view error kind %v", err.Kind))
 	}
