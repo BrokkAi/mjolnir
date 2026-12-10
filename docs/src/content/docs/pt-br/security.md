@@ -1,6 +1,6 @@
 ---
 title: Limites de segurança
-description: Entender as políticas de execução, as credenciais e os dados copiados, os clones Git pela rede, os anexos e a autenticação do visualizador web.
+description: Entender as políticas de execução, as credenciais e os dados copiados, os clones Git pela rede, os diretórios e as imagens anexados e a autenticação do visualizador web.
 sourceHash: "01a3219b1c7c"
 ---
 
@@ -577,23 +577,23 @@ branch no repositório do host. Somente as sessões locais sem isolamento aceita
 repositórios sem remotos de rede. Consulte
 [Espaços de trabalho e bundles](/pt-br/workspaces-bundles/).
 
-## Anexos de diretórios e imagens
+## Diretórios e imagens anexados
 
 Um diretório adicional selecionado no fluxo de nova sessão ou de retomada torna
 o conteúdo desse diretório legível pelo agente. Não anexe um diretório pai
 quando o agente só precisa de um filho e nunca use uma opção somente leitura
 como controle de confidencialidade — ela impede gravações, não leituras.
 
-O Podman, o Docker e o Podman via SSH normalmente apresentam os anexos
-graváveis por meio de uma camada de cópia na gravação. As gravações do agente vão para
+O Podman, o Docker e o Podman via SSH normalmente apresentam os diretórios
+anexados graváveis por meio de uma camada de cópia na gravação. As gravações do agente vão para
 um armazenamento pertencente à sessão e não modificam o diretório de origem.
 Uma origem em um sistema de arquivos sabidamente incompatível, como NFS, SMB,
 FUSE, FAT ou outra overlay, é rebaixada para somente leitura, e a inicialização
-informa isso. Os Apple containers usam anexos somente leitura. O EC2 recebe um
+informa isso. Os Apple containers usam diretórios anexados somente leitura. O EC2 recebe um
 diretório de recursos copiado em vez de uma montagem do host. Os destinos bare
 locais e bare via SSH não aceitam diretórios adicionais.
 
-O armazenamento dos anexos não é o limite de recuperação. Coloque os resultados
+O armazenamento dos diretórios anexados não é o limite de recuperação. Coloque os resultados
 duráveis no espaço de trabalho do projeto da sessão ou faça push deles para um
 repositório antes de parar. Consulte
 [Destinos de contêiner](/pt-br/containers/) para o comportamento específico de

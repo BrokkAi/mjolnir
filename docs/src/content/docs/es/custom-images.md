@@ -177,8 +177,8 @@ depende de que cgroup v2 esté presente.
 La configuración de la plantilla de contenedor expone exactamente siete claves: `image`,
 `platform`, `cpus`, `memory`, `environment`, `pull_policy` y
 `workspace_storage`. La política de descarga de imágenes se aplica a los destinos de Podman, Docker y Apple container.
-Los tres participan en las descargas de imágenes en segundo plano y en las
-actualizaciones aptas de etiquetas móviles, incluidos los destinos de Podman y Docker por SSH; el inicio también
+Los tres participan en las descargas de imágenes en segundo plano y en los
+refrescos aptos de etiquetas móviles, incluidos los destinos de Podman y Docker por SSH; el inicio también
 evalúa la política configurada. El almacenamiento del espacio de trabajo no predeterminado
 es exclusivo de Podman; los destinos de Docker y Apple lo rechazan.
 No hay ninguna clave de configuración

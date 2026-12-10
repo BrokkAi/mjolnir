@@ -33,7 +33,7 @@ Luego:
 Podman, Docker y Apple container, en esta máquina o por SSH: lanza un contenedor
 desechable, ejecuta algo en él y lo elimina. No hace una prueba de humo de un
 entorno de ejecución bare en ninguna máquina. La prueba de Docker también
-demuestra la ruta de adjuntos de OverlayFS con escritura y la limpieza.
+demuestra la ruta de directorios adjuntos con escritura de OverlayFS y la limpieza.
 
 Para un traspaso autónomo a otro agente de código, genera las instrucciones de la
 plataforma e incluye el informe JSON más reciente:
@@ -253,7 +253,7 @@ Luego sigue el resultado específico del destino:
   `host.idMappings.uidmap` cubre los ID de contenedor 0 y 1; luego sigue
   [Podman para Mjolnir](/es/podman/). Para las sesiones en contenedor en macOS,
   usa Docker o Apple container.
-- **Docker:** la CLI debe llegar a un daemon de Linux. Los adjuntos de copia en
+- **Docker:** la CLI debe llegar a un daemon de Linux. Los directorios adjuntos de copia en
   escritura necesitan un soporte de OverlayFS que funcione en el host del sistema
   de archivos del daemon. Ejecuta `docker info` y sigue
   [Docker para Mjolnir](/es/docker/).
@@ -290,7 +290,7 @@ superpuesto. El aviso del inicio indica el sistema de archivos detectado.
 
 Mueve el origen a un sistema de archivos Linux local compatible si necesitas
 escribir, o mantenlo en solo lectura y escribe los resultados en el espacio de
-trabajo de la sesión. Un adjunto de copia en escritura con escritura nunca
+trabajo de la sesión. Un directorio adjunto de copia en escritura con escritura nunca
 escribe de vuelta en el origen. Consulta
 [Destinos de contenedor](/es/containers/).
 
