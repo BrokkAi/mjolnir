@@ -710,6 +710,49 @@ describe('Decisions tab', () => {
     expect(requests).toBe(2);
   });
 
+  it('refreshes a cached detail holder marked stale when a new elicitation arrives', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    // Cached detail row has an empty pending_elicitations list, while a newer
+    // notification_card advertises a live elicitation and marks the row stale.
+    const staleRow = liveRow('s1', {
+      title: 'Stale holder',
+      pending_elicitations: [],
+      notification_card: {
+        since_ms: NOW - 500,
+        badge: 'needs_input',
+        entries: [],
+        dismissal: null,
+        holder: 's1',
+        form: { source: 'elicitation', request_id: 'e2', message: 'Fresh question?', raised_at_ms: NOW - 500 },
+      },
+      last_message_at_ms: NOW - 500,
+    });
+    const freshRow = liveRow('s1', {
+      title: 'Stale holder',
+      notification_card: staleRow.notification_card,
+      pending_elicitations: [
+        {
+          id: 'e2',
+          message: 'Fresh question?',
+          fields: [{ id: 'target', title: 'Target', kind: 'text', required: false }],
+        },
+      ],
+      last_message_at_ms: NOW - 500,
+    });
+    hydrate([staleRow], []);
+    useSessionStore.setState({ staleDetailIds: { s1: true } });
+    const fetchMock = mockFetch({
+      '/api/v1/sessions/s1/row': () => jsonResponse({ revision: 2, row: freshRow }),
+    });
+    render(<NotificationsView />);
+
+    const card = screen.getByTestId('elicitation-card-s1');
+    expect(within(card).queryByText('This question is no longer waiting.')).not.toBeInTheDocument();
+    await waitFor(() => expect(fetchMock.calls.some(call => call.url.includes('/api/v1/sessions/s1/row'))).toBe(true));
+    expect(await within(card).findByTestId('elicitation-dock')).toBeInTheDocument();
+    expect(within(card).getByText('Fresh question?')).toBeInTheDocument();
+  });
+
   it('steps Previous and Next across session groups, lands on headers, focuses cards, and recovers when the active card resolves', () => {
     const restore = fakeLayout({ stack: true });
     try {

@@ -38,12 +38,16 @@ export function InlineElicitationCard({
 }: InlineElicitationCardProps) {
   const navigate = useUiStore(state => state.navigate);
   // The published row may be an ancestor; the holder owns the request.
+  // A cached detail row can also be stale (e.g. a later summary or
+  // `detail_changed` event advertised a new question without updating
+  // `pending_elicitations`), so refresh whenever detail is missing or stale.
   const holderId = row.notification_card?.holder ?? row.form_holder ?? row.id;
   const holderRow =
     useSessionStore(state => state.sessionsById[holderId]) ??
     (holderId === row.id ? row : undefined);
+  const holderStale = useSessionStore(state => state.staleDetailIds[holderId] === true);
   const detail = holderRow && !isSummaryRow(holderRow) ? holderRow : undefined;
-  const needsDetail = detail === undefined;
+  const needsDetail = detail === undefined || holderStale;
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(needsDetail);
