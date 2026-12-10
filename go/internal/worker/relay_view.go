@@ -23,10 +23,8 @@ type drainGateSnapshot struct {
 	quiesced               bool
 	hasActiveLease         bool
 	acpStealsWakePending   bool
-	reserveCodexSteerable  bool
 	reserveCodexParent     bool
 	hasPendingAny          bool
-	hasPendingNonSteerable bool
 	hasPendingNonParent    bool
 	hasPostToolBatchSteer  bool
 }
@@ -36,21 +34,16 @@ func (r *DurableRelay) drainGateSnapshot() drainGateSnapshot {
 	if drainGateAudit && r.ClosePending() && !r.SealedByClose() {
 		panic("an accepted Close must have sealed the relay")
 	}
-	hasPendingAny, hasPendingNonSteerable, hasPendingNonParent, hasWakingUnleased, hasSteerableUnleased := false, false, false, false, false
+	hasPendingAny, hasPendingNonParent, hasWakingUnleased := false, false, false
 	for _, event := range r.unleasedPendingMailboxEvents() {
 		hasPendingAny = true
-		if event.IsCodexSteerable() {
-			hasSteerableUnleased = true
-		} else {
-			hasPendingNonSteerable = true
-		}
 		if !event.IsParentMessage() {
 			hasPendingNonParent = true
 		}
 		if event.Wake {
 			hasWakingUnleased = true
 		}
-		if hasPendingNonSteerable && hasPendingNonParent && hasWakingUnleased && hasSteerableUnleased {
+		if hasPendingNonParent && hasWakingUnleased {
 			break
 		}
 	}
@@ -60,10 +53,8 @@ func (r *DurableRelay) drainGateSnapshot() drainGateSnapshot {
 		quiesced:               r.isQuiesced(),
 		hasActiveLease:         r.activeHookLease != nil || r.snapshot.MailboxHookLease != nil,
 		acpStealsWakePending:   hasWakingUnleased && r.acpCanSteerMailboxWake(),
-		reserveCodexSteerable:  hasSteerableUnleased && r.codexCanSteerMailboxWake(),
-		reserveCodexParent:     r.codexSteerableSteering(),
+		reserveCodexParent:     r.codexParentSteering(),
 		hasPendingAny:          hasPendingAny,
-		hasPendingNonSteerable: hasPendingNonSteerable,
 		hasPendingNonParent:    hasPendingNonParent,
 	}
 	if r.snapshot.NativeSessionID != nil {
@@ -96,9 +87,6 @@ func drainNeedsLock(gate *drainGateSnapshot, hookEvent string, conversationID *s
 		return true
 	}
 	if hookEvent == "PostToolUse" {
-		if gate.reserveCodexSteerable {
-			return gate.hasPendingNonSteerable
-		}
 		if gate.reserveCodexParent {
 			return gate.hasPendingNonParent
 		}

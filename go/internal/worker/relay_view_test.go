@@ -48,21 +48,13 @@ func TestDrainGateDecidesHookEligibility(t *testing.T) {
 	gate.mailboxDeliveryMode, gate.hasMailboxDeliveryMode = core.MailboxDeliveryModeToolBoundary, true
 	gate.hasActiveLease = false
 	gate.hasPendingAny = true
-	gate.reserveCodexSteerable = true
+	gate.reserveCodexParent = true
 	check(&gate, "PostToolUse", nil, false)
 	check(&gate, "PostToolBatch", nil, true)
-	gate.hasPendingNonSteerable = true
-	check(&gate, "PostToolUse", nil, true)
-	gate.reserveCodexSteerable = false
-	gate.reserveCodexParent = true
-	gate.hasPendingNonSteerable = false
-	gate.hasPendingNonParent = false
-	check(&gate, "PostToolUse", nil, false)
 	gate.hasPendingNonParent = true
 	check(&gate, "PostToolUse", nil, true)
-	gate.reserveCodexParent = false
-	gate.hasPendingNonParent = false
 	gate.hasPendingAny = false
+	gate.hasPendingNonParent = false
 	gate.hasPostToolBatchSteer = true
 	check(&gate, "PostToolUse", nil, false)
 	check(&gate, "PostToolBatch", nil, true)

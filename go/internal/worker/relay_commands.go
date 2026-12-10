@@ -1305,8 +1305,8 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 	if wake, ok := command.(core.RelayCommandMailboxWake); ok {
 		var partition *bool
 		if r.isCodex() && len(wake.Events) > 0 {
-			steerable := wake.Events[0].IsCodexSteerable()
-			partition = &steerable
+			parent := wake.Events[0].IsParentMessage()
+			partition = &parent
 		}
 		if !slices.ContainsFunc(wake.Events, func(event core.MailboxEvent) bool { return event.Wake }) ||
 			!relayMailboxEventsEqual(r.pendingMailboxPartition(partition), wake.Events) {
@@ -1887,12 +1887,13 @@ func (r *DurableRelay) ClaimPendingCommandsWithCheckpointLimit(acpSessionConfigu
 	// Mailbox and user input share the same serialized steering decision.
 	// Claim the events into the durable queue before dispatch, so a hook,
 	// retry, restart or idle wake cannot also deliver them.
+	codexSteering := r.automaticSteerActivePrompt()
 	if (r.acpCanSteerMailboxWake() && r.snapshot.MailboxHookLease == nil && r.activeHookLease == nil) ||
-		r.codexCanSteerMailboxWake() {
+		(r.snapshot.InPlaceMoveHold == nil && r.codexParentSteering() && len(r.snapshot.QueuedPrompts) == 0 && codexSteering) {
 		var partition *bool
 		if r.isCodex() {
-			steerable := true
-			partition = &steerable
+			parent := true
+			partition = &parent
 		}
 		if err := r.enqueueMailboxWake(partition); err != nil {
 			return nil, err
@@ -1972,19 +1973,12 @@ func (r *DurableRelay) ClaimPendingCommandsWithCheckpointLimit(acpSessionConfigu
 	if mailboxPromptIndex >= 0 {
 		commandID := claimable[mailboxPromptIndex].CommandID
 		if _, claimed := r.snapshot.MailboxPromptContexts[commandID]; !claimed {
-			// Parent messages keep their own dedicated turn/steering semantics
-			// on Codex and never ride hidden prompt context. A pending decision
-			// response that did not steer (for example in turn_boundary mode or
-			// while a prompt was queued) rides the next prompt so it is not
-			// delayed behind that prompt.
-			var events []core.MailboxEvent
-			for _, event := range r.unleasedPendingMailboxEvents() {
-				if r.isCodex() && event.IsParentMessage() {
-					continue
-				}
-				events = append(events, core.DeepClone(event))
+			var partition *bool
+			if r.isCodex() {
+				parent := false
+				partition = &parent
 			}
-			if len(events) > 0 {
+			if events := r.pendingMailboxPartition(partition); len(events) > 0 {
 				eventKeys := make([]string, 0, len(events))
 				for _, event := range events {
 					eventKeys = append(eventKeys, event.Key)
@@ -2079,6 +2073,9 @@ func (r *DurableRelay) ClaimPendingCommandsWithCheckpointLimit(acpSessionConfigu
 // without being asked. It goes through admission like an Escape steer, so
 // the journal and every client see the same steering operation.
 func (r *DurableRelay) submitAutomaticSteer() error {
+	if r.pendingParkedMove != nil || r.liveBaselinePending() || r.snapshot.InPlaceMoveHold != nil {
+		return nil
+	}
 	activePromptID, queuedPromptID, ok := r.automaticSteerTarget()
 	if !ok {
 		return nil
@@ -2127,26 +2124,17 @@ func (r *DurableRelay) automaticSteerTarget() (activePromptID, queuedPromptID st
 // events through its prompt queue, and automatic steering can reach the turn
 // now.
 func (r *DurableRelay) acpCanSteerMailboxWake() bool {
-	if r.steeringDeliveryMode != SteeringDeliveryModeAcpWithMailbox || len(r.snapshot.QueuedPrompts) != 0 {
+	if r.steeringDeliveryMode != SteeringDeliveryModeAcpWithMailbox ||
+		r.snapshot.InPlaceMoveHold != nil || len(r.snapshot.QueuedPrompts) != 0 {
 		return false
 	}
 	return r.automaticSteerActivePrompt()
 }
 
 // automaticSteerActivePrompt is whether the relay may steer the running
-// prompt on its own now. It is the single predicate shared by automatic
-// steer submission, mailbox wake steering, and PostToolUse hook reservation,
-// covering turn-end waits (parked moves, live baselines, in-place move holds,
-// and uninterruptible turns) alongside the dispatch machine's own guards.
+// prompt on its own now. The dispatch machine decides in three steps, and the
+// relay's own facts (a queued checkpoint, a pending close) join each step.
 func (r *DurableRelay) automaticSteerActivePrompt() bool {
-	if !r.automaticSteering ||
-		r.checkpointOnly ||
-		r.snapshot.ActivePrompt == nil ||
-		r.pendingParkedMove != nil ||
-		r.liveBaselinePending() ||
-		r.snapshot.InPlaceMoveHold != nil {
-		return false
-	}
 	machine := core.DispatchMachineBorrowed(&r.snapshot)
 	cheap := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventAutomaticSteer{Context: core.AutomaticSteerContext{
 		Enabled:        r.automaticSteering,
@@ -2157,9 +2145,6 @@ func (r *DurableRelay) automaticSteerActivePrompt() bool {
 		HookTurnEnd: r.steeringDeliveryMode == SteeringDeliveryModeHookTurnEnd,
 	}}))
 	if _, ok := cheap.(core.DispatchEffectAutomaticSteerNeedsCheckpoint); !ok {
-		return false
-	}
-	if r.resolveTurnInterruptCommand() == nil {
 		return false
 	}
 	_, _, queuedCheckpoint := r.nextQueuedCheckpoint()
@@ -3075,14 +3060,14 @@ func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
 	}
 	if queued == nil {
 		if r.mailboxWakeIsAllowed() {
-			var steerableOnly *bool
+			var parentOnly *bool
 			if r.isCodex() {
 				if event, found := r.firstUnleasedWakeEvent(); found {
-					steerable := event.IsCodexSteerable()
-					steerableOnly = &steerable
+					parent := event.IsParentMessage()
+					parentOnly = &parent
 				}
 			}
-			if err := r.enqueueMailboxWake(steerableOnly); err != nil {
+			if err := r.enqueueMailboxWake(parentOnly); err != nil {
 				return 0, false, err
 			}
 			return r.promoteNextQueuedCommand()
@@ -3139,26 +3124,10 @@ func (r *DurableRelay) isCodex() bool {
 	return r.verdictHarness != nil && *r.verdictHarness == core.HarnessKindCodex
 }
 
-// codexSteerableSteering is whether Codex mailbox steering is supported and
-// configured for this session: tool-boundary delivery with a steering-capable
-// provider.
-func (r *DurableRelay) codexSteerableSteering() bool {
+func (r *DurableRelay) codexParentSteering() bool {
 	return r.isCodex() &&
 		r.mailboxDeliveryMode != nil && *r.mailboxDeliveryMode == core.MailboxDeliveryModeToolBoundary &&
 		r.steeringSupported != nil && *r.steeringSupported
-}
-
-// codexCanSteerMailboxWake is whether a Codex-steerable mailbox event (parent
-// message or decision response) can go to the harness as an ACP steer into the
-// running turn right now. Both steering admission and PostToolUse hook
-// reservation ask this one predicate, so an event is never excluded from the
-// hook when steering cannot currently take it (for example while a follow-up
-// prompt is queued).
-func (r *DurableRelay) codexCanSteerMailboxWake() bool {
-	if !r.codexSteerableSteering() || len(r.snapshot.QueuedPrompts) != 0 {
-		return false
-	}
-	return r.automaticSteerActivePrompt()
 }
 
 func (r *DurableRelay) mailboxCommandCanSteer(id string, command core.RelayCommand) bool {
@@ -3166,18 +3135,18 @@ func (r *DurableRelay) mailboxCommandCanSteer(id string, command core.RelayComma
 		return true
 	}
 	wake, ok := command.(core.RelayCommandMailboxWake)
-	return r.codexSteerableSteering() && ok && !slices.ContainsFunc(wake.Events, func(event core.MailboxEvent) bool {
-		return !event.IsCodexSteerable()
+	return r.codexParentSteering() && ok && !slices.ContainsFunc(wake.Events, func(event core.MailboxEvent) bool {
+		return !event.IsParentMessage()
 	})
 }
 
-// pendingMailboxPartition is a copy of the pending mailbox events, only
-// the Codex-steerable ones (steerablePartition true: parent messages and
-// decision responses) or only the others (false); nil selects them all.
-func (r *DurableRelay) pendingMailboxPartition(steerablePartition *bool) []core.MailboxEvent {
+// pendingMailboxPartition is a copy of the pending mailbox events, only the
+// parent messages (parentPartition true) or only the others (false); nil
+// selects them all.
+func (r *DurableRelay) pendingMailboxPartition(parentPartition *bool) []core.MailboxEvent {
 	var events []core.MailboxEvent
 	for _, event := range r.unleasedPendingMailboxEvents() {
-		if steerablePartition == nil || event.IsCodexSteerable() == *steerablePartition {
+		if parentPartition == nil || event.IsParentMessage() == *parentPartition {
 			events = append(events, core.DeepClone(event))
 		}
 	}
@@ -3228,8 +3197,8 @@ func (r *DurableRelay) firstUnleasedWakeEvent() (core.MailboxEvent, bool) {
 	return core.MailboxEvent{}, false
 }
 
-func (r *DurableRelay) enqueueMailboxWake(steerablePartition *bool) error {
-	events := r.pendingMailboxPartition(steerablePartition)
+func (r *DurableRelay) enqueueMailboxWake(parentPartition *bool) error {
+	events := r.pendingMailboxPartition(parentPartition)
 	if !slices.ContainsFunc(events, func(event core.MailboxEvent) bool { return event.Wake }) {
 		return nil
 	}
@@ -3347,23 +3316,13 @@ func (r *DurableRelay) drainMailboxWithInitialSteps(hookEvent string, conversati
 	if r.activeHookLease != nil || r.snapshot.MailboxHookLease != nil {
 		return empty, nil
 	}
-	var events []core.MailboxEvent
-	switch {
-	case hookEvent == "PostToolUse" && r.codexCanSteerMailboxWake():
-		steerable := false
-		events = r.pendingMailboxPartition(&steerable)
-	case hookEvent == "PostToolUse" && r.codexSteerableSteering():
-		// Keep parent messages reserved for their own dedicated turn while
-		// letting decision responses fall back to PostToolUse whenever active
-		// steering cannot take them right now.
-		for _, event := range r.unleasedPendingMailboxEvents() {
-			if !event.IsParentMessage() {
-				events = append(events, core.DeepClone(event))
-			}
-		}
-	default:
-		events = r.pendingMailboxPartition(nil)
+	reserveParent := hookEvent == "PostToolUse" && r.codexParentSteering()
+	var partition *bool
+	if reserveParent {
+		parent := false
+		partition = &parent
 	}
+	events := r.pendingMailboxPartition(partition)
 	hookSteering, steeringText, steering := r.pendingHookSteering(hookEvent)
 	if len(events) == 0 && !steering {
 		return empty, nil

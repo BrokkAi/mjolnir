@@ -105,15 +105,6 @@ func (e *MailboxEvent) IsParentMessage() bool {
 	return ok
 }
 
-// IsCodexSteerable reports whether a busy Codex turn may receive this event
-// mid-turn: a parent message, or the user's answer to a Decision Card. The
-// decision response steers like a parent message but is not one —
-// IsParentMessage stays strict, so FromParent and the handback assignment
-// never claim it.
-func (e *MailboxEvent) IsCodexSteerable() bool {
-	return e != nil && (e.IsParentMessage() || e.IsDecisionResponse())
-}
-
 // HandbackAssignment is the stable assignment identity and parent text for
 // the child's handback check.
 func (e *MailboxEvent) HandbackAssignment() (string, string, bool) {

@@ -173,9 +173,6 @@ func TestDecisionResponseTranscriptRoundTrip(t *testing.T) {
 			if event.IsParentMessage() {
 				t.Fatal("a decision response is not a parent message")
 			}
-			if !event.IsCodexSteerable() {
-				t.Fatal("a decision response is not Codex-steerable")
-			}
 			summary, ok := ParseDecisionResponseMailboxEvent(&event)
 			if !ok {
 				t.Fatalf("did not parse: %s", FormatDecisionResponseTranscriptText(&event))
@@ -243,14 +240,14 @@ func TestDecisionResponseTranscriptLabelFallbackAndMalformed(t *testing.T) {
 	}
 
 	peer := MailboxEvent{Source: "session_message", Body: MailboxEventBodySessionMessage{From: Sender{Type: SenderSession, ID: "p", Title: "Peer"}, Text: "peer text"}}
-	if peer.IsDecisionResponse() || peer.IsCodexSteerable() {
+	if peer.IsDecisionResponse() {
 		t.Fatal("a peer message classified as a decision response")
 	}
 	if got := FormatDecisionResponseTranscriptText(&peer); got != "peer text" {
 		t.Fatalf("peer text %q", got)
 	}
 	var nilEvent *MailboxEvent
-	if nilEvent.IsDecisionResponse() || nilEvent.IsCodexSteerable() {
+	if nilEvent.IsDecisionResponse() {
 		t.Fatal("a nil event classified")
 	}
 	if _, ok := ParseDecisionResponseMailboxEvent(nilEvent); ok {
@@ -260,7 +257,7 @@ func TestDecisionResponseTranscriptLabelFallbackAndMalformed(t *testing.T) {
 		t.Fatalf("nil text %q", got)
 	}
 	parent := MailboxEvent{Body: MailboxEventBodyParentMessage{Text: "parent text"}}
-	if !parent.IsCodexSteerable() || parent.IsDecisionResponse() {
+	if parent.IsDecisionResponse() {
 		t.Fatal("a parent message misclassified")
 	}
 }
