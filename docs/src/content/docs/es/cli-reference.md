@@ -426,7 +426,7 @@ sesión que se ejecuta directamente en el directorio seleccionado.
 completo hasta ese commit y el commit de `--base`, y nada posterior. Úsalo cuando
 el agente no deba ver lo que ocurrió después de un commit, por ejemplo para
 revisar una pull request tal como estaba. Consulta
-[Empezar sin el historial posterior](/es/api-reference/#start-without-later-history)
+[Empezar sin el historial posterior](/es/api-reference/#empezar-sin-el-historial-posterior)
 para saber qué contiene el espacio de trabajo y a qué puede seguir accediendo el
 agente. En ese caso, `--base` debe ser un ID de commit completo y el bundle debe
 tener un solo repositorio. `mj resume` y `mj move` mantienen el límite: el
