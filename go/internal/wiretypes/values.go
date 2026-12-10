@@ -116,6 +116,8 @@ func TranscriptItemEqual(a, b *core.TranscriptItem) bool {
 		safe = valid(body.Chunks)
 	case core.TranscriptBodyPlan:
 		safe = body.Plan == nil || json.Valid(body.Plan)
+	case core.TranscriptBodyMessage, core.TranscriptBodyTool:
+		safe = false
 	}
 	if safe && reflect.DeepEqual(a.Body, b.Body) {
 		return true

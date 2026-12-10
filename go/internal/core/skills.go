@@ -167,7 +167,8 @@ type skillsFileGzipEntry struct {
 // completed walk so removed files do not linger.
 var skillsFileGzipCache = struct {
 	sync.RWMutex
-	slots map[skillsGzipKey]map[string]skillsFileGzipEntry
+	retainGen uint64
+	slots     map[skillsGzipKey]map[string]skillsFileGzipEntry
 }{slots: make(map[skillsGzipKey]map[string]skillsFileGzipEntry)}
 
 // contentProblem says why a file holding bytes cannot travel in this format.
@@ -338,8 +339,46 @@ type skillsGzipEntry struct {
 
 var skillsGzipCache = struct {
 	sync.RWMutex
-	entries map[skillsGzipKey]skillsGzipEntry
+	retainGen uint64
+	entries   map[skillsGzipKey]skillsGzipEntry
 }{entries: make(map[skillsGzipKey]skillsGzipEntry)}
+
+// RetainSkillsGzipCache drops cached archive and oversized-file gzip lengths
+// whose source home no longer matches any configured profile or its canonical
+// harness skills home.
+func RetainSkillsGzipCache(profiles map[string]HarnessProfile) {
+	type homeKey struct {
+		kind    HarnessKind
+		hasHome bool
+		home    string
+	}
+	keep := make(map[homeKey]struct{}, len(profiles)*2)
+	for _, profile := range profiles {
+		keep[homeKey{kind: profile.Kind, hasHome: true, home: profile.Home}] = struct{}{}
+		canonical := CanonicalSkillSources(profile.Kind)
+		if canonical.HarnessHome != nil {
+			keep[homeKey{kind: profile.Kind, hasHome: true, home: *canonical.HarnessHome}] = struct{}{}
+		} else {
+			keep[homeKey{kind: profile.Kind}] = struct{}{}
+		}
+	}
+	skillsGzipCache.Lock()
+	skillsGzipCache.retainGen++
+	for key := range skillsGzipCache.entries {
+		if _, ok := keep[homeKey{kind: key.kind, hasHome: key.hasHome, home: key.home}]; !ok {
+			delete(skillsGzipCache.entries, key)
+		}
+	}
+	skillsGzipCache.Unlock()
+	skillsFileGzipCache.Lock()
+	skillsFileGzipCache.retainGen++
+	for key := range skillsFileGzipCache.slots {
+		if _, ok := keep[homeKey{kind: key.kind, hasHome: key.hasHome, home: key.home}]; !ok {
+			delete(skillsFileGzipCache.slots, key)
+		}
+	}
+	skillsFileGzipCache.Unlock()
+}
 
 func makeSkillsGzipKey(kind HarnessKind, sources SkillSources, scope SkillsScope) skillsGzipKey {
 	key := skillsGzipKey{kind: kind, scope: scope, hasShared: sources.SharedDir != nil, hasHome: sources.HarnessHome != nil}
@@ -379,10 +418,12 @@ func (a *SkillsArchive) ensureFitsCached(format SkillsArchiveFormat, tree string
 		}
 		var compressed uint64
 		var fingerprint string
+		var startGen uint64
 		var found bool
 		if key != nil {
 			fingerprint = a.Fingerprint()
 			skillsGzipCache.RLock()
+			startGen = skillsGzipCache.retainGen
 			cached, ok := skillsGzipCache.entries[*key]
 			skillsGzipCache.RUnlock()
 			if ok && cached.fingerprint == fingerprint {
@@ -393,7 +434,9 @@ func (a *SkillsArchive) ensureFitsCached(format SkillsArchiveFormat, tree string
 			compressed = uint64(len(gzipMagic)) + gzipLen(a.writeBody)
 			if key != nil {
 				skillsGzipCache.Lock()
-				skillsGzipCache.entries[*key] = skillsGzipEntry{fingerprint, compressed}
+				if skillsGzipCache.retainGen == startGen {
+					skillsGzipCache.entries[*key] = skillsGzipEntry{fingerprint, compressed}
+				}
 				skillsGzipCache.Unlock()
 			}
 		}
@@ -621,10 +664,12 @@ func HarnessOverriddenSkillNames(kind HarnessKind, dir string, harnessRoot strin
 // before the walk descends into it.
 func collectFilesFromSources(kind HarnessKind, sources SkillSources, links links, format SkillsArchiveFormat) (SkillsArchive, error) {
 	var slotKey skillsGzipKey
+	var startGen uint64
 	var prevFiles, nextFiles map[string]skillsFileGzipEntry
 	if format == SkillsArchiveFormatGzip {
 		slotKey = makeSkillsGzipKey(kind, sources, SkillsScopeIsolated)
 		skillsFileGzipCache.RLock()
+		startGen = skillsFileGzipCache.retainGen
 		prevFiles = skillsFileGzipCache.slots[slotKey]
 		skillsFileGzipCache.RUnlock()
 		nextFiles = map[string]skillsFileGzipEntry{}
@@ -666,10 +711,12 @@ func collectFilesFromSources(kind HarnessKind, sources SkillSources, links links
 	}
 	if format == SkillsArchiveFormatGzip {
 		skillsFileGzipCache.Lock()
-		if len(nextFiles) == 0 {
-			delete(skillsFileGzipCache.slots, slotKey)
-		} else {
-			skillsFileGzipCache.slots[slotKey] = nextFiles
+		if skillsFileGzipCache.retainGen == startGen {
+			if len(nextFiles) == 0 {
+				delete(skillsFileGzipCache.slots, slotKey)
+			} else {
+				skillsFileGzipCache.slots[slotKey] = nextFiles
+			}
 		}
 		skillsFileGzipCache.Unlock()
 	}
