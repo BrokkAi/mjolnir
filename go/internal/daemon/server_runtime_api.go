@@ -3585,6 +3585,9 @@ func assembleChildProgress(facts childProgressFacts, liveness *core.Liveness) ch
 		if state.GiveUpAtMs > evaluatedAtMs {
 			recheckAtMs = state.GiveUpAtMs
 		}
+	case core.ReportStateDelivered, core.ReportStateFallback:
+		// A delivered or fallen-back report is settled: no clock decides it
+		// again, so there is nothing to recheck.
 	}
 	return childProgress{
 		recheckAtMs:          recheckAtMs,
