@@ -518,6 +518,8 @@ func TestATargetRootInsideTheCacheIsRecordedWithoutASecondMount(t *testing.T) {
 }
 
 func TestLocalStoragePathsFollowMbxCacheAndTargetRootResolution(t *testing.T) {
+	// These are paths on this machine, so a relative target root is joined
+	// to the cache directory with this machine's separator.
 	defaultCache := "/home/dev/.cache/mbx"
 	check := func(got []string, want ...string) {
 		t.Helper()
@@ -540,13 +542,13 @@ func TestLocalStoragePathsFollowMbxCacheAndTargetRootResolution(t *testing.T) {
 	check(resolve(nil, nil,
 		stringPointer("cache_dir = \"/mnt/optane/mbx-cache\"\n[target]\nroot = \"views\"\n"),
 		&defaultCache),
-		"/mnt/optane/mbx-cache", "/mnt/optane/mbx-cache/views")
+		"/mnt/optane/mbx-cache", pathJoin("/mnt/optane/mbx-cache", "views"))
 	check(resolve(nil, nil, nil, &defaultCache),
 		defaultCache, pathJoin(defaultCache, "targets"))
 	check(resolve(stringPointer("/env/cache"), stringPointer("views"),
 		stringPointer("cache_dir = \"/file/cache\"\n[target]\nroot = \"file-views\"\n"),
 		&defaultCache),
-		"/env/cache", "/env/cache/views")
+		"/env/cache", pathJoin("/env/cache", "views"))
 }
 
 // Hard-won: ecab42fb: non-login SSH PATH hid cargo-installed mbx and selected the wrong cache store

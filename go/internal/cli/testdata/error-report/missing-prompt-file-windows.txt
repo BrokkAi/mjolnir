@@ -1,0 +1,4 @@
+Error: read prompt file /nonexistent/prompt.txt
+
+Caused by:
+    The system cannot find the path specified. (os error 3)

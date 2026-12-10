@@ -1,0 +1,4 @@
+Error: read prompt file testdata/error-report
+
+Caused by:
+    Incorrect function. (os error 1)
