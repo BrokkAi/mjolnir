@@ -888,11 +888,11 @@ Terminal Light after save acknowledgement: rendered colors: text fg=Reset bg=Res
   │   Grok Build                                                                                 │
   │ Grok Build subscription                                                                      │
   │   Muse Code                                                                                  │
-  │ Muse account; container use is supported                                                     │
+  │ Meta account through the muse-acp bridge; container use is supported                         │
+  │   Muse Code (native)                                                                         │
+  │ Meta account through Muse Code's own `muse acp` server; container use is supported           │
   │   OpenCode                                                                                   │
   │ OpenCode provider login or an API key                                                        │
-  │                                                                                              │
-  │                                                                                              │
   │                                                                                              │
   │                                                                                              │
   │                                                                                              │
