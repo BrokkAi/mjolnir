@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -36,7 +37,9 @@ func TestCodexDetachmentPreservesTargetAndSkipsSharedProfileDirectory(t *testing
 	if !info.Mode().IsRegular() {
 		t.Fatalf("auth.json is %v, want a regular file", info.Mode())
 	}
-	if info.Mode().Perm() != 0o600 {
+	// Windows has no file modes (Go reports every writable file as 0666);
+	// an owner-only ACL there is #1788.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode = %o, want 600", info.Mode().Perm())
 	}
 	got, err := os.ReadFile(auth)
