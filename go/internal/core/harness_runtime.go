@@ -216,7 +216,7 @@ const (
 	MuseACPVersion   = "0.28.0"
 	MuseVersion      = "1.4.28-R10562.1"
 	OpencodeVersion  = "2.2.7"
-	DshACPVersion    = "0.8.2"
+	DshACPVersion    = "0.8.4"
 	DshACPPackage    = "@brokkai/dsh-acp"
 	// Do not upgrade past 1.5.16 until https://github.com/google-antigravity/antigravity-cli/issues/1890 is fixed.
 	AntigravityVersion = "1.5.16"
@@ -860,7 +860,7 @@ func Pin(kind HarnessKind) HarnessPin {
 	case HarnessKindOpenCode:
 		return HarnessPin{InstallID: "opencode-2.2.7", DisplayVersion: "OpenCode 2.2.7", Entrypoint: "opencode", CLIEntrypoint: "opencode"}
 	case HarnessKindDsh:
-		return HarnessPin{InstallID: "dsh-acp-0.8.2_pkg2", DisplayVersion: "dsh-acp 0.8.2", Entrypoint: "node_modules/.bin/dsh-acp", CLIEntrypoint: "node_modules/.bin/dsh-acp"}
+		return HarnessPin{InstallID: "dsh-acp-0.8.4_pkg2", DisplayVersion: "dsh-acp 0.8.4", Entrypoint: "node_modules/.bin/dsh-acp", CLIEntrypoint: "node_modules/.bin/dsh-acp"}
 	}
 	panic(fmt.Sprintf("unknown harness kind %v", kind))
 }

@@ -2184,14 +2184,14 @@ func TestDshSelectionRejectsOldAmbientBridgesAndKeepsCustomWrappers(t *testing.T
 		}
 		return resolved
 	}
-	for _, version := range []string{"0.3.0", "0.8.0", "0.8.2"} {
+	for _, version := range []string{"0.3.0", "0.8.0", "0.8.2", "0.8.4"} {
 		environment["MJ_TEST_BRIDGE_VERSION"] = "dsh-acp " + version
 		located, err := locateDsh(core.HarnessRuntimePolicyAmbient, environment)
 		if err != nil {
 			t.Fatal(err)
 		}
 		want := bakedEntry
-		if version == "0.8.2" {
+		if version == "0.8.4" {
 			want = canonical(ambient)
 		}
 		if located.Command != want {

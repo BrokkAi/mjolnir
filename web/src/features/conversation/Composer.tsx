@@ -16,6 +16,7 @@ import {
   ImagePlus,
   LoaderCircle,
   Map as MapIcon,
+  Mic,
   Paperclip,
   SendHorizontal,
   SlidersHorizontal,
@@ -43,6 +44,7 @@ import {
   subscribeDraftSaveError,
   writeDraftNow,
 } from './draftQueue';
+import { dictationSupported, useDictation, type DictationPhase } from './dictation';
 import { describeError } from './format';
 import { SteeringNotice } from './SteeringNotice';
 import { turnControlView } from './turnControls';
@@ -56,6 +58,13 @@ import { turnControlView } from './turnControls';
  * dock pads for the keyboard with `pb-keyboard`/`pb-safe` and never resizes
  * `body`.
  */
+
+const DICTATION_LABEL: Record<DictationPhase, string> = {
+  idle: 'Dictate',
+  starting: 'Starting dictation…',
+  recording: 'Stop dictation and insert the text',
+  transcribing: 'Transcribing…',
+};
 
 const MAX_TEXTAREA_HEIGHT_PX = 160;
 const MIN_TEXTAREA_HEIGHT_PX = 36;
@@ -229,6 +238,28 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
     );
     element.style.height = `${height}px`;
   }, [text]);
+
+  // Dictated text goes where the caret is, set off from its neighbours by a space.
+  const insertDictation = useCallback(
+    (spoken: string) => {
+      const element = textareaRef.current;
+      const current = textRef.current;
+      const start = element?.selectionStart ?? current.length;
+      const end = element?.selectionEnd ?? current.length;
+      const before = current.slice(0, start);
+      const after = current.slice(end);
+      const inserted = `${before && !/\s$/.test(before) ? ' ' : ''}${spoken}${after && !/^\s/.test(after) ? ' ' : ''}`;
+      setText(before + inserted + after);
+      const caret = before.length + inserted.length;
+      requestAnimationFrame(() => {
+        element?.focus();
+        element?.setSelectionRange(caret, caret);
+      });
+    },
+    [setText],
+  );
+  const dictation = useDictation(session.id, session.profile_id, insertDictation, setError);
+  const canDictate = useMemo(dictationSupported, []);
 
   const commands = useMemo(() => session.available_commands ?? [], [session.available_commands]);
   const matches = useMemo(
@@ -831,6 +862,45 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
               aria-label="Message"
               className="min-h-9 max-h-40 min-w-0 flex-1 resize-none bg-transparent px-1 py-2 text-[15px] leading-snug text-fg outline-none placeholder:text-muted disabled:opacity-60"
             />
+            {canDictate && canType && (
+              <div className="flex shrink-0 items-center gap-1 self-end pb-0.5">
+                {dictation.phase === 'recording' && (
+                  <>
+                    <span className="font-mono text-[11px] tabular-nums text-danger" aria-live="off">
+                      {Math.floor(dictation.seconds / 60)}:{String(dictation.seconds % 60).padStart(2, '0')}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Discard recording"
+                      title="Discard recording"
+                      onClick={dictation.discard}
+                      className="grid size-8 place-items-center rounded-lg text-muted hover:bg-raised hover:text-fg"
+                    >
+                      <X className="size-4" aria-hidden />
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  aria-label={DICTATION_LABEL[dictation.phase]}
+                  title={DICTATION_LABEL[dictation.phase]}
+                  aria-pressed={dictation.phase === 'recording'}
+                  disabled={dictation.phase === 'starting' || dictation.phase === 'transcribing'}
+                  onClick={dictation.toggle}
+                  className={`grid size-8 place-items-center rounded-lg disabled:opacity-60 ${
+                    dictation.phase === 'recording' ? 'animate-pulse bg-danger text-white' : 'text-muted hover:bg-raised hover:text-fg'
+                  }`}
+                >
+                  {dictation.phase === 'transcribing' || dictation.phase === 'starting' ? (
+                    <LoaderCircle className="size-4 animate-spin" aria-hidden />
+                  ) : dictation.phase === 'recording' ? (
+                    <Square className="size-3.5 fill-current" aria-hidden />
+                  ) : (
+                    <Mic className="size-4" aria-hidden />
+                  )}
+                </button>
+              </div>
+            )}
             <button
               type="button"
               aria-label="Send"

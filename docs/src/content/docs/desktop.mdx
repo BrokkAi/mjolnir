@@ -1,6 +1,6 @@
 ---
 title: Desktop app
-description: A desktop window for Mjolnir with an attention-ordered inbox, side-by-side sessions, and a panel for changes, review and sub-agents.
+description: A desktop window for Mjolnir with an attention-ordered inbox, side-by-side sessions, a terminal in each session's workspace, dictation, and a panel for changes, review and sub-agents.
 ---
 
 import { Image } from 'astro:assets';
@@ -101,6 +101,14 @@ the same as in the Web UI, including attachments, plan mode, model and effort,
 queued prompts and steering. Start a line with `!` to run a shell command in
 the session's workspace.
 
+**Dictation.** The microphone button in the composer records what you say;
+press it again and the text is inserted where the cursor is. `Ctrl`/`⌘`
+`Shift` `M` does the same from the keyboard, and the **×** beside the timer
+throws the recording away. The daemon transcribes through a Codex profile
+signed in with a ChatGPT account, so one has to be signed in on the daemon's
+machine; nothing else needs installing. See [Security](/security/) for where
+the audio goes.
+
 **Side panel.** Four tabs describe the session you are looking at:
 
 - **Changes**: the working-tree diff, one foldable block per file, with line
@@ -115,6 +123,23 @@ the session's workspace.
     <Image src={agentsShot} alt="A session whose two sub-agents are nested under it in the sidebar and listed in the Agents tab of the side panel" />
   </a>
 </figure>
+
+**Terminal.** `Ctrl` `` ` ``, or the terminal button in the title bar, opens a
+shell under the conversation. It starts in the session's working directory on
+the session's own target: inside the container for a container session, on the
+remote host for an SSH or EC2 session. Each session keeps its own shell, so
+switching sessions switches terminals, and hiding the drawer or opening
+Settings leaves the shells running. The trash button ends one.
+
+While the terminal has the keyboard, the keys are the shell's: `Ctrl` `D`,
+`Ctrl` `B` and the rest reach it instead of the window's shortcuts. Copy and
+paste are `Ctrl` `Shift` `C` and `Ctrl` `Shift` `V` (`⌘` `C` and `⌘` `V` on
+macOS).
+
+The daemon holds the shell for this window. It ends when you quit the app, when
+the session stops, or when the daemon restarts, for example for an upgrade; the
+drawer says so and Enter starts a new one. Run anything that must outlive the
+window in `tmux` on the target, or ask the agent to.
 
 **Split view.** Alt-click a session, or use the split button on its row, to
 open it beside the current one. Both stay live.
@@ -134,6 +159,21 @@ daemon says the session can take it.
 and Settings are the Web UI's screens, opened from the title bar or the command
 palette.
 
+## Open on your phone
+
+**Phone** in the title bar, and **Open on phone** in the status bar, show how
+to reach the same sessions from a phone through the [Web UI](/web-viewer/). When
+the daemon serves the Web UI over HTTPS, the window shows a QR code: scanning
+it with the phone's camera opens the Web UI already signed in. The address and
+the six-digit code are listed beside it for any other device.
+
+When the Web UI is reachable only from this computer, the window says why and
+links to [Reach it through Tailscale](/web-viewer/#reach-it-through-tailscale),
+which is the quickest way to change that.
+
+The QR code is a credential: anyone who scans it can run your sessions. See
+[Web-viewer authentication](/security/#web-viewer-authentication-and-transport).
+
 ## Keyboard
 
 | Keys | Action |
@@ -144,6 +184,8 @@ palette.
 | `Ctrl`/`⌘` `B` | Show or hide the sidebar |
 | `Ctrl`/`⌘` `D` | Show or hide the side panel |
 | `Ctrl`/`⌘` `\` | Split view on or off |
+| `Ctrl` `` ` `` | Show or hide the terminal |
+| `Ctrl`/`⌘` `Shift` `M` | Start or stop dictation |
 | `Ctrl`/`⌘` `,` | Settings |
 | `Ctrl`/`⌘` `/` | This list, in the app |
 | `Esc` | Close a screen and return to the conversation |
@@ -160,8 +202,9 @@ you. Sessions set to **Ignore notifications** are left out of both.
 
 ## What it does not do yet
 
-- There is no built-in terminal. Use `!command` in the composer, or your own
-  terminal on the target.
+- A terminal's shell does not survive a daemon restart, and there is no
+  terminal for sessions on a Windows host or target; use `!command` in the
+  composer there.
 - Commit and pull-request buttons are not built in. Ask the agent, or push a
   branch from the **…** menu.
 - One daemon per window: sessions from several daemons are not merged into one
@@ -173,7 +216,8 @@ you. Sessions set to **Ignore notifications** are left out of both.
 ## Privacy and security
 
 The app talks only to the daemon you connect it to, and to GitHub to check for
-its own updates. It holds its viewer session in the app's main process; the
+its own updates. It uses the microphone only while you dictate, and sends the
+recording only to that daemon. It holds its viewer session in the app's main process; the
 page that renders the interface never sees a daemon address or credential. A
 remote daemon's session is stored encrypted with the operating system's key
 store. See [security boundaries](/security/) for what a signed-in viewer can do.

@@ -1,0 +1,141 @@
+import { useEffect, useRef } from 'react';
+import { SquareTerminal, Trash2, X } from 'lucide-react';
+import { useSessionStore } from '@/stores/useSessionStore';
+import { bridge } from './bridge';
+import { projectOf } from './model';
+import { useDesktop } from './store';
+import { IconButton } from './ui';
+
+/** What a terminal frame posts to this window (see src/terminal/main.ts). */
+interface FrameMessage {
+  source?: unknown;
+  sessionId?: unknown;
+  event?: unknown;
+}
+
+/**
+ * The drawer under the conversation: a shell in the focused session's working
+ * directory, on the session's own target.
+ *
+ * Each session whose terminal was opened has one frame, and the daemon ends a
+ * shell when its frame goes away. So the frames stay mounted while the drawer
+ * is closed or another session is shown: only the trash button, or the session
+ * stopping, ends a shell.
+ */
+export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
+  const visible = useDesktop(state => state.terminalOpen);
+  const terminals = useDesktop(state => state.terminals);
+  const height = useDesktop(state => state.terminalHeight);
+  const rows = useSessionStore(state => state.sessionsById);
+  const frames = useRef(new Map<string, HTMLIFrameElement>());
+  const { set, openTerminal, endTerminal } = useDesktop.getState();
+  const session = sessionId ? rows[sessionId] : undefined;
+  const running = (id: string) => rows[id]?.lifecycle === 'live' && rows[id]?.capabilities.open === true;
+  const live = sessionId !== null && running(sessionId);
+
+  // Opening the drawer on a running session starts its shell.
+  useEffect(() => {
+    if (visible && sessionId && live) openTerminal(sessionId);
+  }, [visible, sessionId, live, openTerminal]);
+
+  // A session that stopped or was destroyed took its shell with it.
+  const stopped = terminals.filter(id => !running(id)).join('\n');
+  useEffect(() => {
+    for (const id of stopped ? stopped.split('\n') : []) endTerminal(id);
+  }, [stopped, endTerminal]);
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent<FrameMessage | null>) => {
+      if (event.origin !== window.location.origin || event.data?.source !== 'mj-terminal') return;
+      if (event.data.event === 'toggle') set({ terminalOpen: false });
+      else if (event.data.event === 'focus') bridge?.setTerminalFocus(true);
+      else if (event.data.event === 'blur') bridge?.setTerminalFocus(false);
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [set]);
+
+  // Showing the drawer, or another session's shell in it, hands that shell the
+  // keyboard; hiding it takes the keyboard back for the window.
+  useEffect(() => {
+    if (visible && sessionId) {
+      frames.current.get(sessionId)?.contentWindow?.postMessage({ source: 'mj-desktop', command: 'focus' }, window.location.origin);
+      return;
+    }
+    bridge?.setTerminalFocus(false);
+    if (document.activeElement instanceof HTMLIFrameElement) document.activeElement.blur();
+  }, [visible, sessionId]);
+
+  const hasShell = sessionId !== null && terminals.includes(sessionId);
+  return (
+    <section
+      aria-label="Terminal"
+      aria-hidden={!visible}
+      className={visible ? 'flex shrink-0 flex-col border-t border-line bg-bg' : 'hidden'}
+      ref={node => {
+        // CSSOM assignment: the window's policy allows no style attributes.
+        if (node) node.style.height = `${height}px`;
+      }}
+    >
+      <div
+        role="separator"
+        aria-orientation="horizontal"
+        onPointerDown={event => {
+          event.preventDefault();
+          // The frame swallows pointer events once the pointer is over it.
+          for (const frame of frames.current.values()) frame.style.pointerEvents = 'none';
+          const move = (moved: PointerEvent) => set({ terminalHeight: Math.max(120, Math.min(window.innerHeight - 240, window.innerHeight - moved.clientY - 28)) });
+          const up = () => {
+            for (const frame of frames.current.values()) frame.style.pointerEvents = '';
+            window.removeEventListener('pointermove', move);
+            window.removeEventListener('pointerup', up);
+          };
+          window.addEventListener('pointermove', move);
+          window.addEventListener('pointerup', up);
+        }}
+        className="-mt-1 h-1.5 shrink-0 cursor-row-resize hover:bg-accent/60"
+      />
+      <header className="flex h-8 shrink-0 items-center gap-2 border-b border-line bg-surface px-3 text-[12px]">
+        <SquareTerminal size={13} className="text-muted" aria-hidden />
+        <span className="font-medium">Terminal</span>
+        {session && (
+          <span className="min-w-0 truncate text-muted">
+            {session.title || session.id} · {projectOf(session)} on {session.target_id}
+          </span>
+        )}
+        <span className="ml-auto flex items-center gap-1">
+          {hasShell && <IconButton title="End this shell" onClick={() => sessionId && endTerminal(sessionId)}><Trash2 size={14} /></IconButton>}
+          <IconButton title="Hide the terminal (Ctrl `)" onClick={() => set({ terminalOpen: false })}><X size={14} /></IconButton>
+        </span>
+      </header>
+      <div className="relative min-h-0 flex-1">
+        {terminals.map(id => (
+          <iframe
+            key={id}
+            title={`Terminal for ${rows[id]?.title || id}`}
+            src={`/terminal.html#${encodeURIComponent(id)}`}
+            ref={node => {
+              if (node) frames.current.set(id, node);
+              else frames.current.delete(id);
+            }}
+            className={id === sessionId ? 'absolute inset-0 size-full border-0' : 'hidden'}
+          />
+        ))}
+        {!hasShell && (
+          <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-muted">
+            {!sessionId ? (
+              <p>Select a session to open a shell in its working directory.</p>
+            ) : live ? (
+              <p>Starting a shell…</p>
+            ) : (
+              <p>
+                This session is not running, so there is nowhere to open a shell.
+                {session?.lifecycle === 'suspended' ? ' Resume it first.' : ''}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

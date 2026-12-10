@@ -697,7 +697,7 @@ dsh-acp settings may go in
 
 Profiles do not select target-side executables. All bare workers, including
 localhost, SSH, and EC2, resolve an exact pinned runtime from their managed
-cache. Mjolnir manages `@brokkai/dsh-acp@0.8.2` there and bakes it into session
+cache. Mjolnir manages `@brokkai/dsh-acp@0.8.4` there and bakes it into session
 images; a compatible target `dsh-acp` on `PATH` may be reused. DSH needs Node.js
 24.9 or newer, and Mjolnir supplies managed Node.js 24.22.1 when needed.
 Containers use their image-provided runtime or the documented installer
