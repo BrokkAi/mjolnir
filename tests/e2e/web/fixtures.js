@@ -168,6 +168,7 @@ function metadata(overrides = {}) {
   return {
     operator_away: false,
     auto_afk_minutes: 0,
+    language: 'auto',
     profile_capabilities: { profiles: {} },
     last_subagent_policies: {},
     last_oracle_choices: {},

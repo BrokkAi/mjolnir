@@ -485,9 +485,19 @@ the daemon runs to draw for a client (the web settings page) takes an
 `l10n.Localizer` for that client's language instead of the package functions,
 which use this process's language.
 
+The web viewer and the desktop app use `t`, `tf`, `tn`, `tc` and `tfc` from
+`web/src/l10n` (`@/l10n`), with the same format strings and catalog format:
+`t('Settings')`, `tf('Could not load %s', name)`,
+`tn(count, '%d file', '%d files', count)`, `tc('theme', 'Dark')`. Pass every
+message as a string literal; a table holds `() => t('…')`, not the translated
+string. Format dates and numbers with `activeLocale()`. Notes for converting a
+screen: `.agents/docs/web-translation.md`.
+
 Translate new text into every catalog in the same commit: run
-`go -C go/scripts/l10ncheck run . -update ../..`, then fill in the empty entries of
-the catalogs following the glossary. CI fails while any entry is empty.
+`go -C go/scripts/l10ncheck run . -update ../..` for Go, or
+`npm --prefix web run l10n -- --update` for the web viewer and desktop app
+(`web/src/l10n/catalogs`), then fill in the empty entries of the catalogs
+following the glossary. CI fails while any entry is empty.
 Write a sentence as one format string, never as fragments joined in code,
 and measure a label's width instead of assuming the English one. Text for the
 agent (prompts, tool descriptions), logs, and anything a person types or a

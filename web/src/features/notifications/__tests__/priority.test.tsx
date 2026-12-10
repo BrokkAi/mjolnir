@@ -230,7 +230,8 @@ describe('Priority navigation', () => {
 
   it('labels the route and navigation item Priority', () => {
     expect(routeTitle({ name: 'priority' }, () => undefined)).toBe('Priority');
-    expect(NAV_ITEMS[0]).toMatchObject({ name: 'priority', label: 'Priority' });
+    expect(NAV_ITEMS[0].name).toBe('priority');
+    expect(NAV_ITEMS[0].label()).toBe('Priority');
   });
 
   it('keeps a submission pending across Open Session and Back, then clears it when the response lands', async () => {

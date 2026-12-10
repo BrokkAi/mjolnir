@@ -9,6 +9,7 @@ import type {
   SessionAttention,
   SessionRow,
 } from '../../api/types';
+import { activeLocale } from '../../l10n';
 
 export type InboxBadge = 'needs_input' | 'important' | 'failed' | 'unreachable' | 'attention';
 
@@ -285,7 +286,7 @@ export function relativeTime(timestamp: number | undefined | null, now: number):
   if (hours < 24) return `${hours}h ago`;
   const days = Math.floor(hours / 24);
   if (days < 7) return `${days}d ago`;
-  return new Date(timestamp).toLocaleDateString();
+  return new Date(timestamp).toLocaleDateString(activeLocale());
 }
 
 /**
