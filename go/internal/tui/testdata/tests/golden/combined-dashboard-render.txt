@@ -1385,8 +1385,8 @@ layout: sessions=Rect { x: 380, y: 3, width: 100, height: 36 }; transcript=Rect 
 ╭ Sessions ─────────────────────────────────────────────────── ▁   ▄ ╮
 │ Create   Open                                                      │
 │○ Priority                                                          │
-│                                                                    │
 │No sessions yet                                                     │
+│Create new work or open a session.                                  │
 ╰────────────────────────────────────────────────────────────────────╯
 ╭ Conversation ──────────────────────────────────────────────────────╮
 │                                                                    │
@@ -1427,20 +1427,20 @@ layout: sessions=Rect { x: 0, y: 3, width: 40, height: 5 }; transcript=Rect { x:
 ╭ Workspaces ───────────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ───────────────────────────────────────────────────────────────────────────────────────────╮
 │ Project 00  Project 01  Project 02            ▐ ≡ ││                                                                                                         │
 │ Project 03  Project 04  Project 05            ▐   ││                                                                                                         │
-│ Project 06  Project 07  Project 08            ▐   │╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+│ Project 06  Project 07  Project 08            │   │╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │ Project 09  Project 10  Project 11            │   │╭ No live session ────────────────────────────────────────────────────────────────────────────────────────╮
 │ Project 12  Project 13  Project 14            │   ││No live session in this workspace.                                                                       │
 │ Project 15  Project 16  Project 17            │   ││Press ctrl+b c to create a session or ctrl+b g to find one.                                              │
-│ Project 18  Project 19  Project 20            │   │╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-╰───────────────────────────────────────────────────╯╭ Targets ▾ ─────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-╭ Sessions ────────────────────────────── ▁   ▄   □ ╮│  Host / fleet  Targets  CPU  RAM                                                                        │
-│ Create   Open   Filter: ________________________  │╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-│○ Priority                                         │╭ Profiles ▾ (not refreshed)─────────────────────────────────────────────────────────────────── ▁   ▄   □ ╮
-│                                                   ││ANTHROPIC                                                                                                ▐
-│No sessions yet                                    ││ + refreshing…                                                                                           │
+╰───────────────────────────────────────────────────╯╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Sessions ────────────────────────────── ▁   ▄   □ ╮╭ Targets ▾ ─────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ Create   Open   Filter: ________________________  ││  Host / fleet  Targets  CPU  RAM                                                                        │
+│○ Priority                                         │╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+│                                                   │╭ Profiles ▾ (not refreshed)─────────────────────────────────────────────────────────────────── ▁   ▄   □ ╮
+│No sessions yet                                    ││ANTHROPIC                                                                                                ▐
+│Create new work or open a session.                 ││ + refreshing…                                                                                           │
 ╰───────────────────────────────────────────────────╯╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
-layout: sessions=Rect { x: 0, y: 9, width: 53, height: 6 }; transcript=Rect { x: 53, y: 0, width: 107, height: 4 }; prompt=Rect { x: 53, y: 4, width: 107, height: 4 }; targets=Rect { x: 53, y: 8, width: 107, height: 3 }; quota=Rect { x: 53, y: 11, width: 107, height: 4 }
+layout: sessions=Rect { x: 0, y: 8, width: 53, height: 7 }; transcript=Rect { x: 53, y: 0, width: 107, height: 4 }; prompt=Rect { x: 53, y: 4, width: 107, height: 4 }; targets=Rect { x: 53, y: 8, width: 107, height: 3 }; quota=Rect { x: 53, y: 11, width: 107, height: 4 }
 
 === selected checkout and branch (140x45) ===
 current · codex-1 · podman

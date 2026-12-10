@@ -1460,28 +1460,55 @@ func attentionBadge(level AttentionLevel, count int, ok bool) *chat.Span {
 	return &span
 }
 
+// sessionsEmptyStateParagraph builds the muted message shown in an empty
+// Sessions list so measurement and rendering always agree on wrapped height.
+func sessionsEmptyStateParagraph(dashboard *DashboardState, clear bool) chat.Paragraph {
+	var lines []chat.Line
+	switch {
+	case dashboard.sessionsText.Get().isPending():
+		lines = []chat.Line{chat.RawLine("Searching conversations…")}
+	case clear:
+		lines = []chat.Line{chat.RawLine("No sessions match · Esc clears the filter")}
+	default:
+		lines = []chat.Line{
+			chat.StyledLine("No sessions yet", chat.Title(false)),
+			chat.RawLine("Create new work or open a session."),
+		}
+	}
+	return chat.NewParagraph(chat.TextFrom(lines...)).WithStyle(chat.Muted()).WithWrap(chat.Wrap{Trim: true})
+}
+
+// sessionsMinimumListRows is the fewest list rows the Sessions pane tries to
+// preserve below Priority before drawing the optional blank spacer: a project
+// heading plus one clickable session row when sessions exist, or the wrapped
+// empty-state instructions when none are shown.
+func sessionsMinimumListRows(dashboard *DashboardState, clear bool, hasSessions bool, contentWidth int) int {
+	if hasSessions {
+		return 2
+	}
+	if contentWidth <= 0 {
+		return 1
+	}
+	return max(sessionsEmptyStateParagraph(dashboard, clear).LineCount(contentWidth), 1)
+}
+
 // sessionsMinimumHeight is the minimum outer pane height (including borders)
 // needed to show the action bar, optional sync line, priorityRows Priority
-// rows, trailing spacing, and the first list item (project heading plus
-// clickable session title when sessions exist, else one empty-state row).
-// Shared by combined layout's sessionsFloor and priorityHeaderLayout.
-func sessionsMinimumHeight(priorityRows, spacing int, hasSyncLine, hasSessions bool) int {
-	minListRows := 1
-	if hasSessions {
-		minListRows = 2
-	}
+// rows, trailing spacing, and minListRows list rows. Shared by combined
+// layout's sessionsFloor and priorityHeaderLayout.
+func sessionsMinimumHeight(priorityRows, spacing int, hasSyncLine bool, minListRows int) int {
 	return 2 + sessionActionsHeight + combinedFlag(hasSyncLine) + priorityRows + spacing + minListRows
 }
 
 // priorityHeaderLayout decides how many Priority rows and trailing blank
 // spacing rows fit in a Sessions pane of outer height areaHeight while keeping
-// the first list item visible. The blank row yields before the second Priority
-// detail row, and both yield before the clickable session row.
-func priorityHeaderLayout(areaHeight, priorityRows int, hasSyncLine, hasSessions bool) (drawnRows, spacing int) {
-	if areaHeight >= sessionsMinimumHeight(priorityRows, priorityRowSpacing, hasSyncLine, hasSessions) {
+// minListRows visible. The blank row yields before the second Priority detail
+// row, and both yield before the list rows.
+func priorityHeaderLayout(areaHeight, priorityRows int, hasSyncLine bool, minListRows int) (drawnRows, spacing int) {
+	if areaHeight >= sessionsMinimumHeight(priorityRows, priorityRowSpacing, hasSyncLine, minListRows) {
 		return priorityRows, priorityRowSpacing
 	}
-	if areaHeight >= sessionsMinimumHeight(priorityRows, 0, hasSyncLine, hasSessions) {
+	if areaHeight >= sessionsMinimumHeight(priorityRows, 0, hasSyncLine, minListRows) {
 		return priorityRows, 0
 	}
 	return priorityRowHeight, 0
@@ -1498,11 +1525,14 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	// or queued count behind the action button.
 	actionsArea := uv.Rect(content.Min.X, content.Min.Y, content.Dx(), min(content.Dy(), sessionActionsHeight))
 	syncLine, hasSyncLine := dashboard.sessionsSyncLine(content.Dx())
+	// While a filter is in force, the title ends with a chip that clears it.
+	clear := *dashboard.sessionsFilter.Get() != nil
 	headerHeight := sessionActionsHeight
 	if hasSyncLine {
 		headerHeight++
 	}
-	priorityRows, priorityGap := priorityHeaderLayout(area.Dy(), dashboard.prioritySidebarHeight(), hasSyncLine, len(layout.shapes) > 0)
+	minListRows := sessionsMinimumListRows(dashboard, clear, len(layout.shapes) > 0, content.Dx())
+	priorityRows, priorityGap := priorityHeaderLayout(area.Dy(), dashboard.prioritySidebarHeight(), hasSyncLine, minListRows)
 	priorityArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), min(max(content.Dy()-headerHeight, 0), priorityRows))
 	headerHeight += priorityRows + priorityGap
 	rowsArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), max(content.Dy()-headerHeight, 0))
@@ -1513,8 +1543,6 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	focused := dashboard.Focus() == FocusSessions
 	maximizeEnabled := dashboard.paneMaximizeEnabled(SupportPaneSessions)
 	filterLabel := dashboard.sessionsFilterLabel()
-	// While a filter is in force, the title ends with a chip that clears it.
-	clear := *dashboard.sessionsFilter.Get() != nil
 	// The count is the first thing to give up its place. Below the width
 	// that keeps both, the pane name is worth more than the number.
 	if hidden := dashboard.sessionsHiddenCount(); hidden != 0 {
@@ -1591,19 +1619,7 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	table := NewTable(tableRows, []chat.Constraint{chat.ConstraintMin(1)})
 	table.Render(rowsArea, frame.Buffer())
 	if len(drawn) == 0 && rowsArea.Dy() > 0 {
-		var lines []chat.Line
-		switch {
-		case dashboard.sessionsText.Get().isPending():
-			lines = []chat.Line{chat.RawLine("Searching conversations…")}
-		case clear:
-			lines = []chat.Line{chat.RawLine("No sessions match · Esc clears the filter")}
-		default:
-			lines = []chat.Line{
-				chat.StyledLine("No sessions yet", chat.Title(false)),
-				chat.RawLine("Create new work or open a session."),
-			}
-		}
-		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(lines...)).WithStyle(chat.Muted()).WithWrap(chat.Wrap{Trim: true}), rowsArea)
+		frame.RenderWidget(sessionsEmptyStateParagraph(dashboard, clear), rowsArea)
 	}
 	// Remember the pane's offset so the next frame preserves its scroll
 	// position.

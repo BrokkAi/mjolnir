@@ -2027,6 +2027,28 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 	if out := strings.Join(drawn(stacked, 60, 19), "\n"); strings.Contains(out, "Terminal too small") {
 		t.Fatalf("optional Priority gap broke stacked hard minimum:\n%s", out)
 	}
+	// Empty-state instructions keep all their lines before the optional gap is drawn:
+	// a 6-row empty Sessions pane shows both "No sessions yet" and its guidance.
+	empty := NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
+	emptyLayout := newSessionsLayout(empty, 38)
+	emptyTerm := newRatatuiTestTerminal(40, 6)
+	emptyTerm.draw(func(frame *chat.Frame) {
+		renderSessions(frame, uv.Rect(0, 0, 40, 6), empty, &emptyLayout)
+	})
+	if out := strings.Join(bufferLines(emptyTerm.buffer), "\n"); !strings.Contains(out, "No sessions yet") || !strings.Contains(out, "Create new work or open a session.") {
+		t.Fatalf("6-row empty Sessions pane clipped instructions:\n%s", out)
+	}
+	// A narrow filtered empty Sessions pane keeps the wrapped "Esc clears the filter" line.
+	filtered := NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
+	filtered.sessionsFilter.Set(&SessionsFilter{Query: chat.TextInputFromValue("needle")})
+	filteredLayout := newSessionsLayout(filtered, 18)
+	filteredTerm := newRatatuiTestTerminal(20, 7)
+	filteredTerm.draw(func(frame *chat.Frame) {
+		renderSessions(frame, uv.Rect(0, 0, 20, 7), filtered, &filteredLayout)
+	})
+	if out := strings.Join(bufferLines(filteredTerm.buffer), "\n"); !strings.Contains(out, "Esc clears the") || !strings.Contains(out, "filter") {
+		t.Fatalf("narrow filtered Sessions pane clipped clear-filter instruction:\n%s", out)
+	}
 }
 
 // Activity separates cards with whitespace instead of horizontal rules, and
@@ -2162,6 +2184,47 @@ func TestPriorityActivityChainsAdjacentSameSessionCardsWithoutHR(t *testing.T) {
 	if scrolledNotifRow < 0 || strings.Contains(paneText(shortLines[scrolledNotifRow]), "Migrate the cache") {
 		t.Fatalf("chained card below visible titled header did not stay chained (row=%d):\n%s",
 			scrolledNotifRow, strings.Join(shortLines, "\n"))
+	}
+
+	// When a narrow header truncates away the session title (e.g. a review
+	// check-in whose badge and worktree fill the header), a following same-session
+	// card in Activity still shows the session title so the chain stays identifiable.
+	narrowChain := decisionFixtureDashboard()
+	narrowPub := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	narrowPub.Insert("d1", wiretypes.NotificationCard{
+		SinceMs: now - 4*60*1000,
+		Badge:   core.NotificationKindNeedsInput,
+		Entries: []core.NotificationStackEntry{{
+			CompletedAtMs:    now - 4*60*1000,
+			CompletedOrdinal: 4,
+			Kind:             core.NotificationKindNeedsInput,
+			Message:          core.EntryMessageFound{Value: "Follow-up question after check-in?"},
+		}},
+		Dismissal: core.NotificationDismissalStack{Revision: 10},
+	})
+	narrowChain.SetNotificationCards(&narrowPub)
+	wideCheckin := reviewCheckinCard()
+	wideCheckin.SessionID = "d1"
+	wideCheckin.ReviewRoot = "/work/very-long-worktree-name-consuming-header"
+	wideCheckin.CreatedAtMs = now - 2*60*1000
+	narrowChain.SetDecisionCards([]core.DecisionCard{wideCheckin})
+	narrowChain.ShowPriority()
+	narrowChain.SetPriorityTab(PriorityTabActivity)
+	narrowChain.focus = FocusNotifications
+	narrowLines := drawn(narrowChain, 85, 50)
+	narrowPaneX0 := narrowChain.notificationsArea.Min.X + 1
+	narrowPaneX1 := narrowChain.notificationsArea.Max.X - 1
+	foundTitledNotif := false
+	for row := narrowChain.notificationsArea.Min.Y + 1; row < narrowChain.notificationsArea.Max.Y-1; row++ {
+		runes := []rune(narrowLines[row])
+		inner := string(runes[min(narrowPaneX0, len(runes)):min(narrowPaneX1, len(runes))])
+		if strings.Contains(inner, "? Migrate the cache") {
+			foundTitledNotif = true
+		}
+	}
+	if !foundTitledNotif {
+		t.Fatalf("chained notification dropped session title even though check-in header truncated it away:\n%s",
+			strings.Join(narrowLines, "\n"))
 	}
 
 	// Decisions tab also omits horizontal rules and separates session groups with whitespace.
