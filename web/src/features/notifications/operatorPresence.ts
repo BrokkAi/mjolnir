@@ -100,7 +100,9 @@ export function useOperatorAway(): OperatorAway {
  * anywhere in the app resets the daemon's inactivity timer.
  */
 export function useOperatorActivity(): void {
-  const enabled = useSessionStore(state => Boolean(state.meta && state.meta.auto_afk_minutes > 0 && state.meta.operator_away !== true));
+  const autoAfk = useSessionStore(state => (state.meta?.auto_afk_minutes ?? 0) > 0);
+  const { away } = useOperatorAway();
+  const enabled = autoAfk && !away;
   useEffect(() => {
     if (!enabled) return;
     let lastSent = 0;
