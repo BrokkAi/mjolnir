@@ -3,14 +3,13 @@
 // Install-aware startup update checks for `mj`.
 //
 // Mjolnir reaches users through several channels — the curl release
-// installer, the npm package, the Homebrew tap, and crates.io — and each
+// installer, the npm package and the Homebrew tap — and each
 // channel publishes its "latest" somewhere else. This module decides how
 // the running binary was installed, asks that channel whether a newer
 // release exists, and (in CheckPromptAndApply) asks the user before changing
 // anything. npm and Homebrew upgrades delegate to the package manager;
-// release installs self-replace; cargo and npx installs only print the
-// command, because a live `cargo install` rebuild or a nested `npx` run is
-// not something to start from inside mj.
+// release installs self-replace; npx installs only print the command,
+// because a nested `npx` run is not something to start from inside mj.
 
 package controller
 
@@ -25,12 +24,10 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"iter"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -44,7 +41,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/BurntSushi/toml"
 	"github.com/charmbracelet/x/term"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -98,7 +94,6 @@ type updateSources struct {
 	latestRelease   string
 	npmLatest       string
 	homebrewFormula string
-	cargoIndex      string
 }
 
 // Rust: `Default::default` for `UpdateSources`.
@@ -107,7 +102,6 @@ func defaultUpdateSources() updateSources {
 		latestRelease:   latestReleaseURL,
 		npmLatest:       npmLatestURL,
 		homebrewFormula: homebrewFormulaURL,
-		cargoIndex:      cargoIndexURL,
 	}
 }
 
@@ -125,29 +119,22 @@ type InstallMethodNpx struct{}
 
 type InstallMethodHomebrew struct{}
 
-type InstallMethodCargo struct {
-	VoiceWorker bool
-}
-
 type InstallMethodDirect struct{}
 
 func (InstallMethodNpm) isInstallMethod()      {}
 func (InstallMethodNpx) isInstallMethod()      {}
 func (InstallMethodHomebrew) isInstallMethod() {}
-func (InstallMethodCargo) isInstallMethod()    {}
 func (InstallMethodDirect) isInstallMethod()   {}
 
 // installMethodDebug is `InstallMethod`'s derived Debug.
 func installMethodDebug(method InstallMethod) string {
-	switch method := method.(type) {
+	switch method.(type) {
 	case InstallMethodNpm:
 		return "Npm"
 	case InstallMethodNpx:
 		return "Npx"
 	case InstallMethodHomebrew:
 		return "Homebrew"
-	case InstallMethodCargo:
-		return fmt.Sprintf("Cargo { voice_worker: %t }", method.VoiceWorker)
 	case InstallMethodDirect:
 		return "Direct"
 	}
@@ -180,7 +167,7 @@ func installMethodDetect(env func(string) (string, bool), exe *string) InstallMe
 	if exe == nil {
 		return InstallMethodDirect{}
 	}
-	return installMethodFromExe(*exe, core.PackageVersion)
+	return installMethodFromExe(*exe)
 }
 
 // The command a person would run to upgrade through this channel. Used
@@ -188,18 +175,13 @@ func installMethodDetect(env func(string) (string, bool), exe *string) InstallMe
 // delegated upgrade of npm and Homebrew.
 // Rust: `InstallMethod::update_command`.
 func installMethodUpdateCommand(self InstallMethod) (string, bool) {
-	switch self := self.(type) {
+	switch self.(type) {
 	case InstallMethodNpm:
 		return "npm install -g @brokkai/mjolnir@latest", true
 	case InstallMethodNpx:
 		return "npx -y @brokkai/mjolnir@latest", true
 	case InstallMethodHomebrew:
 		return "brew upgrade --formula brokkai/tap/mjolnir", true
-	case InstallMethodCargo:
-		if self.VoiceWorker {
-			return "cargo install --locked brokk-mjolnir brokk-mj-voice-worker", true
-		}
-		return "cargo install --locked brokk-mjolnir", true
 	case InstallMethodDirect:
 		return "", false
 	}
@@ -213,28 +195,20 @@ func installMethodChannelName(self InstallMethod) string {
 		return "npm"
 	case InstallMethodHomebrew:
 		return "Homebrew"
-	case InstallMethodCargo:
-		return "crates.io"
 	case InstallMethodDirect:
 		return "GitHub Releases"
 	}
 	panic(fmt.Sprintf("unknown install method %T", self))
 }
 
-func installMethodFromExe(exePath string, currentVersion string) InstallMethod {
+func installMethodFromExe(exePath string) InstallMethod {
 	if isHomebrewExecutable(exePath) {
 		return InstallMethodHomebrew{}
 	}
 	if isNpmBundleExecutable(exePath) {
 		return InstallMethodNpm{}
 	}
-	installRoot, ok := cargoInstallRoot(exePath, currentVersion)
-	if !ok {
-		return InstallMethodDirect{}
-	}
-	return InstallMethodCargo{
-		VoiceWorker: cargoInstallRecorded(installRoot, "brokk-mj-voice-worker", nil, voiceWorkerName),
-	}
+	return InstallMethodDirect{}
 }
 
 func isHomebrewExecutable(exePath string) bool {
@@ -269,135 +243,6 @@ func pathTextComponents(exePath string) []string {
 		}
 	}
 	return components
-}
-
-func cargoInstallRoot(exePath string, currentVersion string) (string, bool) {
-	canonicalExe, err := core.Canonicalize(exePath)
-	if err != nil {
-		return "", false
-	}
-	binDir, ok := core.HostPathParent(canonicalExe)
-	if !ok {
-		return "", false
-	}
-	if name, ok := core.HostPathFileName(binDir); !ok || name != "bin" {
-		return "", false
-	}
-	installRoot, ok := core.HostPathParent(binDir)
-	if !ok {
-		return "", false
-	}
-	if !cargoInstallRecorded(installRoot, "brokk-mjolnir", &currentVersion, binName) {
-		return "", false
-	}
-	return installRoot, true
-}
-
-func cargoInstallRecorded(installRoot string, pkg string, version *string, binaryArg string) bool {
-	return cargoJSONInstallRecorded(installRoot, pkg, version, binaryArg) ||
-		cargoTOMLInstallRecorded(installRoot, pkg, version, binaryArg)
-}
-
-func cargoJSONInstallRecorded(installRoot string, pkg string, version *string, binaryArg string) bool {
-	raw, err := os.ReadFile(core.PathPush(installRoot, ".crates2.json"))
-	if err != nil || !utf8.Valid(raw) {
-		return false
-	}
-	var manifest map[string]any
-	if err := json.Unmarshal(raw, &manifest); err != nil {
-		return false
-	}
-	installs, ok := manifest["installs"].(map[string]any)
-	if !ok {
-		return false
-	}
-	for source, record := range installs {
-		if !cargoSourceMatches(source, pkg, version) {
-			continue
-		}
-		recorded, ok := record.(map[string]any)
-		if !ok {
-			continue
-		}
-		bins, ok := recorded["bins"].([]any)
-		if !ok {
-			continue
-		}
-		names := func(yield func(string) bool) {
-			for _, name := range bins {
-				if text, ok := name.(string); ok && !yield(text) {
-					return
-				}
-			}
-		}
-		if cargoBinsContain(names, binaryArg) {
-			return true
-		}
-	}
-	return false
-}
-
-func cargoTOMLInstallRecorded(installRoot string, pkg string, version *string, binaryArg string) bool {
-	raw, err := os.ReadFile(core.PathPush(installRoot, ".crates.toml"))
-	if err != nil || !utf8.Valid(raw) {
-		return false
-	}
-	var manifest map[string]any
-	if _, err := toml.Decode(string(raw), &manifest); err != nil {
-		return false
-	}
-	installs, ok := manifest["v1"].(map[string]any)
-	if !ok {
-		return false
-	}
-	for source, recorded := range installs {
-		if !cargoSourceMatches(source, pkg, version) {
-			continue
-		}
-		bins, ok := recorded.([]any)
-		if !ok {
-			continue
-		}
-		names := func(yield func(string) bool) {
-			for _, name := range bins {
-				if text, ok := name.(string); ok && !yield(text) {
-					return
-				}
-			}
-		}
-		if cargoBinsContain(names, binaryArg) {
-			return true
-		}
-	}
-	return false
-}
-
-func cargoBinsContain(names iter.Seq[string], binaryArg string) bool {
-	for name := range names {
-		if name == binaryArg {
-			return true
-		}
-		if stem, ok := strings.CutSuffix(name, ".exe"); ok && stem == binaryArg {
-			return true
-		}
-	}
-	return false
-}
-
-func cargoSourceMatches(source string, pkg string, version *string) bool {
-	rest, ok := strings.CutPrefix(source, pkg)
-	if !ok {
-		return false
-	}
-	rest, ok = strings.CutPrefix(rest, " ")
-	if !ok {
-		return false
-	}
-	fields := strings.Fields(rest)
-	if len(fields) == 0 {
-		return false
-	}
-	return version == nil || fields[0] == *version
 }
 
 // An upgrade that the running process can perform itself: the release
@@ -592,22 +437,11 @@ func fetchLatestManagedVersion(ctx context.Context, sources *updateSources, meth
 			return semverVersion{}, fmt.Errorf("fetch Homebrew formula: %w", err)
 		}
 		return parseHomebrewFormulaVersion(body)
-	case InstallMethodCargo:
-		// crates.io installs are notice-only, but the notice still needs
-		// to know whether anything newer exists. The sparse index lists
-		// every published version, yanked ones included-and-skipped.
-		body, err := fetchText(ctx, sources.cargoIndex)
-		if err != nil {
-			return semverVersion{}, fmt.Errorf("fetch crates.io index entry: %w", err)
-		}
-		return parseCargoIndexVersion(body)
 	case InstallMethodDirect:
 		return semverVersion{}, errors.New("direct installs use GitHub release metadata")
 	}
 	panic(fmt.Sprintf("unknown install method %T", method))
 }
-
-const cargoIndexURL = "https://index.crates.io/br/ok/brokk-mjolnir"
 
 // userAgentTransport sends every request with the `mj/<version>` user agent.
 type userAgentTransport struct {
@@ -698,44 +532,6 @@ func parseHomebrewFormulaVersion(formula string) (semverVersion, error) {
 		return version, nil
 	}
 	return semverVersion{}, errors.New("Homebrew formula has no version")
-}
-
-func parseCargoIndexVersion(index string) (semverVersion, error) {
-	var latest *semverVersion
-	for _, line := range strings.Split(index, "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		var entry cargoIndexEntry
-		if err := decodeJSONText(line, &entry); err != nil {
-			return semverVersion{}, fmt.Errorf("parse crates.io index entry: %w", err)
-		}
-		if entry.Yanked {
-			continue
-		}
-		version, err := parseVersion(entry.Vers)
-		if err != nil {
-			return semverVersion{}, fmt.Errorf("parse crates.io package version: %w", err)
-		}
-		if latest == nil || semverCompare(version, *latest) > 0 {
-			latest = &version
-		}
-	}
-	if latest == nil {
-		return semverVersion{}, errors.New("crates.io index has no published versions")
-	}
-	return *latest, nil
-}
-
-// Rust derives: Debug, Deserialize
-type cargoIndexEntry struct {
-	Vers   string `json:"vers"`
-	Yanked bool   `json:"yanked" serde:"default"`
-}
-
-func (c *cargoIndexEntry) UnmarshalJSON(data []byte) error {
-	type plain cargoIndexEntry
-	return core.SerdeDecodeStruct(data, (*plain)(c), false)
 }
 
 func updateInfoFromRelease(release *gitHubRelease, current semverVersion, platform *platform) (updateInfo, bool, error) {
@@ -918,7 +714,7 @@ func StartupUpdateOutcomeDashboardNotice(self StartupUpdateOutcome) StartupUpdat
 //     package managers.
 //   - release installs download the archive, verify its SHA-256 sidecar,
 //     update the controller and every bundled application helper, and restart.
-//   - npx and cargo installs are notice-only.
+//   - npx installs are notice-only.
 //
 // Runs on every interactive startup before the daemon or dashboard starts.
 // The version fetch is time-boxed, and interactive package-manager runs share
@@ -978,7 +774,7 @@ func CheckPromptAndApply(ctx context.Context) StartupUpdateOutcome {
 				return startupUpdateOutcomeFailed("Upgrade", err)
 			}
 			return StartupUpdateOutcomeSkipped{}
-		case InstallMethodNpx, InstallMethodCargo:
+		case InstallMethodNpx:
 			notice, ok := managedUpdateNotice(update.version, update.method, core.PackageVersion, sshHostArg)
 			if !ok {
 				panic("notice-only channels have an update command")

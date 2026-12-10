@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -43,7 +42,7 @@ func mustSemver(t *testing.T, text string) semverVersion {
 	return version
 }
 
-func TestGoldenInstallMethodDetectionUsesCargoAndPackageManagerFormats(t *testing.T) {
+func TestGoldenInstallMethodDetectionUsesPackageManagerFormats(t *testing.T) {
 	for _, suffix := range []string{"", ".exe"} {
 		rendered := renderInstallMethodDetection(t, suffix)
 		core.AssertGolden(t, "testdata", "install-method-detection", rendered)
@@ -53,35 +52,6 @@ func TestGoldenInstallMethodDetectionUsesCargoAndPackageManagerFormats(t *testin
 func renderInstallMethodDetection(t *testing.T, suffix string) string {
 	t.Helper()
 	root := t.TempDir()
-	version := core.PackageVersion
-	mj := "mj" + suffix
-	voiceWorker := "mj-voice-worker" + suffix
-	source := fmt.Sprintf("brokk-mjolnir %s (registry+https://github.com/rust-lang/crates.io-index)", version)
-	voiceSource := fmt.Sprintf("brokk-mj-voice-worker %s (registry+https://github.com/rust-lang/crates.io-index)", version)
-
-	// Cargo's documented v1 install record shape, as written to .crates2.json.
-	cargoJSON := filepath.Join(root, "cargo-json")
-	requireNoError(t, os.MkdirAll(filepath.Join(cargoJSON, "bin"), 0o777))
-	record, err := json.Marshal(map[string]any{
-		"v1": 1,
-		"installs": map[string]any{
-			source:      map[string]any{"version": version, "bins": []string{mj}, "features": []string{}},
-			voiceSource: map[string]any{"version": version, "bins": []string{voiceWorker}, "features": []string{}},
-		},
-	})
-	requireNoError(t, err)
-	requireNoError(t, os.WriteFile(filepath.Join(cargoJSON, ".crates2.json"), record, 0o666))
-	cargoJSONExe := fakeUpdateExecutable(t, filepath.Join(cargoJSON, "bin", mj))
-
-	// Cargo's compatibility v1 TOML install record, including a stale version
-	// that must not be mistaken for the executable at the current version.
-	cargoTOML := filepath.Join(root, "cargo-toml")
-	requireNoError(t, os.MkdirAll(filepath.Join(cargoTOML, "bin"), 0o777))
-	requireNoError(t, os.WriteFile(filepath.Join(cargoTOML, ".crates.toml"), []byte(fmt.Sprintf(
-		"[v1]\n\"%s\" = [\"%s\"]\n\"%s\" = [\"%s\"]\n\"brokk-mjolnir 0.0.1 (registry+https://github.com/rust-lang/crates.io-index)\" = [\"%s\"]\n",
-		source, mj, voiceSource, voiceWorker, mj)), 0o666))
-	cargoTOMLExe := fakeUpdateExecutable(t, filepath.Join(cargoTOML, "bin", mj))
-
 	homebrewExe := fakeUpdateExecutable(t, filepath.Join(root, "homebrew/Cellar/mjolnir/2.4.0/bin/mj"))
 	npmExe := fakeUpdateExecutable(t, filepath.Join(root, "npm/node_modules/@brokkai/mjolnir/bin/mj"))
 	directExe := fakeUpdateExecutable(t, filepath.Join(root, "direct/mj"))
@@ -107,8 +77,6 @@ func renderInstallMethodDetection(t *testing.T, suffix string) string {
 		{"Homebrew marker", directExe, variables([2]string{homebrewManagedEnv, "1"})},
 		{"Homebrew Cellar layout", homebrewExe, variables()},
 		{"npm bundle layout", npmExe, variables()},
-		{"Cargo .crates2.json", cargoJSONExe, variables()},
-		{"Cargo .crates.toml", cargoTOMLExe, variables()},
 		{"unrecorded executable", directExe, variables()},
 	}
 
@@ -130,17 +98,6 @@ func renderInstallMethodDetection(t *testing.T, suffix string) string {
 	fmt.Fprintf(&rendered, "brew update: %s\n", updateCommandText(brewUpdateCommand()))
 	fmt.Fprintf(&rendered, "brew upgrade: %s", updateCommandText(brewUpgradeCommand()))
 	return rendered.String()
-}
-
-func TestCargoIndexUsesLatestNonYankedVersion(t *testing.T) {
-	index := `{"vers":"2.4.0","yanked":false}` + "\n" +
-		`{"vers":"2.5.0","yanked":true}` + "\n" +
-		`{"vers":"2.4.2","yanked":false}` + "\n"
-	version, err := parseCargoIndexVersion(index)
-	requireNoError(t, err)
-	if version != mustSemver(t, "2.4.2") {
-		t.Fatalf("version = %v, want 2.4.2", version)
-	}
 }
 
 func updateTestAsset(name string) releaseAsset {
@@ -312,7 +269,7 @@ func TestUpdatePromptWarnsAboutTheSSHDaemonAndDefaultsToNo(t *testing.T) {
 
 func TestNoticeOnlyUpdateNamesTheSSHDaemonAndRequiredVersion(t *testing.T) {
 	version := mustSemver(t, "2.5.0")
-	for _, method := range []InstallMethod{InstallMethodNpx{}, InstallMethodCargo{VoiceWorker: false}} {
+	for _, method := range []InstallMethod{InstallMethodNpx{}} {
 		local, ok := managedUpdateNotice(version, method, "2.4.0", nil)
 		if !ok {
 			t.Fatalf("%v has no notice", method)
@@ -336,7 +293,7 @@ func TestGoldenMjUpdateOutput(t *testing.T) {
 		method InstallMethod
 	}{
 		{"Homebrew", InstallMethodHomebrew{}},
-		{"Cargo", InstallMethodCargo{VoiceWorker: false}},
+		{"npx", InstallMethodNpx{}},
 	} {
 		notice, ok := managedUpdateNotice(version, entry.method, "2.4.0", nil)
 		if !ok {
@@ -740,7 +697,6 @@ func serveUpdateSources(t *testing.T, routes []updateRoute) updateSources {
 		latestRelease:   base + "/release",
 		npmLatest:       base + "/npm",
 		homebrewFormula: base + "/formula",
-		cargoIndex:      base + "/index",
 	}
 }
 
@@ -788,7 +744,6 @@ func TestGithubTokenIsOfferedOnlyToTheGithubAPIOverHTTPS(t *testing.T) {
 		"https://api.github.com@example.net/releases/latest",
 		homebrewFormulaURL,
 		npmLatestURL,
-		cargoIndexURL,
 	} {
 		if isGithubAPIURL(url) {
 			t.Fatalf("%s must not receive a GitHub token", url)
