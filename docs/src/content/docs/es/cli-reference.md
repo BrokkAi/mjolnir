@@ -492,7 +492,7 @@ mj new --workspace eval --bundle product --target builder \
 - `mj new --review off|push` establece el modo de revisión de la sesión, en
   lugar de `[review]`. `mj import <harness>` acepta la misma opción para la
   sesión que adopta. Repite `--reviewer MODEL[:EFFORT]` hasta tres veces para elegir revisores. Consulta la
-  [configuración por sesión](/es/turn-review/#per-session-settings). Una lista global de revisores vacía significa que no hay revisores; elige filas o pulsa **Configurar automáticamente** en Configuración → Revisión de código.
+  [configuración por sesión](/es/turn-review/#configuración-por-sesión). Una lista global de revisores vacía significa que no hay revisores; elige filas o pulsa **Configurar automáticamente** en Configuración → Revisión de código.
 - `mj new --no-project-memory` inicia la sesión sin memoria del proyecto: no se
   pone nada de la memoria del proyecto del espacio de trabajo en el contexto
   inicial del agente, y no se ofrece al harness ningún directorio de memoria en
