@@ -427,7 +427,7 @@ func ec2DestroyLocated(args ec2CommandDestroy, root string, location ec2HostLoca
 		if err := os.RemoveAll(directory); err != nil {
 			return err
 		}
-		fmt.Println(l10n.F("Destroyed %s.", saved.Target))
+		fmt.Println(l10n.Fc("EC2 host", "Destroyed %s.", saved.Target))
 		return nil
 	}
 	cloud := newEc2Cloud(args.aws)
@@ -489,7 +489,7 @@ func ec2DestroyLocated(args ec2CommandDestroy, root string, location ec2HostLoca
 	if err := ec2CleanupRecord(cloud, &record, root); err != nil {
 		return err
 	}
-	fmt.Println(l10n.F("Destroyed %s.", record.Target))
+	fmt.Println(l10n.Fc("EC2 host", "Destroyed %s.", record.Target))
 	return nil
 }
 
