@@ -2,6 +2,7 @@
 // repeats the mapping.
 
 import type { SessionRow } from '../../api/types';
+import { t } from '../../l10n';
 import type { Route } from '../../stores/useUiStore';
 
 type RowById = (id: string) => SessionRow | undefined;
@@ -9,26 +10,26 @@ type RowById = (id: string) => SessionRow | undefined;
 export function routeTitle(route: Route, rowById: RowById): string {
   switch (route.name) {
     case 'priority':
-      return 'Priority';
+      return t('Priority');
     case 'workspace':
-      if (route.subagentParentId) return route.childKind === 'reviewer' ? 'Reviewers' : 'Sub-agents';
-      return 'Workspaces';
+      if (route.subagentParentId) return route.childKind === 'reviewer' ? t('Reviewers') : t('Sub-agents');
+      return t('Workspaces');
     case 'conversation':
-      return rowById(route.sessionId)?.title || 'Conversation';
+      return rowById(route.sessionId)?.title || t('Conversation');
     case 'new':
-      return 'New session';
+      return t('New session');
     case 'resume':
-      return 'Resume';
+      return t('Resume');
     case 'move':
-      return 'Move session';
+      return t('Move session');
     case 'targets':
-      return 'Targets';
+      return t('Targets');
     case 'usage':
-      return 'Usage Dashboard';
+      return t('Usage Dashboard');
     case 'quota':
-      return 'Quota';
+      return t('Quota');
     case 'settings':
-      return 'Settings';
+      return t('Settings');
   }
 }
 

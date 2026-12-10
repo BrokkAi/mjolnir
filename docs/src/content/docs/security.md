@@ -551,6 +551,13 @@ megabyte of its output for a viewer that attaches later; none of it enters the
 transcript. The shell ends when a viewer ends it or the session stops, not
 when the viewer disconnects.
 
+The desktop app on the daemon's own computer becomes a signed-in viewer
+without the six-digit code: it runs `mj daemon endpoint`, which prints the
+daemon's local address and the loopback credential that address accepts, and
+trades that credential for a viewer cookie. The loopback credential already
+allows everything a viewer can do, so the cookie adds no access. The app keeps
+only the cookie, and only in its main process.
+
 The personal Web UI is enabled by default. `mj daemon status` prints its
 URL and a six-digit login code. The code is exchanged for a signed session
 cookie; protected snapshot, transcript, draft, and action APIs all require a
