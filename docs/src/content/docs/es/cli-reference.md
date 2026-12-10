@@ -342,7 +342,7 @@ mj recover destroy --session <id> --target <id> --confirm <id> [--all-instances]
 - `adopt` sondea un worker y lo vuelve a agregar al estado. `--profile` y `--bundle` solo hacen falta para workers current-v1 más antiguos, creados antes de que se registraran los marcadores de propiedad. Adoptar un worker de otra instancia o de una instancia desconocida requiere `--all-instances`.
 - `destroy` elimina un recurso gestionado sin seguimiento. `--confirm` debe repetir el ID de sesión exacto para dificultar una eliminación accidental, y un worker de otra instancia o de una instancia desconocida se rechaza sin `--all-instances`.
 
-Examina la salida de `scan` antes de adoptar o destruir nada. Consulta la [recuperación de sesiones](/es/sessions/#recover-an-orphaned-worker) y la [durabilidad](/es/durability/) para las garantías relacionadas.
+Examina la salida de `scan` antes de adoptar o destruir nada. Consulta la [recuperación de sesiones](/es/sessions/#recuperar-un-worker-huérfano) y la [durabilidad](/es/durability/) para las garantías relacionadas.
 
 ## Dirigir una sesión desde otro agente
 
@@ -492,7 +492,7 @@ mj new --workspace eval --bundle product --target builder \
 - `mj new --review off|push` establece el modo de revisión de la sesión, en
   lugar de `[review]`. `mj import <harness>` acepta la misma opción para la
   sesión que adopta. Repite `--reviewer MODEL[:EFFORT]` hasta tres veces para elegir revisores. Consulta la
-  [configuración por sesión](/es/turn-review/#per-session-settings). Una lista global de revisores vacía significa que no hay revisores; elige filas o pulsa **Configurar automáticamente** en Configuración → Revisión de código.
+  [configuración por sesión](/es/turn-review/#configuración-por-sesión). Una lista global de revisores vacía significa que no hay revisores; elige filas o pulsa **Configurar automáticamente** en Configuración → Revisión de código.
 - `mj new --no-project-memory` inicia la sesión sin memoria del proyecto: no se
   pone nada de la memoria del proyecto del espacio de trabajo en el contexto
   inicial del agente, y no se ofrece al harness ningún directorio de memoria en
@@ -500,7 +500,7 @@ mj new --workspace eval --bundle product --target builder \
   sesión deba ver solo su copia de trabajo y su prompt, como hace una ejecución
   de evaluación. Sin la opción, la sesión carga la memoria del proyecto del
   espacio de trabajo como antes. Consulta la
-  [memoria del proyecto](/es/workspaces-bundles/#what-the-agent-sees).
+  [memoria del proyecto](/es/workspaces-bundles/#qué-ve-el-agente).
 - `mj new --no-github-events` impide que el observador de GitHub registre la sesión
   como destino de entrega. Sus subagentes heredan la opción. Este es el único
   efecto de la opción. `[github.watch] enabled` controla la producción de eventos de GitHub con independencia de `[jev]`.
@@ -570,7 +570,7 @@ mj new --workspace eval --bundle product --target builder \
   `secrets.toml`. Las sesiones nuevas recogen un cambio automáticamente;
   aplícalo a una sesión en ejecución con `mj restart` o a una detenida con
   `mj resume`. Un servidor debe estar instalado en el destino de la sesión.
-  Consulta los [servidores MCP](/es/profiles/#mcp-servers).
+  Consulta los [servidores MCP](/es/profiles/#servidores-mcp).
 - `mj ui` cambia lo que muestra un tablero abierto, como si hubieras pulsado las
   teclas, para que un agente al que pidas «maximiza el panel Perfiles» o
   «desactiva la campana» pueda hacerlo por ti. `pane` establece el tamaño de un

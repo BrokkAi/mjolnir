@@ -58,7 +58,7 @@ Um script não precisa do dashboard. `mj workspaces list` exibe os espaços de
 trabalho, e `mj workspaces create <name>` cria um — ou seleciona aquele que já
 tem o nome, portanto é seguro executá-lo antes de cada sessão. Os dois são
 clientes simples de `GET` e `POST /api/v1/workspaces`; consulte a
-[referência da API HTTP](/pt-br/api-reference/#list-workspaces).
+[referência da API HTTP](/pt-br/api-reference/#listar-espaços-de-trabalho).
 
 O `mj new` usa o espaço de trabalho do diretório do projeto ou o único espaço de
 trabalho quando nenhum é indicado. Uma instância nova não tem nenhum; crie um
@@ -364,7 +364,7 @@ por documento Markdown, com frontmatter para `name`, `description` e
 `metadata.type`. Adicione em `MEMORY.md` uma linha que aponte para cada arquivo.
 Atualize uma nota existente em vez de duplicá-la e exclua as notas que estiverem
 erradas. O Claude Code mantém as convenções nativas de memória dele. Consulte
-[Limitações dos harness](/pt-br/profiles/#harness-limitations).
+[Limitações dos harness](/pt-br/profiles/#limitações-dos-harness).
 
 Uma sessão pode começar sem nada disso. `mj new --no-project-memory` (ou
 `"no_project_memory": true` na API de criação de sessões) não adiciona nenhum

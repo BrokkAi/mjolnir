@@ -14,13 +14,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // UsageControl is a control of the usage dialog.
@@ -141,7 +141,7 @@ func (d *SessionUsageDialog) filterOptions(control UsageControl) []string {
 	default:
 		panic("usage filter control")
 	}
-	return append([]string{"All"}, choices...)
+	return append([]string{l10n.Tc("usage filter", "All")}, choices...)
 }
 
 // filterValue is the committed choice of a usage filter; nil for All.
@@ -228,7 +228,7 @@ func (d *DashboardState) ApplySessionUsageResult(generation uint64, report core.
 		return
 	}
 	if err != nil {
-		d.SetFailureNotice(fmt.Sprintf("Usage Dashboard: %s", err))
+		d.SetFailureNotice(l10n.F("Usage Dashboard: %s", err))
 	}
 	dialog, ok := d.mode.(ModeSessionUsageReport)
 	if !ok {
@@ -853,13 +853,13 @@ func tableLine(table *sessionTable, row tableRow) chat.Line {
 // tableHeader is the sessions table's pinned header row.
 func tableHeader(table *sessionTable) chat.Line {
 	return tableLine(table, tableRow{
-		name:      "Session / Model",
+		name:      l10n.T("Session / Model"),
 		nameStyle: chat.Muted(),
 		restStyle: chat.Muted(),
-		profile:   "Profile",
-		est:       "Est $",
-		tokens:    "Tokens",
-		coverage:  "Coverage",
+		profile:   l10n.T("Profile"),
+		est:       l10n.T("Est $"),
+		tokens:    l10n.T("Tokens"),
+		coverage:  l10n.T("Coverage"),
 	})
 }
 
@@ -1034,11 +1034,21 @@ func rustF64Min(a, b float64) float64 {
 	return math.Min(a, b)
 }
 
+// paceUrgency is how much a forecast needs attention: it orders the collapsed
+// Weekly Pace summary, and a dry forecast draws as a warning.
+type paceUrgency uint8
+
+const (
+	paceUrgencyDry paceUrgency = iota
+	paceUrgencyTight
+	paceUrgencyCalm
+)
+
 // forecast says how the week ends at this pace for the accounts' pooled
-// balances, each refilled at its own reset.
-func forecast(pace uint64, projections []usageForecastAccount, now int64) string {
+// balances, each refilled at its own reset, and how urgent that is.
+func forecast(pace uint64, projections []usageForecastAccount, now int64) (string, paceUrgency) {
 	if pace == 0 {
-		return "idle"
+		return l10n.Tc("pace forecast", "idle"), paceUrgencyCalm
 	}
 	if len(projections) > 0 {
 		totalWeight := 0.0
@@ -1099,11 +1109,11 @@ func forecast(pace uint64, projections []usageForecastAccount, now int64) string
 						minutes := usageF64ToU64(math.Ceil((t - float64(now)) / 60.0))
 						switch {
 						case minutes == 0:
-							return "dry now"
+							return l10n.T("dry now"), paceUrgencyDry
 						case minutes >= 1440:
-							return fmt.Sprintf("dry in %dd %dh", minutes/1440, minutes%1440/60)
+							return l10n.F("dry in %dd %dh", minutes/1440, minutes%1440/60), paceUrgencyDry
 						}
-						return fmt.Sprintf("dry in %dh %dm", minutes/60, minutes%60)
+						return l10n.F("dry in %dh %dm", minutes/60, minutes%60), paceUrgencyDry
 					}
 					depletion := math.Inf(1)
 					for _, account := range accounts {
@@ -1131,22 +1141,22 @@ func forecast(pace uint64, projections []usageForecastAccount, now int64) string
 			unused := min(usageF64ToU64(math.Round(actualUnused)), usageF64ToU64(math.Round(tank)))
 			switch {
 			case pace > 105:
-				return "tight · safe 7d"
+				return l10n.T("tight · safe 7d"), paceUrgencyTight
 			case unused >= 20 || (pace < 80 && unused > 0):
-				return fmt.Sprintf("slack · ~%d%% unused", unused)
+				return l10n.F("slack · ~%d%% unused", unused), paceUrgencyCalm
 			}
-			return "on pace · safe"
+			return l10n.T("on pace · safe"), paceUrgencyCalm
 		}
 	}
 	switch {
 	case pace < 80:
-		return fmt.Sprintf("slack · ~%d%% unused", 100-pace)
+		return l10n.F("slack · ~%d%% unused", 100-pace), paceUrgencyCalm
 	case pace <= 105:
-		return "on pace · safe"
+		return l10n.T("on pace · safe"), paceUrgencyCalm
 	case len(projections) == 0:
-		return "over pace"
+		return l10n.T("over pace"), paceUrgencyTight
 	}
-	return "tight · safe 7d"
+	return l10n.T("tight · safe 7d"), paceUrgencyTight
 }
 
 // meridian is a pace gauge width cells wide whose middle is 100%, filled up
@@ -1208,11 +1218,23 @@ func isWeeklyProjection(projection *core.ProfileQuotaProjection) bool {
 // providerRows is the Weekly Pace section: its lines, the provider index
 // of each line (nil for a heading or a role), and the provider keys.
 func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, width int) ([]chat.Line, []*int, []*string) {
+	// A provider is keyed by its name, which the dialog stores to remember
+	// which rows are expanded; the keys Mjolnir makes up are English, and
+	// names holds how they read.
+	names := map[string]string{}
+	shown := func(key string) string {
+		if name, ok := names[key]; ok {
+			return name
+		}
+		return key
+	}
 	label := func(id string) string {
 		if name, ok := report.ProfileProviders[id]; ok {
 			return name
 		}
-		return id + " (unconfigured)"
+		key := id + " (unconfigured)"
+		names[key] = l10n.F("%s (unconfigured)", id)
+		return key
 	}
 	providers := map[string]*usageProvider{}
 	entry := func(name string) *usageProvider {
@@ -1235,7 +1257,9 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 	}
 	keyOf := func(profile *string) string {
 		if profile == nil {
-			return "Unattributed profile"
+			const key = "Unattributed profile"
+			names[key] = l10n.T(key)
+			return key
 		}
 		return label(*profile)
 	}
@@ -1275,7 +1299,7 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 				role.subTokens = core.SaturatingAddUint64(role.subTokens, tokens)
 			}
 			role.tokens = core.SaturatingAddUint64(role.tokens, tokens)
-			name := "Unknown model"
+			name := l10n.T("Unknown model")
 			if model.Model != nil {
 				name = *model.Model
 			}
@@ -1306,17 +1330,29 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 	case 17:
 		scale = "0%    100%  200%+"
 	}
+	// Pace, Tank and Est $ are as wide as the widest of their heading and
+	// their values, so a longer heading moves the columns instead of
+	// pushing its row out of line.
+	paceHeading, tankHeading, estHeading := l10n.T("Pace"), l10n.T("Tank"), l10n.T("Est $")
+	paceWidth := max(6, cellWidth(paceHeading), cellWidth(l10n.T("payg")))
+	tankWidth := max(9, cellWidth(tankHeading), cellWidth(l10n.F("%.0f%% left", 100.0)))
+	estWidth := max(8, cellWidth(estHeading))
 	lines := []chat.Line{chat.StyledLine(
-		fmt.Sprintf("%-26s%s   Pace      Tank    Est $   Forecast / Models", "▾ Weekly Pace", scale),
+		tableCell("▾ "+l10n.T("Weekly Pace"), 26, false, TruncatePlain)+scale+
+			" "+tableCell(paceHeading, paceWidth, true, TruncatePlain)+
+			" "+tableCell(tankHeading, tankWidth, true, TruncatePlain)+
+			" "+tableCell(estHeading, estWidth, true, TruncatePlain)+
+			"   "+l10n.T("Forecast / Models"),
 		chat.Muted(),
 	)}
 	heading := 0
 	rowMap := []*int{&heading}
 	keys := []*string{nil}
 	type paceForecast struct {
-		name  string
-		note  string
-		style chat.Style
+		name    string
+		note    string
+		urgency paceUrgency
+		style   chat.Style
 	}
 	var forecasts []paceForecast
 	for _, name := range slices.Sorted(maps.Keys(providers)) {
@@ -1381,7 +1417,7 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 			for _, entry := range weekly {
 				left += float64(float64(entry.projection.RemainingPercent) * entry.weight)
 			}
-			tank = fmt.Sprintf("%.0f%% left", left/weight)
+			tank = l10n.F("%.0f%% left", left/weight)
 		case len(provider.quota) == 0:
 			tank = "∞"
 		default:
@@ -1397,14 +1433,14 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 			live = append(live, usageForecastAccount{left: float64(entry.projection.RemainingPercent), reset: reset, weight: entry.weight})
 		}
 		billed := len(provider.quota) == 0 && len(weekly) == 0
-		var note string
+		note, urgency := "", paceUrgencyCalm
 		switch {
 		case pct != nil:
-			note = forecast(*pct, live, now)
+			note, urgency = forecast(*pct, live, now)
 		case billed:
-			note = "usage-billed"
+			note = l10n.T("usage-billed")
 		default:
-			note = "unmeasured"
+			note = l10n.T("unmeasured")
 		}
 		gauge := meridian(pct, gaugeWidth, false)
 		_, expanded := dialog.expandedProviders[name]
@@ -1426,7 +1462,7 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 			}
 			paceText = fmt.Sprintf("%s%d%%", approximate, *pct)
 		case billed:
-			paceText = "payg"
+			paceText = l10n.T("payg")
 		default:
 			paceText = "?"
 		}
@@ -1448,18 +1484,19 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 		// exhaustion is a warning below the error band and an error inside
 		// it.
 		noteStyle := chat.Actionable()
-		if strings.HasPrefix(note, "dry") {
+		if urgency == paceUrgencyDry {
 			noteColor := palette.Warning
 			if pct != nil && *pct > 130 {
 				noteColor = palette.Error
 			}
 			noteStyle = chat.Style{}.Foreground(noteColor)
 		}
-		forecasts = append(forecasts, paceForecast{name, note, noteStyle})
+		forecasts = append(forecasts, paceForecast{shown(name), note, urgency, noteStyle})
 		lines = append(lines, chat.LineFrom(
-			chat.StyledSpan(fmt.Sprintf("%c %-23s ", arrow, truncateToCells(name, 23, TruncatePlain)), chat.Actionable()),
+			chat.StyledSpan(fmt.Sprintf("%c %s ", arrow, tableCell(shown(name), 23, false, TruncatePlain)), chat.Actionable()),
 			chat.StyledSpan(gauge, chat.Style{}.Foreground(color)),
-			chat.StyledSpan(fmt.Sprintf(" %6s %9s %8s  ", paceText, tank, amount), chat.Actionable()),
+			chat.StyledSpan(" "+usageRightAligned(paceText, paceWidth)+" "+usageRightAligned(tank, tankWidth)+
+				" "+usageRightAligned(amount, estWidth)+"  ", chat.Actionable()),
 			chat.StyledSpan(note, noteStyle),
 		))
 		providerIndex := index
@@ -1498,7 +1535,9 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 		}
 		if !slices.ContainsFunc(subValues, func(value uint64) bool { return value != 0 }) && pctOrZero > 0 {
 			lines = append(lines, chat.StyledLine(
-				fmt.Sprintf("  └─ %-20s %s %5d%% 100%% share", "External / untracked", meridian(pct, gaugeWidth, true), pctOrZero),
+				fmt.Sprintf("  └─ %s %s %5d%% %s",
+					tableCell(l10n.T("External / untracked"), 20, false, TruncatePlain),
+					meridian(pct, gaugeWidth, true), pctOrZero, l10n.F("%3d%% share", 100)),
 				chat.Muted(),
 			))
 			rowMap = append(rowMap, nil)
@@ -1511,7 +1550,7 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 		}
 		unknownPace := "?"
 		if billed {
-			unknownPace = "payg"
+			unknownPace = l10n.T("payg")
 		}
 		for i, role := range roles {
 			data := provider.roles[role]
@@ -1532,7 +1571,7 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 			}
 			extra := ""
 			if data.unreported > 0 {
-				extra = fmt.Sprintf(" · %d unreported", data.unreported)
+				extra = " · " + l10n.Count(data.unreported, "%d unreported", "%d unreported", data.unreported)
 			}
 			branch := "├─"
 			if i+1 == len(roles) {
@@ -1543,19 +1582,19 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 				roleCost = core.CostUsdTicks{Unknown: true}
 			}
 			var rolePace *uint64
-			paceCell := fmt.Sprintf("%6s", unknownPace)
+			paceCell := usageRightAligned(unknownPace, 6)
 			if paces != nil {
 				value := paces[i]
 				rolePace = &value
 				paceCell = fmt.Sprintf("%5d%%", value)
 			}
 			lines = append(lines, chat.StyledLine(
-				fmt.Sprintf("  %s %-20s %s %s %3d%% share %8s  %s%s",
+				fmt.Sprintf("  %s %s %s %s %s %8s  %s%s",
 					branch,
-					truncateToCells(role.Label(), 20, TruncatePlain),
+					tableCell(role.Label(), 20, false, TruncatePlain),
 					meridian(rolePace, gaugeWidth, true),
 					paceCell,
-					shares[i],
+					l10n.F("%3d%% share", shares[i]),
 					dollars(roleCost, data.unreported > 0),
 					strings.Join(names, ", "),
 					extra,
@@ -1566,27 +1605,18 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 		}
 	}
 	if !dialog.paceExpanded {
-		rank := func(note string) uint8 {
-			switch {
-			case strings.HasPrefix(note, "dry"):
-				return 0
-			case note == "over pace" || strings.HasPrefix(note, "tight"):
-				return 1
-			}
-			return 2
-		}
 		slices.SortStableFunc(forecasts, func(a, b paceForecast) int {
-			return cmp.Or(cmp.Compare(rank(a.note), rank(b.note)), strings.Compare(a.name, b.name))
+			return cmp.Or(cmp.Compare(a.urgency, b.urgency), strings.Compare(a.name, b.name))
 		})
 		type styledText struct {
 			text  string
 			style chat.Style
 		}
-		parts := []styledText{{"▸ Weekly Pace · ", chat.Actionable()}}
+		parts := []styledText{{"▸ " + l10n.T("Weekly Pace") + " · ", chat.Actionable()}}
 		if len(forecasts) == 0 {
-			parts = append(parts, styledText{"Forecast: none", chat.Muted()})
+			parts = append(parts, styledText{l10n.T("Forecast: none"), chat.Muted()})
 		} else {
-			parts = append(parts, styledText{"Forecast: ", chat.Muted()})
+			parts = append(parts, styledText{l10n.T("Forecast: "), chat.Muted()})
 			for i, entry := range forecasts {
 				if i > 0 {
 					parts = append(parts, styledText{", ", chat.Muted()})
@@ -1604,6 +1634,68 @@ func providerRows(dialog *SessionUsageDialog, report *core.SessionUsageReport, w
 		return []chat.Line{chat.LineFrom(spans...)}, []*int{&heading}, []*string{nil}
 	}
 	return lines, rowMap, keys
+}
+
+// usageRightAligned is text padded on the left to width cells; text wider
+// than that is left whole.
+func usageRightAligned(text string, width int) string {
+	return strings.Repeat(" ", max(width-cellWidth(text), 0)) + text
+}
+
+// usageWeekday is a weekday's abbreviated name, as a date shows it.
+func usageWeekday(day time.Weekday) string {
+	switch day {
+	case time.Monday:
+		return l10n.Tc("weekday abbreviation", "Mon")
+	case time.Tuesday:
+		return l10n.Tc("weekday abbreviation", "Tue")
+	case time.Wednesday:
+		return l10n.Tc("weekday abbreviation", "Wed")
+	case time.Thursday:
+		return l10n.Tc("weekday abbreviation", "Thu")
+	case time.Friday:
+		return l10n.Tc("weekday abbreviation", "Fri")
+	case time.Saturday:
+		return l10n.Tc("weekday abbreviation", "Sat")
+	default:
+		return l10n.Tc("weekday abbreviation", "Sun")
+	}
+}
+
+// usageMonth is a month's abbreviated name, as a date shows it.
+func usageMonth(month time.Month) string {
+	switch month {
+	case time.January:
+		return l10n.Tc("month abbreviation", "Jan")
+	case time.February:
+		return l10n.Tc("month abbreviation", "Feb")
+	case time.March:
+		return l10n.Tc("month abbreviation", "Mar")
+	case time.April:
+		return l10n.Tc("month abbreviation", "Apr")
+	case time.May:
+		return l10n.Tc("month abbreviation", "May")
+	case time.June:
+		return l10n.Tc("month abbreviation", "Jun")
+	case time.July:
+		return l10n.Tc("month abbreviation", "Jul")
+	case time.August:
+		return l10n.Tc("month abbreviation", "Aug")
+	case time.September:
+		return l10n.Tc("month abbreviation", "Sep")
+	case time.October:
+		return l10n.Tc("month abbreviation", "Oct")
+	case time.November:
+		return l10n.Tc("month abbreviation", "Nov")
+	default:
+		return l10n.Tc("month abbreviation", "Dec")
+	}
+}
+
+// usageHourStart is when a selected hour starts, as `Mon Jan 2 15:04` in
+// English.
+func usageHourStart(at time.Time) string {
+	return l10n.F("%[1]s %[2]s %[3]d %[4]s", usageWeekday(at.Weekday()), usageMonth(at.Month()), at.Day(), at.Format("15:04"))
 }
 
 // usageBoolKey orders false before true, as Rust's bool does.
@@ -1631,7 +1723,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 	inner := chat.RectInner(popup, chat.Margin{Horizontal: 1, Vertical: 1})
 	form := &dialog.form
 	form.BeginFrame()
-	title := dismissibleModalTitle(&form.Form, popup, "Usage Dashboard", chat.Title(true), true)
+	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Usage Dashboard"), chat.Title(true), true)
 	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
 	if inner.Dy() < 9 {
 		form.EndFrame(UsageControlClose)
@@ -1673,8 +1765,8 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 		y       int
 		width   int
 	}{
-		{UsageControlProvider, "Provider", inner.Min.X, inner.Min.Y, providerWidth},
-		{UsageControlProfile, "Profile", inner.Min.X + profileOffset, profileY, inner.Dx() - profileOffset},
+		{UsageControlProvider, l10n.T("Provider"), inner.Min.X, inner.Min.Y, providerWidth},
+		{UsageControlProfile, l10n.T("Profile"), inner.Min.X + profileOffset, profileY, inner.Dx() - profileOffset},
 	} {
 		expanded := dialog.combo.IsOpen(filter.control)
 		options := dialog.filterOptions(filter.control)
@@ -1688,7 +1780,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 			Selected: selected,
 			Expanded: expanded,
 		})
-		labelWidth := min(len(filter.label)+1, filter.width)
+		labelWidth := min(cellWidth(filter.label)+1, filter.width)
 		frame.RenderWidget(chat.NewParagraph(chat.RawText(filter.label)), uv.Rect(filter.x, filter.y, labelWidth, 1))
 		trailing := 1
 		if stacked {
@@ -1700,7 +1792,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 			min(max(filter.width-labelWidth-trailing, 0), 40),
 			1,
 		)
-		shown := "All"
+		shown := l10n.Tc("usage filter", "All")
 		if value != nil {
 			shown = *value
 		}
@@ -1709,23 +1801,23 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 	chat.CheckboxRender(
 		frame,
 		uv.Rect(inner.Min.X, inner.Min.Y+usageCheckboxRow(compact, stacked), inner.Dx(), 1),
-		"Include suspended sessions",
+		l10n.T("Include suspended sessions"),
 		dialog.query.IncludeSuspended,
 		true,
 		&form.Form,
 		UsageControlSuspended,
 	)
-	window := "last 24 clock hours"
+	window := l10n.T("last 24 clock hours")
 	switch hours := dialog.query.HourStartsMs; {
 	case hours == nil:
 	case len(*hours) == 0:
-		window = "last 24 clock hours"
+		window = l10n.T("last 24 clock hours")
 	case len(*hours) > 1:
-		window = fmt.Sprintf("%d hours selected", len(*hours))
+		window = l10n.Count(len(*hours), "%d hour selected", "%d hours selected", len(*hours))
 	default:
 		ms := (*hours)[0]
 		zone := func(ms int64) time.Time { return time.UnixMilli(ms).In(displayZone()) }
-		window = fmt.Sprintf("%s–%s", core.FormatDisplayTime(zone(ms), "Mon Jan 2 15:04"), zone(ms+core.HourMs).Format("15:04"))
+		window = fmt.Sprintf("%s–%s", usageHourStart(zone(ms)), zone(ms+core.HourMs).Format("15:04"))
 	}
 	// A short terminal keeps the rows and drops the graph.
 	barRows := 2
@@ -1754,8 +1846,8 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 	}
 	rowGap := ifCompact(2, 3)
 	hints := []string{
-		"Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Enter all",
-		"Sub-agents included · profile filters turns · + partial · ░ unpriced · base rates",
+		l10n.T("Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Enter all"),
+		l10n.T("Sub-agents included · profile filters turns · + partial · ░ unpriced · base rates"),
 	}
 	shownHints := hints[ifCompact(1, 0):]
 	footerHeight := len(shownHints) + 1
@@ -1782,7 +1874,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 	renderHourChart(frame, uv.Rect(inner.Min.X, chartY, inner.Dx(), barRows+2), dialog, barRows, form)
 	if changesHeight > 0 {
 		frame.RenderWidget(
-			chat.NewParagraph(chat.RawText("Role changes on timeline")).WithStyle(chat.Title(false)),
+			chat.NewParagraph(chat.RawText(l10n.T("Role changes on timeline"))).WithStyle(chat.Title(false)),
 			uv.Rect(inner.Min.X, changesY, inner.Dx(), 1),
 		)
 		lines := make([]chat.Line, 0, len(changes))
@@ -1827,10 +1919,10 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 	rowsArea := uv.Rect(inner.Min.X, rowsY, inner.Dx(), max(inner.Max.Y-(rowsY+footerHeight), 0))
 	switch {
 	case dialog.report == nil:
-		frame.RenderWidget(chat.NewParagraph(chat.RawText("Loading usage…")).WithStyle(chat.Muted()), rowsArea)
+		frame.RenderWidget(chat.NewParagraph(chat.RawText(l10n.T("Loading usage…"))).WithStyle(chat.Muted()), rowsArea)
 	case dialog.report.Error != nil:
 		frame.RenderWidget(
-			chat.NewParagraph(chat.RawText(fmt.Sprintf("Usage load failed: %s\nUse Refresh to retry.", *dialog.report.Error))).
+			chat.NewParagraph(chat.RawText(l10n.F("Usage load failed: %s\nUse Refresh to retry.", *dialog.report.Error))).
 				WithWrap(chat.Wrap{Trim: false}).
 				WithStyle(chat.Muted()),
 			rowsArea,
@@ -1845,12 +1937,12 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 			}
 		}
 		frame.RenderWidget(
-			chat.NewParagraph(chat.RawText(fmt.Sprintf("Total %s · %s · estimated API USD", dollars(report.CostUsdTicks, partial), window))),
+			chat.NewParagraph(chat.RawText(l10n.F("Total %s · %s · estimated API USD", dollars(report.CostUsdTicks, partial), window))),
 			uv.Rect(inner.Min.X, totalY, inner.Dx(), 1),
 		)
 		if len(report.Sessions) == 0 {
 			frame.RenderWidget(
-				chat.NewParagraph(chat.RawText("No sessions match these filters.")).WithStyle(chat.Muted()),
+				chat.NewParagraph(chat.RawText(l10n.T("No sessions match these filters."))).WithStyle(chat.Muted()),
 				rowsArea,
 			)
 			break
@@ -1882,7 +1974,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 		}
 		for index := range report.Sessions {
 			session := &report.Sessions[index]
-			coverage := fmt.Sprintf("%d sub · %d/%d",
+			coverage := l10n.F("%d sub · %d/%d",
 				session.SubagentCount,
 				session.Coverage.FullTurnReports,
 				session.Coverage.RecordedTurns)
@@ -1902,17 +1994,17 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 				title += fmt.Sprintf(" [%s]", session.Profile)
 			}
 			if session.Suspended {
-				title += " [suspended]"
+				title += " " + l10n.T("[suspended]")
 			}
 			if table.coverage == nil {
 				title += " · " + coverage
 			}
+			// The title carries the suspended marker at its end; when
+			// truncation cut it off, the coverage column keeps it visible.
+			cut := cellWidth(title) > table.session
 			title = tableCell(title, table.session, false, TruncatePlain)
-			// The title carries the suspended marker; when truncation cut it
-			// off, the coverage column keeps it visible.
-			if session.Suspended && table.coverage != nil &&
-				!strings.HasSuffix(strings.TrimRightFunc(title, unicode.IsSpace), "[suspended]") {
-				coverage += " · susp"
+			if session.Suspended && table.coverage != nil && cut {
+				coverage += " · " + l10n.T("susp")
 			}
 			pushRow(tableLine(&table, tableRow{
 				name:      title,
@@ -1931,7 +2023,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 				if modelIndex+1 == len(session.Models) {
 					branch = "  └─ "
 				}
-				name := "Unknown model"
+				name := l10n.T("Unknown model")
 				if model.Model != nil {
 					name = *model.Model
 				}
@@ -1941,11 +2033,11 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 				}
 				unreported := ""
 				if model.UnreportedTurns > 0 {
-					unreported = fmt.Sprintf("%d unreported", model.UnreportedTurns)
+					unreported = l10n.Count(model.UnreportedTurns, "%d unreported", "%d unreported", model.UnreportedTurns)
 				}
 				name = branch + name
 				if table.tokens == nil && tokens != "—" {
-					name += fmt.Sprintf(" · %s tok", tokens)
+					name += " · " + l10n.F("%s tok", tokens)
 				}
 				if table.coverage == nil && unreported != "" {
 					name += " · " + unreported
@@ -1991,8 +2083,8 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 		frame,
 		uv.Rect(inner.Min.X, inner.Max.Y-1, inner.Dx(), 1),
 		[]chat.ButtonSpec[UsageControl]{
-			{ID: UsageControlRefresh, Label: "Refresh", Enabled: true},
-			{ID: UsageControlClose, Label: "Close", Enabled: true},
+			{ID: UsageControlRefresh, Label: l10n.T("Refresh"), Enabled: true},
+			{ID: UsageControlClose, Label: l10n.T("Close"), Enabled: true},
 		},
 	)
 	// Draw the open menu last, including over the other field when stacked.

@@ -15,12 +15,12 @@ import {
   type SubagentPolicy,
   type SessionResourceAllocation,
 } from '../../api/types';
-import { activeLocale, t, tc, tf, tn } from '../../l10n';
+import { t, tc, tf, tn } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { RawConversionPreview, formatBytes } from '../resume/RawConversionPreview';
-import { GIB, formatGiB, parseGiB } from '../gib';
+import { GIB, displayGiB, formatGiB, parseGiB } from '../gib';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
 export type MoveViewProps = { workspaceId: string; sessionId: string };
@@ -29,14 +29,6 @@ const MIN_CPUS = 2;
 const MIN_MEMORY = 4 * GIB;
 
 type SubagentMode = 'native' | 'mjolnir' | 'none';
-
-/** A GiB amount for reading, with the active language's decimal mark; inputs keep `formatGiB`. */
-function displayGiB(bytes: number): string {
-  return Number(formatGiB(bytes)).toLocaleString(activeLocale(), {
-    maximumFractionDigits: 4,
-    useGrouping: false,
-  });
-}
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

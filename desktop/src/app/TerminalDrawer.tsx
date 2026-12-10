@@ -2,7 +2,9 @@ import { useEffect, useRef } from 'react';
 import { SquareTerminal, Trash2, X } from 'lucide-react';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { noteFrameActivity } from '@/features/notifications/operatorPresence';
+import { t, tf } from '@/l10n';
 import { bridge } from './bridge';
+import { shortcutKeys } from './Chrome';
 import { projectOf } from './model';
 import { useDesktop } from './store';
 import { IconButton } from './ui';
@@ -87,7 +89,7 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
   const hasShell = sessionId !== null && terminals.includes(sessionId);
   return (
     <section
-      aria-label="Terminal"
+      aria-label={t('Terminal')}
       aria-hidden={!visible}
       className={visible ? 'flex shrink-0 flex-col border-t border-line bg-bg' : 'hidden'}
       ref={node => {
@@ -115,29 +117,29 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
       />
       <header className="flex h-8 shrink-0 items-center gap-2 border-b border-line bg-surface px-3 text-[12px]">
         <SquareTerminal size={13} className="text-muted" aria-hidden />
-        <span className="font-medium">Terminal</span>
+        <span className="font-medium">{t('Terminal')}</span>
         {session && (
           <span className="min-w-0 truncate text-muted">
-            {session.title || session.id} · {projectOf(session)} on {session.target_id}
+            {tf('%s · %s on %s', session.title || session.id, projectOf(session), session.target_id)}
           </span>
         )}
         <span className="ml-auto flex items-center gap-1">
           {hasShell && (
             <IconButton
-              title="End this shell"
+              title={t('End this shell')}
               onClick={() => sessionId && frames.current.get(sessionId)?.contentWindow?.postMessage({ source: 'mj-desktop', command: 'end' }, window.location.origin)}
             >
               <Trash2 size={14} />
             </IconButton>
           )}
-          <IconButton title="Hide the terminal (Ctrl `)" onClick={() => set({ terminalOpen: false })}><X size={14} /></IconButton>
+          <IconButton title={tf('Hide the terminal (%s)', shortcutKeys('toggle-terminal'))} onClick={() => set({ terminalOpen: false })}><X size={14} /></IconButton>
         </span>
       </header>
       <div className="relative min-h-0 flex-1">
         {terminals.map(id => (
           <iframe
             key={id}
-            title={`Terminal for ${rows[id]?.title || id}`}
+            title={tf('Terminal for %s', rows[id]?.title || id)}
             src={`/terminal.html#${encodeURIComponent(id)}`}
             ref={node => {
               if (node) frames.current.set(id, node);
@@ -149,13 +151,14 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
         {!hasShell && (
           <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-muted">
             {!sessionId ? (
-              <p>Select a session to open a shell in its working directory.</p>
+              <p>{t('Select a session to open a shell in its working directory.')}</p>
             ) : live ? (
-              <p>Starting a shell…</p>
+              <p>{t('Starting a shell…')}</p>
             ) : (
               <p>
-                This session is not running, so there is nowhere to open a shell.
-                {session?.lifecycle === 'suspended' ? ' Resume it first.' : ''}
+                {session?.lifecycle === 'suspended'
+                  ? t('This session is not running, so there is nowhere to open a shell. Resume it first.')
+                  : t('This session is not running, so there is nowhere to open a shell.')}
               </p>
             )}
           </div>

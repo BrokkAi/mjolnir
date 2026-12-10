@@ -5,7 +5,6 @@
 package tui
 
 import (
-	"fmt"
 	"math"
 	"strings"
 
@@ -13,6 +12,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // WelcomeAction is a button of the first-run welcome.
@@ -27,7 +27,7 @@ const (
 type WelcomeDialog struct {
 	lines []string
 	// status is the discovery step in progress, nil once it is done.
-	status *string
+	status *l10n.Text
 	// agentsFound is nil until discovery has looked.
 	agentsFound *bool
 	scroll      int
@@ -43,7 +43,7 @@ func openWelcome(mode Mode) *WelcomeDialog {
 }
 
 func (d *DashboardState) BeginWelcome() {
-	status := "Finding your agents…"
+	status := l10n.Text("Finding your agents…")
 	d.pendingWelcome = &WelcomeDialog{
 		status: &status,
 		form:   chat.NewDialog[WelcomeAction](),
@@ -68,7 +68,7 @@ func (d *DashboardState) welcomeMut() *WelcomeDialog {
 
 func (d *DashboardState) WelcomeConfigured(lines []string, agentsFound bool) {
 	if dialog := d.welcomeMut(); dialog != nil {
-		status := "Checking prerequisites…"
+		status := l10n.Text("Checking prerequisites…")
 		dialog.lines = lines
 		dialog.agentsFound = &agentsFound
 		dialog.status = &status
@@ -162,20 +162,20 @@ func renderWelcome(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSta
 		lines = append(lines, chat.RawLine(line))
 	}
 	if dialog.status != nil {
-		lines = append(lines, chat.StyledLine(*dialog.status, chat.Muted()))
+		lines = append(lines, chat.StyledLine(dialog.status.T(), chat.Muted()))
 	}
 	if dialog.agentsFound != nil {
 		lines = append(lines, chat.RawLine(""))
 		if *dialog.agentsFound {
-			text := "Choose Create session from Commands to start."
+			text := l10n.T("Choose Create session from Commands to start.")
 			if key, ok := dashboard.FirstKeyLabel(CommandIdNewSessionWizard); ok {
-				text = fmt.Sprintf("Press %s to create a session.", key)
+				text = l10n.F("Press %s to create a session.", key)
 			}
 			lines = append(lines, chat.RawLine(text))
 		} else {
-			text := "Already have an account? Choose Continue and add it in Settings."
+			text := l10n.T("Already have an account? Choose Continue and add it in Settings.")
 			if key, ok := dashboard.FirstKeyLabel(CommandIdOpenConfig); ok {
-				text = fmt.Sprintf("Already have an account? Choose Continue and add it in Settings (%s).", key)
+				text = l10n.F("Already have an account? Choose Continue and add it in Settings (%s).", key)
 			}
 			lines = append(lines, chat.StyledLine(text, chat.Muted()))
 		}
@@ -187,7 +187,7 @@ func renderWelcome(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSta
 	inner := chat.RectInner(popup, chat.Margin{Horizontal: 1, Vertical: 1})
 	form := &dialog.form
 	form.BeginFrame()
-	title := dismissibleModalTitle(&form.Form, popup, " Welcome to Mjolnir ", chat.Title(true), true)
+	title := dismissibleModalTitle(&form.Form, popup, " "+l10n.T("Welcome to Mjolnir")+" ", chat.Title(true), true)
 	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
 	body := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), max(inner.Dy()-2, 0))
 	maxScroll := max(paragraph.LineCount(max(body.Dx(), 1))-body.Dy(), 0)
@@ -196,9 +196,9 @@ func renderWelcome(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSta
 	footer := uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), min(inner.Dy(), 1))
 	var actions []chat.ButtonSpec[WelcomeAction]
 	if dialog.agentsFound != nil && !*dialog.agentsFound {
-		actions = append(actions, chat.ButtonSpec[WelcomeAction]{ID: WelcomeActionManagedSetup, Label: "Set up a managed agent", Enabled: true})
+		actions = append(actions, chat.ButtonSpec[WelcomeAction]{ID: WelcomeActionManagedSetup, Label: l10n.T("Set up a managed agent"), Enabled: true})
 	}
-	actions = append(actions, chat.ButtonSpec[WelcomeAction]{ID: WelcomeActionContinue, Label: "Continue", Enabled: true})
+	actions = append(actions, chat.ButtonSpec[WelcomeAction]{ID: WelcomeActionContinue, Label: l10n.T("Continue"), Enabled: true})
 	form.RenderActions(frame, footer, actions)
 	form.EndFrame(WelcomeActionContinue)
 }

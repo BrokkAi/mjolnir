@@ -10,6 +10,7 @@ import { Check, ChevronLeft, ChevronRight, ChevronUp, Eye, ShieldAlert } from 'l
 import { useEffect, useId, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ElicitationRequest, ElicitationResponse, ViewerSession } from '../../api/types';
+import { t, tf, tn } from '../../l10n';
 import { MarkdownContent } from '../../components/MarkdownContent';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { elicitationSubmissionKey, useUiStore } from '../../stores/useUiStore';
@@ -82,7 +83,7 @@ export function ElicitationSheet({
   const busy = submission?.status === 'submitting';
   const sent = submission?.status === 'answered';
   const displayedError = actionError ?? (submission?.status === 'error' ? (submission.error ?? null) : null);
-  const displayedStatus = statusMessage ?? (busy ? 'Sending answer…' : sent ? 'Answer sent.' : null);
+  const displayedStatus = statusMessage ?? (busy ? t('Sending answer…') : sent ? t('Answer sent.') : null);
 
   const questions = useMemo(() => buildQuestions(request), [request]);
   const current = questions[draft.step];
@@ -123,7 +124,7 @@ export function ElicitationSheet({
     const stepErrors = validateQuestion(question, draft.values);
     if (Object.keys(stepErrors).length) {
       setErrors(stepErrors);
-      setStatusMessage('Answer the highlighted field before continuing.');
+      setStatusMessage(t('Answer the highlighted field before continuing.'));
       return false;
     }
     setErrors({});
@@ -138,7 +139,7 @@ export function ElicitationSheet({
     if (live?.status === 'submitting' || live?.status === 'answered') return;
     useUiStore.getState().setElicitationSubmission(session.id, request.id, { status: 'submitting' });
     setActionError(null);
-    setStatusMessage('Sending answer…');
+    setStatusMessage(t('Sending answer…'));
     try {
       await dispatchAction({
         action: 'respond-elicitation',
@@ -148,7 +149,7 @@ export function ElicitationSheet({
       });
       clearElicitationDraft(session.id, request.id);
       useUiStore.getState().setElicitationSubmission(session.id, request.id, { status: 'answered' });
-      setStatusMessage('Answer sent.');
+      setStatusMessage(t('Answer sent.'));
       onSubmitted();
     } catch (error) {
       const text = actionErrorText(error);
@@ -164,7 +165,7 @@ export function ElicitationSheet({
       setErrors(allErrors);
       const step = firstInvalidStep(request, draft.values);
       if (step != null) setDraft(state => ({ ...state, step }));
-      setStatusMessage('Answer the highlighted fields before submitting.');
+      setStatusMessage(t('Answer the highlighted fields before submitting.'));
       return;
     }
     await send(acceptResponse(request, draft.values));
@@ -192,16 +193,16 @@ export function ElicitationSheet({
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
           <span className="rounded-full border border-accent/40 bg-accent/15 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-accent">
-            {pendingIndex + 1} of {pendingTotal}
+            {tf('%d of %d', pendingIndex + 1, pendingTotal)}
           </span>
           {request.tool_permission && (
             <span className="rounded-full border border-warn/50 bg-warn/10 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-warn">
-              Permission
+              {t('Permission')}
             </span>
           )}
         </div>
         <h2 id={titleId} className="mt-1 break-words text-lg font-semibold leading-snug text-fg">
-          {request.title || 'Input needed'}
+          {request.title || t('Input needed')}
         </h2>
       </div>
       {variant === 'modal' ? (
@@ -211,7 +212,7 @@ export function ElicitationSheet({
           className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg border border-line bg-raised px-3 text-sm font-semibold text-fg hover:bg-surface"
         >
           <Eye className="size-4" aria-hidden />
-          Peek transcript
+          {t('Peek transcript')}
         </button>
       ) : (
         <button
@@ -220,7 +221,7 @@ export function ElicitationSheet({
           className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg border border-line bg-raised px-3 text-sm font-semibold text-fg hover:bg-surface"
         >
           <ChevronUp className="size-4" aria-hidden />
-          Expand
+          {t('Expand')}
         </button>
       )}
     </header>
@@ -228,16 +229,15 @@ export function ElicitationSheet({
 
   const permissionBanner = request.tool_permission ? (
     <section
-      aria-label="Tool permission request"
+      aria-label={t('Tool permission request')}
       className="rounded-xl border border-warn/50 bg-warn/10 p-3"
     >
       <div className="flex items-center gap-2 text-warn">
         <ShieldAlert className="size-4 shrink-0" aria-hidden />
-        <span className="text-sm font-semibold text-fg">Tool permission requested</span>
+        <span className="text-sm font-semibold text-fg">{t('Tool permission requested')}</span>
       </div>
       <p className="mt-1 text-[13px] leading-relaxed text-muted">
-        Approve runs this tool call. Skip refuses this one call and leaves the turn running. Deny stops
-        the turn.
+        {t('Approve runs this tool call. Skip refuses this one call and leaves the turn running. Deny stops the turn.')}
       </p>
       <div className="mt-2 flex flex-wrap gap-2">
         <button
@@ -246,7 +246,7 @@ export function ElicitationSheet({
           disabled={disabled}
           className="min-h-11 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg disabled:opacity-50"
         >
-          Approve
+          {t('Approve')}
         </button>
         <button
           type="button"
@@ -254,16 +254,16 @@ export function ElicitationSheet({
           disabled={disabled}
           className="min-h-11 rounded-lg border border-danger/50 bg-danger/10 px-4 text-sm font-semibold text-danger disabled:opacity-50"
         >
-          Deny
+          {t('Deny')}
         </button>
         <button
           type="button"
           onClick={() => void send({ action: 'decline' })}
           disabled={disabled || !offersSkip}
-          title={offersSkip ? undefined : 'This request offers no one-time rejection.'}
+          title={offersSkip ? undefined : t('This request offers no one-time rejection.')}
           className="min-h-11 rounded-lg border border-line bg-raised px-4 text-sm font-semibold text-fg disabled:opacity-50"
         >
-          Skip
+          {t('Skip')}
         </button>
       </div>
     </section>
@@ -279,7 +279,7 @@ export function ElicitationSheet({
         disabled={disabled}
         customChoiceTitle={
           current.role === 'alternative'
-            ? current.companion?.title || 'Other / Custom answer'
+            ? current.companion?.title || t('Other / Custom answer')
             : undefined
         }
         onShortcut={() => void submitAccept()}
@@ -298,7 +298,7 @@ export function ElicitationSheet({
         )}
     </div>
   ) : (
-    <p className="text-sm text-muted">This request has no fields. Approve it to continue.</p>
+    <p className="text-sm text-muted">{t('This request has no fields. Approve it to continue.')}</p>
   );
 
   const body = (
@@ -315,11 +315,11 @@ export function ElicitationSheet({
         {questions.length > 0 && (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line pt-3 text-[13px]">
             <span className="font-semibold text-fg">
-              Step {Math.min(draft.step + 1, questions.length)} of {questions.length}
+              {tf('Step %d of %d', Math.min(draft.step + 1, questions.length), questions.length)}
             </span>
             {unanswered > 0 && (
               <span className="text-muted">
-                {unanswered} unanswered
+                {tn(unanswered, '%d unanswered', '%d unanswered', unanswered)}
               </span>
             )}
           </div>
@@ -351,7 +351,7 @@ export function ElicitationSheet({
             className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-line bg-raised px-3 text-sm font-semibold text-fg disabled:opacity-40"
           >
             <ChevronLeft className="size-4" aria-hidden />
-            Back
+            {t('Back')}
           </button>
           {!isLast && (
             <button
@@ -360,7 +360,7 @@ export function ElicitationSheet({
               disabled={disabled}
               className="inline-flex min-h-11 items-center gap-1 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg disabled:opacity-50"
             >
-              Next
+              {t('Next')}
               <ChevronRight className="size-4" aria-hidden />
             </button>
           )}
@@ -372,7 +372,7 @@ export function ElicitationSheet({
               className="inline-flex min-h-11 items-center gap-1 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg disabled:opacity-50"
             >
               <Check className="size-4" aria-hidden />
-              Submit
+              {t('Submit')}
             </button>
           )}
           <div className="ms-auto flex flex-wrap items-center gap-2">
@@ -380,10 +380,10 @@ export function ElicitationSheet({
               type="button"
               onClick={() => void send({ action: 'decline' })}
               disabled={disabled || !offersSkip}
-              title={offersSkip ? 'Refuse this request once' : 'This request offers no one-time rejection.'}
+              title={offersSkip ? t('Refuse this request once') : t('This request offers no one-time rejection.')}
               className="min-h-11 rounded-lg border border-line bg-raised px-3 text-sm font-semibold text-fg disabled:opacity-40"
             >
-              Decline
+              {t('Decline')}
             </button>
             <button
               type="button"
@@ -391,7 +391,7 @@ export function ElicitationSheet({
               disabled={disabled}
               className="min-h-11 rounded-lg border border-line bg-raised px-3 text-sm font-semibold text-fg disabled:opacity-40"
             >
-              Cancel
+              {t('Cancel')}
             </button>
           </div>
         </div>
@@ -419,7 +419,7 @@ export function ElicitationSheet({
     <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center">
       <button
         type="button"
-        aria-label="Close elicitation"
+        aria-label={t('Close elicitation')}
         onClick={onPeek}
         className="absolute inset-0 bg-black/60"
       />

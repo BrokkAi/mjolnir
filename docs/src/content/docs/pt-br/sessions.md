@@ -51,7 +51,7 @@ Uma sessão que está trabalhando, iniciando, sendo suspensa ou que já foi lida
 
 Cada aba de espaço de trabalho traz o símbolo mais urgente entre as próprias sessões e quantas delas estão sinalizadas, como em `Default !2`. Uma aba sem nada sinalizado não traz nenhum indicador. Um título de projeto recolhido e um painel Sessões minimizado trazem o mesmo indicador.
 
-`prefix+o` abre a próxima sessão que precisa de você, nessa ordem, e troca de espaço de trabalho quando a próxima está em outra aba. `prefix+a` marca todas as sessões como lidas, o que limpa apenas o motivo `✓`; perguntas, falhas e sessões inacessíveis continuam sinalizadas. Consulte [Sessões que precisam de você](/pt-br/terminal-surface/#sessions-that-need-you).
+`prefix+o` abre a próxima sessão que precisa de você, nessa ordem, e troca de espaço de trabalho quando a próxima está em outra aba. `prefix+a` marca todas as sessões como lidas, o que limpa apenas o motivo `✓`; perguntas, falhas e sessões inacessíveis continuam sinalizadas. Consulte [Sessões que precisam de você](/pt-br/terminal-surface/#sessões-que-precisam-de-você).
 
 Uma sessão parada cuja falha precisa de você permanece em Sessões até que você a retome, dispense a notificação ou a destrua. `prefix+o` seleciona a linha dela. Enter a retoma, e `.` abre as ações dela, que incluem **Dispensar a notificação** e **Destruir a sessão**.
 
@@ -396,7 +396,7 @@ assim que o daemon assume a sessão; `mj wait` fica bloqueado enquanto a retomad
 é executada e informa o motivo se ela falhar. Depois disso,
 `mj set-config`, `mj prompt` e `mj message` funcionam como em qualquer sessão ativa. A mesma
 operação é `POST /api/v1/sessions/{id}/resume` na
-[API HTTP](/pt-br/api-reference/#resume-a-suspended-session).
+[API HTTP](/pt-br/api-reference/#retomar-uma-sessão-suspensa).
 
 Para testar a recuperação nativa de uma sessão selecionada, use **Reiniciar o
 agente** na paleta de comandos do terminal ou suspenda e retome essa sessão com
@@ -575,7 +575,7 @@ da CLI do DSH e as sessões do Antigravity IDE não podem ser importados. As
 importações do Muse mantêm os IDs de sessão nativos e permitem realocar o espaço
 de trabalho. O Muse aceita uma única raiz de espaço de trabalho.
 
-A visualização Importação e o `mj import` leem o diretório home de cada perfil ativado. Uma sessão executada pelo Mjolnir grava o histórico nativo no próprio diretório home preparado, nesta máquina como em qualquer outro destino, por isso ela nunca aparece na visualização Importação, e o comando de retomada do próprio harness, como `codex resume` ou `claude --resume`, também não a lista. Encontre-a na aba **Mjolnir** ou **Arquivadas**. Consulte [Histórico de sessões nativas](/pt-br/profiles/#native-session-history).
+A visualização Importação e o `mj import` leem o diretório home de cada perfil ativado. Uma sessão executada pelo Mjolnir grava o histórico nativo no próprio diretório home preparado, nesta máquina como em qualquer outro destino, por isso ela nunca aparece na visualização Importação, e o comando de retomada do próprio harness, como `codex resume` ou `claude --resume`, também não a lista. Encontre-a na aba **Mjolnir** ou **Arquivadas**. Consulte [Histórico de sessões nativas](/pt-br/profiles/#histórico-de-sessões-nativas).
 
 Para scripts, selecione um UUID nativo específico ou a sessão mais recente:
 

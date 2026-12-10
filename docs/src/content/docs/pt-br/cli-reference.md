@@ -424,7 +424,7 @@ combinada com uma sessão executada diretamente no diretório selecionado.
 completo até esse commit e o commit de `--base`, e nada posterior. Use-o quando
 o agente não puder ver o que aconteceu depois de um commit, por exemplo para
 revisar um pull request como ele estava. Consulte
-[Iniciar sem o histórico posterior](/pt-br/api-reference/#start-without-later-history) para
+[Iniciar sem o histórico posterior](/pt-br/api-reference/#iniciar-sem-o-histórico-posterior) para
 saber o que o espaço de trabalho contém e o que o agente ainda pode alcançar.
 `--base` precisa então ser um ID de commit completo, e o bundle precisa ter um
 único repositório. `mj resume` e `mj move` mantêm o limite: o espaço de
@@ -460,7 +460,7 @@ mj new --workspace eval --bundle product --target builder \
   Todos os perfis aceitam `none`, que desativa a delegação.
   A delegação do Mjolnir aceita sessões pai do Claude, Codex, DSH, OpenCode e
   Antigravity e exige uma escolha em `[subagents.straightforward]` ou uma
-  substituição da sessão. A escolha subtle é opcional. Configure as escolhas
+  substituição da sessão. A escolha para o tipo sutil é opcional. Configure as escolhas
   globais em config.toml ou na TUI, em Configurações → Subagentes.
   `--subagent-straightforward M` e `--subagent-subtle M` substituem apenas o
   tipo de tarefa indicado; um tipo não especificado usa a escolha global dele.
@@ -471,9 +471,9 @@ mj new --workspace eval --bundle product --target builder \
   `--subagent-effort` falham com uma orientação para usar as quatro flags por
   tipo. `single-model` e `all-models` continuam sendo rejeitados.
   Quando os dois tipos estão configurados, cada criação de subagente seleciona
-  `straightforward` ou `subtle`. Com apenas straightforward configurado, a
+  `straightforward` ou `subtle`. Com apenas o tipo simples configurado, a
   ferramenta de criação omite o campo de tipo de tarefa, e todos os filhos usam
-  a escolha straightforward. Consulte os [tipos de tarefa dos
+  a escolha do tipo simples. Consulte os [tipos de tarefa dos
   subagentes](/pt-br/profiles/) para ver como as sessões pai encaminham o
   trabalho. O Mjolnir escolhe pela cota um perfil ativado que ofereça o modelo
   e o esforço dela.
@@ -570,7 +570,7 @@ mj new --workspace eval --bundle product --target builder \
   credencial em `secrets.toml`. As novas sessões recebem uma alteração
   automaticamente; aplique-a a uma sessão em execução com `mj restart` ou a uma
   parada com `mj resume`. Um servidor precisa estar instalado no destino da
-  sessão. Consulte [servidores MCP](/pt-br/profiles/#mcp-servers).
+  sessão. Consulte [servidores MCP](/pt-br/profiles/#servidores-mcp).
 - O `mj ui` altera o que um dashboard aberto mostra, como se você tivesse
   pressionado as teclas, para que um agente a quem você pede para "maximize the
   Profiles pane" ou "turn the bell off" possa fazer isso por você. `pane` define

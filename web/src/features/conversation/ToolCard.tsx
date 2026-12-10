@@ -11,6 +11,7 @@ import type {
 } from '../../api/types';
 import { UnifiedDiffView } from './UnifiedDiffView';
 import { describeError, formatDuration } from './format';
+import { t, tf } from '../../l10n';
 
 /**
  * One tool call, one line until tapped.
@@ -116,6 +117,18 @@ function statusDot(status: string | undefined): string {
   return (status && STATUS_DOT[status]) || 'bg-muted';
 }
 
+const STATUS_LABEL: Record<string, () => string> = {
+  running: () => t('Tool running'),
+  done: () => t('Tool done'),
+  failed: () => t('Tool failed'),
+};
+
+/** The status dot's name for a screen reader; a status this viewer does not know is named as the server sends it. */
+function statusLabel(status: string | undefined): string {
+  if (!status) return t('Tool pending');
+  return STATUS_LABEL[status]?.() ?? tf('Tool %s', status);
+}
+
 function formatJson(value: unknown): string {
   try {
     return JSON.stringify(value, null, 2);
@@ -158,11 +171,11 @@ function ToolOutput({ record }: { record: TerminalOutputRecord }) {
         <span className="font-mono">{record.terminal_id}</span>
         {typeof record.exit_code === 'number' && (
           <span className={record.exit_code === 0 ? 'text-ok' : 'text-danger'}>
-            exit {record.exit_code}
+            {tf('exit %d', record.exit_code)}
           </span>
         )}
         {record.signal && <span className="text-warn">{record.signal}</span>}
-        {record.truncated && <span className="text-warn">truncated</span>}
+        {record.truncated && <span className="text-warn">{t('truncated')}</span>}
       </div>
       <pre className="max-h-96 overflow-auto whitespace-pre rounded-md border border-line bg-bg/60 p-2 font-mono text-[12px] leading-[1.55] text-fg [overflow-anchor:none]">
         {record.output}
@@ -191,7 +204,7 @@ function hasContent(value: JsonValue | undefined): value is JsonValue {
 function ToolInput({ value }: { value: JsonValue }) {
   return (
     <section className="space-y-1">
-      <h4 className="text-[11px] font-medium uppercase tracking-wide text-muted">Input</h4>
+      <h4 className="text-[11px] font-medium uppercase tracking-wide text-muted">{t('Input')}</h4>
       <pre className="overflow-x-auto overflow-y-hidden whitespace-pre rounded-md border border-line bg-bg/60 p-2 font-mono text-[12px] leading-[1.55] text-fg [overflow-anchor:none]">
         {typeof value === 'string' ? value : formatJson(value)}
       </pre>
@@ -211,7 +224,7 @@ export function ToolDetailBody({ detail }: { detail: ToolCallDetailResponse }) {
       <div className="space-y-1.5 rounded-md border border-warn/40 bg-warn/10 p-2">
         <p className="flex items-center gap-1.5 text-[12px] text-warn">
           <AlertTriangle className="size-3.5" aria-hidden />
-          Full output is unavailable
+          {t('Full output is unavailable')}
         </p>
         <p className="text-[12px] text-muted">{detail.unavailable_reason}</p>
         {summaryText && (
@@ -286,16 +299,16 @@ export function ToolCard({ entry, sessionId, onBeforeExpand }: ToolCardProps) {
         type="button"
         onClick={onToggle}
         aria-expanded={expanded}
-        aria-label={`${entry.label || 'Tool call'}${expanded ? ', collapse' : ', expand'}`}
+        aria-label={expanded ? tf('%s, collapse', entry.label || t('Tool call')) : tf('%s, expand', entry.label || t('Tool call'))}
         className="flex min-h-11 w-full items-center gap-2 px-2.5 py-1.5 text-left hover:bg-raised/60"
       >
         <span
           role="img"
-          aria-label={`Tool ${entry.tool_status ?? 'pending'}`}
+          aria-label={statusLabel(entry.tool_status)}
           className={`size-2 shrink-0 rounded-full ${statusDot(entry.tool_status)}`}
         />
         <span className="shrink-0 font-mono text-[10.5px] uppercase tracking-wide text-muted">
-          {entry.glyph || 'tool'}
+          {entry.glyph || t('tool')}
         </span>
         <span className="min-w-0 flex-1 truncate font-mono text-[13px] text-fg">{entry.label}</span>
         {entry.diffstats && entry.diffstats.length > 0 && (
@@ -315,7 +328,7 @@ export function ToolCard({ entry, sessionId, onBeforeExpand }: ToolCardProps) {
         )}
         {duration && <span className="shrink-0 text-[11px] tabular-nums text-muted">{duration}</span>}
         {trimmed && !expanded && (
-          <span className="shrink-0 rounded bg-raised px-1.5 py-0.5 text-[10px] text-muted">trimmed</span>
+          <span className="shrink-0 rounded bg-raised px-1.5 py-0.5 text-[10px] text-muted">{t('trimmed')}</span>
         )}
         <ChevronDown
           aria-hidden
@@ -339,20 +352,20 @@ export function ToolCard({ entry, sessionId, onBeforeExpand }: ToolCardProps) {
           {stableId && loading && (
             <p className="flex items-center gap-2 text-xs text-muted" role="status">
               <LoaderCircle className="size-3.5 animate-spin" aria-hidden />
-              Loading full tool output…
+              {t('Loading full tool output…')}
             </p>
           )}
           {stableId && detailError && (
             <div className="rounded-md border border-danger/40 bg-danger/10 p-2">
               <p role="alert" className="text-[12px] text-danger">
-                Could not load the full tool output: {detailError}
+                {tf('Could not load the full tool output: %s', detailError)}
               </p>
               <button
                 type="button"
                 onClick={retry}
                 className="mt-1 rounded border border-line bg-surface px-2 py-1 text-[12px] text-fg"
               >
-                Try again
+                {t('Try again')}
               </button>
             </div>
           )}
