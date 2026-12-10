@@ -3363,12 +3363,11 @@ func prepareHarnessEnvironment(
 		return nil, err
 	}
 	before := maps.Clone(config.Environment)
-	sessionDirectories := resolveSessionDirectories(config, prepared.launch.environment)
 	registered, boundary, mailbox, err := applyProfileConfiguration(ctx, root, config, profileCapabilities{
 		managedSubagent: prepared.managedSubagent,
 		subagentRole:    prepared.subagentRole,
 		reviewTools:     config.ReviewTools(),
-	}, prepared.launch.environment, sessionDirectories.additional, status)
+	}, prepared.launch.environment, prepared.sessionDirectories.additional, status)
 	if err != nil {
 		// Rust drops the prepared launch: its leases and Git setup go.
 		prepared.launch.Release()
@@ -3378,7 +3377,6 @@ func prepareHarnessEnvironment(
 		return nil, err
 	}
 	applyProfileEnvironmentDelta(config, before, prepared.launch.environment, &prepared.launch.Spec)
-	prepared.sessionDirectories = sessionDirectories
 	prepared.profileRegistration = registered
 	prepared.boundaryMailboxHookAvailable = boundary
 	prepared.mailboxDeliveryMode = mailbox
@@ -3663,10 +3661,38 @@ func prepareHarnessPrivate(
 		}
 		maps.Copy(preparedHarness.Spec.Environment, preparedHarness.environment)
 	}
+	dirBudget, err := preparationStep(ctx, root, status, "session-directories", localPreparationStepTimeout)
+	if err != nil {
+		preparedHarness.Release()
+		return nil, err
+	}
+	dirConfig := *config
+	dirConfig.AdditionalDirectories = slices.Clone(config.AdditionalDirectories)
+	dirConfig.WritableDirectories = slices.Clone(config.WritableDirectories)
+	if config.ProjectMemory != nil {
+		memory := *config.ProjectMemory
+		dirConfig.ProjectMemory = &memory
+	}
+	dirEnvironment := maps.Clone(preparedHarness.environment)
+	sessionDirectories, err := boundedBlockingPreparationStep(ctx, &dirBudget, func(stepCtx context.Context) (resolvedSessionDirectories, error) {
+		if stepCtx.Err() != nil {
+			return resolvedSessionDirectories{}, errors.New("preparation cancelled before resolving session directories")
+		}
+		return resolveSessionDirectories(&dirConfig, dirEnvironment), nil
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			preparedHarness.Release()
+			return nil, err
+		}
+		slog.Warn("could not resolve host mbx storage directories in time; continuing without extra mbx sandbox roots", "error", err)
+		sessionDirectories = resolveSessionDirectoriesWithHostMbx(config, preparedHarness.environment, false)
+	}
 	accepted := setup
 	setup = nil
 	return &preparedHarnessEnvironment{
 		launch:              preparedHarness,
+		sessionDirectories:  sessionDirectories,
 		gitSetup:            accepted,
 		managedSubagent:     managedSubagent,
 		subagentRole:        subagentRole,
@@ -5844,7 +5870,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		}
 	}
 	supervisorPath := filepath.Join(relayRoot, "acp-supervisor.json")
-	sessionDirectories := resolveSessionDirectories(&launchConfig, prepared.environment)
+	sessionDirectories := environment.sessionDirectories
 	updatedEndpoint, updatedEndpointErr := credentialEndpoint(&launchConfig)
 	updatedCredentials := credentialEndpointResult{endpoint: updatedEndpoint, err: updatedEndpointErr}
 	updatedHarness := launchConfig.Harness

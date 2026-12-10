@@ -191,6 +191,10 @@ type resolvedSessionDirectories struct {
 // its tool-cache subset once so sandbox profile generation, ACP session setup,
 // and withhold notices all see the same snapshot.
 func resolveSessionDirectories(config *core.WorkerLaunchConfig, environment map[string]string) resolvedSessionDirectories {
+	return resolveSessionDirectoriesWithHostMbx(config, environment, true)
+}
+
+func resolveSessionDirectoriesWithHostMbx(config *core.WorkerLaunchConfig, environment map[string]string, includeHostMbx bool) resolvedSessionDirectories {
 	additional := acpAdditionalDirectories(config)
 	if config.Harness == core.HarnessKindMuse {
 		return resolvedSessionDirectories{
@@ -198,18 +202,21 @@ func resolveSessionDirectories(config *core.WorkerLaunchConfig, environment map[
 			toolCache:  []string{},
 		}
 	}
-	existingWritable := make([]string, 0, 1+len(additional))
-	if config.Cwd != "" {
-		existingWritable = append(existingWritable, config.Cwd)
-	}
-	existingWritable = append(existingWritable, additional...)
-	toolCache := toolCacheWritableDirectories(environment, existingWritable, true)
+	var toolCache []string
 	canonicalCwd := ""
-	if config.Cwd != "" {
-		canonicalCwd = gitSandboxCanonical(config.Cwd)
+	if includeHostMbx {
+		existingWritable := make([]string, 0, 1+len(additional))
+		if config.Cwd != "" {
+			existingWritable = append(existingWritable, config.Cwd)
+			canonicalCwd = gitSandboxCanonical(config.Cwd)
+		}
+		existingWritable = append(existingWritable, additional...)
+		toolCache = toolCacheWritableDirectories(environment, existingWritable, true)
+	} else {
+		toolCache = envToolCacheDirectories(environment)
 	}
 	for _, path := range toolCache {
-		if (config.Cwd != "" && (workerRuntimePathEqual(path, config.Cwd) || workerRuntimePathEqual(path, canonicalCwd))) ||
+		if (config.Cwd != "" && (workerRuntimePathEqual(path, config.Cwd) || (canonicalCwd != "" && workerRuntimePathEqual(path, canonicalCwd)))) ||
 			slices.ContainsFunc(additional, func(existing string) bool { return workerRuntimePathEqual(existing, path) }) {
 			continue
 		}
@@ -221,13 +228,18 @@ func resolveSessionDirectories(config *core.WorkerLaunchConfig, environment map[
 	}
 }
 
-func toolCacheWritableDirectories(environment map[string]string, existingWritable []string, warn bool) []string {
+func envToolCacheDirectories(environment map[string]string) []string {
 	directories := []string{}
 	for _, name := range toolCacheDirectoryVariables {
 		if path, ok := environment[name]; ok && filepath.IsAbs(path) {
 			directories = append(directories, path)
 		}
 	}
+	return directories
+}
+
+func toolCacheWritableDirectories(environment map[string]string, existingWritable []string, warn bool) []string {
+	directories := envToolCacheDirectories(environment)
 	writableParents := slices.Concat(existingWritable, directories)
 	return append(directories, hostMbxWritableDirectories(environment, writableParents, warn)...)
 }
@@ -272,13 +284,14 @@ func unixRawPathPrefix(root string, segments []string) string {
 	return root + strings.Join(segments, "/")
 }
 
-// resolveUnixPathWithLookups resolves an absolute Unix directory path left to
-// right via os.Lstat and os.Readlink so symlink expansion and `..` match POSIX
-// semantics without pre-cleaning. It records filesystem identities (compared
-// via os.SameFile so case-insensitive volumes and bind mounts match reliably)
-// for every directory whose child entry name (other than `.` or `..`) was
-// consulted and for every directory along the final resolved path.
-func resolveUnixPathWithLookups(raw string) hostMbxRootCandidate {
+// resolveUnixPathWithLookups resolves an absolute Unix path left to right via
+// os.Lstat and os.Readlink so symlink expansion and `..` match POSIX semantics
+// without pre-cleaning. When requireDir is true, the final target must be a
+// directory. It records filesystem identities (compared via os.SameFile so
+// case-insensitive volumes and bind mounts match reliably) for every directory
+// whose child entry name (other than `.` or `..`) was consulted and for every
+// entry along the final resolved path.
+func resolveUnixPathWithLookups(raw string, requireDir bool) hostMbxRootCandidate {
 	// Matches Linux's MAXSYMLINKS traversal limit (40).
 	const maxSymlinks = 40
 	candidate := hostMbxRootCandidate{raw: raw}
@@ -340,7 +353,7 @@ func resolveUnixPathWithLookups(raw string) hostMbxRootCandidate {
 		resolvedInfos = append(resolvedInfos, info)
 	}
 	finalInfo := resolvedInfos[len(resolvedInfos)-1]
-	if !finalInfo.IsDir() {
+	if requireDir && !finalInfo.IsDir() {
 		return candidate
 	}
 	candidate.canonical = unixRawPathPrefix(resolvedRoot, resolved)
@@ -393,6 +406,33 @@ func hostMbxWritableDirectories(environment map[string]string, existingWritable 
 	if environment[core.SessionMbxBinEnv] != "" || environment["MJ_MBX_CONFIG_DIR"] != "" {
 		return nil
 	}
+	writableRoots := make([]existingWritableRoot, 0, len(existingWritable))
+	for _, root := range existingWritable {
+		if !filepath.IsAbs(root) {
+			continue
+		}
+		info, statErr := os.Stat(root)
+		if statErr == nil && info.IsDir() {
+			writableRoots = append(writableRoots, existingWritableRoot{raw: root, info: info})
+		}
+	}
+	var configCandidate hostMbxRootCandidate
+	if configPath, hasConfig := buildcache.LocalStorageConfigPathForEnv(environment); hasConfig {
+		if _, lstatErr := os.Lstat(configPath); lstatErr == nil {
+			configCandidate = resolveUnixPathWithLookups(configPath, false)
+			if configCandidate.ok {
+				for _, root := range writableRoots {
+					if os.SameFile(root.info, configCandidate.info) || sameFileIn(configCandidate.consulted, root.info) {
+						if warn {
+							slog.Warn("skipping host mbx configuration inside a writable root",
+								"configuration", configPath, "parent", root.raw)
+						}
+						return nil
+					}
+				}
+			}
+		}
+	}
 	var mbxOnPath bool
 	if environment["PATH"] != "" {
 		var findErr error
@@ -408,22 +448,23 @@ func hostMbxWritableDirectories(environment map[string]string, existingWritable 
 		}
 		return nil
 	}
-	writableRoots := make([]existingWritableRoot, 0, len(existingWritable))
-	for _, root := range existingWritable {
-		if !filepath.IsAbs(root) {
-			continue
-		}
-		info, statErr := os.Stat(root)
-		if statErr == nil && info.IsDir() {
-			writableRoots = append(writableRoots, existingWritableRoot{raw: root, info: info})
-		}
-	}
 	candidates := make([]hostMbxRootCandidate, 0, len(paths))
 	for _, path := range paths {
 		if !filepath.IsAbs(path) {
 			continue
 		}
-		candidates = append(candidates, resolveUnixPathWithLookups(path))
+		candidates = append(candidates, resolveUnixPathWithLookups(path, true))
+	}
+	if configCandidate.ok {
+		for _, candidate := range candidates {
+			if candidate.ok && (os.SameFile(candidate.info, configCandidate.info) || sameFileIn(configCandidate.consulted, candidate.info)) {
+				if warn {
+					slog.Warn("skipping host mbx configuration inside a configured mbx root",
+						"configuration", configCandidate.raw, "parent", candidate.raw)
+				}
+				return nil
+			}
+		}
 	}
 	var directories []string
 	var grantedInfos []os.FileInfo

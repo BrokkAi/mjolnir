@@ -967,4 +967,51 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 			t.Fatalf("case-variant nested symlink = %q, want %q", got, []string{gitSandboxCanonical(upper)})
 		}
 	})
+
+	t.Run("skips_mbx_config_file_inside_writable_or_mbx_root", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		cwd := filepath.Join(root, "dotfiles")
+		cacheDir := filepath.Join(root, "mbx-cache")
+		targetRoot := filepath.Join(root, "mbx-targets")
+		for _, dir := range []string{home, cwd, cacheDir, targetRoot} {
+			toolCacheMust(t, os.MkdirAll(dir, 0o755))
+		}
+		configBody := fmt.Appendf(nil, "cache_dir = %q\n[target]\nroot = %q\n", cacheDir, targetRoot)
+		repoConfig := filepath.Join(cwd, "mbx.toml")
+		cacheConfig := filepath.Join(cacheDir, "config.toml")
+		toolCacheMust(t, os.WriteFile(repoConfig, configBody, 0o600))
+		toolCacheMust(t, os.WriteFile(cacheConfig, configBody, 0o600))
+		configBase, _ := configBaseFor(home)
+		configPath := filepath.Join(configBase, "mbx", "config.toml")
+		toolCacheMust(t, os.MkdirAll(filepath.Dir(configPath), 0o755))
+
+		config := launchConfig("/profile")
+		config.Harness = core.HarnessKindCodex
+		config.Cwd = cwd
+		env := map[string]string{"HOME": home}
+
+		for _, tc := range []struct {
+			name   string
+			target string
+			want   string
+		}{
+			{"workspace_symlink", repoConfig, "inside a writable root"},
+			{"cache_dir_symlink", cacheConfig, "inside a configured mbx root"},
+		} {
+			_ = os.Remove(configPath)
+			toolCacheMust(t, os.Symlink(tc.target, configPath))
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			got := acpSessionDirectories(&config, env)
+			slog.SetDefault(previous)
+			if len(got) != 0 {
+				t.Fatalf("%s: got %q, want empty", tc.name, got)
+			}
+			if !strings.Contains(logs.String(), tc.want) {
+				t.Fatalf("%s: expected warning containing %q, got %q", tc.name, tc.want, logs.String())
+			}
+		}
+	})
 }

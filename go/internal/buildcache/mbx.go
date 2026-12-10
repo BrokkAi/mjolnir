@@ -1178,6 +1178,20 @@ func LocalStoragePathsForEnv(environment map[string]string, includeDefault bool)
 	}, includeDefault)
 }
 
+// LocalStorageConfigPathForEnv returns the mbx configuration file path derived
+// from environment using the same Unix lookup rules as LocalStoragePathsForEnv.
+// Returns false on Windows or when environment supplies no absolute config base.
+func LocalStorageConfigPathForEnv(environment map[string]string) (string, bool) {
+	if runtime.GOOS == "windows" {
+		return "", false
+	}
+	configDir, hasConfigDir := userConfigDirFromEnv(environment)
+	if !hasConfigDir {
+		return "", false
+	}
+	return pathJoin(configDir, "mbx/config.toml"), true
+}
+
 func userConfigDirFromEnv(environment map[string]string) (string, bool) {
 	if runtime.GOOS == "darwin" {
 		if home := environment["HOME"]; filepath.IsAbs(home) {
