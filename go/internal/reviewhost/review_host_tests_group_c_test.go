@@ -340,7 +340,7 @@ func TestPushPathReachesCaptureAndOldWorkerRefusesIt(t *testing.T) {
 	session := testSessionID("pushworktree")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	host := SpawnIn(manager.control, pushConfig(), environment)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
 	groupCPublish(t, manager, session, groupCViewAt(t, session, core.MaterializedExecutionStateRunning{StartedAtMs: 1}, 48))
 	_, err := host.BeginPush(testContext(t), session, ReviewScopePaths{Paths: []string{"../linked"}})
 	if refusal := groupCRefusal(t, err); !strings.Contains(refusal, "predates worktree review") {
@@ -382,7 +382,7 @@ func TestAReviewRequestWithReviewOffRecordsTheTreeAndChoosesNoReviewer(t *testin
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
 	off := func(string) core.ReviewConfig { return core.ReviewConfig{} }
-	host := SpawnIn(manager.control, off, environment)
+	host := fastReviewHost(manager.control, off, environment)
 	groupCPublish(t, manager, session, groupCViewAt(t, session, core.MaterializedExecutionStateRunning{StartedAtMs: 1}, core.RelayReviewBaseProtocol))
 	request := groupCBegin(t, host, session, ReviewScopeWorkingDirectory{})
 	_, reply := groupCNextCapture(manager)
@@ -425,7 +425,7 @@ func TestReviewStartsReportChildRegistrationRefusalToTheirCallers(t *testing.T) 
 		if push {
 			config = pushConfig()
 		}
-		host := SpawnIn(manager.control, config, environment)
+		host := fastReviewHost(manager.control, config, environment)
 		execution := core.MaterializedExecutionState(core.MaterializedExecutionStateIdle{})
 		if push {
 			execution = core.MaterializedExecutionStateRunning{StartedAtMs: 1}
@@ -470,7 +470,7 @@ func TestEmptyPushDeltaRecordsCleanTreeWithoutAReviewer(t *testing.T) {
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
 	environment.resolveHangs.Store(true)
-	host := SpawnIn(manager.control, pushConfig(), environment)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
 	groupCPublish(t, manager, session, groupCViewAt(t, session, core.MaterializedExecutionStateRunning{StartedAtMs: 1}, 43))
 	request := groupCBegin(t, host, session, ReviewScopeWorkingDirectory{})
 	_, reply := groupCNextCapture(manager)
@@ -525,7 +525,7 @@ func TestStackedEmptyPushDeltaRecordsScopedReceipt(t *testing.T) {
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
 	environment.resolveHangs.Store(true)
-	host := SpawnIn(manager.control, pushConfig(), environment)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
 	groupCPublish(t, manager, session, groupCViewAt(t, session, core.MaterializedExecutionStateRunning{StartedAtMs: 1}, core.RelayStackedReviewProtocol))
 	done := make(chan pushOutcome, 1)
 	go func() {
@@ -590,7 +590,7 @@ func TestOldGitPushDeltaRecordsWarningAndCleanTreeWithoutReviewer(t *testing.T) 
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
 	environment.resolveHangs.Store(true)
-	host := SpawnIn(manager.control, pushConfig(), environment)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
 	groupCPublish(t, manager, session, groupCViewAt(t, session, core.MaterializedExecutionStateRunning{StartedAtMs: 1}, 43))
 	request := groupCBegin(t, host, session, ReviewScopeWorkingDirectory{})
 	_, reply := groupCNextCapture(manager)
@@ -677,7 +677,7 @@ func TestPushReviewDeliversEachVerdictWithoutHoldingOrPromptingThePrimary(t *tes
 		config := func(string) core.ReviewConfig {
 			return core.ReviewConfig{Reviewers: []core.SubagentChoice{{Model: "test-reviewer"}}}
 		}
-		host := SpawnIn(manager.control, config, environment)
+		host := fastReviewHost(manager.control, config, environment)
 		child := openCommitReview(t, manager, host, environment, strings.HasPrefix(name, "manual"))
 		children := environment.childList()
 		if len(children) == 0 {
@@ -794,7 +794,7 @@ func TestIncompletePushFindingsClearStaleOverrideWithoutAdvancingCoverage(t *tes
 	if len(originalDeclined) == 0 {
 		t.Fatal("a declined finding is stored")
 	}
-	host := SpawnIn(manager.control, pushConfigCount(2), environment)
+	host := fastReviewHost(manager.control, pushConfigCount(2), environment)
 	openPush(t, manager, host, environment)
 	children := waitForGroupChildren(t, environment, host, session, 2)
 	realDefect := "real defect"
@@ -832,7 +832,7 @@ func TestPushDeliveryRetriesSameMailboxKeyAfterFinalStateSaveFails(t *testing.T)
 	session := testSessionID("push-final-save-retry")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	host := SpawnIn(manager.control, pushConfig(), environment)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
 	child := openPush(t, manager, host, environment)
 	group := onlyActiveGroup(environment.storedState())
 	if group == nil {
@@ -873,7 +873,7 @@ func TestACheckinDuringFailedFinalizationPreservesTheVerdictOnRetry(t *testing.T
 		state.RecordFindingsRound([]string{"/workspace/app"}, id)
 	}
 	environment.setState(state)
-	host := SpawnIn(manager.control, pushConfig(), environment)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
 	child := openPush(t, manager, host, environment)
 	gate := newSaveGate()
 	environment.mu.Lock()
@@ -1036,7 +1036,7 @@ func TestPushOverrideRejectsEmptyOrBlankEntriesBeforeAnyCapture(t *testing.T) {
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
 	pendingPushFindings(environment)
-	host := SpawnIn(manager.control, pushConfig(), environment)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
 	tooMany := make([]core.ReviewOverride, 33)
 	for n := range tooMany {
 		tooMany[n] = declined(fmt.Sprintf("F%d", n), "R")
@@ -1089,7 +1089,7 @@ func TestPushOverrideRejectsMissingOrChangedFindingsWithoutUnlockingATree(t *tes
 		if scenario.pending {
 			pendingPushFindings(environment)
 		}
-		host := SpawnIn(manager.control, pushConfig(), environment)
+		host := fastReviewHost(manager.control, pushConfig(), environment)
 		request := groupCOverride(t, host, session, oneOverride("disagree"))
 		if scenario.pending {
 			answerOverrideCapture(t, manager, scenario.deltas)
@@ -1112,7 +1112,7 @@ func TestPushOverrideAuditRefusalKeepsFindingsAndNeverRecordsARef(t *testing.T) 
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
 	pendingPushFindings(environment)
-	host := SpawnIn(manager.control, pushConfig(), environment)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
 	request := groupCOverride(t, host, session, oneOverride(strings.Repeat("🔥", 4000)))
 	answerOverrideCapture(t, manager, []core.RepoDelta{pushDelta("/workspace/app", "newtree")})
 	submit, isSubmit := manager.next().(sessionruntime.RemoteSessionRequestSubmit)
@@ -1150,7 +1150,7 @@ func TestPushOverrideKeepsReservationAndDrainsAcceptedSavesOnShutdown(t *testing
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
 	pendingPushFindings(environment)
-	host := SpawnIn(manager.control, pushConfig(), environment)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
 	request := groupCOverride(t, host, session, oneOverride("incorrect"))
 	_, capture := groupCNextCapture(manager)
 	_, err := host.OverridePush(testContext(t), session, nil, oneOverride("again"))
@@ -1236,7 +1236,7 @@ func TestPushOverrideRetriesAfterInitialSaveOrRefFailure(t *testing.T) {
 			environment.saveError = strPtr("injected save failure")
 			environment.mu.Unlock()
 		}
-		host := SpawnIn(manager.control, pushConfig(), environment)
+		host := fastReviewHost(manager.control, pushConfig(), environment)
 		for attempt := 0; attempt < 2; attempt++ {
 			request := groupCOverride(t, host, session, oneOverride("false positive"))
 			answerOverrideCapture(t, manager, []core.RepoDelta{pushDelta("/workspace/app", "newtree")})
@@ -1284,7 +1284,7 @@ func TestPushOverrideRetriesAfterReviewedRefWasRecordedButStateSaveFailed(t *tes
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
 	pendingPushFindings(environment)
-	host := SpawnIn(manager.control, pushConfig(), environment)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
 	for attempt := 0; attempt < 2; attempt++ {
 		request := groupCOverride(t, host, session, oneOverride("false positive"))
 		answerOverrideCapture(t, manager, []core.RepoDelta{pushDelta("/workspace/app", "newtree")})
@@ -1331,7 +1331,7 @@ func TestPushOverrideOnAnOldWorkerRecordsReviewedAndSaysTheBaseMoved(t *testing.
 	environment := newFakeEnvironment()
 	pendingPushFindings(environment)
 	publishRelayProtocol(t, manager, session, core.RelayReviewBaseProtocol-1)
-	host := SpawnIn(manager.control, pushConfig(), environment)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
 	request := groupCOverride(t, host, session, oneOverride("false positive"))
 	answerOverrideCapture(t, manager, []core.RepoDelta{pushDelta("/workspace/app", "newtree")})
 	finishOverrideWorkerActionsFor(t, manager, "false positive", true)
@@ -1350,7 +1350,7 @@ func TestPushOverrideBeforeLandingDetectionSaysTheBaseIsUnchanged(t *testing.T) 
 	environment := newFakeEnvironment()
 	pendingPushFindings(environment)
 	publishRelayProtocol(t, manager, session, core.RelayReviewLandingProtocol-1)
-	host := SpawnIn(manager.control, pushConfig(), environment)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
 	overrides := oneOverride("false positive\n- Finding: quoted reason\nOverridden synthesis (review quoted):")
 	overrides = append(overrides, declined("[P3] real finding after the quote", "out of scope"))
 	request := groupCOverride(t, host, session, overrides)
@@ -1379,7 +1379,7 @@ func TestPushOverrideOnACurrentWorkerSaysLandingResetsTheChain(t *testing.T) {
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
 	pendingPushFindings(environment)
-	host := SpawnIn(manager.control, pushConfig(), environment)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
 	request := groupCOverride(t, host, session, oneOverride("false positive"))
 	answerOverrideCapture(t, manager, []core.RepoDelta{pushDelta("/workspace/app", "newtree")})
 	finishOverrideWorkerActions(t, manager, "false positive")
@@ -1403,7 +1403,7 @@ func TestSetReviewBaselineMovesTheBaseAndKeepsTheDeclinedList(t *testing.T) {
 	)
 	state.RecordFindingsRound([]string{"/workspace/app", "/workspace/linked"}, "previous")
 	environment.setState(state)
-	host := SpawnIn(manager.control, pushConfig(), environment)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
 	request := groupCSetBase(t, host, session, "abc1234", strPtr("../linked"))
 	_, action, reply := manager.nextReviewer(func(_ *string, action client.ReviewerAction) bool {
 		_, isSetBase := action.(client.ReviewerActionSetReviewBase)
@@ -1466,7 +1466,7 @@ func TestSetReviewBaselinePreservesStateWhenALaterBaseAlreadyExists(t *testing.T
 	state.RecordFindingsRound([]string{"/workspace/app"}, "previous")
 	environment.setState(state)
 	original := environment.storedState()
-	host := SpawnIn(manager.control, pushConfig(), environment)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
 	request := groupCSetBase(t, host, session, "older", nil)
 	_, _, reply := manager.nextReviewer(func(_ *string, action client.ReviewerAction) bool {
 		_, isSetBase := action.(client.ReviewerActionSetReviewBase)
@@ -1496,7 +1496,7 @@ func TestSetReviewBaselineKeepsTheDeclinedListWhenTheWorkerRefuses(t *testing.T)
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
 	pendingPushFindings(environment)
-	host := SpawnIn(manager.control, pushConfig(), environment)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
 	request := groupCSetBase(t, host, session, "abc1234", nil)
 	_, _, reply := manager.nextReviewer(func(_ *string, action client.ReviewerAction) bool {
 		_, isSetBase := action.(client.ReviewerActionSetReviewBase)
@@ -1520,7 +1520,7 @@ func TestSetReviewBaselineRefusesAnOldWorkerAndARunningReview(t *testing.T) {
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
 	pendingPushFindings(environment)
-	host := SpawnIn(manager.control, pushConfig(), environment)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
 
 	// An override in flight holds the session's review slot.
 	busy := groupCOverride(t, host, session, oneOverride("false positive"))
@@ -1557,7 +1557,7 @@ func TestPushOverrideLoadWaitsForCancelledReviewOpenClearSave(t *testing.T) {
 	environment := newFakeEnvironment()
 	pendingPushFindings(environment)
 	groupCPublish(t, manager, session, groupCViewAt(t, session, core.MaterializedExecutionStateRunning{StartedAtMs: 1}, 43))
-	host := SpawnIn(manager.control, pushConfig(), environment)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
 	reviewRequest := groupCBegin(t, host, session, ReviewScopeWorkingDirectory{})
 	_, capture := groupCNextCapture(manager)
 	openGate := environment.blockSaves()
@@ -1595,7 +1595,7 @@ func TestShutdownCancelsUnadmittedPushOverrideWithoutMarkingAReviewInterrupted(t
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
 	pendingPushFindings(environment)
-	host := SpawnIn(manager.control, pushConfig(), environment)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
 	request := groupCOverride(t, host, session, oneOverride("incorrect"))
 	_, capture := groupCNextCapture(manager)
 	groupCShutdown(t, host)
@@ -1619,7 +1619,7 @@ func TestExplicitCommitReviewRefusesUnsupportedWorkers(t *testing.T) {
 	session := testSessionID("pushrefusals")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	host := SpawnIn(manager.control, pushConfig(), environment)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
 	groupCPublish(t, manager, session, groupCViewAt(t, session, core.MaterializedExecutionStateIdle{}, 42))
 	_, err := host.BeginPush(testContext(t), session, ReviewScopeWorkingDirectory{})
 	if refusal := groupCRefusal(t, err); refusal != "the session's worker predates push review; restart the session" {
@@ -1638,7 +1638,7 @@ func TestLegacyOverrideRecaptureUsesDefaultBaseWhenSupported(t *testing.T) {
 		environment := newFakeEnvironment()
 		pendingPushFindings(environment)
 		publishRelayProtocol(t, manager, session, tc.version)
-		host := SpawnIn(manager.control, pushConfig(), environment)
+		host := fastReviewHost(manager.control, pushConfig(), environment)
 		request := groupCOverride(t, host, session, oneOverride("false positive"))
 		capture, reply := groupCNextCapture(manager)
 		if capture.DefaultBase != tc.expected {
@@ -1664,7 +1664,7 @@ func TestDefaultBaseIsOnlySentToWorkersThatUnderstandIt(t *testing.T) {
 		session := testSessionID(fmt.Sprintf("base-protocol-%d", tc.version))
 		manager := newFakeManager(t, session)
 		publishRelayProtocol(t, manager, session, tc.version)
-		host := SpawnIn(manager.control, pushConfig(), newFakeEnvironment())
+		host := fastReviewHost(manager.control, pushConfig(), newFakeEnvironment())
 		done := make(chan pushOutcome, 1)
 		go func() {
 			value, err := host.BeginPushWithBase(t.Context(), session, ReviewScopeWorkingDirectory{}, true)
@@ -1690,7 +1690,7 @@ func TestHumanStartUsesDefaultBaseWhenWorkerSupportsIt(t *testing.T) {
 		session := testSessionID(fmt.Sprintf("human-base-%d", tc.version))
 		manager := newFakeManager(t, session)
 		publishRelayProtocol(t, manager, session, tc.version)
-		host := SpawnIn(manager.control, pushConfig(), newFakeEnvironment())
+		host := fastReviewHost(manager.control, pushConfig(), newFakeEnvironment())
 		done := make(chan error, 1)
 		go func() { done <- host.Start(t.Context(), session) }()
 		capture, reply := groupCNextCapture(manager)
@@ -1715,7 +1715,7 @@ func TestStackedEqualBaseAndHeadSuggestsDefaultBase(t *testing.T) {
 		session := testSessionID(fmt.Sprintf("equal-base-%v", stacked))
 		manager := newFakeManager(t, session)
 		publishRelayProtocol(t, manager, session, 108)
-		host := SpawnIn(manager.control, pushConfig(), newFakeEnvironment())
+		host := fastReviewHost(manager.control, pushConfig(), newFakeEnvironment())
 		done := make(chan pushOutcome, 1)
 		go func() {
 			value, err := host.BeginPushWithBase(t.Context(), session, ReviewScopeWorkingDirectory{}, false)
@@ -1759,7 +1759,7 @@ func TestOverrideNoticeUsesReviewedDefaultBaseAfterRestart(t *testing.T) {
 	session := testSessionID("override-reviewed-base-restart")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	host := SpawnIn(manager.control, pushConfig(), environment)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
 	publishRunning(t, manager)
 	request := beginScoped(t, host, session, "/workspace/app")
 	capture, reply := groupCNextCapture(manager)
@@ -1778,7 +1778,7 @@ func TestOverrideNoticeUsesReviewedDefaultBaseAfterRestart(t *testing.T) {
 	}
 	groupCShutdown(t, host)
 	restoreStoredState(t, environment)
-	host = SpawnIn(manager.control, pushConfig(), environment)
+	host = fastReviewHost(manager.control, pushConfig(), environment)
 	override := groupCOverride(t, host, session, oneOverride("false positive"))
 	prerequisiteBase := "prereq-base"
 	prerequisite := strings.Repeat("a", 40)
@@ -1816,7 +1816,7 @@ func TestStackedFindingsSurviveRestartAndOverrideKeepsTheirScope(t *testing.T) {
 	session := testSessionID("stacked-findings-restart")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	host := SpawnIn(manager.control, pushConfig(), environment)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
 	publishRunning(t, manager)
 	request := beginScoped(t, host, session, "/workspace/app")
 	_, reply := nextScopedCapture(manager)
@@ -1834,7 +1834,7 @@ func TestStackedFindingsSurviveRestartAndOverrideKeepsTheirScope(t *testing.T) {
 	groupCShutdown(t, host)
 	// Exercise the stored JSON representation before restoring the host.
 	restoreStoredState(t, environment)
-	host = SpawnIn(manager.control, pushConfig(), environment)
+	host = fastReviewHost(manager.control, pushConfig(), environment)
 	override := groupCOverride(t, host, session, oneOverride("false positive"))
 	answerOverrideCapture(t, manager, []core.RepoDelta{delta})
 	switch request := manager.next().(type) {
@@ -1864,7 +1864,7 @@ func TestStackedCleanReviewRecordsScopedReceipt(t *testing.T) {
 	session := testSessionID("stacked-clean")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	host := SpawnIn(manager.control, pushConfig(), environment)
+	host := fastReviewHost(manager.control, pushConfig(), environment)
 	publishRunning(t, manager)
 	request := beginScoped(t, host, session, "/workspace/app")
 	_, reply := nextScopedCapture(manager)

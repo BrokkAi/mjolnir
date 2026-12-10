@@ -53,7 +53,6 @@ func LeasedRelayTarget(relayRoot string) sessiontypes.RelaySessionTarget {
 // does not know.
 func RegisterLeasedRelaySession() {
 	err := store.SaveSession(&core.SessionRecord{
-		Oracle:             true,
 		WorkspaceID:        core.DefaultWorkspaceID,
 		ID:                 core.LeasedRelaySession,
 		Title:              "leased relay",

@@ -104,10 +104,6 @@
       "Next": "Siguiente",
       "Previous": "Anterior"
     },
-    "oracle": {
-      "disabled": "desactivado",
-      "enabled": "activado"
-    },
     "pace forecast": {
       "idle": "inactivo"
     },
@@ -1829,9 +1825,7 @@
     "Optional. Work needing judgment. Use a smarter model or higher effort than Straightforward.": "Opcional. Trabajo que requiere criterio. Usa un modelo más inteligente o un esfuerzo mayor que en Sencillo.",
     "Options:": "Opciones:",
     "Oracle": "Oráculo",
-    "Oracle availability for this session": "Disponibilidad del oráculo para esta sesión",
     "Oracle effort; requires --subagent-oracle": "Esfuerzo del oráculo; requiere --subagent-oracle",
-    "Oracle is not available (no oracle model is configured), so this session starts without it.": "El oráculo no está disponible (no hay ningún modelo de oráculo configurado), así que esta sesión empieza sin él.",
     "Oracle model for this session, independent of delegation": "Modelo del oráculo para esta sesión, independiente de la delegación",
     "Oracles": "Oráculos",
     "Orchestrators": "Orquestadores",
@@ -1928,8 +1922,7 @@
     "Print this message or the help of the given subcommand(s)": "Mostrar este mensaje o la ayuda de los subcomandos indicados",
     "Print version": "Mostrar la versión",
     "Priority": "Prioridad",
-    "Priority (%d)": "Prioridad (%d)",
-    "Priority (%d) clearing…": "Prioridad (%d) limpiando…",
+    "Priority · clearing…": "Prioridad · limpiando…",
     "Priority: Activity / Decisions": "Prioridad: Actividad / Decisiones",
     "Privacy": "Privacidad",
     "Private DNS name": "Nombre DNS privado",
@@ -3198,7 +3191,6 @@
     "usage: /clear": "uso: /clear",
     "usage: /fast": "uso: /fast",
     "usage: /review [status]": "uso: /review [status]",
-    "use the selected provider's default": "usar el valor predeterminado del proveedor elegido",
     "v1 resource; profile and bundle unknown": "recurso v1; perfil y bundle desconocidos",
     "value": "valor",
     "values": "valores",

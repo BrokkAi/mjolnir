@@ -91,12 +91,11 @@ func admissionRuntimeLoadingTheStore(t *testing.T) (*RuntimeState, *WorkerUpgrad
 func admissionMoveSelection(sessionID string) core.MoveSelection {
 	profile := "other"
 	target := "local"
-	oracle := false
 	return core.MoveSelection{
-		SessionID:               sessionID,
-		ProfileID:               &profile,
-		TargetTemplateID:        &target,
-		Oracle:                  &oracle,
+		SessionID:        sessionID,
+		ProfileID:        &profile,
+		TargetTemplateID: &target,
+
 		OracleChoice:            nil,
 		Subagents:               &core.SubagentPolicy{Mode: core.SubagentPolicyNone},
 		Consent:                 core.SuspendConsent{},

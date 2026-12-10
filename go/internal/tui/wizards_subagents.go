@@ -26,9 +26,6 @@ type SubagentDiscovery struct {
 // drafted, its open combo box, and global configuration availability. Move
 // initializes it from the session record.
 type SubagentDraft struct {
-	oracle                  bool
-	oracleChoice            *core.SubagentChoice
-	oracleConfigured        bool
 	orchestratorsConfigured bool
 	// policy is the drafted intent. A harness without sub-agents of its own
 	// shows and submits Native as None; see selected.
@@ -41,9 +38,8 @@ type SubagentDraft struct {
 	harness *core.HarnessKind
 	// profileID and providerKey are the profile and provider whose remembered
 	// settings initialized this draft.
-	profileID    *string
-	providerKey  *string
-	oracleEdited bool
+	profileID   *string
+	providerKey *string
 }
 
 // DelegationMode is one entry of the delegation combo box.
@@ -83,63 +79,17 @@ var (
 	delegationModesAll           = []DelegationMode{DelegationModeNative, DelegationModeMjolnir, DelegationModeNone}
 )
 
-func (d *SubagentDraft) oracleAvailable() bool {
-	return d.oracleConfigured || d.oracleChoice != nil
-}
-
-// autoPrimary is whether the draft is for the Auto Primary choice, whose
-// provider is not known until admission.
-func (d *SubagentDraft) autoPrimary() bool {
-	return d.profileID != nil && *d.profileID == ""
-}
-
-// oracleOptions is the Oracle combo box's entries; Auto Primary adds the
-// provider's own default.
-func (d *SubagentDraft) oracleOptions() []string {
-	if d.autoPrimary() {
-		return []string{l10n.Tc("oracle", "enabled"), l10n.Tc("oracle", "disabled"), l10n.T("use the selected provider's default")}
-	}
-	return []string{l10n.Tc("oracle", "enabled"), l10n.Tc("oracle", "disabled")}
-}
-
-// oracleIndex is the entry the Oracle combo box shows.
-func (d *SubagentDraft) oracleIndex() int {
-	switch {
-	case d.autoPrimary() && !d.oracleEdited:
-		return 2
-	case !d.oracle:
-		return 1
-	}
-	return 0
-}
-
-// createOracle is the Oracle choice a Create launch submits: nil leaves it to
-// admission, which resolves the selected provider's default.
-func (d *SubagentDraft) createOracle() *bool {
-	if !d.oracleAvailable() || !d.oracleEdited {
-		return nil
-	}
-	enabled := d.oracle
-	return &enabled
-}
-
 func (d *SubagentDraft) orchestratorsAvailable() bool {
 	return d.policy.UsesMjolnir() && d.orchestratorsConfigured
 }
 
 func newSubagentDraft(policy core.SubagentPolicy) SubagentDraft {
-	draft := SubagentDraft{oracle: true, policy: policy}
+	draft := SubagentDraft{policy: policy}
 	if policy.UsesMjolnir() {
 		remembered := policy
 		draft.lastMjolnirPolicy = &remembered
 	}
 	return draft
-}
-
-func (d SubagentDraft) withOracle(enabled bool, choice *core.SubagentChoice) SubagentDraft {
-	d.oracle = enabled
-	d.oracleChoice = choice
-	return d
 }
 
 // modes is the entries the combo box lists. Native is hidden for a harness
@@ -310,10 +260,6 @@ func (d *SubagentDraft) selectPolicy(index int) bool {
 }
 
 func (d *SubagentDraft) activate(id WizardControl) bool {
-	if id == WizardControlOracle && d.oracleAvailable() {
-		d.combo.Open(id, d.oracleIndex())
-		return true
-	}
 	if id != WizardControlSubagents {
 		return false
 	}
@@ -330,15 +276,7 @@ func (d *SubagentDraft) apply(interaction chat.Interaction[WizardControl]) (chan
 		switch {
 		case interaction.ID == WizardControlSubagents:
 			return d.selectPolicy(interaction.Index), true
-		case interaction.ID == WizardControlOracle && d.oracleAvailable():
-			previous := d.oracleIndex()
-			if d.autoPrimary() && interaction.Index == 2 {
-				d.oracleEdited = false
-			} else {
-				d.oracle = interaction.Index == 0
-				d.oracleEdited = true
-			}
-			return previous != d.oracleIndex(), true
+
 		}
 	case chat.InteractionToggle[WizardControl]:
 		if interaction.ID == WizardControlOrchestrators && d.orchestratorsAvailable() {
@@ -367,17 +305,7 @@ func (d *SubagentDraft) declare(form *chat.Dialog[WizardControl]) {
 		true,
 	)
 	form.SetRowEnabled(WizardControlSubagents, d.enabledPolicies())
-	if d.oracleAvailable() {
-		form.DeclareWithEnabled(
-			WizardControlOracle,
-			chat.ControlKindComboBox{
-				Len:      len(d.oracleOptions()),
-				Selected: d.combo.Selection(WizardControlOracle, d.oracleIndex()),
-				Expanded: d.combo.IsOpen(WizardControlOracle),
-			},
-			true,
-		)
-	}
+
 	if d.orchestratorsAvailable() {
 		form.DeclareWithEnabled(WizardControlOrchestrators, chat.ControlKindCheckbox{}, true)
 	}
@@ -396,16 +324,11 @@ func (d *SubagentDraft) refreshCreateFromState(profile string, provider core.Quo
 	if policy, ok := state.RememberedSubagentPolicyFor(profile, key); ok {
 		remembered = &policy
 	}
-	oracle, ok := state.RememberedOracleChoiceFor(profile, key)
-	if !ok {
-		oracle = true
-	}
-	d.refreshCreate(profile, key, config, remembered, oracle)
+	d.refreshCreate(profile, key, config, remembered)
 }
 
-func (d *SubagentDraft) refreshCreate(profile string, providerKey *string, config *core.Config, remembered *core.SubagentPolicy, rememberedOracle bool) {
+func (d *SubagentDraft) refreshCreate(profile string, providerKey *string, config *core.Config, remembered *core.SubagentPolicy) {
 	if d.profileID == nil || *d.profileID != profile || (d.providerKey != nil && !wizardOptionalStringsEqual(d.providerKey, providerKey)) {
-		d.oracleEdited = false
 		id := profile
 		d.profileID = &id
 		d.chosenPolicy = nil
@@ -418,9 +341,6 @@ func (d *SubagentDraft) refreshCreate(profile string, providerKey *string, confi
 		d.combo = chat.ComboBoxState[WizardControl]{}
 	}
 	d.providerKey = providerKey
-	if !d.oracleEdited {
-		d.oracle = rememberedOracle
-	}
 	// Keep the user's intent separate from the available displayed policy.
 	desired := subagentDefaultMjolnir()
 	switch {
@@ -453,7 +373,6 @@ func (d *SubagentDraft) updateChoices(profile string, config *core.Config) {
 			d.harness = &kind
 		}
 	}
-	d.oracleConfigured = config.Subagents.OracleConfigured()
 	d.orchestratorsConfigured = config.OrchestratorsConfigured()
 	policy := d.policy
 	if d.lastMjolnirPolicy != nil {

@@ -5,7 +5,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"runtime"
 	"testing"
 	"time"
 
@@ -15,11 +14,14 @@ import (
 
 // Hard-won: #1493: borrowed stdin kept Podman waiting for EOF.
 func TestImageEngineInputClosesAtEofWhileBothPipesExceedCapacity(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the engine fixture is a POSIX shell script")
-	}
 	operation := newImageOperation(context.Background())
-	command := core.NewCommandSpec("sh", []string{"-c", "head -c 131072 /dev/zero; cat; printf done >&2"}).
+	// A POSIX shell plays the engine: it writes more than a pipe holds before
+	// reading its input to the end.
+	shell, err := core.POSIXShell()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := core.NewCommandSpec(shell, []string{"-c", "head -c 131072 /dev/zero; cat; printf done >&2"}).
 		WithPurpose("build EOF regression")
 	input := bytes.Repeat([]byte{'x'}, 131072)
 	type result struct {

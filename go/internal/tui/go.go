@@ -258,7 +258,6 @@ func (d *DashboardState) GoLaunchAction(workspaceID string, recipe core.GoRecipe
 		ProjectDirectory:      recipe.ProjectDirectory,
 		CreateManagedWorktree: recipe.CreateManagedWorktree,
 		Subagents:             subagents,
-		Oracle:                nil,
 		OracleChoice:          nil,
 		Review:                review,
 		AdditionalMounts:      recipe.AdditionalMounts,

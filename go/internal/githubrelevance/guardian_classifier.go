@@ -737,5 +737,11 @@ func loadSession(environment *ortEnvironment, model string, useGPU bool, gpuDevi
 	if err != nil {
 		return nil, err
 	}
+	if err := cpu.withMemoryPattern(false); err != nil {
+		return nil, err
+	}
+	if err := cpu.withExecutionProviders(ortExecutionProvider{name: ortCPUProvider, errorOnFailure: true}); err != nil {
+		return nil, err
+	}
 	return cpu.commitFromFile(model)
 }

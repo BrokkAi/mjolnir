@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -119,17 +120,64 @@ func expectOutcome(t *testing.T, plan sessiontypes.WorkerRecoveryPlan, restartUn
 	}
 }
 
+type recoveryPreparationExecutor struct {
+	core.CancellableProcessExecutor
+	started, release, restarted chan struct{}
+}
+
+func (e recoveryPreparationExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose == "probe slowly staged recovery" {
+		close(e.started)
+		<-e.release
+		if e.CancellationRequested() {
+			return core.CommandOutput{}, errors.New("preparation deadline expired")
+		}
+		return core.CommandOutput{Stdout: []byte("dead")}, nil
+	}
+	close(e.restarted)
+	return core.CommandOutput{}, nil
+}
+
 // Hard-won: 9317fe87c: recovery exhausted its 30-second deadline during staging.
 func TestRecoveryAllowsPreparationLongerThanThePreviousThirtySecondDeadline(t *testing.T) {
-	directory := t.TempDir()
-	plan := sessiontypes.WorkerRecoveryPlan{
-		SourceTarget:  smRecoverySourceTarget(),
-		LivenessProbe: smControlPlan(recoverySpec("sh", "probe slowly staged recovery", "-c", "sleep 31; printf dead")),
-		Restart: recoveryRestartPlan("restart after slow preparation",
-			recoverySpec("touch", "", filepath.Join(directory, "restarted"))),
-	}
-	expectOutcome(t, plan, false, WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead})
-	mustExist(t, filepath.Join(directory, "restarted"), "the worker was not restarted")
+	synctest.Test(t, func(t *testing.T) {
+		started, release, restarted := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		plan := sessiontypes.WorkerRecoveryPlan{
+			SourceTarget:  smRecoverySourceTarget(),
+			LivenessProbe: smControlPlan(recoverySpec("probe", "probe slowly staged recovery")),
+			Restart:       recoveryRestartPlan("restart after slow preparation", recoverySpec("restart", "")),
+		}
+		type result struct {
+			outcome WorkerRecoveryOutcome
+			err     error
+		}
+		done := make(chan result, 1)
+		go func() {
+			outcome, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil,
+				func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+					return recoveryPreparationExecutor{executor, started, release, restarted}
+				})
+			done <- result{outcome, err}
+		}()
+		<-started
+		time.Sleep(31 * time.Second)
+		synctest.Wait()
+		select {
+		case got := <-done:
+			t.Fatalf("recovery ended during preparation: %+v", got)
+		default:
+		}
+		close(release)
+		got := <-done
+		if got.err != nil || got.outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead {
+			t.Fatalf("recovery = %+v, %v", got.outcome, got.err)
+		}
+		select {
+		case <-restarted:
+		default:
+			t.Fatal("the worker was not restarted")
+		}
+	})
 }
 
 func TestOnlyDeadWorkerConnectionFailuresRequestARestart(t *testing.T) {

@@ -141,7 +141,6 @@ func RetireTestHarness(sessionID string) error {
 func CheckpointTestSession(sessionID string) core.SessionRecord {
 	nativeSessionID := "native-session"
 	return core.SessionRecord{
-		Oracle:           true,
 		WorkspaceID:      core.DefaultWorkspaceID,
 		ID:               sessionID,
 		Title:            "checkpoint transition",

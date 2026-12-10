@@ -223,6 +223,12 @@ var state struct {
 	// environment is the locales the environment prefers, best first. It is
 	// empty until the process calls UseEnvironment, which a test never does.
 	environment []string
+	// environmentSet is whether the environment names a locale at all (even
+	// the C locale, which asks for no translation). When it does not, the
+	// system's own settings are asked.
+	environmentSet bool
+	// system is the languages the operating system prefers, best first.
+	system []string
 }
 
 // active is the catalog T reads; nil is English.
@@ -254,6 +260,22 @@ func UseEnvironment(getenv func(string) string) {
 	state.Lock()
 	defer state.Unlock()
 	state.environment = preferred
+	state.environmentSet = locale != "" || getenv("LANGUAGE") != ""
+	apply()
+}
+
+// UseSystem makes the languages the operating system's settings prefer count
+// when the environment names no locale at all: a program started from a
+// launcher or a service has no LANG, and the system still knows the person's
+// language. find is called only then, because asking the system may cost a
+// process. The mj process calls it once at startup, after UseEnvironment.
+func UseSystem(find func() []string) {
+	state.Lock()
+	defer state.Unlock()
+	if state.environmentSet {
+		return
+	}
+	state.system = find()
 	apply()
 }
 
@@ -281,7 +303,11 @@ func Active() Language {
 func apply() {
 	chosen := Language(state.choice)
 	if state.choice == "" || state.choice == Auto {
-		chosen = fromEnvironment(state.environment)
+		locales := state.environment
+		if !state.environmentSet {
+			locales = state.system
+		}
+		chosen = fromEnvironment(locales)
 	}
 	active.Store(For(chosen).catalog)
 }

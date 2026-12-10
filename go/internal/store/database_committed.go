@@ -162,7 +162,6 @@ var observedTables = [][3]string{
 	{"environments", "environment", "owner_session_id"},
 	{"subagent_sessions", "relation", "child_session_id"},
 	{"subagent_preference", "preference", "profile_id"},
-	{"oracle_preference", "oracle_preference", "profile_id"},
 	{"operator_away", "operator_away", "singleton"},
 	{"mount_history", "mount_history", "host"},
 	{"project_locations", "mount_history", "host"},
@@ -573,7 +572,7 @@ func finishOperation(connection *Connection, previous *CommittedState, sessionsR
 	state := previous.State
 	// The plain maps of the published state are shared; each is copied
 	// before its first edit.
-	policiesOwned, choicesOwned := false, false
+	policiesOwned := false
 	moves := previous.Moves
 	nativeAgents := previous.NativeAgents
 	startupGroups := previous.StartupGroups
@@ -810,31 +809,6 @@ func finishOperation(connection *Connection, previous *CommittedState, sessionsR
 					state.LastSubagentPolicies[key] = *policy
 				} else {
 					delete(state.LastSubagentPolicies, key)
-				}
-				changed = true
-			}
-		case "oracle_preference":
-			var enabled *bool
-			err := transaction.QueryRow("SELECT enabled FROM oracle_preference WHERE profile_id=?1", key).Scan(&enabled)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return nil, err
-			}
-			var current *bool
-			if value, ok := state.LastOracleChoices[key]; ok {
-				current = &value
-			}
-			if !committedOptionalEqual(current, enabled) {
-				if !choicesOwned {
-					state.LastOracleChoices = maps.Clone(state.LastOracleChoices)
-					if state.LastOracleChoices == nil {
-						state.LastOracleChoices = map[string]bool{}
-					}
-					choicesOwned = true
-				}
-				if enabled != nil {
-					state.LastOracleChoices[key] = *enabled
-				} else {
-					delete(state.LastOracleChoices, key)
 				}
 				changed = true
 			}

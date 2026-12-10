@@ -119,7 +119,7 @@ func TestGoldenRepeatedArgumentsAreRefusedPerCommandLevel(t *testing.T) {
 
 // Hard-won: 9fd6c692b: an option given no value did not list the values it takes
 func TestGoldenMissingValueListsThePossibleValues(t *testing.T) {
-	assertParseErrorGolden(t, "missing-value-of-enumerated-option", "", []string{"--instance", "go-port-golden", "new", "--oracle"})
+	assertParseErrorGolden(t, "missing-value-of-enumerated-option", "", []string{"--instance", "go-port-golden", "move", "--queue"})
 }
 
 // The command line is read word by word as clap reads it, and a mistake
@@ -143,7 +143,7 @@ func TestGoldenUsageErrorsReadTheCommandLineAsClapDoes(t *testing.T) {
 		{"similar-argument", nil, []string{"sessions", "--jsonx", "--all"}},
 		{"similar-subcommands", nil, []string{"imag"}},
 		{"argument-of-a-later-subcommand", nil, []string{"--json", "sessions"}},
-		{"similar-value", nil, []string{"new", "--oracle", "enable"}},
+		{"similar-value", nil, []string{"move", "--queue", "star"}},
 		{"missing-subcommand", nil, []string{"daemon", "--no-splash"}},
 		{"help-of-unknown-subcommand", nil, []string{"help", "daemon", "zzz"}},
 		{"help-of-help-subcommand", nil, []string{"help", "help", "zzz"}},

@@ -492,7 +492,6 @@ func TestOwnedChildLaunchUsesItsCheckoutAndReportWithoutParentPlacement(t *testi
 	parent.LastProfile = "missing-profile"
 	workerLaunchMust(t, store.SaveSession(&parent))
 	child := store.CheckpointTestSession(childID)
-	child.Oracle = true
 	oracleChoice := choice
 	child.OracleChoice = &oracleChoice
 	var review core.SessionReview = core.SessionReviewPush{Reviewers: nil}

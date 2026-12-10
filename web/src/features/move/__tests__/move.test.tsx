@@ -48,7 +48,7 @@ const SESSION = liveRow('s1', {
   resource_allocation: { kind: 'container', cpus: 2, memory_bytes: 8 * GIB },
   additional_mounts: [{ source: '/host/x', destination: '/work/x', read_only: true }],
   subagents: { mode: 'native' },
-  oracle: false,
+  oracle_choice: { model: 'cli-selected-model', effort: 'high' },
 });
 
 function baseSelection(): MoveSelection {
@@ -60,8 +60,6 @@ function baseSelection(): MoveSelection {
     additional_mounts: [{ source: '/host/x', destination: '/work/x', read_only: true }],
     resource_allocation: { kind: 'container', cpus: 2, memory_bytes: 8 * GIB },
     subagents: { mode: 'native' },
-    oracle: false,
-    oracle_choice: null,
     skip_keep_paths: [],
   };
 }
@@ -179,6 +177,7 @@ describe('move session', () => {
 
     render(<MoveView workspaceId="w1" sessionId="s1" />);
     expect(screen.getByText('Move me')).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: 'Enable the oracle tool' })).not.toBeInTheDocument();
     expect(screen.getByText(/2 CPUs · 8 GiB RAM/)).toBeInTheDocument();
 
     const prepare = screen.getByRole('button', { name: 'Prepare move' });
@@ -187,6 +186,8 @@ describe('move session', () => {
 
     expect(await screen.findByRole('heading', { name: 'Preparation' })).toBeInTheDocument();
     expect(prepareBodies).toHaveLength(1);
+    expect(prepareBodies[0]).not.toHaveProperty('oracle');
+    expect(prepareBodies[0]).not.toHaveProperty('oracle_choice');
     expect(prepareBodies[0]).toMatchObject({
       session_id: 's1',
       profile_id: 'p1',
@@ -239,6 +240,8 @@ describe('move session', () => {
     expect(body.request.queue).toBe('start');
     expect(body.request.preparation.fingerprint).toBe('fingerprint-1');
     expect(body.request.preparation.selection.skip_keep_paths).toEqual(['cache/big.bin']);
+    expect(body.request.preparation.selection).not.toHaveProperty('oracle');
+    expect(body.request.preparation.selection).not.toHaveProperty('oracle_choice');
     expect(useUiStore.getState().route).toEqual({ name: 'conversation', sessionId: 's1' });
   });
 });

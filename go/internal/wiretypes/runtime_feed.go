@@ -283,47 +283,14 @@ func (p RuntimeProjection) MarshalJSON() ([]byte, error) {
 	if value.SubagentParents == nil {
 		value.SubagentParents = SortedStringSet{}
 	}
-	encoded, err := FeedMarshalJSON(value)
-	if err != nil {
-		return nil, err
+	wrapped := struct {
+		plain
+		EnvironmentOwners *core.SnapshotMap[string, string] `json:"environment_owners,omitempty"`
+	}{plain: value}
+	if !value.EnvironmentOwners.IsEmpty() {
+		wrapped.EnvironmentOwners = &value.EnvironmentOwners
 	}
-	return feedOmitEmptyMembers(encoded, "environment_owners")
-}
-
-// feedOmitEmptyMembers removes each named member whose value is an empty
-// object or list: serde's skip_serializing_if = "is_empty" on a map that Go
-// encodes as a struct, where omitempty does not apply.
-func feedOmitEmptyMembers(encoded []byte, names ...string) ([]byte, error) {
-	value, err := jsonvalue.Parse(encoded)
-	if err != nil {
-		return nil, err
-	}
-	object, ok := value.(jsonvalue.Object)
-	if !ok {
-		return encoded, nil
-	}
-	changed := false
-	for _, name := range names {
-		member, found := object.Get(name)
-		if !found {
-			continue
-		}
-		empty := false
-		switch typed := member.(type) {
-		case jsonvalue.Object:
-			empty = len(typed) == 0
-		case []any:
-			empty = len(typed) == 0
-		}
-		if empty {
-			object.Delete(name)
-			changed = true
-		}
-	}
-	if !changed {
-		return encoded, nil
-	}
-	return jsonvalue.Marshal(object)
+	return FeedMarshalJSON(wrapped)
 }
 
 // Equal is Rust's derived PartialEq.
