@@ -140,7 +140,7 @@ func repositoriesSection(job *ReviewJob) string {
 		}
 		previous := ""
 		if repository.PreviousHead != nil && *repository.PreviousHead != "" {
-			previous = fmt.Sprintf("\nPrevious round's head: %s (orientation only: `git -C %s diff %s %s` shows what changed since that round and may include history merged in since; the review scope is still baseline tree to captured tree)", *repository.PreviousHead, shellQuote(root), *repository.PreviousHead, repository.CaptureTree)
+			previous = fmt.Sprintf("\nPrevious round's head: %s (orientation only: `git -C %s diff --no-ext-diff --ignore-submodules=none %s %s` shows what changed since that round and may include history merged in since; the review scope is still baseline tree to captured tree)", *repository.PreviousHead, shellQuote(root), *repository.PreviousHead, repository.CaptureTree)
 		}
 		sections = append(sections, fmt.Sprintf(
 			"Repository root: %s\nBaseline tree: %s\nCaptured tree: %s%s%s%s",

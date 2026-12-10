@@ -162,7 +162,7 @@ func TestPreviousHeadOrientation(t *testing.T) {
 	}
 	previous := "old123"
 	job.Repositories[0].PreviousHead = &previous
-	want := "Previous round's head: old123 (orientation only: `git -C " + shellQuote(job.Repositories[0].Root) + " diff old123 capture456`"
+	want := "Previous round's head: old123 (orientation only: `git -C " + shellQuote(job.Repositories[0].Root) + " diff --no-ext-diff --ignore-submodules=none old123 capture456`"
 	if prompt := ReviewPrompt(&job); !strings.Contains(prompt, want) {
 		t.Fatalf("missing %q in %s", want, prompt)
 	}
