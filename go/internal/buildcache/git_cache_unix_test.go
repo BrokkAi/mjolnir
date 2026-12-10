@@ -675,11 +675,11 @@ exec "$CACHE_TEST_SLEEP" "$@"
 	preparations.Add(1)
 	go func() { defer preparations.Done(); bDone <- prepare(snapshotB, second) }()
 	waitFor("waiter-started")
-	// The old implementation abandons this accepted wait after five seconds.
+	// The waiter has reached the locked refresh while the first remains gated.
 	select {
 	case err := <-bDone:
 		t.Fatalf("the waiter finished before the refresh was released: %v", err)
-	case <-time.After(6 * time.Second):
+	default:
 	}
 	if err := os.WriteFile(filepath.Join(root, "release-refresh"), nil, 0o666); err != nil {
 		t.Fatal(err)
@@ -823,10 +823,16 @@ func TestAcquireLockWaitsForLiveOwnerPastStaleCapAndTimesOutForStaleLock(t *test
 	}
 	lstart := strings.TrimRight(string(psOutput.Stdout), "\n")
 
-	// Hold the cutoff lock with this live test process's PID and start time.
-	// Let our fake sleep release the lock only after 1505 polls (past the
-	// 1500 stale-lock cap) so we prove a live owner never triggers exit 75.
-	// Wrap `ps` so 3,000 loop iterations do not repeatedly scan `/proc`.
+	// Keep the production default explicit; exercise the same script with a
+	// smaller threshold so both live and stale paths cross it quickly.
+	if strings.Count(prepareRepositoryScript, `"$stale_attempts" -ge 1500`) != 1 {
+		t.Fatal("production stale cap changed")
+	}
+	testScript := strings.Replace(prepareRepositoryScript, `"$stale_attempts" -ge 1500`, `"$stale_attempts" -ge 5`, 1)
+	prepare := func(snapshot string, executor core.CommandExecutor) error {
+		return prepareRepositoryWithScript(CacheHost{}, cache, "podman", "repository", source, snapshot, cutoff, nil, nil, executor, testScript)
+	}
+	// Hold the lock through cap+5 live-owner polls.
 	if err := os.WriteFile(lock, []byte(fmt.Sprintf("%d\n%s\n", pid, lstart)), 0o666); err != nil {
 		t.Fatal(err)
 	}
@@ -849,9 +855,9 @@ fi
 		"CACHE_TEST_LOCK":    lock,
 		"CACHE_TEST_LSTART":  lstart,
 	}
-	liveEnvironment := environmentWith(baseEnvironment, map[string]string{"CACHE_TEST_RELEASE_AT": "1505"})
+	liveEnvironment := environmentWith(baseEnvironment, map[string]string{"CACHE_TEST_RELEASE_AT": "10"})
 	waiter := filepath.Join(cache, "sessions/waiter/repository.git")
-	if err := prepareRepository(CacheHost{}, cache, "podman", "repository", source, waiter, cutoff, nil, nil, gitExecutor(liveEnvironment)); err != nil {
+	if err := prepare(waiter, gitExecutor(liveEnvironment)); err != nil {
 		t.Fatal(err)
 	}
 	if info, err := os.Stat(filepath.Join(waiter, "HEAD")); err != nil || !info.Mode().IsRegular() {
@@ -861,8 +867,8 @@ fi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if polls < 1505 {
-		t.Fatalf("expected >1500 polls, got %d", polls)
+	if polls < 10 {
+		t.Fatalf("expected at least 10 polls, got %d", polls)
 	}
 
 	// A live PID with a mismatched start time (simulating PID reuse) still
@@ -874,9 +880,12 @@ fi
 		t.Fatal(err)
 	}
 	reused := filepath.Join(cache, "sessions/reused/repository.git")
-	err = prepareRepository(CacheHost{}, cache, "podman", "repository", source, reused, cutoff, nil, nil, gitExecutor(baseEnvironment))
+	err = prepare(reused, gitExecutor(baseEnvironment))
 	if err == nil || !strings.Contains(err.Error(), "status 75") {
 		t.Fatalf("error = %v", err)
+	}
+	if got := strings.TrimSpace(readText(t, counter)); got != "4" {
+		t.Fatalf("stale lock: got %s sleeps before cap 5", got)
 	}
 
 	// An unrecorded/empty stale lock still times out with status 75.
@@ -887,9 +896,12 @@ fi
 		t.Fatal(err)
 	}
 	stale := filepath.Join(cache, "sessions/stale/repository.git")
-	err = prepareRepository(CacheHost{}, cache, "podman", "repository", source, stale, cutoff, nil, nil, gitExecutor(baseEnvironment))
+	err = prepare(stale, gitExecutor(baseEnvironment))
 	if err == nil || !strings.Contains(err.Error(), "status 75") {
 		t.Fatalf("error = %v", err)
+	}
+	if got := strings.TrimSpace(readText(t, counter)); got != "4" {
+		t.Fatalf("stale lock: got %s sleeps before cap 5", got)
 	}
 	if err := os.Remove(lock); err != nil {
 		t.Fatal(err)

@@ -653,6 +653,10 @@ chmod a+rx "$(dirname "$snapshot")"
 `
 
 func prepareRepository(host CacheHost, cacheRoot, engine, key, source, snapshot string, cutoff *core.HistoryCutoff, exact *string, githubToken *string, executor core.CommandExecutor) error {
+	return prepareRepositoryWithScript(host, cacheRoot, engine, key, source, snapshot, cutoff, exact, githubToken, executor, prepareRepositoryScript)
+}
+
+func prepareRepositoryWithScript(host CacheHost, cacheRoot, engine, key, source, snapshot string, cutoff *core.HistoryCutoff, exact *string, githubToken *string, executor core.CommandExecutor, script string) error {
 	exactRef := ""
 	if exact != nil {
 		if !core.IsObjectID(*exact) {
@@ -701,7 +705,7 @@ func prepareRepository(host CacheHost, cacheRoot, engine, key, source, snapshot 
 		}
 		arguments = append(arguments, cutoff.Commits()...)
 	}
-	command := host.gitShellCommandWithAgentForwarding(prepareRepositoryScript, arguments,
+	command := host.gitShellCommandWithAgentForwarding(script, arguments,
 		fmt.Sprintf("prepare cached Git objects for %s", core.DisplayURL(source)))
 	if watchStdin {
 		command = command.WithKeepStdinOpen()
