@@ -301,15 +301,8 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		worktree := *managed.Worktree
 		previousManagedWorktree = &worktree
 	}
-	if !(previous.State == core.SessionStateStopped ||
-		previous.State == core.SessionStateLost ||
-		previous.State == core.SessionStateError ||
-		previous.State == core.SessionStateRunning ||
-		(transferringWorkspace && previous.State == core.SessionStateClosing)) {
-		return none, fmt.Errorf("session %s is not stopped, lost, or retryable", sessionID)
-	}
-	if previous.State == core.SessionStateRunning && (transferringWorkspace || previous.Target == nil) {
-		return none, fmt.Errorf("session %s is not stopped, lost, or retryable", sessionID)
+	if err := validateResumeSourceState(&previous, moveOperation, pinnedGeneration != nil); err != nil {
+		return none, err
 	}
 	if repositoryPreflight != nil && repositoryPreflight.CheckpointSha256 != "" {
 		id := resumeRestoreSourceId(selectedSource)
@@ -1822,6 +1815,22 @@ func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string,
 	return failure, nil
 }
 
+// A parked source may be restored only by the Move that retained its
+// environment and captured it. Ordinary Resume cannot unpark it here.
+func validateResumeSourceState(previous *core.SessionRecord, move *core.MoveOperation, hasPinnedGeneration bool) error {
+	transferring := move != nil
+	parkedMove := transferring && !move.InPlace && move.HoldsSourceEnvironment() && previous.Target != nil &&
+		(move.CheckpointRetained() || hasPinnedGeneration)
+	if previous.State == core.SessionStateStopped || previous.State == core.SessionStateLost ||
+		previous.State == core.SessionStateError ||
+		(previous.State == core.SessionStateRunning && !transferring && previous.Target != nil) ||
+		(transferring && previous.State == core.SessionStateClosing) ||
+		(parkedMove && previous.State == core.SessionStateParked) {
+		return nil
+	}
+	return fmt.Errorf("session %s is not stopped, lost, or retryable", previous.ID)
+}
+
 func worktreeCleanupNotice(worktreeRoot string, errorArg error) string {
 	return fmt.Sprintf(
 		"Mjolnir could not remove the worktree at %s: %s. Remove it with `git worktree remove --force %s`.",
@@ -1834,12 +1843,12 @@ func worktreeCleanupNotice(worktreeRoot string, errorArg error) string {
 func applyFailedResumeRollbackWithOwnership(current *core.SessionRecord, previous *core.SessionRecord, currentOwnsManagedCheckout bool, originalError string, cleanupError *string) error {
 	if cleanupError == nil {
 		*current = *previous
-		if previous.State == core.SessionStateClosing && previous.Target != nil {
+		if (previous.State == core.SessionStateClosing || previous.State == core.SessionStateParked) && previous.Target != nil {
 			// Cross-target Move retained the source environment across
-			// destination provisioning: preserve `Closing` + source target
+			// destination provisioning: preserve the source state and target
 			// so the Move failure handler can restart the source agent in
 			// place.
-			current.State = core.SessionStateClosing
+			current.State = previous.State
 		} else {
 			current.State = core.SessionStateStopped
 			current.Target = nil
