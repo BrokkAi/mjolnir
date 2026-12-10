@@ -3,6 +3,7 @@
 
 import { MessageSquare, ShieldAlert } from 'lucide-react';
 import type { ElicitationRequest } from '../../api/types';
+import { t, tf } from '../../l10n';
 import { previewText } from './elicitationLogic';
 
 export interface ElicitationDockProps {
@@ -18,12 +19,12 @@ export function ElicitationDock({
   pendingTotal,
   onAnswer,
 }: ElicitationDockProps) {
-  const title = request.title || (request.tool_permission ? 'Tool permission' : 'Input needed');
+  const title = request.title || (request.tool_permission ? t('Tool permission') : t('Input needed'));
   const preview = previewText(request.message);
   return (
     <section
       data-testid="elicitation-dock"
-      aria-label="Question waiting"
+      aria-label={t('Question waiting')}
       className="flex min-w-0 flex-wrap items-center gap-3 rounded-xl border border-accent/50 bg-raised p-3 shadow-sm"
     >
       <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-accent/15 text-accent">
@@ -37,7 +38,7 @@ export function ElicitationDock({
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="min-w-0 break-words text-sm font-semibold text-fg">{title}</span>
           <span className="shrink-0 rounded-full border border-accent/40 bg-accent/15 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-accent">
-            {pendingIndex + 1} of {pendingTotal}
+            {tf('%d of %d', pendingIndex + 1, pendingTotal)}
           </span>
         </div>
         {preview && (
@@ -51,7 +52,7 @@ export function ElicitationDock({
         onClick={onAnswer}
         className="min-h-11 shrink-0 rounded-lg bg-accent px-5 text-sm font-semibold text-accent-fg hover:opacity-90"
       >
-        Answer
+        {t('Answer')}
       </button>
     </section>
   );

@@ -19,6 +19,13 @@
         ]
       }
     },
+    "decision option": {
+      "Recommended": {
+        "in": [
+          "web/src/features/elicitation/ElicitationField.tsx"
+        ]
+      }
+    },
     "file list": {
       "None": {
         "in": [
@@ -190,6 +197,11 @@
     }
   },
   "messages": {
+    " (required)": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
     " · %d attached directory": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -251,6 +263,12 @@
       ],
       "other": "%d nested repositories"
     },
+    "%d of %d": {
+      "in": [
+        "web/src/features/elicitation/ElicitationDock.tsx",
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
     "%d of %d bundle": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -305,6 +323,12 @@
         "web/src/features/move/MoveView.tsx"
       ],
       "other": "%d sub-agents will not be handed back."
+    },
+    "%d unanswered": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ],
+      "other": "%d unanswered"
     },
     "%d untracked": {
       "in": [
@@ -451,6 +475,95 @@
       "in": [
         "web/src/features/conversation/format.ts"
       ]
+    },
+    "%s allows at most %d selection.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ],
+      "other": "%s allows at most %d selections."
+    },
+    "%s does not match the required format.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s is not one of the offered options.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s is required when it answers the question.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s is required.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be a URI.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be a YYYY-MM-DD date.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be a number.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be a whole number.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be an RFC 3339 date-time.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be an email address.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be at least %d character.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ],
+      "other": "%s must be at least %d characters."
+    },
+    "%s must be at least %v.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be at most %d character.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ],
+      "other": "%s must be at most %d characters."
+    },
+    "%s must be at most %v.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be between %v and %v.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s needs at least %d selection.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ],
+      "other": "%s needs at least %d selections."
     },
     "%s runs a shell command in this session": {
       "in": [
@@ -606,6 +719,26 @@
         "web/src/features/dashboard/DashboardView.tsx"
       ]
     },
+    "Answer": {
+      "in": [
+        "web/src/features/elicitation/ElicitationDock.tsx"
+      ]
+    },
+    "Answer sent.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Answer the highlighted field before continuing.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Answer the highlighted fields before submitting.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
     "Anywhere": {
       "in": [
         "desktop/src/app/Chrome.tsx"
@@ -616,9 +749,29 @@
         "web/src/features/conversation/turnControls.ts"
       ]
     },
+    "Approve": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Approve runs this tool call. Skip refuses this one call and leaves the turn running. Deny stops the turn.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
     "At (commit)": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "At least %v.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
+    "At most %v.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
       ]
     },
     "Attach file": {
@@ -684,7 +837,8 @@
     },
     "Back": {
       "in": [
-        "web/src/components/shell/MobileHeader.tsx"
+        "web/src/components/shell/MobileHeader.tsx",
+        "web/src/features/elicitation/ElicitationSheet.tsx"
       ]
     },
     "Back to %s": {
@@ -700,6 +854,11 @@
     "Base": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "Between %v and %v.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
       ]
     },
     "Branch": {
@@ -760,6 +919,7 @@
     },
     "Cancel": {
       "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx",
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
         "web/src/features/lifecycle/DestroyDialog.tsx",
         "web/src/features/lifecycle/RenameDialog.tsx",
@@ -945,6 +1105,11 @@
         "web/src/features/lifecycle/ModalFrame.tsx"
       ]
     },
+    "Close elicitation": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
     "Close panel": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
@@ -968,6 +1133,11 @@
     "Collapse %s accounts": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Collapse preview": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
       ]
     },
     "Command palette": {
@@ -1210,9 +1380,19 @@
         "desktop/src/app/SidePanel.tsx"
       ]
     },
+    "Ctrl/Cmd+Enter submits.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
     "Daemon": {
       "in": [
         "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Decline": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
       ]
     },
     "Delegation": {
@@ -1228,6 +1408,11 @@
     "Delivery may already have occurred; retrying can deliver it twice.": {
       "in": [
         "web/src/features/conversation/SteeringNotice.tsx"
+      ]
+    },
+    "Deny": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
       ]
     },
     "Derived from the project": {
@@ -1494,9 +1679,19 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Expand": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
     "Expand %s accounts": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Expand preview": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
       ]
     },
     "Failed": {
@@ -1577,6 +1772,11 @@
     "Hide sub-agents": {
       "in": [
         "desktop/src/app/Sidebar.tsx"
+      ]
+    },
+    "Hide value": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
       ]
     },
     "History": {
@@ -1711,6 +1911,12 @@
     "Inherit configuration": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Input needed": {
+      "in": [
+        "web/src/features/elicitation/ElicitationDock.tsx",
+        "web/src/features/elicitation/ElicitationSheet.tsx"
       ]
     },
     "Install Mjolnir": {
@@ -2092,9 +2298,19 @@
         "desktop/src/app/Chrome.tsx"
       ]
     },
+    "Next": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
     "Next session in the sidebar": {
       "in": [
         "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "No": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
       ]
     },
     "No GitHub events": {
@@ -2360,14 +2576,30 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Other / Custom answer": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx",
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
     "Parked": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
+    "Peek transcript": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
     "Permanently remove this session, its environment, and its recovery archive. Work held only in the environment will be lost. This also destroys its sub-agents.": {
       "in": [
         "web/src/features/lifecycle/DestroyDialog.tsx"
+      ]
+    },
+    "Permission": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
       ]
     },
     "Phone": {
@@ -2499,7 +2731,8 @@
     },
     "Question waiting": {
       "in": [
-        "web/src/features/dashboard/SessionCard.tsx"
+        "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/elicitation/ElicitationDock.tsx"
       ]
     },
     "Queue choice locked to %s: the previous destination already admitted it.": {
@@ -2562,6 +2795,11 @@
     "Refresh changes": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "Refuse this request once": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
       ]
     },
     "Relayed through the daemon stream": {
@@ -2788,6 +3026,11 @@
         "desktop/src/app/Chrome.tsx"
       ]
     },
+    "Select %d to %d.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
     "Select a session": {
       "in": [
         "desktop/src/app/App.tsx"
@@ -2798,6 +3041,16 @@
         "desktop/src/app/SidePanel.tsx"
       ]
     },
+    "Select at least %d.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
+    "Select at most %d.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
     "Selected bundle": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -2806,6 +3059,11 @@
     "Send": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Sending answer…": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
       ]
     },
     "Session": {
@@ -2938,6 +3196,11 @@
         "desktop/src/app/Chrome.tsx"
       ]
     },
+    "Show value": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
     "Showing %s. Show all files": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
@@ -2955,6 +3218,7 @@
     },
     "Skip": {
       "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx",
         "web/src/features/move/MoveView.tsx"
       ]
     },
@@ -3058,6 +3322,11 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "Step %d of %d": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
     "Stop dictation and insert the text": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -3109,6 +3378,11 @@
     "Sub-agents not handed back": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Submit": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
       ]
     },
     "Subtle effort": {
@@ -3355,6 +3629,16 @@
         "web/src/features/dashboard/DashboardView.tsx"
       ]
     },
+    "This request has no fields. Approve it to continue.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "This request offers no one-time rejection.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
     "This screen could not load.": {
       "in": [
         "web/src/components/shell/RouteOutlet.tsx"
@@ -3490,6 +3774,21 @@
     "Too many incorrect codes. Wait a moment and try again.": {
       "in": [
         "web/src/features/auth/LoginView.tsx"
+      ]
+    },
+    "Tool permission": {
+      "in": [
+        "web/src/features/elicitation/ElicitationDock.tsx"
+      ]
+    },
+    "Tool permission request": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Tool permission requested": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
       ]
     },
     "Transcribing…": {
@@ -3677,6 +3976,11 @@
       "in": [
         "web/src/components/shell/routeMeta.ts",
         "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Yes": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
       ]
     },
     "[file attachment]": {
