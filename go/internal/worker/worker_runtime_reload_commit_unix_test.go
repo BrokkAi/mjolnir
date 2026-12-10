@@ -1147,7 +1147,7 @@ func TestReloadCommitReplacesLegacyHomeLinkWithoutMutatingExternalProfile(t *tes
 
 func TestReloadCommitReconcilesCrashBeforeRelayCommitWithoutDowngradingHolds(t *testing.T) {
 	root := t.TempDir()
-	relay, err := DurableRelayOpen(root, "session-1", "1.0.0")
+	relay, err := openRelay(t, root, "session-1", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1200,7 +1200,7 @@ func TestReloadCommitReconcilesCrashBeforeRelayCommitWithoutDowngradingHolds(t *
 		}
 		return hold.ReloadPhase
 	}
-	relay, err = DurableRelayOpen(root, "session-1", "1.0.0")
+	relay, err = openRelay(t, root, "session-1", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1214,7 +1214,7 @@ func TestReloadCommitReconcilesCrashBeforeRelayCommitWithoutDowngradingHolds(t *
 		t.Fatal(err)
 	}
 	relay.Shutdown()
-	relay, err = DurableRelayOpen(root, "session-1", "1.0.0")
+	relay, err = openRelay(t, root, "session-1", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1241,7 +1241,7 @@ func TestReloadCommitReconcilesCrashBeforeRelayCommitWithoutDowngradingHolds(t *
 		t.Fatal(err)
 	}
 	relay.Shutdown()
-	relay, err = DurableRelayOpen(root, "session-1", "1.0.0")
+	relay, err = openRelay(t, root, "session-1", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}

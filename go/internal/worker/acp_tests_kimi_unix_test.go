@@ -185,7 +185,7 @@ func TestKimiFakeAcpHoldsQueuedWorkThroughANativeFollowUpTurn(t *testing.T) {
 		}
 	}()
 
-	durable, err := DurableRelayOpen(filepath.Join(temp, "relay"), kimiFakeNativeSession, "1.0.0")
+	durable, err := openRelay(t, filepath.Join(temp, "relay"), kimiFakeNativeSession, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}

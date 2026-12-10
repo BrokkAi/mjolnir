@@ -608,7 +608,7 @@ func TestGuardianRemoteVerdictRechecksAuthorizationAndWithdrawalRemovesPendingEn
 func guardianRechecksAfterDeliveredAuthorization(t *testing.T, parent bool) {
 	t.Helper()
 	temp := t.TempDir()
-	relay, err := DurableRelayOpen(t.TempDir(), "guardian-authorization", "test")
+	relay, err := openRelay(t, t.TempDir(), "guardian-authorization", "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -739,7 +739,7 @@ func TestGuardianAlignmentSeesTheFormAnswerBeforeItsJournalEcho(t *testing.T) {
 func guardianAlignmentFormAnswerBeforeEcho(t *testing.T, choice, label string, decision core.TrustedUserDecision) {
 	t.Helper()
 	temp := t.TempDir()
-	relay, err := DurableRelayOpen(t.TempDir(), "guardian-answer-order", "test")
+	relay, err := openRelay(t, t.TempDir(), "guardian-answer-order", "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1144,7 +1144,7 @@ func TestGuardianBreakerCountsDeliveredRefusalsAndAwaySkipsDistinctRequests(t *t
 	//    transcript, and trip the breaker on the third delivered refusal.
 	t.Run("operator away", func(t *testing.T) {
 		temp := t.TempDir()
-		relay, err := DurableRelayOpen(t.TempDir(), "guardian-away", "test")
+		relay, err := openRelay(t, t.TempDir(), "guardian-away", "test")
 		if err != nil {
 			t.Fatal(err)
 		}
