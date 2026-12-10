@@ -291,3 +291,60 @@ func TestWindowsStoreRepairAndUploadCollection(t *testing.T) {
 		t.Fatalf("stale upload remains: %v", err)
 	}
 }
+
+func TestWindowsStoreRetiresDamagedLinkedImageAndRetries(t *testing.T) {
+	base := t.TempDir()
+	store := filepath.Join(base, "store")
+	data := []byte("verified")
+	digest := fmt.Sprintf("%x", sha256.Sum256(data))
+	entry := filepath.Join(store, digest, "hel.exe")
+	oldRoot := filepath.Join(base, "old", "hel.exe")
+	newRoot := filepath.Join(base, "new", "hel.exe")
+	upload := filepath.Join(base, "upload.exe")
+	for _, p := range []string{entry, oldRoot, newRoot} {
+		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(entry, []byte("damaged"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(entry, oldRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(upload, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := PublishAndLinkWindowsWorker(store, upload, digest, newRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := PublishAndLinkWindowsWorker(store, upload, digest, newRoot); err != nil {
+		t.Fatalf("retry after upload moved: %v", err)
+	}
+	retired, err := filepath.Glob(filepath.Join(store, ".retired-*"))
+	if err != nil || len(retired) != 1 {
+		t.Fatalf("retired %v: %v", retired, err)
+	}
+	if err := collectWindowsWorkers(store, time.Now().Add(25*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(retired[0]); err != nil {
+		t.Fatalf("retired linked image collected: %v", err)
+	}
+	if err := PublishAndLinkWindowsWorker(store, upload, digest, oldRoot); err != nil {
+		t.Fatalf("replace old root: %v", err)
+	}
+	now := time.Now().Add(25 * time.Hour)
+	if err := collectWindowsWorkers(store, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(retired[0]); !os.IsNotExist(err) {
+		t.Fatalf("retired entry remains after unlink: %v", err)
+	}
+	for _, root := range []string{oldRoot, newRoot} {
+		got, err := os.ReadFile(root)
+		if err != nil || !bytes.Equal(got, data) {
+			t.Fatalf("root %q: %q %v", root, got, err)
+		}
+	}
+}

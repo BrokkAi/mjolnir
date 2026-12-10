@@ -121,6 +121,27 @@ func collectWindowsWorkers(store string, now time.Time) error {
 			return err
 		}
 		for _, e := range entries {
+			if !e.IsDir() && strings.HasPrefix(e.Name(), ".retired-") {
+				path := filepath.Join(store, e.Name())
+				info, err := e.Info()
+				if err != nil {
+					return err
+				}
+				if !info.ModTime().Before(now.Add(-24 * time.Hour)) {
+					continue
+				}
+				count, err := windowsLinkCount(path)
+				if err != nil {
+					return err
+				}
+				if count != 1 {
+					continue
+				}
+				if err := os.Remove(path); err != nil && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+					return err
+				}
+				continue
+			}
 			if !e.IsDir() {
 				continue
 			}
@@ -178,21 +199,40 @@ func PublishAndLinkWindowsWorker(store, upload, digest, root string) error {
 		return errors.New("invalid worker digest")
 	}
 	return withWindowsStoreLock(store, func() error {
-		actual, err := windowsFileDigest(upload)
-		if err != nil {
-			return err
+		entry := filepath.Join(store, digest, "hel.exe")
+		actual, uploadErr := windowsFileDigest(upload)
+		if uploadErr != nil && !errors.Is(uploadErr, os.ErrNotExist) {
+			return uploadErr
 		}
-		if actual != digest {
+		if uploadErr == nil && actual != digest {
 			return errors.New("uploaded Mjolnir worker digest mismatch")
 		}
-		entry := filepath.Join(store, digest, "hel.exe")
 		current, err := windowsFileDigest(entry)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		if err != nil || current != digest {
+			if uploadErr != nil {
+				return fmt.Errorf("worker upload unavailable for publication: %w", uploadErr)
+			}
 			if err := os.MkdirAll(filepath.Dir(entry), 0700); err != nil {
 				return err
+			}
+			if err == nil {
+				retired, err := os.CreateTemp(store, ".retired-*")
+				if err != nil {
+					return err
+				}
+				name := retired.Name()
+				if err := retired.Close(); err != nil {
+					return err
+				}
+				if err := os.Remove(name); err != nil {
+					return err
+				}
+				if err := os.Rename(entry, name); err != nil {
+					return fmt.Errorf("retire damaged worker: %w", err)
+				}
 			}
 			if err := os.Rename(upload, entry); err != nil {
 				return fmt.Errorf("publish worker: %w", err)
@@ -201,7 +241,33 @@ func PublishAndLinkWindowsWorker(store, upload, digest, root string) error {
 		if err := os.MkdirAll(filepath.Dir(root), 0700); err != nil {
 			return err
 		}
-		return os.Link(entry, root)
+		entryInfo, err := os.Stat(entry)
+		if err != nil {
+			return err
+		}
+		rootInfo, err := os.Stat(root)
+		if err == nil && os.SameFile(entryInfo, rootInfo) {
+			return nil
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		temp, err := os.CreateTemp(filepath.Dir(root), ".hel-link-*")
+		if err != nil {
+			return err
+		}
+		name := temp.Name()
+		if err := temp.Close(); err != nil {
+			return err
+		}
+		if err := os.Remove(name); err != nil {
+			return err
+		}
+		defer os.Remove(name)
+		if err := os.Link(entry, name); err != nil {
+			return err
+		}
+		return os.Rename(name, root)
 	})
 }
 
