@@ -2531,6 +2531,7 @@ func rmFinds(t *testing.T, name string, model rmLogin, property string) {
 
 // No scenario or test can turn a fault off: the model refuses to start.
 func TestLoginRefreshMachineWithAFaultOffIsRefused(t *testing.T) {
+	t.Parallel()
 	model := rmRefreshScenario(HarnessKindClaude, rmMutantNone)
 	model.budget.lost = 0
 	defer func() {
@@ -2559,24 +2560,28 @@ func rmKnownRetries(kind HarnessKind) []string {
 }
 
 func TestLoginRefreshMachineRefreshScenario(t *testing.T) {
+	t.Parallel()
 	for _, kind := range rmKinds {
 		rmCheckScenario(t, "refresh", rmRefreshScenario(kind, rmMutantNone), nil)
 	}
 }
 
 func TestLoginRefreshMachineOutsiderScenario(t *testing.T) {
+	t.Parallel()
 	for _, kind := range rmKinds {
 		rmCheckScenario(t, "outsider", rmOutsider(kind, rmMutantNone), nil)
 	}
 }
 
 func TestLoginRefreshMachineScheduleScenario(t *testing.T) {
+	t.Parallel()
 	for _, kind := range rmKinds {
 		rmCheckScenario(t, "schedule", rmSchedule(kind, rmMutantNone), rmKnownRetries(kind))
 	}
 }
 
 func TestLoginRefreshMachineRefusalScenario(t *testing.T) {
+	t.Parallel()
 	for _, kind := range rmKinds {
 		known := append([]string(nil), rmKnownRetries(kind)...)
 		if kind != HarnessKindCodex {
@@ -2590,6 +2595,7 @@ func TestLoginRefreshMachineRefusalScenario(t *testing.T) {
 }
 
 func TestLoginRefreshMachineAccessOnlyScenario(t *testing.T) {
+	t.Parallel()
 	rmCheckScenario(t, "access_only", rmAccessOnly(HarnessKindClaude, rmMutantNone), []string{
 		"canonical_never_regresses",
 		"canonical_stays_on_the_signed_in_account",
@@ -2601,6 +2607,7 @@ func TestLoginRefreshMachineAccessOnlyScenario(t *testing.T) {
 // cannot be refreshed: use it if its access token is good, else there is
 // nothing to renew.
 func TestLoginRefreshMachineReusesAReplacementThatCannotRefresh(t *testing.T) {
+	t.Parallel()
 	rule := RefreshRuleAtExpiry
 	facts := func(refreshable bool, expiresAtMs int64, refusal RefreshRefusal) GrantFacts {
 		return GrantFacts{
@@ -2665,29 +2672,34 @@ func TestLoginRefreshMachineReusesAReplacementThatCannotRefresh(t *testing.T) {
 }
 
 func TestLoginRefreshMachineSignoutScenario(t *testing.T) {
+	t.Parallel()
 	for _, kind := range rmKinds {
 		rmCheckScenario(t, "signout", rmSignout(kind, rmMutantNone), rmKnownRetries(kind))
 	}
 }
 
 func TestLoginRefreshMachineUsageScenario(t *testing.T) {
+	t.Parallel()
 	for _, kind := range rmKinds {
 		rmCheckScenario(t, "usage", rmUsage(kind, rmMutantNone), rmKnownRetries(kind))
 	}
 }
 
 func TestLoginRefreshMachineHandoffScenario(t *testing.T) {
+	t.Parallel()
 	for _, kind := range rmKinds {
 		rmCheckScenario(t, "handoff", rmHandoff(kind, rmMutantNone), nil)
 	}
 }
 
 func TestLoginRefreshMachineDisabledScenario(t *testing.T) {
+	t.Parallel()
 	// Only Claude's copies cannot refresh: the others renew through the copy.
 	rmCheckScenario(t, "disabled", rmDisabled(HarnessKindClaude, rmMutantNone), nil)
 }
 
 func TestLoginRefreshMachineAdoptionScenario(t *testing.T) {
+	t.Parallel()
 	for _, kind := range rmKinds {
 		rmCheckScenario(t, "adoption", rmAdoption(kind, rmMutantNone), nil)
 	}
@@ -2696,6 +2708,7 @@ func TestLoginRefreshMachineAdoptionScenario(t *testing.T) {
 // Claude's copies carry no refresh token, so only the daemon spends it. The
 // other harnesses' copies do (#1824, known defect below).
 func TestLoginRefreshMachineCopiesScenario(t *testing.T) {
+	t.Parallel()
 	rmCheckScenario(t, "copies", rmCopies(HarnessKindClaude, rmMutantNone), nil)
 	for _, kind := range []HarnessKind{HarnessKindKimi, HarnessKindMuse} {
 		rmCheckScenario(t, "copies", rmCopies(kind, rmMutantNone), []string{"refresh_token_spent_once"})
@@ -2705,6 +2718,7 @@ func TestLoginRefreshMachineCopiesScenario(t *testing.T) {
 // An account switch: where a copy of the old account can refresh, it can come
 // back over the new login.
 func TestLoginRefreshMachineSwitchScenario(t *testing.T) {
+	t.Parallel()
 	rmCheckScenario(t, "switch", rmSwitch(HarnessKindClaude, rmMutantNone), nil)
 	for _, kind := range []HarnessKind{HarnessKindCodex, HarnessKindKimi, HarnessKindMuse} {
 		rmCheckScenario(t, "switch", rmSwitch(kind, rmMutantNone), rmKnownDefectProperties)
@@ -2766,8 +2780,28 @@ func rmMutants() []rmMutantCase {
 }
 
 func TestLoginRefreshMachineMutants(t *testing.T) {
+	t.Parallel()
+	// The cache is runtime-only; compare the complete scenario inputs instead.
+	type baseline struct {
+		model   rmLogin
+		checker *ModelChecker[rmState, rmAction]
+	}
+	var baselines []baseline
 	for _, row := range rmMutants() {
-		rmRun(row.scenario(rmMutantNone)).AssertNoDiscovery(t, row.property)
+		model := row.scenario(rmMutantNone)
+		model.cache = nil
+		var checker *ModelChecker[rmState, rmAction]
+		for _, b := range baselines {
+			if reflect.DeepEqual(b.model, model) {
+				checker = b.checker
+				break
+			}
+		}
+		if checker == nil {
+			checker = rmRun(row.scenario(rmMutantNone))
+			baselines = append(baselines, baseline{model, checker})
+		}
+		checker.AssertNoDiscovery(t, row.property)
 		rmFinds(t, fmt.Sprintf("%v on %v", row.mutant, row.scenario(row.mutant).env.kind), row.scenario(row.mutant), row.property)
 	}
 }
@@ -2779,6 +2813,7 @@ func TestLoginRefreshMachineMutants(t *testing.T) {
 // defect #1824; the daemon cannot strip the other harnesses' copies until it
 // is verified that they run from a copy without one.
 func TestLoginRefreshMachineKnownDefectCopiesSpendTheRefreshTokenTwice(t *testing.T) {
+	t.Parallel()
 	rmRun(rmCopies(HarnessKindClaude, rmMutantNone)).AssertNoDiscovery(t, "refresh_token_spent_once")
 	for _, kind := range []HarnessKind{HarnessKindCodex, HarnessKindKimi, HarnessKindMuse} {
 		rmFinds(t, "copies", rmCopies(kind, rmMutantNone), "refresh_token_spent_once")
@@ -2790,6 +2825,7 @@ func TestLoginRefreshMachineKnownDefectCopiesSpendTheRefreshTokenTwice(t *testin
 // profile's login again. Freshness orders the copies and knows no account.
 // Known defect #1830.
 func TestLoginRefreshMachineKnownDefectAnAccountSwitchIsUndoneByARefreshedCopy(t *testing.T) {
+	t.Parallel()
 	rmRun(rmSwitch(HarnessKindClaude, rmMutantNone)).
 		AssertNoDiscovery(t, "canonical_stays_on_the_signed_in_account")
 	for _, kind := range []HarnessKind{HarnessKindCodex, HarnessKindKimi, HarnessKindMuse} {
@@ -2808,6 +2844,7 @@ func TestLoginRefreshMachineKnownDefectAnAccountSwitchIsUndoneByARefreshedCopy(t
 // flushes or waits on another process loses grants instead; see
 // TestLoginRefreshMachineCommitLockGuidance.
 func TestLoginRefreshMachineKnownDefectAnAdoptOverwritesALoginWrittenDuringIt(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []HarnessKind{HarnessKindCodex, HarnessKindKimi, HarnessKindMuse} {
 		rmFinds(t, "switch", rmSwitch(kind, rmMutantNone), "canonical_never_regresses")
 	}
@@ -2818,6 +2855,7 @@ func TestLoginRefreshMachineKnownDefectAnAdoptOverwritesALoginWrittenDuringIt(t 
 // property that the hold covers no I/O, queue or flush is what a later attempt
 // must keep (its mutants are in rmMutants()).
 func TestLoginRefreshMachineCommitLockGuidance(t *testing.T) {
+	t.Parallel()
 	rmRun(rmSwitch(HarnessKindCodex, rmMutantNone).withCommitLock(rmCommitLockLocal)).
 		AssertNoDiscovery(t, "canonical_never_regresses")
 }
@@ -2827,6 +2865,7 @@ func TestLoginRefreshMachineCommitLockGuidance(t *testing.T) {
 // renewal of the account they left. Codex's own commit compares first, and
 // drops the new tokens instead. Known defect #1831.
 func TestLoginRefreshMachineKnownDefectALoginDuringARenewalIsOverwritten(t *testing.T) {
+	t.Parallel()
 	rmRun(rmRefreshingLogin(HarnessKindCodex, rmMutantNone)).AssertNoDiscovery(t, "canonical_never_regresses")
 	for _, kind := range []HarnessKind{HarnessKindClaude, HarnessKindKimi, HarnessKindMuse} {
 		rmFinds(t, "refreshing_login", rmRefreshingLogin(kind, rmMutantNone), "canonical_never_regresses")
@@ -2837,6 +2876,7 @@ func TestLoginRefreshMachineKnownDefectALoginDuringARenewalIsOverwritten(t *test
 // refused fingerprint, so they send a refused refresh token again at every
 // interval. Flip this test when they record it.
 func TestLoginRefreshMachineKnownDefectOtherHarnessesRetryARefusedToken(t *testing.T) {
+	t.Parallel()
 	for _, kind := range rmKinds {
 		if kind == HarnessKindClaude {
 			continue
@@ -2852,6 +2892,7 @@ func TestLoginRefreshMachineKnownDefectOtherHarnessesRetryARefusedToken(t *testi
 // exchange of that token, by the scheduled check and by the usage query alike,
 // until the stored login changes (#1832). A server error stops nothing.
 func TestLoginRefreshMachineARefusedRefreshTokenIsNotRetried(t *testing.T) {
+	t.Parallel()
 	require := func(checker *ModelChecker[rmState, rmAction], name string) {
 		t.Helper()
 		if _, found := checker.Discovery(name); !found {
@@ -2874,6 +2915,7 @@ func TestLoginRefreshMachineARefusedRefreshTokenIsNotRetried(t *testing.T) {
 // and the properties that depend on rotation are vacuous: no spend is
 // refused, so no grant is lost.
 func TestLoginRefreshMachineWithoutRotationNoGrantIsLost(t *testing.T) {
+	t.Parallel()
 	model := rmCopies(HarnessKindCodex, rmMutantNone)
 	model.env.rotates = false
 	checker := rmRun(model)
@@ -2887,6 +2929,7 @@ func TestLoginRefreshMachineWithoutRotationNoGrantIsLost(t *testing.T) {
 // a spent token, the next renewal is refused, and the person is told to sign
 // in again.
 func TestLoginRefreshMachineACrashBetweenSpendAndPersistEndsInSignInNeeded(t *testing.T) {
+	t.Parallel()
 	model := rmSchedule(HarnessKindClaude, rmMutantNone)
 	state := model.InitStates()[0]
 	step := func(action rmAction) {
@@ -2938,6 +2981,7 @@ func TestLoginRefreshMachineACrashBetweenSpendAndPersistEndsInSignInNeeded(t *te
 // replies makes a native commit wait out its bound and drop the grant it just
 // obtained.
 func TestLoginRefreshMachineCommitLockHeldAcrossIoLosesAGrant(t *testing.T) {
+	t.Parallel()
 	base := rmOutsider(HarnessKindCodex, rmMutantNone).withCommitLock(rmCommitLockLocal)
 	rmRun(base).AssertNoDiscovery(t, "commit_times_out")
 	rmFinds(t, "across io",
@@ -2964,6 +3008,7 @@ var rmNoMutant = [][2]string{{
 }}
 
 func TestLoginRefreshMachineEveryPropertyHasAMutantOrAReason(t *testing.T) {
+	t.Parallel()
 	var covered []string
 	for _, row := range rmMutants() {
 		covered = append(covered, row.property)
@@ -3032,6 +3077,7 @@ func rmRows() [][2]any {
 }
 
 func TestLoginRefreshMachineEveryPureRowHasAMutant(t *testing.T) {
+	t.Parallel()
 	var tested []rmMutant
 	for _, row := range rmMutants() {
 		tested = append(tested, row.mutant)

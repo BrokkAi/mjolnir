@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -23,8 +24,6 @@ import (
 )
 
 const wtcSessionID = "0123456789abcdef0123456789abcdef"
-
-const wtcWindowsIgnore = "#1292: a local managed checkout runs mkdir and requires POSIX paths"
 
 // wtcExists is Rust's `Path::exists`: it follows links.
 func wtcExists(path string) bool {
@@ -850,7 +849,14 @@ func TestManagedWorktreeSSHCommandsPreserveHostilePathBoundaries(t *testing.T) {
 
 func TestArchiveRecognizesOnlyTheSessionWorktreeAndBranch(t *testing.T) {
 	repository := CommittedRepository(t)
-	path := filepath.Join(t.TempDir(), "repository with trailing space ")
+	name := "repository with trailing space "
+	if runtime.GOOS == "windows" {
+		// No Windows directory name ends in a space: Win32 drops it from the
+		// last component of a path, and Git for Windows refuses a path with
+		// one in any other component. The checkout's path still has spaces.
+		name = "repository with spaces"
+	}
+	path := filepath.Join(t.TempDir(), name)
 	requireNoError(t, os.Rename(repository, path))
 	session := ManagedWorktreeSession(path, wtcSessionID)
 	worktree := session.ManagedWorktree

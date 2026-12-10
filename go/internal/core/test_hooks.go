@@ -276,6 +276,28 @@ func replaceFakeFile(path, program string) {
 	}
 }
 
+// POSIXShellPathOnHost is where a path POSIXShell printed lies on this
+// machine. On Unix the shell sees this machine's paths. On Windows it is Git's
+// MSYS shell, which spells paths its own way (`/c/Users/...`, and `%TEMP%` as
+// `/tmp`), so the shell's own cygpath says.
+func POSIXShellPathOnHost(path string) (string, error) {
+	if runtime.GOOS != "windows" {
+		return path, nil
+	}
+	shell, err := POSIXShell()
+	if err != nil {
+		return "", err
+	}
+	output, err := Capture(context.Background(), exec.Command(shell, "-c", `cygpath -w -- "$1"`, "host-path", path))
+	if err != nil {
+		return "", err
+	}
+	if !output.Status.Success() {
+		return "", fmt.Errorf("cygpath %q: %s", path, output.Stderr)
+	}
+	return strings.TrimSpace(string(output.Stdout)), nil
+}
+
 // POSIXShell is a POSIX shell on this machine, for fixtures that run a
 // target's scripts, or a fake command's, here. On Windows that is the `sh`
 // of Git for Windows, found from git rather than PATH: `git --exec-path` is

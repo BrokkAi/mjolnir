@@ -12,6 +12,16 @@
 //	go -C go/scripts/l10ncheck run . ../..           fail if anything is out of step
 //	go -C go/scripts/l10ncheck run . -update ../..   rewrite the catalogs
 //
+// While converting some packages, -only checks just those, on Linux, in a
+// fraction of the time (give -only before the directory):
+//
+//	go -C go/scripts/l10ncheck run . -only internal/cli,internal/setup -update ../..
+//
+// A partial run reads and writes only the files of the packages it loaded:
+// messages used elsewhere, and in the files of those packages another
+// operating system builds, are left as source.json has them. It does not
+// verify the drawing table or unused opt-outs. The full run is what CI does.
+//
 // -update rewrites source.json, adds each new message to every language with
 // an empty translation, and removes messages the source no longer has. The
 // tests of go/internal/l10n then fail until the empty translations are filled
@@ -31,6 +41,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -75,10 +86,14 @@ type collector struct {
 	// typed is each package's types as first loaded, which the drawing
 	// table is checked against.
 	typed map[string]*types.Package
+	// loaded is the module-relative path of every file this run read; a
+	// partial run changes the catalogs only for these.
+	loaded map[string]bool
 }
 
 func main() {
 	update := flag.Bool("update", false, "rewrite the catalogs instead of reporting differences")
+	only := flag.String("only", "", "comma-separated package directories (relative to the module) to check alone, on Linux")
 	flag.Parse()
 	if flag.NArg() != 1 {
 		fmt.Fprintln(os.Stderr, "usage: l10ncheck [-update] <module directory>")
@@ -91,19 +106,38 @@ func main() {
 	}
 	c := &collector{
 		module: module, entries: map[string]*entry{}, problems: map[string]bool{},
-		optOuts: map[string]*bool{}, typed: map[string]*types.Package{},
+		optOuts: map[string]*bool{}, typed: map[string]*types.Package{}, loaded: map[string]bool{},
 	}
-	for _, goos := range []string{"linux", "darwin", "windows"} {
-		if err := c.load(goos); err != nil {
+	partial := *only != ""
+	if partial {
+		var patterns []string
+		for _, directory := range strings.Split(*only, ",") {
+			directory = strings.Trim(strings.TrimSpace(directory), "/")
+			patterns = append(patterns, "./"+directory)
+		}
+		if err := c.load("linux", patterns...); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2)
 		}
+	} else {
+		for _, goos := range []string{"linux", "darwin", "windows"} {
+			if err := c.load(goos, "./..."); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
+			}
+		}
+		c.verifyDrawing()
+		c.unusedOptOuts()
 	}
-	c.verifyDrawing()
-	c.unusedOptOuts()
 	for key, e := range c.entries {
 		if e.counted && e.plain {
 			c.problems[fmt.Sprintf("%q is both a counted message and a plain one; give the two uses different text", key)] = true
+		}
+	}
+	if partial {
+		if err := c.mergeWithSource(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
 		}
 	}
 	differences, err := c.reconcile(*update)
@@ -125,13 +159,13 @@ func main() {
 
 // load collects the messages of every package as one operating system
 // builds it.
-func (c *collector) load(goos string) error {
+func (c *collector) load(goos string, patterns ...string) error {
 	loaded, err := packages.Load(&packages.Config{
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
 			packages.NeedTypes | packages.NeedTypesSizes | packages.NeedSyntax | packages.NeedTypesInfo,
 		Dir: c.module,
 		Env: append(os.Environ(), "GOOS="+goos, "CGO_ENABLED=0"),
-	}, "./...")
+	}, patterns...)
 	if err != nil {
 		return fmt.Errorf("loading the module for %s: %w", goos, err)
 	}
@@ -156,6 +190,7 @@ func (c *collector) file(pkg *packages.Package, file *ast.File) {
 		path = position.Filename
 	}
 	path = filepath.ToSlash(path)
+	c.loaded[path] = true
 	c.drawn(pkg, path, file)
 	// The arguments an l10n.Count call has already accounted for.
 	handled := map[ast.Expr]bool{}
@@ -333,6 +368,68 @@ func argumentCount(format string) int {
 		highest = max(highest, index)
 	}
 	return highest
+}
+
+// mergeWithSource makes c.entries what a full run would have found, given
+// that this run read only some files: the messages source.json records for
+// every other file are kept, and those of the files this run read are
+// replaced by what it found.
+func (c *collector) mergeWithSource() error {
+	data, err := os.ReadFile(filepath.Join(c.module, filepath.FromSlash(catalogDir), sourceFile))
+	if err != nil {
+		return err
+	}
+	var file struct {
+		Messages map[string]recorded            `json:"messages"`
+		Contexts map[string]map[string]recorded `json:"contexts"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		return fmt.Errorf("%s: %w", sourceFile, err)
+	}
+	merged := map[string]*entry{}
+	keep := func(key string, r recorded) {
+		e := &entry{files: map[string]bool{}, counted: r.Other != "", other: r.Other}
+		for _, path := range r.In {
+			// A file this run read is replaced by what it found; one that no
+			// longer exists has no messages.
+			if _, err := os.Stat(filepath.Join(c.module, filepath.FromSlash(path))); !c.loaded[path] && err == nil {
+				e.files[path] = true
+			}
+		}
+		if len(e.files) > 0 {
+			merged[key] = e
+		}
+	}
+	for key, r := range file.Messages {
+		keep(key, r)
+	}
+	for context, messages := range file.Contexts {
+		for key, r := range messages {
+			keep(context+contextSeparator+key, r)
+		}
+	}
+	for key, found := range c.entries {
+		e := merged[key]
+		if e == nil {
+			merged[key] = found
+			continue
+		}
+		if e.counted != found.counted || e.other != found.other && found.counted {
+			c.problems[fmt.Sprintf("%q is counted in one place and plain in another, or counted with two plurals (%q here, %q elsewhere)", key, found.other, e.other)] = true
+		}
+		for path := range found.files {
+			e.files[path] = true
+		}
+		e.counted, e.other = found.counted || e.counted, cmp.Or(found.other, e.other)
+	}
+	c.entries = merged
+	return nil
+}
+
+// recorded is a message as source.json records it.
+type recorded struct {
+	In    []string `json:"in"`
+	Other string   `json:"other"`
 }
 
 // reconcile compares the catalogs with the collected messages, or with

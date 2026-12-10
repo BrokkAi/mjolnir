@@ -52,6 +52,24 @@ func preflightClone(t *testing.T, remote string, target string) {
 	}
 }
 
+// checkedOut is content as Git checks it out at path in repository, through
+// the line-ending conversion the host's and the repository's configuration
+// choose: Git for Windows, whose core.autocrlf is true, writes an LF file
+// with CRLF.
+func checkedOut(t *testing.T, repository string, path string, content []byte) string {
+	t.Helper()
+	stored, err := core.RunWithInput(exec.Command("git", "-C", repository, "hash-object", "-w", "--no-filters", "--stdin"), content)
+	if err != nil || !stored.Status.Success() {
+		t.Fatalf("store %s: %v %s", path, err, stored.Stderr)
+	}
+	blob := strings.TrimSpace(string(stored.Stdout))
+	written, err := core.Capture(context.Background(), exec.Command("git", "-C", repository, "cat-file", "--filters", "--path="+path, blob))
+	if err != nil || !written.Status.Success() {
+		t.Fatalf("check out %s: %v %s", path, err, written.Stderr)
+	}
+	return string(written.Stdout)
+}
+
 // Hard-won: c77d71fc3 review: a retained failed target skipped conversion confirmation.
 // Resumes into a local Podman target, which only Linux hosts support.
 func TestALocalCheckoutResumingIntoAContainerPreflightsItsConversion(t *testing.T) {

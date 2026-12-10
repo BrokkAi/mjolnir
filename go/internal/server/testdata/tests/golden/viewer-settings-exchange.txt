@@ -2803,7 +2803,7 @@
                 "path": [
                   "guardian"
                 ],
-                "label": "Guardian",
+                "label": "Gardien",
                 "help": "Examiner les demandes d'autorisation avec le classificateur local et la relecture utility/ACP.",
                 "control": "page",
                 "summary": "Activé · classificateur local"
@@ -2840,7 +2840,7 @@
                   "sessionwiki"
                 ],
                 "label": "Historique des sessions",
-                "help": "Les sessions sont toujours indexées pour la recherche. L'archivage supprime les anciens points de sauvegarde et conserve les transcriptions.",
+                "help": "Les sessions sont toujours indexées pour la recherche. L'archivage supprime les anciens points de contrôle et conserve les transcriptions.",
                 "control": "page",
                 "summary": "Conserve toutes les sessions"
               },
@@ -2864,7 +2864,7 @@
                 ],
                 "label": "Interface",
                 "control": "page",
-                "summary": "Midnight · barre latérale gauche"
+                "summary": "Minuit · barre latérale gauche"
               },
               {
                 "path": [
@@ -2908,7 +2908,7 @@
                   "github"
                 ],
                 "label": "Événements GitHub",
-                "help": "Recevoir l'activité des tickets et pull requests GitHub surveillés. Ce réglage ne contrôle que la source d'événements GitHub. Les hooks de boîte aux lettres, les messages entre pairs et les rapports des enfants restent disponibles aux limites d'outil et lors des réveils d'inactivité.",
+                "help": "Recevoir l'activité des issues et pull requests GitHub surveillées. Ce réglage ne contrôle que la source d'événements GitHub. Les hooks de boîte aux lettres, les messages entre pairs et les rapports des enfants restent disponibles aux limites d'outil et lors des réveils d'inactivité.",
                 "control": "page",
                 "summary": "Activé · activité GitHub"
               }
