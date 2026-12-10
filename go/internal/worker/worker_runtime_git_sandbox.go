@@ -301,7 +301,7 @@ func gitSandboxPathCompare(a, b string) int {
 	for index := range min(len(left), len(right)) {
 		a, b := left[index], right[index]
 		if runtime.GOOS == "windows" {
-			a, b = strings.ToLower(a), strings.ToLower(b)
+			a, b = strings.ToLower(filepath.FromSlash(a)), strings.ToLower(filepath.FromSlash(b))
 		}
 		if order := strings.Compare(a, b); order != 0 {
 			return order

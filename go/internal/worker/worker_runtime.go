@@ -595,7 +595,7 @@ func workerRuntimePathComponents(path string) []string {
 	if path == "" {
 		return nil
 	}
-	volume := filepath.VolumeName(path)
+	volume := path[:len(filepath.VolumeName(path))]
 	rest := path[len(volume):]
 	var components []string
 	if volume != "" {
@@ -635,7 +635,7 @@ func workerRuntimePathText(parts []string) string {
 			result += part
 			continue
 		}
-		if !os.IsPathSeparator(result[len(result)-1]) && !(runtime.GOOS == "windows" && result == filepath.VolumeName(result)) {
+		if !os.IsPathSeparator(result[len(result)-1]) && !(runtime.GOOS == "windows" && len(filepath.VolumeName(result)) == len(result)) {
 			result += string(filepath.Separator)
 		}
 		result += part
@@ -648,10 +648,10 @@ func workerRuntimePathParent(path string) (string, bool) {
 	if len(parts) == 0 {
 		return "", false
 	}
-	if len(parts) == 1 && (parts[0] == string(filepath.Separator) || (runtime.GOOS == "windows" && parts[0] == filepath.VolumeName(parts[0]))) {
+	if len(parts) == 1 && (parts[0] == string(filepath.Separator) || (runtime.GOOS == "windows" && len(filepath.VolumeName(parts[0])) == len(parts[0]))) {
 		return "", false
 	}
-	if len(parts) == 2 && runtime.GOOS == "windows" && parts[0] == filepath.VolumeName(parts[0]) && parts[1] == string(filepath.Separator) {
+	if len(parts) == 2 && runtime.GOOS == "windows" && len(filepath.VolumeName(parts[0])) == len(parts[0]) && parts[1] == string(filepath.Separator) {
 		return "", false
 	}
 	return workerRuntimePathText(parts[:len(parts)-1]), true
@@ -663,7 +663,7 @@ func workerRuntimeFileName(path string) (string, bool) {
 		return "", false
 	}
 	last := parts[len(parts)-1]
-	if last == "." || last == ".." || last == string(filepath.Separator) || (runtime.GOOS == "windows" && len(parts) == 1 && last == filepath.VolumeName(last)) {
+	if last == "." || last == ".." || last == string(filepath.Separator) || (runtime.GOOS == "windows" && len(parts) == 1 && len(filepath.VolumeName(last)) == len(last)) {
 		return "", false
 	}
 	return last, true
@@ -671,7 +671,7 @@ func workerRuntimeFileName(path string) (string, bool) {
 
 func workerRuntimeComponentEqual(a, b string) bool {
 	if runtime.GOOS == "windows" {
-		return strings.EqualFold(a, b)
+		return strings.EqualFold(filepath.FromSlash(a), filepath.FromSlash(b))
 	}
 	return a == b
 }

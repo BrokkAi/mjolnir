@@ -24,6 +24,26 @@ func TestWorkerRuntimeWindowsPaths(t *testing.T) {
 		}
 	}
 
+	for _, tc := range []struct{ a, b string }{
+		{`//server/share/Dir`, `\\SERVER\share\dir`},
+		{`//?/C:/Dir`, `\\?\c:\dir`},
+		{`//?/UNC/Server/Share/Dir`, `\\?\UNC\server\share\dir`},
+		{`//./C:/Dir`, `\\.\c:\dir`},
+	} {
+		if got := gitSandboxPathCompare(tc.a, tc.b); got != 0 {
+			t.Errorf("sandbox ordering differs: %q and %q: %d", tc.a, tc.b, got)
+		}
+		if !workerRuntimePathEqual(tc.a, tc.b) {
+			t.Errorf("paths differ: %q and %q", tc.a, tc.b)
+		}
+		if _, ok := workerRuntimeStripPrefix(tc.a, tc.b); !ok {
+			t.Errorf("prefix differs: %q and %q", tc.a, tc.b)
+		}
+	}
+	if got := workerRuntimePathComponents(`//server/share/Dir`); len(got) == 0 || got[0] != `//server/share` {
+		t.Fatalf("volume spelling = %q", got)
+	}
+
 	for _, tc := range []struct {
 		path, base, relative string
 		inside               bool
