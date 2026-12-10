@@ -12,6 +12,7 @@ import { ToolCard } from './ToolCard';
 import { useThrottledValue } from './useThrottledValue';
 import { STREAM_MARKDOWN_INTERVAL_MS } from './useConversationScroll';
 import { TranscriptTimestamp } from './TranscriptTimestamp';
+import { t, tc, tf, tn } from '../../l10n';
 
 /**
  * One transcript row. The parent keys rows by the entry's durable identity and
@@ -30,15 +31,15 @@ export interface TranscriptRowProps {
   streamingRef?: Ref<HTMLDivElement>;
 }
 
-const ROLE_LABEL: Record<string, string> = {
-  user: 'You',
-  agent: 'Assistant',
-  message: 'Message',
-  thought: 'Thinking',
-  plan: 'Plan',
-  'plan-proposal': 'Plan proposal',
-  system: 'System',
-  tool: 'Tool',
+const ROLE_LABEL: Record<string, () => string> = {
+  user: () => t('You'),
+  agent: () => t('Assistant'),
+  message: () => t('Message'),
+  thought: () => t('Thinking'),
+  plan: () => t('Plan'),
+  'plan-proposal': () => t('Plan proposal'),
+  system: () => t('System'),
+  tool: () => t('Tool'),
 };
 
 function entryText(entry: BrowserTranscriptEntry): string {
@@ -46,7 +47,7 @@ function entryText(entry: BrowserTranscriptEntry): string {
 }
 
 function roleLabel(entry: BrowserTranscriptEntry): string {
-  return entry.label || ROLE_LABEL[entry.role] || entry.role;
+  return entry.label || ROLE_LABEL[entry.role]?.() || entry.role;
 }
 
 function isErrorTone(tone: string): boolean {
@@ -61,7 +62,7 @@ function StreamingMarkdown({ text }: { text: string }) {
 
 function Disclosure({ disclosure, onBeforeExpand }: { disclosure: TranscriptDisclosure; onBeforeExpand: () => void }) {
   const [open, setOpen] = useState(false);
-  const heading = disclosure.summary[0] ?? 'Details';
+  const heading = disclosure.summary[0] ?? t('Details');
   return (
     <div className="overflow-hidden rounded-md border border-line/70 bg-bg/40">
       <button
@@ -79,7 +80,9 @@ function Disclosure({ disclosure, onBeforeExpand }: { disclosure: TranscriptDisc
         />
         <span className="min-w-0 flex-1 truncate font-mono">{heading}</span>
         {disclosure.summary.length > 1 && (
-          <span className="shrink-0 text-[10px] text-muted">{disclosure.summary.length} lines</span>
+          <span className="shrink-0 text-[10px] text-muted">
+            {tn(disclosure.summary.length, '%d line', '%d lines', disclosure.summary.length)}
+          </span>
         )}
       </button>
       {open && disclosure.body.length > 0 && (
@@ -128,7 +131,7 @@ function AssistantRow({
         </span>
         <span className="font-medium">{roleLabel(entry)}</span>
         {isStreaming && (
-          <LoaderCircle className="size-3 animate-spin text-accent" aria-label="Streaming" />
+          <LoaderCircle className="size-3 animate-spin text-accent" aria-label={t('Streaming')} />
         )}
         <span className="ml-auto" />
         <TranscriptTimestamp ms={entry.recorded_at_ms} />
@@ -234,7 +237,7 @@ function SystemDisclosure({ disclosure, recordedAtMs, onBeforeExpand }: {
   onBeforeExpand: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  const summaryLines = disclosure.summary.length > 0 ? disclosure.summary : ['Details'];
+  const summaryLines = disclosure.summary.length > 0 ? disclosure.summary : [t('Details')];
   return (
     <div className="overflow-hidden rounded-lg border border-line/60 bg-surface/60 [overflow-anchor:none]">
       <button
@@ -326,10 +329,10 @@ function ErrorRow({
  */
 const PLAN_STEP = /^([✓●○]) /;
 
-const PLAN_STEP_STATE: Record<string, { tone: string; label: string }> = {
-  '✓': { tone: 'text-ok', label: 'Completed' },
-  '●': { tone: 'text-warn', label: 'In progress' },
-  '○': { tone: 'text-muted', label: 'Pending' },
+const PLAN_STEP_STATE: Record<string, { tone: string; label: () => string }> = {
+  '✓': { tone: 'text-ok', label: () => tc('plan step', 'Completed') },
+  '●': { tone: 'text-warn', label: () => tc('plan step', 'In progress') },
+  '○': { tone: 'text-muted', label: () => tc('plan step', 'Pending') },
 };
 
 function PlanSteps({ lines }: { lines: string[] }) {
@@ -345,7 +348,7 @@ function PlanSteps({ lines }: { lines: string[] }) {
                 <span aria-hidden className={`w-3.5 shrink-0 text-center ${state.tone}`}>
                   {match?.[1]}
                 </span>
-                <span className="sr-only">{state.label}: </span>
+                <span className="sr-only">{tf('%s: %s', state.label(), '')}</span>
               </>
             )}
             {match ? (

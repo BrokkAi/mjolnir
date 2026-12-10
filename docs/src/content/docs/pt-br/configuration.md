@@ -175,7 +175,7 @@ plano dele.
 
 A tabela opcional `[keys]` redefine a tecla de prefixo e todos os comandos que
 ela aciona. O Mjolnir segue o modelo do tmux, descrito em [Interface do
-terminal](/pt-br/terminal-surface/#prefix-key): pressione o prefixo, solte-o e
+terminal](/pt-br/terminal-surface/#tecla-de-prefixo): pressione o prefixo, solte-o e
 depois pressione uma segunda tecla. Uma edição aqui entra em vigor na próxima
 vez que o daemon recarregar o arquivo, em cerca de um segundo. A tela
 Configurações do terminal expõe o prefixo em **Interface**; edite os atalhos dos
@@ -300,7 +300,7 @@ uma tecla.
   nunca chegaria ao comando.
 - Um atalho com prefixo cuja tecla é igual ao próprio prefixo é rejeitado,
   porque essa combinação é reservada para enviar a tecla de prefixo literal
-  (consulte [Interface do terminal](/pt-br/terminal-surface/#prefix-key)).
+  (consulte [Interface do terminal](/pt-br/terminal-surface/#tecla-de-prefixo)).
 - Dois atalhos escritos pelo usuário na mesma tecla são rejeitados com um erro
   que nomeia os dois campos, por exemplo `keys.pane_preset = "prefix+space": already bound
   by keys.help`.

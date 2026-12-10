@@ -16,6 +16,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ContainerEditor edits one session's container size and attached
@@ -76,7 +77,7 @@ const (
 	ContainerEditFocusSave
 )
 
-const containerEditScope = "Replace the container where supported, or save for its next creation."
+const containerEditScope l10n.Text = "Replace the container where supported, or save for its next creation."
 
 // containerRow is one drawn row of the container editor (Rust's private
 // `Row`, renamed for setup/search.rs's `Row` in the same package).
@@ -91,7 +92,8 @@ type containerRowText struct {
 }
 
 type containerRowField struct {
-	id    ContainerEditFocus
+	id ContainerEditFocus
+	// label is the field's translated label, with its colon.
 	label string
 	input *chat.TextInput
 }
@@ -195,17 +197,17 @@ func (e *ContainerEditor) fieldMut(id ContainerEditFocus) *chat.TextInput {
 func (e *ContainerEditor) rows() []containerRow {
 	muted := chat.Style{}.Foreground(chat.ThemePalette().Muted)
 	rows := []containerRow{
-		containerRowText{chat.RawLine("Session: " + FitSessionName(e.sessionName, 58))},
-		containerRowText{chat.StyledLine(containerEditScope, muted)},
+		containerRowText{chat.RawLine(l10n.F("Session: %s", FitSessionName(e.sessionName, 58)))},
+		containerRowText{chat.StyledLine(containerEditScope.T(), muted)},
 		containerRowText{chat.RawLine("")},
-		containerRowField{ContainerEditFocusCpus, "CPUs", &e.cpus},
-		containerRowField{ContainerEditFocusMemory, "Memory (GiB)", &e.memory},
-		containerRowText{chat.StyledLine("Empty keeps the target's value.", muted)},
+		containerRowField{ContainerEditFocusCpus, l10n.T("CPUs:"), &e.cpus},
+		containerRowField{ContainerEditFocusMemory, l10n.T("Memory (GiB):"), &e.memory},
+		containerRowText{chat.StyledLine(l10n.T("Empty keeps the target's value."), muted)},
 		containerRowText{chat.RawLine("")},
-		containerRowText{chat.RawLine("Attached directories")},
+		containerRowText{chat.RawLine(l10n.T("Attached directories"))},
 	}
 	if len(e.mounts) == 0 {
-		rows = append(rows, containerRowText{chat.StyledLine("  none", muted)})
+		rows = append(rows, containerRowText{chat.StyledLine("  "+l10n.Tc("attached directories", "none"), muted)})
 	} else {
 		lines := make([]chat.Line, 0, len(e.mounts))
 		for _, mount := range e.mounts {
@@ -215,8 +217,8 @@ func (e *ContainerEditor) rows() []containerRow {
 	}
 	rows = append(rows,
 		containerRowText{chat.RawLine("")},
-		containerRowField{ContainerEditFocusSource, "Attach host directory", &e.source.TextInput},
-		containerRowField{ContainerEditFocusDestination, "Container destination", &e.destination.TextInput},
+		containerRowField{ContainerEditFocusSource, l10n.T("Attach host directory:"), &e.source.TextInput},
+		containerRowField{ContainerEditFocusDestination, l10n.T("Container destination:"), &e.destination.TextInput},
 		containerRowAccess{accessComboKind(&e.accessCombo, accessChoices(false), e.access, ContainerEditFocusAccess)},
 	)
 	if len(e.suggestions) > 0 {
@@ -226,19 +228,19 @@ func (e *ContainerEditor) rows() []containerRow {
 		}
 		rows = append(rows,
 			containerRowText{chat.RawLine("")},
-			containerRowText{chat.RawLine("Remembered directories")},
+			containerRowText{chat.RawLine(l10n.T("Remembered directories"))},
 			containerRowList{ContainerEditFocusSuggestions, lines, e.suggestionIndex},
 		)
 	}
 	// No reason is recorded, only the outcome. The machine's settings page
 	// explains what a host does or does not offer.
-	buildCache := "  none for this session"
+	buildCache := "  " + l10n.T("none for this session")
 	if e.buildCache != nil {
 		buildCache = "  " + *e.buildCache
 	}
 	rows = append(rows,
 		containerRowText{chat.RawLine("")},
-		containerRowText{chat.RawLine("Build cache")},
+		containerRowText{chat.RawLine(l10n.T("Build cache"))},
 		containerRowText{chat.StyledLine(buildCache, muted)},
 	)
 	if e.error != nil {
@@ -268,7 +270,7 @@ func (e *ContainerEditor) prepare() {
 func (e *ContainerEditor) addMount() *string {
 	source := strings.TrimSpace(e.source.Value())
 	if source == "" {
-		message := "Enter a host directory to attach."
+		message := l10n.T("Enter a host directory to attach.")
 		return &message
 	}
 	destination := strings.TrimSpace(e.destination.Value())
@@ -402,7 +404,7 @@ func renderContainerEditor(frame *chat.Frame, area uv.Rectangle, editor *Contain
 	form := &editor.form
 	form.BeginFrame()
 	viewport := form.Viewport(body, total, focusRow)
-	title := dismissibleModalTitle(&form.Form, popup, "Edit container size and mounts", chat.Title(true), true)
+	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Edit container size and mounts"), chat.Title(true), true)
 	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
 	rowY = 0
 	choices := accessChoices(false)
@@ -417,7 +419,7 @@ func renderContainerEditor(frame *chat.Frame, area uv.Rectangle, editor *Contain
 				frame.RenderWidget(row.line, rect)
 			}
 		case containerRowField:
-			label := row.label + ": "
+			label := row.label + " "
 			labelWidth := min(chat.RawLine(label).Width(), max(rect.Dx()-1, 0))
 			if visibleHeight > 0 {
 				frame.RenderWidget(chat.RawLine(label), uv.Rect(rect.Min.X, rect.Min.Y, labelWidth, rect.Dy()))
@@ -433,7 +435,7 @@ func renderContainerEditor(frame *chat.Frame, area uv.Rectangle, editor *Contain
 				chat.TextFieldRender(frame, fieldArea, row.input, &form.Form, row.id)
 			}
 		case containerRowAccess:
-			label := "Access: "
+			label := l10n.T("Access:") + " "
 			labelWidth := min(chat.RawLine(label).Width(), max(rect.Dx()-1, 0))
 			if visibleHeight > 0 {
 				frame.RenderWidget(chat.RawLine(label), uv.Rect(rect.Min.X, rect.Min.Y, labelWidth, rect.Dy()))
@@ -451,7 +453,7 @@ func renderContainerEditor(frame *chat.Frame, area uv.Rectangle, editor *Contain
 	if inner.Dy() > 1 {
 		frame.RenderWidget(
 			chat.StyledLine(
-				"Enter attaches/accepts · Space edits · d removes · Tab moves",
+				l10n.T("Enter attaches/accepts · Space edits · d removes · Tab moves"),
 				chat.Style{}.Foreground(chat.ThemePalette().Muted),
 			),
 			uv.Rect(inner.Min.X, inner.Max.Y-2, inner.Dx(), 1),
@@ -463,8 +465,8 @@ func renderContainerEditor(frame *chat.Frame, area uv.Rectangle, editor *Contain
 	}
 	footer := uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), footerHeight)
 	form.RenderActions(frame, footer, []chat.ButtonSpec[ContainerEditFocus]{
-		{ID: ContainerEditFocusCancel, Label: "Cancel", Enabled: true},
-		{ID: ContainerEditFocusSave, Label: "Save", Enabled: true},
+		{ID: ContainerEditFocusCancel, Label: l10n.T("Cancel"), Enabled: true},
+		{ID: ContainerEditFocusSave, Label: l10n.T("Save"), Enabled: true},
 	})
 	// The completion popup hangs over the rows below the attached directory,
 	// so it is drawn again once those rows are on the screen.
@@ -480,7 +482,7 @@ func renderContainerEditor(frame *chat.Frame, area uv.Rectangle, editor *Contain
 func (d *DashboardState) beginContainerEdit() {
 	session := d.selectedContainerSession()
 	if session == nil {
-		d.notices.Set("Container size and mounts apply to container targets only.")
+		d.notices.Set(l10n.T("Container size and mounts apply to container targets only."))
 		return
 	}
 	var suggestions []string
@@ -641,7 +643,7 @@ func (d *DashboardState) handleContainerEditEvent(event tea.Msg, editor Containe
 					SessionID: editor.sessionID,
 					Source:    editor.source.String(),
 				}
-				message := "Resolving attached directory…"
+				message := l10n.T("Resolving attached directory…")
 				editor.error = &message
 				d.mode = ModeEditContainer{&editor}
 				return action
