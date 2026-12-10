@@ -1127,7 +1127,7 @@
     "Retry move keeps the failed destination and queue choice.": "Tentar mover novamente mantém o destino que falhou e a escolha da fila.",
     "Retry queued prompt": "Tentar novamente o prompt na fila",
     "Retry suspension": "Tentar suspender novamente",
-    "Review check-in (round %d)": "Ponto de controle da revisão (rodada %d)",
+    "Review check-in (round %d)": "Consulta da revisão (rodada %d)",
     "Review runs before push when reviewers are set.": "A revisão é executada antes do push quando há revisores definidos.",
     "Review the settings draft before checking a machine: %s": "Revise o rascunho de configurações antes de verificar uma máquina: %s",
     "Review the settings draft before detecting entries: %s": "Revise o rascunho de configurações antes de detectar entradas: %s",

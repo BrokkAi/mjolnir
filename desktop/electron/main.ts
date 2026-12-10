@@ -9,6 +9,7 @@ import { autoUpdater } from 'electron-updater';
 import { Connections, type Persisted, type StoredConnection } from './connections.ts';
 import { findMj, type Fetch } from './daemon.ts';
 import { installerFor, installMjolnir } from './installer.ts';
+import { activeLanguage, setLanguage, t, tc, tf } from './l10n.ts';
 import { forward, isDaemonPath } from './proxy.ts';
 
 const SCHEME = 'mj';
@@ -63,6 +64,38 @@ async function loadConnections(): Promise<Persisted> {
     return { id: remote.id, name: remote.name, origin: remote.origin, cookie };
   });
   return { activeId: parsed.activeId ?? null, remotes };
+}
+
+/**
+ * The language the window showed last, kept so the next launch draws its
+ * menus, and what it says before the window has loaded, in it. The window's
+ * own copy (`mj-language` in its local storage) is out of this process's
+ * reach, so this is the same choice under the same name in a file.
+ */
+function languageFile(): string {
+  return join(app.getPath('userData'), 'mj-language');
+}
+
+async function loadLanguage(): Promise<void> {
+  let saved: string;
+  try {
+    saved = await readFile(languageFile(), 'utf8');
+  } catch {
+    return; // Never saved: English until the window says.
+  }
+  setLanguage(saved.trim());
+}
+
+/** Saves run one after another, so the last language reported is the one kept. */
+let languageSaved: Promise<void> = Promise.resolve();
+
+function saveLanguage(language: string): void {
+  languageSaved = languageSaved
+    .then(async () => {
+      await mkdir(app.getPath('userData'), { recursive: true });
+      await writeFile(languageFile(), language);
+    })
+    .catch((error: unknown) => console.warn('Could not keep the interface language:', error));
 }
 
 async function saveConnections(state: Persisted): Promise<void> {
@@ -180,70 +213,114 @@ function openSession(id: string): void {
   send('mj:open-session', id);
 }
 
+/**
+ * The application menu in the language the window shows. Electron names the
+ * items of a role (Undo, Hide, Minimize…) in English whatever the language,
+ * so every role item here carries its label, and the Edit and Window menus
+ * are spelled out as Electron would build them.
+ */
 function buildMenu(): Menu {
   const mac = process.platform === 'darwin';
-  const settings: MenuItemConstructorOptions = { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: command('settings') };
+  const settings: MenuItemConstructorOptions = { label: t('Settings…'), accelerator: 'CmdOrCtrl+,', click: command('settings') };
+  const quit: MenuItemConstructorOptions = { role: 'quit', label: mac ? tf('Quit %s', app.name) : process.platform === 'win32' ? t('Exit') : t('Quit') };
   const template: MenuItemConstructorOptions[] = [
     // The `appMenu` role has no place for Settings, so the menu is spelled out.
     ...(mac
       ? [{
           role: 'appMenu',
           submenu: [
-            { role: 'about' },
+            { role: 'about', label: tf('About %s', app.name) },
             { type: 'separator' },
             settings,
             { type: 'separator' },
-            { role: 'services' },
+            { role: 'services', label: t('Services') },
             { type: 'separator' },
-            { role: 'hide' },
-            { role: 'hideOthers' },
-            { role: 'unhide' },
+            { role: 'hide', label: tf('Hide %s', app.name) },
+            { role: 'hideOthers', label: t('Hide Others') },
+            { role: 'unhide', label: t('Show All') },
             { type: 'separator' },
-            { role: 'quit' },
+            quit,
           ],
         } as MenuItemConstructorOptions]
       : []),
     {
-      label: 'File',
+      label: tc('menu', 'File'),
       submenu: [
-        { label: 'New Session', accelerator: 'CmdOrCtrl+N', click: command('new-session') },
-        { label: 'Resume Session…', click: command('resume-session') },
+        { label: t('New Session'), accelerator: 'CmdOrCtrl+N', click: command('new-session') },
+        { label: t('Resume Session…'), click: command('resume-session') },
         { type: 'separator' },
-        { label: 'Go AFK', accelerator: 'CmdOrCtrl+L', click: command('go-afk') },
+        { label: t('Go AFK'), accelerator: 'CmdOrCtrl+L', click: command('go-afk') },
         { type: 'separator' },
         // macOS keeps Settings in the application menu.
         ...(mac ? [] : [settings, { type: 'separator' } as MenuItemConstructorOptions]),
-        { label: 'Open on Your Phone…', click: command('phone') },
+        { label: t('Open on Your Phone…'), click: command('phone') },
         { type: 'separator' },
-        mac ? { role: 'close' } : { role: 'quit' },
+        mac ? { role: 'close', label: t('Close Window') } : quit,
       ],
     },
-    { role: 'editMenu' },
     {
-      label: 'View',
+      role: 'editMenu',
+      label: tc('menu', 'Edit'),
       submenu: [
-        { label: 'Command Palette…', accelerator: 'CmdOrCtrl+K', click: command('palette') },
-        { label: 'Toggle Sidebar', accelerator: 'CmdOrCtrl+B', click: command('toggle-sidebar') },
-        { label: 'Toggle Changes Panel', accelerator: 'CmdOrCtrl+D', click: command('toggle-panel') },
-        { label: 'Toggle Split View', accelerator: 'CmdOrCtrl+\\', click: command('toggle-split') },
-        { label: 'Toggle Terminal', accelerator: 'Ctrl+`', click: command('toggle-terminal') },
-        { label: 'Start or Stop Dictation', accelerator: 'CmdOrCtrl+Shift+M', click: command('dictate') },
+        { role: 'undo', label: t('Undo') },
+        { role: 'redo', label: t('Redo') },
         { type: 'separator' },
-        { role: 'resetZoom' },
-        { role: 'zoomIn' },
-        { role: 'zoomOut' },
-        { role: 'togglefullscreen' },
-        { type: 'separator' },
-        { role: 'reload' },
-        { role: 'toggleDevTools' },
+        { role: 'cut', label: t('Cut') },
+        { role: 'copy', label: t('Copy') },
+        { role: 'paste', label: t('Paste') },
+        ...(mac
+          ? ([
+              { role: 'pasteAndMatchStyle', label: t('Paste and Match Style') },
+              { role: 'delete', label: t('Delete') },
+              { role: 'selectAll', label: t('Select All') },
+              { type: 'separator' },
+              {
+                label: t('Speech'),
+                submenu: [
+                  { role: 'startSpeaking', label: t('Start Speaking') },
+                  { role: 'stopSpeaking', label: t('Stop Speaking') },
+                ],
+              },
+            ] as MenuItemConstructorOptions[])
+          : ([{ role: 'delete', label: t('Delete') }, { type: 'separator' }, { role: 'selectAll', label: t('Select All') }] as MenuItemConstructorOptions[])),
       ],
     },
-    { role: 'windowMenu' },
+    {
+      label: tc('menu', 'View'),
+      submenu: [
+        { label: t('Command Palette…'), accelerator: 'CmdOrCtrl+K', click: command('palette') },
+        { label: t('Toggle Sidebar'), accelerator: 'CmdOrCtrl+B', click: command('toggle-sidebar') },
+        { label: t('Toggle Changes Panel'), accelerator: 'CmdOrCtrl+D', click: command('toggle-panel') },
+        { label: t('Toggle Split View'), accelerator: 'CmdOrCtrl+\\', click: command('toggle-split') },
+        { label: t('Toggle Terminal'), accelerator: 'Ctrl+`', click: command('toggle-terminal') },
+        { label: t('Start or Stop Dictation'), accelerator: 'CmdOrCtrl+Shift+M', click: command('dictate') },
+        { type: 'separator' },
+        { role: 'resetZoom', label: t('Actual Size') },
+        { role: 'zoomIn', label: t('Zoom In') },
+        { role: 'zoomOut', label: t('Zoom Out') },
+        { role: 'togglefullscreen', label: t('Toggle Full Screen') },
+        { type: 'separator' },
+        { role: 'reload', label: t('Reload') },
+        { role: 'toggleDevTools', label: t('Toggle Developer Tools') },
+      ],
+    },
+    {
+      role: 'windowMenu',
+      label: tc('menu', 'Window'),
+      submenu: [
+        { role: 'minimize', label: t('Minimize') },
+        { role: 'zoom', label: t('Zoom') },
+        ...(mac
+          ? ([{ type: 'separator' }, { role: 'front', label: t('Bring All to Front') }] as MenuItemConstructorOptions[])
+          : ([{ role: 'close', label: t('Close') }] as MenuItemConstructorOptions[])),
+      ],
+    },
     {
       role: 'help',
+      label: tc('menu', 'Help'),
       submenu: [
-        { label: 'Keyboard Shortcuts', accelerator: 'CmdOrCtrl+/', click: command('shortcuts') },
-        { label: 'Mjolnir Documentation', click: () => void shell.openExternal('https://mjolnir.brokk.ai/') },
+        { label: t('Keyboard Shortcuts'), accelerator: 'CmdOrCtrl+/', click: command('shortcuts') },
+        { label: t('Mjolnir Documentation'), click: () => void shell.openExternal('https://mjolnir.brokk.ai/') },
       ],
     },
   ];
@@ -313,7 +390,7 @@ function registerIpc(): void {
   });
   ipcMain.handle('mj:add', (_event, input: unknown) => {
     const { name, url } = (input ?? {}) as { name?: unknown; url?: unknown };
-    if (typeof name !== 'string' || typeof url !== 'string') return 'Give the daemon a name and an address.';
+    if (typeof name !== 'string' || typeof url !== 'string') return t('Give the daemon a name and an address.');
     return connections.add({ name: name.slice(0, 80), url: url.slice(0, 2000) });
   });
   ipcMain.handle('mj:remove', async (_event, id: unknown) => {
@@ -353,6 +430,13 @@ function registerIpc(): void {
     // are menu shortcuts the terminal must keep.
     if (process.platform !== 'darwin') window?.webContents.setIgnoreMenuShortcuts(focused === true);
   });
+  // The window reports the language it shows whenever that changes; the
+  // menus are drawn again in it, and the next launch starts in it.
+  ipcMain.on('mj:language', (_event, language: unknown) => {
+    if (typeof language !== 'string' || !setLanguage(language)) return;
+    Menu.setApplicationMenu(buildMenu());
+    saveLanguage(activeLanguage());
+  });
   ipcMain.on('mj:notify', (_event, input: unknown) => {
     const { title, body, sessionId } = (input ?? {}) as { title?: unknown; body?: unknown; sessionId?: unknown };
     if (typeof title !== 'string' || typeof body !== 'string' || typeof sessionId !== 'string') return;
@@ -374,7 +458,7 @@ function checkForUpdates(): void {
   autoUpdater.on('error', error => console.warn('Update check failed:', error.message));
   autoUpdater.on('update-downloaded', info => {
     if (!Notification.isSupported()) return;
-    new Notification({ title: 'Mjolnir update ready', body: `Version ${info.version} installs when you quit Mjolnir.` }).show();
+    new Notification({ title: t('Mjolnir update ready'), body: tf('Version %s installs when you quit Mjolnir.', info.version) }).show();
   });
   void autoUpdater.checkForUpdates().catch(() => undefined);
 }
@@ -420,6 +504,8 @@ if (!app.requestSingleInstanceLock()) {
       callback(granted);
     });
     registerIpc();
+    // Before anything is drawn or said: the menus, and what finding the daemon reports.
+    await loadLanguage();
     Menu.setApplicationMenu(buildMenu());
     pendingSession = sessionFromLink(process.argv.find(argument => argument.startsWith(`${DEEP_LINK}://`)));
     // The window opens at once and shows "Connecting…"; finding or starting

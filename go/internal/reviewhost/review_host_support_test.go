@@ -463,6 +463,7 @@ type fakeChild struct {
 type fakeEnvironment struct {
 	ReviewEnvironmentDefaults
 	mu                         sync.Mutex
+	cards                      map[string]core.DecisionCard
 	children                   []fakeChild
 	childRelations             []ReviewerChildRelation
 	registeredWorkingDirectory []*string
@@ -510,6 +511,7 @@ type fakeEnvironment struct {
 func newFakeEnvironment() *fakeEnvironment {
 	return &fakeEnvironment{
 		standings:      map[string]ChildStanding{},
+		cards:          map[string]core.DecisionCard{},
 		standingErrors: map[string]string{},
 	}
 }
@@ -700,13 +702,70 @@ func (e *fakeEnvironment) ReviewRefusal(string) error {
 	return errors.New(*e.reviewRefusal)
 }
 
+func (e *fakeEnvironment) LoadDecisionCard(sessionID, decisionID string) (core.DecisionCard, bool, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	card, ok := e.cards[decisionID]
+	return card, ok && card.SessionID == sessionID, nil
+}
+func (e *fakeEnvironment) ProposeReviewCheckinDecision(in store.ProposeDecisionInput, root string, round uint32, state *core.TurnReviewState) (store.ProposeDecisionOutcome, error) {
+	e.mu.Lock()
+	card, exists := e.cards["dec_"+in.RequestID]
+	e.mu.Unlock()
+	if exists {
+		return store.ProposeDecisionOutcome{Card: card}, nil
+	}
+	if state != nil {
+		if err := e.SaveState(in.SessionID, state); err != nil {
+			return store.ProposeDecisionOutcome{}, err
+		}
+	}
+	card = core.DecisionCard{DecisionID: "dec_" + in.RequestID, SessionID: in.SessionID, Kind: core.DecisionCardKindReviewCheckin, Status: core.DecisionCardStatusOpen, ReviewRoot: root, ReviewRound: round, Headline: in.Proposal.Headline, Options: in.Proposal.Options}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for id, old := range e.cards {
+		if old.SessionID == in.SessionID && old.ReviewRoot == root && old.Status == core.DecisionCardStatusOpen {
+			old.Status = core.DecisionCardStatusWithdrawn
+			e.cards[id] = old
+		}
+	}
+	e.cards[card.DecisionID] = card
+	return store.ProposeDecisionOutcome{Card: card}, nil
+}
+func (e *fakeEnvironment) WithdrawReviewCheckinDecision(sessionID, decisionID string, state *core.TurnReviewState) (store.WithdrawDecisionOutcome, error) {
+	e.mu.Lock()
+	card := e.cards[decisionID]
+	e.mu.Unlock()
+	if card.Status == core.DecisionCardStatusAnswered {
+		return store.WithdrawDecisionOutcome{Status: "already_answered", Card: card}, nil
+	}
+	if card.Status == core.DecisionCardStatusOpen {
+		if state != nil {
+			if err := e.SaveState(sessionID, state); err != nil {
+				return store.WithdrawDecisionOutcome{}, err
+			}
+		}
+		card.Status = core.DecisionCardStatusWithdrawn
+		e.mu.Lock()
+		e.cards[decisionID] = card
+		e.mu.Unlock()
+	}
+	return store.WithdrawDecisionOutcome{Status: "withdrawn", Card: card}, nil
+}
 func (e *fakeEnvironment) RespondReviewCheckinDecision(in store.RespondDecisionInput, state *core.TurnReviewState) (store.RespondDecisionOutcome, error) {
 	if state != nil {
 		if err := e.SaveState(in.SessionID, state); err != nil {
 			return store.RespondDecisionOutcome{}, err
 		}
 	}
-	return store.RespondDecisionOutcome{}, nil
+	e.mu.Lock()
+	card := e.cards[in.DecisionID]
+	if card.DecisionID != "" {
+		card.Status = core.DecisionCardStatusAnswered
+		e.cards[in.DecisionID] = card
+	}
+	e.mu.Unlock()
+	return store.RespondDecisionOutcome{Card: card}, nil
 }
 func (e *fakeEnvironment) CommitSupervisorCheckin(session string, state *core.TurnReviewState) ([]string, error) {
 	updated := cloneTurnReviewState(*state)
@@ -734,14 +793,13 @@ func (e *fakeEnvironment) DeliverVerdict(session, reviewID string, state *core.T
 					events[i] = event
 					continue
 				}
-				id := core.ReviewCheckinDecisionID(reviewID, body.Repository)
-				target := core.ReviewCheckinTargetUser
-				findings.Evidence.CheckinDecisionIDs = map[string]string{body.Repository: id}
+				target := core.ReviewCheckinTargetCard
+				findings.Evidence.CheckinDecisionIDs = nil
 				body.Verdict = findings
 				event.Body = body
 				events[i] = event
 				if chain, ok := updated.ReviewChains[body.Repository]; ok && chain.Round == *findings.Evidence.ChainRound && chain.IsArmed() {
-					chain.CheckinDecisionID = &id
+					chain.CheckinDecisionID = nil
 					chain.CheckinTarget = &target
 					updated.ReviewChains[body.Repository] = chain
 					chains[body.Repository] = chain
