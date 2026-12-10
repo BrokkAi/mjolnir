@@ -33,9 +33,10 @@ type ImageRefreshReportPulled struct {
 
 // A download failed. Reported once per distinct error, not once an hour.
 type ImageRefreshReportFailed struct {
-	Host  string
-	Image string
-	Error string
+	Host     string
+	Image    string
+	Platform string
+	Error    string
 }
 
 // A step of the host's refresh other than a pull failed, such as preparing

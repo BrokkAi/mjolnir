@@ -686,6 +686,56 @@ func TestDockerRefreshContinuesWhenVersionEndpointIsDenied(t *testing.T) {
 	}
 }
 
+func TestDockerRefreshContinuesWhenRemoteVersionCommandIsRestricted(t *testing.T) {
+	for _, status := range []int{126, 127} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			host := core.ImageHost{Kind: core.ImageHostSshDocker, SSH: &core.SshTarget{Destination: "example"}}
+			refresh, ok := core.ImageRefreshFor(host, "example:latest", nil, core.ImagePullPolicyAuto)
+			if !ok {
+				t.Fatal("expected a refresh")
+			}
+			pulled := false
+			executor := &imageTestExecutor{execute: func(c *core.CommandSpec) (core.CommandOutput, error) {
+				if c.Purpose == "check Docker engine" {
+					return core.CommandOutput{Status: status, Stderr: []byte("command restricted")}, nil
+				}
+				if c.Purpose == refresh.Pull.Purpose {
+					pulled = true
+				}
+				return core.CommandOutput{Stdout: []byte("id")}, nil
+			}}
+			recorder := newImageRefreshRecorder(func(daemonfeed.ImageRefreshReport) {}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			if !refreshHostImages(&host, targets.ImageRefreshPlan{Pulls: []core.ImageRefresh{refresh}}, executor, recorder) || !pulled {
+				t.Fatal("restricted version command prevented pull")
+			}
+		})
+	}
+}
+
+func TestImageRefreshPlatformFailureNotices(t *testing.T) {
+	var reports refreshReports
+	logs := &refreshLogCapture{}
+	recorder := newImageRefreshRecorder(reports.record(), slog.New(logs))
+	status := 1
+	err := &daemonfeed.RefreshCommandError{Operation: "pull", Status: &status, Cause: "disk full"}
+	for _, platform := range []string{"linux/amd64", "linux/arm64"} {
+		recorder.record(refreshSubject{hostID: "host", host: "host", image: "example", platform: platform}, err)
+	}
+	if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelWarn, slog.LevelDebug}) {
+		t.Fatalf("logs: %v", got)
+	}
+	got := reports.taken()
+	if len(got) != 2 {
+		t.Fatalf("reports: %v", got)
+	}
+	for i, platform := range []string{"linux/amd64", "linux/arm64"} {
+		failure, ok := got[i].(daemonfeed.ImageRefreshReportFailed)
+		if !ok || failure.Platform != platform || !strings.Contains(imageRefreshFailureNotice(failure), platform) {
+			t.Fatalf("report %d: %#v", i, got[i])
+		}
+	}
+}
+
 func TestImageRefreshReportsEachFailureBeforeTheBatchFinishes(t *testing.T) {
 	var reports refreshReports
 	logs := &refreshLogCapture{}

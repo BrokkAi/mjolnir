@@ -966,6 +966,8 @@
     "Could not open Session %s: %s. Press Enter in Sessions to retry, or select another session.": "Impossible d'ouvrir la session %s : %s. Appuyez sur Enter dans Sessions pour réessayer, ou sélectionnez une autre session.",
     "Could not open Session %s: %s. Press Enter in Sessions to retry, or select another session. %s quits.": "Impossible d'ouvrir la session %s : %s. Appuyez sur Enter dans Sessions pour réessayer, ou sélectionnez une autre session. %s quitte.",
     "Could not prepare the image refresh on %s: %s": "Impossible de préparer l’actualisation des images sur %s : %s",
+    "Could not pull image %s for %s on %s: %s": "Impossible de télécharger l’image %s pour %s sur %s : %s",
+    "Could not pull image %s on %s: %s": "Impossible de télécharger l’image %s sur %s : %s",
     "Could not read goal update: %v": "Impossible de lire la mise à jour de l'objectif : %v",
     "Could not read the Git identity on this host: %s": "Impossible de lire l'identité Git sur cet hôte : %s",
     "Could not read the checkout: %s": "Impossible de lire la copie de travail : %s",

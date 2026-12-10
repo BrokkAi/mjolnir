@@ -3664,6 +3664,16 @@
         "internal/daemon/daemon_process_run.go"
       ]
     },
+    "Could not pull image %s for %s on %s: %s": {
+      "in": [
+        "internal/daemon/daemon_process_run.go"
+      ]
+    },
+    "Could not pull image %s on %s: %s": {
+      "in": [
+        "internal/daemon/daemon_process_run.go"
+      ]
+    },
     "Could not read goal update: %v": {
       "in": [
         "internal/chat/chat_events.go"

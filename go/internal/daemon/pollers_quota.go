@@ -1125,7 +1125,7 @@ func (r *imageRefreshRecorder) record(subject refreshSubject, err error) {
 		return
 	}
 	if subject.image != "" {
-		r.report(daemonfeed.ImageRefreshReportFailed{Host: subject.host, Image: subject.image, Error: failure.text})
+		r.report(daemonfeed.ImageRefreshReportFailed{Host: subject.host, Image: subject.image, Platform: subject.platform, Error: failure.text})
 	} else {
 		r.report(daemonfeed.ImageRefreshReportHostFailed{Host: subject.host, Step: subject.step, Error: failure.text})
 	}
@@ -1306,10 +1306,6 @@ func dockerProbeBlocksPulls(err error) bool {
 	}
 	var command *daemonfeed.RefreshCommandError
 	if !errors.As(err, &command) || command.Status == nil {
-		return true
-	}
-	// A remote shell uses these statuses when it cannot invoke docker.
-	if *command.Status == 126 || *command.Status == 127 {
 		return true
 	}
 	detail := strings.ToLower(command.Cause)

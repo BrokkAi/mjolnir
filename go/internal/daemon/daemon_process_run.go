@@ -265,6 +265,13 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 	return outcome.Err
 }
 
+func imageRefreshFailureNotice(report daemonfeed.ImageRefreshReportFailed) string {
+	if report.Platform != "" {
+		return l10n.F("Could not pull image %s for %s on %s: %s", report.Image, report.Platform, report.Host, report.Error)
+	}
+	return l10n.F("Could not pull image %s on %s: %s", report.Image, report.Host, report.Error)
+}
+
 // listenerAddress is `listener.local_addr()`.
 func listenerAddress(listener net.Listener) (netip.AddrPort, error) {
 	tcp, ok := listener.Addr().(*net.TCPAddr)
@@ -909,7 +916,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 			case daemonfeed.ImageRefreshReportPulled:
 				text = fmt.Sprintf("Image %s is ready on %s.", report.Image, report.Host)
 			case daemonfeed.ImageRefreshReportFailed:
-				text = fmt.Sprintf("Could not pull image %s on %s: %s", report.Image, report.Host, report.Error)
+				text = imageRefreshFailureNotice(report)
 			case daemonfeed.ImageRefreshReportHostFailed:
 				switch report.Step {
 				case refreshStepPrepare:
