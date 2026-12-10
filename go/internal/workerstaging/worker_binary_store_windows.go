@@ -11,9 +11,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// withWindowsStoreLock serializes publication, linking, promotion and collection
+// withWindowsStoreLock serializes publication, linking and collection
 // across daemons sharing an account.
-func withWindowsStoreLock(store string, fn func() error) error {
+func withWindowsStoreLock(store string, fn func() error) (result error) {
 	if err := os.MkdirAll(store, 0700); err != nil {
 		return err
 	}
@@ -26,18 +26,24 @@ func withWindowsStoreLock(store string, fn func() error) error {
 	if err := windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, ov); err != nil {
 		return err
 	}
-	defer windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, ov)
+	defer func() { result = errors.Join(result, windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, ov)) }()
 	return fn()
 }
 
-func windowsLinkCount(path string) (uint32, error) {
-	f, err := os.Open(path)
+func windowsLinkCount(path string) (count uint32, result error) {
+	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return 0, err
 	}
-	defer f.Close()
+	handle, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { result = errors.Join(result, windows.CloseHandle(handle)) }()
 	var info windows.ByHandleFileInformation
-	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info); err != nil {
+	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
 		return 0, err
 	}
 	return info.NumberOfLinks, nil
@@ -120,6 +126,8 @@ func publishAndLinkWindowsWorker(store, upload, entry, root string) error {
 				return err
 			}
 		} else if err != nil {
+			return err
+		} else if err := os.Remove(upload); err != nil {
 			return err
 		}
 		return os.Link(entry, root)
