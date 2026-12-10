@@ -196,7 +196,7 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 	if runtime.GOOS == "windows" {
 		return prepareWindowsLaunch(spec, environment)
 	}
-	if linkCache {
+	if linkCache && supportsToolCache() {
 		if err := linkBuildCacheConfiguration(ctx, environment); err != nil {
 			return nil, err
 		}
@@ -226,14 +226,16 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 			}
 		}
 	}
-	before := maps.Clone(environment)
-	if err := toolCachePrepare(spec.Cwd, environment); err != nil {
-		launch.Release()
-		return nil, err
-	}
-	for name, value := range environment {
-		if previous, ok := before[name]; !ok || previous != value {
-			spec.Environment[name] = value
+	if supportsToolCache() {
+		before := maps.Clone(environment)
+		if err := toolCachePrepare(spec.Cwd, environment); err != nil {
+			launch.Release()
+			return nil, err
+		}
+		for name, value := range environment {
+			if previous, ok := before[name]; !ok || previous != value {
+				spec.Environment[name] = value
+			}
 		}
 	}
 	located, err := harnessinstall.Locate(ctx, policy, harness, executionPolicy, spec.Command, spec.Args, environment)
@@ -299,7 +301,7 @@ func launchEnvironment(ctx context.Context, overrides map[string]string) (map[st
 // runtime and no build cache links; the harness command must already be on
 // the PATH.
 func prepareWindowsLaunch(spec AcpSupervisorSpec, environment map[string]string) (*PreparedHarnessLaunch, error) {
-	if supportsWorkerIntegrations() {
+	if supportsToolCache() {
 		if err := toolCachePrepare(spec.Cwd, environment); err != nil {
 			return nil, err
 		}
