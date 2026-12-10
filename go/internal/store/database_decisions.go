@@ -655,6 +655,46 @@ func upsertReviewCheckinCardWith(conn *Connection, sessionID, reviewID, root str
 		return upsertReviewCheckinCardTx(tx, sessionID, reviewID, root, round, synthesis)
 	})
 }
+
+// reviewCheckinInitialCardBytes reserves half of core.MaxElicitationBytes
+// (64 KiB, enforced on the serialized DecisionCard JSON by
+// core.ValidateDecisionCardSize) for the initial check-in card so follow-up
+// append_decision_context calls keep headroom even when synthesis contains
+// JSON-escaped characters such as <, >, or &.
+const reviewCheckinInitialCardBytes = core.MaxElicitationBytes / 2
+
+func fitReviewCheckinSynthesis(card core.DecisionCard, synthesis string, maxBytes int) string {
+	trimPrefix := func(n int) string {
+		for n > 0 && n < len(synthesis) && !utf8.RuneStart(synthesis[n]) {
+			n--
+		}
+		return synthesis[:n]
+	}
+	fits := func(n int) bool {
+		prefix := trimPrefix(n)
+		if strings.TrimSpace(prefix) != "" {
+			card.Evidence = []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: prefix}}
+		} else {
+			card.Evidence = nil
+		}
+		b, err := json.Marshal(card)
+		return err == nil && len(b) <= maxBytes
+	}
+	if fits(len(synthesis)) {
+		return synthesis
+	}
+	lo, hi := 0, len(synthesis)
+	for lo < hi {
+		mid := lo + (hi-lo+1)/2
+		if fits(mid) {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	return trimPrefix(lo)
+}
+
 func upsertReviewCheckinCardTx(tx *Transaction, sessionID, reviewID, root string, round uint32, synthesis string) (core.DecisionCard, error) {
 	id := core.ReviewCheckinDecisionID(reviewID, root)
 	c, err := readDecision(tx, sessionID, id)
@@ -667,11 +707,22 @@ func upsertReviewCheckinCardTx(tx *Transaction, sessionID, reviewID, root string
 	if _, err = withdrawReviewCheckinCardsWith(tx, sessionID, []string{root}); err != nil {
 		return core.DecisionCard{}, err
 	}
-	for len(synthesis) > 16384 {
-		_, size := utf8.DecodeLastRuneInString(synthesis)
-		synthesis = synthesis[:len(synthesis)-size]
-	}
-	opts, err := encode(core.ReviewCheckinDefaultOptions())
+	now := core.EpochMillis()
+	headline := fmt.Sprintf("Review design check-in: %s (round %d)", root, round)
+	options := core.ReviewCheckinDefaultOptions()
+	synthesis = fitReviewCheckinSynthesis(core.DecisionCard{
+		DecisionID:  id,
+		SessionID:   sessionID,
+		Status:      core.DecisionCardStatusOpen,
+		CreatedAtMs: now,
+		UpdatedAtMs: now,
+		Headline:    headline,
+		Options:     options,
+		Kind:        core.DecisionCardKindReviewCheckin,
+		ReviewRoot:  root,
+		ReviewRound: round,
+	}, synthesis, reviewCheckinInitialCardBytes)
+	opts, err := encode(options)
 	if err != nil {
 		return c, err
 	}
@@ -687,7 +738,7 @@ func upsertReviewCheckinCardTx(tx *Transaction, sessionID, reviewID, root string
 	if err != nil {
 		return c, err
 	}
-	_, err = tx.Exec(`INSERT INTO decision_cards(decision_id,session_id,status,created_at_ms,change_seq,headline,options_json,evidence_json,kind,review_root,review_round) VALUES (?1,?2,'open',?3,?4,?5,?6,?7,'review_checkin',?8,?9)`, id, sessionID, core.EpochMillis(), seq, fmt.Sprintf("Review design check-in: %s (round %d)", root, round), opts, ev, root, round)
+	_, err = tx.Exec(`INSERT INTO decision_cards(decision_id,session_id,status,created_at_ms,change_seq,headline,options_json,evidence_json,kind,review_root,review_round) VALUES (?1,?2,'open',?3,?4,?5,?6,?7,'review_checkin',?8,?9)`, id, sessionID, now, seq, headline, opts, ev, root, round)
 	if err != nil {
 		return c, err
 	}

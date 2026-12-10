@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -1164,5 +1165,51 @@ func TestReviewCheckinAnswerAfterChainCleared(t *testing.T) {
 	}
 	if err = conn.QueryRow("SELECT count(*) FROM turn_review_state").Scan(&reviews); err != nil || reviews != 0 {
 		t.Fatalf("answer recreated review state: %d %v", reviews, err)
+	}
+}
+
+func TestReviewCheckinInitialEvidenceRespectsSerializedCardBudget(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	r := session("lead", "project")
+	if err := SaveSessionTo(path, &r); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// 12 KiB of JSON-escaped characters (<, >, &) expands to > 72 KiB when
+	// marshaled by json.Marshal, which previously exceeded MaxElicitationBytes.
+	synthesis := strings.Repeat("<>&", 4096)
+	card, err := upsertReviewCheckinCardWith(conn, "lead", "review-escaped", "/repo", 3, synthesis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := core.ValidateDecisionCardSize(card); err != nil {
+		t.Fatalf("initial card exceeded serialized budget: %v", err)
+	}
+	encoded, err := json.Marshal(card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) > reviewCheckinInitialCardBytes {
+		t.Fatalf("initial serialized card = %d bytes, want <= %d", len(encoded), reviewCheckinInitialCardBytes)
+	}
+	appended, err := appendDecisionContextWith(conn, AppendDecisionContextInput{
+		SessionID:  "lead",
+		DecisionID: card.DecisionID,
+		RequestID:  "clarify-1",
+		Append: core.DecisionAppendInput{
+			Evidence: []core.DecisionEvidenceBlock{
+				core.DecisionEvidenceMarkdown{Title: "Analysis", Text: "Recurring findings cluster around one shared seam."},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("follow-up append rejected after escaped synthesis: %v", err)
+	}
+	if len(appended.Evidence) != 2 {
+		t.Fatalf("evidence blocks = %d, want 2", len(appended.Evidence))
 	}
 }
