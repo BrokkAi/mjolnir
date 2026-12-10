@@ -324,3 +324,36 @@ func TestReportReconcileRecordsAParkedChildWhoseSuspensionFailed(t *testing.T) {
 		t.Fatalf("child-1 reported %d times, then %d", reported, got)
 	}
 }
+
+func TestReportReconcileTracksQueueChanges(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	backend, exports := parkedReportedChildren(t, "success", "failed", "pending")
+	reconcileReports(t, backend, 2)
+	exports.loaded()
+	view := continuationTestView("parent-1", false)
+	view.Snapshot.SubagentCompletions = core.NewSharedSnapshot([]core.SubagentCompletion{
+		{RequestID: "ok", InputDelivery: json.RawMessage(`{"child_session_id":"success","created_at_ms":1,"status":"completed"}`)},
+		{RequestID: "bad", InputDelivery: json.RawMessage(`{"child_session_id":"failed","created_at_ms":2,"status":"failed"}`)},
+	})
+	view.Snapshot.SubagentRequests = core.NewSharedSnapshot([]core.SubagentToolRequest{{RequestID: "wait", Action: core.SubagentToolActionSendInput{ChildSessionID: "pending"}}})
+	backend.sessions = client.NewSessionControl(parkingViewControl{id: "parent-1", view: view})
+	recordFinishedChildFixture(t, "pending", "task-2", "new answer", 12, 20, 15)
+	reconcileReports(t, backend, 1)
+	if got := exports.loaded(); !slices.Equal(got, []string{"failed", "pending"}) {
+		t.Fatalf("loaded %v, want failed and pending", got)
+	}
+	if got := reportsByChild(t)["pending"]; got != 1 {
+		t.Fatalf("pending child's reports = %d, want 1", got)
+	}
+	view.Snapshot.SubagentRequests = core.NewSharedSnapshot([]core.SubagentToolRequest{})
+	view.Snapshot.SubagentCompletions = core.NewSharedSnapshot([]core.SubagentCompletion{})
+	reconcileReports(t, backend, 1)
+	if got := exports.loaded(); !slices.Contains(got, "pending") {
+		t.Fatalf("loaded %v after clearing request, want pending", got)
+	}
+	if got := reportsByChild(t)["pending"]; got != 2 {
+		t.Fatalf("pending child's reports after clearing = %d, want 2", got)
+	}
+}

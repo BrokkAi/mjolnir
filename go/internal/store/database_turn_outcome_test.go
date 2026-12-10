@@ -249,3 +249,24 @@ func turnOutcomeCopiedRows(t *testing.T, connection *Connection) [][2]string {
 	}
 	return collected
 }
+
+func TestProjectedTurnSummariesMatchFullResults(t *testing.T) {
+	path := dtDatabase(t, "summaries.sqlite3")
+	record := session("summary-results", "project-1")
+	dtOK(t, SaveSessionTo(path, &record))
+	connection := dtOpen(t, path)
+	want := map[string]core.TurnResult{}
+	for _, turn := range legacyTurns(t) {
+		mailboxInsertTurn(t, connection, "INSERT", record.ID, turn)
+		want[turn.CommandID] = turn.Result()
+	}
+	turns := dtMust(projectedTurnSummaries(connection, record.ID))
+	if len(turns) != len(want) {
+		t.Fatalf("got %d summaries, want %d", len(turns), len(want))
+	}
+	for _, turn := range turns {
+		if got := turn.Result(); !reflect.DeepEqual(got, want[turn.CommandID]) {
+			t.Errorf("%s result = %#v, want %#v", turn.CommandID, got, want[turn.CommandID])
+		}
+	}
+}

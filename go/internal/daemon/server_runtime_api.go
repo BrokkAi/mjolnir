@@ -2164,14 +2164,28 @@ func (a *ApiBackend) notificationChildren(ctx context.Context, parentID string, 
 	for _, relation := range relations {
 		reportable = append(reportable, relation.ChildSessionID)
 	}
-	inputs, err := a.subagentInputProgressAmong(ctx, parentID, reportable)
+	snapshot, found, err := a.subagentQueueSnapshot(ctx, parentID)
 	if err != nil {
 		return inputProgress{}, nil, err
 	}
-	observed, starts, err := a.childSnapshots(ctx, reportable)
+	inputs := inputProgress{}
+	if found {
+		inputs = inputProgressFromSnapshot(&snapshot)
+	}
+	observed, starts, deliveries, err := a.childSnapshotsWithDeliveries(ctx, reportable, nil)
 	if err != nil {
 		return inputProgress{}, nil, err
 	}
+	var messages []store.SubagentMailboxMessage
+	if deliveriesNeedTimestamps(deliveries) {
+		messages, err = apiBlocking(ctx, "read sub-agent mailbox messages", func() ([]store.SubagentMailboxMessage, error) {
+			return store.SubagentMailboxMessages(parentID)
+		})
+		if err != nil {
+			return inputProgress{}, nil, err
+		}
+	}
+	inputs.addMailboxMessages(messages, deliveries)
 	type observedChild struct {
 		summary  *core.MaterializedSessionSummary
 		progress childProgress
@@ -2299,7 +2313,7 @@ func (a *ApiBackend) orchestratorActiveChildren(ctx context.Context, orchestrato
 }
 
 // The children of the parent that the parent's worker queue names, whether as
-// a message still waiting or as the outcome of one. The queue lives in the
+// a message still waiting or as a failed delivery. The queue lives in the
 // parent's worker, so a change to it moves no counter in the store.
 func (a *ApiBackend) queuedChildren(ctx context.Context, parentID string) ([]string, error) {
 	snapshot, found, err := a.subagentQueueSnapshot(ctx, parentID)
@@ -2312,7 +2326,10 @@ func (a *ApiBackend) queuedChildren(ctx context.Context, parentID string) ([]str
 		named[id] = struct{}{}
 	}
 	for id := range progress.deliveries {
-		named[id] = struct{}{}
+		for range progress.FailedDeliveries(id) {
+			named[id] = struct{}{}
+			break
+		}
 	}
 	return slices.Sorted(maps.Keys(named)), nil
 }
@@ -2412,7 +2429,10 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 			// A delivered or fallen-back report is settled: it rests on
 			// the stored handback and last turn, which the counters cover.
 		}
-		if child.progress.memoryDependent {
+		// A pending request holds an unchecked change until it leaves the queue.
+		// An already checked child needs no invalidation: without a store
+		// write its settled inputs remain the same when the request clears.
+		if child.progress.memoryDependent || inputs.hasPending(id) {
 			reconciledChildren.memory[id] = struct{}{}
 		}
 		switch {

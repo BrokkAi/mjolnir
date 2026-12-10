@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -2635,4 +2636,85 @@ func TestRecordPermanentChildCloseIntentPreservesLiveStatesAndParks(t *testing.T
 	rolledBack.State = core.SessionStateError
 	dtOK(t, SaveLifecycleSession(rolledBack))
 	dtEqual(t, dtMust(ActorSubmissionCheck("closing", nil)).CloseKind, (*core.CloseKind)(nil))
+}
+
+func TestChildProjectionSummariesAndMailboxMetadata(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	record := session("summary-child", "project-1")
+	dtOK(t, SaveSessionTo(path, &record))
+	projection := core.MaterializedSessionEmpty(record.ID)
+	dtOK(t, SaveMaterializedSessionTo(path, &projection))
+	connection := dtOpen(t, path)
+	original := mailboxTurn("original", 3, core.TurnOutcomeKindCompleted{StopReason: "EndTurn"})
+	wake := mailboxTurn("mailbox-wake-12345678", 6, core.TurnOutcomeKindCompleted{StopReason: core.PromptUnansweredStopReason})
+	mailboxInsertTurn(t, connection, "INSERT", record.ID, original)
+	mailboxInsertTurn(t, connection, "INSERT", record.ID, wake)
+	view := dtMust(LoadChildReportView(connection, record.ID))
+	if view == nil || view.CommandID != original.CommandID {
+		t.Fatalf("unanswered wake selected: %#v", view)
+	}
+	latest := original
+	latest.Outcome = core.TurnOutcomeKindCompleted{StopReason: "error"}
+	latest.Diagnostic = &core.TurnDiagnostic{Message: "provider failure"}
+	dtExec(t, connection, "UPDATE materialized_sessions SET last_turn_outcome_json=?2 WHERE session_id=?1", record.ID, dtMust(serializeTurnOutcome(&latest)))
+	dtExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,carrier_command_id,updated_at_ms) VALUES (?1,'parent',1,'original',1)", record.ID)
+	events := []core.MailboxEvent{
+		{Key: "parent", Source: "parent", Wake: true, CreatedAtMs: 0, Body: core.MailboxEventBodyParentMessage{Text: "hi"}},
+		{Key: "session", Source: "peer", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodySessionMessage{From: core.Sender{Type: core.SenderSession, ID: "sender", Title: "Sender"}, Text: "hi"}},
+		{Key: "user", Source: "user", Wake: true, CreatedAtMs: 2, Body: core.MailboxEventBodySessionMessage{From: core.Sender{Type: core.SenderUser}, Text: "hi"}},
+		{Key: "plain", Source: "source", Wake: true, CreatedAtMs: 3, Body: core.MailboxEventBodyPlainText{Text: "hi"}},
+	}
+	for _, event := range events {
+		dtExec(t, connection, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at) VALUES (?1,?2,?3,1,'now')", event.Key, record.ID, string(dtMust(json.Marshal(event))))
+	}
+	dtExec(t, connection, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at) VALUES ('legacy',?1,?2,1,'now')", record.ID, `{"key":"legacy","source":"parent","wake":true,"text":"hi","created_at_ms":4}`)
+	check := func(view *ChildReportView, deliveries []ProjectedMailboxDelivery) {
+		t.Helper()
+		if view == nil || view.CommandID != "original" || view.Turn.Diagnostic == nil || view.Turn.Diagnostic.Message != "provider failure" {
+			t.Fatalf("latest report: %#v", view)
+		}
+		byKey := map[string]ProjectedMailboxDelivery{}
+		for _, delivery := range deliveries {
+			byKey[delivery.EventKey] = delivery
+		}
+		for _, expected := range []struct {
+			key       string
+			timestamp uint64
+			parent    bool
+			sender    *string
+		}{{"parent", 0, true, nil}, {"session", 1, false, dtPtr("sender")}, {"user", 2, false, nil}, {"plain", 3, false, nil}, {"legacy", 4, false, nil}} {
+			d := byKey[expected.key]
+			if d.CreatedAtMs == nil || *d.CreatedAtMs != expected.timestamp || d.FromParent != expected.parent || !reflect.DeepEqual(d.SenderSessionID, expected.sender) {
+				t.Errorf("metadata %s: %#v", expected.key, d)
+			}
+		}
+		if d := byKey["parent"]; d.Status != core.ProjectedMailboxStatusFailed || d.Reason == nil || *d.Reason != "provider failure" {
+			t.Errorf("failed delivery: %#v", d)
+		}
+	}
+	check(dtMust(LoadChildReportView(connection, record.ID)), dtMust(LoadProjectedMailboxDeliveries(connection, record.ID)))
+	connection.Close()
+	snapshots := dtMust(loadChildProgressSnapshotsFrom(path, []string{record.ID}))
+	check(snapshots[record.ID].ReportView, snapshots[record.ID].MailboxDeliveries)
+	connection = dtOpen(t, path)
+	dtExec(t, connection, "UPDATE session_turn_usage SET body='{}' WHERE session_id=?1 AND command_id='original'", record.ID)
+	if _, err := LoadProjectedMailboxDeliveries(connection, record.ID); err == nil {
+		t.Fatal("missing raw_outcome accepted")
+	}
+	dtExec(t, connection, "UPDATE session_turn_usage SET body=?2 WHERE session_id=?1 AND command_id='original'", record.ID, `{"raw_outcome":{"command_id":"original","completed_ordinal":3,"completed_at_ms":3}}`)
+	if _, err := LoadProjectedMailboxDeliveries(connection, record.ID); err == nil {
+		t.Fatal("missing outcome accepted")
+	}
+	dtExec(t, connection, "UPDATE session_turn_usage SET body=?2 WHERE session_id=?1 AND command_id='original'", record.ID, dtMust(serializeTurnOutcome(&original)))
+	dtExec(t, connection, "UPDATE mailbox_outbox SET event_json=?1 WHERE event_key='parent'", `{"key":"parent","source":"parent","wake":true,"body":{"type":"parent_message","text":"hi"}}`)
+	if _, err := LoadProjectedMailboxDeliveries(connection, record.ID); err == nil {
+		t.Fatal("missing created_at_ms accepted")
+	}
+	dtExec(t, connection, "UPDATE mailbox_outbox SET event_json=?1 WHERE event_key='parent'", `{"key":"parent","source":"parent","wake":true,"created_at_ms":18446744073709551615,"body":{"type":"parent_message","text":"hi"}}`)
+	large := dtMust(LoadProjectedMailboxDeliveries(connection, record.ID))
+	for _, d := range large {
+		if d.EventKey == "parent" && (d.CreatedAtMs == nil || *d.CreatedAtMs != ^uint64(0)) {
+			t.Fatalf("large timestamp: %#v", d)
+		}
+	}
 }

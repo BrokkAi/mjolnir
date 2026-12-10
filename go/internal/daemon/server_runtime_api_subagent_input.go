@@ -1332,6 +1332,17 @@ func inputProgressFromSnapshot(snapshot *core.ManagedSessionSnapshot) inputProgr
 	return progress
 }
 
+func deliveriesNeedTimestamps(projected map[string][]store.ProjectedMailboxDelivery) bool {
+	for _, deliveries := range projected {
+		for _, delivery := range deliveries {
+			if (delivery.FromParent || delivery.SenderSessionID != nil) && delivery.CreatedAtMs == nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (i *inputProgress) addMailboxMessages(messages []store.SubagentMailboxMessage, projected map[string][]store.ProjectedMailboxDelivery) {
 	if i.pending == nil {
 		i.pending = map[string][]string{}
@@ -1341,10 +1352,14 @@ func (i *inputProgress) addMailboxMessages(messages []store.SubagentMailboxMessa
 	}
 	type timestampKey struct{ target, event string }
 	timestamps := map[timestampKey]uint64{}
-	for _, row := range messages {
-		var event core.MailboxEvent
-		if err := json.Unmarshal([]byte(row.EventJSON), &event); err == nil {
-			timestamps[timestampKey{row.TargetSessionID, row.EventKey}] = event.CreatedAtMs
+	if deliveriesNeedTimestamps(projected) {
+		for _, row := range messages {
+			var event struct {
+				CreatedAtMs uint64 `json:"created_at_ms"`
+			}
+			if err := json.Unmarshal([]byte(row.EventJSON), &event); err == nil {
+				timestamps[timestampKey{row.TargetSessionID, row.EventKey}] = event.CreatedAtMs
+			}
 		}
 	}
 	for _, child := range slices.Sorted(maps.Keys(projected)) {
@@ -1475,6 +1490,10 @@ func (i *inputProgress) sortDeliveries() {
 			return strings.Compare(leftText, rightText)
 		})
 	}
+}
+
+func (i *inputProgress) hasPending(child string) bool {
+	return len(i.pending[child]) > 0
 }
 
 // The child's state with queued messages taken into account. A message
