@@ -2768,6 +2768,23 @@ var warnedYoloPaths = struct {
 	paths map[string]struct{}
 }{paths: map[string]struct{}{}}
 
+// ConfigLanguageFrom is the `language` setting of the config at path, read
+// without loading the rest: it is what a command line needs to word its first
+// message. ok is false when the file is missing, unreadable or malformed
+// (normal startup reports that) or names no language.
+func ConfigLanguageFrom(path string) (language string, ok bool) {
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	document, err := parseTOMLDocument(string(contents))
+	if err != nil {
+		return "", false
+	}
+	language, ok = document["language"].(string)
+	return language, ok
+}
+
 // ConfigLoadFrom reads the config from path, returning DefaultConfig when the
 // file is missing and an error when it is malformed or was written by a newer
 // Mjolnir.

@@ -16,12 +16,14 @@ import (
 	"reflect"
 	"strings"
 	"syscall"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // MainErrorReport is what Rust prints to stderr for the error `main`
 // returns: `Error: ` and AnyhowDebug, ending with a newline.
 func MainErrorReport(err error) string {
-	return "Error: " + AnyhowDebug(err) + "\n"
+	return l10n.T("Error:") + " " + AnyhowDebug(err) + "\n"
 }
 
 // AnyhowDebug is anyhow's Debug form of err (`{error:?}`): its outermost
@@ -34,7 +36,7 @@ func AnyhowDebug(err error) string {
 	if len(causes) == 0 {
 		return text
 	}
-	text += "\n\nCaused by:"
+	text += "\n\n" + l10n.T("Caused by:")
 	for index, cause := range causes {
 		prefix, indent := "    ", "    "
 		if len(causes) > 1 {

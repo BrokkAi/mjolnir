@@ -31,6 +31,7 @@ type parkingTestExports struct {
 	deferUnpark       atomic.Bool
 	awaitingReview    atomic.Bool
 	reviewUnknown     atomic.Bool
+	reviewCalls       atomic.Int64
 	protocol          uint32
 }
 
@@ -114,6 +115,7 @@ func parkingTestBackend(exports *parkingTestExports) *ApiBackend {
 }
 
 func (e *parkingTestExports) ChildReview(context.Context, string) childReview {
+	e.reviewCalls.Add(1)
 	if e.reviewUnknown.Load() {
 		return childReviewUnknown
 	}
@@ -164,12 +166,16 @@ type parkingSubmission struct {
 	command   core.RelayCommand
 }
 type parkingScript struct {
-	mu             sync.Mutex
-	failures       []bool
-	onFailure      func()
-	reservedSyncs  atomic.Int64
-	connectedAfter time.Time
-	submitted      *async.Unbounded[parkingSubmission]
+	mu               sync.Mutex
+	failures         []bool
+	onFailure        func()
+	onHandbackSubmit func()
+	reservedSyncs    atomic.Int64
+	syncCalls        atomic.Int64
+	preSubmitSyncs   atomic.Int64
+	connectedAfter   time.Time
+	refusal          error
+	submitted        *async.Unbounded[parkingSubmission]
 }
 type parkingScriptedSession struct {
 	parkingViewSession
@@ -198,7 +204,12 @@ func (s *parkingScriptedSession) EnqueueSubmit(_ context.Context, id string, com
 		failure = &v
 		s.script.failures = s.script.failures[1:]
 	}
+	refusal := s.script.refusal
+	s.script.refusal = nil
 	s.script.mu.Unlock()
+	if refusal != nil {
+		return client.PendingRelaySubmit{}, refusal
+	}
 	if failure != nil {
 		if s.script.onFailure != nil {
 			s.script.onFailure()
@@ -211,12 +222,26 @@ func (s *parkingScriptedSession) EnqueueSubmit(_ context.Context, id string, com
 			return 0, err
 		}), nil
 	}
+	if handback, ok := command.(core.RelayCommandRecordLocalHandback); ok {
+		s.script.preSubmitSyncs.Store(s.script.syncCalls.Load())
+		if s.script.onHandbackSubmit != nil {
+			s.script.onHandbackSubmit()
+		}
+		s.script.mu.Lock()
+		op := s.view.Snapshot.Operational.Mut()
+		journal := core.RelaySnapshot{RecordedHandbacks: core.DeepClone(op.RecordedHandbacks)}
+		if core.RecordLocalHandback(&journal, &handback.Handback, false).Admission == core.HandbackAdmissionRecord {
+			op.RecordedHandbacks = append(op.RecordedHandbacks, handback.Handback)
+		}
+		s.script.mu.Unlock()
+	}
 	if err := s.script.submitted.Send(parkingSubmission{commandID: id, command: command}); err != nil {
 		return client.PendingRelaySubmit{}, err
 	}
 	return client.NewPendingRelaySubmit(func(context.Context) (uint64, error) { return s.ordinal, nil }), nil
 }
 func (s *parkingScriptedSession) EnqueueSync(context.Context) (client.PendingRelaySync, error) {
+	s.script.syncCalls.Add(1)
 	refused := false
 	for {
 		n := s.script.reservedSyncs.Load()

@@ -75,6 +75,17 @@ func (c *Controller) RecoverMoveManagedControlled(ctx context.Context, admission
 	})
 }
 
+// Reconciliation can continue a live source, a parked cross-target source,
+// or a stopped cross-target source with its capture still retained.
+func canResumeReconciledCapture(operation *core.MoveOperation, state core.SessionState, retained bool) bool {
+	if core.AfterReconciledSourceStop(operation.IsActive() && operation.Phase == core.MovePhaseCapturing,
+		operation.CancellationRequested, operation.Error != nil) != core.ReconciledSourceStopActionContinueMove {
+		return false
+	}
+	return core.RecoveryContinuationOf(operation, state) == core.RecoveryContinuationResumeCapture ||
+		(!operation.InPlace && state == core.SessionStateStopped && retained)
+}
+
 // The inner `async` block of `recover_move_managed_controlled`, whose result
 // the caller hands to `finish_move_result_with_subagent_recovery`.
 func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) error {
@@ -302,23 +313,17 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 					return err
 				}
 			}
-			reopened := c.State.Sessions.Index(id).State == core.SessionStateRunning ||
-				c.State.Sessions.Index(id).State == core.SessionStateDisconnected
-			canContinueCapturing := core.AfterReconciledSourceStop(
-				operation.IsActive() && operation.Phase == core.MovePhaseCapturing,
-				operation.CancellationRequested,
-				operation.Error != nil,
-			) == core.ReconciledSourceStopActionContinueMove
-			if canContinueCapturing && !reopened {
-				canContinueCapturing = false
-				if !operation.InPlace && c.State.Sessions.Index(id).State == core.SessionStateStopped {
-					retained, err := moveCheckpointRetained(operation)
-					if err != nil {
-						return err
-					}
-					canContinueCapturing = retained
+			state := c.State.Sessions.Index(id).State
+			retained := false
+			if !operation.InPlace && state == core.SessionStateStopped &&
+				core.AfterReconciledSourceStop(operation.IsActive() && operation.Phase == core.MovePhaseCapturing, operation.CancellationRequested, operation.Error != nil) == core.ReconciledSourceStopActionContinueMove {
+				var err error
+				retained, err = moveCheckpointRetained(operation)
+				if err != nil {
+					return err
 				}
 			}
+			canContinueCapturing := canResumeReconciledCapture(operation, state, retained)
 			if !canContinueCapturing {
 				if operation.Error != nil {
 					return errors.New(*operation.Error)

@@ -493,7 +493,7 @@ func TestBorrowedMoveAndContainerUpgradeAreTransactionallyExclusive(t *testing.T
 	dtOK(t, SaveSubagentSession(&child, &relation))
 	moving := moveTestOperation(&child)
 	moving.InPlace = true
-	dtOK(t, AcceptMoveOperation(&moving))
+	dtOK(t, AcceptMoveOperation(&moving, true))
 	dtMust(BeginContainerUpgrade(parent.ID, "upgrade", new(atomic.Bool), targets.ContainerUpgradeTestPlan(parent.ID), nil))
 	if dtMust(TryCommitContainerUpgrade(parent.ID, "upgrade")).IsCommitted() {
 		t.Fatal("the upgrade committed across an active borrowed Move")
@@ -504,7 +504,7 @@ func TestBorrowedMoveAndContainerUpgradeAreTransactionallyExclusive(t *testing.T
 		t.Fatal("the upgrade did not commit once the Move completed")
 	}
 	moving.Phase = core.MovePhaseCapturing
-	err := AcceptMoveOperation(&moving)
+	err := AcceptMoveOperation(&moving, true)
 	if err == nil || !strings.Contains(err.Error(), "being upgraded") {
 		t.Fatalf("accepting a Move during the upgrade: %v", err)
 	}

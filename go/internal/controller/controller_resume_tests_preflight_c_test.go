@@ -290,6 +290,7 @@ func TestLostRawLegacyArchiveRestoresHistoryOnFreshOrigin(t *testing.T) {
 	}
 	skipWhenUnported(t, func() {
 		installIsolatedWriter(t)
+		providePortableLinuxWorker(t)
 		ctx := context.Background()
 		checkout, _, remote := CheckoutWithNetworkRemote(t)
 		executor := &FixtureRemoteExecutor{remote: remote}
