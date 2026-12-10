@@ -46,7 +46,10 @@ export function ElicitationHost({
   requestId,
 }: ElicitationHostProps) {
   const isPhone = !useMediaQuery('(min-width: 640px)');
-  const [expanded, setExpanded] = useState(false);
+  // Tie modal expansion to the exact `${session.id}:${request.id}` the operator
+  // opened so a newly published request never silently swaps into an already
+  // open sheet under a follow-up click.
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [activeId, setActiveId] = useState<string | undefined>(
     requestId ?? session.pending_elicitations?.[0]?.id,
   );
@@ -87,18 +90,22 @@ export function ElicitationHost({
     }
   }, [activeId, visible]);
 
+  const active = visible.find(request => request.id === activeId) ?? visible[0];
+  const requestKey = active ? `${session.id}:${active.id}` : null;
+  const expanded = requestKey !== null && expandedKey === requestKey;
+
   // Auto-open once per unseen request on a phone viewport.
   useEffect(() => {
-    if (pending.length === 0) return;
+    if (!requestKey || visible.length === 0) return;
     let unseen = false;
-    for (const request of pending) {
+    for (const request of visible) {
       if (!seenIds.current.has(request.id)) {
         seenIds.current.add(request.id);
         unseen = true;
       }
     }
-    if (unseen && isPhone && autoOpenPhone) setExpanded(true);
-  }, [autoOpenPhone, isPhone, pendingSignature]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (unseen && isPhone && autoOpenPhone) setExpandedKey(requestKey);
+  }, [autoOpenPhone, isPhone, pendingSignature, requestKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A request that left the stream also loses its draft. A summary row omits
   // `pending_elicitations`; it must not delete drafts the detail row still owns.
@@ -110,22 +117,21 @@ export function ElicitationHost({
   // Back / Escape collapse the sheet before leaving the conversation.
   useEffect(() => {
     if (!expanded) return;
-    return useUiStore.getState().registerBackLayer(() => setExpanded(false));
+    return useUiStore.getState().registerBackLayer(() => setExpandedKey(null));
   }, [expanded]);
 
   useEffect(() => {
-    if (visible.length === 0) setExpanded(false);
-  }, [visible.length]);
+    if (expandedKey !== null && expandedKey !== requestKey) {
+      setExpandedKey(null);
+    }
+  }, [expandedKey, requestKey]);
 
-  const active = visible.find(request => request.id === activeId) ?? visible[0];
-  if (!active || visible.length === 0) return null;
+  if (!active || !requestKey || visible.length === 0) return null;
 
   const pendingIndex = visible.indexOf(active);
   const onSubmitted = () => {
     setAnsweredIds(current => new Set([...current, active.id]));
   };
-
-  const requestKey = `${session.id}:${active.id}`;
 
   return (
     <div className="min-w-0">
@@ -133,7 +139,7 @@ export function ElicitationHost({
         request={active}
         pendingIndex={pendingIndex}
         pendingTotal={visible.length}
-        onAnswer={() => setExpanded(true)}
+        onAnswer={() => setExpandedKey(requestKey)}
       />
       {expanded ? (
         <ElicitationSheet
@@ -144,7 +150,7 @@ export function ElicitationHost({
           pendingTotal={visible.length}
           variant="modal"
           autoFocus
-          onPeek={() => setExpanded(false)}
+          onPeek={() => setExpandedKey(null)}
           onSubmitted={onSubmitted}
         />
       ) : !isPhone ? (
@@ -157,8 +163,8 @@ export function ElicitationHost({
             pendingTotal={visible.length}
             variant="inline"
             autoFocus={autoFocusInline}
-            onPeek={() => setExpanded(false)}
-            onExpand={() => setExpanded(true)}
+            onPeek={() => setExpandedKey(null)}
+            onExpand={() => setExpandedKey(requestKey)}
             onSubmitted={onSubmitted}
           />
         </div>

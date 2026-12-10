@@ -1306,4 +1306,53 @@ describe('Decisions tab', () => {
       expect(screen.getByText('3 / 3')).toBeInTheDocument();
     } finally { restore(); }
   });
+
+  it('exposes the holder Resume button inside embedded Activity cards when a suspended child permission bubbles to a live ancestor', () => {
+    useUiStore.setState({ priorityTab: 'activity' });
+    const parent = liveRow('parent-1', {
+      title: 'Live parent',
+      workspace_id: 'ws-1',
+      notification_card: {
+        since_ms: NOW - 1_000,
+        badge: 'needs_input',
+        entries: [],
+        dismissal: null,
+        holder: 'child-1',
+        form: { source: 'elicitation', request_id: 'perm-1', message: 'Allow tool call?', raised_at_ms: NOW - 1_000 },
+      },
+      last_message_at_ms: NOW - 1_000,
+    });
+    const suspendedChild = liveRow('child-1', {
+      title: 'Suspended child',
+      workspace_id: 'ws-1',
+      subagent_parent_id: 'parent-1',
+      lifecycle: 'suspended',
+      notification_card: null,
+      capabilities: {
+        ...liveRow('child-1').capabilities,
+        open: false,
+        resume: true,
+      },
+      pending_elicitations: [
+        {
+          id: 'perm-1',
+          message: 'Allow tool call?',
+          fields: [{ id: 'decision', title: 'Decision', kind: 'text', required: false }],
+        },
+      ],
+    });
+    hydrate([parent, suspendedChild], []);
+    render(<NotificationsView />);
+
+    const embedded = screen.getByTestId('elicitation-card-parent-1');
+    expect(within(embedded).getByText('Resume the session to answer.')).toBeInTheDocument();
+    const resumeButton = within(embedded).getByRole('button', { name: 'Resume' });
+    fireEvent.click(resumeButton);
+    expect(useUiStore.getState().route).toEqual({
+      name: 'resume',
+      workspaceId: 'ws-1',
+      sessionId: 'child-1',
+      from: 'priority',
+    });
+  });
 });

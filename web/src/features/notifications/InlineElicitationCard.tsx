@@ -230,7 +230,7 @@ export function InlineElicitationCard({
         <p className="text-[13px] font-medium text-fg">Question waiting</p>
       )}
       <div className={standalone ? 'mt-3 min-w-0' : 'mt-2 min-w-0'}>{body}</div>
-      {standalone && showOpenButton && (
+      {((standalone && showOpenButton) || (!standalone && !canAnswer && resume && targetSessionId !== row.id)) && (
         <div className="mt-3 flex gap-2">
           <button type="button" className={button} onClick={open}>
             {resume ? 'Resume' : 'Open Session ↗'}

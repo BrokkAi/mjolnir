@@ -178,6 +178,42 @@ describe('elicitation rendering', () => {
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
     expect(screen.getByLabelText(/Name/)).toBeInTheDocument();
   });
+
+  it('closes an open modal sheet when the published requestId changes to a newer request', async () => {
+    setViewport(false);
+    const first = request(
+      [{ id: 'choice', title: 'Approve', kind: 'single_select', required: true, options: [{ value: 'yes', title: 'Allow' }] }],
+      { id: 'perm-1', message: 'Run git status?' },
+    );
+    const second = request(
+      [{ id: 'choice', title: 'Approve', kind: 'single_select', required: true, options: [{ value: 'yes', title: 'Allow' }] }],
+      { id: 'perm-2', message: 'Run rm -rf /tmp/demo?' },
+    );
+    mockFetch({});
+    const view = render(
+      <ElicitationHost
+        session={liveRow('s1', { pending_elicitations: [first] })}
+        autoOpenPhone={false}
+        requestId="perm-1"
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent('Run git status?');
+
+    // A second request arrives and becomes the published request while perm-1 is still pending.
+    view.rerender(
+      <ElicitationHost
+        session={liveRow('s1', { pending_elicitations: [first, second] })}
+        autoOpenPhone={false}
+        requestId="perm-2"
+      />,
+    );
+
+    // The sheet closes instead of swapping perm-2 under the operator's open modal.
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByTestId('elicitation-dock')).toHaveTextContent('Run rm -rf /tmp/demo?');
+  });
 });
 
 describe('elicitation companion roles', () => {
