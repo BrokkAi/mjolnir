@@ -14,6 +14,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ec2Manager is the value of the `mj:managed-by` tag on every resource
@@ -228,7 +229,7 @@ func (c *ec2Cloud) call(service string, operation []string, request any) (any, e
 	arguments = append(arguments, "--cli-input-json", string(body))
 	output, err := core.RunWithInput(exec.Command(c.program, arguments...), nil)
 	if err != nil {
-		return nil, fmt.Errorf("aws %s %s: %w", service, strings.Join(operation, " "), err)
+		return nil, fmt.Errorf("aws %s %s: %w", service, strings.Join(operation, " "), err) //l10n:ignore names the aws command that failed, then its cause
 	}
 	if !output.Status.Success() {
 		stderr := core.LossyUTF8(output.Stderr)
@@ -253,7 +254,7 @@ func (c *ec2Cloud) call(service string, operation []string, request any) (any, e
 	}
 	answer, err := jsonvalue.Parse(output.Stdout)
 	if err != nil {
-		return nil, fmt.Errorf("decode AWS CLI JSON response: %w", err)
+		return nil, l10n.Errorf("decode AWS CLI JSON response: %w", err)
 	}
 	return answer, nil
 }
@@ -300,7 +301,7 @@ func ec2Checked(command *exec.Cmd, input []byte) (core.ProcessOutput, error) {
 		return core.ProcessOutput{}, err
 	}
 	if !output.Status.Success() {
-		return core.ProcessOutput{}, fmt.Errorf("%s exited with %s: %s%s",
+		return core.ProcessOutput{}, l10n.Errorf("%s exited with %s: %s%s",
 			command.Args[0], client.ExitStatusDisplay(output.Status), core.LossyUTF8(output.Stdout), core.LossyUTF8(output.Stderr))
 	}
 	return output, nil

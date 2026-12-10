@@ -244,7 +244,6 @@ func TestInstallOfferTracksAbsentOldCompatibleAndUnsupportedHosts(t *testing.T) 
 }
 
 func TestDestinationInstallsAbsentMbxAndReplacesOnlyManagedPaths(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	home := "/home/build"
 	selected, err := destination(home, nil)
 	if err != nil {
@@ -273,7 +272,6 @@ func TestDestinationInstallsAbsentMbxAndReplacesOnlyManagedPaths(t *testing.T) {
 }
 
 func TestLocalInstallCopiesAtomicallyRunsSetupAndVerifiesTheVersion(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	temp := t.TempDir()
 	home := filepath.Join(temp, "home with ' quotes")
 	mkdirAll(t, home)
@@ -382,7 +380,6 @@ func (e *shellSSHExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.
 }
 
 func TestSshInstallBatchesDiscoveryCompressedStagingAndPublication(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	temp := t.TempDir()
 	home := filepath.Join(temp, "remote home with quotes '")
 	if err := os.MkdirAll(home, 0o777); err != nil {
@@ -446,7 +443,6 @@ func TestSshInstallBatchesDiscoveryCompressedStagingAndPublication(t *testing.T)
 }
 
 func TestSetupFailureSurfacesStderrAndStopsBeforeProfileChanges(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	temp := t.TempDir()
 	home := filepath.Join(temp, "home")
 	mkdirAll(t, home)
@@ -469,7 +465,6 @@ func TestSetupFailureSurfacesStderrAndStopsBeforeProfileChanges(t *testing.T) {
 }
 
 func TestMiseInstallRefusalHappensBeforeDownloadOrHostMutation(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	home := "/home/build"
 	fake := fakeWithProbes(output(0, "/home/build/.local/share/mise/installs/mbx/1.21/bin/mbx\nmbx 1.21.0\n", ""))
 	downloaded := false
@@ -971,7 +966,6 @@ func TestProfilePreviewAndInstallUseOneSharedRuleScript(t *testing.T) {
 }
 
 func TestPosixProfileMovesShimAndBinaryDirectoriesAheadOfExistingPathEntries(t *testing.T) {
-	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	temp := t.TempDir()
 	home := filepath.Join(temp, "home")
 	shimDir := filepath.Join(temp, "xdg data's/mbx/bin")
