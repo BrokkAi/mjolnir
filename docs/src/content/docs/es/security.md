@@ -36,7 +36,7 @@ renuncias: un turno solo termina cuando el harness lo termina, de modo que un
 turno que se queda en silencio mientras el agente te espera sigue en
 **Trabajando** hasta que el harness informa del final del turno; la recuperación
 de cuota no se ejecuta. Consulta
-[Configuración](/es/configuration/#hosted-jev-service-jev).
+[Configuración](/es/configuration/#servicio-jev-alojado-jev).
 
 El código fuente del proxy está en `services/jev-proxy/`. No escribe los cuerpos
 de las solicitudes en los registros y limita las solicitudes por dirección IP de
