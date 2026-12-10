@@ -1094,6 +1094,13 @@ func InstallWorkerFiles(executor core.CommandExecutor, locator *core.TargetsTarg
 			return err
 		}
 	}
+	// Windows private files are written by the worker itself, so it must be
+	// published and linked before streaming their contents.
+	if WindowsHost(locator) != nil {
+		if err := InstallWorkerBinary(executor, locator, sessionID, worker, "hel"); err != nil {
+			return err
+		}
+	}
 	if err := InstallWorkerProfileFiles(executor, locator, sessionID, workerRoot, profileHome, StagedWorkerProfile{
 		Launch:      launchConfig,
 		Ownership:   ownership,
@@ -1102,6 +1109,9 @@ func InstallWorkerFiles(executor core.CommandExecutor, locator *core.TargetsTarg
 		SharedPaths: sharedPaths,
 	}); err != nil {
 		return err
+	}
+	if WindowsHost(locator) != nil {
+		return nil
 	}
 	return InstallWorkerBinary(executor, locator, sessionID, worker, "hel")
 }
@@ -1152,7 +1162,11 @@ func InstallWorkerProfileFiles(executor core.CommandExecutor, locator *core.Targ
 		return InstallWorkerOverSSH(executor, locator.SSH, workerRoot, profileHome, launchConfig, ownership, profileStage, staged.SharedPaths)
 	case core.TargetsTargetLocatorAwsEc2, core.TargetsTargetLocatorSshBare:
 		if ssh := WindowsHost(locator); ssh != nil {
-			return installWorkerOverWindowsSSH(executor, ssh, workerRoot, profileHome, launchConfig, ownership, profileStage)
+			controlRoot, err := core.WorkerRoot(locator, sessionID)
+			if err != nil {
+				return err
+			}
+			return installWorkerOverWindowsSSH(executor, ssh, workerRoot, controlRoot, profileHome, launchConfig, ownership, profileStage)
 		}
 		return InstallWorkerOverSSH(executor, locator.SSH, workerRoot, profileHome, launchConfig, ownership, profileStage, staged.SharedPaths)
 	default:

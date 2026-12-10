@@ -44,6 +44,10 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 ## Decision Log
 
+- Decision: supersede tar-based private configuration staging with a native worker subcommand that takes raw stdin, verifies its expected length, flushes a private temporary file and atomically renames it over the destination. Windows first launch links the executable before writing launch.json, ownership.json and peer.json; the existing profile-tree tar transfer remains. Upgrade, recovery and profile refresh use the same writer. A pre-release Windows worker lacking the subcommand reports that the session must be destroyed and recreated. The Windows retained-worker probe in `workerlaunch/worker_launch.go`, first-launch ordering in `workerstaging/worker_binary_install.go`, and recovery error context in `sessionruntime/session_manager_recovery.go` support this design; the other tracks do not own those sections.
+  Rationale: system tar.exe cannot change into long paths, and PowerShell 5.1 coerces a null File.Replace backup path. Native stdin carries raw data; a 131072-byte SSH transfer matched SHA-256 59f410ae5e17962412e2aed4f815918f634932f2abf084f00bb638c4db017850.
+  Date/Author: 2026-12-10, parent after review.
+
 - Decision: expose `InstallWindowsWorkerAt` for a verified daemon worker pinned at an arbitrary target destination, and `targets.WindowsWorkerSubcommand` to run it. A `remove-pin` worker store operation unlinks that pin under the store lock. The suspend/resume track uses these to run raw-launch cleanup while the pin holds the image.
   Date/Author: 2026-12-10, user via parent session.
 
@@ -115,7 +119,7 @@ Merge conflicts in shared files are resolved by whoever pushes second.
 
 Milestone 1 provides the Windows Go store: one LockFileEx lock covers digest-verified publication, replacement of corrupt entries, linking and collection. Promotion renames a private prepared hard link over the root without holding that lock. Collection visits only 64-character lowercase hex digest directories and aged `.upload-*` directories; it uses the upload directory's age, not its contents' file times. Native tests cover repair while retaining a damaged linked image under a retired store name, publication retries, mismatch refusal, concurrent publication and collection, long paths, running image replacement, and fresh versus crashed uploads.
 
-Milestone 2 replaces the PowerShell publisher and link command with tar extraction and a pre-execution PowerShell digest check, followed by the uploaded executable's Go store commands. Staging creates the private prepared link before idle admission. Windows command forms cover cleanup, configuration refresh, recovery digest and prompt-discard repair. The stale prepared-name sweep uses PowerShell before any new worker exists. A later Go link operation removes abandoned `.hel-link-*` names in its destination directory while holding the store lock, which proves no current linker owns them, including in external pin directories. The control contract has a checked-in Windows golden and an older-executable live check. The host test passed against the pre-change build 61c700a0c; a running-upload regression passed natively.
+Milestone 2 replaces the PowerShell publisher and link command with tar extraction and a pre-execution PowerShell digest check, followed by the uploaded executable's Go store commands. Staging creates the private prepared link before idle admission. Windows command forms cover cleanup, atomic native-stdin configuration writes, recovery digest and prompt-discard repair. The stale prepared-name sweep uses PowerShell before any new worker exists. A later Go link operation removes abandoned `.hel-link-*` names in its destination directory while holding the store lock, which proves no current linker owns them, including in external pin directories. The control contract has a checked-in Windows golden and an older-executable live check. The host test passed against the pre-change build 61c700a0c; long-path atomic private-file writes and a 128 KiB raw SSH stdin transfer passed; a running-upload regression passed natively.
 
 Milestone 3 removes the daemon skip only after managed-harness Milestone 4 lands, and runs the live acceptance scenarios and the two-daemon store race on the separate Windows host.
 
@@ -186,7 +190,7 @@ Every promotion step is a rename or link that can be retried; the restart intent
 
 ## Artifacts and Notes
 
-Native `minastirith`: promotion, collection, running-upload, pin removal, long-path, command-form and old-worker control tests passed on 2026-12-10. The old worker was built at 61c700a0c. Native lane https://github.com/BrokkAi/mjolnir/actions/runs/48670271420 passed for Milestone 1. Live upgrade transcripts and deferral lines remain to be recorded.
+Native `minastirith`: promotion, collection, running-upload, pin removal, long-path, command-form, old-worker control and atomic private-file writer tests passed on 2026-12-10. A 131072-byte binary SSH stdin transfer matched its local SHA-256. The old worker was built at 61c700a0c. Native lane https://github.com/BrokkAi/mjolnir/actions/runs/48670271420 passed for Milestone 1. Live upgrade transcripts and deferral lines remain to be recorded.
 
 
 ## Interfaces and Dependencies

@@ -190,7 +190,7 @@ func RefreshWorkerLaunchIfStale(executor core.CommandExecutor, plan *sessiontype
 		return nil
 	}
 	if _, err := plan.Replace.Execute(executor); err != nil {
-		return fmt.Errorf("replace stale relay worker launch config: %w", err)
+		return fmt.Errorf("replace stale relay worker launch config: %w", workerstaging.WindowsPrivateWriteError(err))
 	}
 	return nil
 }

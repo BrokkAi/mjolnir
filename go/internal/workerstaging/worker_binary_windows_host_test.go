@@ -205,52 +205,34 @@ func TestAWindowsSessionGetsItsPrivateFilesAndProfileWithoutAPosixCommand(t *tes
 	root := fmt.Sprintf(`.local\share\hel\workers\%s`, windowsTestSession)
 	home := fmt.Sprintf(`.local\share\hel\profiles\%s`, windowsTestSession)
 	locator := windowsTestLocator()
-	if err := installWorkerOverWindowsSSH(host.executor(), WindowsHost(&locator), root, home, launch, ownership, profile); err != nil {
+	if err := installWorkerOverWindowsSSH(host.executor(), WindowsHost(&locator), root, root, home, launch, ownership, profile); err != nil {
 		t.Fatal(err)
 	}
 	seen := host.seen
-	if len(seen) != 3 {
+	if len(seen) != 5 {
 		t.Fatalf("%d commands", len(seen))
 	}
 	if !strings.Contains(seen[0].script, "New-Item -ItemType Directory") {
 		t.Fatal(seen[0].script)
 	}
-	private, files := seen[1].script, seen[1].input
-	if want := fmt.Sprintf("$tar = [IO.Path]::Combine([Environment]::SystemDirectory, 'tar.exe'); $d = P '%s'; & $tar -xf - -C $d; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", root); !strings.Contains(private, want) {
-		t.Fatal(private)
-	}
-	// Anchored to the profile directory, and no hard-coded Windows path.
-	if !strings.Contains(private, "$env:USERPROFILE") || strings.Contains(private, `C:\WINDOWS`) {
-		t.Fatal(private)
-	}
-	unpacked := map[string]string{}
-	entries := tar.NewReader(bytes.NewReader(files))
-	for {
-		header, err := entries.Next()
-		if err == io.EOF {
-			break
+	for i, expected := range []struct{ name, body string }{
+		{"launch.json", `{"cwd":"C:\\repo"}`}, {"ownership.json", "{\"session_id\":\"s\"}"}, {"peer.json", "{\"peer\":1}"},
+	} {
+		item := seen[i+1]
+		if !strings.Contains(item.script, "write-private-file") || !strings.Contains(item.script, expected.name) || string(item.input) != expected.body {
+			t.Fatalf("private file %s: %q %q", expected.name, item.script, item.input)
 		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, _ := io.ReadAll(entries)
-		unpacked[header.Name] = string(body)
 	}
-	if unpacked["launch.json"] != `{"cwd":"C:\\repo"}` ||
-		unpacked["ownership.json"] != "{\"session_id\":\"s\"}" ||
-		unpacked["peer.json"] != "{\"peer\":1}" {
-		t.Fatalf("%q", unpacked)
-	}
-	unpack, archive := seen[2].script, seen[2].input
+	unpack, archive := seen[4].script, seen[4].input
 	if want := fmt.Sprintf("$tar = [IO.Path]::Combine([Environment]::SystemDirectory, 'tar.exe'); $d = P '%s'; & $tar -xzf - -C $d; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }", home); !strings.Contains(unpack, want) {
 		t.Fatal(unpack)
 	}
-	unpacked = map[string]string{}
+	unpacked := map[string]string{}
 	reader, err := gzip.NewReader(bytes.NewReader(archive))
 	if err != nil {
 		t.Fatal(err)
 	}
-	entries = tar.NewReader(reader)
+	entries := tar.NewReader(reader)
 	for {
 		header, err := entries.Next()
 		if err == io.EOF {
@@ -282,7 +264,7 @@ func TestTheInstalledWorkerProbeChangesIntoTheProfileDirectory(t *testing.T) {
 	}
 }
 
-func TestWindowsUpgradeCommandsUseWindowsPathsAndArchive(t *testing.T) {
+func TestWindowsUpgradeCommandsUseWindowsPathsAndStdin(t *testing.T) {
 	locator := windowsTestLocator()
 	root := `.local\share\hel\workers\0123456789abcdef`
 	sweep := sweepStaleStagingsCommand(&locator, root, []string{"hel.prepared-live.exe"})
@@ -295,19 +277,22 @@ func TestWindowsUpgradeCommandsUseWindowsPathsAndArchive(t *testing.T) {
 		}
 	}
 	data, ok := config.SensitiveStdin()
-	if !ok {
-		t.Fatal("missing private archive")
+	if !ok || !bytes.Equal(data, body) {
+		t.Fatal("private stdin differs")
 	}
-	archive := tar.NewReader(bytes.NewReader(data))
-	header, err := archive.Next()
-	if err != nil {
-		t.Fatal(err)
+	line := config.Args[len(config.Args)-1]
+	if !strings.Contains(line, "write-private-file") || !strings.Contains(line, `hel.exe`) {
+		t.Fatal(line)
 	}
-	if header.Name != "launch.json.next" {
-		t.Fatalf("archive name %q", header.Name)
+}
+
+func TestWindowsPrivateWriteErrorExplainsOlderWorker(t *testing.T) {
+	err := WindowsPrivateWriteError(fmt.Errorf("error: unrecognized subcommand 'write-private-file'"))
+	if err == nil || !strings.Contains(err.Error(), "destroy and recreate") {
+		t.Fatalf("older worker: %v", err)
 	}
-	got, err := io.ReadAll(archive)
-	if err != nil || !bytes.Equal(got, body) {
-		t.Fatalf("archive content: %v", err)
+	original := fmt.Errorf("permission denied")
+	if WindowsPrivateWriteError(original) != original {
+		t.Fatal("rewrote an unrelated error")
 	}
 }

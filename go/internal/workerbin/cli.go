@@ -605,6 +605,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var launch workerCommandLaunch
 	var prepareHarness workerCommandPrepareHarness
 	var windowsStore workerCommandWindowsStore
+	var writePrivate workerCommandWritePrivateFile
 	var proxy workerCommandProxy
 	var acpSupervisor workerCommandAcpSupervisor
 	var exportCheckpoint workerCommandExportCheckpoint
@@ -692,6 +693,11 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		leaf("prepare-harness", "Prepare an exact managed harness without starting a session worker", false,
 			func(flags *pflag.FlagSet) { path(flags, &prepareHarness.config, "config", "") },
 			func() workerCommand { return prepareHarness }),
+		leaf("write-private-file", "Atomically write a private file from stdin", true,
+			func(flags *pflag.FlagSet) {
+				path(flags, &writePrivate.path, "path", "")
+				addClapArg(flags, clapStringValue{&writePrivate.size}, clapArgSpec{id: "size", long: "size", action: clapSet, required: true, nonEmpty: true})
+			}, func() workerCommand { return writePrivate }),
 		leaf("windows-store", "Mutate the Windows worker binary store", true,
 			func(flags *pflag.FlagSet) {
 				addClapArg(flags, clapStringValue{&windowsStore.store}, clapArgSpec{id: "store", long: "store", action: clapSet, nonEmpty: true})

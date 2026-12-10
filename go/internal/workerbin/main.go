@@ -202,6 +202,12 @@ type workerCommandPrepareHarness struct {
 	config string
 }
 
+// workerCommandWritePrivateFile atomically installs private bytes from stdin.
+type workerCommandWritePrivateFile struct {
+	path string
+	size string
+}
+
 // workerCommandWindowsStore mutates the Windows content-addressed worker store.
 type workerCommandWindowsStore struct {
 	operation string
@@ -457,6 +463,7 @@ func (workerCommandBuildID) isWorkerCommand()                {}
 func (workerCommandDiscoverConfig) isWorkerCommand()         {}
 func (workerCommandRun) isWorkerCommand()                    {}
 func (workerCommandPrepareHarness) isWorkerCommand()         {}
+func (workerCommandWritePrivateFile) isWorkerCommand()       {}
 func (workerCommandWindowsStore) isWorkerCommand()           {}
 func (workerCommandLaunch) isWorkerCommand()                 {}
 func (workerCommandProxy) isWorkerCommand()                  {}
@@ -843,6 +850,8 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			return err
 		}
 		return worker.PrepareManagedHarness(ctx, launch)
+	case workerCommandWritePrivateFile:
+		return writePrivateFile(command.path, command.size, os.Stdin)
 	case workerCommandWindowsStore:
 		return windowsWorkerStore(command)
 	case workerCommandLaunch:

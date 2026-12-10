@@ -3,7 +3,6 @@
 package workerstaging
 
 import (
-	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -13,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -328,7 +328,7 @@ func ReplaceInstalledWorkerLaunchConfig(ctx context.Context, executor core.Comma
 	}
 	for _, command := range plan.Replace.Commands {
 		if _, err := targets.ExecuteChecked(executor, command); err != nil {
-			return err
+			return WindowsPrivateWriteError(err)
 		}
 	}
 	return nil
@@ -671,29 +671,14 @@ func WorkerLaunchRefreshPlan(locator *core.TargetsTargetLocator, sessionID strin
 func writeLaunchConfigCommand(locator *core.TargetsTargetLocator, installed string, body []byte) core.CommandSpec {
 	if ssh := WindowsHost(locator); ssh != nil {
 		installed = windowsText(installed)
-		name := installed[strings.LastIndex(installed, `\`)+1:]
-		var bodyArchive bytes.Buffer
-		writer := tar.NewWriter(&bodyArchive)
-		err := error(nil)
-		if name == "" {
-			err = errors.New("launch configuration has no filename")
+		index := strings.LastIndex(installed, `\`)
+		if index < 0 {
+			return core.SSHWindowsDirectCommandInHome(core.SshTrafficClassBulk, ssh, nil).WithPurpose("invalid Windows launch config path")
 		}
-		if err == nil {
-			err = writer.WriteHeader(&tar.Header{Name: name + ".next", Mode: 0600, Size: int64(len(body))})
-		}
-		if err == nil {
-			_, err = writer.Write(body)
-		}
-		if closeErr := writer.Close(); err == nil {
-			err = closeErr
-		}
-		var literal string
-		if err == nil {
-			literal, err = core.PowershellLiteral(installed)
-		}
-		script := targets.PowershellHomePath + windowsTar + "$ErrorActionPreference = 'Stop'; $p = P " + literal + "; $d = Split-Path -Parent $p; & $tar -xf - -C $d; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; Move-Item -LiteralPath ($p + '.next') -Destination $p -Force"
-		return core.SSHWindowsPowershellCommand(core.SshTrafficClassBulk, ssh, script, err).WithSensitiveStdin(bodyArchive.Bytes())
+		executable := windowsJoin(installed[:index], "hel.exe")
+		return targets.WindowsWorkerSubcommand(core.SshTrafficClassBulk, ssh, executable, []string{"write-private-file", "--path", installed, "--size", strconv.Itoa(len(body))}).WithSensitiveStdin(body)
 	}
+
 	stagedArg := core.JoinRemoteCommand([]string{installed + ".next"})
 	installedArg := core.JoinRemoteCommand([]string{installed})
 	script := fmt.Sprintf("umask 077; cat > %s && mv -f -- %s %s", stagedArg, stagedArg, installedArg)

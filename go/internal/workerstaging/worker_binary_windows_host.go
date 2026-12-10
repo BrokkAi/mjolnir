@@ -11,10 +11,9 @@
 //   - an upload streams the binary as a gzipped tar into `tar.exe`, which
 //     PowerShell lets inherit its stdin, and PowerShell then verifies the
 //     SHA-256 before the uploaded worker publishes and links itself;
-//   - `launch.json`, `ownership.json` and `peer.json` stream as one tar into
-//     `tar.exe` too. No script reads its own stdin: PowerShell's
-//     `[Console]::OpenStandardInput()` stalls after a few KiB over Windows
-//     OpenSSH;
+//   - `launch.json`, `ownership.json` and `peer.json` stream directly into
+//     the worker, which writes and atomically renames each private file.
+//     PowerShell never reads stdin: its own stdin reader stalls over OpenSSH;
 //   - the profile is a gzipped tar that `tar.exe` unpacks into the profile
 //     home. Windows inherits the user's profile ACL, so nothing narrows file
 //     permissions.
@@ -28,6 +27,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -172,9 +173,17 @@ func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarg
 	return err
 }
 
+// WindowsPrivateWriteError explains a pre-release worker lacking the writer.
+func WindowsPrivateWriteError(err error) error {
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "unrecognized subcommand 'write-private-file'") {
+		return fmt.Errorf("session was started by an earlier development build; destroy and recreate it: %w", err)
+	}
+	return err
+}
+
 // installWorkerOverWindowsSSH creates the worker root and profile home, then
 // streams the worker's private files and the profile into them.
-func installWorkerOverWindowsSSH(executor core.CommandExecutor, ssh *core.SshTarget, workerRoot, profileHome, launchConfig, ownership, profileStage string) error {
+func installWorkerOverWindowsSSH(executor core.CommandExecutor, ssh *core.SshTarget, workerRoot, controlRoot, profileHome, launchConfig, ownership, profileStage string) error {
 	directories, err := func() (string, error) {
 		root, err := core.PowershellLiteral(workerRoot)
 		if err != nil {
@@ -192,37 +201,45 @@ func installWorkerOverWindowsSSH(executor core.CommandExecutor, ssh *core.SshTar
 			WithPurpose("create SSH worker directories")); err != nil {
 		return err
 	}
-	// One archive for the three files, unpacked straight into the new worker
-	// root: no worker runs there yet, so nothing reads them half-written.
-	private, err := windowsFilesArchive([]windowsArchiveFile{
-		{launchConfig, "launch.json"},
-		{ownership, "ownership.json"},
+	for _, file := range []windowsArchiveFile{
+		{launchConfig, "launch.json"}, {ownership, "ownership.json"},
 		{filepath.Join(filepath.Dir(ownership), core.WorkerPeerFile), "peer.json"},
-	}, false)
-	if err != nil {
-		return err
+	} {
+		input, err := os.Open(file.source)
+		if err != nil {
+			return err
+		}
+		info, err := input.Stat()
+		if err != nil {
+			input.Close()
+			return err
+		}
+		command := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, targets.WindowsWorkerBinary(controlRoot), []string{"write-private-file", "--path", windowsJoin(workerRoot, file.name), "--size", strconv.FormatInt(info.Size(), 10)}).WithPurpose("upload private worker file")
+		output, runErr := executor.ExecuteWithStdin(&command, input)
+		closeErr := input.Close()
+		if runErr != nil {
+			return fmt.Errorf("stream private worker file %s: %w", file.name, runErr)
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if _, err := core.CheckedCommandOutput(&command, output); err != nil {
+			return WindowsPrivateWriteError(err)
+		}
 	}
-	defer private.Close()
-	command := unpackCommand(ssh, core.SshTrafficClassControl, "-xf", workerRoot, "upload SSH worker files")
-	output, err := executor.ExecuteWithStdin(&command, private)
-	if err != nil {
-		return fmt.Errorf("stream private worker files: %w", err)
-	}
-	if _, err := core.CheckedCommandOutput(&command, output); err != nil {
-		return err
-	}
+
 	// `profileHome` is the directory the tar unpacks into, created above.
 	archive, err := windowsProfileArchive(profileStage)
 	if err != nil {
 		return err
 	}
 	defer archive.Close()
-	command = unpackCommand(ssh, core.SshTrafficClassBulk, "-xzf", profileHome, "install SSH harness profile allowlist").
+	command := unpackCommand(ssh, core.SshTrafficClassBulk, "-xzf", profileHome, "install SSH harness profile allowlist").
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 	// The byte stream takes as long as the link needs; an operation deadline
 	// would cut a progressing transfer off (#1571). A cancellation still stops
 	// it.
-	output, err = executor.ExecuteWithStdinWithoutDeadline(&command, archive)
+	output, err := executor.ExecuteWithStdinWithoutDeadline(&command, archive)
 	if err != nil {
 		return fmt.Errorf("stream staged harness profile archive: %w", err)
 	}
