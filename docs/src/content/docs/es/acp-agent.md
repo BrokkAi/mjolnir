@@ -60,7 +60,7 @@ bundle; los demás repositorios usan sus valores predeterminados. Omitir
 `--branch` deja HEAD separado. `--base <revision>` establece otra base para el
 diff; su valor predeterminado es `--at`. Sin `--at`, `--branch` indica una rama
 existente de la que hacer checkout. Consulta el
-[contrato de creación de sesiones](/es/api-reference/#create-a-session) para la
+[contrato de creación de sesiones](/es/api-reference/#crear-una-sesión) para la
 semántica de los fallos, los reintentos y los recibos. `session/new` espera a la
 preparación e informa de un fallo antes de que pueda ejecutarse un prompt. El ID
 de sesión que devuelve cuando tiene éxito es el ID de sesión de Mjolnir, que se

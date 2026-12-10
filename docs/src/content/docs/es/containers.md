@@ -190,7 +190,7 @@ producen un error de conservación antes de detener el worker.
 
 Usa `mj upgrade-container --session <id>` para obtener una vista previa, agrega
 `--acknowledge-writable-layer-loss` para ponerla en cola o usa `--cancel` para
-cancelar una solicitud pendiente. La [API HTTP](/es/api-reference/#container-upgrades)
+cancelar una solicitud pendiente. La [API HTTP](/es/api-reference/#actualizaciones-de-contenedores)
 ofrece la misma semántica de vista previa, confirmación y cancelación.
 
 ## Elegir un entorno de ejecución en la interfaz
