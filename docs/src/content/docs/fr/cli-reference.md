@@ -789,7 +789,7 @@ de contrôle. `mj suspend` signale l'acceptation ; enchaînez avec
 `mj wait --session <id>` pour observer la fin de l'opération ou un échec
 signalé. Les sous-agents Mjolnir actifs d'une session sont arrêtés sans copie
 de récupération propre, et seule la session est suspendue. Lorsque certains
-d'entre eux n'ont pas rendu leur rapport, `mj suspend` affiche un
+d'entre eux n'ont pas rendu leur compte rendu, `mj suspend` affiche un
 avertissement sur la sortie d'erreur standard, comme
 `warning: 2 sub-agents have not handed back; suspending stops them`. Avec
 `--json`, la réponse transporte `stopped_subagents`,

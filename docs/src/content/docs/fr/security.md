@@ -22,7 +22,7 @@ défaut envoie ce qui suit.
 
 | Fonctionnalité | Ce qui est envoyé | Où cela va | Comment la désactiver |
 | --- | --- | --- | --- |
-| Classifieur Jev (GLiDE de Fastino) | Le verdict de fin de tour envoie la conversation récente entre l'utilisateur et l'assistant ainsi que des faits sur l'activité en cours ; la vérification de remise (handback) envoie les éléments de preuve de la remise ; la vérification des questions répétées en mode absent envoie la question actuelle et les questions précédemment refusées ; le localisateur de questions envoie le dernier message de l'utilisateur et les réponses candidates de l'assistant. | Le proxy hébergé `https://mj-jev-proxy.eng-admin-a63.workers.dev`, un proxy exploité par Brokk qui transmet les requêtes au classifieur GLiDE de Fastino. | `[jev] enabled = false`, ou **Paramètres → Confidentialité → Jev (service hébergé)**. |
+| Classifieur Jev (GLiDE de Fastino) | Le verdict de fin de tour envoie la conversation récente entre l'utilisateur et l'assistant ainsi que des faits sur l'activité en cours ; la vérification du compte rendu envoie les éléments de preuve du compte rendu ; la vérification des questions répétées en mode absent envoie la question actuelle et les questions précédemment refusées ; le localisateur de questions envoie le dernier message de l'utilisateur et les réponses candidates de l'assistant. | Le proxy hébergé `https://mj-jev-proxy.eng-admin-a63.workers.dev`, un proxy exploité par Brokk qui transmet les requêtes au classifieur GLiDE de Fastino. | `[jev] enabled = false`, ou **Paramètres → Confidentialité → Jev (service hébergé)**. |
 | Vérification des mises à jour | Le canal de la version installée est interrogé pour connaître la dernière version publiée. Aucun contenu de session n'est envoyé. | GitHub Releases, le registre npm ou le tap Homebrew sur GitHub. | Définissez `MJOLNIR_NO_UPDATE_CHECK`. |
 
 Un seul interrupteur arrête toutes les requêtes Jev : définissez
@@ -33,7 +33,7 @@ de bord ni depuis les sessions démarrées ensuite. Les workers lisent
 l'interrupteur à leur démarrage : une session qui était déjà en cours
 d'exécution continue donc d'envoyer le texte des tours jusqu'à ce que vous la
 repreniez ou la redémarriez. Ce à quoi vous renoncez : un tour ne se termine que
-lorsque le harness le termine, de sorte qu'un tour qui devient silencieux
+lorsque le harness le termine, de sorte qu'un tour qui passe au repos
 pendant que l'agent vous attend reste **Au travail** jusqu'à ce que le harness
 signale la fin du tour ; la récupération de quota ne s'exécute pas. Consultez
 [Configuration](/fr/configuration/#service-jev-hébergé-jev).

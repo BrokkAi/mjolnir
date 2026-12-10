@@ -49,7 +49,7 @@ Sur un profil sans choix mémorisé, **Créer** utilise Mjolnir par défaut
 lorsqu'il est disponible. Si Mjolnir n'est pas disponible, il utilise Natifs sur les harness qui ont
 leurs propres sous-agents et Aucun sur Antigravity. **Déplacer…** reprend
 par défaut le choix de délégation de la session.
-OpenCode ne permet pas d'orienter un tour en cours : le rapport d'un enfant atteint donc un parent OpenCode à la
+OpenCode ne permet pas de réorienter un tour en cours : le rapport d'un enfant atteint donc un parent OpenCode à la
 fin de son tour en cours, et non entre ses appels d'outils. Un OpenCode antérieur à 2.2.6
 (par exemple dans un conteneur construit à partir d'une image plus ancienne) charge ses outils MCP
 peu après sa connexion : le worker retient donc son premier prompt pendant 250 ms.
@@ -1003,7 +1003,7 @@ Mjolnir ajoute ensuite ses propres fichiers au répertoire personnel préparé :
 - pour une session Claude avec des sous-agents Mjolnir, ou pour un sous-agent Claude, le
   serveur MCP `mj-agents` dans `.claude.json`, et une règle d'autorisation dans
   `settings.json` pour chacun de ses outils, afin que Claude ne demande jamais rien avant qu'un
-  sous-agent ne rende son rapport ou qu'un parent n'en démarre ou n'en attende un ;
+  sous-agent ne rende son compte rendu ou qu'un parent n'en démarre ou n'en attende un ;
 - pour un profil Codex doté d'un [fichier de profil](#fichiers-de-profil-codex), ce fichier
   fusionné dans `config.toml` ;
 - pour un profil Codex doté d'un fournisseur personnalisé, le `models.json` généré et

@@ -483,7 +483,7 @@ liste exactement ce que chaque requête envoie et où.
 Avec `enabled = false` :
 
 - Les workers ne classent pas les tours. Un tour se termine lorsque le harness
-  le termine. Un tour qui devient silencieux pendant que l'agent attend une
+  le termine. Un tour qui passe au repos pendant que l'agent attend une
   réponse reste **Au travail** jusqu'à ce que le harness signale la fin du tour,
   et, après une réponse, l'état de la session suit les propres rapports de
   tâches d'arrière-plan du harness.
@@ -571,7 +571,7 @@ Mjolnir intègre.
 Une session Claude, Codex, DSH ou OpenCode peut utiliser l'outil `spawn_worker` de Mjolnir. Créer et Déplacer proposent
 Natifs ou Mjolnir. Natifs utilise la délégation propre au harness. OpenCode reçoit les outils
 sous les noms `mj-agents_spawn` et ainsi de suite, apprend la fin des enfants à la fin de son tour (il n'a
-pas de pilotage en cours de tour), et perd son propre outil `subagent` sauf si le choix est Natifs. L'environnement
+pas de réorientation en cours de tour), et perd son propre outil `subagent` sauf si le choix est Natifs. L'environnement
 d'exécution de DSH a ses propres sous-agents : Mjolnir retire leurs plugins sauf si le
 choix est Natifs, si bien qu'une session Mjolnir ou Aucun n'a pas de second arbre de délégation. Mjolnir a besoin d'un
 choix simple (straightforward), configuré dans Paramètres → Sous-agents ou config.toml, ou d'une
@@ -688,15 +688,15 @@ passent en dernier.
 En cas d'égalité, le propre profil du parent l'emporte. `mj doctor` indique, pour chaque profil, d'où provient son quota
 et que les sous-agents peuvent l'utiliser.
 
-Un sous-agent termine sa tâche en remettant son rapport à la session qui l'a
+Un sous-agent termine sa tâche en rendant son compte rendu à la session qui l'a
 démarré. Suspendre cette session arrête ses sous-agents et les supprime, sans
 copie de récupération qui leur soit propre ; seule la session parente est
-enregistrée. Mjolnir avertit lorsqu'un sous-agent n'a pas encore remis son
-rapport, car le travail dont il n'a pas rendu compte est perdu. La conversation
+enregistrée. Mjolnir avertit lorsqu'un sous-agent n'a pas encore rendu son
+compte rendu, car le travail qu'il n'y a pas consigné est perdu. La conversation
 de chaque sous-agent arrêté reste consultable par recherche dans l'historique
 des sessions (`mj sessions --session <id>`). Lorsque le parent
 reprend, son agent est informé des sous-agents qui ont été arrêtés et de ceux
-qui avaient remis leur rapport, afin de pouvoir les relancer s'il a encore
+qui avaient rendu leur compte rendu, afin de pouvoir les relancer s'il a encore
 besoin de leur travail. Consultez
 [Sessions](/fr/sessions/#sous-agents-et-suspension).
 

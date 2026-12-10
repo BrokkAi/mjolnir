@@ -9,7 +9,7 @@ parle l'[Agent Client Protocol](https://agentclientprotocol.com/). Le programme
 démarre `mj acp` au lieu d'un harness tel que `codex` ou `claude-agent-acp`, et
 chaque session qu'il crée est une session Mjolnir : elle s'exécute sur une cible
 configurée, apparaît dans `mj sessions` et dans la visionneuse web, est indexée
-pour la recherche, et peut être pilotée, faire l'objet de points de contrôle et
+pour la recherche, et peut être réorientée, faire l'objet de points de contrôle et
 être reprise comme n'importe quelle autre.
 
 Cette fonction s'adresse aux programmes qui pilotent eux-mêmes un agent — un
@@ -145,7 +145,7 @@ viendra jamais.
 
 L'adaptateur se termine lorsque le programme ferme son côté du tube. Tout tour
 encore en cours est d'abord interrompu, car plus rien ne peut le suivre ni le
-piloter. Ce qu'il advient ensuite des sessions relève de la politique de sortie,
+réorienter. Ce qu'il advient ensuite des sessions relève de la politique de sortie,
 et cette politique couvre chaque session créée par ce processus `mj acp`, quelle
 que soit la façon dont ses tours se sont terminés : terminés, refusés, en échec,
 annulés ou coupés à la fermeture du tube.
