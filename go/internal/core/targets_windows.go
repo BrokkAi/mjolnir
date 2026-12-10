@@ -44,12 +44,16 @@ func startTargetProcess(process *exec.Cmd, ownTree bool) (targetTree, error) {
 }
 
 // targetsKillChild kills a cancelled command: only its process when its
-// children are preserved, otherwise everything in its job.
+// children are preserved, otherwise everything in its job, the command's own
+// process included. Killing that process again after its job would fail:
+// TerminateProcess refuses a process that is already terminating.
 func targetsKillChild(child *targetChild, preserveChildren bool) {
 	if !preserveChildren && child.tree.job != nil {
-		if err := child.tree.job.Terminate(1); err != nil {
-			slog.Warn("could not terminate cancelled command's job", "pid", child.pid(), "error", err)
+		err := child.tree.job.Terminate(1)
+		if err == nil {
+			return
 		}
+		slog.Warn("could not terminate cancelled command's job", "pid", child.pid(), "error", err)
 	}
 	if err := child.process.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		slog.Warn("could not terminate cancelled command", "pid", child.pid(), "error", err)

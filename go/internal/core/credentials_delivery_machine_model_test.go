@@ -3296,82 +3296,102 @@ func ldCheckScenario(t *testing.T, name string, scenario ldScenarioFn) {
 }
 
 func TestLoginDeliveryMachineRenewalScenario(t *testing.T) {
+	t.Parallel()
 	ldCheckScenario(t, "renewal", ldRenewal)
 }
 
 func TestLoginDeliveryMachineLifecycleScenario(t *testing.T) {
+	t.Parallel()
 	ldCheckScenario(t, "lifecycle", ldLifecycle)
 }
 
 func TestLoginDeliveryMachineFanoutScenario(t *testing.T) {
+	t.Parallel()
 	ldCheckScenario(t, "fanout", ldFanout)
 }
 
 func TestLoginDeliveryMachineFanoutSecondScenario(t *testing.T) {
+	t.Parallel()
 	ldCheckScenario(t, "fanout_second", ldFanoutSecond)
 }
 
 func TestLoginDeliveryMachineWithdrawalScenario(t *testing.T) {
+	t.Parallel()
 	ldCheckScenario(t, "withdrawal", ldWithdrawal)
 }
 
 func TestLoginDeliveryMachineRaceScenario(t *testing.T) {
+	t.Parallel()
 	ldCheckScenario(t, "race", ldRace)
 }
 
 func TestLoginDeliveryMachineReturnUnreadableScenario(t *testing.T) {
+	t.Parallel()
 	ldCheckScenario(t, "return_unreadable", ldReturnUnreadable)
 }
 
 func TestLoginDeliveryMachineLaggingScenario(t *testing.T) {
+	t.Parallel()
 	ldCheckScenario(t, "lagging", ldLagging)
 }
 
 func TestLoginDeliveryMachineReturningInFlightScenario(t *testing.T) {
+	t.Parallel()
 	ldCheckScenario(t, "returning_in_flight", ldReturningInFlight)
 }
 
 func TestLoginDeliveryMachineLaggingMembershipScenario(t *testing.T) {
+	t.Parallel()
 	ldCheckScenario(t, "lagging_membership", ldLaggingMembership)
 }
 
 func TestLoginDeliveryMachineReturningRejectionScenario(t *testing.T) {
+	t.Parallel()
 	ldCheckScenario(t, "returning_rejection", ldReturningRejection)
 }
 
 func TestLoginDeliveryMachineMismatchScenario(t *testing.T) {
+	t.Parallel()
 	ldCheckScenario(t, "mismatch", ldMismatch)
 }
 
 func TestLoginDeliveryMachineStalePassScenario(t *testing.T) {
+	t.Parallel()
 	ldCheckScenario(t, "stale_pass", ldStalePass)
 }
 
 func TestLoginDeliveryMachineOverlapScenario(t *testing.T) {
+	t.Parallel()
 	ldCheckScenario(t, "overlap", ldOverlap)
 }
 
 func TestLoginDeliveryMachineConfigureScenario(t *testing.T) {
+	t.Parallel()
 	ldCheckScenario(t, "configure", ldConfigure)
 }
 
 func TestLoginDeliveryMachineEvidenceScenario(t *testing.T) {
+	t.Parallel()
 	ldCheckScenario(t, "evidence", ldEvidence)
 }
 
 func TestLoginDeliveryMachineProfileMoveScenario(t *testing.T) {
+	t.Parallel()
 	ldCheckScenario(t, "profile_move", ldProfileMove)
 }
 
 func TestLoginDeliveryMachineFailureScenario(t *testing.T) {
+	t.Parallel()
 	ldCheckScenario(t, "failure", ldFailureScenario)
 }
 
 func TestLoginDeliveryMachineRefusalScenario(t *testing.T) {
+	t.Parallel()
 	ldCheckScenario(t, "refusal", ldRefusal)
 }
 
 func TestLoginDeliveryMachinePullScenario(t *testing.T) {
+	t.Parallel()
 	ldCheckScenario(t, "pull", ldPull)
 }
 
@@ -3381,6 +3401,7 @@ func TestLoginDeliveryMachinePullScenario(t *testing.T) {
 // runs when MJ_RUN_IGNORED_TESTS=1 asks for it, as `cargo test -- --ignored`
 // does.
 func TestLoginDeliveryMachineDeep(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("MJ_RUN_IGNORED_TESTS") != "1" {
 		t.Skip("deeper bounds; run with MJ_RUN_IGNORED_TESTS=1, as Rust's --ignored")
 	}
@@ -3400,6 +3421,7 @@ func TestLoginDeliveryMachineDeep(t *testing.T) {
 
 // No scenario or test can turn a fault off: the model refuses to start.
 func TestLoginDeliveryMachineRefusesAModelWithAFaultOff(t *testing.T) {
+	t.Parallel()
 	model := ldRenewal(ldMutantNone)
 	model.budget.lost = 0
 	defer func() {
@@ -3537,134 +3559,167 @@ func ldMutantTest(t *testing.T, mutant ldMutant) {
 }
 
 func TestLoginDeliveryMachineMutantAdmissionIgnoresLifecycle(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantAdmissionIgnoresLifecycle)
 }
 
 func TestLoginDeliveryMachineMutantLifecycleSkipsConnectionWait(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantLifecycleSkipsConnectionWait)
 }
 
 func TestLoginDeliveryMachineMutantNoWakeOnRelease(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantNoWakeOnRelease)
 }
 
 func TestLoginDeliveryMachineMutantWakeKeepsStaleLogin(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantWakeKeepsStaleLogin)
 }
 
 func TestLoginDeliveryMachineMutantConcludeOnPush(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantConcludeOnPush)
 }
 
 func TestLoginDeliveryMachineMutantRegistrationIgnoresView(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantRegistrationIgnoresView)
 }
 
 func TestLoginDeliveryMachineMutantFailedDeliveryStaysPending(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantFailedDeliveryStaysPending)
 }
 
 func TestLoginDeliveryMachineMutantNoViewMeansNoPublication(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantNoViewMeansNoPublication)
 }
 
 func TestLoginDeliveryMachineMutantStaleRereadSession(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantStaleRereadSession)
 }
 
 func TestLoginDeliveryMachineMutantDesiredKeepsRefreshToken(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantDesiredKeepsRefreshToken)
 }
 
 func TestLoginDeliveryMachineMutantOtherProfileViewIgnored(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantOtherProfileViewIgnored)
 }
 
 func TestLoginDeliveryMachineMutantUnreadableDoesNotRegister(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantUnreadableDoesNotRegister)
 }
 
 func TestLoginDeliveryMachineMutantPassReadsNewerPublication(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantPassReadsNewerPublication)
 }
 
 func TestLoginDeliveryMachineMutantUnreadableClearsMismatch(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantUnreadableClearsMismatch)
 }
 
 func TestLoginDeliveryMachineMutantRegisterClearsRejection(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantRegisterClearsRejection)
 }
 
 func TestLoginDeliveryMachineMutantEvidenceNeedsGeneration(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantEvidenceNeedsGeneration)
 }
 
 func TestLoginDeliveryMachineMutantEmptyEntrySkipsTheRule(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantEmptyEntrySkipsTheRule)
 }
 
 func TestLoginDeliveryMachineMutantSettleUnconditionally(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantSettleUnconditionally)
 }
 
 func TestLoginDeliveryMachineMutantSkipWithoutSettling(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantSkipWithoutSettling)
 }
 
 func TestLoginDeliveryMachineMutantPinnedLoginDelivered(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantPinnedLoginDelivered)
 }
 
 func TestLoginDeliveryMachineMutantPassReusesStaleReading(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantPassReusesStaleReading)
 }
 
 func TestLoginDeliveryMachineMutantWorkerInstallsUnconditionally(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantWorkerInstallsUnconditionally)
 }
 
 func TestLoginDeliveryMachineMutantFailedTokenJudgedCurrent(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantFailedTokenJudgedCurrent)
 }
 
 func TestLoginDeliveryMachineMutantUnlockedEvidenceAccepted(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantUnlockedEvidenceAccepted)
 }
 
 func TestLoginDeliveryMachineMutantSharedEvidenceSlot(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantSharedEvidenceSlot)
 }
 
 func TestLoginDeliveryMachineMutantRetryOnlyOnInstall(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantRetryOnlyOnInstall)
 }
 
 func TestLoginDeliveryMachineMutantWithdrawalBeforePromptBlocksRetry(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantWithdrawalBeforePromptBlocksRetry)
 }
 
 func TestLoginDeliveryMachineMutantRestartCountsAsNewerInput(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantRestartCountsAsNewerInput)
 }
 
 func TestLoginDeliveryMachineMutantGateIgnoresSteerHold(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantGateIgnoresSteerHold)
 }
 
 func TestLoginDeliveryMachineMutantDaemonPredictsRetry(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantDaemonPredictsRetry)
 }
 
 func TestLoginDeliveryMachineMutantViewFieldsRecordedSeparately(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantViewFieldsRecordedSeparately)
 }
 
 func TestLoginDeliveryMachineMutantPublishIntentOnlyWhenGateOpen(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantPublishIntentOnlyWhenGateOpen)
 }
 
 func TestLoginDeliveryMachineMutantRetryOwedIgnored(t *testing.T) {
+	t.Parallel()
 	ldMutantTest(t, ldMutantRetryOwedIgnored)
 }
 
@@ -3672,6 +3727,7 @@ func TestLoginDeliveryMachineMutantRetryOwedIgnored(t *testing.T) {
 // The property is a reachability witness, so the mutant makes it
 // unreachable.
 func TestLoginDeliveryMachineNoRefusalConcludedMutant(t *testing.T) {
+	t.Parallel()
 	ldRun(ldRefusal(ldMutantNoRefusalConcluded)).AssertNoDiscovery(t, "a_refusal_is_recorded")
 	_ = ldRun(ldRefusal(ldMutantNone)).AssertAnyDiscovery(t, "a_refusal_is_recorded")
 }
@@ -3682,6 +3738,7 @@ var ldNoMutant = [][2]string{}
 
 // Mutants listed above, by the property each breaks.
 func TestLoginDeliveryMachineEveryPropertyHasAMutantAKnownDefectOrAReason(t *testing.T) {
+	t.Parallel()
 	covered := func(name string) bool {
 		for _, row := range ldMutants {
 			if row.property == name {
@@ -3714,6 +3771,7 @@ func TestLoginDeliveryMachineEveryPropertyHasAMutantAKnownDefectOrAReason(t *tes
 // whose worker will retry the turn itself, and is told to continue it. The
 // window closes at the worker's next publication.
 func TestLoginDeliveryMachineKnownDefectAFailedDeliveryReleasesTheChild(t *testing.T) {
+	t.Parallel()
 	model := ldFailureScenario(ldMutantNone)
 	t.Logf("failed delivery releases the child: %v",
 		ldRun(model).AssertAnyDiscovery(t, "a_child_is_held_while_its_worker_owes_the_retry_whatever_its_view").IntoActions())

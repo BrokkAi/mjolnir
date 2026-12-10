@@ -111,21 +111,13 @@ func hostCacheShell() string {
 	return shell
 }
 
-// hostPath is where a path the stand-in host reports lies on this machine.
-// On Unix the host is this machine. On Windows it is Git's MSYS shell, which
-// spells paths its own way (`%TEMP%` is its `/tmp`), so the shell says.
+// hostPath is where a path the stand-in host reports lies on this machine
+// (core.POSIXShellPathOnHost).
 func (l *localSSH) hostPath(t *testing.T, path string) string {
 	t.Helper()
-	if runtime.GOOS != "windows" {
-		return path
-	}
-	command := core.NewCommandSpec(hostCacheShell(), []string{"-c", `cygpath -w -- "$1"`, "host-path", path})
-	output, err := core.ProcessExecutor{}.Execute(&command)
+	local, err := core.POSIXShellPathOnHost(path)
 	requireNoError(t, err)
-	if output.Status != 0 {
-		t.Fatalf("cygpath %q: %s", path, output.Stderr)
-	}
-	return strings.TrimSpace(string(output.Stdout))
+	return local
 }
 
 // hostModeChecked is whether the stand-in host keeps POSIX file modes. A real

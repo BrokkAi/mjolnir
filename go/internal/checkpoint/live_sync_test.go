@@ -64,8 +64,8 @@ func zstdRunFrame(size uint32) []byte {
 func TestLiveSyncTrimsFramesBeyondTheStreamingWindowLimit(t *testing.T) {
 	t.Parallel()
 	encoder := checkpointMust(zstd.NewWriter(nil, zstd.WithEncoderCRC(false)))(t)
-	defer encoder.Close()
 	first := encoder.EncodeAll([]byte("first\n"), nil)
+	encoder.Close()
 	for _, test := range []struct {
 		name string
 		size uint32
@@ -75,6 +75,7 @@ func TestLiveSyncTrimsFramesBeyondTheStreamingWindowLimit(t *testing.T) {
 		{"over the limit", 1<<27 + 2, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			path := filepath.Join(t.TempDir(), "log.zstd")
 			large := zstdRunFrame(test.size)
 			checkpointNoError(t, os.WriteFile(path, append(append([]byte{}, first...), large...), 0o644))

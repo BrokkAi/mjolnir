@@ -34,7 +34,9 @@ import (
 // (Rust: tempfile::tempdir().unwrap().path().join(name)).
 func dtDatabase(t testing.TB, name string) string {
 	t.Helper()
-	return filepath.Join(t.TempDir(), name)
+	path := filepath.Join(t.TempDir(), name)
+	t.Cleanup(func() { discardIdleReaders(path) })
+	return path
 }
 
 // dtMust is Rust's unwrap() on a Result: it panics on an error, which fails

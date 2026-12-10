@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -171,7 +172,45 @@ func verifyCheckpoint(record *core.SessionRecord, executor core.CommandExecutor)
 	return verifiedCheckpoint{verified: verified, primary: *primary, cancel: cancel}, nil
 }
 
+// scratchGitExecutor runs every Git command of a scratch checkout with
+// core.autocrlf=false. The checkpoint carries each file the session changed
+// as its bytes on disk (raw_worktree.go in checkpoint), and the scratch
+// checkout stands in for the session's own, so it must hold and read those
+// bytes. This host's core.autocrlf, true by default in Git for Windows and
+// input by choice elsewhere, would read a restored CRLF file as LF, so the
+// patch lost the line endings the session wrote. The repository's own
+// attributes still apply, as they do in the session's checkout.
+type scratchGitExecutor struct {
+	core.CommandExecutor
+}
+
+func scratchGitCommand(command *core.CommandSpec) *core.CommandSpec {
+	if command.Program != "git" {
+		return command
+	}
+	unconverted := *command
+	unconverted.Args = append([]string{"-c", "core.autocrlf=false"}, command.Args...)
+	return &unconverted
+}
+
+func (e scratchGitExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.CommandExecutor.Execute(scratchGitCommand(command))
+}
+
+func (e scratchGitExecutor) ExecuteCleanup(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.CommandExecutor.ExecuteCleanup(scratchGitCommand(command))
+}
+
+func (e scratchGitExecutor) ExecuteCleanupWithTimeout(command *core.CommandSpec, timeout time.Duration) (core.CommandOutput, error) {
+	return e.CommandExecutor.ExecuteCleanupWithTimeout(scratchGitCommand(command), timeout)
+}
+
+func (e scratchGitExecutor) ExecuteToFile(command *core.CommandSpec, output *os.File) (core.CommandOutput, error) {
+	return core.ExecuteCommandToFile(e.CommandExecutor, scratchGitCommand(command), output)
+}
+
 func materializeVerified(record *core.SessionRecord, executor core.CommandExecutor, checkpointArg *verifiedCheckpoint) (ScratchCheckout, error) {
+	executor = scratchGitExecutor{executor}
 	verified := &checkpointArg.verified
 	primary := &checkpointArg.primary
 	originDelta := primary.Metadata.OriginDelta
@@ -274,7 +313,7 @@ func baseCandidates(scratch *ScratchCheckout) iter.Seq[string] {
 }
 
 func patchFromScratch(scratch *ScratchCheckout, executor core.CommandExecutor) (CheckpointPatch, error) {
-	git := executorGitLocal(executor)
+	git := executorGitLocal(scratchGitExecutor{executor})
 	var unavailable *string
 	for base := range baseCandidates(scratch) {
 		available, err := checkpoint.ManagedBaseIsAvailable(&git, scratch.TopLevel, base)
@@ -353,7 +392,7 @@ func ExportCheckpointBundle(record *core.SessionRecord, executor core.CommandExe
 			}
 		}
 	}
-	git := executorGitLocal(executor)
+	git := executorGitLocal(scratchGitExecutor{executor})
 	var base *string
 	for candidate := range baseCandidates(&scratch) {
 		available, err := checkpoint.ManagedBaseIsAvailable(&git, scratch.TopLevel, candidate)

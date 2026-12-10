@@ -48,9 +48,6 @@ func lifecycleCRequireLinux(t *testing.T) {
 	}
 }
 
-// The windows `ignore` reason of the tests that run a local bare fixture.
-const lifecycleCLocalBareIgnored = "#1291: local bare fixture; a Windows controller runs no local bare sessions"
-
 // Rust `Result::unwrap_err` / `expect_err`: an `Ok` is the test's failure.
 func lifecycleCError(t *testing.T, err error, what string) error {
 	t.Helper()
