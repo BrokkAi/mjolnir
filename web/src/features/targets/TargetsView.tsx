@@ -268,7 +268,7 @@ function HostCapacityCard({
         <div className="grid gap-2.5 sm:grid-cols-2">
           {capacity.cpu_percent !== undefined && (
             <Meter
-              label="CPU"
+              label="CPU" // l10n-ignore: CPU is written the same in every language
               value={capacity.cpu_percent}
               max={100}
               detail={percentText(capacity.cpu_percent)}
@@ -391,7 +391,7 @@ function TargetCard({ target }: { target: ViewerTarget }) {
             <ShieldAlert className="size-3" aria-hidden /> {target.permission_mode}
           </Chip>
         )}
-        {target.yolo && <Chip tone="warn">YOLO</Chip>}
+        {target.yolo && <Chip tone="warn">YOLO</Chip>} {/* l10n-ignore: the name of the policy, as the configuration writes it */}
         {target.default_candidate && <Chip tone="accent">{t('Default candidate')}</Chip>}
         {target.subagents_configured && <Chip>{t('Sub-agents')}</Chip>}
         {target.oracle_configured && <Chip>{t('Oracle')}</Chip>}

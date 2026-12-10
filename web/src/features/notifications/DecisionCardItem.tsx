@@ -65,7 +65,7 @@ export function DecisionCardItem({ card, row, workspaceName, now, active }: {
     </section>)}
     <div className="mt-3 space-y-2">{card.options.map((option, i) => <button key={option.id} type="button" disabled={card.suspended || pending} aria-pressed={selected === option.id} onClick={() => setSelected(option.id)} className={`block w-full rounded-lg border p-3 text-left disabled:opacity-50 ${selected === option.id ? 'border-accent bg-accent/10' : 'border-line'}`}>
       <span className="font-semibold">{i + 1}. {option.label}</span> {option.recommended && <span className="text-xs text-accent">{tc('decision option', 'Recommended')}</span>}
-      {i < 9 && <span className="float-right text-xs text-muted">⌘{i + 1} / Ctrl+{i + 1}</span>}
+      {i < 9 && <span className="float-right text-xs text-muted">⌘{i + 1} / Ctrl+{i + 1}</span>} {/* l10n-ignore: key names */}
       {option.consequence && <span className="block text-sm text-muted">{option.consequence}</span>}
     </button>)}</div>
     {selected && <button type="button" className={`${button} mt-2`} disabled={pending || card.suspended} onClick={() => void respond('option', selected)}>{t('Confirm selection')}</button>}

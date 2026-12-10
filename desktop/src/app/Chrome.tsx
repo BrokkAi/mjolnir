@@ -79,7 +79,7 @@ export function TitleBar() {
     // macOS draws its window buttons over the left edge of a hidden title bar.
     <div className={`drag-region flex h-10 shrink-0 items-center gap-1 border-b border-line bg-surface pr-2 ${isMac && bridge ? 'pl-20' : 'pl-2'}`}>
       <IconButton title={tf('Toggle sidebar (%s)', shortcutKeys('toggle-sidebar'))} active={sidebarOpen} onClick={() => set({ sidebarOpen: !sidebarOpen })}><PanelLeft size={15} /></IconButton>
-      <span className="px-1 font-semibold tracking-wide">Mjolnir</span>
+      <span className="px-1 font-semibold tracking-wide">Mjolnir</span> {/* l10n-ignore: the product name */}
       <button
         type="button"
         onClick={() => set({ paletteOpen: true })}

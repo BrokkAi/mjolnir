@@ -1163,7 +1163,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
               onChange={setDirectory}
               targetId={targetId}
               kind="directories"
-              placeholder="~/projects/app"
+              placeholder="~/projects/app" // l10n-ignore: an example path, not words
               hint={t("The directory must exist on the selected target's host.")}
             />
           </>
@@ -1244,7 +1244,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                     <input
                       value={discoveryPath}
                       onChange={event => setDiscoveryPath(event.target.value)}
-                      placeholder="~/projects"
+                      placeholder="~/projects" // l10n-ignore: an example path, not words
                       spellCheck={false}
                       className="rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-sm text-fg"
                     />
@@ -1402,7 +1402,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                     : t('Use the launch default')}
                 </option>
                 <option value="native">{tc('sub-agent policy', 'Native')}</option>
-                <option value="mjolnir">Mjolnir</option>
+                <option value="mjolnir">Mjolnir</option> {/* l10n-ignore: the product name */}
                 <option value="none">{tc('sub-agent policy', 'None')}</option>
               </select>
             </Field>
