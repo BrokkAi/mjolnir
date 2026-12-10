@@ -2525,6 +2525,8 @@ func relayStateName(state server.RelayState) string {
 		return "missing its target"
 	case server.RelayStateProjectionIntegrity:
 		return "out of step with the worker's events"
+	case server.RelayStateUnverifiedEvents:
+		return "worker events failed verification"
 	}
 	panic(fmt.Sprintf("unknown relay state %q", string(state)))
 }

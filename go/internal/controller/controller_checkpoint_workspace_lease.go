@@ -32,6 +32,10 @@ type IdleWorkspaceLease struct {
 	replacement core.WorkerReplacement
 	readyCursor core.RelayCursor
 	workerOwner *store.WorkerPermit
+	// unverified: the lease's connection is the actor's bare client holding
+	// ReserveIdle without any sync. No snapshot verification is possible
+	// or needed; the lease is only stopped under, replaced, or dropped.
+	unverified bool
 }
 
 // withTimeout is `tokio::time::timeout(limit, work).await.context(message)?`:
@@ -107,6 +111,67 @@ func idleWorkspaceLeaseAcquireForReplacement(ctx context.Context, admission *cor
 				commandID:   commandID,
 				harness:     harness,
 				replacement: replacement,
+				readyCursor: readyCursor,
+				workerOwner: workerOwner,
+			}, nil
+		})
+	if err != nil {
+		return IdleWorkspaceLease{}, false, err
+	}
+	if acquired == nil {
+		return IdleWorkspaceLease{}, false, nil
+	}
+	handedOn = true
+	return *acquired, true, nil
+}
+
+// IdleWorkspaceLeaseAcquireUnverified reserves an idle worker whose events
+// failed verification, without syncing them. The actor takes the ReserveIdle
+// hold itself on a bare connection (hello and Status only); this keeps that
+// connection open as the lease until the stop is confirmed, and never syncs.
+func IdleWorkspaceLeaseAcquireUnverified(ctx context.Context, admission *core.SessionAdmission, handle *sessionruntime.ManagedSessionHandle, harness core.HarnessKind) (IdleWorkspaceLease, bool, error) {
+	workerOwner, err := store.WorkerPermitAcquire(ctx, handle.ID(), admission)
+	if err != nil {
+		return IdleWorkspaceLease{}, false, err
+	}
+	handedOn := false
+	defer func() {
+		if !handedOn {
+			workerOwner.Release()
+		}
+	}()
+	acquired, err := withTimeout(ctx, idleWorkerReservationTimeout, "idle worker reservation timed out; worker was left running",
+		func(ctx context.Context) (*IdleWorkspaceLease, error) {
+			lease, err := handle.LeaseIdleConnectionUnverified(ctx, harness, core.WorkerReplacementAutomaticUpgrade, admission)
+			if err != nil {
+				return nil, err
+			}
+			if lease == nil {
+				return nil, nil
+			}
+			if lease.Unverified {
+				return &IdleWorkspaceLease{
+					lease:       lease,
+					harness:     harness,
+					replacement: core.WorkerReplacementAutomaticUpgrade,
+					workerOwner: workerOwner,
+					unverified:  true,
+				}, nil
+			}
+			commandID, readyCursor, reserved, err := idleWorkspaceLeaseReserveConnectionForUpgrade(ctx, lease.ConnectionMut(), harness, core.WorkerReplacementAutomaticUpgrade)
+			if err != nil {
+				lease.Close()
+				return nil, err
+			}
+			if !reserved {
+				lease.Close()
+				return nil, nil
+			}
+			return &IdleWorkspaceLease{
+				lease:       lease,
+				commandID:   commandID,
+				harness:     harness,
+				replacement: core.WorkerReplacementAutomaticUpgrade,
 				readyCursor: readyCursor,
 				workerOwner: workerOwner,
 			}, nil
@@ -415,7 +480,5 @@ func (i *IdleWorkspaceLease) Release(ctx context.Context) error {
 }
 
 func checkpointBarrierIsReady(snapshot *core.ManagedSessionSnapshot, commandID string) bool {
-	operational := snapshot.Operational.Get()
-	return operational.CheckpointBarrier != nil && *operational.CheckpointBarrier == commandID &&
-		operational.CheckpointReady != nil
+	return sessionruntime.CheckpointBarrierReadyOn(snapshot.Operational.Get(), commandID)
 }

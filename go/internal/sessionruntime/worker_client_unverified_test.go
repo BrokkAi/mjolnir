@@ -1,0 +1,554 @@
+//go:build unix
+
+package sessionruntime
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
+)
+
+// unverifiedAssessment is the observation shape of the Rust-written event
+// that wedged three sessions on 2026-12-10: a turn assessment whose quota
+// probability (6.640116052643908e-6) Rust's ryu formatter writes in exponent
+// form below 1e-5, where Go's digest encoder writes decimal form.
+func unverifiedAssessment() core.RelayObservationTurnAssessmentUpdated {
+	return core.RelayObservationTurnAssessmentUpdated{Assessment: core.TurnAssessment{
+		TurnID:           "turn-1",
+		CompletedOrdinal: 1,
+		Revision:         1,
+		Glide: &core.Probabilities{
+			Input:          core.Distribution[core.Input]{Probabilities: core.Input{None: 1}},
+			Failure:        core.Distribution[core.Failure]{Probabilities: core.Failure{Quota: 6.640116052643908e-6}},
+			Work:           core.Distribution[core.Work]{Probabilities: core.Work{Finished: 1}},
+			TurnState:      core.Distribution[core.TurnState]{Probabilities: core.TurnState{Finished: 1}},
+			PermissionVeto: core.Distribution[core.PermissionVeto]{Probabilities: core.PermissionVeto{}},
+			Background:     core.Distribution[core.Background]{Probabilities: core.Background{}},
+		},
+	}}
+}
+
+// unverifiedFixtureEvent is a v2 event whose digest was computed over the
+// exponent-form payload, exactly as the Rust worker wrote it. Go recomputes
+// the digest over its decimal encoding and rejects the event.
+func unverifiedFixtureEvent(t *testing.T) core.RelayEvent {
+	t.Helper()
+	type payloadV2 struct {
+		Ordinal      uint64 `json:"ordinal"`
+		RecordedAtMs int64  `json:"recorded_at_ms"`
+		Observation  any    `json:"observation"`
+	}
+	encoded, err := core.SerdeJSON(payloadV2{Ordinal: 1, RecordedAtMs: 100, Observation: unverifiedAssessment()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Rewrite the quota number's text into Rust's exponent form.
+	quota := `"quota":`
+	at := strings.Index(string(encoded), quota)
+	if at < 0 {
+		t.Fatalf("fixture payload carries no quota: %s", encoded)
+	}
+	rest := string(encoded)[at+len(quota):]
+	end := strings.IndexAny(rest, ",}")
+	if end < 0 {
+		t.Fatalf("fixture payload quota is unterminated: %s", encoded)
+	}
+	if rest[:end] == "6.640116052643908e-6" {
+		t.Fatalf("fixture premise fails: Go already encodes the quota in exponent form: %s", encoded)
+	}
+	rewritten := string(encoded)[:at+len(quota)] + "6.640116052643908e-6" + rest[end:]
+	hash := sha256.New()
+	hash.Write(core.RelayEventDigestDomainV2)
+	hash.Write([]byte(rewritten))
+	return core.RelayEvent{
+		Format:       core.RelayEventFormatV2,
+		Ordinal:      1,
+		RecordedAtMs: 100,
+		Digest:       hex.EncodeToString(hash.Sum(nil)),
+		Observation:  unverifiedAssessment(),
+	}
+}
+
+func TestUnverifiedFixtureEventFailsDigestVerification(t *testing.T) {
+	event := unverifiedFixtureEvent(t)
+	err := core.ValidateRelayEventSelf(&event)
+	if err == nil || !strings.Contains(err.Error(), "relay event 1 digest is invalid") {
+		t.Fatalf("fixture must fail Go digest verification like the Rust event did: %v", err)
+	}
+	good := event
+	digest, err := core.RelayEventDigest(&good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	good.Digest = digest
+	if err := core.ValidateRelayEventSelf(&good); err != nil {
+		t.Fatalf("the same event under Go's encoding must verify: %v", err)
+	}
+}
+
+func TestDecodeAttachmentWrapsVerificationFailures(t *testing.T) {
+	event := unverifiedFixtureEvent(t)
+	relay := &RelayClient{protocolVersion: core.RelayProtocolVersion}
+	state := core.RelayOperationalState{
+		SessionID:     "session-1",
+		LatestOrdinal: 1,
+		LatestDigest:  event.Digest,
+	}
+	request := core.RelayRequestAttach{AfterOrdinal: 0, AfterDigest: core.RelayEventGenesisDigest}
+	_, err := relay.decodeAttachment(request, core.RelayResponsePayloadAttached{
+		State: state, Events: []core.RelayEvent{event}, ThroughOrdinal: 1, ThroughDigest: event.Digest,
+	})
+	failure, ok := RelayEventVerificationFailure(err)
+	if !ok {
+		t.Fatalf("digest failure must classify as verification: %v", err)
+	}
+	if failure.Ordinal != 1 {
+		t.Fatalf("ordinal = %d, want 1", failure.Ordinal)
+	}
+	if !strings.Contains(err.Error(), "verify relay attachment event chain: relay event 1 digest is invalid") {
+		t.Fatalf("message text changed: %v", err)
+	}
+
+	good := event
+	digest, err2 := core.RelayEventDigest(&good)
+	if err2 != nil {
+		t.Fatal(err2)
+	}
+	good.Digest = digest
+	state.LatestDigest = digest
+	_, err = relay.decodeAttachment(request, core.RelayResponsePayloadAttached{
+		State: state, Events: []core.RelayEvent{good}, ThroughOrdinal: 1, ThroughDigest: strings.Repeat("0", 64),
+	})
+	failure, ok = RelayEventVerificationFailure(err)
+	if !ok || failure.Ordinal != 1 {
+		t.Fatalf("frontier mismatch must classify as verification at the frontier: %v (%+v)", err, failure)
+	}
+	if !strings.Contains(err.Error(), "frontier does not match") {
+		t.Fatalf("message text changed: %v", err)
+	}
+}
+
+func TestVerificationDetectorClassifiesAwaitingIdle(t *testing.T) {
+	cause := errors.New("worker is not quiescent")
+	for name, err := range map[string]error{
+		"value":   fmt.Errorf("step past unreadable history: %w", UnreadableHistoryAwaitingIdle{Err: cause}),
+		"pointer": errors.Join(errors.New("step past unreadable history"), &UnreadableHistoryAwaitingIdle{Err: cause}),
+	} {
+		if _, ok := RelayEventVerificationFailure(err); !ok {
+			t.Fatalf("%s: awaiting-idle must classify as verification", name)
+		}
+		build := "old-build"
+		state := core.RelayOperationalState{SessionID: "session-1"}
+		wrapped := withVerificationObservation(err, &build, &state)
+		failure, ok := RelayEventVerificationFailure(wrapped)
+		if !ok || failure.WorkerBuild == nil || *failure.WorkerBuild != build || failure.Operational == nil {
+			t.Fatalf("%s: observation not carried: %+v", name, failure)
+		}
+		var awaiting UnreadableHistoryAwaitingIdle
+		var awaitingPtr *UnreadableHistoryAwaitingIdle
+		if !errors.As(wrapped, &awaiting) && !errors.As(wrapped, &awaitingPtr) {
+			t.Fatalf("%s: awaiting-idle type lost under the verification wrap", name)
+		}
+	}
+	plain := errors.New("connection refused")
+	if _, ok := RelayEventVerificationFailure(plain); ok {
+		t.Fatal("a plain transport error must not classify as verification")
+	}
+	if got := withVerificationObservation(plain, nil, nil); got != plain {
+		t.Fatalf("non-verification errors pass through untouched: %v", got)
+	}
+}
+
+// unverifiedTestActor is a session actor that is not running: the test
+// drives one handler at a time, as the pending-plan test does.
+func unverifiedTestActor(t *testing.T, target sessiontypes.RelaySessionTarget) (*sessionActor, *async.WatchReceiver[client.ManagedSessionView], *async.Unbounded[ReturnedConnection]) {
+	t.Helper()
+	_, commandsRx := async.NewMpsc[ActorCommand](1)
+	releases := async.NewUnbounded[ReturnedConnection]()
+	_, retirementRx := async.NewWatch(false)
+	viewTx, viewRx := async.NewWatch(client.ManagedSessionView{})
+	updates, _ := CoalescedUpdateChannel()
+	_, recoveryRx := async.NewWatch(target.WorkerRecovery)
+	actor := newSessionActor(context.Background(), target, NewActorCommandQueue(commandsRx, target.SessionID), releases, retirementRx, viewTx, updates, recoveryRx)
+	t.Cleanup(actor.stopStorage)
+	return actor, viewRx, releases
+}
+
+func minimalConnection(client *RelayClient, state core.RelayOperationalState) *StandaloneSession {
+	lifetime, cancel := context.WithCancel(context.Background())
+	return &StandaloneSession{
+		Client:         client,
+		Operational:    core.NewSharedSnapshot(state),
+		historyJobs:    async.NewJoinSet[core.HistoryResult](),
+		historyActive:  map[string]async.AbortHandle{},
+		guardianJobs:   async.NewJoinSet[core.GuardianReviewResult](),
+		guardianActive: map[string]struct{}{},
+		lifetime:       lifetime,
+		cancelLifetime: cancel,
+	}
+}
+
+// A verification failure on an established connection publishes the
+// unverified-events view on the first failure (no unreachable threshold),
+// carrying the hello build the connection already holds. No Status is
+// probed for: the next tick's reconnect carries a fresh one, and until
+// then the view's operational state stays unknown.
+func TestTickFailedPublishesUnverifiedImmediately(t *testing.T) {
+	if !isolatedProjectionChild(t, "MJ_TEST_TICK_UNVERIFIED_CHILD") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() { _ = writer.Shutdown() }()
+	RegisterLeasedRelaySession()
+	root := t.TempDir()
+	durable, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relayClient, peer := relayRecordingPeer(t, &lockedRelay{relay: durable}, nil, nil)
+	defer func() { <-peer }()
+	// The duplex fixture never exchanges hello; record the build a real
+	// connect would have negotiated so the probe has one to carry.
+	peerBuild := "peer-build"
+	relayClient.workerBuild = &peerBuild
+
+	target := LeasedRelayTarget(root)
+	actor, viewRx, _ := unverifiedTestActor(t, target)
+	actor.connection = minimalConnection(relayClient, durable.OperationalState())
+	err = &RelayEventVerificationError{
+		Ordinal: 7,
+		Err:     errors.New("verify relay attachment event chain: relay event 7 digest is invalid"),
+	}
+	if stop := actor.tickFailed(err); stop {
+		t.Fatal("an unverified worker is alive; its actor must not stop")
+	}
+	if actor.failures != 1 {
+		t.Fatalf("failures = %d, want the first failure already published", actor.failures)
+	}
+	view := viewRx.BorrowAndUpdate()
+	if view.Error == nil || view.Error.Kind != wiretypes.ViewErrorKindUnverifiedEvents {
+		t.Fatalf("view error = %+v, want unverified_events", view.Error)
+	}
+	if !strings.Contains(view.Error.Message, "worker events failed verification") ||
+		!strings.Contains(view.Error.Message, "relay event 7 digest is invalid") {
+		t.Fatalf("view message = %q", view.Error.Message)
+	}
+	if view.Snapshot == nil || view.Snapshot.WorkerBuild == nil || *view.Snapshot.WorkerBuild != peerBuild {
+		t.Fatalf("view snapshot build = %+v, want the hello build", view.Snapshot)
+	}
+	if !view.Snapshot.Operational.PtrEq(core.SharedSnapshot[core.RelayOperationalState]{}) {
+		t.Fatalf("view snapshot operational = %+v, want unknown (no Status probed)", view.Snapshot.Operational.Get())
+	}
+}
+
+// The failed connect path carries the hello build and Status it already
+// obtained onto the verification error, instead of discarding them when
+// the first sync rejects an event.
+func TestConnectCarriesHelloAndStatusOnVerificationFailure(t *testing.T) {
+	if !isolatedProjectionChild(t, "MJ_TEST_CONNECT_UNVERIFIED_CHILD") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() { _ = writer.Shutdown() }()
+	RegisterLeasedRelaySession()
+	empty := core.MaterializedSessionEmpty(core.LeasedRelaySession)
+	if err := store.SaveMaterializedSession(&empty); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	durable, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldBuild := "old-build"
+	durable.SetWorkerBuild(&oldBuild)
+	if _, err := durable.RecordObservation(core.RelayObservationWarning{Message: "quota probability 6.640116052643908e-6"}); err != nil {
+		t.Fatal(err)
+	}
+	target := LeasedRelayTarget(root)
+	controller, peerConn := bufferedDuplex(t)
+	relayClient := duplexRelayClient(controller, core.LeasedRelaySession)
+	// The duplex fixture skips the hello exchange; record the build a real
+	// connect would have negotiated from it.
+	relayClient.workerBuild = &oldBuild
+	peerDone := make(chan struct{})
+	go func() {
+		defer close(peerDone)
+		reader := bufio.NewReader(peerConn)
+		for {
+			line, err := reader.ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			var request core.RelayRequestEnvelope
+			if err := json.Unmarshal(line, &request); err != nil {
+				t.Errorf("decode relay request: %v", err)
+				return
+			}
+			var response core.RelayResponseEnvelope
+			if _, away := request.Request.(core.RelayRequestSetOperatorAway); away {
+				response = core.RelayResponseEnvelope{
+					RequestID:       request.RequestID,
+					ProtocolVersion: request.ProtocolVersion,
+					Body:            core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadStatus{State: durable.OperationalState()}},
+				}
+			} else {
+				response = durable.Handle(request)
+			}
+			if ok, isOk := response.Body.(core.RelayResponseBodyOk); isOk {
+				if attached, isAttached := ok.Payload.(core.RelayResponsePayloadAttached); isAttached && len(attached.Events) > 0 {
+					// Serve the journaled event rewritten, as the other
+					// build wrote it: its digest no longer recomputes
+					// under this build's encoding. (The float-form
+					// fidelity of the real event is proven by the
+					// fixture test above; this exercises the carry.)
+					event := attached.Events[0]
+					warning := event.Observation.(core.RelayObservationWarning)
+					warning.Message += " (rewritten)"
+					event.Observation = warning
+					attached.Events[0] = event
+					response.Body = core.RelayResponseBodyOk{Payload: attached}
+				}
+			}
+			if err := core.WriteRelayFrame(peerConn, response); err != nil {
+				return
+			}
+		}
+	}()
+	_, err = connectStandaloneInner(context.Background(), &target, relayClient, nil)
+	<-peerDone
+	failure, ok := RelayEventVerificationFailure(err)
+	if !ok {
+		t.Fatalf("connect must fail verification: %v", err)
+	}
+	if failure.WorkerBuild == nil || *failure.WorkerBuild != oldBuild {
+		t.Fatalf("carried build = %+v, want the hello build", failure.WorkerBuild)
+	}
+	if failure.Operational == nil || failure.Operational.SessionID != core.LeasedRelaySession {
+		t.Fatalf("carried operational = %+v, want the Status state", failure.Operational)
+	}
+}
+
+// unverifiedFakeRelay plays an older-build worker for the unverified lease:
+// hello with an old build, Status from the environment's state JSON, and
+// reserve_idle answered from MJ_TEST_RESERVE_OK. Every method it sees is
+// appended to the log file in its third argument.
+const unverifiedFakeRelay = `
+import json, os, sys
+protocol, session, logpath = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+reserved_id = None
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req["request"]["method"]
+    with open(logpath, "a") as out:
+        out.write(method + "\n")
+    if method == "hello":
+        payload = {"type": "hello", "data": {"negotiated": protocol, "relay_version": "fake-old", "session_id": session, "worker_build": os.environ.get("MJ_TEST_UNVERIFIED_BUILD", "old-build")}}
+    elif method == "status":
+        state = json.loads(os.environ["MJ_TEST_UNVERIFIED_STATE"])
+        state["session_id"] = session
+        if reserved_id is not None and os.environ.get("MJ_TEST_BARRIER"):
+            state["checkpoint_barrier"] = reserved_id
+            state["checkpoint_ready"] = {"ordinal": state["latest_ordinal"], "digest": state["latest_digest"]}
+            if os.environ.get("MJ_TEST_BARRIER") == "never-idle":
+                state["execution"] = "running"
+        payload = {"type": "status", "data": state}
+    elif method == "reserve_idle":
+        ordinal = 1 if os.environ.get("MJ_TEST_RESERVE_OK") == "1" else None
+        if ordinal is not None:
+            reserved_id = req["request"]["params"].get("command_id")
+        payload = {"type": "idle_reservation", "data": {"ordinal": ordinal}}
+    elif method == "wait_for_change":
+        state = json.loads(os.environ["MJ_TEST_UNVERIFIED_STATE"])
+        payload = {"type": "change_observed", "data": {"latest_ordinal": state["latest_ordinal"], "state_digest": "changed", "subagent_queue_changed": False, "guardian_queue_changed": False}}
+    else:
+        raise AssertionError(method)
+    print(json.dumps({"request_id": req["request_id"], "protocol_version": protocol, "result": "ok", "payload": payload}), flush=True)
+`
+
+func unverifiedLeaseTarget(t *testing.T, state core.RelayOperationalState, reserveOK bool, barrier string, logPath string) sessiontypes.RelaySessionTarget {
+	t.Helper()
+	encoded, err := core.SerdeJSON(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := core.NewCommandSpec("python3", []string{
+		"-c", unverifiedFakeRelay, strconv.FormatUint(uint64(core.RelayProtocolVersion), 10), "session-1", logPath,
+	}).WithPurpose("unverified lease fixture")
+	spec.Env["MJ_TEST_UNVERIFIED_STATE"] = string(encoded)
+	if reserveOK {
+		spec.Env["MJ_TEST_RESERVE_OK"] = "1"
+	}
+	if barrier != "" {
+		spec.Env["MJ_TEST_BARRIER"] = barrier
+	}
+	return sessiontypes.RelaySessionTarget{SessionID: "session-1", Spec: spec}
+}
+
+func leaseUnverifiedOnce(t *testing.T, actor *sessionActor, releases *async.Unbounded[ReturnedConnection]) async.Result[*ManagedSessionLease] {
+	t.Helper()
+	reply, response := async.NewOneshot[async.Result[*ManagedSessionLease]]()
+	actor.handleLease(ActorCommandLease{
+		Admission: store.RelayAdmission(actor.target.SessionID),
+		Returns:   releases,
+		Reply:     reply,
+		Mode:      LeaseModeIdleReplacementUnverified{Harness: core.HarnessKindGrok, Replacement: core.WorkerReplacementAutomaticUpgrade},
+	})
+	return smMustRecv(t, response, 30*time.Second, "the actor answered the unverified lease")
+}
+
+// The unverified lease takes the worker's ReserveIdle hold on a bare
+// connection (hello, Status, reserve — never attach), defers while the
+// worker is busy or refuses the hold, and owns the only connection while
+// it is out.
+func TestLeaseUnverifiedReservesIdleWithoutSyncing(t *testing.T) {
+	root := t.TempDir()
+	durable, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	idleState := durable.OperationalState()
+	acpReady := true
+	idleState.ACPReady = &acpReady
+	idleState.Execution = core.RelayExecutionStateIdle
+	idleContext := core.NewIdleContext(core.HarnessKindGrok, core.WorkerReplacementAutomaticUpgrade)
+	if verdict := idleState.IdleFor(&idleContext, core.EpochMillis()); !verdict.IsIdle() {
+		t.Fatalf("fixture premise: the empty-journal state must be idle, blockers %v", verdict.Reasons)
+	}
+	encoded, err := core.SerdeJSON(idleState)
+	if err != nil {
+		t.Fatalf("fixture premise: state does not marshal: %v", err)
+	}
+	var decoded core.RelayOperationalState
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("fixture premise: state does not round-trip: %v", err)
+	}
+	if verdict := decoded.IdleFor(&idleContext, core.EpochMillis()); !verdict.IsIdle() {
+		t.Fatalf("fixture premise: the round-tripped state must be idle, blockers %v (acp_ready=%v execution=%q)", verdict.Reasons, decoded.ACPReady, decoded.Execution)
+	}
+	if _, err := durable.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1}); err != nil {
+		t.Fatal(err)
+	}
+	busyState := durable.OperationalState()
+	busyState.ACPReady = &acpReady
+	busyState.Execution = core.RelayExecutionStateIdle
+	if verdict := busyState.IdleFor(&idleContext, core.EpochMillis()); verdict.IsIdle() {
+		t.Fatal("fixture premise: a started turn must not be idle")
+	}
+
+	readLog := func(path string) []string {
+		encoded, err := os.ReadFile(path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			t.Fatal(err)
+		}
+		var modes []string
+		for _, line := range strings.Split(strings.TrimSpace(string(encoded)), "\n") {
+			if line != "" {
+				modes = append(modes, line)
+			}
+		}
+		return modes
+	}
+
+	// Busy: deferred before ReserveIdle is even asked, so nothing may stop.
+	busyLog := filepath.Join(t.TempDir(), "methods.log")
+	busyActor, _, busyReleases := unverifiedTestActor(t, unverifiedLeaseTarget(t, busyState, true, "ready", busyLog))
+	granted := leaseUnverifiedOnce(t, busyActor, busyReleases)
+	var notIdle SessionNotIdle
+	if granted.Value != nil || !errors.As(granted.Err, &notIdle) {
+		t.Fatalf("busy worker lease = %+v, want a deferral", granted)
+	}
+	if modes := readLog(busyLog); len(modes) == 0 || modes[len(modes)-1] == "reserve_idle" {
+		t.Fatalf("busy worker methods = %v, want no reservation attempt", modes)
+	}
+
+	// Idle but the reservation is refused: still deferred, still no attach.
+	refusedLog := filepath.Join(t.TempDir(), "methods.log")
+	refusedActor, _, refusedReleases := unverifiedTestActor(t, unverifiedLeaseTarget(t, idleState, false, "ready", refusedLog))
+	granted = leaseUnverifiedOnce(t, refusedActor, refusedReleases)
+	if granted.Value != nil || !errors.As(granted.Err, &notIdle) {
+		t.Fatalf("refused reservation lease = %+v, want a deferral", granted)
+	}
+	for _, method := range readLog(refusedLog) {
+		if method == "attach" {
+			t.Fatalf("unverified lease attached: %v", readLog(refusedLog))
+		}
+	}
+
+	// Idle and reserved: the lease owns the bare connection.
+	okLog := filepath.Join(t.TempDir(), "methods.log")
+	// Ready barrier published but work still in flight behind it: the
+	// reservation is dropped (client closed, barrier released) and the
+	// attempt defers. An accepted ReserveIdle alone never suffices.
+	neverLog := filepath.Join(t.TempDir(), "methods.log")
+	neverActor, _, neverReleases := unverifiedTestActor(t, unverifiedLeaseTarget(t, idleState, true, "never-idle", neverLog))
+	granted = leaseUnverifiedOnce(t, neverActor, neverReleases)
+	if granted.Value != nil || !errors.As(granted.Err, &notIdle) {
+		t.Fatalf("never-idle barrier lease = %+v, want a deferral", granted)
+	}
+	neverModes := readLog(neverLog)
+	sawReserve, sawWait := false, false
+	for _, method := range neverModes {
+		if method == "attach" {
+			t.Fatalf("unverified lease attached: %v", neverModes)
+		}
+		sawReserve = sawReserve || method == "reserve_idle"
+		sawWait = sawWait || method == "wait_for_change"
+	}
+	if !sawReserve || !sawWait {
+		t.Fatalf("never-idle methods = %v, want reserve_idle then the barrier wait", neverModes)
+	}
+
+	actor, _, releases := unverifiedTestActor(t, unverifiedLeaseTarget(t, idleState, true, "ready", okLog))
+	granted = leaseUnverifiedOnce(t, actor, releases)
+	if granted.Err != nil || granted.Value == nil {
+		t.Fatalf("idle unverified lease = %+v, want a grant", granted)
+	}
+	lease := granted.Value
+	if !lease.Unverified {
+		t.Fatal("the granted lease must be marked unverified (bare connection, no projection)")
+	}
+	if build := lease.Connection.Client.WorkerBuild(); build == nil || *build != "old-build" {
+		t.Fatalf("lease connection build = %+v, want the hello build", build)
+	}
+	want := []string{"hello", "status", "reserve_idle", "wait_for_change", "status"}
+	if modes := readLog(okLog); len(modes) != len(want) {
+		t.Fatalf("methods = %v, want %v (no attach)", modes, want)
+	} else {
+		for i := range want {
+			if modes[i] != want[i] {
+				t.Fatalf("methods = %v, want %v (no attach)", modes, want)
+			}
+		}
+	}
+	if !actor.lifecycle.IsLeased() {
+		t.Fatal("the actor must stand down while the unverified lease is out")
+	}
+	// A second lease while the first is out is refused, never raced.
+	second := leaseUnverifiedOnce(t, actor, releases)
+	if second.Value != nil || second.Err == nil || !strings.Contains(second.Err.Error(), "lifecycle operation") {
+		t.Fatalf("second lease while leased = %+v, want the conflicting-lease refusal", second)
+	}
+	lease.Close()
+}

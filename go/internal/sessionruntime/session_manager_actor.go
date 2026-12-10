@@ -569,6 +569,36 @@ func (a *sessionActor) publishConnected(snapshot core.ManagedSessionSnapshot) {
 	}, a.viewTx, a.updates)
 }
 
+// publishUnverifiedFailure publishes the unverified-events view. The
+// snapshot is the last published one with this connection's build and
+// Status laid over it, so the daemon can observe the worker for upgrade
+// without a synced connection.
+func (a *sessionActor) publishUnverifiedFailure(failure *RelayEventVerificationError, err error) {
+	var published *core.ManagedSessionSnapshot
+	if snapshot := a.viewTx.Borrow().Snapshot; snapshot != nil {
+		clone := *snapshot
+		published = &clone
+	} else if failure.Operational != nil || failure.WorkerBuild != nil {
+		published = &core.ManagedSessionSnapshot{}
+	}
+	if published != nil {
+		if failure.Operational != nil {
+			published.Operational = core.NewSharedSnapshot(*failure.Operational)
+		}
+		if failure.WorkerBuild != nil {
+			published.WorkerBuild = failure.WorkerBuild
+		}
+	}
+	detail := "worker events failed verification"
+	if err != nil {
+		detail += ": " + err.Error()
+	}
+	PublishView(a.target.SessionID, client.ManagedSessionView{
+		Snapshot: published,
+		Error:    &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnverifiedEvents, Message: detail},
+	}, a.viewTx, a.updates)
+}
+
 // publishUnreachable publishes the last snapshot with an error and no
 // connection.
 func (a *sessionActor) publishFailure(err *wiretypes.ViewError) {
@@ -1339,12 +1369,23 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 	}
 	a.applyRecoveryUpdate()
 	a.harnessReadiness.LostContact()
+	// A verification failure on an established connection carries no Status
+	// (the connect that opened it is long past), but its hello build is
+	// still on the connection for free. The next tick reconnects through
+	// connectStandaloneInner, which carries a fresh Status on the error.
+	verification, unverified := RelayEventVerificationFailure(err)
+	if unverified && a.connection != nil && verification.WorkerBuild == nil {
+		verification.WorkerBuild = a.connection.Client.WorkerBuild()
+	}
 	a.dropConnection()
 	a.updates.PublishCPU(id, nil)
 	a.failures = saturatingAddU32(a.failures, 1)
 	// A projection integrity failure repeats on every retry, so report it at
-	// once rather than waiting for the unreachable threshold.
-	integrity := ProjectionIntegrityFailure(err)
+	// once rather than waiting for the unreachable threshold. A verification
+	// failure is deterministic the same way, but it is not an integrity
+	// failure: the worker is alive, and transport recovery must not run.
+	integrity := ProjectionIntegrityFailure(err) && !unverified
+	deterministic := integrity || unverified
 	if !a.unreachable {
 		a.unreachable = true
 		slog.Debug("session worker connection lost", "session_id", id, "error", err.Error())
@@ -1352,17 +1393,21 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 		slog.Debug("session relay sync retry failed", "session_id", id, "consecutive_failures", a.failures, "error", err.Error())
 	}
 	// This is a snapshot for logging, not an admission to act.
-	if (!a.unreachableWarned || (integrity && !a.integrityWarned)) &&
-		(integrity || !a.retirement.Borrow()) &&
-		reachabilityWarnable(a.ctx, a.updates.SessionGate, id, integrity, func(ctx context.Context) (durableOutcome, bool) {
+	if (!a.unreachableWarned || (deterministic && !a.integrityWarned)) &&
+		(deterministic || !a.retirement.Borrow()) &&
+		reachabilityWarnable(a.ctx, a.updates.SessionGate, id, deterministic, func(ctx context.Context) (durableOutcome, bool) {
 			return durableSessionOutcome(ctx, id)
 		}) &&
-		(integrity || !a.retirement.Borrow()) {
-		slog.Warn("session worker is unreachable", "session_id", id, "projection_integrity", integrity, "error", err.Error())
+		(deterministic || !a.retirement.Borrow()) {
+		if unverified {
+			slog.Warn("session worker events failed verification", "session_id", id, "ordinal", verification.Ordinal, "error", err.Error())
+		} else {
+			slog.Warn("session worker is unreachable", "session_id", id, "projection_integrity", integrity, "error", err.Error())
+		}
 		a.unreachableWarned = true
-		a.integrityWarned = a.integrityWarned || integrity
+		a.integrityWarned = a.integrityWarned || deterministic
 	}
-	recoveryEligible := !integrity &&
+	recoveryEligible := !deterministic &&
 		a.recoveryWaiting == nil &&
 		a.failures >= unreachableFailureThreshold &&
 		WorkerConnectNeedsRestart(err)
@@ -1370,8 +1415,13 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 	// A restart writes to the worker root, workspace and profile home. While
 	// the storage owner says one of those filesystems is full, recovery waits
 	// for that to change instead of retrying into the same failure.
-	_, problem, storageFull := a.storageProblem(integrity)
-	if integrity || a.failures >= unreachableFailureThreshold {
+	_, problem, storageFull := a.storageProblem(deterministic)
+	if unverified {
+		// Deterministic on the first failure: no unreachable threshold, and
+		// the snapshot carries this connection's build and Status so the
+		// daemon can replace the worker once it is idle.
+		a.publishUnverifiedFailure(verification, err)
+	} else if integrity || a.failures >= unreachableFailureThreshold {
 		detail := err.Error()
 		switch {
 		case storageFull:
@@ -1409,7 +1459,7 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 	// a newer recovery plan.
 	a.applyRecoveryUpdate()
 	recoveryDue = recoveryEligible && a.target.WorkerRecovery != nil && a.recoveryProbeCooledDown()
-	host, problem, storageFull := a.storageProblem(integrity)
+	host, problem, storageFull := a.storageProblem(deterministic)
 	switch {
 	case storageFull:
 		slog.Warn("relay worker is unreachable on a full disk; waiting for space before recovery", "session_id", id, "host", host)
@@ -1901,7 +1951,10 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 		}
 		return
 	}
-	leaseID := a.nextLeaseID
+	if unverifiedMode, ok := mode.(LeaseModeIdleReplacementUnverified); ok {
+		activated = a.leaseUnverified(command, unverifiedMode)
+		return
+	}
 	if _, err := syncActorConnectionWithRepair(a.ctx, a.updates.SessionGate, &a.target, &a.connection, &a.repairWaiting); err != nil {
 		a.dropConnection()
 		slog.Warn("could not sync before leasing the session", "session_id", id, "error", err)
@@ -1958,25 +2011,240 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 	}
 	a.cancelReviewers()
 	a.connection.StopObserving(a.ctx)
-	if a.nextLeaseID++; a.nextLeaseID == 0 {
-		a.nextLeaseID = 1
-	}
+	connection := a.connection
+	a.connection = nil
 	// The reply owns the return guard too: cancellation after send but
 	// before receive cannot strand the actor.
-	lease := &ManagedSessionLease{SessionID: id, LeaseID: &leaseID, Connection: a.connection, Releases: command.Returns}
-	a.connection = nil
-	if reply.Send(async.Result[*ManagedSessionLease]{Value: lease}) {
-		a.lifecycle.ActivateLease(leaseID, admission)
+	if a.grantLease(command, connection, false) {
 		activated = true
 		return
 	}
 	// The caller is gone: the connection comes back, unreserved.
-	lease.LeaseID = nil
 	if idleSuspend {
-		closeStandalone(lease.Connection)
+		closeStandalone(connection)
 	} else {
-		a.connection = lease.Connection
+		a.connection = connection
 	}
+}
+
+// grantLease hands connection to a lease requester under a fresh lease id
+// and activates the lease. It reports whether the lease activated; when the
+// requester is gone the caller decides what becomes of its connection.
+func (a *sessionActor) grantLease(command ActorCommandLease, connection *StandaloneSession, unverified bool) bool {
+	id := a.target.SessionID
+	leaseID := a.nextLeaseID
+	if a.nextLeaseID++; a.nextLeaseID == 0 {
+		a.nextLeaseID = 1
+	}
+	lease := &ManagedSessionLease{SessionID: id, LeaseID: &leaseID, Connection: connection, Releases: command.Returns, Unverified: unverified}
+	if command.Reply.Send(async.Result[*ManagedSessionLease]{Value: lease}) {
+		a.lifecycle.ActivateLease(leaseID, command.Admission)
+		return true
+	}
+	slog.Debug("lease requester disconnected", "session_id", id)
+	lease.LeaseID = nil
+	return false
+}
+
+// leaseUnverified grants an idle-replacement lease for a worker whose
+// events failed verification, without syncing them. When the actor's own
+// connection syncs again the lease is an ordinary one; otherwise the actor
+// drops it and opens a bare client (hello and Status only, no attach),
+// checks the build and idleness, and takes the worker's atomic ReserveIdle
+// hold on that client. The lease then owns the only connection: while it is
+// out the actor's ticks stand down (IsLeased), so no reconnect races the
+// hold, and the client stays open until the lease is replaced or dropped.
+// Busy, refused, unsupported, or already-current all defer: nothing on this
+// path ever stops a worker on a Status snapshot alone.
+func (a *sessionActor) leaseUnverified(command ActorCommandLease, mode LeaseModeIdleReplacementUnverified) (activated bool) {
+	id := a.target.SessionID
+	reply := command.Reply
+	notIdle := func() bool {
+		if !reply.Send(async.Result[*ManagedSessionLease]{Err: SessionNotIdle{}}) {
+			slog.Debug("idle lease requester disconnected", "session_id", id)
+		}
+		return false
+	}
+	fail := func(err error) bool {
+		if !reply.Send(async.Result[*ManagedSessionLease]{Err: err}) {
+			slog.Debug("lease requester disconnected", "session_id", id)
+		}
+		return false
+	}
+	if a.connection != nil {
+		if _, err := syncActorConnectionWithRepair(a.ctx, a.updates.SessionGate, &a.target, &a.connection, &a.repairWaiting); err == nil {
+			idleContext := core.NewIdleContext(mode.Harness, mode.Replacement)
+			if !a.connection.OperationalState().IdleFor(&idleContext, core.EpochMillis()).IsIdle() {
+				return notIdle()
+			}
+			a.cancelReviewers()
+			a.connection.StopObserving(a.ctx)
+			connection := a.connection
+			a.connection = nil
+			if a.grantLease(command, connection, false) {
+				return true
+			}
+			a.connection = connection
+			return false
+		} else {
+			slog.Debug("sync before unverified lease failed; opening a bare connection", "session_id", id, "error", err)
+			a.dropConnection()
+		}
+	}
+	if reply.IsClosed() {
+		return false
+	}
+	client, err := ConnectRelayClient(a.ctx, &a.target.Spec, id)
+	if err != nil {
+		return fail(err)
+	}
+	status, err := client.Status(a.ctx)
+	if err != nil {
+		client.Close()
+		return fail(err)
+	}
+	if workerBuildIsCurrent(client.WorkerBuild()) {
+		// Replacing this build with itself changes nothing; the next sync
+		// steps past unreadable history instead.
+		client.Close()
+		return notIdle()
+	}
+	idleContext := core.NewIdleContext(mode.Harness, mode.Replacement)
+	if !status.IdleFor(&idleContext, core.EpochMillis()).IsIdle() {
+		client.Close()
+		return notIdle()
+	}
+	// ReserveIdle exists since protocol 21 (the same gate the workspace
+	// lease's reserve uses). Older workers defer forever on this path and
+	// are replaced by ordinary means.
+	if client.ProtocolVersion() < 21 {
+		client.Close()
+		return notIdle()
+	}
+	commandID, err := core.NewCommandID("worker-upgrade-unverified")
+	if err != nil {
+		client.Close()
+		return fail(err)
+	}
+	reserved, err := client.ReserveIdle(a.ctx, commandID)
+	if err != nil || !reserved {
+		slog.Debug("unverified worker idle reservation refused; upgrade deferred", "session_id", id, "error", err)
+		client.Close()
+		return notIdle()
+	}
+	// An accepted ReserveIdle is not yet the reservation: the worker holds
+	// the barrier only once it publishes CheckpointReady for this command.
+	// Wait for that publication without attaching events, then recheck
+	// idleness behind the holding barrier — the same gate the synced
+	// reservation path applies. The caller's reservation timeout bounds
+	// the wait by dropping its reply, which the loop observes.
+	if err := a.waitUnverifiedBarrierReady(client, &status, commandID, idleContext, reply); err != nil {
+		// Dropping the connection releases the barrier.
+		client.Close()
+		if errors.Is(err, errLeaseRequesterGone) {
+			return false
+		}
+		slog.Debug("unverified worker barrier did not become idle-holding; upgrade deferred", "session_id", id, "error", err)
+		return notIdle()
+	}
+	if reply.IsClosed() {
+		client.Close()
+		return false
+	}
+	a.cancelReviewers()
+	lifetime, cancelLifetime := context.WithCancel(context.Background())
+	connection := &StandaloneSession{
+		connectionGeneration: nextConnectionGeneration(),
+		Client:               client,
+		Operational:          core.NewSharedSnapshot(status),
+		historyJobs:          async.NewJoinSet[core.HistoryResult](),
+		historyActive:        map[string]async.AbortHandle{},
+		guardianJobs:         async.NewJoinSet[core.GuardianReviewResult](),
+		guardianActive:       map[string]struct{}{},
+		lifetime:             lifetime,
+		cancelLifetime:       cancelLifetime,
+	}
+	if a.grantLease(command, connection, true) {
+		return true
+	}
+	closeStandalone(connection)
+	return false
+}
+
+// errLeaseRequesterGone marks a lease wait the requester abandoned (its
+// reply dropped, or this actor ending): the caller closes the connection
+// without answering.
+var errLeaseRequesterGone = errors.New("lease requester disconnected")
+
+// errUnverifiedNotHolding marks a ready barrier behind which the worker
+// still has work in flight.
+var errUnverifiedNotHolding = errors.New("worker is not idle behind its barrier")
+
+// waitUnverifiedBarrierReady waits until status publishes a ready
+// checkpoint barrier for commandID, then rechecks idleness with the
+// holding-barrier context, mirroring the synced reservation path. It
+// observes state with Status calls only — WaitForChange wakes it where
+// the protocol supports it, and a short poll covers older workers — and
+// never attaches events. On success *status holds the ready state.
+func (a *sessionActor) waitUnverifiedBarrierReady(client *RelayClient, status *core.RelayOperationalState, commandID string, idleContext core.IdleContext, reply *async.OneshotSender[async.Result[*ManagedSessionLease]]) error {
+	waitForChange := core.RelayRequestSupportedAt(core.RelayRequestWaitForChange{AfterOrdinal: 0}, client.ProtocolVersion())
+	observedOrdinal := status.LatestOrdinal
+	var digest string
+	if waitForChange {
+		computed, err := core.RelayStateDigest(status)
+		if err != nil {
+			return err
+		}
+		digest = computed
+	}
+	for {
+		if CheckpointBarrierReadyOn(status, commandID) {
+			holding := idleContext.HoldingBarrier()
+			if status.IdleFor(&holding, core.EpochMillis()).IsIdle() {
+				return nil
+			}
+			return errUnverifiedNotHolding
+		}
+		if reply.IsClosed() || a.ctx.Err() != nil {
+			return errLeaseRequesterGone
+		}
+		if waitForChange {
+			if _, err := client.WaitForChange(a.ctx, observedOrdinal, &digest); err != nil {
+				if a.ctx.Err() != nil || reply.IsClosed() {
+					return errLeaseRequesterGone
+				}
+				return err
+			}
+		} else {
+			select {
+			case <-a.ctx.Done():
+				return errLeaseRequesterGone
+			case <-time.After(25 * time.Millisecond):
+			}
+		}
+		next, err := client.Status(a.ctx)
+		if err != nil {
+			if a.ctx.Err() != nil || reply.IsClosed() {
+				return errLeaseRequesterGone
+			}
+			return err
+		}
+		*status = next
+		observedOrdinal = next.LatestOrdinal
+		if waitForChange {
+			computed, err := core.RelayStateDigest(status)
+			if err != nil {
+				return err
+			}
+			digest = computed
+		}
+	}
+}
+
+// workerBuildIsCurrent is whether a hello build is the build this process
+// would install.
+func workerBuildIsCurrent(build *string) bool {
+	return build != nil && *build == core.WorkerBuildID()
 }
 
 // holdIdleSuspend waits for the worker to reach its checkpoint barrier with

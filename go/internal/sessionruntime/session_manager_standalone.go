@@ -343,7 +343,12 @@ func connectStandaloneInner(ctx context.Context, target *sessiontypes.RelaySessi
 	}
 	loadedOrdinal := connection.Materialized.AppliedEventOrdinal
 	if _, err := connection.SyncInPlace(ctx); err != nil {
-		return nil, err
+		// A verification failure must not throw away the hello build and
+		// Status this connect already obtained: the actor publishes them
+		// with its failure view so the daemon can replace an idle worker
+		// it cannot verify.
+		state := operational
+		return nil, withVerificationObservation(err, client.WorkerBuild(), &state)
 	}
 	if connection.Materialized.AppliedEventOrdinal == loadedOrdinal {
 		// An already-current projection can predate title publication.

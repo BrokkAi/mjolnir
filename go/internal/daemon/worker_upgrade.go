@@ -61,6 +61,11 @@ type WorkerUpgradeObservation struct {
 	// does, to keep the config clone off the streaming path - but the rule
 	// lives here, so a busy observation that does arrive is still refused.
 	Quiet bool
+	// Unverified: the worker's events failed the daemon's verification, so
+	// its session is disconnected with a hello build and Status instead of
+	// a synced snapshot. The swap takes its idle reservation without
+	// syncing (see Controller.UpgradeSessionWorkerUnverified).
+	Unverified bool
 }
 
 // Reports session activity to the upgrade coordinator.
@@ -309,7 +314,12 @@ func runWorkerUpgradeAttempt(sessionManager sessionruntime.SessionManagerControl
 		executor := core.NewCancellableProcessExecutor(cancelled.Cancellation()).WithDeadline(workerUpgradeTimeout)
 		held := cancelled.Admission()
 		defer held.Release()
-		outcome, err := upgradeController.UpgradeSessionWorker(context.Background(), &held, sessionID, executor, &sessionManager, observation.WorkerBuild)
+		var outcome controller.WorkerUpgradeOutcome
+		if observation.Unverified {
+			outcome, err = upgradeController.UpgradeSessionWorkerUnverified(context.Background(), &held, sessionID, executor, &sessionManager, observation.WorkerBuild)
+		} else {
+			outcome, err = upgradeController.UpgradeSessionWorker(context.Background(), &held, sessionID, executor, &sessionManager, observation.WorkerBuild)
+		}
 		var preparationFailure *sessiontypes.HarnessPreparationFailure
 		var failure sessiontypes.HarnessPreparationFailure
 		if err != nil && errors.As(err, &failure) {

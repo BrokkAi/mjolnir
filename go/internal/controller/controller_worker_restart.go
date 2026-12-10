@@ -412,6 +412,19 @@ func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Conte
 // snapshot read from the worker itself, because a session can start
 // working between an observation and this call.
 func (c *Controller) UpgradeSessionWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, reportedBuild *string) (WorkerUpgradeOutcome, error) {
+	return c.upgradeSessionWorker(ctx, admission, sessionID, executor, manager, reportedBuild, false)
+}
+
+// UpgradeSessionWorkerUnverified is UpgradeSessionWorker for a worker whose
+// events failed the daemon's verification: the idle reservation is taken
+// without syncing (the actor's bare connection holds ReserveIdle), because
+// syncing is exactly what fails. Everything after the reservation is the
+// ordinary swap. Only an older build is ever replaced this way.
+func (c *Controller) UpgradeSessionWorkerUnverified(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, reportedBuild *string) (WorkerUpgradeOutcome, error) {
+	return c.upgradeSessionWorker(ctx, admission, sessionID, executor, manager, reportedBuild, true)
+}
+
+func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, reportedBuild *string, unverified bool) (WorkerUpgradeOutcome, error) {
 	backend, workerRoot, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -534,12 +547,22 @@ func (c *Controller) UpgradeSessionWorker(ctx context.Context, admission *core.S
 	harness := session.HarnessKind
 	// Reserve handoff admission before taking the worker's atomic idle
 	// reservation. A draining daemon must not take a worker connection.
-	swap, err := core.UpgradeActivityUnlessDraining("worker swap")
+	swapLabel := "worker swap"
+	if unverified {
+		swapLabel = "worker swap (unverified)"
+	}
+	swap, err := core.UpgradeActivityUnlessDraining(swapLabel)
 	if err != nil {
 		return WorkerUpgradeOutcomeDeferred{}, nil
 	}
 	defer swap.Release()
-	lease, acquired, err := IdleWorkspaceLeaseAcquireForUpgrade(ctx, admission, handle, harness)
+	var lease IdleWorkspaceLease
+	var acquired bool
+	if unverified {
+		lease, acquired, err = IdleWorkspaceLeaseAcquireUnverified(ctx, admission, handle, harness)
+	} else {
+		lease, acquired, err = IdleWorkspaceLeaseAcquireForUpgrade(ctx, admission, handle, harness)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -549,12 +572,21 @@ func (c *Controller) UpgradeSessionWorker(ctx context.Context, admission *core.S
 	// The lease is dropped on every exit that has not handed it to its
 	// replacement connection.
 	defer dropIdleWorkspaceLease(&lease)
-	reserved, idle, err := lease.reservedSnapshot(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if !idle {
-		return WorkerUpgradeOutcomeDeferred{}, nil
+	var reserved core.ManagedSessionSnapshot
+	if lease.unverified {
+		// The actor's bare connection already holds ReserveIdle, and there
+		// is no projection to sync a barrier snapshot from. The build
+		// check below reads the hello build that connection reported.
+		reserved = core.ManagedSessionSnapshot{WorkerBuild: lease.lease.ConnectionMut().Client.WorkerBuild()}
+	} else {
+		var idle bool
+		reserved, idle, err = lease.reservedSnapshot(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !idle {
+			return WorkerUpgradeOutcomeDeferred{}, nil
+		}
 	}
 	// Relay recovery may run beside preparation and restart the
 	// worker onto this build; replacing it again would only reload
