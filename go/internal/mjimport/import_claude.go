@@ -452,7 +452,7 @@ func claudeCandidates(home string) ([]fileScanCandidate, error) {
 	// Profiles used only by workers may never have created a local history.
 	entries, err := os.ReadDir(projects)
 	if err != nil {
-		if importIsNotFound(err) {
+		if importDirectoryAbsent(projects, err) {
 			return []fileScanCandidate{}, nil
 		}
 		return nil, fmt.Errorf("read Claude projects directory %s: %w", projects, importIOError(err))

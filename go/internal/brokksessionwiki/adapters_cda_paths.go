@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 )
 
 func cdaIsSeparator(c byte) bool {
@@ -46,25 +45,13 @@ func cdaComponents(path string) []string {
 	return parts
 }
 
-// cdaFromComponents joins components as Path::push would.
-func cdaFromComponents(parts []string) string {
-	if len(parts) == 0 {
-		return ""
-	}
-	if parts[0] == "/" {
-		return "/" + strings.Join(parts[1:], "/")
-	}
-	return strings.Join(parts, "/")
-}
-
 // cdaParent is Path::parent: absent for a root or an empty path, the empty
-// path for a single relative component.
+// path for a single relative component. The parent is the leading part of
+// path as it is spelled, never respelled: a session key is a root with names
+// joined onto it, and the directory found again from one of its files must
+// be that same text. On Windows the root is spelled with `\`.
 func cdaParent(path string) (string, bool) {
-	parts := cdaComponents(path)
-	if len(parts) == 0 || (len(parts) == 1 && parts[0] == "/") {
-		return "", false
-	}
-	return cdaFromComponents(parts[:len(parts)-1]), true
+	return kgParent(path)
 }
 
 // cdaFileName is Path::file_name.

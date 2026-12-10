@@ -90,7 +90,8 @@ func TestRunnerAppliesGatedAndIsIdempotent(t *testing.T) {
 func TestALegacyIndexIsOnlyLookedForBesideTheNewOne(t *testing.T) {
 	got := legacyCandidates("/home/someone/.local/share/sessionwiki")
 	want := []string{"/home/someone/.local/share/sessiondex", "/home/someone/.local/share/session-atlas"}
-	if !slices.Equal(got, want) {
+	// As Rust compares paths: by component, whatever separator joined them.
+	if !slices.EqualFunc(got, want, rustPathsEqual) {
 		t.Fatalf("the normal case must keep working: %q", got)
 	}
 	for _, c := range legacyCandidates("/tmp/sessionwiki-test-xyz") {

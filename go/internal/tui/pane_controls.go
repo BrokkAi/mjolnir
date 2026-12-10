@@ -181,9 +181,10 @@ func (d *DashboardState) capacityDisksMenuOpen(targetID string) bool {
 
 // beginSupportPaneMenu opens the small menu that hangs from a support
 // pane's title: Refresh, then the Setup pages for what the pane lists.
-// Targets has Runtimes… and Machines…; Profiles has Settings…, the Agent
-// Profiles page. Clicking the title opens it, and so does . while the pane
-// has the keyboard. Sessions has its own buttons, so it has no title menu.
+// Targets has Add machine…, Runtimes… and Machines…; Profiles has
+// Settings…, the Agent Profiles page. Clicking the title opens it, and so
+// does . while the pane has the keyboard. Sessions has its own buttons, so
+// it has no title menu.
 func (d *DashboardState) beginSupportPaneMenu(pane SupportPane) {
 	type setting struct {
 		label   string
@@ -196,6 +197,7 @@ func (d *DashboardState) beginSupportPaneMenu(pane SupportPane) {
 	case SupportPaneTargets:
 		index, title = 1, "Targets"
 		settings = []setting{
+			{"Add machine…", CommandIdAddMachine},
 			{"Runtimes…", CommandIdManageTargets},
 			{"Machines…", CommandIdManageMachines},
 			{"CPU by session…", CommandIdSessionCpuReport},

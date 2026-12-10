@@ -286,13 +286,23 @@ func (d *DashboardState) SetupSaved(generation uint64, config core.Config, err e
 		// Workers read the Jev switch when they start, so a session already
 		// running keeps its old setting until then.
 		jevChanged := !reflect.DeepEqual(config.Jev, d.config.Get().Jev)
+		added := d.awaitAddedMachines(dialog)
 		d.SetConfig(config)
 		d.CancelModal()
-		if jevChanged {
+		switch {
+		// What the person just did is add a machine, so the notice is
+		// about that machine; what it runs, or why it runs nothing,
+		// follows when it answers (reportAwaitedMachines).
+		case len(added) > 0:
+			d.SetNotice(fmt.Sprintf("Saved. Checking what %s can run…", strings.Join(added, ", ")))
+		case jevChanged:
 			d.SetNotice("Settings saved. New sessions use these defaults and the new Jev setting; running sessions follow it after their next resume or restart. Web listener changes apply on its next start.")
-		} else {
+		default:
 			d.SetNotice("Settings saved. New sessions use these defaults. Web listener changes apply on its next start.")
 		}
+		// The feed can deliver the check's answer before this
+		// acknowledgement; an answer already here is reported now.
+		d.reportAwaitedMachines()
 		return
 	}
 	if dialog := setupDialogMut(d.mode); dialog != nil {
@@ -302,6 +312,74 @@ func (d *DashboardState) SetupSaved(generation uint64, config core.Config, err e
 		dialog.prepare()
 	} else {
 		d.SetFailureNotice(err.Error())
+	}
+}
+
+// awaitAddedMachines notes the machines dialog's save added, and asks for
+// the check that finds what they run. A machine is only useful through its
+// runtimes, and those are added by that check, so without it a saved machine
+// would sit unseen until a picker next opened. Returns the ids, in order.
+//
+// What was added is read from the draft that was saved. The configuration
+// the acknowledgement carries is the controller's, which the runtime feed
+// may not have brought up to the save yet.
+func (d *DashboardState) awaitAddedMachines(dialog *SetupDialog) []string {
+	var added []string
+	if machines, ok := setupValueObject(setupValueGet(dialog.draft, "machines")); ok {
+		for _, member := range machines {
+			if _, known := dialog.openedMachines[core.MachineID(member.Key)]; known || member.Key == core.LocalMachineID {
+				continue
+			}
+			added = append(added, member.Key)
+		}
+	}
+	slices.Sort(added)
+	if len(added) == 0 {
+		return nil
+	}
+	if d.awaitedMachines == nil {
+		d.awaitedMachines = map[string]bool{}
+	}
+	for _, id := range added {
+		d.awaitedMachines[id] = false
+	}
+	d.wantAvailabilityCheck()
+	return added
+}
+
+// reportAwaitedMachines says why a machine the person just added runs
+// nothing, once the check has an answer for it. The picker and Settings name
+// the reason too, but neither is open after a save from the dashboard, and
+// the Targets pane lists a machine only through its runtimes. A machine
+// that gained a runtime needs no word here: the daemon's own notice names
+// what was added.
+//
+// A machine stays awaited until the configuration has it and the check has
+// answered for it, in whichever order the feed delivers the two. One the
+// configuration had and has no longer was removed again, and is dropped.
+func (d *DashboardState) reportAwaitedMachines() {
+	config := d.config.Get()
+	for _, id := range slices.Sorted(maps.Keys(d.awaitedMachines)) {
+		if _, configured := config.Machines[core.MachineID(id)]; !configured {
+			if d.awaitedMachines[id] {
+				delete(d.awaitedMachines, id)
+			}
+			continue
+		}
+		d.awaitedMachines[id] = true
+		runs := false
+		for range config.MachineRuntimes(core.MachineID(id)) {
+			runs = true
+			break
+		}
+		reason, answered := d.machineRuntimeReason(id)
+		switch {
+		case runs:
+			delete(d.awaitedMachines, id)
+		case answered:
+			delete(d.awaitedMachines, id)
+			d.SetFailureNotice(fmt.Sprintf("Machine %s has no runtime: %s", id, reason))
+		}
 	}
 }
 

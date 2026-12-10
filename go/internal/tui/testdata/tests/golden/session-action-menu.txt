@@ -30,7 +30,7 @@
 │                │  Destroy…                                                                          │                │
 │                │Toggle whether this session raises bell, desktop, and push notifications. Its attent│  ──────────────╯
 │                │                                                                                    │  ─────── ▁   ▄ ╮
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯    Add machine │
 │                                                                                                        ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -71,7 +71,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                │  Interrupt all (parent + sub-agents)… — No turn is running here or in its sub-…    │                │
 │                │  Destroy…                                                                          │  ──────────────╯
 │                │Toggle whether this session raises bell, desktop, and push notifications. Its attent│  ─────── ▁   ▄ ╮
-│                │                                                                                    │                │
+│                │                                                                                    │    Add machine │
 │                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
 │                                                                                                                      │
@@ -112,7 +112,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                │  Interrupt all (parent + sub-agents)… — No turn is running here or in its sub-…    │                │
 │                │  Destroy…                                                                          │  ──────────────╯
 │                │Toggle whether this session raises bell, desktop, and push notifications. Its attent│  ─────── ▁   ▄ ╮
-│                │                                                                                    │                │
+│                │                                                                                    │    Add machine │
 │                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
 │                                                                                                                      │
@@ -153,7 +153,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                │  Destroy…                                                                          │                │
 │                │Toggle whether this session raises bell, desktop, and push notifications. Its attent│  ──────────────╯
 │                │                                                                                    │  ─────── ▁   ▄ ╮
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯    Add machine │
 │                                                                                                        ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -194,7 +194,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                │  Destroy…                                                                          │                │
 │                │Toggle whether this session raises bell, desktop, and push notifications. Its attent│  ──────────────╯
 │                │                                                                                    │  ─────── ▁   ▄ ╮
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯    Add machine │
 │                                                                                                        ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -235,7 +235,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -280,7 +280,7 @@ context menu Enter opens on Copy: CopySessionId { session_id: "session-1" }
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -321,7 +321,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -362,7 +362,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                │  Destroy…                                                                          │                │
 │                │Toggle whether this session raises bell, desktop, and push notifications. Its attent│  ──────────────╯
 │                │                                                                                    │  ─────── ▁   ▄ ╮
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯    Add machine │
 │                                                                                                        ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -404,7 +404,7 @@ action: CopySessionId { session_id: "session-1" }
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -449,7 +449,7 @@ selection after disabled click: Some(RenameSession)
 │                │  Destroy…                                                                          │                │
 │                │Give the selected session your own title.                                           │  ──────────────╯
 │                │                                                                                    │  ─────── ▁   ▄ ╮
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯    Add machine │
 │                                                                                                        ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -490,7 +490,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -533,7 +533,7 @@ notice after a refused workspace clear: Some("Could not dismiss 1 notification: 
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -574,7 +574,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                │  Destroy…                                                                          │                │
 │                │Dismiss this notification without sending input or granting approval.               │  ──────────────╯
 │                │                                                                                    │  ─────── ▁   ▄ ╮
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯    Add machine │
 │                                                                                                        ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -616,7 +616,7 @@ dismiss exact question: DismissNotification { session_id: "session-1", target: Q
 │                │  Destroy…                                                                          │                │
 │                │Toggle whether this session raises bell, desktop, and push notifications. Its attent│  ──────────────╯
 │                │                                                                                    │  ─────── ▁   ▄ ╮
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯    Add machine │
 │                                                                                                        ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -658,7 +658,7 @@ dismissal failure: Some("Could not dismiss notification: Worker disconnected")
 │                │  Destroy…                                                                          │                │
 │                │Toggle whether this session raises bell, desktop, and push notifications. Its attent│  ──────────────╯
 │                │                                                                                    │  ─────── ▁   ▄ ╮
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯    Add machine │
 │                                                                                                        ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -701,7 +701,7 @@ unread dismissed: Some("Notification dismissed.")
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -742,7 +742,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                │  Destroy…                                                                          │                │
 │                │Go to the sub-agent whose question or permission request makes this session wait.   │  ──────────────╯
 │                │                                                                                    │  ─────── ▁   ▄ ╮
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯    Add machine │
 │                                                                                                        ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
