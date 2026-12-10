@@ -36,7 +36,7 @@ obtiennent alors un outil `ask_oracle`, quel que soit leur choix de délégation
 Toutes les cibles utilisent les mêmes choix Simple, Délicat et Oracle. Les
 choix distincts pour les cibles qui s'exécutent sans approbations
 (`[subagents.yolo.*]` et `use_same_on_all_targets`) ont été supprimés : les
-anciens fichiers se chargent toujours, ces réglages sont ignorés et le prochain
+anciens fichiers se chargent toujours, ces paramètres sont ignorés et le prochain
 enregistrement les retire.
 
 **Créer** et **Déplacer…** proposent **Natifs** (les sous-agents propres au harness),
@@ -422,7 +422,7 @@ Ce qui change pour un tel profil :
   du quota et compte comme entièrement disponible lors du classement des profils de sous-agents.
 - **L'inférence utilitaire dépend du fournisseur.** Les profils Z.ai ne peuvent pas fournir
   le compactage de transcription propre à Mjolnir. Les profils DeepSeek le peuvent, en utilisant leur
-  point d'accès chat-completions ; consultez [Durabilité et récupération](/fr/durability/).
+  endpoint chat-completions ; consultez [Durabilité et récupération](/fr/durability/).
 
 ### Fournisseurs qui servent une simple liste de modèles
 
@@ -501,17 +501,17 @@ guardian_review_model = "glm-5.3"
 
 Les valeurs acceptées sont :
 
-- `newest-flash`, la valeur par défaut lorsque le réglage est absent : c'est le modèle flash le plus récent
+- `newest-flash`, la valeur par défaut lorsque le paramètre est absent : c'est le modèle flash le plus récent
   du catalogue fusionné qui relit. Les versions se comparent numériquement : `glm-5.10-flash`
   est donc plus récent que `glm-5.3-flash`.
 - `session` : rien n'est inscrit, si bien que Codex relit avec le modèle qu'exécute la
-  session, quel qu'il soit. Cela coûte plus cher et c'est le réglage à choisir lorsque le
+  session, quel qu'il soit. Cela coûte plus cher et c'est le paramètre à choisir lorsque le
   petit modèle d'un fournisseur relit mal, par exemple en refusant des actions anodines.
 - N'importe quel slug de modèle du catalogue fusionné, comme `glm-5.3` ci-dessus. Un slug que le
   catalogue ne liste pas fait échouer le lancement avec une erreur qui nomme ce slug et les
   slugs que le catalogue liste, plutôt que de relire discrètement avec autre chose.
 
-Le réglage ne s'applique qu'à un profil Codex doté d'un fournisseur personnalisé, car
+Le paramètre ne s'applique qu'à un profil Codex doté d'un fournisseur personnalisé, car
 Mjolnir ne génère un catalogue que pour ceux-là. Le définir sur un autre profil est une
 erreur de configuration.
 
@@ -519,7 +519,7 @@ erreur de configuration.
 
 Certains harness annoncent de très grands catalogues. OpenCode avec une clé OpenRouter
 liste plusieurs centaines de modèles, et tous apparaissent dans les sélecteurs de modèle des sessions,
-les choix de sous-agents, les emplacements de relecture et la configuration automatique. OpenCode ignore la
+les choix de sous-agents, les emplacements de relecture et Configurer automatiquement. OpenCode ignore la
 `whitelist` et la `blacklist` de ses propres fournisseurs : Mjolnir a donc sa propre liste. Définissez `models`
 sur le profil avec les valeurs de modèle exactes que vous voulez proposer :
 
@@ -573,7 +573,7 @@ Claude** du profil Claude. Chaque session que le profil lance choisit le mode à
 ouverture, y compris lorsqu'une session existante reprend : un changement s'applique donc à partir du
 prochain lancement. Les environnements d'exécution qui autorisent toutes les actions (les conteneurs, les machines EC2 et les
 machines SSH avec `permissions = "yolo"`) exécutent toujours Claude avec
-`bypassPermissions`, quel que soit ce réglage. Le réglage ne s'applique qu'à un
+`bypassPermissions`, quel que soit ce paramètre. Le paramètre ne s'applique qu'à un
 profil Claude ; le définir sur un autre profil est une erreur de configuration.
 
 ## Désactiver le gardien de Mjolnir
@@ -594,12 +594,12 @@ mjolnir_guardian = false
 Le harness demande toujours avant les mêmes actions, et chaque demande ouvre
 le formulaire d'autorisation de Mjolnir. Vous pouvez aussi désactiver **Gardien de Mjolnir** dans
 les Paramètres, sur la page du profil. Chaque session que le profil lance lit le
-réglage à son démarrage, y compris lorsqu'une session existante reprend : un
-changement s'applique donc à partir du prochain lancement. Le réglage est disponible sur tous les
+paramètre à son démarrage, y compris lorsqu'une session existante reprend : un
+changement s'applique donc à partir du prochain lancement. Le paramètre est disponible sur tous les
 profils. Le harness continue d'appliquer ses propres règles d'approbation et son relecteur
 natif. Les environnements d'exécution sans contrainte contournent le gardien de Mjolnir.
 
-Le réglage de premier niveau `[guardian].enabled` doit aussi être activé pour que les relectures
+Le paramètre de premier niveau `[guardian].enabled` doit aussi être activé pour que les relectures
 du gardien du profil s'exécutent. Le définir à `false` désactive le gardien globalement.
 
 ## Fichiers de profil Codex
@@ -774,7 +774,7 @@ avant d'exécuter `mj`, et exécutez `mj daemon restart` après en avoir export�
 `mj doctor` nomme les clés qu'utilise un profil.
 
 Mjolnir copie tel quel l'`opencode.json` du profil dans chaque session et ajoute
-ses propres règles d'autorisation par-dessus : tout réglage OpenCode qu'il contient s'applique donc ; avec
+ses propres règles d'autorisation par-dessus : tout paramètre OpenCode qu'il contient s'applique donc ; avec
 les approbations configurées, le
 [hook du gardien de Mjolnir](/fr/security/#la-politique-dexécution-est-choisie-par-lenvironnement-dexécution)
 fait aussi demander une action que vos règles autorisent, lorsqu'elle peut atteindre l'extérieur de
@@ -800,7 +800,7 @@ repli sur d'autres :
 ```
 
 L'objet `provider` sous `options` est la préférence de routage des fournisseurs d'OpenRouter,
-envoyée avec chaque requête. Les noms de fournisseurs sont les étiquettes de point d'accès que
+envoyée avec chaque requête. Les noms de fournisseurs sont les étiquettes d'endpoint que
 liste `https://openrouter.ai/api/v1/models/<model>/endpoints`, comme
 `morph` pour `morph/fp8`.
 
@@ -864,7 +864,7 @@ si bien qu'un DSH connecté mais qui ne détient aucune clé est refusé pour ce
 
 Il n'y a pas de connexion interactive, et `mj login` refuse le profil. Un profil
 sans clé ne peut pas démarrer ; la session refusée et `mj doctor` indiquent comment
-la fournir. D'autres réglages de dsh-acp peuvent aller dans `environment` :
+la fournir. D'autres paramètres de dsh-acp peuvent aller dans `environment` :
 `DEEPSEEK_BASE_URL` (par défaut `https://api.deepseek.com`), `DEEPSEEK_MODEL`
 (par défaut `deepseek-flash`) et `DSH_ACP_MODELS` (par défaut
 `deepseek-flash,deepseek-v4-pro`). Mjolnir détient `DSH_ACP_DATA_DIR` (définissez plutôt `home`),
@@ -1011,7 +1011,7 @@ Mjolnir ajoute ensuite ses propres fichiers au répertoire personnel préparé :
 - pour Kimi Code sur une cible autre que cette machine, le serveur MCP d'historique `mj-memory`
   dans `mcp.json` ;
 - pour Muse, le profil d'autorisations dans ses paramètres ;
-- pour OpenCode sous une politique sans contrainte, le réglage `"permission": "allow"`
+- pour OpenCode sous une politique sans contrainte, le paramètre `"permission": "allow"`
   dans `opencode.json` ;
 - pour chaque session OpenCode, des règles d'autorisation dans `OPENCODE_CONFIG_CONTENT`
   qui désactivent l'outil `execute` d'OpenCode, afin que les outils `mj-agents` soient des
@@ -1324,12 +1324,12 @@ lorsque le volet a le focus. **Actualiser** lance la même actualisation que
 | Kimi Code | Les fenêtres d'utilisation renvoyées par le service Kimi configuré. |
 | Grok Build | L'extension de facturation ACP du harness. |
 | Muse Code | Les fenêtres d'utilisation de l'abonnement natif et les heures de réinitialisation, lorsqu'elles sont signalées. Le démon actualise lui-même la connexion Muse : le relevé ne dépend donc pas d'une exécution préalable de Muse. |
-| OpenCode | Aucun point d'accès de quota publié ; le profil affiche un relevé indisponible. |
-| DSH | Aucun point d'accès de quota ; DeepSeek facture à l'usage, donc le profil affiche `API`. |
+| OpenCode | Aucun endpoint de quota publié ; le profil affiche un relevé indisponible. |
+| DSH | Aucun endpoint de quota ; DeepSeek facture à l'usage, donc le profil affiche `API`. |
 
 `mj quota` affiche les mêmes relevés dans le shell (`--refresh` sonde de nouveau ; `--json` pour les scripts). Lorsqu'une session s'arrête parce que son profil est à court de quota, Mjolnir détermine l'heure de réinitialisation et reprend alors la session, sauf si Jev est désactivé ([Sessions](/fr/sessions/)). Vous pouvez aussi déplacer la session vers un autre profil qui dispose encore de quota.
 
-Un profil Codex sur un fournisseur qui ne publie aucun point d'accès de quota, et un profil
+Un profil Codex sur un fournisseur qui ne publie aucun endpoint de quota, et un profil
 DSH, affichent `API` au lieu d'une fenêtre, car ils sont facturés à l'usage. Un
 relevé indisponible est affiché comme une erreur pour ce profil ; il ne fait pas
 disparaître le profil. Le quota est indicatif, et non un planificateur de contrôle d'admission. La création des sessions reste votre décision.
@@ -1412,7 +1412,7 @@ entre harness ; consultez
   examine leurs demandes d'outils. Ce n'est pas un bac à sable : préférez donc une
   [cible en conteneur](/fr/containers/) isolée ou EC2 pour un travail non fiable.
 - OpenCode communique avec les fournisseurs tiers via sa propre passerelle : il ne
-  publie donc aucun point d'accès de quota, et son profil affiche le quota comme indisponible. Il
+  publie donc aucun endpoint de quota, et son profil affiche le quota comme indisponible. Il
   lit les règles d'autorisation dans `opencode.json` ; avec les approbations configurées, le
   hook du gardien de Mjolnir s'applique aussi. Mjolnir indexe et importe les sessions
   depuis la base de données SQLite d'OpenCode ; une ancienne session JSON ne peut être importée

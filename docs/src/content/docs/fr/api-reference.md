@@ -1,6 +1,6 @@
 ---
 title: Référence de l'API HTTP
-description: Piloter des sessions Mjolnir depuis un autre programme avec les routes /api/v1 documentées, l'authentification par jeton bearer et les sous-commandes mj qui s'appuient sur elles.
+description: Piloter des sessions Mjolnir depuis un autre programme avec les routes /api/v1 documentées, l'authentification par bearer token et les sous-commandes mj qui s'appuient sur elles.
 sourceHash: "df25fca49d10"
 ---
 
@@ -27,7 +27,7 @@ mj api-info
 ```
 
 Cette commande affiche l'URL de base et la version du contrat. `mj api-token`
-affiche explicitement le jeton bearer destiné aux clients externes :
+affiche explicitement le bearer token destiné aux clients externes :
 
 ```text
 base url   http://127.0.0.1:3765/api/v1
@@ -44,7 +44,7 @@ et `mj daemon status` indique l'état de la visionneuse.
 
 ## S'authentifier
 
-Envoyez le jeton comme jeton bearer :
+Envoyez le jeton comme bearer token :
 
 ```console
 curl -sS -H "Authorization: Bearer $(mj api-token)" \
@@ -92,7 +92,7 @@ tâche global qu'aucun profil activé ne propose.
 | Statut | Signification |
 | --- | --- |
 | `400` | La requête était mal formée : un prompt vide, un délai hors de l'intervalle 1–3600 secondes, un chemin de fichier absolu ou contenant `..`. |
-| `401` | Aucun jeton bearer et aucun cookie de visionneuse valide. |
+| `401` | Aucun bearer token et aucun cookie de visionneuse valide. |
 | `404` | Aucune session de ce type, ou aucune transcription enregistrée pour elle. |
 | `409` | La session ne peut pas faire cela maintenant : pas de capacité de prompt, pas de cible active, un tour encore en cours, aucun commit à mettre dans un bundle, aucune base enregistrée pour un diff, aucun dépôt distant de push configuré. |
 | `500` | L'opération a été tentée et a échoué. Le message indique ce qui a échoué. |
@@ -102,7 +102,7 @@ Les messages sont écrits pour vous, le propriétaire du démon, et ils nomment 
 vrais profils, de vraies cibles et de vraies erreurs git. Traitez-les comme des
 diagnostics, pas comme des chaînes à comparer.
 
-Les routes des paramètres de l'interface web et les routes `/viewer` (détails de connexion du téléphone, dictée et terminal de l'application de bureau) nécessitent un cookie de session de visionneuse authentifié ; le jeton bearer des agents n'y donne pas accès. Les routes du terminal et du tableau de bord sont des interfaces clientes internes privées. Certaines routes de brouillon et d'accusé de réception du routeur bearer nécessitent en outre une authentification du terminal, comme indiqué ci-dessous.
+Les routes des paramètres de l'interface web et les routes `/viewer` (détails de connexion du téléphone, dictée et terminal de l'application de bureau) nécessitent un cookie de session de visionneuse authentifié ; le bearer token des agents n'y donne pas accès. Les routes du terminal et du tableau de bord sont des interfaces clientes internes privées. Certaines routes de brouillon et d'accusé de réception du routeur bearer nécessitent en outre une authentification du terminal, comme indiqué ci-dessous.
 
 ## Routes
 
@@ -212,12 +212,12 @@ défaut ; `mj sessions --all` inclut les sous-agents.
 `chat_phase` vaut `idle`, `running`, `closing` ou `closed`.
 
 Le détail d'une session et la session intégrée aux réponses d'attente incluent
-aussi un `background_work` facultatif, tiré de l'instantané actuel du worker
+aussi un `background_work` facultatif, tiré du snapshot actuel du worker
 connecté. Son champ `known` vaut `true` lorsque l'état en arrière-plan est
 synchronisé, `false` lorsqu'il ne l'est pas encore, et `null` lorsque le worker
 ne signale pas cette capacité. `tasks` contient les enregistrements des tâches
 connues (`id`, `started_at_ms`, `command`, `can_stop`). Le champ entier est
-omis lorsqu'aucun instantané connecté n'est disponible.
+omis lorsqu'aucun snapshot connecté n'est disponible.
 
 Toutes les réponses de session incluent aussi `background_tasks`, tiré de la
 projection actuelle du démon. Chaque enregistrement comporte `id`, `command`,
@@ -957,7 +957,7 @@ POST /api/v1/sessions/{session_id}/destroy
 POST /api/v1/sessions/{session_id}/interrupt-turn
 ```
 
-Ces points de terminaison répondent `202` lorsque la demande est acceptée. La
+Ces endpoints répondent `202` lorsque la demande est acceptée. La
 destruction et l'interruption du tour répondent sans contenu ; la suspension
 répond avec le corps ci-dessous. L'acceptation ne signifie pas que l'opération
 est terminée : examinez le cycle de vie et l'erreur de la session, ou utilisez
@@ -1001,8 +1001,8 @@ conversation, pas à partir de l'archive de récupération supprimée.
 L'interruption du tour conserve l'environnement et la session disponibles pour
 d'autres prompts. Pour une session encore en cours de démarrage, elle retire
 les prompts retenus pour celle-ci.
-Il n'existe ni point de terminaison `/close` ni paramètre `force`. La
-destruction n'est disponible que par son point de terminaison authentifié
+Il n'existe ni endpoint `/close` ni paramètre `force`. La
+destruction n'est disponible que par son endpoint authentifié
 dédié, pas par les actions génériques de la visionneuse.
 
 ### Relecture avant push
@@ -1387,7 +1387,7 @@ La portée de l'utilisation vaut `turn`, `last_request` ou `unspecified`.
 L'adaptateur Claude géré signale le tour entier. L'adaptateur Codex géré 1.11.2
 signale la consommation sur l'ensemble des requêtes au modèle d'un prompt, y
 compris en cas d'annulation. Les références inconnues après une reprise, les
-rapports manquants ou les remises à zéro de compteurs conservent une couverture
+rapports manquants ou les réinitialisations de compteurs conservent une couverture
 incomplète (`unspecified`). Les adaptateurs Codex plus anciens et les rapports
 historiques conservent la portée `last_request`. Les métadonnées natives du
 registre des prompts de Grok et les notifications de fin correspondantes
@@ -1575,7 +1575,7 @@ pas accéder à ce stockage mis à niveau.
 Les démarrages et les fins de prompts, ainsi que les transitions explicites de
 saisie, sont journalisés dans la transaction de projection du relais, y
 compris les transitions intermédiaires au sein d'un même lot de projection.
-L'activité est remise à partir de l'instantané actuel de l'interface après le
+L'activité est remise à partir du snapshot actuel de l'interface après le
 rattrapage durable, à chaque connexion et chaque fois qu'elle change. Une
 activité intermédiaire brève peut être fusionnée. Les trames d'activité n'ont
 pas d'`id` SSE ; leur `seq` JSON est la position durable atteinte par ce flux,
@@ -1612,13 +1612,13 @@ et il est supprimé lorsque sa session est oubliée. L'enregistrement commence
 avec cette version ; les anciennes transitions ne sont pas reconstituées. Les
 consommateurs doivent enregistrer le dernier ID traité et dédupliquer les ID
 rejoués après une reconnexion. L'activité, elle, se resynchronise à partir de
-l'instantané actuel lors de la reconnexion et ne promet pas le rejeu des états
+le snapshot actuel lors de la reconnexion et ne promet pas le rejeu des états
 intermédiaires. Les lecteurs lents sont mis en mémoire tampon dans des limites
 fixes et ne peuvent pas bloquer l'exécution des sessions. Les commentaires de
-maintien de connexion ne portent aucun événement applicatif. Un échec de
+keepalive ne portent aucun événement applicatif. Un échec de
 stockage peut envoyer une trame `stream_error` non numérotée et mettre fin au
 flux ; reconnectez-vous à partir du dernier ID traité. La visionneuse web
-s'abonne aux mises à jour d'instantané sur `/api/v1/viewer/events`.
+s'abonne aux mises à jour de snapshot sur `/api/v1/viewer/events`.
 
 ```sh
 mj events --session SESSION --after-seq 0
@@ -1681,7 +1681,7 @@ flux d'événements. Une question de l'assistant écrite uniquement dans le text
 de la discussion n'est pas une élicitation ACP. Lorsque Jev identifie avec
 assurance une telle question pendant un tour au repos, un événement
 `input_required` sans `request` précède `turn_ended` ; répondez par un nouveau
-prompt plutôt que par le point de terminaison de réponse aux élicitations.
+prompt plutôt que par l'endpoint de réponse aux élicitations.
 
 La réponse est vérifiée par rapport à la demande réelle, y compris les champs
 obligatoires et les choix autorisés, avant d'être transmise. Une transmission

@@ -64,7 +64,7 @@ existante à extraire. Consultez le [contrat de création d'une session](/fr/api
 pour la sémantique des échecs, des nouvelles tentatives et des accusés de
 réception. `session/new` attend la fin de la préparation et signale un échec
 avant qu'un prompt puisse s'exécuter. L'ID de session renvoyé en cas de succès
-est l'ID de session Mjolnir, utilisable avec le point de terminaison HTTP de la
+est l'ID de session Mjolnir, utilisable avec l'endpoint HTTP de la
 session pour lire les valeurs `at`, `branch` et `base` conservées. La propriété
 et `--on-exit` s'appliquent aussi aux sessions dont la préparation est encore en
 cours ou a échoué ; créer une session via HTTP ne permet pas à un autre

@@ -46,7 +46,7 @@ cliente. Mjolnir conserve une copie locale de chaque requête Jev dans
 
 ## Notifications facultatives et données vocales
 
-Les abonnements Web Push stockent localement le point de terminaison push du
+Les abonnements Web Push stockent localement l'endpoint push du
 navigateur et les clés d'abonnement. La clé privée VAPID reste dans les données
 locales du démon. Lorsqu'ils sont activés, le démon envoie une charge utile push
 chiffrée via le service push du navigateur ; elle contient un titre, un corps et
@@ -344,7 +344,7 @@ lui envoyer le texte des tours.
 
 Les outils `mj-memory` `search_history` et `read_session` exposent aux agents
 les conversations de session indexées de tous les projets, indépendamment du
-répertoire de mémoire persistante propre au projet. Les instantanés indexés
+répertoire de mémoire persistante propre au projet. Les snapshots indexés
 peuvent être en retard. Démarrez une session avec `mj new --no-project-memory`
 pour omettre ces outils et cette mémoire.
 
@@ -359,7 +359,7 @@ agent que vous exécutez comme dépositaire de tous les espaces de travail et de
 toutes les conversations de vos sessions.
 
 Les agents sur l'hôte contrôleur peuvent faire davantage. L'API du démon sous
-`/api/v1` accepte un jeton porteur (bearer token) unique, conservé dans le
+`/api/v1` accepte un bearer token unique, conservé dans le
 fichier `api-token` réservé au propriétaire, dans le répertoire de données de
 Mjolnir ; `mj api` et `mj github-token` l'y lisent. Tout processus qui s'exécute
 sous votre utilisateur sur l'hôte contrôleur peut lire ce fichier, y compris les
@@ -515,7 +515,7 @@ cette connexion. Les sessions locales sans isolation lisent plutôt la connexion
 propre à l'hôte.
 
 Les autorisations OAuth renouvelées peuvent entrer en concurrence lorsque
-plusieurs copies actives se rafraîchissent en même temps. Mjolnir rafraîchit les
+plusieurs copies actives s'actualisent en même temps. Mjolnir actualise les
 identifiants Codex avant leur expiration et distribue la copie la plus récente.
 Pour Claude Code, utilisez un setup-token à longue durée de vie lorsque vous
 exécutez des sessions simultanées ou sans surveillance :
@@ -643,7 +643,7 @@ le cookie, et uniquement dans son processus principal.
 
 L'interface web personnelle est activée par défaut. `mj daemon status` affiche
 son URL et un code de connexion à six chiffres. Le code est échangé contre un
-cookie de session signé ; les API protégées d'instantané, de transcription, de
+cookie de session signé ; les API protégées de snapshot, de transcription, de
 brouillon et d'action exigent toutes un cookie valide. Les cookies sont
 HTTP-only et same-site, marqués secure sous HTTPS, et expirent par défaut après
 30 jours sans requête authentifiée.
@@ -653,7 +653,7 @@ des builds plus anciens conservent
 leur expiration d'origine ; reconnectez-vous pour faire passer un ancien cookie de téléphone au renouvellement.
 
 Le code à six chiffres est volontairement pratique plutôt qu'à forte entropie.
-Cinq codes erronés verrouillent le point de terminaison de connexion. Les
+Cinq codes erronés verrouillent l'endpoint de connexion. Les
 verrouillages répétés allongent progressivement l'attente, de 30 secondes
 jusqu'à un maximum d'une heure, et un code correct efface l'historique des
 échecs. Ne publiez ni le code ni une session de navigateur authentifiée.

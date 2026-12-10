@@ -38,8 +38,8 @@ répond donc à ces demandes.
 Le contenu du dépôt d'une session en conteneur provient toujours d'un clone
 réseau. Une session locale qui exécute l'agent dans un répertoire de cette
 machine peut tout de même être déplacée ou reprise dans un conteneur : Mjolnir
-reprend un instantané de cette copie de travail, le conteneur clone le dépôt
-distant réseau de la copie de travail elle-même, et l'instantané restaure
+reprend un snapshot de cette copie de travail, le conteneur clone le dépôt
+distant réseau de la copie de travail elle-même, et le snapshot restaure
 par-dessus le clone, dans `/workspace/<session id>/<directory name>`, les
 commits sans push de la copie de travail ainsi que ses fichiers indexés, non
 indexés et non suivis. Chaque session obtient son propre répertoire sous
@@ -229,7 +229,7 @@ d'en démarrer un second.
 
 Le démon actualise aussi les images distantes `:latest` éligibles une fois par
 heure et supprime les images orphelines que laisse chaque téléchargement. Les
-tags versionnés et les références par condensé (digest) sont téléchargés une
+tags versionnés et les références par digest sont téléchargés une
 fois s'ils sont absents, puis seulement vérifiés, car leur contenu ne peut pas
 changer. Une image `localhost/...` ne peut pas du tout être téléchargée ; si
 elle est absente, le démon le signale une seule fois plutôt que toutes les
@@ -248,9 +248,9 @@ remplacés sur place.
 Podman local, Docker local, Podman via SSH, Docker via SSH, Apple container et
 Apple container sur une machine SSH mettent tous en cache les objets des dépôts
 GitHub sous `~/.cache/mjolnir/git` de l'utilisateur de l'hôte des conteneurs.
-Avant le lancement, Mjolnir actualise un miroir bare et crée un instantané de
+Avant le lancement, Mjolnir actualise un miroir bare et crée un snapshot de
 session isolé dont les objets immuables sont partagés au moyen de liens
-physiques ordinaires du système de fichiers. L'instantané est monté en lecture
+physiques ordinaires du système de fichiers. Le snapshot est monté en lecture
 seule et le clone ordinaire dans le conteneur emprunte ses objets, de sorte que
 le choix de la branche, les filtres d'extraction (checkout) et le comportement
 de Git propre à l'image restent inchangés.
@@ -259,7 +259,7 @@ Il s'agit d'une optimisation et non d'un prérequis. Si Git sur l'hôte, les
 identifiants ou le clonage local par liens physiques sont indisponibles, Mjolnir
 signale l'absence dans le cache et utilise le clone réseau ordinaire. Le premier
 lancement remplit tout de même le miroir complet. Mjolnir supprime les
-instantanés de session après leur conteneur, supprime les miroirs inutilisés
+snapshots de session après leur conteneur, supprime les miroirs inutilisés
 depuis 30 jours et applique un plafond souple de 20 GiB en évinçant les éléments
 les moins récemment utilisés. Le cache peut contenir des objets de dépôts privés
 et est créé avec des permissions réservées à l'utilisateur. Vous pouvez
@@ -409,10 +409,10 @@ ancien, la session s'exécute sans le cache. Rien n'est synchronisé entre les
 hôtes, et Mjolnir n'exécute jamais le ramasse-miettes de mbx : le mbx propre à
 l'hôte et la collecte automatique dans les conteneurs sont les seuls collecteurs.
 
-Les conteneurs lisent un instantané de la configuration mbx de l'hôte, pris à
+Les conteneurs lisent un snapshot de la configuration mbx de l'hôte, pris à
 chaque lancement du worker d'une session et stocké dans le répertoire de
 contrôle propre au conteneur (`/var/lib/hel/mbx-config`), que le montage partagé
-ne couvre pas. L'instantané garde `cache_dir` et `[target] root` aux valeurs
+ne couvre pas. Le snapshot garde `cache_dir` et `[target] root` aux valeurs
 avec lesquelles le conteneur a été créé, car seuls ces chemins sont montés.
 Modifiez le reste de la configuration de l'hôte comme d'habitude ; les sessions
 prennent la modification en compte à leur prochain redémarrage.
