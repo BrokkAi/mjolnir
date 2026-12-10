@@ -22,9 +22,10 @@ var modulePath = strings.TrimSuffix(l10nPackage, "/internal/l10n")
 // files whose drawing calls are checked: in internal/client only the
 // settings descriptors and formatters the terminal shows.
 var drawingScope = map[string]func(file string) bool{
-	modulePath + "/internal/chat": func(string) bool { return true },
-	modulePath + "/internal/tui":  func(string) bool { return true },
-	modulePath + "/internal/cli":  func(string) bool { return true },
+	modulePath + "/internal/chat":  func(string) bool { return true },
+	modulePath + "/internal/tui":   func(string) bool { return true },
+	modulePath + "/internal/cli":   func(string) bool { return true },
+	modulePath + "/internal/setup": func(string) bool { return true },
 	modulePath + "/internal/client": func(file string) bool {
 		name := path.Base(file)
 		return strings.HasPrefix(name, "settings") || strings.HasSuffix(name, "_format.go")
@@ -129,6 +130,13 @@ var libraryDrawing = map[string][]string{
 // libraryScope is the package whose calls to libraryDrawing are checked.
 const libraryScope = "/internal/cli"
 
+// unconverted is the packages of the drawing scope whose text is not all
+// translated yet, which a run reports only with -strict.
+var unconverted = map[string]bool{
+	modulePath + "/internal/cli":   true,
+	modulePath + "/internal/setup": true,
+}
+
 // optOut is the comment that excuses a literal on its line from the check.
 const optOut = "//l10n:ignore"
 
@@ -152,9 +160,10 @@ func (c *collector) drawn(pkg *packages.Package, filePath string, file *ast.File
 	if inScope == nil || !inScope(filePath) {
 		return
 	}
-	// The command line is converted package by package; until it is done a
-	// run checks its text only when asked (-strict).
-	if strings.HasSuffix(pkg.PkgPath, libraryScope) && !c.strict {
+	// The command line and the doctor are converted a package at a time;
+	// until a package is done a run checks its text only when asked
+	// (-strict).
+	if unconverted[pkg.PkgPath] && !c.strict {
 		return
 	}
 	info := pkg.TypesInfo
