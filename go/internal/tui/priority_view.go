@@ -130,6 +130,10 @@ type streamContext struct {
 	// activeChat is the warm chat of the active card's form, or nil.
 	activeChat *chat.ActiveChat
 	now        time.Time
+	// top is the first stream row in the viewport, set once settlePriorityView
+	// resolves scroll so chained card headers stay identifiable when their
+	// predecessor's header scrolls above the window.
+	top int
 }
 
 // registerControl registers a control of a card, drawn at rect. A button also
@@ -200,7 +204,10 @@ func layoutPriorityStream(c *streamContext, deck []NotificationEntry, active int
 		entry := &deck[index]
 		sameSession := index > 0 && deck[index-1].sessionID == entry.sessionID
 		opensGroup := grouped && !sameSession
-		chained := !grouped && sameSession
+		prevHeaderRow := -1
+		if !grouped && sameSession {
+			prevHeaderRow = stream.spans[index-1].start
+		}
 		if index > 0 {
 			stream.rows = append(stream.rows, streamRow{card: -1, chained: sameSession})
 		}
@@ -222,9 +229,9 @@ func layoutPriorityStream(c *streamContext, deck []NotificationEntry, active int
 		start := len(stream.rows)
 		var reply int
 		if entry.decision != nil {
-			reply = c.addDecisionCard(stream, index, entry, index == active, chained)
+			reply = c.addDecisionCard(stream, index, entry, index == active, prevHeaderRow)
 		} else {
-			reply = c.addNotificationCard(stream, index, entry, index == active, chained)
+			reply = c.addNotificationCard(stream, index, entry, index == active, prevHeaderRow)
 		}
 		stream.spans[index] = streamSpan{start: start, end: len(stream.rows), reveal: reveal, reply: reply}
 	}
@@ -357,6 +364,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	)
 	if len(deck) > 0 && inner.Dy() > 0 && inner.Dx() > 0 {
 		active, context, stream, top, maxScroll = dashboard.settlePriorityView(chats, deck, active, inner, focused)
+		context.top = top
 	}
 	presentation := notificationPresentation{selectionRevision: pane.selectionRevision, shown: true}
 	if len(deck) > 0 {

@@ -591,7 +591,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	dimensions := [3]supportPaneDimensions{
 		{pane: SupportPaneSessions, dimensions: PaneDimensions{
 			minimized: minimizedSessionRows(area.Dy(), sessionsLayout.minimizedContentHeight()) +
-				sessionActionsHeight + priorityRowHeight + priorityRowSpacing + combinedFlag(syncing) + 2,
+				sessionActionsHeight + priorityRowHeight + combinedFlag(syncing) + 2,
 			full:        sessionsLayout.contentHeight(dashboard.prioritySidebarRows(false)) + 2 + combinedFlag(syncing),
 			standardCap: area.Dy() / 3,
 		}},
@@ -607,11 +607,13 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		}},
 	}
 	// Stacked, reserve one workspace content row, then grow its viewport
-	// only after the other bands' minimums and the composer have room.
+	// only after the other bands' minimums and the composer have room. The
+	// optional Priority gap belongs to full height rather than the hard
+	// minimum so a terminal at the stacked floor still renders the dashboard.
 	var sessions PaneBand
 	if narrow {
 		compact := dimensions[0].dimensions.minimized
-		full := compact + workspaceTarget
+		full := compact + priorityRowSpacing + workspaceTarget
 		sessions = PaneBand{minimum: compact + paneMinimum, full: full, cap: full}
 	}
 	upper := UpperNeeds{desiredPrompt: desiredPrompt}
@@ -664,7 +666,13 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	}
 	var workspaceHeight int
 	if narrow {
-		workspaceHeight = max(sidebarHeight-dimensions[0].dimensions.minimized, 0)
+		compact := dimensions[0].dimensions.minimized
+		preferred := compact + priorityRowSpacing
+		if sidebarHeight >= preferred+paneMinimum {
+			workspaceHeight = max(sidebarHeight-preferred, paneMinimum)
+		} else {
+			workspaceHeight = max(sidebarHeight-compact, 0)
+		}
 	} else {
 		// Sessions keeps its minimum frame plus its Priority row(s) and first
 		// list item (project heading plus clickable session row when sessions

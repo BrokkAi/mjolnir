@@ -753,15 +753,19 @@ func TestFailedAndUnreachableSessionsJoinPriorityBesidePublishedCards(t *testing
 		}
 	}
 	// The failure cards have no Quick reply row: nothing between a failure's
-	// header and the rule under it mentions one.
+	// header and the whitespace separator under it mentions one.
+	paneX0 := dashboard.notificationsArea.Min.X + 1
+	paneX1 := dashboard.notificationsArea.Max.X - 1
 	lines := strings.Split(text, "\n")
 	for _, header := range []string{"× Session broken", "× Session gone"} {
 		start := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, header) })
 		for _, line := range lines[start:] {
-			if strings.Contains(line, "──────") {
+			runes := []rune(line)
+			inner := string(runes[min(paneX0, len(runes)):min(paneX1, len(runes))])
+			if strings.TrimSpace(inner) == "" {
 				break
 			}
-			if strings.Contains(line, "Quick reply") {
+			if strings.Contains(inner, "Quick reply") {
 				t.Fatalf("%s has a Quick reply:\n%s", header, text)
 			}
 		}
@@ -2013,6 +2017,16 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 	if line := bufferLines(narrow.buffer)[0]; !strings.Contains(line, "Priority") || !strings.HasSuffix(strings.TrimSpace(line), "1") {
 		t.Fatalf("narrow Priority row dropped count: %q", line)
 	}
+	// At narrow width right on the stacked hard minimum (without the optional
+	// Priority gap), the dashboard still renders instead of "Terminal too small".
+	stacked := dashboardWithSession(runningSession())
+	stacked.SetPaneSize(SupportPaneTargets, core.PaneSizeMinimized)
+	stacked.SetPaneSize(SupportPaneQuota, core.PaneSizeMinimized)
+	// Hard minimum: Sessions compact (3 session rows + actions + Priority + 2 borders = 7)
+	// + Workspaces minimum (3) + transcript (3) + prompt (3) + Targets (1) + Quota (1) + footer (1) = 19.
+	if out := strings.Join(drawn(stacked, 60, 19), "\n"); strings.Contains(out, "Terminal too small") {
+		t.Fatalf("optional Priority gap broke stacked hard minimum:\n%s", out)
+	}
 }
 
 // Activity separates cards with whitespace instead of horizontal rules, and
@@ -2122,6 +2136,32 @@ func TestPriorityActivityChainsAdjacentSameSessionCardsWithoutHR(t *testing.T) {
 	paneControlsClick(dashboard, point(lines, "DECISION  3m ago"))
 	if active := dashboard.priorityDeck()[dashboard.priorityActiveIndex(dashboard.priorityDeck())]; active.decisionID() != "dec_2" {
 		t.Fatalf("clicking chained card header activated %q, want dec_2", active.decisionID())
+	}
+
+	// When scrolling/stepping puts the chain head's title above the viewport,
+	// the topmost visible card in the chain shows the session title while later
+	// visible cards in that chain stay chained without repeating it.
+	dashboard.focusPriorityCard(priorityCardKey{sessionID: "d1", decisionID: "dec_2"})
+	drawn(dashboard, 120, 32)
+	dashboard.HandleKey(altKey(']')) // reveal q1 below dec_2 while dec_1's header stays above the viewport
+	shortLines := drawn(dashboard, 120, 32)
+	scrolledHeaderRow, scrolledNotifRow := -1, -1
+	for row := dashboard.notificationsArea.Min.Y + 1; row < dashboard.notificationsArea.Max.Y-1; row++ {
+		inner := paneText(shortLines[row])
+		if strings.Contains(inner, "DECISION") && strings.Contains(inner, "3m ago") {
+			scrolledHeaderRow = row
+		}
+		if strings.Contains(inner, "? 240s ago") {
+			scrolledNotifRow = row
+		}
+	}
+	if scrolledHeaderRow < 0 || !strings.Contains(paneText(shortLines[scrolledHeaderRow]), "Migrate the cache") {
+		t.Fatalf("chained card whose predecessor scrolled off lost session title (row=%d):\n%s",
+			scrolledHeaderRow, strings.Join(shortLines, "\n"))
+	}
+	if scrolledNotifRow < 0 || strings.Contains(paneText(shortLines[scrolledNotifRow]), "Migrate the cache") {
+		t.Fatalf("chained card below visible titled header did not stay chained (row=%d):\n%s",
+			scrolledNotifRow, strings.Join(shortLines, "\n"))
 	}
 
 	// Decisions tab also omits horizontal rules and separates session groups with whitespace.
