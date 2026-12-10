@@ -366,3 +366,32 @@ func TestParkedRecoveryReusesRetainedCheckpoint(t *testing.T) {
 		t.Fatalf("expected retained checkpoint to reach post-capture cancellation, got %v", err)
 	}
 }
+
+func TestParkedRetainedMoveResumeValidation(t *testing.T) {
+	source := core.SessionRecord{ID: "parked-source", State: core.SessionStateParked, Target: recoveryTestTarget("source")}
+	move := sampleCurrentOp(core.MovePhaseTransferring)
+	move.RecoverySession = &source
+	move.Checkpoint = &core.CheckpointMetadata{ArchivePath: "verified-checkpoint"}
+	if err := validateResumeSourceState(&source, &move, false); err != nil {
+		t.Fatal(err)
+	}
+	move.Checkpoint = nil
+	if err := validateResumeSourceState(&source, &move, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateResumeSourceState(&source, &move, false); err == nil {
+		t.Fatal("accepted parked source without capture")
+	}
+	if err := validateResumeSourceState(&source, nil, true); err == nil {
+		t.Fatal("ordinary resume accepted parked source")
+	}
+	move.InPlace = true
+	if err := validateResumeSourceState(&source, &move, true); err == nil {
+		t.Fatal("in-place move accepted parked source")
+	}
+	move.InPlace = false
+	move.RecoverySession = nil
+	if err := validateResumeSourceState(&source, &move, true); err == nil {
+		t.Fatal("accepted source without retained environment")
+	}
+}

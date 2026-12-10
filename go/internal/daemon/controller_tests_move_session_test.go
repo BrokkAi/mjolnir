@@ -266,9 +266,9 @@ func TestMoveOutcomePublishesSafeRecoveryAndClearsItAfterASuccessfulRetry(t *tes
 	operation.Selection.ResourceAllocation = requestedSize
 	requestedSelection := slicesClone(requestedMounts)
 	operation.Selection.AdditionalMounts = &requestedSelection
-	for range 2 {
+	for attempt := range 2 {
 		operation.CaptureContainerSettings(ctl.State.Sessions.Index(session.ID))
-		moveSessionMust(t, store.AcceptMoveOperation(&operation))
+		moveSessionMust(t, store.AcceptMoveOperation(&operation, attempt == 0))
 		current := ctl.State.Sessions.GetMut(session.ID)
 		current.ResourceAllocation = requestedSize
 		current.AdditionalMounts = slicesClone(requestedMounts)
