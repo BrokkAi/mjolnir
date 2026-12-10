@@ -345,7 +345,10 @@ func TestRepairDesyncClassifiesAsVerificationForOlderBuild(t *testing.T) {
 	target := LeasedRelayTarget(root)
 
 	// acknowledged, when set, is the worker's retained boundary in Status.
-	connect := func(build *string, acknowledged uint64) error {
+	// earliest is the refusal's EarliestAvailable: 2, past every cursor the
+	// daemon asks for, is the shape of unreadable history; at or below the
+	// requested cursor it is an ordinary cursor refusal.
+	connect := func(build *string, acknowledged, earliest uint64) error {
 		t.Helper()
 		controller, peerConn := bufferedDuplex(t)
 		relayClient := duplexRelayClient(controller, core.LeasedRelaySession)
@@ -378,7 +381,7 @@ func TestRepairDesyncClassifiesAsVerificationForOlderBuild(t *testing.T) {
 							Retryable: false,
 							Detail: core.RelayErrorDetailDesynchronized{
 								RequestedAfter:    request.Request.(core.RelayRequestAttach).AfterOrdinal,
-								EarliestAvailable: 2,
+								EarliestAvailable: earliest,
 								EarliestDigest:    latestDigest,
 							},
 						}},
@@ -408,7 +411,7 @@ func TestRepairDesyncClassifiesAsVerificationForOlderBuild(t *testing.T) {
 		return err
 	}
 
-	err = connect(&oldBuild, 0)
+	err = connect(&oldBuild, 0, 2)
 	failure, ok := RelayEventVerificationFailure(err)
 	if !ok {
 		t.Fatalf("older-build desync surviving repair must classify as verification: %v", err)
@@ -433,9 +436,9 @@ func TestRepairDesyncClassifiesAsVerificationForOlderBuild(t *testing.T) {
 		t.Fatalf("carried transcript = %+v, want the stored item", transcript)
 	}
 
-	// A repair that fails locally (here its checkpoint archive is missing)
-	// says nothing about the worker: even an older build keeps the
-	// ordinary error, so the supervisor does not replace it for nothing.
+	// The worker's refusal of the daemon's own cursor decides, not what a
+	// repair said. A repair that fails locally (here its checkpoint archive
+	// is missing) still leaves damage only a new worker can step past.
 	withCheckpoint := record
 	withCheckpoint.Checkpoint = &core.CheckpointMetadata{
 		ArchivePath:   filepath.Join(t.TempDir(), "missing.hel.zip"),
@@ -446,31 +449,45 @@ func TestRepairDesyncClassifiesAsVerificationForOlderBuild(t *testing.T) {
 	if err := store.SaveSession(&withCheckpoint); err != nil {
 		t.Fatal(err)
 	}
-	err = connect(&oldBuild, 0)
-	if _, isVerification := RelayEventVerificationFailure(err); isVerification {
-		t.Fatalf("a local repair failure must keep the ordinary error: %v", err)
+	err = connect(&oldBuild, 0, 2)
+	if _, isVerification := RelayEventVerificationFailure(err); !isVerification {
+		t.Fatalf("damage behind a local repair failure must still classify: %v", err)
 	}
-	if err == nil || !strings.Contains(err.Error(), "verify projection repair checkpoint") {
-		t.Fatalf("local repair error = %v, want the checkpoint verification failure", err)
+	if !strings.Contains(err.Error(), "verify projection repair checkpoint") {
+		t.Fatalf("local repair error = %v, want the checkpoint verification failure kept", err)
 	}
 	if err := store.SaveSession(&record); err != nil {
 		t.Fatal(err)
 	}
 
-	// The daemon's cursor (1) is within the worker's retained history, but
-	// the repair's own attach (from genesis) is behind it: that refusal is
-	// pruning, which a new worker cannot undo, so it keeps the ordinary
-	// error.
-	err = connect(&oldBuild, 1)
+	// Nor does a repair cursor (genesis) behind the worker's retained
+	// history hide damage after the daemon's own cursor (1), which is still
+	// retained: the new worker can resume from that cursor.
+	err = connect(&oldBuild, 1, 2)
+	if _, isVerification := RelayEventVerificationFailure(err); !isVerification {
+		t.Fatalf("damage after a retained cursor must classify when only the repair cursor is pruned: %v", err)
+	}
+
+	// An ordinary cursor refusal names the retained boundary at or below
+	// the requested cursor (a wrong digest, a cursor past the frontier). A
+	// new worker inherits the same journal and refuses it the same way, so
+	// even an older build keeps the ordinary error.
+	err = connect(&oldBuild, 0, 1)
 	if _, isVerification := RelayEventVerificationFailure(err); isVerification {
-		t.Fatalf("a repair refused behind retained history must keep the ordinary error: %v", err)
+		t.Fatalf("an ordinary cursor refusal must keep the ordinary error: %v", err)
 	}
 	if err == nil || !strings.Contains(err.Error(), "cannot catch up from ordinal 1") {
-		t.Fatalf("pruned repair error = %v, want the ordinary catch-up failure", err)
+		t.Fatalf("ordinary refusal error = %v, want the ordinary catch-up failure", err)
+	}
+
+	// A daemon cursor behind the worker's retained history is pruning.
+	err = connect(&oldBuild, 2, 2)
+	if _, isVerification := RelayEventVerificationFailure(err); isVerification {
+		t.Fatalf("a pruned daemon cursor must keep the ordinary error: %v", err)
 	}
 
 	currentBuild := core.WorkerBuildID()
-	err = connect(&currentBuild, 0)
+	err = connect(&currentBuild, 0, 2)
 	if _, isVerification := RelayEventVerificationFailure(err); isVerification {
 		t.Fatalf("current-build desync must keep the ordinary error: %v", err)
 	}

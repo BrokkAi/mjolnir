@@ -919,17 +919,13 @@ func (s *StandaloneSession) syncReads(ctx context.Context, actor *GuardianReadAc
 				// Replacing the worker cannot bring back pruned history.
 				return syncReadsResult{}, fmt.Errorf("controller store is behind the worker's retained journal for %s at ordinal %d: %v: %w", s.Materialized.SessionID, afterOrdinal, result, err)
 			}
-			// Only the worker refusing the repair's own attach counts;
-			// a local checkpoint or store failure keeps its ordinary error.
-			return syncReadsResult{}, s.olderWorkerRefusal(err, afterOrdinal+1, fmt.Errorf("controller projection for %s cannot catch up from ordinal %d: %v: %w", s.Materialized.SessionID, afterOrdinal, result, err))
+			return syncReadsResult{}, s.olderWorkerRefusal(result, afterOrdinal+1, fmt.Errorf("controller projection for %s cannot catch up from ordinal %d: %v: %w", s.Materialized.SessionID, afterOrdinal, result, err))
 		}
 		repaired = true
 		// Repair rebuilds from the same durable checkpoint every time. If
 		// catch-up still desyncs there, another repair cannot help.
 		frontier := s.Materialized.AppliedEventOrdinal
 		if _, seen := repairedFrontiers[frontier]; seen {
-			// The repair itself succeeded; catch-up from its frontier hit the
-			// worker's refusal again.
 			return syncReadsResult{}, s.olderWorkerRefusal(result, afterOrdinal+1, fmt.Errorf("controller projection for %s cannot catch up: relay history is unreadable and rebuilding from checkpoint frontier %d does not get past it", s.Materialized.SessionID, frontier))
 		}
 		repairedFrontiers[frontier] = struct{}{}
@@ -979,24 +975,27 @@ func desynchronizedRefusal(err error) (core.RelayErrorDetailDesynchronized, bool
 }
 
 // olderWorkerRefusal classifies err, a failure to catch up, as unverified
-// history when refusal is the worker's own desynchronized refusal and the
-// worker is on an older build. Such a worker predates the
-// unreadable_history flag and checks each event's digest itself, so its
-// refusal of an event this daemon cannot verify looks like ordinary
-// desynchronization, and repair from below the damage meets it again. The
-// worker answered, and replacing it with the current build is the way
-// past: that build names the event with the flag, or, being current, gets
-// the ordinary error, so the classification cannot repeat. refusal must be
-// what the worker said (a repair's attach error, or catch-up's refusal
-// after a successful repair), never a local checkpoint or store failure.
-// A refused cursor behind the worker's retained history is pruning, not
-// damage: a new worker inherits the same journal and cannot bring it back,
-// so that refusal keeps the ordinary error. ordinal is the first event the
-// daemon could not get. No message text is matched.
+// history when refusal, the worker's refusal of a cursor this daemon holds,
+// has the shape of unreadable history and the worker is on an older build.
+// Such a worker predates the unreadable_history flag and checks each
+// event's digest itself, so its refusal of an event this daemon cannot
+// verify arrives as ordinary desynchronization, and repair from below the
+// damage meets it again. Its shape still tells it apart: the refused cursor
+// is within the worker's retained history, yet the worker offers to resume
+// past it (EarliestAvailable > RequestedAfter), which it does only when it
+// cannot read what lies between. An ordinary cursor refusal reports the
+// retained boundary instead, at or below the cursor, and a pruned cursor is
+// below the boundary; neither is classified, because a new worker inherits
+// the same journal and refuses them the same way. Replacing the worker is
+// the way past damage: the current build names the event with the flag, or,
+// being current, gets the ordinary error, so the classification cannot
+// repeat. What a repair attempt said does not matter. ordinal is the first
+// event the daemon could not get. No message text is matched.
 func (s *StandaloneSession) olderWorkerRefusal(refusal error, ordinal uint64, err error) error {
 	detail, desynchronized := desynchronizedRefusal(refusal)
 	if !desynchronized || workerBuildIsCurrent(s.Client.WorkerBuild()) ||
-		detail.RequestedAfter < s.Operational.Get().RetainedEventOrdinal() {
+		detail.RequestedAfter < s.Operational.Get().RetainedEventOrdinal() ||
+		detail.EarliestAvailable <= detail.RequestedAfter {
 		return err
 	}
 	return &RelayEventVerificationError{Ordinal: ordinal, Err: err}
