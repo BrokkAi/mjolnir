@@ -673,6 +673,8 @@ type ProfileCatalog struct {
 	quotaReportsMu sync.Mutex
 	quotaReports   *QuotaReports
 	probe          *catalogProbe
+	// readCredential is the credential observation used by reconciliation.
+	readCredential func(string, core.HarnessProfile) ([32]byte, bool)
 	// homeEditRetryWait is how long the home watch waits before re-probing
 	// an identity whose edit re-probe failed. Tests shorten this to observe
 	// the retry.
@@ -686,6 +688,7 @@ func NewProfileCatalog(cancellation context.Context) *ProfileCatalog {
 		cancellation:      cancellation,
 		revisions:         async.NewWatchCell[uint64](0),
 		homeEditRetryWait: homeEditRetryWait,
+		readCredential:    credentialDigest,
 	}
 }
 
@@ -1387,37 +1390,60 @@ func (c *ProfileCatalog) refreshExpired() []cacheKey {
 }
 
 // reconcileRefusedLogins checks external credential writes before a read or
-// expiry pass suppresses a refused login. Files are read outside the lock.
+// expiry pass suppresses a refused login. A named read waits for its own
+// observation; background passes launch each profile independently so a slow
+// credential store cannot delay other profiles or the home watch.
 func (c *ProfileCatalog) reconcileRefusedLogins(profileID string) {
-	type observation struct {
-		id      string
-		profile core.HarnessProfile
-		digest  *[32]byte
-		refused refusedObservation
+	type refusal struct {
+		digest   *[32]byte
+		observed refusedObservation
 	}
-	var observations []observation
+	type observation struct {
+		id       string
+		profile  core.HarnessProfile
+		refusals []refusal
+	}
+	observations := map[string]*observation{}
 	in, unlock := c.lock()
 	for key, report := range in.reportedFailures {
 		def, ok := in.definitions[key.identity]
-		if !ok || (profileID != "" && def.id != profileID) || (profileID == "" && !in.probesAutomatically(&def)) || report.kind != failureExpiredLogin || report.credentialsChanged {
+		if !ok || (profileID != "" && def.id != profileID) || report.kind != failureExpiredLogin || report.credentialsChanged {
 			continue
 		}
-		profile, ok := def.config.Profiles[def.id]
-		if !ok {
+		liveIdentity, _, ok := in.liveDefinition(def.id)
+		if !ok || liveIdentity != key.identity || (profileID == "" && !in.probesAutomatically(&def)) {
 			continue
 		}
-		observations = append(observations, observation{def.id, profile, report.credentialDigest, refusedObservation{key, report.source}})
+		profile := in.live.Profiles[def.id]
+		observed := observations[key.identity]
+		if observed == nil {
+			observed = &observation{id: def.id, profile: profile}
+			observations[key.identity] = observed
+		}
+		observed.refusals = append(observed.refusals, refusal{report.credentialDigest, refusedObservation{key, report.source}})
 	}
 	unlock()
-	for _, observed := range observations {
+	check := func(observed *observation) {
 		home, err := core.ExpandLocal(observed.profile.Home)
 		if err != nil {
 			home = observed.profile.Home
 		}
 		observed.profile.Home = home
-		current, ok := credentialDigest(observed.id, observed.profile)
-		if ok && (observed.digest == nil || current != *observed.digest) {
-			c.notifyCredentialsChanged(observed.id, &observed.refused)
+		current, ok := c.readCredential(observed.id, observed.profile)
+		if !ok {
+			return
+		}
+		for _, refusal := range observed.refusals {
+			if refusal.digest == nil || current != *refusal.digest {
+				c.notifyCredentialsChanged(observed.id, &refusal.observed)
+			}
+		}
+	}
+	for _, observed := range observations {
+		if profileID != "" {
+			check(observed)
+		} else {
+			go check(observed)
 		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1024,6 +1025,161 @@ func TestUnreadableCredentialsRecoverRefusedCachedChoices(t *testing.T) {
 		expectCalls(t, calls, 3, "readable token refreshes refused cached choices")
 		if e := credentialEntry(catalog, &config, id); e.kind != entryReady || !sameChoices(e.choices, TestChoices(id)) {
 			t.Fatalf("entry: %+v", e)
+		}
+	})
+}
+
+func TestCredentialReconciliationSkipsRetiredDefinition(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		oldHome, newHome := t.TempDir(), t.TempDir()
+		var watching atomic.Bool
+		var oldReads, newReads atomic.Int64
+		probe := func(string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				return core.ProfileConfig{}, DiscoveryLoginRefused{Err: errors.New("expired")}
+			}
+		}
+		catalog := withProbe(shutdown, probe)
+		catalog.readCredential = func(id string, profile core.HarnessProfile) ([32]byte, bool) {
+			if watching.Load() {
+				if profile.Home == oldHome {
+					oldReads.Add(1)
+				}
+				if profile.Home == newHome {
+					newReads.Add(1)
+				}
+			}
+			return credentialDigest(id, profile)
+		}
+		config := TestConfig([]ProfileCandidate{{ID: "parent", Kind: core.HarnessKindCodex}})
+		profile := config.Profiles["parent"]
+		profile.Home = oldHome
+		config.Profiles["parent"] = profile
+		catalog.SyncNow(context.Background(), &config)
+		synctest.Wait()
+		profile.Home = newHome
+		config.Profiles["parent"] = profile
+		catalog.SyncNow(context.Background(), &config)
+		synctest.Wait()
+		in, unlock := catalog.lock()
+		oldProfile := profile
+		oldProfile.Home = oldHome
+		_, retained := in.reportedFailures[newCacheKey(oldProfile.CapabilitiesKey("parent"), nil)]
+		unlock()
+		if !retained {
+			t.Fatal("fixture did not retain the old refusal")
+		}
+		watching.Store(true)
+		catalog.reconcileRefusedLogins("")
+		synctest.Wait()
+		if oldReads.Load() != 0 || newReads.Load() != 1 {
+			t.Fatalf("old reads=%d new reads=%d", oldReads.Load(), newReads.Load())
+		}
+	})
+}
+
+func TestCredentialReconciliationGroupsProfilesAndDoesNotBlockHomeWatch(t *testing.T) {
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		var active, changed atomic.Bool
+		var blockedReads, goodReads, healthyReads atomic.Int64
+		blockedStarted, release := make(chan struct{}, 1), make(chan struct{})
+		defer close(release)
+		goodProbes, healthyProbes := newCalls(), newCalls()
+		probe := func(id string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				switch id {
+				case "good":
+					if goodProbes.Add(1) == 1 {
+						return core.ProfileConfig{}, DiscoveryLoginRefused{Err: errors.New("expired")}
+					}
+				case "blocked":
+					return core.ProfileConfig{}, DiscoveryLoginRefused{Err: errors.New("expired")}
+				case "healthy":
+					healthyProbes.Add(1)
+				}
+				return TestChoices(id), nil
+			}
+		}
+		catalog := withProbe(shutdown, probe)
+		catalog.readCredential = func(id string, profile core.HarnessProfile) ([32]byte, bool) {
+			if !active.Load() {
+				return credentialDigest(id, profile)
+			}
+			if !changed.Load() {
+				if id == "good" {
+					goodReads.Add(1)
+				} else if id == "blocked" {
+					blockedReads.Add(1)
+				} else {
+					healthyReads.Add(1)
+				}
+				return credentialDigest(id, profile)
+			}
+			switch id {
+			case "blocked":
+				blockedReads.Add(1)
+				select {
+				case blockedStarted <- struct{}{}:
+				default:
+				}
+				<-release
+			case "good":
+				goodReads.Add(1)
+			case "healthy":
+				healthyReads.Add(1)
+			}
+			return [32]byte{1}, true
+		}
+		config := TestConfig([]ProfileCandidate{{ID: "blocked", Kind: core.HarnessKindCodex}, {ID: "good", Kind: core.HarnessKindCodex}, {ID: "healthy", Kind: core.HarnessKindCodex}})
+		for id, profile := range config.Profiles {
+			profile.Home = t.TempDir()
+			config.Profiles[id] = profile
+		}
+		catalog.SyncNow(context.Background(), &config)
+		synctest.Wait()
+		in, unlock := catalog.lock()
+		identity := config.Profiles["blocked"].CapabilitiesKey("blocked")
+		for _, model := range []string{"one", "two", "three"} {
+			failure := newAttemptError(DiscoveryLoginRefused{Err: errors.New("expired")}, nil)
+			in.reportProbe(newCacheKey(identity, &model), failure)
+		}
+		unlock()
+		if err := os.WriteFile(filepath.Join(config.Profiles["healthy"].Home, "config.toml"), []byte("model = 'new'\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		healthyBefore := healthyProbes.Load()
+		active.Store(true)
+		_, _ = catalog.UnrestrictedCapabilities(context.Background(), "good")
+		if goodReads.Load() != 1 || blockedReads.Load() != 0 || healthyReads.Load() != 0 {
+			t.Fatalf("named read checked unrelated profiles: good=%d blocked=%d healthy=%d", goodReads.Load(), blockedReads.Load(), healthyReads.Load())
+		}
+		goodReads.Store(0)
+		changed.Store(true)
+		finished := make(chan struct{})
+		go func() { catalog.watchHomes(); close(finished) }()
+		synctest.Wait()
+		select {
+		case <-blockedStarted:
+		default:
+			t.Fatal("blocked profile was not checked")
+		}
+		select {
+		case <-finished:
+		default:
+			t.Fatal("home watch waited for blocked credential store")
+		}
+		if got := blockedReads.Load(); got != 1 {
+			t.Fatalf("blocked profile read %d times, want once", got)
+		}
+		if got := goodReads.Load(); got != 1 {
+			t.Fatalf("good profile read %d times, want once", got)
+		}
+		if got := healthyReads.Load(); got != 0 {
+			t.Fatalf("healthy profile credential reads=%d", got)
+		}
+		expectCalls(t, goodProbes, 2, "unblocked profile recovered")
+		if healthyProbes.Load() <= healthyBefore {
+			t.Fatalf("healthy structural edit did not refresh: before=%d after=%d", healthyBefore, healthyProbes.Load())
 		}
 	})
 }
