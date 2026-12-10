@@ -99,10 +99,6 @@ func smStartActor(t *testing.T, target sessiontypes.RelaySessionTarget) *smActor
 }
 
 func smStartActorWithReconnect(t *testing.T, target sessiontypes.RelaySessionTarget, interval time.Duration) *smActorChannels {
-	return smStartActorWithFailureObserver(t, target, interval, nil)
-}
-
-func smStartActorWithFailureObserver(t *testing.T, target sessiontypes.RelaySessionTarget, interval time.Duration, onTickFailed func()) *smActorChannels {
 	t.Helper()
 	commandsTx, commandsRx := async.NewMpsc[ActorCommand](4)
 	releases := async.NewUnbounded[ReturnedConnection]()
@@ -117,7 +113,6 @@ func smStartActorWithFailureObserver(t *testing.T, target sessiontypes.RelaySess
 		defer close(done)
 		queue := NewActorCommandQueue(commandsRx, target.SessionID)
 		actor := newSessionActor(ctx, target, queue, releases, retirementRx, viewTx, updatesTx, recoveryRx)
-		actor.onTickFailed = onTickFailed
 		actor.reconnectInterval = interval
 		defer queue.Close()
 		defer updatesTx.Release()

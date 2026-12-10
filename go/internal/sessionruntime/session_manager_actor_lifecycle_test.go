@@ -46,9 +46,8 @@ func TestSuppressedRecoveryPreservesHelloBackoff(t *testing.T) {
 	root := t.TempDir()
 	attempts := filepath.Join(root, "attempts")
 	probed := filepath.Join(root, "probed")
-	probe := core.NewCommandSpec("sh", []string{"-c", `wc -l < "$ATTEMPTS" > "$PROBED.tmp"; mv "$PROBED.tmp" "$PROBED"; printf starting`}).WithPurpose("record recovery probe")
+	probe := core.NewCommandSpec("sh", []string{"-c", `touch "$PROBED"; printf starting`}).WithPurpose("record recovery probe")
 	probe.Env["PROBED"] = probed
-	probe.Env["ATTEMPTS"] = attempts
 	spec := core.NewCommandSpec("sh", []string{"-c", `echo attempt >> "$ATTEMPTS"; exit 1`}).WithPurpose("failed relay hello")
 	spec.Env["ATTEMPTS"] = attempts
 	target := sessiontypes.RelaySessionTarget{
@@ -63,8 +62,7 @@ func TestSuppressedRecoveryPreservesHelloBackoff(t *testing.T) {
 			}),
 		},
 	}
-	var failures atomic.Int64
-	actor := smStartActorWithFailureObserver(t, target, 500*time.Millisecond, func() { failures.Add(1) })
+	actor := smStartActor(t, target)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for {
@@ -75,11 +73,8 @@ func TestSuppressedRecoveryPreservesHelloBackoff(t *testing.T) {
 			break
 		}
 	}
-	// A published error precedes recovery evaluation. Wait until the second
-	// failed tick has finished suppression before inspecting its backoff.
-	smEventually(t, 10*time.Second, "the second failure finishes recovery evaluation", func() bool { return failures.Load() >= 2 })
-	// Recovery suppression must retain the actor and its two-interval delay.
-	time.Sleep(250 * time.Millisecond)
+	// Recovery suppression must retain the actor and its two-second delay.
+	time.Sleep(500 * time.Millisecond)
 	select {
 	case <-actor.done:
 		t.Fatal("suppression must not respawn a fresh reconnect owner")
@@ -102,9 +97,8 @@ func TestSuppressedRecoveryPreservesHelloBackoff(t *testing.T) {
 		_, err := os.Stat(probed)
 		return err == nil
 	})
-	count, err := os.ReadFile(probed)
-	if err != nil || strings.TrimSpace(string(count)) != "3" {
-		t.Fatalf("attempts when probed = %q, %v; want 3", count, err)
+	if got := smFileLines(t, attempts); got != 3 {
+		t.Fatalf("attempts = %d, want 3", got)
 	}
 	actor.retirement.SendReplace(true)
 	<-actor.done

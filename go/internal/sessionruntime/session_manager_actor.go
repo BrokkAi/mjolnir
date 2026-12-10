@@ -405,7 +405,6 @@ func (evAborted) isActorEvent()       {}
 // sessionActor is the state one session's actor owns. Only its goroutine
 // reads or writes any of it.
 type sessionActor struct {
-	onTickFailed      func()
 	reconnectInterval time.Duration
 	ctx               context.Context
 	target            sessiontypes.RelaySessionTarget
@@ -1286,11 +1285,7 @@ func (a *sessionActor) handleTick() (stop bool) {
 		a.tickSucceeded(tick)
 		return false
 	}
-	stop = a.tickFailed(tick.err)
-	if a.onTickFailed != nil {
-		a.onTickFailed()
-	}
-	return stop
+	return a.tickFailed(tick.err)
 }
 
 // tickSync is what one tick's sync produced.
