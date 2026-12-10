@@ -2336,10 +2336,14 @@ func (h HarnessProfile) ConfigureExecutionEnvironment(policy ExecutionPolicy, en
 // CodexProvider is the provider named in this profile's Codex configuration,
 // if any. Always nil for another harness, or when Codex uses its default.
 func (h HarnessProfile) CodexProvider() (*CodexProvider, error) {
+	return h.CodexProviderWithResolver(nil)
+}
+
+func (h HarnessProfile) CodexProviderWithResolver(resolver *CodexProviderResolver) (*CodexProvider, error) {
 	if h.Kind != HarnessKindCodex {
 		return nil, nil
 	}
-	return ReadCodexProvider(h.Home, h.CodexProfile)
+	return resolver.Resolve(h.Home, h.CodexProfile)
 }
 
 // ModelService is the service this profile's harness sends model requests
@@ -2388,7 +2392,9 @@ func (h HarnessProfile) DescribeCodexConfig() string {
 // provider that writes its key into its own `config.toml`; that file is
 // copied into the staged home, so the profile is just as set up as an
 // `env_key` one and needs no interactive login.
-func (h HarnessProfile) AuthScheme() AuthScheme {
+func (h HarnessProfile) AuthScheme() AuthScheme { return h.AuthSchemeWithResolver(nil) }
+
+func (h HarnessProfile) AuthSchemeWithResolver(resolver *CodexProviderResolver) AuthScheme {
 	if h.Kind.KeepsLoginsInDatabase() {
 		return AuthSchemeNativeLoginStore{}
 	}
@@ -2400,7 +2406,7 @@ func (h HarnessProfile) AuthScheme() AuthScheme {
 			return AuthSchemeAwsCredentialChain{}
 		}
 	}
-	provider, err := h.CodexProvider()
+	provider, err := h.CodexProviderWithResolver(resolver)
 	// An unreadable or malformed home is reported where it is read
 	// (EnsureReady, staging, doctor), not silently here.
 	if err != nil || provider == nil {
@@ -2465,8 +2471,10 @@ func (h HarnessProfile) codexProviderAPIKeyFrom(provider CodexProvider) (string,
 // whether the key lives in the profile environment or inline in that file. A
 // login kept in the harness's database (AuthSchemeNativeLoginStore) has no
 // such file in the profile home; this names where a staged home carries it.
-func (h HarnessProfile) AuthenticationMarker() string {
-	switch h.AuthScheme().(type) {
+func (h HarnessProfile) AuthenticationMarker() string { return h.AuthenticationMarkerWithResolver(nil) }
+
+func (h HarnessProfile) AuthenticationMarkerWithResolver(resolver *CodexProviderResolver) string {
+	switch h.AuthSchemeWithResolver(resolver).(type) {
 	case AuthSchemeApiKey:
 		// A harness that reads its key from its environment keeps no file
 		// that proves it; its kind's marker names where one would be.
@@ -2479,7 +2487,7 @@ func (h HarnessProfile) AuthenticationMarker() string {
 	case AuthSchemeNativeLogin, AuthSchemeNativeLoginStore:
 		return HarnessAuthenticationMarker(h.Kind, h.Home)
 	}
-	panic(fmt.Sprintf("unclassified auth scheme %T", h.AuthScheme()))
+	panic(fmt.Sprintf("unclassified auth scheme %T", h.AuthSchemeWithResolver(resolver)))
 }
 
 // CredentialFreshness: see CredentialFreshness. An API key does not expire or
@@ -3184,8 +3192,12 @@ func (h HarnessProfile) CodexLogin() (CodexLogin, bool) {
 // the worker adds the target's own login environment later and has to remove
 // them from that too.
 func (h HarnessProfile) ExcludeHarnessEnvironment(environment map[string]string) []string {
+	return h.ExcludeHarnessEnvironmentWithResolver(environment, nil)
+}
+
+func (h HarnessProfile) ExcludeHarnessEnvironmentWithResolver(environment map[string]string, resolver *CodexProviderResolver) []string {
 	builtInWithoutOpenAIAuth := false
-	if provider, err := h.CodexProvider(); err == nil && provider != nil {
+	if provider, err := h.CodexProviderWithResolver(resolver); err == nil && provider != nil {
 		if builtIn, ok := provider.BuiltIn(); ok && !builtIn.UsesCodexLogin() {
 			builtInWithoutOpenAIAuth = true
 		}

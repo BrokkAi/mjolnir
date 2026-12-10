@@ -19,9 +19,11 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"unicode"
 )
@@ -1130,6 +1132,145 @@ func ReadCanonicalState(canonicalRoot string) (CanonicalMemory, error) {
 			continue
 		}
 		return state, err
+	}
+}
+
+// CanonicalMemoryMetaCache belongs to one synchronization caller. It is safe
+// to share with a cancelled read that is still finishing.
+type CanonicalMemoryMetaCache struct {
+	mu            sync.Mutex
+	path, session string
+	info          os.FileInfo
+	ctime         any
+	version       TreeVersion
+	absorbed      *string
+}
+
+// memoryChangeTime returns a comparable change timestamp when the platform
+// exposes one. Without it, an in-place edit with restored mtime is ambiguous.
+func memoryChangeTime(info os.FileInfo) (any, bool) {
+	v := reflect.ValueOf(info.Sys())
+	if !v.IsValid() {
+		return nil, false
+	}
+	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return nil, false
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return nil, false
+	}
+	for _, name := range []string{"Ctim", "Ctimespec"} {
+		f := v.FieldByName(name)
+		if f.IsValid() && f.CanInterface() && f.Type().Comparable() {
+			return f.Interface(), true
+		}
+	}
+	return nil, false
+}
+
+func memoryChangeTimeSafe(info os.FileInfo) (any, bool) {
+	if info == nil {
+		return nil, false
+	}
+	return memoryChangeTime(info)
+}
+
+// ReadCanonicalMemoryMeta preserves the full reader's validation on a cache
+// miss. Unchanged files avoid reading and decoding the canonical tree.
+func ReadCanonicalMemoryMeta(canonicalRoot, sessionID string, cache *CanonicalMemoryMetaCache) (TreeVersion, *string, error) {
+	if cache == nil {
+		cache = &CanonicalMemoryMetaCache{}
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	for {
+		root, err := ResolveCanonicalRoot(canonicalRoot)
+		if err != nil {
+			return "", nil, err
+		}
+		lock, err := lockCanonical(root)
+		if err != nil {
+			return "", nil, err
+		}
+		version, absorbed, retry, err := func() (TreeVersion, *string, bool, error) {
+			defer lock.release()
+			again, err := ResolveCanonicalRoot(canonicalRoot)
+			if err != nil {
+				return "", nil, false, err
+			}
+			if !PathEqual(again, root) {
+				return "", nil, true, nil
+			}
+			path, err := canonicalFile(root)
+			if err != nil {
+				return "", nil, false, err
+			}
+			parent, ok := memoryPathParent(path)
+			if !ok {
+				return "", nil, false, errors.New("canonical file has no parent")
+			}
+			pending, err := projectMemoryTryExists(filepath.Join(parent, ".memory-migration-pending"))
+			if err != nil {
+				return "", nil, false, err
+			}
+			if pending {
+				exists, err := projectMemoryTryExists(root)
+				if err != nil {
+					return "", nil, false, err
+				}
+				if exists {
+					return "", nil, false, fmt.Errorf("both project memory and a pending migration exist in %s", parent)
+				}
+			}
+			info, statErr := os.Stat(path)
+			if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+				return "", nil, false, statErr
+			}
+			if statErr == nil {
+				ct, usable := memoryChangeTime(info)
+				if !pending && usable && cache.info != nil && cache.path == path && cache.session == sessionID && os.SameFile(cache.info, info) && cache.info.Size() == info.Size() && cache.info.ModTime().Equal(info.ModTime()) && cache.ctime == ct {
+					var value *string
+					if cache.absorbed != nil {
+						v := *cache.absorbed
+						value = &v
+					}
+					return cache.version, value, false, nil
+				}
+			}
+			state, err := loadCanonicalLocked(root)
+			if err != nil {
+				return "", nil, false, err
+			}
+			var value *string
+			if v, ok := state.Absorbed[sessionID]; ok {
+				value = &v
+			}
+			// Stat after migration or reading. Locking serializes canonical writers.
+			after, err := os.Stat(path)
+			oldCT, oldOK := memoryChangeTimeSafe(info)
+			if err == nil && statErr == nil {
+				if ct, ok := memoryChangeTime(after); ok && oldOK && ct == oldCT && os.SameFile(info, after) && info.Size() == after.Size() && info.ModTime().Equal(after.ModTime()) {
+					cache.path, cache.session, cache.info, cache.ctime, cache.version = path, sessionID, after, ct, state.Version
+					cache.absorbed = nil
+					if value != nil {
+						v := *value
+						cache.absorbed = &v
+					}
+				} else {
+					cache.info = nil
+				}
+			} else {
+				cache.info = nil
+			}
+			return state.Version, value, false, nil
+		}()
+		if retry {
+			continue
+		}
+		return version, absorbed, err
 	}
 }
 

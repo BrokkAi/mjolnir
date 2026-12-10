@@ -230,6 +230,7 @@ func (p *pollableWorkerInputs) controller() controller.Controller {
 }
 
 func (p *pollableWorkerInputs) prepare() []sessiontypes.RelaySessionTarget {
+	resolver := core.NewCodexProviderResolver()
 	ctrl := p.controller()
 	var targets []sessiontypes.RelaySessionTarget
 	for _, id := range p.ids {
@@ -239,7 +240,7 @@ func (p *pollableWorkerInputs) prepare() []sessiontypes.RelaySessionTarget {
 			copied := *operation
 			move = &copied
 		}
-		if target, ok := workerPollTarget(&ctrl, session, async.Result[*core.MoveOperation]{Value: move}); ok {
+		if target, ok := workerPollTargetWithResolver(&ctrl, session, async.Result[*core.MoveOperation]{Value: move}, resolver); ok {
 			targets = append(targets, target)
 		}
 	}

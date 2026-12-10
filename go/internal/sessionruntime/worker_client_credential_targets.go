@@ -63,8 +63,9 @@ func StagedCredentialSessionsWithCache(ctx context.Context, config *core.Config,
 		}
 	}
 	staged := StagedCredentialSessions{}
+	resolver := core.NewCodexProviderResolver()
 	for _, session := range local {
-		if ownership, known := workerlaunch.ProbeStagedHomeOnTarget(session, config, core.ProcessExecutor{}); known && ownership.OwnsHome() {
+		if ownership, known := workerlaunch.ProbeStagedHomeOnTargetWithResolver(session, config, core.ProcessExecutor{}, resolver); known && ownership.OwnsHome() {
 			staged[session.ID] = ownership
 		}
 	}
@@ -106,6 +107,7 @@ func StagedCredentialSessionsWithCache(ctx context.Context, config *core.Config,
 
 func CredentialSyncTargetsFromSources(config *core.Config, state *core.StateState, schemes map[string]bool, staged StagedCredentialSessions) []core.CredentialSyncTarget {
 	targets := []core.CredentialSyncTarget{}
+	resolver := core.NewCodexProviderResolver()
 	for session := range state.Sessions.Values() {
 		ownership, ok := staged[session.ID]
 		if !ok || !ownership.OwnsHome() {
@@ -129,7 +131,7 @@ func CredentialSyncTargetsFromSources(config *core.Config, state *core.StateStat
 		if !ok {
 			continue
 		}
-		skipsLogin = syncSkipsLoginFile(&profile, session, skipsLogin, ownership)
+		skipsLogin = syncSkipsLoginFileWithResolver(&profile, session, skipsLogin, ownership, resolver)
 		if session.Target == nil {
 			continue
 		}
@@ -160,7 +162,11 @@ func CredentialSyncTargetsFromSources(config *core.Config, state *core.StateStat
 // skipped. An SSH host-bare target cannot be read from here, so the remote
 // probe's answer (ownership) is the observation.
 func syncSkipsLoginFile(profile *core.HarnessProfile, session *core.SessionRecord, schemeSkips bool, ownership workerlaunch.StagedProfileOwnership) bool {
-	owning := workerlaunch.ProfileLoginFile(profile)
+	return syncSkipsLoginFileWithResolver(profile, session, schemeSkips, ownership, nil)
+}
+
+func syncSkipsLoginFileWithResolver(profile *core.HarnessProfile, session *core.SessionRecord, schemeSkips bool, ownership workerlaunch.StagedProfileOwnership, resolver *core.CodexProviderResolver) bool {
+	owning := workerlaunch.ProfileLoginFileWithResolver(profile, resolver)
 	var observation core.LinkObservation
 	if _, local := session.Target.(core.TargetLocatorLocalBare); local {
 		observation = workerlaunch.ObserveLocalStagedLogin(session, profile.Kind)

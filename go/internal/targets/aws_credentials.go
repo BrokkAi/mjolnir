@@ -124,7 +124,11 @@ func (w CredentialsWithheld) WhyARoleCannotApply() string {
 // CredentialsWithheldFor is why a session on this profile and host does not
 // receive AWS credentials; false means it does (Rust: credentials_withheld).
 func CredentialsWithheldFor(profile *core.HarnessProfile, host SessionHost, targetEnvironment map[string]string) (CredentialsWithheld, bool) {
-	if !IsBedrock(profile) {
+	return CredentialsWithheldForWithResolver(profile, host, targetEnvironment, nil)
+}
+
+func CredentialsWithheldForWithResolver(profile *core.HarnessProfile, host SessionHost, targetEnvironment map[string]string, resolver *core.CodexProviderResolver) (CredentialsWithheld, bool) {
+	if !isBedrockWithResolver(profile, resolver) {
 		return CredentialsWithheldNotBedrock, true
 	}
 	switch host {
@@ -152,10 +156,14 @@ func CredentialsWithheldFor(profile *core.HarnessProfile, host SessionHost, targ
 // minted, never whether a configured role withdraws the ones a session
 // holds.
 func IsBedrock(profile *core.HarnessProfile) bool {
-	if _, chain := profile.AuthScheme().(core.AuthSchemeAwsCredentialChain); chain {
+	return isBedrockWithResolver(profile, nil)
+}
+
+func isBedrockWithResolver(profile *core.HarnessProfile, resolver *core.CodexProviderResolver) bool {
+	if _, chain := profile.AuthSchemeWithResolver(resolver).(core.AuthSchemeAwsCredentialChain); chain {
 		return true
 	}
-	_, unreadable := unreadableProvider(profile)
+	_, unreadable := unreadableProviderWithResolver(profile, resolver)
 	return unreadable
 }
 
@@ -165,10 +173,14 @@ func IsBedrock(profile *core.HarnessProfile) bool {
 // A fresh launch reports the selection error, and legacy sync keeps the
 // session managed for withdrawal.
 func unreadableProvider(profile *core.HarnessProfile) (string, bool) {
+	return unreadableProviderWithResolver(profile, nil)
+}
+
+func unreadableProviderWithResolver(profile *core.HarnessProfile, resolver *core.CodexProviderResolver) (string, bool) {
 	if profile.AWS == nil || profile.Kind != core.HarnessKindCodex {
 		return "", false
 	}
-	if _, err := profile.CodexProvider(); err != nil {
+	if _, err := profile.CodexProviderWithResolver(resolver); err != nil {
 		return err.Error(), true
 	}
 	return "", false
@@ -194,7 +206,11 @@ func UnusedRoleNotice(profileID string, profile *core.HarnessProfile, host Sessi
 // Source is the AWS credential source for a session; nil when explicit
 // target credentials or an EC2 instance role stay target-owned.
 func Source(profile *core.HarnessProfile, backend *core.TargetsTargetLocator, targetEnvironment map[string]string) (*core.AwsCredentialSource, error) {
-	if !ReceivesSyncedCredentials(profile, SessionHostFromTargetLocator(backend), targetEnvironment) {
+	return sourceWithResolver(profile, backend, targetEnvironment, nil)
+}
+
+func sourceWithResolver(profile *core.HarnessProfile, backend *core.TargetsTargetLocator, targetEnvironment map[string]string, resolver *core.CodexProviderResolver) (*core.AwsCredentialSource, error) {
+	if _, withheld := CredentialsWithheldForWithResolver(profile, SessionHostFromTargetLocator(backend), targetEnvironment, resolver); withheld {
 		return nil, nil
 	}
 	source, err := SelectedSource(profile)
@@ -207,8 +223,12 @@ func Source(profile *core.HarnessProfile, backend *core.TargetsTargetLocator, ta
 // SourceForStagedProfile rebuilds a launch using the AWS profile already
 // installed on the worker.
 func SourceForStagedProfile(profile *core.HarnessProfile, backend *core.TargetsTargetLocator, targetEnvironment map[string]string, stagedAwsProfile *string) (*core.AwsCredentialSource, error) {
+	return SourceForStagedProfileWithResolver(profile, backend, targetEnvironment, stagedAwsProfile, nil)
+}
+
+func SourceForStagedProfileWithResolver(profile *core.HarnessProfile, backend *core.TargetsTargetLocator, targetEnvironment map[string]string, stagedAwsProfile *string, resolver *core.CodexProviderResolver) (*core.AwsCredentialSource, error) {
 	if stagedAwsProfile == nil {
-		return Source(profile, backend, targetEnvironment)
+		return sourceWithResolver(profile, backend, targetEnvironment, resolver)
 	}
 	if SessionHostFromTargetLocator(backend) != SessionHostIsolated {
 		return nil, nil
