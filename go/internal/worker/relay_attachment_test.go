@@ -59,7 +59,7 @@ func TestPhotoQueueSurvivesRestartAndArchiveTransfer(t *testing.T) {
 		prompt = append(prompt, attachmentStableBlock(t, block))
 	}
 	command := core.RelayCommandPrompt{Prompt: prompt}
-	relay, err := DurableRelayOpen(source, session, "1.0.0")
+	relay, err := openRelay(t, source, session, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestPhotoQueueSurvivesRestartAndArchiveTransfer(t *testing.T) {
 		t.Fatalf("relay state holds %d bytes; attachments must stay out of it", info.Size())
 	}
 	relay.Shutdown()
-	relay, err = DurableRelayOpen(source, session, "1.0.0")
+	relay, err = openRelay(t, source, session, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestPhotoQueueSurvivesRestartAndArchiveTransfer(t *testing.T) {
 		}
 	}
 	missing := t.TempDir()
-	relay, err = DurableRelayOpen(missing, session, "1.0.0")
+	relay, err = openRelay(t, missing, session, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
