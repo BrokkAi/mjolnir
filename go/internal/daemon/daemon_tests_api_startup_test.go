@@ -1007,6 +1007,7 @@ func TestStartupConfigurationWithALostAcknowledgementSettlesFromTheWorkerResult(
 // A previous daemon could persist a rejection before the worker settled its
 // initial input. Recovery must use the worker's durable terminal state.
 func TestSeededStartupRejectingRecoversFromWorkerState(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	if !startupPromptTestStore(t) {
 		return
 	}
