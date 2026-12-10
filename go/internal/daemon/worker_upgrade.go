@@ -293,7 +293,7 @@ func runWorkerUpgradeAttempt(sessionManager sessionruntime.SessionManagerControl
 	taskCancelled := upgrade.Cancellation()
 	observedUpdatedAt := observation.Session.UpdatedAt
 	work, admission, joinErr := core.RecoveryRunBlocking(upgrade, context.Background(), func(cancelled *core.RecoveryAttempt) attemptWork {
-		session, err := store.CurrentBackgroundSession(&observation.Session)
+		session, err := store.CurrentBackgroundSession(&observation.Session, observation.Unverified)
 		if err != nil {
 			return attemptWork{err: fmt.Errorf("read current upgrade placement: %s", alternateText(err))}
 		}
@@ -469,14 +469,9 @@ type policyState struct {
 // Whether an upgrade attempt should start for this observation.
 func (p *policyState) due(observation *WorkerUpgradeObservation, now time.Time) bool {
 	// Killing a worker mid-turn destroys the turn, and a session that is
-	// shutting down or already stopped has no worker worth replacing. A
-	// worker whose events failed verification can sit under a Disconnected
-	// record: that failed attachment is what keeps the session from
-	// reaching Running, and the swap's own idle reservation on the worker
-	// still decides.
-	live := observation.Session.State == core.SessionStateRunning ||
-		(observation.Unverified && observation.Session.State == core.SessionStateDisconnected)
-	if !observation.Quiet || !live {
+	// shutting down or already stopped has no worker worth replacing. The
+	// swap's own idle reservation on the worker still decides.
+	if !observation.Quiet || !observation.Session.State.AdmitsWorkerUpgrade(observation.Unverified) {
 		return false
 	}
 	if p.workerIsKnownCurrent(observation.WorkerBuild) {
