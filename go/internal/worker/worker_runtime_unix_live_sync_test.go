@@ -555,11 +555,12 @@ func TestStalledLiveSyncCaptureIsStoppedWhenTheConnectionEnds(t *testing.T) {
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
 	stall, fail, ready := filepath.Join(temp, "stall"), filepath.Join(temp, "fail"), filepath.Join(temp, "ready")
 	pidFile, childFile := filepath.Join(temp, "pid"), filepath.Join(temp, "child-pid")
+	indexFilePathFile := filepath.Join(temp, "index-file")
 	originalPath := os.Getenv("PATH")
 	// The resolved Git may itself be a wrapper that looks up Git on PATH.
 	// The stall is inside `git stash create`, holding the lock Git takes on
 	// the capture's private index, as a real Git does while writing it.
-	script := fmt.Sprintf("#!/bin/sh\nif [ -e %s ]; then\n case \" $* \" in *\" stash create \"*)\n  : > \"$GIT_INDEX_FILE.lock\"\n  echo $$ > %s\n  sleep 600 &\n  echo $! > %s\n  : > %s\n  wait;;\n esac\nfi\nif [ -e %s ]; then exit 1; fi\nPATH=%s; export PATH\nexec %s \"$@\"\n", quote(stall), quote(pidFile), quote(childFile), quote(ready), quote(fail), quote(originalPath), quote(realGit))
+	script := fmt.Sprintf("#!/bin/sh\nif [ -e %s ]; then\n case \" $* \" in *\" stash create \"*)\n  echo \"$GIT_INDEX_FILE\" > %s\n  : > \"$GIT_INDEX_FILE.lock\"\n  : > \"$GIT_INDEX_FILE.stash.12345\"\n  : > \"$GIT_INDEX_FILE.stash.12345.lock\"\n  echo $$ > %s\n  sleep 600 &\n  echo $! > %s\n  : > %s\n  wait;;\n esac\nfi\nif [ -e %s ]; then exit 1; fi\nPATH=%s; export PATH\nexec %s \"$@\"\n", quote(stall), quote(indexFilePathFile), quote(pidFile), quote(childFile), quote(ready), quote(fail), quote(originalPath), quote(realGit))
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -593,6 +594,14 @@ func TestStalledLiveSyncCaptureIsStoppedWhenTheConnectionEnds(t *testing.T) {
 	a, _, taskA := connect()
 	runtimeUnixSend(t, a, "stall", core.RelayRequestPrepareSync{Known: []core.KnownFile{}, Repositories: []core.SyncRepository{repository}})
 	wait("git ready", func() bool { _, err := os.Stat(ready); return err == nil })
+	indexFileData, err := os.ReadFile(indexFilePathFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexFile := strings.TrimSpace(string(indexFileData))
+	if indexFile == "" {
+		t.Fatal("the Git stub did not record GIT_INDEX_FILE")
+	}
 	pids := []int{}
 	for _, file := range []string{pidFile, childFile} {
 		data, err := os.ReadFile(file)
@@ -621,6 +630,12 @@ func TestStalledLiveSyncCaptureIsStoppedWhenTheConnectionEnds(t *testing.T) {
 		pids[i] = 0
 	}
 	empty()
+	if _, err := os.Stat(indexFile); !os.IsNotExist(err) {
+		t.Fatalf("the cancelled capture left private index %s (%v)", indexFile, err)
+	}
+	if sidecars, err := filepath.Glob(indexFile + ".*"); err != nil || len(sidecars) != 0 {
+		t.Fatalf("the cancelled capture left private index sidecars %v (%v)", sidecars, err)
+	}
 	if locks, err := filepath.Glob(filepath.Join(repo, ".git", ".tmp*")); err != nil || len(locks) != 0 {
 		t.Fatalf("the cancelled capture left %v in the Git directory (%v)", locks, err)
 	}

@@ -1823,13 +1823,22 @@ type snapshotTempFile struct {
 	path string
 }
 
-// remove removes the index and the lock Git writes beside it. Git removes
-// that lock itself unless it is killed, as a cancelled capture's process
-// group is; the runner has reaped that group before the guard runs, and no
+// remove removes the index and sidecars Git writes beside it. Git normally
+// removes them itself, but a cancelled capture can be killed while writing
+// one; the runner has reaped that process group before the guard runs, and no
 // other process uses this private index.
 func (t snapshotTempFile) remove() {
 	os.Remove(t.path)
-	os.Remove(t.path + ".lock")
+	entries, err := os.ReadDir(filepath.Dir(t.path))
+	if err != nil {
+		return
+	}
+	prefix := filepath.Base(t.path) + "."
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), prefix) {
+			os.Remove(filepath.Join(filepath.Dir(t.path), entry.Name()))
+		}
+	}
 }
 
 // privateIndex is a private index beside the real one, which preserves
