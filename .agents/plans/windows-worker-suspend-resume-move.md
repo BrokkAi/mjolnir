@@ -165,6 +165,8 @@ Live tests use only the isolated instance and scratch directories under `%TEMP%`
 
 ## Artifacts and Notes
 
+- POSIX raw-record cleanup: missing directory and any failed Git probe (including not a repository) return success; an absent record returns success; a present record is removed. The POSIX script's final `rmdir ... || true` also masks an `rm` failure. Windows deliberately reports deletion failures, as requested in review, instead of masking them; a non-empty session directory is retained. Native scratch tests passed: missing directory, not a repository, absent record, present record and other Git failure exit 0; a record held without FILE_SHARE_DELETE exits 1.
+
 - Windows raw launch cleanup: PowerShell resolves Git common directory on the target and uses verbatim Windows paths and .NET to remove the session launch record; a 270-character record path passed the native scratch check.
 
 - Native minastirith: `TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles`, `TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging`, `TestLiveSyncSqlitePageDeltaReconstructsALiveWalSnapshot`, and `TestLiveSyncLargeAppendReadsOnlyTailAndNewBytes` passed.

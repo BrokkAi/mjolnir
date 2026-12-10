@@ -24,7 +24,7 @@ func TestWindowsRawLaunchCleanupUsesVerbatimPaths(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, fragment := range []string{core.WindowsVerbatimPathPowerShell, "[IO.File]::Delete", "$common=V $common", path} {
+		for _, fragment := range []string{core.WindowsVerbatimPathPowerShell, "[IO.File]::Delete", "$common=V $common", "catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }", "if ($gitStatus -ne 0) { exit 0 }", path} {
 			if !strings.Contains(script, fragment) {
 				t.Fatalf("cleanup lacks %q", fragment)
 			}
