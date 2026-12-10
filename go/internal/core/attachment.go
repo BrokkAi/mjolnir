@@ -6,11 +6,13 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -739,6 +741,14 @@ func (s *AttachmentStore) MaterializeFile(reference *FileAttachmentRef) (string,
 // already live in canonical history. Unfinished temporary files are never
 // exported.
 func (s *AttachmentStore) ArchiveArtifacts() ([]NativeArtifact, error) {
+	return s.ArchiveArtifactsContext(context.Background(), nil)
+}
+
+// ArchiveArtifactsContext reports bytes read and stops promptly on cancellation.
+func (s *AttachmentStore) ArchiveArtifactsContext(ctx context.Context, progress func()) ([]NativeArtifact, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	artifacts := []NativeArtifact{}
 	entries, err := os.ReadDir(s.root)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -748,7 +758,16 @@ func (s *AttachmentStore) ArchiveArtifacts() ([]NativeArtifact, error) {
 		return nil, err
 	}
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		digest := entry.Name()
+		if progress != nil {
+			progress()
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if !attachmentIsDigest(digest) {
 			continue
 		}
@@ -762,16 +781,46 @@ func (s *AttachmentStore) ArchiveArtifacts() ([]NativeArtifact, error) {
 		if info.Size() > MaxFileBytes {
 			return nil, errors.New("attachment exceeds file budget")
 		}
-		data, err := os.ReadFile(filepath.Join(s.root, digest))
+		file, err := os.Open(filepath.Join(s.root, digest))
 		if err != nil {
 			return nil, err
 		}
-		if LowerHex(attachmentDigest(data)) != digest {
+		var data bytes.Buffer
+		hash := sha256.New()
+		buf := make([]byte, 64*1024)
+		for {
+			if err = ctx.Err(); err != nil {
+				break
+			}
+			var n int
+			n, err = file.Read(buf)
+			if n > 0 {
+				_, _ = data.Write(buf[:n])
+				_, _ = hash.Write(buf[:n])
+				if progress != nil {
+					progress()
+				}
+			}
+			if err != nil {
+				break
+			}
+		}
+		closeErr := file.Close()
+		if err != io.EOF {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if closeErr != nil {
+			return nil, closeErr
+		}
+		if LowerHex(hash.Sum(nil)) != digest {
 			return nil, errors.New("corrupt attachment in checkpoint")
 		}
 		artifacts = append(artifacts, NativeArtifact{
 			RelativePath: filepath.Join(ArchiveAttachmentDir, digest),
-			Data:         NativeArtifactDataBytes(data),
+			Data:         NativeArtifactDataBytes(data.Bytes()),
 			Mode:         0o600,
 		})
 	}

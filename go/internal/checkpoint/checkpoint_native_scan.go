@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"math"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -1120,7 +1121,7 @@ func sqliteNativeDatabaseSnapshotFile(harness core.HarnessKind, path string, sta
 // step; see sqliteCopyIntoContext.
 func sqliteNativeDatabaseSnapshotFileContext(ctx context.Context, progress func(), harness core.HarnessKind, path string, staging *string) (*os.File, error) {
 	if harness == core.HarnessKindOpenCode {
-		return sqliteSnapshotFileInContext(ctx, progress, path, "OpenCode", staging, func(copy *sql.Conn) error {
+		snapshot, err := sqliteSnapshotFileInContext(ctx, progress, path, "OpenCode", staging, func(copy *sql.Conn) error {
 			for _, table := range opencodeLoginTables {
 				var exists bool
 				if err := copy.QueryRowContext(ctx,
@@ -1134,11 +1135,23 @@ func sqliteNativeDatabaseSnapshotFileContext(ctx context.Context, progress func(
 					}
 				}
 			}
-			// VACUUM rebuilds the file, so no freed page keeps a deleted
-			// login.
-			_, err := copy.ExecContext(ctx, "VACUUM;")
-			return err
+			return nil
 		})
+		if err != nil {
+			return nil, err
+		}
+		defer removeSqliteSnapshotFile(snapshot)
+		// VACUUM INTO exposes SQLite's actual output writes for activity
+		// tracking and leaves no freed pages containing deleted credentials.
+		vacuumed, err := os.CreateTemp(filepath.Dir(snapshot.Name()), "vacuum-*")
+		if err != nil {
+			return nil, err
+		}
+		if err := vacuumOpenCodeSnapshot(ctx, progress, snapshot.Name(), vacuumed.Name()); err != nil {
+			removeSqliteSnapshotFile(vacuumed)
+			return nil, err
+		}
+		return vacuumed, nil
 	}
 	return sqliteSnapshotFileInContext(ctx, progress, path, harness.DisplayName(), staging, func(*sql.Conn) error { return nil })
 }
@@ -1194,6 +1207,67 @@ func sqliteSnapshotFileInContext(ctx context.Context, progress func(), path stri
 func removeSqliteSnapshotFile(snapshot *os.File) {
 	snapshot.Close()
 	os.Remove(snapshot.Name())
+}
+
+// sqliteObserveWrites reports only changed SQLite output files. The driver's
+// own progress handler belongs to its context cancellation implementation.
+func sqliteObserveWrites(progress func(), paths []string, work func() error) error {
+	if progress == nil {
+		return work()
+	}
+	type stamp struct {
+		size     int64
+		modified time.Time
+		exists   bool
+	}
+	previous := make([]stamp, len(paths))
+	sample := func(report bool) {
+		for i, path := range paths {
+			info, err := os.Stat(path)
+			if err != nil {
+				continue
+			}
+			next := stamp{info.Size(), info.ModTime(), true}
+			if report && next != previous[i] {
+				progress()
+			}
+			previous[i] = next
+		}
+	}
+	sample(false)
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				sample(true)
+			case <-stop:
+				sample(true)
+				return
+			}
+		}
+	}()
+	defer func() { close(stop); <-done }()
+	return work()
+}
+
+func vacuumOpenCodeSnapshot(ctx context.Context, progress func(), source, destination string) error {
+	db, err := sql.Open("sqlite", core.SQLiteFileURI(source, ""))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return sqliteObserveWrites(progress, []string{destination}, func() error {
+		_, err := db.ExecContext(ctx, "VACUUM INTO ?", destination)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	})
 }
 
 // sqliteBusy and sqliteLocked are SQLite's primary result codes for a
@@ -1349,7 +1423,7 @@ func sqliteCopyIntoContext(ctx context.Context, progress func(), source string, 
 		return err
 	}
 	defer copyConn.Close()
-	if err := edit(copyConn); err != nil {
+	if err := sqliteObserveWrites(progress, []string{destination, destination + "-journal", destination + "-wal"}, func() error { return edit(copyConn) }); err != nil {
 		return err
 	}
 	// A copy in WAL mode keeps its pages in a log until a checkpoint moves

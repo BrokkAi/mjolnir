@@ -1650,7 +1650,7 @@ func CollectCheckpointSupplementalArtifactsContext(ctx context.Context, progress
 		return nil, CheckpointReportOmissions{}, err
 	}
 	attachments := core.AttachmentStoreWorker(relayRoot)
-	artifacts, err := attachments.ArchiveArtifacts()
+	artifacts, err := attachments.ArchiveArtifactsContext(ctx, progress)
 	if err != nil {
 		return nil, CheckpointReportOmissions{}, err
 	}

@@ -5,11 +5,14 @@ package checkpoint
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"database/sql"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/klauspost/compress/zstd"
@@ -342,5 +345,62 @@ func TestSqliteCopyHoldsOneSnapshotWhileAnotherConnectionWrites(t *testing.T) {
 	}
 	if count != 640 {
 		t.Fatalf("copy has %d rows, want the 640 of its snapshot", count)
+	}
+}
+
+func TestLiveSyncAttachmentArchiveProgressAndCancellation(t *testing.T) {
+	root := t.TempDir()
+	store := core.AttachmentStoreWorker(root)
+	data := bytes.Repeat([]byte("attachment-data"), 150000)
+	ref, err := core.NewFileAttachmentRef(data, "sample.txt", "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.InstallFile(&ref, data); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	artifacts, _, err := CollectCheckpointSupplementalArtifactsContext(context.Background(), func() { calls++ }, root, t.TempDir(), t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(artifacts) != 1 || calls < 2 {
+		t.Fatalf("artifacts=%d progress=%d", len(artifacts), calls)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	calls = 0
+	_, _, err = CollectCheckpointSupplementalArtifactsContext(ctx, func() {
+		calls++
+		if calls == 2 {
+			cancel()
+		}
+	}, root, t.TempDir(), t.TempDir(), nil)
+	if !errors.Is(err, context.Canceled) || calls != 2 {
+		t.Fatalf("cancellation: %v, progress %d", err, calls)
+	}
+}
+
+func TestLiveSyncOpenCodeVacuumProgressAndCancellation(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source.db")
+	db := openTestDatabase(t, source)
+	execTestDatabase(t, db, "CREATE TABLE session (data BLOB); WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 128) INSERT INTO session SELECT zeroblob(1048576) FROM n")
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "vacuum.db")
+	var calls atomic.Int32
+	if err := vacuumOpenCodeSnapshot(context.Background(), func() { calls.Add(1) }, source, target); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() == 0 {
+		t.Fatal("vacuum reported no output progress")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls.Store(0)
+	err := vacuumOpenCodeSnapshot(ctx, func() { calls.Add(1); cancel() }, source, filepath.Join(dir, "cancelled.db"))
+	if !errors.Is(err, context.Canceled) || calls.Load() == 0 {
+		t.Fatalf("vacuum cancellation: %v, progress %d", err, calls.Load())
 	}
 }
