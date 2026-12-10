@@ -131,6 +131,9 @@ func (d *DashboardState) TakeWizardReturn() (DashboardAction, bool) {
 	}
 	back := *d.wizardReturn
 	d.wizardReturn = nil
+	// Only while the wizard is opened again, below (loneTarget).
+	d.reopeningWizard = true
+	defer func() { d.reopeningWizard = false }()
 	switch {
 	case !back.resume:
 		// Go mode's wizard is the same one with the recipe's choices.
@@ -138,11 +141,21 @@ func (d *DashboardState) TakeWizardReturn() (DashboardAction, bool) {
 	case back.source == ResumeSourceArchive:
 		return d.beginArchiveRestore(back.sessionID, back.title, back.profileID, back.targetID), true
 	case back.moving:
+		// Asked as the Move command asks: the session may have stopped or
+		// started another operation while Settings was open.
 		record := d.SessionRecord(back.sessionID)
-		if record == nil {
+		switch availability := lifecycleOfferFor(d, back.sessionID, moveSessionOffer).(type) {
+		case AvailabilityReady:
+			if record != nil {
+				return d.beginMoveOf(*record), true
+			}
+		case AvailabilityBlocked:
+			d.SetNotice("Move is unavailable now: " + availability.Reason + ".")
 			return DashboardActionNone{}, true
+		case AvailabilityHidden:
 		}
-		return d.beginMoveOf(*record), true
+		d.SetNotice("This session can no longer be moved.")
+		return DashboardActionNone{}, true
 	default:
 		return d.beginResumeInWorkspace(back.sessionID, back.workspaceID), true
 	}
@@ -297,10 +310,11 @@ func (d *DashboardState) loneTarget(wizard WizardDraft) (int, bool) {
 	for range config.MachinesWithoutRuntimes() {
 		return 0, false
 	}
-	// A machine just saved is on its way here with its runtimes: the step
-	// is shown while it might gain a choice, as it is for a target no check
-	// has answered for.
-	if d.savedMachinePending() {
+	// A wizard reopened after Add machine shows the step the person left it
+	// for. The configuration here may not hold the new machine yet (the save
+	// is acknowledged before the feed delivers it), so its single runtime
+	// would otherwise skip the step that is about to list the machine.
+	if d.reopeningWizard {
 		return 0, false
 	}
 	ids := slices.Sorted(maps.Keys(config.Targets))

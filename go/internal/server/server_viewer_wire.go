@@ -28,7 +28,7 @@ var internedFields = [5]string{
 }
 
 // metadataFields are the snapshot members that are not sessions.
-var metadataFields = [23]string{
+var metadataFields = [24]string{
 	"profile_capabilities",
 	"last_subagent_policies",
 	"last_oracle_choices",
@@ -47,6 +47,7 @@ var metadataFields = [23]string{
 	"profiles",
 	"targets",
 	"target_availability_notes",
+	"no_container_engine",
 	"bundles",
 	"review_config",
 	"capacity",
@@ -146,6 +147,7 @@ type snapshotMetadata struct {
 	Profiles                []ViewerProfile                   `json:"profiles"`
 	Targets                 []ViewerTarget                    `json:"targets"`
 	TargetAvailabilityNotes []wiretypes.AvailabilityNote      `json:"target_availability_notes,omitempty"`
+	NoContainerEngine       bool                              `json:"no_container_engine,omitempty"`
 	Bundles                 []ViewerBundle                    `json:"bundles"`
 	ReviewConfig            ViewerReviewConfig                `json:"review_config"`
 	Capacity                []ViewerTargetCapacity            `json:"capacity,omitempty"`
@@ -224,6 +226,7 @@ func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64) (jsonvalue.Objec
 		Profiles:                snapshot.Profiles,
 		Targets:                 snapshot.Targets,
 		TargetAvailabilityNotes: snapshot.TargetAvailabilityNotes,
+		NoContainerEngine:       snapshot.NoContainerEngine,
 		Bundles:                 snapshot.Bundles,
 		ReviewConfig:            snapshot.ReviewConfig,
 		Capacity:                snapshot.Capacity,
