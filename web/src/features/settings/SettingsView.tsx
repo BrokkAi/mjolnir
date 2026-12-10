@@ -770,8 +770,9 @@ export default function SettingsView({ path }: SettingsViewProps) {
         applyPage(saved.page);
         fieldErrorsRef.current = {};
         setFieldErrors({});
-        setNotice('Settings saved.');
-        pushToast('success', 'Settings saved.');
+        const savedMessage = saved.warnings?.length ? `Settings saved. ${saved.warnings.join(' ')}` : 'Settings saved.';
+        setNotice(savedMessage);
+        pushToast(saved.warnings?.length ? 'info' : 'success', savedMessage);
         if (JSON.stringify(saved.page.path) !== JSON.stringify(currentPath)) {
           navigate({ name: 'settings', path: saved.page.path });
         }

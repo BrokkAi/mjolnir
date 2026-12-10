@@ -16,6 +16,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // PendingSubmission is a submit this view sent and the durable projection
@@ -521,11 +522,11 @@ func (s *ChatState) syncInlineSubmissions() {
 		}
 		status := pending.status
 		if _, preparing := s.composerRuntime.receiptPreparations[pending.id]; preparing {
-			status = "Delivery unconfirmed: preparing images…"
+			status = l10n.T("Delivery unconfirmed: preparing images…")
 		}
 		text = text + "\n\n" + status
 		if !s.standby && hasRecoverable && recoverable == pending.id {
-			text += "\nCtrl-Alt-R resend · Ctrl-Alt-D dismiss"
+			text += "\n" + l10n.T("Ctrl-Alt-R resend · Ctrl-Alt-D dismiss")
 		}
 		var submittedAfter uint64
 		if pending.submittedAfter != nil {

@@ -4,7 +4,6 @@ package chat
 
 import (
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -12,6 +11,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -332,7 +332,7 @@ func (c *ChatState) requestBackgroundStop(id string) ChatAction {
 func (c *ChatState) failBackgroundStop(id string, err string) {
 	if c.backgroundStopPending(id) {
 		delete(c.pendingBackgroundStops, id)
-		c.SetNotice(fmt.Sprintf("Background task could not be stopped: %s", err))
+		c.SetNotice(l10n.F("Background task could not be stopped: %s", err))
 	}
 }
 

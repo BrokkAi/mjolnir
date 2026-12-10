@@ -1,6 +1,7 @@
 import { LoaderCircle } from 'lucide-react';
 import { useState } from 'react';
 import type { ViewerSession } from '../../api/types';
+import { t } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { DialogButton, ModalFrame } from './ModalFrame';
@@ -26,7 +27,7 @@ export function RenameDialog({
     setError(null);
     try {
       await dispatchAction({ action: 'rename', session_id: session.id, title: trimmed });
-      pushToast('success', 'Session renamed.');
+      pushToast('success', t('Session renamed.'));
       onClose();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
@@ -37,13 +38,13 @@ export function RenameDialog({
 
   return (
     <ModalFrame
-      title="Rename session"
+      title={t('Rename session')}
       subtitle={session.id}
       onClose={onClose}
       footer={
         <>
           <DialogButton onClick={onClose} disabled={busy}>
-            Cancel
+            {t('Cancel')}
           </DialogButton>
           <DialogButton
             tone="primary"
@@ -51,13 +52,13 @@ export function RenameDialog({
             disabled={!trimmed || busy}
           >
             {busy && <LoaderCircle className="size-4 animate-spin" aria-hidden />}
-            Rename
+            {t('Rename')}
           </DialogButton>
         </>
       }
     >
       <label className="flex flex-col gap-1.5 text-sm">
-        <span className="text-xs font-medium uppercase tracking-wide text-muted">Session name</span>
+        <span className="text-xs font-medium uppercase tracking-wide text-muted">{t('Session name')}</span>
         <input
           type="text"
           value={title}

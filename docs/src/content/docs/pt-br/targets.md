@@ -7,7 +7,7 @@ sourceHash: "2588d968f7a0"
 Um ambiente de execução é um modelo de execução nomeado em `[targets.<id>]` e
 indica a máquina em que é executado em `[machines.<id>]`. Uma sessão combina um
 [perfil](/pt-br/profiles/), um destino e um
-[bundle](/pt-br/workspaces-bundles/#bundles-define-managed-projects) configurado
+[bundle](/pt-br/workspaces-bundles/#os-bundles-definem-projetos-gerenciados) configurado
 ou um diretório de projeto existente. O destino decide onde o trabalho é
 executado, qual isolamento contém as ações irrestritas do agente, como o espaço
 de trabalho é criado e o que é removido depois de uma parada verificada.

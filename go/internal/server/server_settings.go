@@ -49,6 +49,7 @@ type settingsDocument struct {
 	Original json.RawMessage     `json:"original"`
 	Draft    json.RawMessage     `json:"draft"`
 	Page     client.SettingsPage `json:"page"`
+	Warnings []string            `json:"warnings,omitempty"`
 }
 
 // settingsPageRequest is the body of the page render. Rust:
@@ -1036,6 +1037,9 @@ func saveDraftSettings(original, draft any, page []string, capabilities *core.Pr
 	document, err := settingsDocumentOf(&local, page, capabilities)
 	if err != nil {
 		return settingsDocument{}, unreadable(err)
+	}
+	if saved.ReviewWithoutOracle() {
+		document.Warnings = []string{client.ReviewWithoutOracleWarning}
 	}
 	return document, nil
 }

@@ -50,7 +50,7 @@ Une session au travail, en cours de démarrage, en cours de suspension ou déjà
 
 Chaque onglet d'espace de travail porte le symbole le plus urgent parmi ses propres sessions et le nombre de sessions signalées, comme dans `Default !2`. Un onglet sans rien de signalé ne porte aucun badge. Un en-tête de projet replié et un volet Sessions réduit portent le même badge.
 
-`prefix+o` ouvre la prochaine session qui a besoin de vous, dans cet ordre, et change d'espace de travail lorsque la suivante se trouve dans un autre onglet. `prefix+a` marque toutes les sessions comme lues, ce qui n'efface que la raison `✓` ; les questions, les échecs et les sessions injoignables restent signalés. Consultez [Sessions qui ont besoin de vous](/fr/terminal-surface/#sessions-that-need-you).
+`prefix+o` ouvre la prochaine session qui a besoin de vous, dans cet ordre, et change d'espace de travail lorsque la suivante se trouve dans un autre onglet. `prefix+a` marque toutes les sessions comme lues, ce qui n'efface que la raison `✓` ; les questions, les échecs et les sessions injoignables restent signalés. Consultez [Sessions qui ont besoin de vous](/fr/terminal-surface/#sessions-qui-vous-attendent).
 
 Une session arrêtée dont l'échec a besoin de vous reste dans Sessions jusqu'à ce que vous la repreniez, fermiez la notification ou la détruisiez. `prefix+o` sélectionne sa ligne. Enter la reprend, et `.` ouvre ses actions, qui comprennent **Fermer la notification** et **Détruire la session**.
 
@@ -274,7 +274,7 @@ et que son parent en a été informé, Mjolnir le met en veille :
 - Si la mise en veille échoue, le sous-agent reste actif et l'échec est journalisé.
 
 Une session peut avoir au plus `max_concurrent` sous-agents actifs (consultez
-[Configuration des sous-agents](/fr/configuration/#sub-agents-subagents)). Un
+[Configuration des sous-agents](/fr/configuration/#sous-agents-subagents)). Un
 sous-agent compte tant qu'il occupe des processus, qu'il soit inactif ou non ; un sous-agent en veille, arrêté ou
 en échec ne compte pas. Un `spawn`, ou un `send_message` qui démarrerait un
 sous-agent en veille, est refusé au-delà de la limite. Le refus liste les sous-agents
@@ -379,7 +379,7 @@ récupérer. La commande répond dès que le démon a pris en charge la session 
 bloque pendant l'exécution de la reprise et indique la raison en cas d'échec. Ensuite,
 `mj set-config`, `mj prompt` et `mj message` fonctionnent comme pour n'importe quelle session active. La même
 opération est `POST /api/v1/sessions/{id}/resume` dans
-l'[API HTTP](/fr/api-reference/#resume-a-suspended-session).
+l'[API HTTP](/fr/api-reference/#reprendre-une-session-suspendue).
 
 Pour tester la récupération native d'une session choisie, utilisez **Redémarrer l'agent** dans
 la palette de commandes du terminal, ou suspendez puis reprenez cette session avec les

@@ -4,16 +4,16 @@
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│○ Priorité                            ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
-│  │ No messages yet                   ││                                                                              │
+│  │ Aucun message pour l'instant      ││                                                                              │
 │  │                                   ││                                                                              │
 │                                      ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
-│                                      ││                  Select a session to open its conversation.                  │
+│                                      ││             Sélectionnez une session pour ouvrir sa conversation.            │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -29,9 +29,9 @@
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ No conversation open ────────────────────────────────────────────────────────╮
-│                                      ││No conversation open.                                                         │
-│                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
+│                                      │╭ Aucune conversation ouverte ─────────────────────────────────────────────────╮
+│                                      ││Aucune conversation ouverte.                                                  │
+│                                      ││Appuyez sur Tab pour aller à Sessions, puis sur Enter sur celle à ouvrir.     │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
@@ -49,16 +49,16 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 ╰──────────────  ╭ × ✦ Commandes ─────────────────────────────────────────────────────── 50 commandes ╮                │
 ╭ Sessions ────  │Rechercher des commandes…                                                           │                │
 │ Create   Open  │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
-│○ Priority      │› Suspendre la session…                                             ctrl+b shift+x ▐│                │
+│○ Priorité      │› Suspendre la session…                                             ctrl+b shift+x ▐│                │
 │                │  Redémarrer l'agent                                                               ▐│                │
 │hel ──────────  │  Renommer la session                                               ctrl+b shift+t ▐│                │
 │› · ACP pretty  │  Fichiers modifiés — La cible de la session n'est pas en cours d'exécu…  ctrl+b d ▐│                │
 │  Idle  podman  │  Fermer la notification — Aucune notification active ne peut être fermée.         ▐│                │
-│  │ No message  │  Ignorer les notifications                                                        ▐│                │
+│  │ Aucun mess  │  Ignorer les notifications                                                        ▐│                │
 │  │             │  Interrompre le tour — Aucun tour n'est en cours.                        ctrl+b i ▐│                │
 │                │  Tout interrompre — Aucun tour n'est en cours ici ni dans ses sous-agents.        ▐│                │
 │                │  Actions de la session…                                              . / ctrl+b . ▐│                │
-│                │  Sous-agents — Cette session n'a pas de sous-agents.               ctrl+b shift+a ▐│                │
+│                │  Sous-agents — Cette session n'a pas de sous-agents.               ctrl+b shift+a ▐│  n.            │
 │                │  Paramètres du conteneur                                                          ▐│                │
 │                │  Changer d'espace de travail… — Il n'y a pas d'autre espace de travail.           ▐│                │
 │                │  Déplacer la session…                                                             ▐│                │
@@ -76,7 +76,7 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 │                │  Taille du volet                                                   ctrl+b shift+z ││  ──────────────╯
 │                │  Disposition des volets                                                  ctrl+b b ││  ──────────────╮
 │                │  Paramètres  ──────────────────────────────────────────────────────────────────── ││                │
-│                │  Gérer les profils d'agent                                                        ││                │
+│                │  Gérer les profils d'agent                                                        ││  à ouvrir.     │
 │                │  Ajouter une machine                                                              ││  ──────────────╯
 │                │  Gérer les machines                                                               ││  ─────── ▁   ▄ ╮
 │                │  Gérer les environnements d'exécution                                             ││    Add machine │
@@ -85,7 +85,7 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 │                │Enregistrer une copie de récupération et libérer l'environnement. Reprendre cette   │                │
 │                │session plus tard.                                                                  │                │
 │                │  Exécuter                                                                          │                │
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+│                ╰ ↑↓ parcourir · Clic/Enter exécuter · Tab changer de champ · Esc fermer ────────────╯                │
 ╰──────────────                                                                                          ──────────────╯
 Enter ouvrir ·                                                                                           tte
 === French name (120x44) ===
@@ -94,16 +94,16 @@ Enter ouvrir ·                                                                 
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│○ Priorité                            ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
-│  │ No messages yet                   ││                                                                              │
+│  │ Aucun message pour l'instant      ││                                                                              │
 │  │                                   ││                                                                              │
 │                                      ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
-│                                      ││                  Select a session to open its conversation.                  │
+│                                      ││             Sélectionnez une session pour ouvrir sa conversation.            │
 │                                      ││                                                                              │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -114,14 +114,14 @@ Enter ouvrir ·                                                                 
 │                │Enregistrer une copie de récupération et libérer l'environnement. Reprendre cette   │                │
 │                │session plus tard.                                                                  │                │
 │                │  Exécuter                                                                          │                │
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+│                ╰ ↑↓ parcourir · Clic/Enter exécuter · Tab changer de champ · Esc fermer ────────────╯                │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                      ││                                                                              │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ No conversation open ────────────────────────────────────────────────────────╮
-│                                      ││No conversation open.                                                         │
-│                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
+│                                      │╭ Aucune conversation ouverte ─────────────────────────────────────────────────╮
+│                                      ││Aucune conversation ouverte.                                                  │
+│                                      ││Appuyez sur Tab pour aller à Sessions, puis sur Enter sur celle à ouvrir.     │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
@@ -139,16 +139,16 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│○ Priorité                            ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
-│  │ No messages yet                   ││                                                                              │
+│  │ Aucun message pour l'instant      ││                                                                              │
 │  │                                   ││                                                                              │
 │                                      ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
-│                                      ││                  Select a session to open its conversation.                  │
+│                                      ││             Sélectionnez une session pour ouvrir sa conversation.            │
 │                                                                                                                      │
 │                                                                                                                      │
 │                ╭ × ✦ Commandes ──────────────────────────────────────────────────────── 2 commandes ╮                │
@@ -160,13 +160,13 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 │                │Enregistrer une copie de récupération et libérer l'environnement. Reprendre cette   │                │
 │                │session plus tard.                                                                  │                │
 │                │  Exécuter                                                                          │                │
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+│                ╰ ↑↓ parcourir · Clic/Enter exécuter · Tab changer de champ · Esc fermer ────────────╯                │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ No conversation open ────────────────────────────────────────────────────────╮
-│                                      ││No conversation open.                                                         │
-│                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
+│                                      │╭ Aucune conversation ouverte ─────────────────────────────────────────────────╮
+│                                      ││Aucune conversation ouverte.                                                  │
+│                                      ││Appuyez sur Tab pour aller à Sessions, puis sur Enter sur celle à ouvrir.     │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
@@ -184,16 +184,16 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│○ Priorité                            ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
-│  │ No messages yet                   ││                                                                              │
+│  │ Aucun message pour l'instant      ││                                                                              │
 │  │                                   ││                                                                              │
 │                                      ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
-│                                      ││                  Select a session to open its conversation.                  │
+│                                      ││             Sélectionnez une session pour ouvrir sa conversation.            │
 │                                      ││                                                                              │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -203,15 +203,15 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 │                │› Copier l'ID de session                                                            │                │
 │                │Copier l'ID complet de la session sélectionnée dans le presse-papiers.              │                │
 │                │  Exécuter                                                                          │                │
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+│                ╰ ↑↓ parcourir · Clic/Enter exécuter · Tab changer de champ · Esc fermer ────────────╯                │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ No conversation open ────────────────────────────────────────────────────────╮
-│                                      ││No conversation open.                                                         │
-│                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
+│                                      │╭ Aucune conversation ouverte ─────────────────────────────────────────────────╮
+│                                      ││Aucune conversation ouverte.                                                  │
+│                                      ││Appuyez sur Tab pour aller à Sessions, puis sur Enter sur celle à ouvrir.     │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
@@ -229,16 +229,16 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
-│○ Priority                            ││                                                                              │
+│○ Priorité                            ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
-│  │ No messages yet                   ││                                                                              │
+│  │ Aucun message pour l'instant      ││                                                                              │
 │  │                                   ││                                                                              │
 │                                      ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
-│                                      ││                  Select a session to open its conversation.                  │
+│                                      ││             Sélectionnez une session pour ouvrir sa conversation.            │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                                                                                                      │
@@ -247,16 +247,16 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 │                │zzz                                                                                 │                │
 │                │Aucune commande correspondante                                                      │                │
 │                │Essayez le nom d'une commande ou un mot de sa description.                          │                │
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+│                ╰ ↑↓ parcourir · Clic/Enter exécuter · Tab changer de champ · Esc fermer ────────────╯                │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ No conversation open ────────────────────────────────────────────────────────╮
-│                                      ││No conversation open.                                                         │
-│                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
+│                                      │╭ Aucune conversation ouverte ─────────────────────────────────────────────────╮
+│                                      ││Aucune conversation ouverte.                                                  │
+│                                      ││Appuyez sur Tab pour aller à Sessions, puis sur Enter sur celle à ouvrir.     │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │

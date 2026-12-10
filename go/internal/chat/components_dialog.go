@@ -3,8 +3,12 @@
 package chat
 
 import (
+	"strings"
+
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // Shared dialog interaction, draft protection, and presentation.
@@ -296,9 +300,10 @@ func DialogShellLayout(inner uv.Rectangle, statusRows int) DialogLayout {
 func DialogShellHints(commands bool) Line {
 	glyphs := ThemeGlyphs()
 	arrows, separator := glyphs.ArrowsVertical, glyphs.FooterSeparator
-	text := " " + arrows + " select" + separator + "Double-click/Enter opens" + separator + "Tab moves" + separator + "Esc back "
+	// Each hint starts with its key, as a footer hint does.
+	hints := []string{arrows + " " + l10n.T("select"), l10n.T("Double-click/Enter opens"), l10n.T("Tab moves"), l10n.T("Esc back")}
 	if commands {
-		text = " " + arrows + " browse" + separator + "Click/Enter runs" + separator + "Tab moves" + separator + "Esc closes "
+		hints = []string{arrows + " " + l10n.T("browse"), l10n.T("Click/Enter runs"), l10n.T("Tab moves"), l10n.T("Esc closes")}
 	}
-	return StyledLine(text, Muted())
+	return StyledLine(" "+strings.Join(hints, separator)+" ", Muted())
 }
