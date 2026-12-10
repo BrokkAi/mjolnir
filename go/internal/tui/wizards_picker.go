@@ -26,6 +26,11 @@ type PickerNavigation struct {
 	// Add and Remove, stacked in a column to the right of the list as the
 	// Workspaces manager stacks its actions.
 	sideActions []chat.ButtonSpec[WizardControl]
+	// moreActions sit before Next on the action row: ways out of the step
+	// that are not about one listed item, such as the target step's Add
+	// machine…. They sit there rather than beside the list because a side
+	// column would take its width from the table.
+	moreActions []chat.ButtonSpec[WizardControl]
 	// emptyHint is the muted line drawn in place of an empty list, so the
 	// step never renders a blank picker. Nil for none.
 	emptyHint *string
@@ -350,6 +355,9 @@ func renderPicker(
 	if navigation.hasBack {
 		buttons = append(buttons, chat.ButtonSpec[WizardControl]{ID: WizardControlBack, Label: "Back", Enabled: true})
 	}
+	// Already in the order the row sorts its roles into, so the buttons
+	// keep their places on a first frame drawn before any are declared.
+	buttons = append(buttons, navigation.moreActions...)
 	buttons = append(buttons, chat.ButtonSpec[WizardControl]{ID: WizardControlNext, Label: "Next", Enabled: navigation.nextEnabled})
 	form.RenderActions(frame, buttonArea, buttons)
 	if len(navigation.sideActions) > 0 {

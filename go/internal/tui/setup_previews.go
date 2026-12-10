@@ -250,6 +250,11 @@ func (d *SetupDialog) previewBuildCacheAction() DashboardAction {
 		// A draft that does not parse yet has nothing to resolve.
 		return DashboardActionNone{}
 	}
+	if ssh, ok := machine.(core.MachineSsh); ok && ssh.SSH.Host == "" {
+		// Nor has a machine whose host is still to be typed: asking would
+		// only report that ssh cannot resolve an empty name.
+		return DashboardActionNone{}
+	}
 	d.buildCachePreviews[machineID] = BuildCachePreviewState{
 		key:                 setupValueClone(key),
 		result:              BuildCachePreviewResultResolving{},

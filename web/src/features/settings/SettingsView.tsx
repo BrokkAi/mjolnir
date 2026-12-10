@@ -39,6 +39,8 @@ interface SettingsActionView {
 interface SettingsAddView {
   label: string;
   named: boolean;
+  /** What the name field asks for: a name, or a machine's SSH destination. */
+  prompt: string;
 }
 
 type ChoiceSettingRow = SettingsRow & {
@@ -110,9 +112,13 @@ function pageAdd(page: SettingsPage): SettingsAddView | null {
   if (add === undefined || add === null || typeof add !== 'object' || Array.isArray(add)) {
     return null;
   }
-  const record = add as { label?: unknown; named?: unknown };
+  const record = add as { label?: unknown; named?: unknown; prompt?: unknown };
   if (typeof record.label !== 'string') return null;
-  return { label: record.label, named: record.named === true };
+  return {
+    label: record.label,
+    named: record.named === true,
+    prompt: typeof record.prompt === 'string' ? record.prompt : 'Name',
+  };
 }
 
 type EditOutcome = 'accepted' | 'refused' | 'failed';
@@ -263,8 +269,8 @@ function AddEntryControl({
       {add.named && (
         <input
           type="text"
-          aria-label={`Name for new ${add.label.toLowerCase()}`}
-          placeholder="Name"
+          aria-label={add.prompt}
+          placeholder={add.prompt}
           value={name}
           disabled={disabled}
           onChange={event => setName(event.target.value)}
@@ -274,7 +280,7 @@ function AddEntryControl({
               submit();
             }
           }}
-          className="h-10 min-w-0 flex-1 rounded-lg border border-line bg-bg px-2.5 text-sm text-fg sm:max-w-64"
+          className="h-10 min-w-0 flex-1 rounded-lg border border-line bg-bg px-2.5 text-sm text-fg sm:max-w-md"
         />
       )}
       <button

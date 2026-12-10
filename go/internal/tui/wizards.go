@@ -90,6 +90,9 @@ const (
 	WizardControlNext
 	WizardControlAdd
 	WizardControlSubmit
+	// WizardControlAddMachine is the target step's Add machine…, which
+	// leaves for Settings and comes back (addMachineFromWizard).
+	WizardControlAddMachine
 
 	// wizardControlRecentProjectBase is RecentProject(0); RecentProject(n)
 	// is the base plus n.
