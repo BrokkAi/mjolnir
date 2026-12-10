@@ -185,3 +185,46 @@ func TestWindowsStoreLock(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsPromotionLongPath(t *testing.T) {
+	base := t.TempDir()
+	for range 5 {
+		base = filepath.Join(base, strings.Repeat("longpath", 8))
+	}
+	store := filepath.Join(base, "store")
+	old := filepath.Join(store, "old", "hel.exe")
+	next := filepath.Join(store, "new", "hel.exe")
+	root := filepath.Join(base, "root", "hel.exe")
+	prepared := filepath.Join(base, "root", "hel.prepared")
+	for _, p := range []string{old, next, root} {
+		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{old, next} {
+		if err := os.WriteFile(p, []byte(p), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(old, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(next, prepared); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := windowsLinkCount(root); err != nil || count != 2 {
+		t.Fatalf("link count %d: %v", count, err)
+	}
+	if err := promoteWindowsWorker(prepared, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := collectWindowsWorkers(store, time.Now().Add(25*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("old image remains: %v", err)
+	}
+	if _, err := os.Stat(next); err != nil {
+		t.Fatal(err)
+	}
+}

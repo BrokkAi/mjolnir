@@ -18,7 +18,7 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 - [ ] Milestone 2: Windows forms of every target-side step of staging, sweep, cleanup, promotion, configuration refresh, recovery digest and prompt-discard repair; a Windows compatibility test for stopping an older worker. Tell the managed-harness implementer when this is on `master`.
 - [ ] Milestone 3: remove the daemon's Windows skip, after the managed-harness track's Milestone 4 is on `master`; live proof on `minastirith`, including deferral while busy or with a live shell, recovery after interruption, and the store race on a separate Windows host.
 
-- [ ] (2026-12-10) Milestone 1 in progress: native promotion, prepared-link pinning, collection and store-lock tests passed on minastirith; CI lane pending. A copy-based promotion failed the hard-link assertion before the staging-pin revision. Review found the link-count metadata handle could block promotion; it now shares deletion and the native tests pass again.
+- [ ] (2026-12-10) Milestone 1 in progress: native promotion, prepared-link pinning, collection and store-lock tests passed on minastirith; CI lane pending. A copy-based promotion failed the hard-link assertion before the staging-pin revision. Review found the link-count metadata handle could block promotion and did not support long paths; it now shares deletion and uses an extended-length path. Native tests cover both cases.
 
 
 ## Surprises & Discoveries
@@ -69,6 +69,7 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 - Decision: guard the Windows control contract with a checked-in CI golden including startup-record fields and job naming; retain the older executable as a one-time live test.
 - Decision: age entries by changing file times for the two-daemon race, and verify the extracted worker digest before running it on first launch.
   Date/Author: 2026-12-10, parent after advisor review.
+- Decision: add `go/internal/core/extended_path_windows.go` for raw Win32 calls, so link counting handles paths beyond MAX_PATH. This file is unowned by the other tracks.
 
 
 ## Outcomes & Retrospective

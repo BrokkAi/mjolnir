@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // withWindowsStoreLock serializes publication, linking and collection
@@ -31,6 +33,10 @@ func withWindowsStoreLock(store string, fn func() error) (result error) {
 }
 
 func windowsLinkCount(path string) (count uint32, result error) {
+	path, err := core.ExtendedLengthPath(path)
+	if err != nil {
+		return 0, err
+	}
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return 0, err
