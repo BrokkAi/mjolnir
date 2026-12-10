@@ -13,9 +13,9 @@ action: None
 │                 │                                                                                  │                 │
 │                 │ Source:                                                                          │                 │
 │                 │                                                                                  │                 │
-│                 │ Destinatio                                                                       │                 │
+│                 │ Destination:                                                                     │                 │
 │                 │                                                                                  │                 │
-│                 │ Access:   ro · read-only ▾                                                       │  ───────────────╯
+│                 │ Access:      ro · read-only ▾                                                    │  ───────────────╯
 │                 │                                                                                  │  ───────────────╮
 │                 │ Recent on this host:                                                             │                 │
 │                 │ /opt/recent-3                                                                    │                 │
@@ -1447,17 +1447,17 @@ action: None
 │       │                                                                                  │       │
 │No se  │ Podman uses :O copy-on-write overlays; read-only skips the overlay.              │       │
 │Creat  │                                                                                  │       │
-│       │ Source:   /opt/                                                                  │       │
-│       │           ╭ matches ─────────────────────────────────────────────────────────╮   │       │
-│       │ Destinatio│/opt/directory-0/                                                 │   │       │
-│       │           │/opt/directory-1/                                                 │   │       │
-│       │ Access:   │/opt/directory-2/                                                 │   │       │
-│       │           │/opt/directory-3/                                                 │   │       │
-│       │           │/opt/directory-4/                                                 │   │  ─────╯
-│       │           │/opt/directory-5/                                                 │   │  ─────╮
-│       │           │/opt/directory-6/                                                 │   │       │
-│       │           │/opt/directory-7/                                                 │   │  d    │
-╰─────  │           ╰──────────────────────────────────────────────────────────────────╯   │  ─────╯
+│       │ Source:      /opt/                                                               │       │
+│       │              ╭ matches ──────────────────────────────────────────────────────╮   │       │
+│       │ Destination: │/opt/directory-0/                                              │   │       │
+│       │              │/opt/directory-1/                                              │   │       │
+│       │ Access:      │/opt/directory-2/                                              │   │       │
+│       │              │/opt/directory-3/                                              │   │       │
+│       │              │/opt/directory-4/                                              │   │  ─────╯
+│       │              │/opt/directory-5/                                              │   │  ─────╮
+│       │              │/opt/directory-6/                                              │   │       │
+│       │              │/opt/directory-7/                                              │   │  d    │
+╰─────  │              ╰───────────────────────────────────────────────────────────────╯   │  ─────╯
 ╭ Targ  │                                                                                  │     ▄ ╮
 │  Hos  │                                                                                  │  hine │
 ╰─────  │                                                                                  │  ─────╯
@@ -1478,11 +1478,11 @@ action: None
 │       │                                                                                  │       │
 │No se  │ Podman uses :O copy-on-write overlays; read-only skips the overlay.              │       │
 │Creat  │                                                                                  │       │
-│       │ Source:   /opt/directory-1/                                                      │       │
+│       │ Source:      /opt/directory-1/                                                   │       │
 │       │                                                                                  │       │
-│       │ Destinatio                                                                       │       │
+│       │ Destination:                                                                     │       │
 │       │                                                                                  │       │
-│       │ Access:   ro · read-only ▾                                                       │       │
+│       │ Access:      ro · read-only ▾                                                    │       │
 │       │                                                                                  │       │
 │       │                                                                                  │  ─────╯
 │       │                                                                                  │  ─────╮

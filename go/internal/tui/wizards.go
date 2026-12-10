@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -414,13 +415,13 @@ func (w *NewWizard) selectedProfileID(dashboard *DashboardState) (string, bool) 
 
 func (w *NewWizard) selectedProfileLabel(dashboard *DashboardState) string {
 	if provider := w.selectedProvider(dashboard); provider != nil {
-		return "Auto (" + provider.DisplayName() + ")"
+		return l10n.F("Auto (%s)", provider.DisplayName())
 	}
 	if resolved := w.resolvedProfile; resolved != nil {
 		return resolved.id
 	}
 	if w.profile.AutoPrimary {
-		return "Auto (Primary)"
+		return l10n.T("Auto (Primary)")
 	}
 	return w.profile.ID
 }
@@ -930,7 +931,7 @@ func validateMountEntry(mounts *MountWizard) (string, bool) {
 	}
 	for index, existing := range mounts.mounts {
 		if (mounts.editingMount == nil || *mounts.editingMount != index) && existing.Destination == mount.Destination {
-			return fmt.Sprintf("%s is already an attached directory destination.", mount.Destination), true
+			return l10n.F("%s is already an attached directory destination.", mount.Destination), true
 		}
 	}
 	return "", false
@@ -1065,23 +1066,23 @@ func targetLabel(target core.TargetTemplate) string {
 	case core.TargetTemplateLocalBare:
 		return "localhost"
 	case core.TargetTemplateLocalPodman:
-		return "local Podman"
+		return l10n.T("local Podman")
 	case core.TargetTemplateLocalDocker:
-		return "local Docker"
+		return l10n.T("local Docker")
 	case core.TargetTemplateAppleContainer:
-		return "Apple container"
+		return l10n.T("Apple container")
 	case core.TargetTemplateAwsEc2:
 		return "AWS EC2"
 	case core.TargetTemplateSshBare:
-		return "named SSH machine"
+		return l10n.T("named SSH machine")
 	case core.TargetTemplateSshPodman:
-		return "Podman over SSH"
+		return l10n.T("Podman over SSH")
 	case core.TargetTemplateSshDocker:
-		return "Docker over SSH"
+		return l10n.T("Docker over SSH")
 	case core.TargetTemplateSshAppleContainer:
-		return "Apple container over SSH"
+		return l10n.T("Apple container over SSH")
 	case core.TargetTemplateSshNitro:
-		return "EC2 Nitro sandbox"
+		return l10n.T("EC2 Nitro sandbox")
 	}
 	panic(fmt.Sprintf("unknown target template %T", target))
 }
@@ -1096,7 +1097,7 @@ func resourceAllocationDescription(allocation core.SessionResourceAllocation) st
 	case core.SessionResourceAllocationAwsEc2:
 		return fmt.Sprintf("%s · %d CPU / %s", allocation.InstanceType, allocation.Vcpus, formatResourceBytes(allocation.MemoryBytes))
 	}
-	return "fixed/default resources"
+	return l10n.T("fixed/default resources")
 }
 
 func defaultResourceDestination(target core.TargetTemplate, source string, existing []core.AdditionalMount) string {

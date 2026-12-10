@@ -164,6 +164,39 @@ func readSubagentReportMarksFrom(path string, parent string, also []string) ([]S
 	return marks, rows.Err()
 }
 
+// ReadSubagentReportMarksForChildren reads only the named children of parent.
+func ReadSubagentReportMarksForChildren(parent string, children []string) ([]SubagentReportMark, error) {
+	if len(children) == 0 {
+		return nil, nil
+	}
+	connection, done, err := openReadSnapshot(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	encoded, err := databaseMarshalJSON(children)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := connection.Query(`SELECT m.child_session_id, m.input_seq
+ FROM subagent_report_marks m JOIN subagent_sessions s ON s.child_session_id = m.child_session_id
+ WHERE s.parent_session_id = ?1 AND m.child_session_id IN (SELECT value FROM json_each(?2))
+ ORDER BY s.rowid`, parent, string(encoded))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var marks []SubagentReportMark
+	for rows.Next() {
+		var mark SubagentReportMark
+		if err := rows.Scan(&mark.ChildSessionID, &mark.InputSeq); err != nil {
+			return nil, err
+		}
+		marks = append(marks, mark)
+	}
+	return marks, rows.Err()
+}
+
 // RecordSubagentReportChecks records that a reconcile reached a conclusion
 // for each child from stored rows alone, having read the child's counter at
 // the given value before it read those rows. A child whose counter has moved
