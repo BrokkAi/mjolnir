@@ -46,109 +46,115 @@
     <text x="401" y="28" fill="#97a3a3">Z</text>
     <text x="419" y="28" fill="#3e4a4e">╮</text>
     <text x="428" y="28" fill="#3e4a4e">╭</text>
-    <text x="446" y="28" fill="#97a3a3" font-weight="700">B</text>
-    <text x="455" y="28" fill="#97a3a3" font-weight="700">r</text>
-    <text x="464" y="28" fill="#97a3a3" font-weight="700">o</text>
-    <text x="473" y="28" fill="#97a3a3" font-weight="700">w</text>
-    <text x="482" y="28" fill="#97a3a3" font-weight="700">s</text>
-    <text x="491" y="28" fill="#97a3a3" font-weight="700">e</text>
-    <text x="509" y="28" fill="#97a3a3" font-weight="700">|</text>
-    <text x="527" y="28" fill="#97a3a3" font-weight="700">C</text>
-    <text x="536" y="28" fill="#97a3a3" font-weight="700">o</text>
-    <text x="545" y="28" fill="#97a3a3" font-weight="700">n</text>
-    <text x="554" y="28" fill="#97a3a3" font-weight="700">v</text>
-    <text x="563" y="28" fill="#97a3a3" font-weight="700">e</text>
-    <text x="572" y="28" fill="#97a3a3" font-weight="700">r</text>
-    <text x="581" y="28" fill="#97a3a3" font-weight="700">s</text>
-    <text x="590" y="28" fill="#97a3a3" font-weight="700">a</text>
-    <text x="599" y="28" fill="#97a3a3" font-weight="700">t</text>
-    <text x="608" y="28" fill="#97a3a3" font-weight="700">i</text>
-    <text x="617" y="28" fill="#97a3a3" font-weight="700">o</text>
-    <text x="626" y="28" fill="#97a3a3" font-weight="700">n</text>
-    <text x="653" y="28" fill="#97a3a3">p</text>
-    <text x="662" y="28" fill="#97a3a3">o</text>
-    <text x="671" y="28" fill="#97a3a3">d</text>
-    <text x="680" y="28" fill="#97a3a3">m</text>
-    <text x="689" y="28" fill="#97a3a3">a</text>
-    <text x="698" y="28" fill="#97a3a3">n</text>
-    <text x="725" y="28" fill="#97a3a3">I</text>
-    <text x="734" y="28" fill="#97a3a3">d</text>
-    <text x="743" y="28" fill="#97a3a3">l</text>
-    <text x="752" y="28" fill="#97a3a3">e</text>
-    <text x="779" y="28" fill="#97a3a3">c</text>
-    <text x="788" y="28" fill="#97a3a3">o</text>
-    <text x="797" y="28" fill="#97a3a3">d</text>
-    <text x="806" y="28" fill="#97a3a3">e</text>
-    <text x="815" y="28" fill="#97a3a3">x</text>
-    <text x="824" y="28" fill="#97a3a3">-</text>
-    <text x="833" y="28" fill="#97a3a3">1</text>
-    <text x="860" y="28" fill="#efede8" font-weight="700">P</text>
-    <text x="869" y="28" fill="#efede8" font-weight="700">o</text>
-    <text x="878" y="28" fill="#efede8" font-weight="700">l</text>
-    <text x="887" y="28" fill="#efede8" font-weight="700">i</text>
-    <text x="896" y="28" fill="#efede8" font-weight="700">s</text>
-    <text x="905" y="28" fill="#efede8" font-weight="700">h</text>
-    <text x="923" y="28" fill="#efede8" font-weight="700">t</text>
-    <text x="932" y="28" fill="#efede8" font-weight="700">h</text>
-    <text x="941" y="28" fill="#efede8" font-weight="700">e</text>
-    <text x="959" y="28" fill="#efede8" font-weight="700">t</text>
-    <text x="968" y="28" fill="#efede8" font-weight="700">e</text>
-    <text x="977" y="28" fill="#efede8" font-weight="700">r</text>
-    <text x="986" y="28" fill="#efede8" font-weight="700">m</text>
-    <text x="995" y="28" fill="#efede8" font-weight="700">i</text>
-    <text x="1004" y="28" fill="#efede8" font-weight="700">n</text>
-    <text x="1013" y="28" fill="#efede8" font-weight="700">a</text>
-    <text x="1022" y="28" fill="#efede8" font-weight="700">l</text>
-    <text x="1040" y="28" fill="#efede8" font-weight="700">w</text>
-    <text x="1049" y="28" fill="#efede8" font-weight="700">o</text>
-    <text x="1058" y="28" fill="#efede8" font-weight="700">r</text>
-    <text x="1067" y="28" fill="#efede8" font-weight="700">k</text>
-    <text x="1076" y="28" fill="#efede8" font-weight="700">s</text>
-    <text x="1085" y="28" fill="#efede8" font-weight="700">p</text>
-    <text x="1094" y="28" fill="#efede8" font-weight="700">a</text>
-    <text x="1103" y="28" fill="#efede8" font-weight="700">c</text>
-    <text x="1112" y="28" fill="#efede8" font-weight="700">e</text>
+    <text x="446" y="28" fill="#97a3a3">p</text>
+    <text x="455" y="28" fill="#97a3a3">o</text>
+    <text x="464" y="28" fill="#97a3a3">d</text>
+    <text x="473" y="28" fill="#97a3a3">m</text>
+    <text x="482" y="28" fill="#97a3a3">a</text>
+    <text x="491" y="28" fill="#97a3a3">n</text>
+    <text x="518" y="28" fill="#97a3a3">I</text>
+    <text x="527" y="28" fill="#97a3a3">d</text>
+    <text x="536" y="28" fill="#97a3a3">l</text>
+    <text x="545" y="28" fill="#97a3a3">e</text>
+    <text x="572" y="28" fill="#97a3a3">c</text>
+    <text x="581" y="28" fill="#97a3a3">o</text>
+    <text x="590" y="28" fill="#97a3a3">d</text>
+    <text x="599" y="28" fill="#97a3a3">e</text>
+    <text x="608" y="28" fill="#97a3a3">x</text>
+    <text x="617" y="28" fill="#97a3a3">-</text>
+    <text x="626" y="28" fill="#97a3a3">1</text>
+    <text x="653" y="28" fill="#efede8" font-weight="700">P</text>
+    <text x="662" y="28" fill="#efede8" font-weight="700">o</text>
+    <text x="671" y="28" fill="#efede8" font-weight="700">l</text>
+    <text x="680" y="28" fill="#efede8" font-weight="700">i</text>
+    <text x="689" y="28" fill="#efede8" font-weight="700">s</text>
+    <text x="698" y="28" fill="#efede8" font-weight="700">h</text>
+    <text x="716" y="28" fill="#efede8" font-weight="700">t</text>
+    <text x="725" y="28" fill="#efede8" font-weight="700">h</text>
+    <text x="734" y="28" fill="#efede8" font-weight="700">e</text>
+    <text x="752" y="28" fill="#efede8" font-weight="700">t</text>
+    <text x="761" y="28" fill="#efede8" font-weight="700">e</text>
+    <text x="770" y="28" fill="#efede8" font-weight="700">r</text>
+    <text x="779" y="28" fill="#efede8" font-weight="700">m</text>
+    <text x="788" y="28" fill="#efede8" font-weight="700">i</text>
+    <text x="797" y="28" fill="#efede8" font-weight="700">n</text>
+    <text x="806" y="28" fill="#efede8" font-weight="700">a</text>
+    <text x="815" y="28" fill="#efede8" font-weight="700">l</text>
+    <text x="833" y="28" fill="#efede8" font-weight="700">w</text>
+    <text x="842" y="28" fill="#efede8" font-weight="700">o</text>
+    <text x="851" y="28" fill="#efede8" font-weight="700">r</text>
+    <text x="860" y="28" fill="#efede8" font-weight="700">k</text>
+    <text x="869" y="28" fill="#efede8" font-weight="700">s</text>
+    <text x="878" y="28" fill="#efede8" font-weight="700">p</text>
+    <text x="887" y="28" fill="#efede8" font-weight="700">a</text>
+    <text x="896" y="28" fill="#efede8" font-weight="700">c</text>
+    <text x="905" y="28" fill="#efede8" font-weight="700">e</text>
+    <text x="923" y="28" fill="#3e4a4e">─</text>
+    <text x="932" y="28" fill="#3e4a4e">─</text>
+    <text x="941" y="28" fill="#3e4a4e">─</text>
+    <text x="950" y="28" fill="#3e4a4e">─</text>
+    <text x="959" y="28" fill="#3e4a4e">─</text>
+    <text x="968" y="28" fill="#3e4a4e">─</text>
+    <text x="977" y="28" fill="#3e4a4e">─</text>
+    <text x="986" y="28" fill="#3e4a4e">─</text>
+    <text x="995" y="28" fill="#3e4a4e">─</text>
+    <text x="1004" y="28" fill="#3e4a4e">─</text>
+    <text x="1013" y="28" fill="#3e4a4e">─</text>
+    <text x="1022" y="28" fill="#3e4a4e">─</text>
+    <text x="1031" y="28" fill="#3e4a4e">─</text>
+    <text x="1040" y="28" fill="#3e4a4e">─</text>
+    <text x="1049" y="28" fill="#3e4a4e">─</text>
+    <text x="1058" y="28" fill="#3e4a4e">─</text>
+    <text x="1067" y="28" fill="#3e4a4e">─</text>
+    <text x="1076" y="28" fill="#3e4a4e">─</text>
+    <text x="1085" y="28" fill="#3e4a4e">─</text>
+    <text x="1094" y="28" fill="#3e4a4e">─</text>
+    <text x="1103" y="28" fill="#3e4a4e">─</text>
+    <text x="1112" y="28" fill="#3e4a4e">─</text>
+    <text x="1121" y="28" fill="#3e4a4e">─</text>
     <text x="1130" y="28" fill="#3e4a4e">─</text>
     <text x="1139" y="28" fill="#3e4a4e">─</text>
     <text x="1148" y="28" fill="#3e4a4e">─</text>
     <text x="1157" y="28" fill="#3e4a4e">─</text>
     <text x="1166" y="28" fill="#3e4a4e">─</text>
     <text x="1175" y="28" fill="#3e4a4e">─</text>
-    <text x="1193" y="28" fill="#97a3a3">◇</text>
-    <text x="1229" y="28" fill="#97a3a3">⋯</text>
+    <text x="1184" y="28" fill="#3e4a4e">─</text>
+    <text x="1193" y="28" fill="#3e4a4e">─</text>
+    <text x="1202" y="28" fill="#3e4a4e">─</text>
+    <text x="1211" y="28" fill="#3e4a4e">─</text>
+    <text x="1220" y="28" fill="#3e4a4e">─</text>
+    <text x="1229" y="28" fill="#3e4a4e">─</text>
     <text x="1238" y="28" fill="#3e4a4e">─</text>
     <text x="1247" y="28" fill="#3e4a4e">─</text>
     <text x="1256" y="28" fill="#3e4a4e">─</text>
     <text x="1265" y="28" fill="#3e4a4e">╮</text>
-    <rect x="14" y="32" width="9" height="18" fill="#161b1e"/>
-    <rect x="23" y="32" width="108" height="18" fill="#2a3a39"/>
-    <rect x="131" y="32" width="261" height="18" fill="#161b1e"/>
+    <rect x="14" y="32" width="126" height="18" fill="#161b1e"/>
+    <rect x="140" y="32" width="81" height="18" fill="#2a3a39"/>
+    <rect x="221" y="32" width="171" height="18" fill="#161b1e"/>
     <rect x="392" y="32" width="27" height="18" fill="#20272b"/>
     <rect x="419" y="32" width="9" height="18" fill="#161b1e"/>
     <rect x="428" y="32" width="18" height="18" fill="#0f1214"/>
     <rect x="446" y="32" width="117" height="18" fill="#20272b"/>
     <rect x="563" y="32" width="711" height="18" fill="#0f1214"/>
     <text x="14" y="46" fill="#3e4a4e">│</text>
-    <text x="32" y="46" fill="#9de5ca" font-weight="700">M</text>
-    <text x="41" y="46" fill="#9de5ca" font-weight="700">j</text>
-    <text x="50" y="46" fill="#9de5ca" font-weight="700">o</text>
-    <text x="59" y="46" fill="#9de5ca" font-weight="700">l</text>
-    <text x="68" y="46" fill="#9de5ca" font-weight="700">n</text>
-    <text x="77" y="46" fill="#9de5ca" font-weight="700">i</text>
-    <text x="86" y="46" fill="#9de5ca" font-weight="700">r</text>
-    <text x="104" y="46" fill="#f0cd91" font-weight="700">✓</text>
-    <text x="113" y="46" fill="#f0cd91" font-weight="700">1</text>
-    <text x="140" y="46" fill="#efede8">M</text>
-    <text x="149" y="46" fill="#efede8">a</text>
-    <text x="158" y="46" fill="#efede8">i</text>
-    <text x="167" y="46" fill="#efede8">n</text>
-    <text x="176" y="46" fill="#efede8">t</text>
-    <text x="185" y="46" fill="#efede8">e</text>
-    <text x="194" y="46" fill="#efede8">n</text>
-    <text x="203" y="46" fill="#efede8">a</text>
-    <text x="212" y="46" fill="#efede8">n</text>
-    <text x="221" y="46" fill="#efede8">c</text>
-    <text x="230" y="46" fill="#efede8">e</text>
+    <text x="32" y="46" fill="#efede8">M</text>
+    <text x="41" y="46" fill="#efede8">a</text>
+    <text x="50" y="46" fill="#efede8">i</text>
+    <text x="59" y="46" fill="#efede8">n</text>
+    <text x="68" y="46" fill="#efede8">t</text>
+    <text x="77" y="46" fill="#efede8">e</text>
+    <text x="86" y="46" fill="#efede8">n</text>
+    <text x="95" y="46" fill="#efede8">a</text>
+    <text x="104" y="46" fill="#efede8">n</text>
+    <text x="113" y="46" fill="#efede8">c</text>
+    <text x="122" y="46" fill="#efede8">e</text>
+    <text x="149" y="46" fill="#9de5ca" font-weight="700">M</text>
+    <text x="158" y="46" fill="#9de5ca" font-weight="700">j</text>
+    <text x="167" y="46" fill="#9de5ca" font-weight="700">o</text>
+    <text x="176" y="46" fill="#9de5ca" font-weight="700">l</text>
+    <text x="185" y="46" fill="#9de5ca" font-weight="700">n</text>
+    <text x="194" y="46" fill="#9de5ca" font-weight="700">i</text>
+    <text x="203" y="46" fill="#9de5ca" font-weight="700">r</text>
     <text x="401" y="46" fill="#efede8">≡</text>
     <text x="419" y="46" fill="#3e4a4e">│</text>
     <text x="428" y="46" fill="#3e4a4e">│</text>
@@ -158,14 +164,14 @@
     <text x="482" y="46" fill="#9ec2ee" font-weight="700">u</text>
     <text x="500" y="46" fill="#97a3a3">·</text>
     <text x="518" y="46" fill="#97a3a3">1</text>
-    <text x="527" y="46" fill="#97a3a3">8</text>
+    <text x="527" y="46" fill="#97a3a3">6</text>
     <text x="536" y="46" fill="#97a3a3">:</text>
-    <text x="545" y="46" fill="#97a3a3">0</text>
+    <text x="545" y="46" fill="#97a3a3">5</text>
     <text x="554" y="46" fill="#97a3a3">0</text>
     <text x="1256" y="46" fill="#97a3a3">▐</text>
     <text x="1265" y="46" fill="#3e4a4e">│</text>
-    <rect x="14" y="50" width="414" height="18" fill="#161b1e"/>
-    <rect x="428" y="50" width="846" height="18" fill="#0f1214"/>
+    <rect x="14" y="50" width="180" height="18" fill="#161b1e"/>
+    <rect x="194" y="50" width="1080" height="18" fill="#0f1214"/>
     <text x="14" y="64" fill="#3e4a4e">╰</text>
     <text x="23" y="64" fill="#3e4a4e">─</text>
     <text x="32" y="64" fill="#3e4a4e">─</text>
@@ -186,88 +192,6 @@
     <text x="167" y="64" fill="#3e4a4e">─</text>
     <text x="176" y="64" fill="#3e4a4e">─</text>
     <text x="185" y="64" fill="#3e4a4e">─</text>
-    <text x="194" y="64" fill="#3e4a4e">─</text>
-    <text x="203" y="64" fill="#3e4a4e">─</text>
-    <text x="212" y="64" fill="#3e4a4e">─</text>
-    <text x="221" y="64" fill="#3e4a4e">─</text>
-    <text x="230" y="64" fill="#3e4a4e">─</text>
-    <text x="239" y="64" fill="#3e4a4e">─</text>
-    <text x="248" y="64" fill="#3e4a4e">─</text>
-    <text x="257" y="64" fill="#3e4a4e">─</text>
-    <text x="266" y="64" fill="#3e4a4e">─</text>
-    <text x="275" y="64" fill="#3e4a4e">─</text>
-    <text x="284" y="64" fill="#3e4a4e">─</text>
-    <text x="293" y="64" fill="#3e4a4e">─</text>
-    <text x="302" y="64" fill="#3e4a4e">─</text>
-    <text x="311" y="64" fill="#3e4a4e">─</text>
-    <text x="320" y="64" fill="#3e4a4e">─</text>
-    <text x="329" y="64" fill="#3e4a4e">─</text>
-    <text x="338" y="64" fill="#3e4a4e">─</text>
-    <text x="347" y="64" fill="#3e4a4e">─</text>
-    <text x="356" y="64" fill="#3e4a4e">─</text>
-    <text x="365" y="64" fill="#3e4a4e">─</text>
-    <text x="374" y="64" fill="#3e4a4e">─</text>
-    <text x="383" y="64" fill="#3e4a4e">─</text>
-    <text x="392" y="64" fill="#3e4a4e">─</text>
-    <text x="401" y="64" fill="#3e4a4e">─</text>
-    <text x="410" y="64" fill="#3e4a4e">─</text>
-    <text x="419" y="64" fill="#3e4a4e">╯</text>
-    <text x="428" y="64" fill="#3e4a4e">│</text>
-    <text x="446" y="64" fill="#9ec2ee">│</text>
-    <text x="464" y="64" fill="#efede8">R</text>
-    <text x="473" y="64" fill="#efede8">e</text>
-    <text x="482" y="64" fill="#efede8">f</text>
-    <text x="491" y="64" fill="#efede8">r</text>
-    <text x="500" y="64" fill="#efede8">e</text>
-    <text x="509" y="64" fill="#efede8">s</text>
-    <text x="518" y="64" fill="#efede8">h</text>
-    <text x="536" y="64" fill="#efede8">t</text>
-    <text x="545" y="64" fill="#efede8">h</text>
-    <text x="554" y="64" fill="#efede8">e</text>
-    <text x="572" y="64" fill="#efede8">t</text>
-    <text x="581" y="64" fill="#efede8">e</text>
-    <text x="590" y="64" fill="#efede8">r</text>
-    <text x="599" y="64" fill="#efede8">m</text>
-    <text x="608" y="64" fill="#efede8">i</text>
-    <text x="617" y="64" fill="#efede8">n</text>
-    <text x="626" y="64" fill="#efede8">a</text>
-    <text x="635" y="64" fill="#efede8">l</text>
-    <text x="653" y="64" fill="#efede8">s</text>
-    <text x="662" y="64" fill="#efede8">t</text>
-    <text x="671" y="64" fill="#efede8">y</text>
-    <text x="680" y="64" fill="#efede8">l</text>
-    <text x="689" y="64" fill="#efede8">i</text>
-    <text x="698" y="64" fill="#efede8">n</text>
-    <text x="707" y="64" fill="#efede8">g</text>
-    <text x="725" y="64" fill="#efede8">w</text>
-    <text x="734" y="64" fill="#efede8">h</text>
-    <text x="743" y="64" fill="#efede8">i</text>
-    <text x="752" y="64" fill="#efede8">l</text>
-    <text x="761" y="64" fill="#efede8">e</text>
-    <text x="779" y="64" fill="#efede8">k</text>
-    <text x="788" y="64" fill="#efede8">e</text>
-    <text x="797" y="64" fill="#efede8">e</text>
-    <text x="806" y="64" fill="#efede8">p</text>
-    <text x="815" y="64" fill="#efede8">i</text>
-    <text x="824" y="64" fill="#efede8">n</text>
-    <text x="833" y="64" fill="#efede8">g</text>
-    <text x="851" y="64" fill="#efede8">t</text>
-    <text x="860" y="64" fill="#efede8">h</text>
-    <text x="869" y="64" fill="#efede8">e</text>
-    <text x="887" y="64" fill="#efede8">c</text>
-    <text x="896" y="64" fill="#efede8">u</text>
-    <text x="905" y="64" fill="#efede8">r</text>
-    <text x="914" y="64" fill="#efede8">r</text>
-    <text x="923" y="64" fill="#efede8">e</text>
-    <text x="932" y="64" fill="#efede8">n</text>
-    <text x="941" y="64" fill="#efede8">t</text>
-    <text x="959" y="64" fill="#efede8">p</text>
-    <text x="968" y="64" fill="#efede8">a</text>
-    <text x="977" y="64" fill="#efede8">n</text>
-    <text x="986" y="64" fill="#efede8">e</text>
-    <text x="995" y="64" fill="#efede8">l</text>
-    <text x="1004" y="64" fill="#efede8">s</text>
-    <text x="1013" y="64" fill="#efede8">.</text>
     <text x="1256" y="64" fill="#97a3a3">▐</text>
     <text x="1265" y="64" fill="#3e4a4e">│</text>
     <rect x="14" y="68" width="180" height="18" fill="#161b1e"/>
@@ -297,7 +221,11 @@
     <rect x="95" y="86" width="9" height="18" fill="#161b1e"/>
     <rect x="104" y="86" width="54" height="18" fill="#20272b"/>
     <rect x="158" y="86" width="36" height="18" fill="#161b1e"/>
-    <rect x="194" y="86" width="1080" height="18" fill="#0f1214"/>
+    <rect x="194" y="86" width="18" height="18" fill="#0f1214"/>
+    <rect x="212" y="86" width="9" height="18" fill="#20272b"/>
+    <rect x="221" y="86" width="27" height="18" fill="#2a3a39"/>
+    <rect x="248" y="86" width="828" height="18" fill="#20272b"/>
+    <rect x="1076" y="86" width="198" height="18" fill="#0f1214"/>
     <text x="14" y="100" fill="#3e4a4e">│</text>
     <text x="32" y="100" fill="#9de5ca" font-weight="700">C</text>
     <text x="41" y="100" fill="#9de5ca" font-weight="700">r</text>
@@ -311,126 +239,152 @@
     <text x="140" y="100" fill="#efede8">n</text>
     <text x="176" y="100" fill="#97a3a3">F</text>
     <text x="185" y="100" fill="#97a3a3">i</text>
+    <text x="212" y="100" fill="#97a3a3">╭</text>
+    <text x="230" y="100" fill="#efede8" font-weight="700">×</text>
+    <text x="248" y="100" fill="#9de5ca" font-weight="700">S</text>
+    <text x="257" y="100" fill="#9de5ca" font-weight="700">e</text>
+    <text x="266" y="100" fill="#9de5ca" font-weight="700">t</text>
+    <text x="275" y="100" fill="#9de5ca" font-weight="700">t</text>
+    <text x="284" y="100" fill="#9de5ca" font-weight="700">i</text>
+    <text x="293" y="100" fill="#9de5ca" font-weight="700">n</text>
+    <text x="302" y="100" fill="#9de5ca" font-weight="700">g</text>
+    <text x="311" y="100" fill="#9de5ca" font-weight="700">s</text>
+    <text x="329" y="100" fill="#97a3a3">─</text>
+    <text x="338" y="100" fill="#97a3a3">─</text>
+    <text x="347" y="100" fill="#97a3a3">─</text>
+    <text x="356" y="100" fill="#97a3a3">─</text>
+    <text x="365" y="100" fill="#97a3a3">─</text>
+    <text x="374" y="100" fill="#97a3a3">─</text>
+    <text x="383" y="100" fill="#97a3a3">─</text>
+    <text x="392" y="100" fill="#97a3a3">─</text>
+    <text x="401" y="100" fill="#97a3a3">─</text>
+    <text x="410" y="100" fill="#97a3a3">─</text>
+    <text x="419" y="100" fill="#97a3a3">─</text>
+    <text x="428" y="100" fill="#97a3a3">─</text>
+    <text x="437" y="100" fill="#97a3a3">─</text>
+    <text x="446" y="100" fill="#97a3a3">─</text>
+    <text x="455" y="100" fill="#97a3a3">─</text>
+    <text x="464" y="100" fill="#97a3a3">─</text>
+    <text x="473" y="100" fill="#97a3a3">─</text>
+    <text x="482" y="100" fill="#97a3a3">─</text>
+    <text x="491" y="100" fill="#97a3a3">─</text>
+    <text x="500" y="100" fill="#97a3a3">─</text>
+    <text x="509" y="100" fill="#97a3a3">─</text>
+    <text x="518" y="100" fill="#97a3a3">─</text>
+    <text x="527" y="100" fill="#97a3a3">─</text>
+    <text x="536" y="100" fill="#97a3a3">─</text>
+    <text x="545" y="100" fill="#97a3a3">─</text>
+    <text x="554" y="100" fill="#97a3a3">─</text>
+    <text x="563" y="100" fill="#97a3a3">─</text>
+    <text x="572" y="100" fill="#97a3a3">─</text>
+    <text x="581" y="100" fill="#97a3a3">─</text>
+    <text x="590" y="100" fill="#97a3a3">─</text>
+    <text x="599" y="100" fill="#97a3a3">─</text>
+    <text x="608" y="100" fill="#97a3a3">─</text>
+    <text x="617" y="100" fill="#97a3a3">─</text>
+    <text x="626" y="100" fill="#97a3a3">─</text>
+    <text x="635" y="100" fill="#97a3a3">─</text>
+    <text x="644" y="100" fill="#97a3a3">─</text>
+    <text x="653" y="100" fill="#97a3a3">─</text>
+    <text x="662" y="100" fill="#97a3a3">─</text>
+    <text x="671" y="100" fill="#97a3a3">─</text>
+    <text x="680" y="100" fill="#97a3a3">─</text>
+    <text x="689" y="100" fill="#97a3a3">─</text>
+    <text x="698" y="100" fill="#97a3a3">─</text>
+    <text x="707" y="100" fill="#97a3a3">─</text>
+    <text x="716" y="100" fill="#97a3a3">─</text>
+    <text x="725" y="100" fill="#97a3a3">─</text>
+    <text x="734" y="100" fill="#97a3a3">─</text>
+    <text x="743" y="100" fill="#97a3a3">─</text>
+    <text x="752" y="100" fill="#97a3a3">─</text>
+    <text x="761" y="100" fill="#97a3a3">─</text>
+    <text x="770" y="100" fill="#97a3a3">─</text>
+    <text x="779" y="100" fill="#97a3a3">─</text>
+    <text x="788" y="100" fill="#97a3a3">─</text>
+    <text x="797" y="100" fill="#97a3a3">─</text>
+    <text x="806" y="100" fill="#97a3a3">─</text>
+    <text x="815" y="100" fill="#97a3a3">─</text>
+    <text x="824" y="100" fill="#97a3a3">─</text>
+    <text x="833" y="100" fill="#97a3a3">─</text>
+    <text x="842" y="100" fill="#97a3a3">─</text>
+    <text x="851" y="100" fill="#97a3a3">─</text>
+    <text x="860" y="100" fill="#97a3a3">─</text>
+    <text x="869" y="100" fill="#97a3a3">─</text>
+    <text x="878" y="100" fill="#97a3a3">─</text>
+    <text x="887" y="100" fill="#97a3a3">─</text>
+    <text x="896" y="100" fill="#97a3a3">─</text>
+    <text x="905" y="100" fill="#97a3a3">─</text>
+    <text x="914" y="100" fill="#97a3a3">─</text>
+    <text x="923" y="100" fill="#97a3a3">─</text>
+    <text x="932" y="100" fill="#97a3a3">─</text>
+    <text x="941" y="100" fill="#97a3a3">─</text>
+    <text x="950" y="100" fill="#97a3a3">─</text>
+    <text x="959" y="100" fill="#97a3a3">─</text>
+    <text x="968" y="100" fill="#97a3a3">─</text>
+    <text x="977" y="100" fill="#97a3a3">─</text>
+    <text x="986" y="100" fill="#97a3a3">─</text>
+    <text x="995" y="100" fill="#97a3a3">─</text>
+    <text x="1004" y="100" fill="#97a3a3">─</text>
+    <text x="1013" y="100" fill="#97a3a3">─</text>
+    <text x="1022" y="100" fill="#97a3a3">─</text>
+    <text x="1031" y="100" fill="#97a3a3">─</text>
+    <text x="1040" y="100" fill="#97a3a3">─</text>
+    <text x="1049" y="100" fill="#97a3a3">─</text>
+    <text x="1058" y="100" fill="#97a3a3">─</text>
+    <text x="1067" y="100" fill="#97a3a3">╮</text>
     <text x="1256" y="100" fill="#97a3a3">▐</text>
     <text x="1265" y="100" fill="#3e4a4e">│</text>
     <rect x="14" y="104" width="180" height="18" fill="#161b1e"/>
     <rect x="194" y="104" width="18" height="18" fill="#0f1214"/>
-    <rect x="212" y="104" width="9" height="18" fill="#20272b"/>
-    <rect x="221" y="104" width="27" height="18" fill="#2a3a39"/>
-    <rect x="248" y="104" width="828" height="18" fill="#20272b"/>
+    <rect x="212" y="104" width="864" height="18" fill="#20272b"/>
     <rect x="1076" y="104" width="198" height="18" fill="#0f1214"/>
     <text x="14" y="118" fill="#3e4a4e">│</text>
-    <text x="23" y="118" fill="#efede8" font-weight="700">m</text>
-    <text x="32" y="118" fill="#efede8" font-weight="700">j</text>
-    <text x="41" y="118" fill="#efede8" font-weight="700">o</text>
-    <text x="50" y="118" fill="#efede8" font-weight="700">l</text>
-    <text x="59" y="118" fill="#efede8" font-weight="700">n</text>
-    <text x="68" y="118" fill="#efede8" font-weight="700">i</text>
-    <text x="77" y="118" fill="#efede8" font-weight="700">r</text>
-    <text x="95" y="118" fill="#3e4a4e">─</text>
-    <text x="104" y="118" fill="#3e4a4e">─</text>
-    <text x="113" y="118" fill="#3e4a4e">─</text>
-    <text x="122" y="118" fill="#3e4a4e">─</text>
-    <text x="131" y="118" fill="#3e4a4e">─</text>
-    <text x="140" y="118" fill="#3e4a4e">─</text>
-    <text x="149" y="118" fill="#3e4a4e">─</text>
-    <text x="158" y="118" fill="#3e4a4e">─</text>
-    <text x="167" y="118" fill="#3e4a4e">─</text>
-    <text x="176" y="118" fill="#3e4a4e">─</text>
-    <text x="185" y="118" fill="#3e4a4e">─</text>
-    <text x="212" y="118" fill="#97a3a3">╭</text>
-    <text x="230" y="118" fill="#efede8" font-weight="700">×</text>
-    <text x="248" y="118" fill="#9de5ca" font-weight="700">S</text>
-    <text x="257" y="118" fill="#9de5ca" font-weight="700">e</text>
-    <text x="266" y="118" fill="#9de5ca" font-weight="700">t</text>
-    <text x="275" y="118" fill="#9de5ca" font-weight="700">t</text>
-    <text x="284" y="118" fill="#9de5ca" font-weight="700">i</text>
-    <text x="293" y="118" fill="#9de5ca" font-weight="700">n</text>
-    <text x="302" y="118" fill="#9de5ca" font-weight="700">g</text>
-    <text x="311" y="118" fill="#9de5ca" font-weight="700">s</text>
-    <text x="329" y="118" fill="#97a3a3">─</text>
-    <text x="338" y="118" fill="#97a3a3">─</text>
-    <text x="347" y="118" fill="#97a3a3">─</text>
-    <text x="356" y="118" fill="#97a3a3">─</text>
-    <text x="365" y="118" fill="#97a3a3">─</text>
-    <text x="374" y="118" fill="#97a3a3">─</text>
-    <text x="383" y="118" fill="#97a3a3">─</text>
-    <text x="392" y="118" fill="#97a3a3">─</text>
-    <text x="401" y="118" fill="#97a3a3">─</text>
-    <text x="410" y="118" fill="#97a3a3">─</text>
-    <text x="419" y="118" fill="#97a3a3">─</text>
-    <text x="428" y="118" fill="#97a3a3">─</text>
-    <text x="437" y="118" fill="#97a3a3">─</text>
-    <text x="446" y="118" fill="#97a3a3">─</text>
-    <text x="455" y="118" fill="#97a3a3">─</text>
-    <text x="464" y="118" fill="#97a3a3">─</text>
-    <text x="473" y="118" fill="#97a3a3">─</text>
-    <text x="482" y="118" fill="#97a3a3">─</text>
-    <text x="491" y="118" fill="#97a3a3">─</text>
-    <text x="500" y="118" fill="#97a3a3">─</text>
-    <text x="509" y="118" fill="#97a3a3">─</text>
-    <text x="518" y="118" fill="#97a3a3">─</text>
-    <text x="527" y="118" fill="#97a3a3">─</text>
-    <text x="536" y="118" fill="#97a3a3">─</text>
-    <text x="545" y="118" fill="#97a3a3">─</text>
-    <text x="554" y="118" fill="#97a3a3">─</text>
-    <text x="563" y="118" fill="#97a3a3">─</text>
-    <text x="572" y="118" fill="#97a3a3">─</text>
-    <text x="581" y="118" fill="#97a3a3">─</text>
-    <text x="590" y="118" fill="#97a3a3">─</text>
-    <text x="599" y="118" fill="#97a3a3">─</text>
-    <text x="608" y="118" fill="#97a3a3">─</text>
-    <text x="617" y="118" fill="#97a3a3">─</text>
-    <text x="626" y="118" fill="#97a3a3">─</text>
-    <text x="635" y="118" fill="#97a3a3">─</text>
-    <text x="644" y="118" fill="#97a3a3">─</text>
-    <text x="653" y="118" fill="#97a3a3">─</text>
-    <text x="662" y="118" fill="#97a3a3">─</text>
-    <text x="671" y="118" fill="#97a3a3">─</text>
-    <text x="680" y="118" fill="#97a3a3">─</text>
-    <text x="689" y="118" fill="#97a3a3">─</text>
-    <text x="698" y="118" fill="#97a3a3">─</text>
-    <text x="707" y="118" fill="#97a3a3">─</text>
-    <text x="716" y="118" fill="#97a3a3">─</text>
-    <text x="725" y="118" fill="#97a3a3">─</text>
-    <text x="734" y="118" fill="#97a3a3">─</text>
-    <text x="743" y="118" fill="#97a3a3">─</text>
-    <text x="752" y="118" fill="#97a3a3">─</text>
-    <text x="761" y="118" fill="#97a3a3">─</text>
-    <text x="770" y="118" fill="#97a3a3">─</text>
-    <text x="779" y="118" fill="#97a3a3">─</text>
-    <text x="788" y="118" fill="#97a3a3">─</text>
-    <text x="797" y="118" fill="#97a3a3">─</text>
-    <text x="806" y="118" fill="#97a3a3">─</text>
-    <text x="815" y="118" fill="#97a3a3">─</text>
-    <text x="824" y="118" fill="#97a3a3">─</text>
-    <text x="833" y="118" fill="#97a3a3">─</text>
-    <text x="842" y="118" fill="#97a3a3">─</text>
-    <text x="851" y="118" fill="#97a3a3">─</text>
-    <text x="860" y="118" fill="#97a3a3">─</text>
-    <text x="869" y="118" fill="#97a3a3">─</text>
-    <text x="878" y="118" fill="#97a3a3">─</text>
-    <text x="887" y="118" fill="#97a3a3">─</text>
-    <text x="896" y="118" fill="#97a3a3">─</text>
-    <text x="905" y="118" fill="#97a3a3">─</text>
-    <text x="914" y="118" fill="#97a3a3">─</text>
-    <text x="923" y="118" fill="#97a3a3">─</text>
-    <text x="932" y="118" fill="#97a3a3">─</text>
-    <text x="941" y="118" fill="#97a3a3">─</text>
-    <text x="950" y="118" fill="#97a3a3">─</text>
-    <text x="959" y="118" fill="#97a3a3">─</text>
-    <text x="968" y="118" fill="#97a3a3">─</text>
-    <text x="977" y="118" fill="#97a3a3">─</text>
-    <text x="986" y="118" fill="#97a3a3">─</text>
-    <text x="995" y="118" fill="#97a3a3">─</text>
-    <text x="1004" y="118" fill="#97a3a3">─</text>
-    <text x="1013" y="118" fill="#97a3a3">─</text>
-    <text x="1022" y="118" fill="#97a3a3">─</text>
-    <text x="1031" y="118" fill="#97a3a3">─</text>
-    <text x="1040" y="118" fill="#97a3a3">─</text>
-    <text x="1049" y="118" fill="#97a3a3">─</text>
-    <text x="1058" y="118" fill="#97a3a3">─</text>
-    <text x="1067" y="118" fill="#97a3a3">╮</text>
+    <text x="23" y="118" fill="#9ec2ee">○</text>
+    <text x="41" y="118" fill="#9ec2ee">P</text>
+    <text x="50" y="118" fill="#9ec2ee">r</text>
+    <text x="59" y="118" fill="#9ec2ee">i</text>
+    <text x="68" y="118" fill="#9ec2ee">o</text>
+    <text x="77" y="118" fill="#9ec2ee">r</text>
+    <text x="86" y="118" fill="#9ec2ee">i</text>
+    <text x="95" y="118" fill="#9ec2ee">t</text>
+    <text x="104" y="118" fill="#9ec2ee">y</text>
+    <text x="212" y="118" fill="#97a3a3">│</text>
+    <text x="230" y="118" fill="#97a3a3">C</text>
+    <text x="239" y="118" fill="#97a3a3">h</text>
+    <text x="248" y="118" fill="#97a3a3">a</text>
+    <text x="257" y="118" fill="#97a3a3">n</text>
+    <text x="266" y="118" fill="#97a3a3">g</text>
+    <text x="275" y="118" fill="#97a3a3">e</text>
+    <text x="284" y="118" fill="#97a3a3">s</text>
+    <text x="302" y="118" fill="#97a3a3">s</text>
+    <text x="311" y="118" fill="#97a3a3">t</text>
+    <text x="320" y="118" fill="#97a3a3">a</text>
+    <text x="329" y="118" fill="#97a3a3">y</text>
+    <text x="347" y="118" fill="#97a3a3">i</text>
+    <text x="356" y="118" fill="#97a3a3">n</text>
+    <text x="374" y="118" fill="#97a3a3">t</text>
+    <text x="383" y="118" fill="#97a3a3">h</text>
+    <text x="392" y="118" fill="#97a3a3">i</text>
+    <text x="401" y="118" fill="#97a3a3">s</text>
+    <text x="419" y="118" fill="#97a3a3">d</text>
+    <text x="428" y="118" fill="#97a3a3">r</text>
+    <text x="437" y="118" fill="#97a3a3">a</text>
+    <text x="446" y="118" fill="#97a3a3">f</text>
+    <text x="455" y="118" fill="#97a3a3">t</text>
+    <text x="473" y="118" fill="#97a3a3">u</text>
+    <text x="482" y="118" fill="#97a3a3">n</text>
+    <text x="491" y="118" fill="#97a3a3">t</text>
+    <text x="500" y="118" fill="#97a3a3">i</text>
+    <text x="509" y="118" fill="#97a3a3">l</text>
+    <text x="527" y="118" fill="#97a3a3">y</text>
+    <text x="536" y="118" fill="#97a3a3">o</text>
+    <text x="545" y="118" fill="#97a3a3">u</text>
+    <text x="563" y="118" fill="#97a3a3">s</text>
+    <text x="572" y="118" fill="#97a3a3">a</text>
+    <text x="581" y="118" fill="#97a3a3">v</text>
+    <text x="590" y="118" fill="#97a3a3">e</text>
+    <text x="599" y="118" fill="#97a3a3">.</text>
+    <text x="1067" y="118" fill="#97a3a3">│</text>
     <text x="1103" y="118" fill="#efede8">t</text>
     <text x="1112" y="118" fill="#efede8">r</text>
     <text x="1121" y="118" fill="#efede8">e</text>
@@ -448,57 +402,7 @@
     <rect x="212" y="122" width="864" height="18" fill="#20272b"/>
     <rect x="1076" y="122" width="198" height="18" fill="#0f1214"/>
     <text x="14" y="136" fill="#3e4a4e">│</text>
-    <text x="41" y="136" fill="#e8bd7b" font-weight="700">◐</text>
-    <text x="59" y="136" fill="#e8bd7b" font-weight="700">A</text>
-    <text x="68" y="136" fill="#e8bd7b" font-weight="700">u</text>
-    <text x="77" y="136" fill="#e8bd7b" font-weight="700">d</text>
-    <text x="86" y="136" fill="#e8bd7b" font-weight="700">i</text>
-    <text x="95" y="136" fill="#e8bd7b" font-weight="700">t</text>
-    <text x="113" y="136" fill="#e8bd7b" font-weight="700">c</text>
-    <text x="122" y="136" fill="#e8bd7b" font-weight="700">h</text>
-    <text x="131" y="136" fill="#e8bd7b" font-weight="700">e</text>
-    <text x="140" y="136" fill="#e8bd7b" font-weight="700">c</text>
-    <text x="149" y="136" fill="#e8bd7b" font-weight="700">k</text>
-    <text x="158" y="136" fill="#e8bd7b" font-weight="700">p</text>
-    <text x="167" y="136" fill="#e8bd7b" font-weight="700">o</text>
-    <text x="176" y="136" fill="#e8bd7b" font-weight="700">i</text>
-    <text x="185" y="136" fill="#e8bd7b" font-weight="700">n</text>
     <text x="212" y="136" fill="#97a3a3">│</text>
-    <text x="230" y="136" fill="#efede8">C</text>
-    <text x="239" y="136" fill="#efede8">h</text>
-    <text x="248" y="136" fill="#efede8">a</text>
-    <text x="257" y="136" fill="#efede8">n</text>
-    <text x="266" y="136" fill="#efede8">g</text>
-    <text x="275" y="136" fill="#efede8">e</text>
-    <text x="284" y="136" fill="#efede8">s</text>
-    <text x="302" y="136" fill="#efede8">s</text>
-    <text x="311" y="136" fill="#efede8">t</text>
-    <text x="320" y="136" fill="#efede8">a</text>
-    <text x="329" y="136" fill="#efede8">y</text>
-    <text x="347" y="136" fill="#efede8">i</text>
-    <text x="356" y="136" fill="#efede8">n</text>
-    <text x="374" y="136" fill="#efede8">t</text>
-    <text x="383" y="136" fill="#efede8">h</text>
-    <text x="392" y="136" fill="#efede8">i</text>
-    <text x="401" y="136" fill="#efede8">s</text>
-    <text x="419" y="136" fill="#efede8">d</text>
-    <text x="428" y="136" fill="#efede8">r</text>
-    <text x="437" y="136" fill="#efede8">a</text>
-    <text x="446" y="136" fill="#efede8">f</text>
-    <text x="455" y="136" fill="#efede8">t</text>
-    <text x="473" y="136" fill="#efede8">u</text>
-    <text x="482" y="136" fill="#efede8">n</text>
-    <text x="491" y="136" fill="#efede8">t</text>
-    <text x="500" y="136" fill="#efede8">i</text>
-    <text x="509" y="136" fill="#efede8">l</text>
-    <text x="527" y="136" fill="#efede8">y</text>
-    <text x="536" y="136" fill="#efede8">o</text>
-    <text x="545" y="136" fill="#efede8">u</text>
-    <text x="563" y="136" fill="#efede8">s</text>
-    <text x="572" y="136" fill="#efede8">a</text>
-    <text x="581" y="136" fill="#efede8">v</text>
-    <text x="590" y="136" fill="#efede8">e</text>
-    <text x="599" y="136" fill="#efede8">.</text>
     <text x="1067" y="136" fill="#97a3a3">│</text>
     <text x="1256" y="136" fill="#97a3a3">▐</text>
     <text x="1265" y="136" fill="#3e4a4e">│</text>
@@ -507,19 +411,24 @@
     <rect x="212" y="140" width="864" height="18" fill="#20272b"/>
     <rect x="1076" y="140" width="198" height="18" fill="#0f1214"/>
     <text x="14" y="154" fill="#3e4a4e">│</text>
-    <text x="41" y="154" fill="#e8bd7b">⠁</text>
-    <text x="59" y="154" fill="#e8bd7b">W</text>
-    <text x="68" y="154" fill="#e8bd7b">o</text>
-    <text x="77" y="154" fill="#e8bd7b">r</text>
-    <text x="86" y="154" fill="#e8bd7b">k</text>
-    <text x="95" y="154" fill="#e8bd7b">i</text>
-    <text x="104" y="154" fill="#e8bd7b">n</text>
-    <text x="113" y="154" fill="#e8bd7b">g</text>
-    <text x="131" y="154" fill="#e8bd7b">1</text>
-    <text x="140" y="154" fill="#e8bd7b">m</text>
-    <text x="149" y="154" fill="#e8bd7b">1</text>
-    <text x="158" y="154" fill="#e8bd7b">4</text>
-    <text x="167" y="154" fill="#e8bd7b">s</text>
+    <text x="23" y="154" fill="#efede8" font-weight="700">m</text>
+    <text x="32" y="154" fill="#efede8" font-weight="700">j</text>
+    <text x="41" y="154" fill="#efede8" font-weight="700">o</text>
+    <text x="50" y="154" fill="#efede8" font-weight="700">l</text>
+    <text x="59" y="154" fill="#efede8" font-weight="700">n</text>
+    <text x="68" y="154" fill="#efede8" font-weight="700">i</text>
+    <text x="77" y="154" fill="#efede8" font-weight="700">r</text>
+    <text x="95" y="154" fill="#3e4a4e">─</text>
+    <text x="104" y="154" fill="#3e4a4e">─</text>
+    <text x="113" y="154" fill="#3e4a4e">─</text>
+    <text x="122" y="154" fill="#3e4a4e">─</text>
+    <text x="131" y="154" fill="#3e4a4e">─</text>
+    <text x="140" y="154" fill="#3e4a4e">─</text>
+    <text x="149" y="154" fill="#3e4a4e">─</text>
+    <text x="158" y="154" fill="#3e4a4e">─</text>
+    <text x="167" y="154" fill="#3e4a4e">─</text>
+    <text x="176" y="154" fill="#3e4a4e">─</text>
+    <text x="185" y="154" fill="#3e4a4e">─</text>
     <text x="212" y="154" fill="#97a3a3">│</text>
     <text x="1067" y="154" fill="#97a3a3">│</text>
     <text x="1256" y="154" fill="#97a3a3">▐</text>
@@ -529,50 +438,88 @@
     <rect x="212" y="158" width="864" height="18" fill="#20272b"/>
     <rect x="1076" y="158" width="198" height="18" fill="#0f1214"/>
     <text x="14" y="172" fill="#3e4a4e">│</text>
-    <text x="41" y="172" fill="#3e4a4e">│</text>
-    <text x="59" y="172" fill="#efede8">C</text>
-    <text x="68" y="172" fill="#efede8">h</text>
-    <text x="77" y="172" fill="#efede8">e</text>
-    <text x="86" y="172" fill="#efede8">c</text>
-    <text x="95" y="172" fill="#efede8">k</text>
-    <text x="104" y="172" fill="#efede8">p</text>
-    <text x="113" y="172" fill="#efede8">o</text>
-    <text x="122" y="172" fill="#efede8">i</text>
-    <text x="131" y="172" fill="#efede8">n</text>
-    <text x="140" y="172" fill="#efede8">t</text>
-    <text x="158" y="172" fill="#efede8">v</text>
-    <text x="167" y="172" fill="#efede8">e</text>
-    <text x="176" y="172" fill="#efede8">r</text>
-    <text x="185" y="172" fill="#efede8">i</text>
+    <text x="41" y="172" fill="#e8bd7b" font-weight="700">○</text>
+    <text x="59" y="172" fill="#e8bd7b" font-weight="700">A</text>
+    <text x="68" y="172" fill="#e8bd7b" font-weight="700">u</text>
+    <text x="77" y="172" fill="#e8bd7b" font-weight="700">d</text>
+    <text x="86" y="172" fill="#e8bd7b" font-weight="700">i</text>
+    <text x="95" y="172" fill="#e8bd7b" font-weight="700">t</text>
+    <text x="113" y="172" fill="#e8bd7b" font-weight="700">c</text>
+    <text x="122" y="172" fill="#e8bd7b" font-weight="700">h</text>
+    <text x="131" y="172" fill="#e8bd7b" font-weight="700">e</text>
+    <text x="140" y="172" fill="#e8bd7b" font-weight="700">c</text>
+    <text x="149" y="172" fill="#e8bd7b" font-weight="700">k</text>
+    <text x="158" y="172" fill="#e8bd7b" font-weight="700">p</text>
+    <text x="167" y="172" fill="#e8bd7b" font-weight="700">o</text>
+    <text x="176" y="172" fill="#e8bd7b" font-weight="700">i</text>
+    <text x="185" y="172" fill="#e8bd7b" font-weight="700">n</text>
     <text x="212" y="172" fill="#97a3a3">│</text>
+    <text x="248" y="172" fill="#97a3a3" font-weight="700">S</text>
+    <text x="257" y="172" fill="#97a3a3" font-weight="700">e</text>
+    <text x="266" y="172" fill="#97a3a3" font-weight="700">t</text>
+    <text x="275" y="172" fill="#97a3a3" font-weight="700">u</text>
+    <text x="284" y="172" fill="#97a3a3" font-weight="700">p</text>
     <text x="1067" y="172" fill="#97a3a3">│</text>
     <text x="1256" y="172" fill="#97a3a3">▐</text>
     <text x="1265" y="172" fill="#3e4a4e">│</text>
     <rect x="14" y="176" width="180" height="18" fill="#161b1e"/>
     <rect x="194" y="176" width="18" height="18" fill="#0f1214"/>
-    <rect x="212" y="176" width="864" height="18" fill="#20272b"/>
+    <rect x="212" y="176" width="18" height="18" fill="#20272b"/>
+    <rect x="230" y="176" width="828" height="18" fill="#9de5ca"/>
+    <rect x="1058" y="176" width="18" height="18" fill="#20272b"/>
     <rect x="1076" y="176" width="198" height="18" fill="#0f1214"/>
     <text x="14" y="190" fill="#3e4a4e">│</text>
-    <text x="41" y="190" fill="#3e4a4e">│</text>
-    <text x="59" y="190" fill="#efede8">r</text>
-    <text x="68" y="190" fill="#efede8">e</text>
-    <text x="77" y="190" fill="#efede8">s</text>
-    <text x="86" y="190" fill="#efede8">u</text>
-    <text x="95" y="190" fill="#efede8">m</text>
-    <text x="104" y="190" fill="#efede8">e</text>
-    <text x="122" y="190" fill="#efede8">p</text>
-    <text x="131" y="190" fill="#efede8">a</text>
-    <text x="140" y="190" fill="#efede8">t</text>
-    <text x="149" y="190" fill="#efede8">h</text>
-    <text x="158" y="190" fill="#efede8">s</text>
-    <text x="176" y="190" fill="#efede8">a</text>
-    <text x="185" y="190" fill="#efede8">r</text>
+    <text x="41" y="190" fill="#e8bd7b">W</text>
+    <text x="50" y="190" fill="#e8bd7b">o</text>
+    <text x="59" y="190" fill="#e8bd7b">r</text>
+    <text x="68" y="190" fill="#e8bd7b">k</text>
+    <text x="77" y="190" fill="#e8bd7b">i</text>
+    <text x="86" y="190" fill="#e8bd7b">n</text>
+    <text x="95" y="190" fill="#e8bd7b">g</text>
+    <text x="113" y="190" fill="#e8bd7b">1</text>
+    <text x="122" y="190" fill="#e8bd7b">m</text>
+    <text x="131" y="190" fill="#e8bd7b">1</text>
+    <text x="140" y="190" fill="#e8bd7b">4</text>
+    <text x="149" y="190" fill="#e8bd7b">s</text>
+    <text x="176" y="190" fill="#97a3a3">p</text>
+    <text x="185" y="190" fill="#97a3a3">o</text>
     <text x="212" y="190" fill="#97a3a3">│</text>
-    <text x="248" y="190" fill="#97a3a3" font-weight="700">S</text>
-    <text x="257" y="190" fill="#97a3a3" font-weight="700">e</text>
-    <text x="266" y="190" fill="#97a3a3" font-weight="700">t</text>
-    <text x="275" y="190" fill="#97a3a3" font-weight="700">u</text>
-    <text x="284" y="190" fill="#97a3a3" font-weight="700">p</text>
+    <text x="248" y="190" fill="#0f1214" font-weight="700">A</text>
+    <text x="257" y="190" fill="#0f1214" font-weight="700">g</text>
+    <text x="266" y="190" fill="#0f1214" font-weight="700">e</text>
+    <text x="275" y="190" fill="#0f1214" font-weight="700">n</text>
+    <text x="284" y="190" fill="#0f1214" font-weight="700">t</text>
+    <text x="302" y="190" fill="#0f1214" font-weight="700">P</text>
+    <text x="311" y="190" fill="#0f1214" font-weight="700">r</text>
+    <text x="320" y="190" fill="#0f1214" font-weight="700">o</text>
+    <text x="329" y="190" fill="#0f1214" font-weight="700">f</text>
+    <text x="338" y="190" fill="#0f1214" font-weight="700">i</text>
+    <text x="347" y="190" fill="#0f1214" font-weight="700">l</text>
+    <text x="356" y="190" fill="#0f1214" font-weight="700">e</text>
+    <text x="365" y="190" fill="#0f1214" font-weight="700">s</text>
+    <text x="536" y="190" fill="#97a3a3" font-weight="700">c</text>
+    <text x="545" y="190" fill="#97a3a3" font-weight="700">l</text>
+    <text x="554" y="190" fill="#97a3a3" font-weight="700">a</text>
+    <text x="563" y="190" fill="#97a3a3" font-weight="700">u</text>
+    <text x="572" y="190" fill="#97a3a3" font-weight="700">d</text>
+    <text x="581" y="190" fill="#97a3a3" font-weight="700">e</text>
+    <text x="590" y="190" fill="#97a3a3" font-weight="700">-</text>
+    <text x="599" y="190" fill="#97a3a3" font-weight="700">1</text>
+    <text x="608" y="190" fill="#97a3a3" font-weight="700">,</text>
+    <text x="626" y="190" fill="#97a3a3" font-weight="700">c</text>
+    <text x="635" y="190" fill="#97a3a3" font-weight="700">o</text>
+    <text x="644" y="190" fill="#97a3a3" font-weight="700">d</text>
+    <text x="653" y="190" fill="#97a3a3" font-weight="700">e</text>
+    <text x="662" y="190" fill="#97a3a3" font-weight="700">x</text>
+    <text x="671" y="190" fill="#97a3a3" font-weight="700">-</text>
+    <text x="680" y="190" fill="#97a3a3" font-weight="700">1</text>
+    <text x="689" y="190" fill="#97a3a3" font-weight="700">,</text>
+    <text x="707" y="190" fill="#97a3a3" font-weight="700">+</text>
+    <text x="716" y="190" fill="#97a3a3" font-weight="700">2</text>
+    <text x="734" y="190" fill="#97a3a3" font-weight="700">m</text>
+    <text x="743" y="190" fill="#97a3a3" font-weight="700">o</text>
+    <text x="752" y="190" fill="#97a3a3" font-weight="700">r</text>
+    <text x="761" y="190" fill="#97a3a3" font-weight="700">e</text>
     <text x="1067" y="190" fill="#97a3a3">│</text>
     <text x="1256" y="190" fill="#97a3a3">▐</text>
     <text x="1265" y="190" fill="#3e4a4e">│</text>
@@ -583,157 +530,137 @@
     <rect x="1058" y="194" width="18" height="18" fill="#20272b"/>
     <rect x="1076" y="194" width="198" height="18" fill="#0f1214"/>
     <text x="14" y="208" fill="#3e4a4e">│</text>
+    <text x="41" y="208" fill="#3e4a4e">│</text>
+    <text x="59" y="208" fill="#efede8">C</text>
+    <text x="68" y="208" fill="#efede8">h</text>
+    <text x="77" y="208" fill="#efede8">e</text>
+    <text x="86" y="208" fill="#efede8">c</text>
+    <text x="95" y="208" fill="#efede8">k</text>
+    <text x="104" y="208" fill="#efede8">p</text>
+    <text x="113" y="208" fill="#efede8">o</text>
+    <text x="122" y="208" fill="#efede8">i</text>
+    <text x="131" y="208" fill="#efede8">n</text>
+    <text x="140" y="208" fill="#efede8">t</text>
+    <text x="158" y="208" fill="#efede8">v</text>
+    <text x="167" y="208" fill="#efede8">e</text>
+    <text x="176" y="208" fill="#efede8">r</text>
+    <text x="185" y="208" fill="#efede8">i</text>
     <text x="212" y="208" fill="#97a3a3">│</text>
-    <text x="248" y="208" fill="#9de5ca" font-weight="700">A</text>
-    <text x="257" y="208" fill="#9de5ca" font-weight="700">g</text>
-    <text x="266" y="208" fill="#9de5ca" font-weight="700">e</text>
-    <text x="275" y="208" fill="#9de5ca" font-weight="700">n</text>
-    <text x="284" y="208" fill="#9de5ca" font-weight="700">t</text>
-    <text x="302" y="208" fill="#9de5ca" font-weight="700">P</text>
-    <text x="311" y="208" fill="#9de5ca" font-weight="700">r</text>
-    <text x="320" y="208" fill="#9de5ca" font-weight="700">o</text>
-    <text x="329" y="208" fill="#9de5ca" font-weight="700">f</text>
-    <text x="338" y="208" fill="#9de5ca" font-weight="700">i</text>
-    <text x="347" y="208" fill="#9de5ca" font-weight="700">l</text>
-    <text x="356" y="208" fill="#9de5ca" font-weight="700">e</text>
-    <text x="365" y="208" fill="#9de5ca" font-weight="700">s</text>
-    <text x="815" y="208" fill="#9de5ca" font-weight="700">c</text>
-    <text x="824" y="208" fill="#9de5ca" font-weight="700">l</text>
-    <text x="833" y="208" fill="#9de5ca" font-weight="700">a</text>
-    <text x="842" y="208" fill="#9de5ca" font-weight="700">u</text>
-    <text x="851" y="208" fill="#9de5ca" font-weight="700">d</text>
-    <text x="860" y="208" fill="#9de5ca" font-weight="700">e</text>
-    <text x="869" y="208" fill="#9de5ca" font-weight="700">-</text>
-    <text x="878" y="208" fill="#9de5ca" font-weight="700">1</text>
-    <text x="887" y="208" fill="#9de5ca" font-weight="700">,</text>
-    <text x="905" y="208" fill="#9de5ca" font-weight="700">c</text>
-    <text x="914" y="208" fill="#9de5ca" font-weight="700">o</text>
-    <text x="923" y="208" fill="#9de5ca" font-weight="700">d</text>
-    <text x="932" y="208" fill="#9de5ca" font-weight="700">e</text>
-    <text x="941" y="208" fill="#9de5ca" font-weight="700">x</text>
-    <text x="950" y="208" fill="#9de5ca" font-weight="700">-</text>
-    <text x="959" y="208" fill="#9de5ca" font-weight="700">1</text>
-    <text x="968" y="208" fill="#9de5ca" font-weight="700">,</text>
-    <text x="986" y="208" fill="#9de5ca" font-weight="700">+</text>
-    <text x="995" y="208" fill="#9de5ca" font-weight="700">2</text>
-    <text x="1013" y="208" fill="#9de5ca" font-weight="700">m</text>
-    <text x="1022" y="208" fill="#9de5ca" font-weight="700">o</text>
-    <text x="1031" y="208" fill="#9de5ca" font-weight="700">r</text>
-    <text x="1040" y="208" fill="#9de5ca" font-weight="700">e</text>
+    <text x="248" y="208" fill="#efede8">P</text>
+    <text x="257" y="208" fill="#efede8">r</text>
+    <text x="266" y="208" fill="#efede8">o</text>
+    <text x="275" y="208" fill="#efede8">j</text>
+    <text x="284" y="208" fill="#efede8">e</text>
+    <text x="293" y="208" fill="#efede8">c</text>
+    <text x="302" y="208" fill="#efede8">t</text>
+    <text x="311" y="208" fill="#efede8">s</text>
+    <text x="536" y="208" fill="#97a3a3">m</text>
+    <text x="545" y="208" fill="#97a3a3">j</text>
+    <text x="554" y="208" fill="#97a3a3">o</text>
+    <text x="563" y="208" fill="#97a3a3">l</text>
+    <text x="572" y="208" fill="#97a3a3">n</text>
+    <text x="581" y="208" fill="#97a3a3">i</text>
+    <text x="590" y="208" fill="#97a3a3">r</text>
     <text x="1067" y="208" fill="#97a3a3">│</text>
     <text x="1256" y="208" fill="#97a3a3">▐</text>
     <text x="1265" y="208" fill="#3e4a4e">│</text>
-    <rect x="14" y="212" width="9" height="18" fill="#161b1e"/>
-    <rect x="23" y="212" width="171" height="18" fill="#2a3a39"/>
+    <rect x="14" y="212" width="180" height="18" fill="#161b1e"/>
     <rect x="194" y="212" width="18" height="18" fill="#0f1214"/>
-    <rect x="212" y="212" width="864" height="18" fill="#20272b"/>
+    <rect x="212" y="212" width="18" height="18" fill="#20272b"/>
+    <rect x="230" y="212" width="828" height="18" fill="#2a3a39"/>
+    <rect x="1058" y="212" width="18" height="18" fill="#20272b"/>
     <rect x="1076" y="212" width="198" height="18" fill="#0f1214"/>
     <text x="14" y="226" fill="#3e4a4e">│</text>
-    <text x="23" y="226" fill="#f0cd91" font-weight="700">›</text>
-    <text x="41" y="226" fill="#f0cd91" font-weight="700">✓</text>
-    <text x="59" y="226" fill="#f0cd91" font-weight="700">P</text>
-    <text x="68" y="226" fill="#f0cd91" font-weight="700">o</text>
-    <text x="77" y="226" fill="#f0cd91" font-weight="700">l</text>
-    <text x="86" y="226" fill="#f0cd91" font-weight="700">i</text>
-    <text x="95" y="226" fill="#f0cd91" font-weight="700">s</text>
-    <text x="104" y="226" fill="#f0cd91" font-weight="700">h</text>
-    <text x="122" y="226" fill="#f0cd91" font-weight="700">t</text>
-    <text x="131" y="226" fill="#f0cd91" font-weight="700">h</text>
-    <text x="140" y="226" fill="#f0cd91" font-weight="700">e</text>
-    <text x="158" y="226" fill="#f0cd91" font-weight="700">t</text>
-    <text x="167" y="226" fill="#f0cd91" font-weight="700">e</text>
-    <text x="176" y="226" fill="#f0cd91" font-weight="700">r</text>
-    <text x="185" y="226" fill="#f0cd91" font-weight="700">m</text>
+    <text x="41" y="226" fill="#3e4a4e">│</text>
+    <text x="59" y="226" fill="#efede8">r</text>
+    <text x="68" y="226" fill="#efede8">e</text>
+    <text x="77" y="226" fill="#efede8">s</text>
+    <text x="86" y="226" fill="#efede8">u</text>
+    <text x="95" y="226" fill="#efede8">m</text>
+    <text x="104" y="226" fill="#efede8">e</text>
+    <text x="122" y="226" fill="#efede8">p</text>
+    <text x="131" y="226" fill="#efede8">a</text>
+    <text x="140" y="226" fill="#efede8">t</text>
+    <text x="149" y="226" fill="#efede8">h</text>
+    <text x="158" y="226" fill="#efede8">s</text>
+    <text x="176" y="226" fill="#efede8">a</text>
+    <text x="185" y="226" fill="#efede8">r</text>
     <text x="212" y="226" fill="#97a3a3">│</text>
-    <text x="248" y="226" fill="#efede8">P</text>
-    <text x="257" y="226" fill="#efede8">r</text>
-    <text x="266" y="226" fill="#efede8">o</text>
-    <text x="275" y="226" fill="#efede8">j</text>
-    <text x="284" y="226" fill="#efede8">e</text>
-    <text x="293" y="226" fill="#efede8">c</text>
-    <text x="302" y="226" fill="#efede8">t</text>
+    <text x="248" y="226" fill="#efede8">R</text>
+    <text x="257" y="226" fill="#efede8">u</text>
+    <text x="266" y="226" fill="#efede8">n</text>
+    <text x="275" y="226" fill="#efede8">t</text>
+    <text x="284" y="226" fill="#efede8">i</text>
+    <text x="293" y="226" fill="#efede8">m</text>
+    <text x="302" y="226" fill="#efede8">e</text>
     <text x="311" y="226" fill="#efede8">s</text>
-    <text x="986" y="226" fill="#97a3a3">m</text>
-    <text x="995" y="226" fill="#97a3a3">j</text>
-    <text x="1004" y="226" fill="#97a3a3">o</text>
-    <text x="1013" y="226" fill="#97a3a3">l</text>
-    <text x="1022" y="226" fill="#97a3a3">n</text>
-    <text x="1031" y="226" fill="#97a3a3">i</text>
-    <text x="1040" y="226" fill="#97a3a3">r</text>
+    <text x="536" y="226" fill="#97a3a3">p</text>
+    <text x="545" y="226" fill="#97a3a3">o</text>
+    <text x="554" y="226" fill="#97a3a3">d</text>
+    <text x="563" y="226" fill="#97a3a3">m</text>
+    <text x="572" y="226" fill="#97a3a3">a</text>
+    <text x="581" y="226" fill="#97a3a3">n</text>
     <text x="1067" y="226" fill="#97a3a3">│</text>
     <text x="1256" y="226" fill="#97a3a3">▐</text>
     <text x="1265" y="226" fill="#3e4a4e">│</text>
-    <rect x="14" y="230" width="9" height="18" fill="#161b1e"/>
-    <rect x="23" y="230" width="171" height="18" fill="#2a3a39"/>
+    <rect x="14" y="230" width="180" height="18" fill="#161b1e"/>
     <rect x="194" y="230" width="18" height="18" fill="#0f1214"/>
-    <rect x="212" y="230" width="864" height="18" fill="#20272b"/>
+    <rect x="212" y="230" width="18" height="18" fill="#20272b"/>
+    <rect x="230" y="230" width="828" height="18" fill="#2a3a39"/>
+    <rect x="1058" y="230" width="18" height="18" fill="#20272b"/>
     <rect x="1076" y="230" width="198" height="18" fill="#0f1214"/>
     <text x="14" y="244" fill="#3e4a4e">│</text>
-    <text x="41" y="244" fill="#f0cd91">I</text>
-    <text x="50" y="244" fill="#f0cd91">d</text>
-    <text x="59" y="244" fill="#f0cd91">l</text>
-    <text x="68" y="244" fill="#f0cd91">e</text>
-    <text x="95" y="244" fill="#97a3a3">p</text>
-    <text x="104" y="244" fill="#97a3a3">o</text>
-    <text x="113" y="244" fill="#97a3a3">d</text>
-    <text x="122" y="244" fill="#97a3a3">m</text>
-    <text x="131" y="244" fill="#97a3a3">a</text>
-    <text x="140" y="244" fill="#97a3a3">n</text>
-    <text x="158" y="244" fill="#97a3a3">[</text>
-    <text x="167" y="244" fill="#97a3a3">2</text>
-    <text x="176" y="244" fill="#97a3a3">]</text>
     <text x="212" y="244" fill="#97a3a3">│</text>
-    <text x="248" y="244" fill="#efede8">R</text>
-    <text x="257" y="244" fill="#efede8">u</text>
-    <text x="266" y="244" fill="#efede8">n</text>
-    <text x="275" y="244" fill="#efede8">t</text>
+    <text x="248" y="244" fill="#efede8">M</text>
+    <text x="257" y="244" fill="#efede8">a</text>
+    <text x="266" y="244" fill="#efede8">c</text>
+    <text x="275" y="244" fill="#efede8">h</text>
     <text x="284" y="244" fill="#efede8">i</text>
-    <text x="293" y="244" fill="#efede8">m</text>
+    <text x="293" y="244" fill="#efede8">n</text>
     <text x="302" y="244" fill="#efede8">e</text>
     <text x="311" y="244" fill="#efede8">s</text>
-    <text x="995" y="244" fill="#97a3a3">p</text>
-    <text x="1004" y="244" fill="#97a3a3">o</text>
-    <text x="1013" y="244" fill="#97a3a3">d</text>
-    <text x="1022" y="244" fill="#97a3a3">m</text>
-    <text x="1031" y="244" fill="#97a3a3">a</text>
-    <text x="1040" y="244" fill="#97a3a3">n</text>
+    <text x="536" y="244" fill="#97a3a3">l</text>
+    <text x="545" y="244" fill="#97a3a3">o</text>
+    <text x="554" y="244" fill="#97a3a3">c</text>
+    <text x="563" y="244" fill="#97a3a3">a</text>
+    <text x="572" y="244" fill="#97a3a3">l</text>
     <text x="1067" y="244" fill="#97a3a3">│</text>
     <text x="1256" y="244" fill="#97a3a3">▐</text>
     <text x="1265" y="244" fill="#3e4a4e">│</text>
     <rect x="14" y="248" width="9" height="18" fill="#161b1e"/>
     <rect x="23" y="248" width="171" height="18" fill="#2a3a39"/>
     <rect x="194" y="248" width="18" height="18" fill="#0f1214"/>
-    <rect x="212" y="248" width="864" height="18" fill="#20272b"/>
+    <rect x="212" y="248" width="18" height="18" fill="#20272b"/>
+    <rect x="230" y="248" width="828" height="18" fill="#2a3a39"/>
+    <rect x="1058" y="248" width="18" height="18" fill="#20272b"/>
     <rect x="1076" y="248" width="198" height="18" fill="#0f1214"/>
     <text x="14" y="262" fill="#3e4a4e">│</text>
-    <text x="41" y="262" fill="#3e4a4e">│</text>
-    <text x="59" y="262" fill="#efede8" font-weight="700">T</text>
-    <text x="68" y="262" fill="#efede8" font-weight="700">h</text>
-    <text x="77" y="262" fill="#efede8" font-weight="700">e</text>
-    <text x="95" y="262" fill="#efede8" font-weight="700">w</text>
-    <text x="104" y="262" fill="#efede8" font-weight="700">o</text>
-    <text x="113" y="262" fill="#efede8" font-weight="700">r</text>
-    <text x="122" y="262" fill="#efede8" font-weight="700">k</text>
-    <text x="131" y="262" fill="#efede8" font-weight="700">s</text>
-    <text x="140" y="262" fill="#efede8" font-weight="700">p</text>
-    <text x="149" y="262" fill="#efede8" font-weight="700">a</text>
-    <text x="158" y="262" fill="#efede8" font-weight="700">c</text>
-    <text x="167" y="262" fill="#efede8" font-weight="700">e</text>
-    <text x="185" y="262" fill="#efede8" font-weight="700">i</text>
+    <text x="23" y="262" fill="#e8bd7b" font-weight="700">›</text>
+    <text x="41" y="262" fill="#e8bd7b" font-weight="700">○</text>
+    <text x="59" y="262" fill="#e8bd7b" font-weight="700">P</text>
+    <text x="68" y="262" fill="#e8bd7b" font-weight="700">o</text>
+    <text x="77" y="262" fill="#e8bd7b" font-weight="700">l</text>
+    <text x="86" y="262" fill="#e8bd7b" font-weight="700">i</text>
+    <text x="95" y="262" fill="#e8bd7b" font-weight="700">s</text>
+    <text x="104" y="262" fill="#e8bd7b" font-weight="700">h</text>
+    <text x="122" y="262" fill="#e8bd7b" font-weight="700">t</text>
+    <text x="131" y="262" fill="#e8bd7b" font-weight="700">h</text>
+    <text x="140" y="262" fill="#e8bd7b" font-weight="700">e</text>
+    <text x="158" y="262" fill="#e8bd7b" font-weight="700">t</text>
+    <text x="167" y="262" fill="#e8bd7b" font-weight="700">e</text>
+    <text x="176" y="262" fill="#e8bd7b" font-weight="700">r</text>
+    <text x="185" y="262" fill="#e8bd7b" font-weight="700">m</text>
     <text x="212" y="262" fill="#97a3a3">│</text>
-    <text x="248" y="262" fill="#efede8">M</text>
+    <text x="248" y="262" fill="#efede8">D</text>
     <text x="257" y="262" fill="#efede8">a</text>
-    <text x="266" y="262" fill="#efede8">c</text>
-    <text x="275" y="262" fill="#efede8">h</text>
-    <text x="284" y="262" fill="#efede8">i</text>
+    <text x="266" y="262" fill="#efede8">e</text>
+    <text x="275" y="262" fill="#efede8">m</text>
+    <text x="284" y="262" fill="#efede8">o</text>
     <text x="293" y="262" fill="#efede8">n</text>
-    <text x="302" y="262" fill="#efede8">e</text>
-    <text x="311" y="262" fill="#efede8">s</text>
-    <text x="1004" y="262" fill="#97a3a3">l</text>
-    <text x="1013" y="262" fill="#97a3a3">o</text>
-    <text x="1022" y="262" fill="#97a3a3">c</text>
-    <text x="1031" y="262" fill="#97a3a3">a</text>
-    <text x="1040" y="262" fill="#97a3a3">l</text>
+    <text x="536" y="262" fill="#97a3a3">H</text>
+    <text x="545" y="262" fill="#97a3a3">o</text>
+    <text x="554" y="262" fill="#97a3a3">s</text>
+    <text x="563" y="262" fill="#97a3a3">t</text>
     <text x="1067" y="262" fill="#97a3a3">│</text>
     <text x="1256" y="262" fill="#97a3a3">▐</text>
     <text x="1265" y="262" fill="#3e4a4e">│</text>
@@ -743,29 +670,43 @@
     <rect x="212" y="266" width="864" height="18" fill="#20272b"/>
     <rect x="1076" y="266" width="198" height="18" fill="#0f1214"/>
     <text x="14" y="280" fill="#3e4a4e">│</text>
-    <text x="41" y="280" fill="#3e4a4e">│</text>
-    <text x="59" y="280" fill="#efede8">Q</text>
-    <text x="68" y="280" fill="#efede8">u</text>
-    <text x="77" y="280" fill="#efede8">i</text>
-    <text x="86" y="280" fill="#efede8">e</text>
-    <text x="95" y="280" fill="#efede8">t</text>
-    <text x="113" y="280" fill="#efede8">g</text>
-    <text x="122" y="280" fill="#efede8">r</text>
-    <text x="131" y="280" fill="#efede8">a</text>
-    <text x="140" y="280" fill="#efede8">p</text>
-    <text x="149" y="280" fill="#efede8">h</text>
-    <text x="158" y="280" fill="#efede8">i</text>
-    <text x="167" y="280" fill="#efede8">t</text>
-    <text x="176" y="280" fill="#efede8">e</text>
+    <text x="41" y="280" fill="#e8bd7b">I</text>
+    <text x="50" y="280" fill="#e8bd7b">d</text>
+    <text x="59" y="280" fill="#e8bd7b">l</text>
+    <text x="68" y="280" fill="#e8bd7b">e</text>
+    <text x="95" y="280" fill="#97a3a3">p</text>
+    <text x="104" y="280" fill="#97a3a3">o</text>
+    <text x="113" y="280" fill="#97a3a3">d</text>
+    <text x="122" y="280" fill="#97a3a3">m</text>
+    <text x="131" y="280" fill="#97a3a3">a</text>
+    <text x="140" y="280" fill="#97a3a3">n</text>
+    <text x="158" y="280" fill="#97a3a3">[</text>
+    <text x="167" y="280" fill="#97a3a3">2</text>
+    <text x="176" y="280" fill="#97a3a3">]</text>
     <text x="212" y="280" fill="#97a3a3">│</text>
     <text x="1067" y="280" fill="#97a3a3">│</text>
     <text x="1256" y="280" fill="#97a3a3">▐</text>
     <text x="1265" y="280" fill="#3e4a4e">│</text>
-    <rect x="14" y="284" width="180" height="18" fill="#161b1e"/>
+    <rect x="14" y="284" width="9" height="18" fill="#161b1e"/>
+    <rect x="23" y="284" width="171" height="18" fill="#2a3a39"/>
     <rect x="194" y="284" width="18" height="18" fill="#0f1214"/>
     <rect x="212" y="284" width="864" height="18" fill="#20272b"/>
     <rect x="1076" y="284" width="198" height="18" fill="#0f1214"/>
     <text x="14" y="298" fill="#3e4a4e">│</text>
+    <text x="41" y="298" fill="#3e4a4e">│</text>
+    <text x="59" y="298" fill="#efede8" font-weight="700">T</text>
+    <text x="68" y="298" fill="#efede8" font-weight="700">h</text>
+    <text x="77" y="298" fill="#efede8" font-weight="700">e</text>
+    <text x="95" y="298" fill="#efede8" font-weight="700">w</text>
+    <text x="104" y="298" fill="#efede8" font-weight="700">o</text>
+    <text x="113" y="298" fill="#efede8" font-weight="700">r</text>
+    <text x="122" y="298" fill="#efede8" font-weight="700">k</text>
+    <text x="131" y="298" fill="#efede8" font-weight="700">s</text>
+    <text x="140" y="298" fill="#efede8" font-weight="700">p</text>
+    <text x="149" y="298" fill="#efede8" font-weight="700">a</text>
+    <text x="158" y="298" fill="#efede8" font-weight="700">c</text>
+    <text x="167" y="298" fill="#efede8" font-weight="700">e</text>
+    <text x="185" y="298" fill="#efede8" font-weight="700">i</text>
     <text x="212" y="298" fill="#97a3a3">│</text>
     <text x="248" y="298" fill="#97a3a3" font-weight="700">S</text>
     <text x="257" y="298" fill="#97a3a3" font-weight="700">e</text>
@@ -778,86 +719,87 @@
     <text x="1067" y="298" fill="#97a3a3">│</text>
     <text x="1256" y="298" fill="#97a3a3">▐</text>
     <text x="1265" y="298" fill="#3e4a4e">│</text>
-    <rect x="14" y="302" width="180" height="18" fill="#161b1e"/>
+    <rect x="14" y="302" width="9" height="18" fill="#161b1e"/>
+    <rect x="23" y="302" width="171" height="18" fill="#2a3a39"/>
     <rect x="194" y="302" width="18" height="18" fill="#0f1214"/>
-    <rect x="212" y="302" width="864" height="18" fill="#20272b"/>
+    <rect x="212" y="302" width="18" height="18" fill="#20272b"/>
+    <rect x="230" y="302" width="828" height="18" fill="#2a3a39"/>
+    <rect x="1058" y="302" width="18" height="18" fill="#20272b"/>
     <rect x="1076" y="302" width="198" height="18" fill="#0f1214"/>
     <text x="14" y="316" fill="#3e4a4e">│</text>
+    <text x="41" y="316" fill="#3e4a4e">│</text>
+    <text x="59" y="316" fill="#efede8">Q</text>
+    <text x="68" y="316" fill="#efede8">u</text>
+    <text x="77" y="316" fill="#efede8">i</text>
+    <text x="86" y="316" fill="#efede8">e</text>
+    <text x="95" y="316" fill="#efede8">t</text>
+    <text x="113" y="316" fill="#efede8">g</text>
+    <text x="122" y="316" fill="#efede8">r</text>
+    <text x="131" y="316" fill="#efede8">a</text>
+    <text x="140" y="316" fill="#efede8">p</text>
+    <text x="149" y="316" fill="#efede8">h</text>
+    <text x="158" y="316" fill="#efede8">i</text>
+    <text x="167" y="316" fill="#efede8">t</text>
+    <text x="176" y="316" fill="#efede8">e</text>
     <text x="212" y="316" fill="#97a3a3">│</text>
-    <text x="248" y="316" fill="#efede8">C</text>
-    <text x="257" y="316" fill="#efede8">o</text>
-    <text x="266" y="316" fill="#efede8">d</text>
-    <text x="275" y="316" fill="#efede8">e</text>
-    <text x="293" y="316" fill="#efede8">R</text>
-    <text x="302" y="316" fill="#efede8">e</text>
-    <text x="311" y="316" fill="#efede8">v</text>
-    <text x="320" y="316" fill="#efede8">i</text>
-    <text x="329" y="316" fill="#efede8">e</text>
-    <text x="338" y="316" fill="#efede8">w</text>
-    <text x="1022" y="316" fill="#97a3a3">O</text>
-    <text x="1031" y="316" fill="#97a3a3">f</text>
-    <text x="1040" y="316" fill="#97a3a3">f</text>
+    <text x="248" y="316" fill="#efede8">G</text>
+    <text x="257" y="316" fill="#efede8">u</text>
+    <text x="266" y="316" fill="#efede8">a</text>
+    <text x="275" y="316" fill="#efede8">r</text>
+    <text x="284" y="316" fill="#efede8">d</text>
+    <text x="293" y="316" fill="#efede8">i</text>
+    <text x="302" y="316" fill="#efede8">a</text>
+    <text x="311" y="316" fill="#efede8">n</text>
+    <text x="536" y="316" fill="#97a3a3">O</text>
+    <text x="545" y="316" fill="#97a3a3">n</text>
+    <text x="563" y="316" fill="#97a3a3">·</text>
+    <text x="581" y="316" fill="#97a3a3">l</text>
+    <text x="590" y="316" fill="#97a3a3">o</text>
+    <text x="599" y="316" fill="#97a3a3">c</text>
+    <text x="608" y="316" fill="#97a3a3">a</text>
+    <text x="617" y="316" fill="#97a3a3">l</text>
+    <text x="635" y="316" fill="#97a3a3">c</text>
+    <text x="644" y="316" fill="#97a3a3">l</text>
+    <text x="653" y="316" fill="#97a3a3">a</text>
+    <text x="662" y="316" fill="#97a3a3">s</text>
+    <text x="671" y="316" fill="#97a3a3">s</text>
+    <text x="680" y="316" fill="#97a3a3">i</text>
+    <text x="689" y="316" fill="#97a3a3">f</text>
+    <text x="698" y="316" fill="#97a3a3">i</text>
+    <text x="707" y="316" fill="#97a3a3">e</text>
+    <text x="716" y="316" fill="#97a3a3">r</text>
     <text x="1067" y="316" fill="#97a3a3">│</text>
     <text x="1256" y="316" fill="#97a3a3">▐</text>
     <text x="1265" y="316" fill="#3e4a4e">│</text>
     <rect x="14" y="320" width="180" height="18" fill="#161b1e"/>
     <rect x="194" y="320" width="18" height="18" fill="#0f1214"/>
-    <rect x="212" y="320" width="864" height="18" fill="#20272b"/>
+    <rect x="212" y="320" width="18" height="18" fill="#20272b"/>
+    <rect x="230" y="320" width="828" height="18" fill="#2a3a39"/>
+    <rect x="1058" y="320" width="18" height="18" fill="#20272b"/>
     <rect x="1076" y="320" width="198" height="18" fill="#0f1214"/>
     <text x="14" y="334" fill="#3e4a4e">│</text>
     <text x="212" y="334" fill="#97a3a3">│</text>
     <text x="248" y="334" fill="#efede8">C</text>
     <text x="257" y="334" fill="#efede8">o</text>
-    <text x="266" y="334" fill="#efede8">n</text>
-    <text x="275" y="334" fill="#efede8">t</text>
-    <text x="284" y="334" fill="#efede8">i</text>
-    <text x="293" y="334" fill="#efede8">n</text>
-    <text x="302" y="334" fill="#efede8">u</text>
-    <text x="311" y="334" fill="#efede8">a</text>
-    <text x="320" y="334" fill="#efede8">t</text>
-    <text x="329" y="334" fill="#efede8">i</text>
-    <text x="338" y="334" fill="#efede8">o</text>
-    <text x="347" y="334" fill="#efede8">n</text>
-    <text x="689" y="334" fill="#97a3a3">O</text>
-    <text x="698" y="334" fill="#97a3a3">n</text>
-    <text x="716" y="334" fill="#97a3a3">·</text>
-    <text x="734" y="334" fill="#97a3a3">3</text>
-    <text x="752" y="334" fill="#97a3a3">c</text>
-    <text x="761" y="334" fill="#97a3a3">o</text>
-    <text x="770" y="334" fill="#97a3a3">n</text>
-    <text x="779" y="334" fill="#97a3a3">t</text>
-    <text x="788" y="334" fill="#97a3a3">i</text>
-    <text x="797" y="334" fill="#97a3a3">n</text>
-    <text x="806" y="334" fill="#97a3a3">u</text>
-    <text x="815" y="334" fill="#97a3a3">a</text>
-    <text x="824" y="334" fill="#97a3a3">t</text>
-    <text x="833" y="334" fill="#97a3a3">i</text>
-    <text x="842" y="334" fill="#97a3a3">o</text>
-    <text x="851" y="334" fill="#97a3a3">n</text>
-    <text x="860" y="334" fill="#97a3a3">s</text>
-    <text x="878" y="334" fill="#97a3a3">p</text>
-    <text x="887" y="334" fill="#97a3a3">l</text>
-    <text x="896" y="334" fill="#97a3a3">u</text>
-    <text x="905" y="334" fill="#97a3a3">s</text>
-    <text x="923" y="334" fill="#97a3a3">q</text>
-    <text x="932" y="334" fill="#97a3a3">u</text>
-    <text x="941" y="334" fill="#97a3a3">o</text>
-    <text x="950" y="334" fill="#97a3a3">t</text>
-    <text x="959" y="334" fill="#97a3a3">a</text>
-    <text x="977" y="334" fill="#97a3a3">r</text>
-    <text x="986" y="334" fill="#97a3a3">e</text>
-    <text x="995" y="334" fill="#97a3a3">c</text>
-    <text x="1004" y="334" fill="#97a3a3">o</text>
-    <text x="1013" y="334" fill="#97a3a3">v</text>
-    <text x="1022" y="334" fill="#97a3a3">e</text>
-    <text x="1031" y="334" fill="#97a3a3">r</text>
-    <text x="1040" y="334" fill="#97a3a3">y</text>
+    <text x="266" y="334" fill="#efede8">d</text>
+    <text x="275" y="334" fill="#efede8">e</text>
+    <text x="293" y="334" fill="#efede8">R</text>
+    <text x="302" y="334" fill="#efede8">e</text>
+    <text x="311" y="334" fill="#efede8">v</text>
+    <text x="320" y="334" fill="#efede8">i</text>
+    <text x="329" y="334" fill="#efede8">e</text>
+    <text x="338" y="334" fill="#efede8">w</text>
+    <text x="536" y="334" fill="#97a3a3">O</text>
+    <text x="545" y="334" fill="#97a3a3">f</text>
+    <text x="554" y="334" fill="#97a3a3">f</text>
     <text x="1067" y="334" fill="#97a3a3">│</text>
     <text x="1256" y="334" fill="#97a3a3">▐</text>
     <text x="1265" y="334" fill="#3e4a4e">│</text>
     <rect x="14" y="338" width="180" height="18" fill="#161b1e"/>
     <rect x="194" y="338" width="18" height="18" fill="#0f1214"/>
-    <rect x="212" y="338" width="864" height="18" fill="#20272b"/>
+    <rect x="212" y="338" width="18" height="18" fill="#20272b"/>
+    <rect x="230" y="338" width="828" height="18" fill="#2a3a39"/>
+    <rect x="1058" y="338" width="18" height="18" fill="#20272b"/>
     <rect x="1076" y="338" width="198" height="18" fill="#0f1214"/>
     <text x="14" y="352" fill="#3e4a4e">│</text>
     <text x="212" y="352" fill="#97a3a3">│</text>
@@ -871,54 +813,45 @@
     <text x="311" y="352" fill="#efede8">n</text>
     <text x="320" y="352" fill="#efede8">t</text>
     <text x="329" y="352" fill="#efede8">s</text>
-    <text x="914" y="352" fill="#97a3a3">U</text>
-    <text x="923" y="352" fill="#97a3a3">p</text>
-    <text x="941" y="352" fill="#97a3a3">t</text>
-    <text x="950" y="352" fill="#97a3a3">o</text>
-    <text x="968" y="352" fill="#97a3a3">6</text>
-    <text x="986" y="352" fill="#97a3a3">a</text>
-    <text x="995" y="352" fill="#97a3a3">t</text>
-    <text x="1013" y="352" fill="#97a3a3">o</text>
-    <text x="1022" y="352" fill="#97a3a3">n</text>
-    <text x="1031" y="352" fill="#97a3a3">c</text>
-    <text x="1040" y="352" fill="#97a3a3">e</text>
+    <text x="536" y="352" fill="#97a3a3">U</text>
+    <text x="545" y="352" fill="#97a3a3">p</text>
+    <text x="563" y="352" fill="#97a3a3">t</text>
+    <text x="572" y="352" fill="#97a3a3">o</text>
+    <text x="590" y="352" fill="#97a3a3">8</text>
+    <text x="608" y="352" fill="#97a3a3">a</text>
+    <text x="617" y="352" fill="#97a3a3">t</text>
+    <text x="635" y="352" fill="#97a3a3">o</text>
+    <text x="644" y="352" fill="#97a3a3">n</text>
+    <text x="653" y="352" fill="#97a3a3">c</text>
+    <text x="662" y="352" fill="#97a3a3">e</text>
     <text x="1067" y="352" fill="#97a3a3">│</text>
     <text x="1256" y="352" fill="#97a3a3">▐</text>
     <text x="1265" y="352" fill="#3e4a4e">│</text>
     <rect x="14" y="356" width="180" height="18" fill="#161b1e"/>
     <rect x="194" y="356" width="18" height="18" fill="#0f1214"/>
-    <rect x="212" y="356" width="864" height="18" fill="#20272b"/>
+    <rect x="212" y="356" width="18" height="18" fill="#20272b"/>
+    <rect x="230" y="356" width="828" height="18" fill="#2a3a39"/>
+    <rect x="1058" y="356" width="18" height="18" fill="#20272b"/>
     <rect x="1076" y="356" width="198" height="18" fill="#0f1214"/>
     <text x="14" y="370" fill="#3e4a4e">│</text>
     <text x="212" y="370" fill="#97a3a3">│</text>
-    <text x="248" y="370" fill="#efede8">S</text>
-    <text x="257" y="370" fill="#efede8">e</text>
-    <text x="266" y="370" fill="#efede8">s</text>
-    <text x="275" y="370" fill="#efede8">s</text>
-    <text x="284" y="370" fill="#efede8">i</text>
-    <text x="293" y="370" fill="#efede8">o</text>
-    <text x="302" y="370" fill="#efede8">n</text>
-    <text x="311" y="370" fill="#efede8">W</text>
-    <text x="320" y="370" fill="#efede8">i</text>
-    <text x="329" y="370" fill="#efede8">k</text>
-    <text x="338" y="370" fill="#efede8">i</text>
-    <text x="878" y="370" fill="#97a3a3">K</text>
-    <text x="887" y="370" fill="#97a3a3">e</text>
-    <text x="896" y="370" fill="#97a3a3">e</text>
-    <text x="905" y="370" fill="#97a3a3">p</text>
-    <text x="914" y="370" fill="#97a3a3">s</text>
-    <text x="932" y="370" fill="#97a3a3">e</text>
-    <text x="941" y="370" fill="#97a3a3">v</text>
-    <text x="950" y="370" fill="#97a3a3">e</text>
-    <text x="959" y="370" fill="#97a3a3">r</text>
-    <text x="968" y="370" fill="#97a3a3">y</text>
-    <text x="986" y="370" fill="#97a3a3">s</text>
-    <text x="995" y="370" fill="#97a3a3">e</text>
-    <text x="1004" y="370" fill="#97a3a3">s</text>
-    <text x="1013" y="370" fill="#97a3a3">s</text>
-    <text x="1022" y="370" fill="#97a3a3">i</text>
-    <text x="1031" y="370" fill="#97a3a3">o</text>
-    <text x="1040" y="370" fill="#97a3a3">n</text>
+    <text x="248" y="370" fill="#efede8">M</text>
+    <text x="257" y="370" fill="#efede8">C</text>
+    <text x="266" y="370" fill="#efede8">P</text>
+    <text x="284" y="370" fill="#efede8">S</text>
+    <text x="293" y="370" fill="#efede8">e</text>
+    <text x="302" y="370" fill="#efede8">r</text>
+    <text x="311" y="370" fill="#efede8">v</text>
+    <text x="320" y="370" fill="#efede8">e</text>
+    <text x="329" y="370" fill="#efede8">r</text>
+    <text x="338" y="370" fill="#efede8">s</text>
+    <text x="536" y="370" fill="#97a3a3">N</text>
+    <text x="545" y="370" fill="#97a3a3">o</text>
+    <text x="554" y="370" fill="#97a3a3">n</text>
+    <text x="563" y="370" fill="#97a3a3">e</text>
+    <text x="581" y="370" fill="#97a3a3">y</text>
+    <text x="590" y="370" fill="#97a3a3">e</text>
+    <text x="599" y="370" fill="#97a3a3">t</text>
     <text x="1067" y="370" fill="#97a3a3">│</text>
     <text x="1094" y="370" fill="#efede8">c</text>
     <text x="1103" y="370" fill="#efede8">h</text>
@@ -932,45 +865,80 @@
     <text x="1265" y="370" fill="#3e4a4e">│</text>
     <rect x="14" y="374" width="180" height="18" fill="#161b1e"/>
     <rect x="194" y="374" width="18" height="18" fill="#0f1214"/>
-    <rect x="212" y="374" width="864" height="18" fill="#20272b"/>
+    <rect x="212" y="374" width="18" height="18" fill="#20272b"/>
+    <rect x="230" y="374" width="828" height="18" fill="#2a3a39"/>
+    <rect x="1058" y="374" width="18" height="18" fill="#20272b"/>
     <rect x="1076" y="374" width="198" height="18" fill="#0f1214"/>
     <text x="14" y="388" fill="#3e4a4e">│</text>
     <text x="212" y="388" fill="#97a3a3">│</text>
-    <text x="248" y="388" fill="#efede8">W</text>
+    <text x="248" y="388" fill="#efede8">S</text>
     <text x="257" y="388" fill="#efede8">e</text>
-    <text x="266" y="388" fill="#efede8">b</text>
-    <text x="284" y="388" fill="#efede8">A</text>
-    <text x="293" y="388" fill="#efede8">c</text>
-    <text x="302" y="388" fill="#efede8">c</text>
-    <text x="311" y="388" fill="#efede8">e</text>
-    <text x="320" y="388" fill="#efede8">s</text>
-    <text x="329" y="388" fill="#efede8">s</text>
-    <text x="878" y="388" fill="#97a3a3">O</text>
-    <text x="887" y="388" fill="#97a3a3">n</text>
-    <text x="905" y="388" fill="#97a3a3">·</text>
-    <text x="923" y="388" fill="#97a3a3">1</text>
-    <text x="932" y="388" fill="#97a3a3">2</text>
-    <text x="941" y="388" fill="#97a3a3">7</text>
-    <text x="950" y="388" fill="#97a3a3">.</text>
-    <text x="959" y="388" fill="#97a3a3">0</text>
-    <text x="968" y="388" fill="#97a3a3">.</text>
-    <text x="977" y="388" fill="#97a3a3">0</text>
-    <text x="986" y="388" fill="#97a3a3">.</text>
-    <text x="995" y="388" fill="#97a3a3">1</text>
-    <text x="1004" y="388" fill="#97a3a3">:</text>
-    <text x="1013" y="388" fill="#97a3a3">3</text>
-    <text x="1022" y="388" fill="#97a3a3">7</text>
-    <text x="1031" y="388" fill="#97a3a3">6</text>
-    <text x="1040" y="388" fill="#97a3a3">5</text>
+    <text x="266" y="388" fill="#efede8">s</text>
+    <text x="275" y="388" fill="#efede8">s</text>
+    <text x="284" y="388" fill="#efede8">i</text>
+    <text x="293" y="388" fill="#efede8">o</text>
+    <text x="302" y="388" fill="#efede8">n</text>
+    <text x="320" y="388" fill="#efede8">H</text>
+    <text x="329" y="388" fill="#efede8">i</text>
+    <text x="338" y="388" fill="#efede8">s</text>
+    <text x="347" y="388" fill="#efede8">t</text>
+    <text x="356" y="388" fill="#efede8">o</text>
+    <text x="365" y="388" fill="#efede8">r</text>
+    <text x="374" y="388" fill="#efede8">y</text>
+    <text x="536" y="388" fill="#97a3a3">K</text>
+    <text x="545" y="388" fill="#97a3a3">e</text>
+    <text x="554" y="388" fill="#97a3a3">e</text>
+    <text x="563" y="388" fill="#97a3a3">p</text>
+    <text x="572" y="388" fill="#97a3a3">s</text>
+    <text x="590" y="388" fill="#97a3a3">e</text>
+    <text x="599" y="388" fill="#97a3a3">v</text>
+    <text x="608" y="388" fill="#97a3a3">e</text>
+    <text x="617" y="388" fill="#97a3a3">r</text>
+    <text x="626" y="388" fill="#97a3a3">y</text>
+    <text x="644" y="388" fill="#97a3a3">s</text>
+    <text x="653" y="388" fill="#97a3a3">e</text>
+    <text x="662" y="388" fill="#97a3a3">s</text>
+    <text x="671" y="388" fill="#97a3a3">s</text>
+    <text x="680" y="388" fill="#97a3a3">i</text>
+    <text x="689" y="388" fill="#97a3a3">o</text>
+    <text x="698" y="388" fill="#97a3a3">n</text>
     <text x="1067" y="388" fill="#97a3a3">│</text>
     <text x="1256" y="388" fill="#97a3a3">▐</text>
     <text x="1265" y="388" fill="#3e4a4e">│</text>
     <rect x="14" y="392" width="180" height="18" fill="#161b1e"/>
     <rect x="194" y="392" width="18" height="18" fill="#0f1214"/>
-    <rect x="212" y="392" width="864" height="18" fill="#20272b"/>
+    <rect x="212" y="392" width="18" height="18" fill="#20272b"/>
+    <rect x="230" y="392" width="828" height="18" fill="#2a3a39"/>
+    <rect x="1058" y="392" width="18" height="18" fill="#20272b"/>
     <rect x="1076" y="392" width="198" height="18" fill="#0f1214"/>
     <text x="14" y="406" fill="#3e4a4e">│</text>
     <text x="212" y="406" fill="#97a3a3">│</text>
+    <text x="248" y="406" fill="#efede8">W</text>
+    <text x="257" y="406" fill="#efede8">e</text>
+    <text x="266" y="406" fill="#efede8">b</text>
+    <text x="284" y="406" fill="#efede8">A</text>
+    <text x="293" y="406" fill="#efede8">c</text>
+    <text x="302" y="406" fill="#efede8">c</text>
+    <text x="311" y="406" fill="#efede8">e</text>
+    <text x="320" y="406" fill="#efede8">s</text>
+    <text x="329" y="406" fill="#efede8">s</text>
+    <text x="536" y="406" fill="#97a3a3">O</text>
+    <text x="545" y="406" fill="#97a3a3">n</text>
+    <text x="563" y="406" fill="#97a3a3">·</text>
+    <text x="581" y="406" fill="#97a3a3">1</text>
+    <text x="590" y="406" fill="#97a3a3">2</text>
+    <text x="599" y="406" fill="#97a3a3">7</text>
+    <text x="608" y="406" fill="#97a3a3">.</text>
+    <text x="617" y="406" fill="#97a3a3">0</text>
+    <text x="626" y="406" fill="#97a3a3">.</text>
+    <text x="635" y="406" fill="#97a3a3">0</text>
+    <text x="644" y="406" fill="#97a3a3">.</text>
+    <text x="653" y="406" fill="#97a3a3">1</text>
+    <text x="662" y="406" fill="#97a3a3">:</text>
+    <text x="671" y="406" fill="#97a3a3">3</text>
+    <text x="680" y="406" fill="#97a3a3">7</text>
+    <text x="689" y="406" fill="#97a3a3">6</text>
+    <text x="698" y="406" fill="#97a3a3">5</text>
     <text x="1067" y="406" fill="#97a3a3">│</text>
     <text x="1256" y="406" fill="#97a3a3">▐</text>
     <text x="1265" y="406" fill="#3e4a4e">│</text>
@@ -980,13 +948,6 @@
     <rect x="1076" y="410" width="198" height="18" fill="#0f1214"/>
     <text x="14" y="424" fill="#3e4a4e">│</text>
     <text x="212" y="424" fill="#97a3a3">│</text>
-    <text x="248" y="424" fill="#97a3a3" font-weight="700">D</text>
-    <text x="257" y="424" fill="#97a3a3" font-weight="700">i</text>
-    <text x="266" y="424" fill="#97a3a3" font-weight="700">s</text>
-    <text x="275" y="424" fill="#97a3a3" font-weight="700">p</text>
-    <text x="284" y="424" fill="#97a3a3" font-weight="700">l</text>
-    <text x="293" y="424" fill="#97a3a3" font-weight="700">a</text>
-    <text x="302" y="424" fill="#97a3a3" font-weight="700">y</text>
     <text x="1067" y="424" fill="#97a3a3">│</text>
     <text x="1256" y="424" fill="#97a3a3">▐</text>
     <text x="1265" y="424" fill="#3e4a4e">│</text>
@@ -996,169 +957,182 @@
     <rect x="1076" y="428" width="198" height="18" fill="#0f1214"/>
     <text x="14" y="442" fill="#3e4a4e">│</text>
     <text x="212" y="442" fill="#97a3a3">│</text>
-    <text x="248" y="442" fill="#efede8">I</text>
-    <text x="257" y="442" fill="#efede8">n</text>
-    <text x="266" y="442" fill="#efede8">t</text>
-    <text x="275" y="442" fill="#efede8">e</text>
-    <text x="284" y="442" fill="#efede8">r</text>
-    <text x="293" y="442" fill="#efede8">f</text>
-    <text x="302" y="442" fill="#efede8">a</text>
-    <text x="311" y="442" fill="#efede8">c</text>
-    <text x="320" y="442" fill="#efede8">e</text>
-    <text x="527" y="442" fill="#97a3a3">M</text>
-    <text x="536" y="442" fill="#97a3a3">o</text>
-    <text x="545" y="442" fill="#97a3a3">n</text>
-    <text x="554" y="442" fill="#97a3a3">o</text>
-    <text x="563" y="442" fill="#97a3a3">c</text>
-    <text x="572" y="442" fill="#97a3a3">h</text>
-    <text x="581" y="442" fill="#97a3a3">r</text>
-    <text x="590" y="442" fill="#97a3a3">o</text>
-    <text x="599" y="442" fill="#97a3a3">m</text>
-    <text x="608" y="442" fill="#97a3a3">e</text>
-    <text x="626" y="442" fill="#97a3a3">(</text>
-    <text x="635" y="442" fill="#97a3a3">N</text>
-    <text x="644" y="442" fill="#97a3a3">O</text>
-    <text x="653" y="442" fill="#97a3a3">_</text>
-    <text x="662" y="442" fill="#97a3a3">C</text>
-    <text x="671" y="442" fill="#97a3a3">O</text>
-    <text x="680" y="442" fill="#97a3a3">L</text>
-    <text x="689" y="442" fill="#97a3a3">O</text>
-    <text x="698" y="442" fill="#97a3a3">R</text>
-    <text x="707" y="442" fill="#97a3a3">;</text>
-    <text x="725" y="442" fill="#97a3a3">c</text>
-    <text x="734" y="442" fill="#97a3a3">o</text>
-    <text x="743" y="442" fill="#97a3a3">n</text>
-    <text x="752" y="442" fill="#97a3a3">f</text>
-    <text x="761" y="442" fill="#97a3a3">i</text>
-    <text x="770" y="442" fill="#97a3a3">g</text>
-    <text x="779" y="442" fill="#97a3a3">u</text>
-    <text x="788" y="442" fill="#97a3a3">r</text>
-    <text x="797" y="442" fill="#97a3a3">e</text>
-    <text x="806" y="442" fill="#97a3a3">d</text>
-    <text x="815" y="442" fill="#97a3a3">:</text>
-    <text x="833" y="442" fill="#97a3a3">M</text>
-    <text x="842" y="442" fill="#97a3a3">i</text>
-    <text x="851" y="442" fill="#97a3a3">d</text>
-    <text x="860" y="442" fill="#97a3a3">n</text>
-    <text x="869" y="442" fill="#97a3a3">i</text>
-    <text x="878" y="442" fill="#97a3a3">g</text>
-    <text x="887" y="442" fill="#97a3a3">h</text>
-    <text x="896" y="442" fill="#97a3a3">t</text>
-    <text x="905" y="442" fill="#97a3a3">)</text>
-    <text x="923" y="442" fill="#97a3a3">·</text>
-    <text x="941" y="442" fill="#97a3a3">s</text>
-    <text x="950" y="442" fill="#97a3a3">i</text>
-    <text x="959" y="442" fill="#97a3a3">d</text>
-    <text x="968" y="442" fill="#97a3a3">e</text>
-    <text x="977" y="442" fill="#97a3a3">b</text>
-    <text x="986" y="442" fill="#97a3a3">a</text>
-    <text x="995" y="442" fill="#97a3a3">r</text>
-    <text x="1013" y="442" fill="#97a3a3">l</text>
-    <text x="1022" y="442" fill="#97a3a3">e</text>
-    <text x="1031" y="442" fill="#97a3a3">f</text>
-    <text x="1040" y="442" fill="#97a3a3">t</text>
+    <text x="248" y="442" fill="#97a3a3" font-weight="700">D</text>
+    <text x="257" y="442" fill="#97a3a3" font-weight="700">i</text>
+    <text x="266" y="442" fill="#97a3a3" font-weight="700">s</text>
+    <text x="275" y="442" fill="#97a3a3" font-weight="700">p</text>
+    <text x="284" y="442" fill="#97a3a3" font-weight="700">l</text>
+    <text x="293" y="442" fill="#97a3a3" font-weight="700">a</text>
+    <text x="302" y="442" fill="#97a3a3" font-weight="700">y</text>
     <text x="1067" y="442" fill="#97a3a3">│</text>
-    <text x="1256" y="442" fill="#97a3a3">▐</text>
-    <text x="1265" y="442" fill="#3e4a4e">│</text>
+    <text x="1094" y="442" fill="#3e4a4e">─</text>
+    <text x="1103" y="442" fill="#3e4a4e">─</text>
+    <text x="1112" y="442" fill="#3e4a4e">─</text>
+    <text x="1121" y="442" fill="#3e4a4e">─</text>
+    <text x="1130" y="442" fill="#3e4a4e">─</text>
+    <text x="1139" y="442" fill="#3e4a4e">─</text>
+    <text x="1148" y="442" fill="#3e4a4e">─</text>
+    <text x="1157" y="442" fill="#3e4a4e">─</text>
+    <text x="1166" y="442" fill="#3e4a4e">─</text>
+    <text x="1175" y="442" fill="#3e4a4e">─</text>
+    <text x="1184" y="442" fill="#3e4a4e">─</text>
+    <text x="1193" y="442" fill="#3e4a4e">─</text>
+    <text x="1202" y="442" fill="#3e4a4e">─</text>
+    <text x="1211" y="442" fill="#3e4a4e">─</text>
+    <text x="1220" y="442" fill="#3e4a4e">─</text>
+    <text x="1229" y="442" fill="#3e4a4e">─</text>
+    <text x="1238" y="442" fill="#3e4a4e">─</text>
+    <text x="1247" y="442" fill="#3e4a4e">─</text>
+    <text x="1256" y="442" fill="#3e4a4e">─</text>
+    <text x="1265" y="442" fill="#3e4a4e">╯</text>
     <rect x="14" y="446" width="180" height="18" fill="#161b1e"/>
     <rect x="194" y="446" width="18" height="18" fill="#0f1214"/>
-    <rect x="212" y="446" width="864" height="18" fill="#20272b"/>
-    <rect x="1076" y="446" width="198" height="18" fill="#0f1214"/>
+    <rect x="212" y="446" width="18" height="18" fill="#20272b"/>
+    <rect x="230" y="446" width="828" height="18" fill="#2a3a39"/>
+    <rect x="1058" y="446" width="18" height="18" fill="#20272b"/>
+    <rect x="1076" y="446" width="18" height="18" fill="#0f1214"/>
+    <rect x="1094" y="446" width="180" height="18" fill="#20272b"/>
     <text x="14" y="460" fill="#3e4a4e">│</text>
     <text x="212" y="460" fill="#97a3a3">│</text>
-    <text x="248" y="460" fill="#efede8">N</text>
-    <text x="257" y="460" fill="#efede8">o</text>
+    <text x="248" y="460" fill="#efede8">I</text>
+    <text x="257" y="460" fill="#efede8">n</text>
     <text x="266" y="460" fill="#efede8">t</text>
-    <text x="275" y="460" fill="#efede8">i</text>
-    <text x="284" y="460" fill="#efede8">f</text>
-    <text x="293" y="460" fill="#efede8">i</text>
-    <text x="302" y="460" fill="#efede8">c</text>
-    <text x="311" y="460" fill="#efede8">a</text>
-    <text x="320" y="460" fill="#efede8">t</text>
-    <text x="329" y="460" fill="#efede8">i</text>
-    <text x="338" y="460" fill="#efede8">o</text>
-    <text x="347" y="460" fill="#efede8">n</text>
-    <text x="356" y="460" fill="#efede8">s</text>
-    <text x="977" y="460" fill="#97a3a3">T</text>
-    <text x="986" y="460" fill="#97a3a3">e</text>
-    <text x="995" y="460" fill="#97a3a3">r</text>
-    <text x="1004" y="460" fill="#97a3a3">m</text>
-    <text x="1013" y="460" fill="#97a3a3">i</text>
-    <text x="1022" y="460" fill="#97a3a3">n</text>
-    <text x="1031" y="460" fill="#97a3a3">a</text>
-    <text x="1040" y="460" fill="#97a3a3">l</text>
+    <text x="275" y="460" fill="#efede8">e</text>
+    <text x="284" y="460" fill="#efede8">r</text>
+    <text x="293" y="460" fill="#efede8">f</text>
+    <text x="302" y="460" fill="#efede8">a</text>
+    <text x="311" y="460" fill="#efede8">c</text>
+    <text x="320" y="460" fill="#efede8">e</text>
+    <text x="536" y="460" fill="#97a3a3">M</text>
+    <text x="545" y="460" fill="#97a3a3">o</text>
+    <text x="554" y="460" fill="#97a3a3">n</text>
+    <text x="563" y="460" fill="#97a3a3">o</text>
+    <text x="572" y="460" fill="#97a3a3">c</text>
+    <text x="581" y="460" fill="#97a3a3">h</text>
+    <text x="590" y="460" fill="#97a3a3">r</text>
+    <text x="599" y="460" fill="#97a3a3">o</text>
+    <text x="608" y="460" fill="#97a3a3">m</text>
+    <text x="617" y="460" fill="#97a3a3">e</text>
+    <text x="635" y="460" fill="#97a3a3">(</text>
+    <text x="644" y="460" fill="#97a3a3">N</text>
+    <text x="653" y="460" fill="#97a3a3">O</text>
+    <text x="662" y="460" fill="#97a3a3">_</text>
+    <text x="671" y="460" fill="#97a3a3">C</text>
+    <text x="680" y="460" fill="#97a3a3">O</text>
+    <text x="689" y="460" fill="#97a3a3">L</text>
+    <text x="698" y="460" fill="#97a3a3">O</text>
+    <text x="707" y="460" fill="#97a3a3">R</text>
+    <text x="716" y="460" fill="#97a3a3">;</text>
+    <text x="734" y="460" fill="#97a3a3">c</text>
+    <text x="743" y="460" fill="#97a3a3">o</text>
+    <text x="752" y="460" fill="#97a3a3">n</text>
+    <text x="761" y="460" fill="#97a3a3">f</text>
+    <text x="770" y="460" fill="#97a3a3">i</text>
+    <text x="779" y="460" fill="#97a3a3">g</text>
+    <text x="788" y="460" fill="#97a3a3">u</text>
+    <text x="797" y="460" fill="#97a3a3">r</text>
+    <text x="806" y="460" fill="#97a3a3">e</text>
+    <text x="815" y="460" fill="#97a3a3">d</text>
+    <text x="824" y="460" fill="#97a3a3">:</text>
+    <text x="842" y="460" fill="#97a3a3">M</text>
+    <text x="851" y="460" fill="#97a3a3">i</text>
+    <text x="860" y="460" fill="#97a3a3">d</text>
+    <text x="869" y="460" fill="#97a3a3">n</text>
+    <text x="878" y="460" fill="#97a3a3">i</text>
+    <text x="887" y="460" fill="#97a3a3">g</text>
+    <text x="896" y="460" fill="#97a3a3">h</text>
+    <text x="905" y="460" fill="#97a3a3">t</text>
+    <text x="914" y="460" fill="#97a3a3">)</text>
+    <text x="932" y="460" fill="#97a3a3">·</text>
+    <text x="950" y="460" fill="#97a3a3">s</text>
+    <text x="959" y="460" fill="#97a3a3">i</text>
+    <text x="968" y="460" fill="#97a3a3">d</text>
+    <text x="977" y="460" fill="#97a3a3">e</text>
+    <text x="986" y="460" fill="#97a3a3">b</text>
+    <text x="995" y="460" fill="#97a3a3">a</text>
+    <text x="1004" y="460" fill="#97a3a3">r</text>
+    <text x="1022" y="460" fill="#97a3a3">l</text>
+    <text x="1031" y="460" fill="#97a3a3">e</text>
+    <text x="1040" y="460" fill="#97a3a3">f</text>
+    <text x="1049" y="460" fill="#97a3a3">t</text>
     <text x="1067" y="460" fill="#97a3a3">│</text>
-    <text x="1256" y="460" fill="#97a3a3">▐</text>
-    <text x="1265" y="460" fill="#3e4a4e">│</text>
+    <text x="1094" y="460" fill="#3e4a4e">─</text>
+    <text x="1103" y="460" fill="#3e4a4e">─</text>
+    <text x="1112" y="460" fill="#3e4a4e">─</text>
+    <text x="1121" y="460" fill="#3e4a4e">─</text>
+    <text x="1130" y="460" fill="#3e4a4e">─</text>
+    <text x="1139" y="460" fill="#3e4a4e">─</text>
+    <text x="1148" y="460" fill="#3e4a4e">─</text>
+    <text x="1157" y="460" fill="#3e4a4e">─</text>
+    <text x="1166" y="460" fill="#3e4a4e">─</text>
+    <text x="1175" y="460" fill="#3e4a4e">─</text>
+    <text x="1184" y="460" fill="#3e4a4e">─</text>
+    <text x="1193" y="460" fill="#3e4a4e">─</text>
+    <text x="1202" y="460" fill="#3e4a4e">─</text>
+    <text x="1211" y="460" fill="#3e4a4e">─</text>
+    <text x="1220" y="460" fill="#3e4a4e">─</text>
+    <text x="1229" y="460" fill="#3e4a4e">─</text>
+    <text x="1238" y="460" fill="#3e4a4e">─</text>
+    <text x="1247" y="460" fill="#3e4a4e">─</text>
+    <text x="1256" y="460" fill="#3e4a4e">─</text>
+    <text x="1265" y="460" fill="#3e4a4e">╮</text>
     <rect x="14" y="464" width="180" height="18" fill="#161b1e"/>
     <rect x="194" y="464" width="18" height="18" fill="#0f1214"/>
-    <rect x="212" y="464" width="864" height="18" fill="#20272b"/>
-    <rect x="1076" y="464" width="198" height="18" fill="#0f1214"/>
+    <rect x="212" y="464" width="18" height="18" fill="#20272b"/>
+    <rect x="230" y="464" width="828" height="18" fill="#2a3a39"/>
+    <rect x="1058" y="464" width="18" height="18" fill="#20272b"/>
+    <rect x="1076" y="464" width="18" height="18" fill="#0f1214"/>
+    <rect x="1094" y="464" width="180" height="18" fill="#20272b"/>
     <text x="14" y="478" fill="#3e4a4e">│</text>
     <text x="212" y="478" fill="#97a3a3">│</text>
-    <text x="248" y="478" fill="#efede8">A</text>
-    <text x="257" y="478" fill="#efede8">d</text>
-    <text x="266" y="478" fill="#efede8">v</text>
-    <text x="275" y="478" fill="#efede8">a</text>
-    <text x="284" y="478" fill="#efede8">n</text>
-    <text x="293" y="478" fill="#efede8">c</text>
-    <text x="302" y="478" fill="#efede8">e</text>
-    <text x="311" y="478" fill="#efede8">d</text>
-    <text x="986" y="478" fill="#97a3a3">A</text>
-    <text x="995" y="478" fill="#97a3a3">l</text>
-    <text x="1004" y="478" fill="#97a3a3">l</text>
-    <text x="1022" y="478" fill="#97a3a3">o</text>
-    <text x="1031" y="478" fill="#97a3a3">f</text>
-    <text x="1040" y="478" fill="#97a3a3">f</text>
+    <text x="248" y="478" fill="#efede8">N</text>
+    <text x="257" y="478" fill="#efede8">o</text>
+    <text x="266" y="478" fill="#efede8">t</text>
+    <text x="275" y="478" fill="#efede8">i</text>
+    <text x="284" y="478" fill="#efede8">f</text>
+    <text x="293" y="478" fill="#efede8">i</text>
+    <text x="302" y="478" fill="#efede8">c</text>
+    <text x="311" y="478" fill="#efede8">a</text>
+    <text x="320" y="478" fill="#efede8">t</text>
+    <text x="329" y="478" fill="#efede8">i</text>
+    <text x="338" y="478" fill="#efede8">o</text>
+    <text x="347" y="478" fill="#efede8">n</text>
+    <text x="356" y="478" fill="#efede8">s</text>
+    <text x="536" y="478" fill="#97a3a3">T</text>
+    <text x="545" y="478" fill="#97a3a3">e</text>
+    <text x="554" y="478" fill="#97a3a3">r</text>
+    <text x="563" y="478" fill="#97a3a3">m</text>
+    <text x="572" y="478" fill="#97a3a3">i</text>
+    <text x="581" y="478" fill="#97a3a3">n</text>
+    <text x="590" y="478" fill="#97a3a3">a</text>
+    <text x="599" y="478" fill="#97a3a3">l</text>
     <text x="1067" y="478" fill="#97a3a3">│</text>
-    <text x="1094" y="478" fill="#3e4a4e">─</text>
-    <text x="1103" y="478" fill="#3e4a4e">─</text>
-    <text x="1112" y="478" fill="#3e4a4e">─</text>
-    <text x="1121" y="478" fill="#3e4a4e">─</text>
-    <text x="1130" y="478" fill="#3e4a4e">─</text>
-    <text x="1139" y="478" fill="#3e4a4e">─</text>
-    <text x="1148" y="478" fill="#3e4a4e">─</text>
-    <text x="1157" y="478" fill="#3e4a4e">─</text>
-    <text x="1166" y="478" fill="#3e4a4e">─</text>
-    <text x="1175" y="478" fill="#3e4a4e">─</text>
-    <text x="1184" y="478" fill="#3e4a4e">─</text>
-    <text x="1193" y="478" fill="#3e4a4e">─</text>
-    <text x="1202" y="478" fill="#3e4a4e">─</text>
-    <text x="1211" y="478" fill="#3e4a4e">─</text>
-    <text x="1220" y="478" fill="#3e4a4e">─</text>
-    <text x="1229" y="478" fill="#3e4a4e">─</text>
-    <text x="1238" y="478" fill="#3e4a4e">─</text>
-    <text x="1247" y="478" fill="#3e4a4e">─</text>
-    <text x="1256" y="478" fill="#3e4a4e">─</text>
-    <text x="1265" y="478" fill="#3e4a4e">╯</text>
+    <text x="1265" y="478" fill="#3e4a4e">│</text>
     <rect x="14" y="482" width="180" height="18" fill="#161b1e"/>
     <rect x="194" y="482" width="18" height="18" fill="#0f1214"/>
-    <rect x="212" y="482" width="864" height="18" fill="#20272b"/>
+    <rect x="212" y="482" width="18" height="18" fill="#20272b"/>
+    <rect x="230" y="482" width="828" height="18" fill="#2a3a39"/>
+    <rect x="1058" y="482" width="18" height="18" fill="#20272b"/>
     <rect x="1076" y="482" width="18" height="18" fill="#0f1214"/>
     <rect x="1094" y="482" width="180" height="18" fill="#20272b"/>
     <text x="14" y="496" fill="#3e4a4e">│</text>
     <text x="212" y="496" fill="#97a3a3">│</text>
+    <text x="248" y="496" fill="#efede8">A</text>
+    <text x="257" y="496" fill="#efede8">d</text>
+    <text x="266" y="496" fill="#efede8">v</text>
+    <text x="275" y="496" fill="#efede8">a</text>
+    <text x="284" y="496" fill="#efede8">n</text>
+    <text x="293" y="496" fill="#efede8">c</text>
+    <text x="302" y="496" fill="#efede8">e</text>
+    <text x="311" y="496" fill="#efede8">d</text>
+    <text x="536" y="496" fill="#97a3a3">A</text>
+    <text x="545" y="496" fill="#97a3a3">l</text>
+    <text x="554" y="496" fill="#97a3a3">l</text>
+    <text x="572" y="496" fill="#97a3a3">o</text>
+    <text x="581" y="496" fill="#97a3a3">f</text>
+    <text x="590" y="496" fill="#97a3a3">f</text>
     <text x="1067" y="496" fill="#97a3a3">│</text>
-    <text x="1094" y="496" fill="#3e4a4e">─</text>
-    <text x="1103" y="496" fill="#3e4a4e">─</text>
-    <text x="1112" y="496" fill="#3e4a4e">─</text>
-    <text x="1121" y="496" fill="#3e4a4e">─</text>
-    <text x="1130" y="496" fill="#3e4a4e">─</text>
-    <text x="1139" y="496" fill="#3e4a4e">─</text>
-    <text x="1148" y="496" fill="#3e4a4e">─</text>
-    <text x="1157" y="496" fill="#3e4a4e">─</text>
-    <text x="1166" y="496" fill="#3e4a4e">─</text>
-    <text x="1175" y="496" fill="#3e4a4e">─</text>
-    <text x="1184" y="496" fill="#3e4a4e">─</text>
-    <text x="1193" y="496" fill="#3e4a4e">─</text>
-    <text x="1202" y="496" fill="#3e4a4e">─</text>
-    <text x="1211" y="496" fill="#3e4a4e">─</text>
-    <text x="1220" y="496" fill="#3e4a4e">─</text>
-    <text x="1229" y="496" fill="#3e4a4e">─</text>
-    <text x="1238" y="496" fill="#3e4a4e">─</text>
-    <text x="1247" y="496" fill="#3e4a4e">─</text>
-    <text x="1256" y="496" fill="#3e4a4e">─</text>
-    <text x="1265" y="496" fill="#3e4a4e">╮</text>
+    <text x="1265" y="496" fill="#3e4a4e">│</text>
     <rect x="14" y="500" width="180" height="18" fill="#161b1e"/>
     <rect x="194" y="500" width="18" height="18" fill="#0f1214"/>
     <rect x="212" y="500" width="864" height="18" fill="#20272b"/>
@@ -1166,13 +1140,6 @@
     <rect x="1094" y="500" width="180" height="18" fill="#20272b"/>
     <text x="14" y="514" fill="#3e4a4e">│</text>
     <text x="212" y="514" fill="#97a3a3">│</text>
-    <text x="248" y="514" fill="#97a3a3" font-weight="700">P</text>
-    <text x="257" y="514" fill="#97a3a3" font-weight="700">r</text>
-    <text x="266" y="514" fill="#97a3a3" font-weight="700">i</text>
-    <text x="275" y="514" fill="#97a3a3" font-weight="700">v</text>
-    <text x="284" y="514" fill="#97a3a3" font-weight="700">a</text>
-    <text x="293" y="514" fill="#97a3a3" font-weight="700">c</text>
-    <text x="302" y="514" fill="#97a3a3" font-weight="700">y</text>
     <text x="1067" y="514" fill="#97a3a3">│</text>
     <text x="1265" y="514" fill="#3e4a4e">│</text>
     <rect x="14" y="518" width="180" height="18" fill="#161b1e"/>
@@ -1182,66 +1149,96 @@
     <rect x="1094" y="518" width="180" height="18" fill="#20272b"/>
     <text x="14" y="532" fill="#3e4a4e">│</text>
     <text x="212" y="532" fill="#97a3a3">│</text>
-    <text x="248" y="532" fill="#efede8">J</text>
-    <text x="257" y="532" fill="#efede8">e</text>
-    <text x="266" y="532" fill="#efede8">v</text>
-    <text x="284" y="532" fill="#efede8">(</text>
-    <text x="293" y="532" fill="#efede8">h</text>
-    <text x="302" y="532" fill="#efede8">o</text>
-    <text x="311" y="532" fill="#efede8">s</text>
-    <text x="320" y="532" fill="#efede8">t</text>
-    <text x="329" y="532" fill="#efede8">e</text>
-    <text x="338" y="532" fill="#efede8">d</text>
-    <text x="356" y="532" fill="#efede8">s</text>
-    <text x="365" y="532" fill="#efede8">e</text>
-    <text x="374" y="532" fill="#efede8">r</text>
-    <text x="383" y="532" fill="#efede8">v</text>
-    <text x="392" y="532" fill="#efede8">i</text>
-    <text x="401" y="532" fill="#efede8">c</text>
-    <text x="410" y="532" fill="#efede8">e</text>
-    <text x="419" y="532" fill="#efede8">)</text>
-    <text x="698" y="532" fill="#97a3a3">O</text>
-    <text x="707" y="532" fill="#97a3a3">n</text>
-    <text x="725" y="532" fill="#97a3a3">·</text>
-    <text x="743" y="532" fill="#97a3a3">s</text>
-    <text x="752" y="532" fill="#97a3a3">e</text>
-    <text x="761" y="532" fill="#97a3a3">n</text>
-    <text x="770" y="532" fill="#97a3a3">d</text>
-    <text x="779" y="532" fill="#97a3a3">s</text>
-    <text x="797" y="532" fill="#97a3a3">t</text>
-    <text x="806" y="532" fill="#97a3a3">u</text>
-    <text x="815" y="532" fill="#97a3a3">r</text>
-    <text x="824" y="532" fill="#97a3a3">n</text>
-    <text x="842" y="532" fill="#97a3a3">t</text>
-    <text x="851" y="532" fill="#97a3a3">e</text>
-    <text x="860" y="532" fill="#97a3a3">x</text>
-    <text x="869" y="532" fill="#97a3a3">t</text>
-    <text x="887" y="532" fill="#97a3a3">f</text>
-    <text x="896" y="532" fill="#97a3a3">o</text>
-    <text x="905" y="532" fill="#97a3a3">r</text>
-    <text x="923" y="532" fill="#97a3a3">c</text>
-    <text x="932" y="532" fill="#97a3a3">l</text>
-    <text x="941" y="532" fill="#97a3a3">a</text>
-    <text x="950" y="532" fill="#97a3a3">s</text>
-    <text x="959" y="532" fill="#97a3a3">s</text>
-    <text x="968" y="532" fill="#97a3a3">i</text>
-    <text x="977" y="532" fill="#97a3a3">f</text>
-    <text x="986" y="532" fill="#97a3a3">i</text>
-    <text x="995" y="532" fill="#97a3a3">c</text>
-    <text x="1004" y="532" fill="#97a3a3">a</text>
-    <text x="1013" y="532" fill="#97a3a3">t</text>
-    <text x="1022" y="532" fill="#97a3a3">i</text>
-    <text x="1031" y="532" fill="#97a3a3">o</text>
-    <text x="1040" y="532" fill="#97a3a3">n</text>
+    <text x="248" y="532" fill="#97a3a3" font-weight="700">P</text>
+    <text x="257" y="532" fill="#97a3a3" font-weight="700">r</text>
+    <text x="266" y="532" fill="#97a3a3" font-weight="700">i</text>
+    <text x="275" y="532" fill="#97a3a3" font-weight="700">v</text>
+    <text x="284" y="532" fill="#97a3a3" font-weight="700">a</text>
+    <text x="293" y="532" fill="#97a3a3" font-weight="700">c</text>
+    <text x="302" y="532" fill="#97a3a3" font-weight="700">y</text>
     <text x="1067" y="532" fill="#97a3a3">│</text>
-    <text x="1265" y="532" fill="#3e4a4e">│</text>
+    <text x="1094" y="532" fill="#3e4a4e">─</text>
+    <text x="1103" y="532" fill="#3e4a4e">─</text>
+    <text x="1112" y="532" fill="#3e4a4e">─</text>
+    <text x="1121" y="532" fill="#3e4a4e">─</text>
+    <text x="1130" y="532" fill="#3e4a4e">─</text>
+    <text x="1139" y="532" fill="#3e4a4e">─</text>
+    <text x="1148" y="532" fill="#3e4a4e">─</text>
+    <text x="1157" y="532" fill="#3e4a4e">─</text>
+    <text x="1166" y="532" fill="#3e4a4e">─</text>
+    <text x="1175" y="532" fill="#3e4a4e">─</text>
+    <text x="1184" y="532" fill="#3e4a4e">─</text>
+    <text x="1193" y="532" fill="#3e4a4e">─</text>
+    <text x="1202" y="532" fill="#3e4a4e">─</text>
+    <text x="1211" y="532" fill="#3e4a4e">─</text>
+    <text x="1220" y="532" fill="#3e4a4e">─</text>
+    <text x="1229" y="532" fill="#3e4a4e">─</text>
+    <text x="1238" y="532" fill="#3e4a4e">─</text>
+    <text x="1247" y="532" fill="#3e4a4e">─</text>
+    <text x="1256" y="532" fill="#3e4a4e">─</text>
+    <text x="1265" y="532" fill="#3e4a4e">╯</text>
     <rect x="14" y="536" width="180" height="18" fill="#161b1e"/>
     <rect x="194" y="536" width="18" height="18" fill="#0f1214"/>
-    <rect x="212" y="536" width="864" height="18" fill="#20272b"/>
+    <rect x="212" y="536" width="18" height="18" fill="#20272b"/>
+    <rect x="230" y="536" width="828" height="18" fill="#2a3a39"/>
+    <rect x="1058" y="536" width="18" height="18" fill="#20272b"/>
     <rect x="1076" y="536" width="18" height="18" fill="#0f1214"/>
-    <rect x="1094" y="536" width="180" height="18" fill="#20272b"/>
+    <rect x="1094" y="536" width="144" height="18" fill="#161b1e"/>
+    <rect x="1238" y="536" width="27" height="18" fill="#2a3a39"/>
+    <rect x="1265" y="536" width="9" height="18" fill="#161b1e"/>
     <text x="14" y="550" fill="#3e4a4e">│</text>
     <text x="212" y="550" fill="#97a3a3">│</text>
+    <text x="248" y="550" fill="#efede8">J</text>
+    <text x="257" y="550" fill="#efede8">e</text>
+    <text x="266" y="550" fill="#efede8">v</text>
+    <text x="284" y="550" fill="#efede8">(</text>
+    <text x="293" y="550" fill="#efede8">h</text>
+    <text x="302" y="550" fill="#efede8">o</text>
+    <text x="311" y="550" fill="#efede8">s</text>
+    <text x="320" y="550" fill="#efede8">t</text>
+    <text x="329" y="550" fill="#efede8">e</text>
+    <text x="338" y="550" fill="#efede8">d</text>
+    <text x="356" y="550" fill="#efede8">s</text>
+    <text x="365" y="550" fill="#efede8">e</text>
+    <text x="374" y="550" fill="#efede8">r</text>
+    <text x="383" y="550" fill="#efede8">v</text>
+    <text x="392" y="550" fill="#efede8">i</text>
+    <text x="401" y="550" fill="#efede8">c</text>
+    <text x="410" y="550" fill="#efede8">e</text>
+    <text x="419" y="550" fill="#efede8">)</text>
+    <text x="536" y="550" fill="#97a3a3">O</text>
+    <text x="545" y="550" fill="#97a3a3">n</text>
+    <text x="563" y="550" fill="#97a3a3">·</text>
+    <text x="581" y="550" fill="#97a3a3">s</text>
+    <text x="590" y="550" fill="#97a3a3">e</text>
+    <text x="599" y="550" fill="#97a3a3">n</text>
+    <text x="608" y="550" fill="#97a3a3">d</text>
+    <text x="617" y="550" fill="#97a3a3">s</text>
+    <text x="635" y="550" fill="#97a3a3">t</text>
+    <text x="644" y="550" fill="#97a3a3">u</text>
+    <text x="653" y="550" fill="#97a3a3">r</text>
+    <text x="662" y="550" fill="#97a3a3">n</text>
+    <text x="680" y="550" fill="#97a3a3">t</text>
+    <text x="689" y="550" fill="#97a3a3">e</text>
+    <text x="698" y="550" fill="#97a3a3">x</text>
+    <text x="707" y="550" fill="#97a3a3">t</text>
+    <text x="725" y="550" fill="#97a3a3">f</text>
+    <text x="734" y="550" fill="#97a3a3">o</text>
+    <text x="743" y="550" fill="#97a3a3">r</text>
+    <text x="761" y="550" fill="#97a3a3">c</text>
+    <text x="770" y="550" fill="#97a3a3">l</text>
+    <text x="779" y="550" fill="#97a3a3">a</text>
+    <text x="788" y="550" fill="#97a3a3">s</text>
+    <text x="797" y="550" fill="#97a3a3">s</text>
+    <text x="806" y="550" fill="#97a3a3">i</text>
+    <text x="815" y="550" fill="#97a3a3">f</text>
+    <text x="824" y="550" fill="#97a3a3">i</text>
+    <text x="833" y="550" fill="#97a3a3">c</text>
+    <text x="842" y="550" fill="#97a3a3">a</text>
+    <text x="851" y="550" fill="#97a3a3">t</text>
+    <text x="860" y="550" fill="#97a3a3">i</text>
+    <text x="869" y="550" fill="#97a3a3">o</text>
+    <text x="878" y="550" fill="#97a3a3">n</text>
     <text x="1067" y="550" fill="#97a3a3">│</text>
     <text x="1094" y="550" fill="#3e4a4e">─</text>
     <text x="1103" y="550" fill="#3e4a4e">─</text>
@@ -1255,63 +1252,109 @@
     <text x="1175" y="550" fill="#3e4a4e">─</text>
     <text x="1184" y="550" fill="#3e4a4e">─</text>
     <text x="1193" y="550" fill="#3e4a4e">─</text>
-    <text x="1202" y="550" fill="#3e4a4e">─</text>
-    <text x="1211" y="550" fill="#3e4a4e">─</text>
-    <text x="1220" y="550" fill="#3e4a4e">─</text>
-    <text x="1229" y="550" fill="#3e4a4e">─</text>
-    <text x="1238" y="550" fill="#3e4a4e">─</text>
-    <text x="1247" y="550" fill="#3e4a4e">─</text>
-    <text x="1256" y="550" fill="#3e4a4e">─</text>
-    <text x="1265" y="550" fill="#3e4a4e">╯</text>
+    <text x="1211" y="550" fill="#efede8" font-weight="700">▁</text>
+    <text x="1247" y="550" fill="#9de5ca" font-weight="700">▄</text>
+    <text x="1265" y="550" fill="#3e4a4e">╮</text>
     <rect x="14" y="554" width="180" height="18" fill="#161b1e"/>
     <rect x="194" y="554" width="18" height="18" fill="#0f1214"/>
     <rect x="212" y="554" width="864" height="18" fill="#20272b"/>
     <rect x="1076" y="554" width="18" height="18" fill="#0f1214"/>
-    <rect x="1094" y="554" width="144" height="18" fill="#161b1e"/>
-    <rect x="1238" y="554" width="27" height="18" fill="#2a3a39"/>
+    <rect x="1094" y="554" width="171" height="18" fill="#20272b"/>
     <rect x="1265" y="554" width="9" height="18" fill="#161b1e"/>
     <text x="14" y="568" fill="#3e4a4e">│</text>
     <text x="212" y="568" fill="#97a3a3">│</text>
     <text x="1067" y="568" fill="#97a3a3">│</text>
-    <text x="1094" y="568" fill="#3e4a4e">─</text>
-    <text x="1103" y="568" fill="#3e4a4e">─</text>
-    <text x="1112" y="568" fill="#3e4a4e">─</text>
-    <text x="1121" y="568" fill="#3e4a4e">─</text>
-    <text x="1130" y="568" fill="#3e4a4e">─</text>
-    <text x="1139" y="568" fill="#3e4a4e">─</text>
-    <text x="1148" y="568" fill="#3e4a4e">─</text>
-    <text x="1157" y="568" fill="#3e4a4e">─</text>
-    <text x="1166" y="568" fill="#3e4a4e">─</text>
-    <text x="1175" y="568" fill="#3e4a4e">─</text>
-    <text x="1184" y="568" fill="#3e4a4e">─</text>
-    <text x="1193" y="568" fill="#3e4a4e">─</text>
-    <text x="1211" y="568" fill="#efede8" font-weight="700">▁</text>
-    <text x="1247" y="568" fill="#9de5ca" font-weight="700">▄</text>
-    <text x="1265" y="568" fill="#3e4a4e">╮</text>
+    <text x="1157" y="568" fill="#efede8">A</text>
+    <text x="1166" y="568" fill="#efede8">d</text>
+    <text x="1175" y="568" fill="#efede8">d</text>
+    <text x="1193" y="568" fill="#efede8">m</text>
+    <text x="1202" y="568" fill="#efede8">a</text>
+    <text x="1211" y="568" fill="#efede8">c</text>
+    <text x="1220" y="568" fill="#efede8">h</text>
+    <text x="1229" y="568" fill="#efede8">i</text>
+    <text x="1238" y="568" fill="#efede8">n</text>
+    <text x="1247" y="568" fill="#efede8">e</text>
+    <text x="1265" y="568" fill="#3e4a4e">│</text>
     <rect x="14" y="572" width="180" height="18" fill="#161b1e"/>
     <rect x="194" y="572" width="18" height="18" fill="#0f1214"/>
     <rect x="212" y="572" width="864" height="18" fill="#20272b"/>
     <rect x="1076" y="572" width="18" height="18" fill="#0f1214"/>
-    <rect x="1094" y="572" width="171" height="18" fill="#20272b"/>
-    <rect x="1265" y="572" width="9" height="18" fill="#161b1e"/>
+    <rect x="1094" y="572" width="180" height="18" fill="#161b1e"/>
     <text x="14" y="586" fill="#3e4a4e">│</text>
     <text x="212" y="586" fill="#97a3a3">│</text>
+    <text x="248" y="586" fill="#97a3a3" font-weight="700">O</text>
+    <text x="257" y="586" fill="#97a3a3" font-weight="700">t</text>
+    <text x="266" y="586" fill="#97a3a3" font-weight="700">h</text>
+    <text x="275" y="586" fill="#97a3a3" font-weight="700">e</text>
+    <text x="284" y="586" fill="#97a3a3" font-weight="700">r</text>
     <text x="1067" y="586" fill="#97a3a3">│</text>
     <text x="1265" y="586" fill="#3e4a4e">│</text>
     <rect x="14" y="590" width="180" height="18" fill="#161b1e"/>
     <rect x="194" y="590" width="18" height="18" fill="#0f1214"/>
-    <rect x="212" y="590" width="864" height="18" fill="#20272b"/>
+    <rect x="212" y="590" width="18" height="18" fill="#20272b"/>
+    <rect x="230" y="590" width="828" height="18" fill="#2a3a39"/>
+    <rect x="1058" y="590" width="18" height="18" fill="#20272b"/>
     <rect x="1076" y="590" width="18" height="18" fill="#0f1214"/>
     <rect x="1094" y="590" width="180" height="18" fill="#161b1e"/>
     <text x="14" y="604" fill="#3e4a4e">│</text>
     <text x="212" y="604" fill="#97a3a3">│</text>
+    <text x="248" y="604" fill="#efede8">G</text>
+    <text x="257" y="604" fill="#efede8">i</text>
+    <text x="266" y="604" fill="#efede8">t</text>
+    <text x="275" y="604" fill="#efede8">H</text>
+    <text x="284" y="604" fill="#efede8">u</text>
+    <text x="293" y="604" fill="#efede8">b</text>
+    <text x="311" y="604" fill="#efede8">e</text>
+    <text x="320" y="604" fill="#efede8">v</text>
+    <text x="329" y="604" fill="#efede8">e</text>
+    <text x="338" y="604" fill="#efede8">n</text>
+    <text x="347" y="604" fill="#efede8">t</text>
+    <text x="356" y="604" fill="#efede8">s</text>
+    <text x="536" y="604" fill="#97a3a3">O</text>
+    <text x="545" y="604" fill="#97a3a3">n</text>
+    <text x="563" y="604" fill="#97a3a3">·</text>
+    <text x="581" y="604" fill="#97a3a3">G</text>
+    <text x="590" y="604" fill="#97a3a3">i</text>
+    <text x="599" y="604" fill="#97a3a3">t</text>
+    <text x="608" y="604" fill="#97a3a3">H</text>
+    <text x="617" y="604" fill="#97a3a3">u</text>
+    <text x="626" y="604" fill="#97a3a3">b</text>
+    <text x="644" y="604" fill="#97a3a3">a</text>
+    <text x="653" y="604" fill="#97a3a3">c</text>
+    <text x="662" y="604" fill="#97a3a3">t</text>
+    <text x="671" y="604" fill="#97a3a3">i</text>
+    <text x="680" y="604" fill="#97a3a3">v</text>
+    <text x="689" y="604" fill="#97a3a3">i</text>
+    <text x="698" y="604" fill="#97a3a3">t</text>
+    <text x="707" y="604" fill="#97a3a3">y</text>
     <text x="1067" y="604" fill="#97a3a3">│</text>
-    <text x="1265" y="604" fill="#3e4a4e">│</text>
+    <text x="1094" y="604" fill="#3e4a4e">─</text>
+    <text x="1103" y="604" fill="#3e4a4e">─</text>
+    <text x="1112" y="604" fill="#3e4a4e">─</text>
+    <text x="1121" y="604" fill="#3e4a4e">─</text>
+    <text x="1130" y="604" fill="#3e4a4e">─</text>
+    <text x="1139" y="604" fill="#3e4a4e">─</text>
+    <text x="1148" y="604" fill="#3e4a4e">─</text>
+    <text x="1157" y="604" fill="#3e4a4e">─</text>
+    <text x="1166" y="604" fill="#3e4a4e">─</text>
+    <text x="1175" y="604" fill="#3e4a4e">─</text>
+    <text x="1184" y="604" fill="#3e4a4e">─</text>
+    <text x="1193" y="604" fill="#3e4a4e">─</text>
+    <text x="1202" y="604" fill="#3e4a4e">─</text>
+    <text x="1211" y="604" fill="#3e4a4e">─</text>
+    <text x="1220" y="604" fill="#3e4a4e">─</text>
+    <text x="1229" y="604" fill="#3e4a4e">─</text>
+    <text x="1238" y="604" fill="#3e4a4e">─</text>
+    <text x="1247" y="604" fill="#3e4a4e">─</text>
+    <text x="1256" y="604" fill="#3e4a4e">─</text>
+    <text x="1265" y="604" fill="#3e4a4e">╯</text>
     <rect x="14" y="608" width="180" height="18" fill="#161b1e"/>
     <rect x="194" y="608" width="18" height="18" fill="#0f1214"/>
     <rect x="212" y="608" width="864" height="18" fill="#20272b"/>
     <rect x="1076" y="608" width="18" height="18" fill="#0f1214"/>
-    <rect x="1094" y="608" width="180" height="18" fill="#161b1e"/>
+    <rect x="1094" y="608" width="144" height="18" fill="#161b1e"/>
+    <rect x="1238" y="608" width="27" height="18" fill="#2a3a39"/>
+    <rect x="1265" y="608" width="9" height="18" fill="#161b1e"/>
     <text x="14" y="622" fill="#3e4a4e">│</text>
     <text x="212" y="622" fill="#97a3a3">│</text>
     <text x="1067" y="622" fill="#97a3a3">│</text>
@@ -1327,230 +1370,164 @@
     <text x="1175" y="622" fill="#3e4a4e">─</text>
     <text x="1184" y="622" fill="#3e4a4e">─</text>
     <text x="1193" y="622" fill="#3e4a4e">─</text>
-    <text x="1202" y="622" fill="#3e4a4e">─</text>
-    <text x="1211" y="622" fill="#3e4a4e">─</text>
-    <text x="1220" y="622" fill="#3e4a4e">─</text>
-    <text x="1229" y="622" fill="#3e4a4e">─</text>
-    <text x="1238" y="622" fill="#3e4a4e">─</text>
-    <text x="1247" y="622" fill="#3e4a4e">─</text>
-    <text x="1256" y="622" fill="#3e4a4e">─</text>
-    <text x="1265" y="622" fill="#3e4a4e">╯</text>
+    <text x="1211" y="622" fill="#efede8" font-weight="700">▁</text>
+    <text x="1247" y="622" fill="#9de5ca" font-weight="700">▄</text>
+    <text x="1265" y="622" fill="#3e4a4e">╮</text>
     <rect x="14" y="626" width="180" height="18" fill="#161b1e"/>
     <rect x="194" y="626" width="18" height="18" fill="#0f1214"/>
-    <rect x="212" y="626" width="18" height="18" fill="#20272b"/>
-    <rect x="230" y="626" width="162" height="18" fill="#2a3a39"/>
-    <rect x="392" y="626" width="684" height="18" fill="#20272b"/>
+    <rect x="212" y="626" width="864" height="18" fill="#20272b"/>
     <rect x="1076" y="626" width="18" height="18" fill="#0f1214"/>
-    <rect x="1094" y="626" width="144" height="18" fill="#161b1e"/>
-    <rect x="1238" y="626" width="27" height="18" fill="#2a3a39"/>
-    <rect x="1265" y="626" width="9" height="18" fill="#161b1e"/>
+    <rect x="1094" y="626" width="180" height="18" fill="#161b1e"/>
     <text x="14" y="640" fill="#3e4a4e">│</text>
     <text x="212" y="640" fill="#97a3a3">│</text>
-    <text x="248" y="640" fill="#9de5ca" font-weight="700">S</text>
-    <text x="257" y="640" fill="#9de5ca" font-weight="700">a</text>
-    <text x="266" y="640" fill="#9de5ca" font-weight="700">v</text>
-    <text x="275" y="640" fill="#9de5ca" font-weight="700">e</text>
-    <text x="293" y="640" fill="#9de5ca" font-weight="700">a</text>
-    <text x="302" y="640" fill="#9de5ca" font-weight="700">n</text>
-    <text x="311" y="640" fill="#9de5ca" font-weight="700">d</text>
-    <text x="329" y="640" fill="#9de5ca" font-weight="700">C</text>
-    <text x="338" y="640" fill="#9de5ca" font-weight="700">l</text>
-    <text x="347" y="640" fill="#9de5ca" font-weight="700">o</text>
-    <text x="356" y="640" fill="#9de5ca" font-weight="700">s</text>
-    <text x="365" y="640" fill="#9de5ca" font-weight="700">e</text>
     <text x="1067" y="640" fill="#97a3a3">│</text>
-    <text x="1094" y="640" fill="#3e4a4e">─</text>
-    <text x="1103" y="640" fill="#3e4a4e">─</text>
-    <text x="1112" y="640" fill="#3e4a4e">─</text>
-    <text x="1121" y="640" fill="#3e4a4e">─</text>
-    <text x="1130" y="640" fill="#3e4a4e">─</text>
-    <text x="1139" y="640" fill="#3e4a4e">─</text>
-    <text x="1148" y="640" fill="#3e4a4e">─</text>
-    <text x="1157" y="640" fill="#3e4a4e">─</text>
-    <text x="1166" y="640" fill="#3e4a4e">─</text>
-    <text x="1175" y="640" fill="#3e4a4e">─</text>
-    <text x="1184" y="640" fill="#3e4a4e">─</text>
-    <text x="1193" y="640" fill="#3e4a4e">─</text>
-    <text x="1211" y="640" fill="#efede8" font-weight="700">▁</text>
-    <text x="1247" y="640" fill="#9de5ca" font-weight="700">▄</text>
-    <text x="1265" y="640" fill="#3e4a4e">╮</text>
+    <text x="1265" y="640" fill="#3e4a4e">│</text>
     <rect x="14" y="644" width="180" height="18" fill="#161b1e"/>
     <rect x="194" y="644" width="18" height="18" fill="#0f1214"/>
-    <rect x="212" y="644" width="864" height="18" fill="#20272b"/>
+    <rect x="212" y="644" width="18" height="18" fill="#20272b"/>
+    <rect x="230" y="644" width="162" height="18" fill="#2a3a39"/>
+    <rect x="392" y="644" width="684" height="18" fill="#20272b"/>
     <rect x="1076" y="644" width="18" height="18" fill="#0f1214"/>
-    <rect x="1094" y="644" width="171" height="18" fill="#20272b"/>
+    <rect x="1094" y="644" width="171" height="18" fill="#3f2a24"/>
     <rect x="1265" y="644" width="9" height="18" fill="#161b1e"/>
     <text x="14" y="658" fill="#3e4a4e">│</text>
-    <text x="212" y="658" fill="#97a3a3">╰</text>
-    <text x="230" y="658" fill="#97a3a3" font-weight="700">↑</text>
-    <text x="239" y="658" fill="#97a3a3" font-weight="700">↓</text>
-    <text x="257" y="658" fill="#97a3a3" font-weight="700">s</text>
-    <text x="266" y="658" fill="#97a3a3" font-weight="700">e</text>
-    <text x="275" y="658" fill="#97a3a3" font-weight="700">l</text>
-    <text x="284" y="658" fill="#97a3a3" font-weight="700">e</text>
-    <text x="293" y="658" fill="#97a3a3" font-weight="700">c</text>
-    <text x="302" y="658" fill="#97a3a3" font-weight="700">t</text>
-    <text x="320" y="658" fill="#97a3a3" font-weight="700">·</text>
-    <text x="338" y="658" fill="#97a3a3" font-weight="700">D</text>
-    <text x="347" y="658" fill="#97a3a3" font-weight="700">o</text>
-    <text x="356" y="658" fill="#97a3a3" font-weight="700">u</text>
-    <text x="365" y="658" fill="#97a3a3" font-weight="700">b</text>
-    <text x="374" y="658" fill="#97a3a3" font-weight="700">l</text>
-    <text x="383" y="658" fill="#97a3a3" font-weight="700">e</text>
-    <text x="392" y="658" fill="#97a3a3" font-weight="700">-</text>
-    <text x="401" y="658" fill="#97a3a3" font-weight="700">c</text>
-    <text x="410" y="658" fill="#97a3a3" font-weight="700">l</text>
-    <text x="419" y="658" fill="#97a3a3" font-weight="700">i</text>
-    <text x="428" y="658" fill="#97a3a3" font-weight="700">c</text>
-    <text x="437" y="658" fill="#97a3a3" font-weight="700">k</text>
-    <text x="446" y="658" fill="#97a3a3" font-weight="700">/</text>
-    <text x="455" y="658" fill="#97a3a3" font-weight="700">E</text>
-    <text x="464" y="658" fill="#97a3a3" font-weight="700">n</text>
-    <text x="473" y="658" fill="#97a3a3" font-weight="700">t</text>
-    <text x="482" y="658" fill="#97a3a3" font-weight="700">e</text>
-    <text x="491" y="658" fill="#97a3a3" font-weight="700">r</text>
-    <text x="509" y="658" fill="#97a3a3" font-weight="700">o</text>
-    <text x="518" y="658" fill="#97a3a3" font-weight="700">p</text>
-    <text x="527" y="658" fill="#97a3a3" font-weight="700">e</text>
-    <text x="536" y="658" fill="#97a3a3" font-weight="700">n</text>
-    <text x="545" y="658" fill="#97a3a3" font-weight="700">s</text>
-    <text x="563" y="658" fill="#97a3a3" font-weight="700">·</text>
-    <text x="581" y="658" fill="#97a3a3" font-weight="700">T</text>
-    <text x="590" y="658" fill="#97a3a3" font-weight="700">a</text>
-    <text x="599" y="658" fill="#97a3a3" font-weight="700">b</text>
-    <text x="617" y="658" fill="#97a3a3" font-weight="700">m</text>
-    <text x="626" y="658" fill="#97a3a3" font-weight="700">o</text>
-    <text x="635" y="658" fill="#97a3a3" font-weight="700">v</text>
-    <text x="644" y="658" fill="#97a3a3" font-weight="700">e</text>
-    <text x="653" y="658" fill="#97a3a3" font-weight="700">s</text>
-    <text x="671" y="658" fill="#97a3a3" font-weight="700">·</text>
-    <text x="689" y="658" fill="#97a3a3" font-weight="700">E</text>
-    <text x="698" y="658" fill="#97a3a3" font-weight="700">s</text>
-    <text x="707" y="658" fill="#97a3a3" font-weight="700">c</text>
-    <text x="725" y="658" fill="#97a3a3" font-weight="700">b</text>
-    <text x="734" y="658" fill="#97a3a3" font-weight="700">a</text>
-    <text x="743" y="658" fill="#97a3a3" font-weight="700">c</text>
-    <text x="752" y="658" fill="#97a3a3" font-weight="700">k</text>
-    <text x="770" y="658" fill="#97a3a3">─</text>
-    <text x="779" y="658" fill="#97a3a3">─</text>
-    <text x="788" y="658" fill="#97a3a3">─</text>
-    <text x="797" y="658" fill="#97a3a3">─</text>
-    <text x="806" y="658" fill="#97a3a3">─</text>
-    <text x="815" y="658" fill="#97a3a3">─</text>
-    <text x="824" y="658" fill="#97a3a3">─</text>
-    <text x="833" y="658" fill="#97a3a3">─</text>
-    <text x="842" y="658" fill="#97a3a3">─</text>
-    <text x="851" y="658" fill="#97a3a3">─</text>
-    <text x="860" y="658" fill="#97a3a3">─</text>
-    <text x="869" y="658" fill="#97a3a3">─</text>
-    <text x="878" y="658" fill="#97a3a3">─</text>
-    <text x="887" y="658" fill="#97a3a3">─</text>
-    <text x="896" y="658" fill="#97a3a3">─</text>
-    <text x="905" y="658" fill="#97a3a3">─</text>
-    <text x="914" y="658" fill="#97a3a3">─</text>
-    <text x="923" y="658" fill="#97a3a3">─</text>
-    <text x="932" y="658" fill="#97a3a3">─</text>
-    <text x="941" y="658" fill="#97a3a3">─</text>
-    <text x="950" y="658" fill="#97a3a3">─</text>
-    <text x="959" y="658" fill="#97a3a3">─</text>
-    <text x="968" y="658" fill="#97a3a3">─</text>
-    <text x="977" y="658" fill="#97a3a3">─</text>
-    <text x="986" y="658" fill="#97a3a3">─</text>
-    <text x="995" y="658" fill="#97a3a3">─</text>
-    <text x="1004" y="658" fill="#97a3a3">─</text>
-    <text x="1013" y="658" fill="#97a3a3">─</text>
-    <text x="1022" y="658" fill="#97a3a3">─</text>
-    <text x="1031" y="658" fill="#97a3a3">─</text>
-    <text x="1040" y="658" fill="#97a3a3">─</text>
-    <text x="1049" y="658" fill="#97a3a3">─</text>
-    <text x="1058" y="658" fill="#97a3a3">─</text>
-    <text x="1067" y="658" fill="#97a3a3">╯</text>
+    <text x="212" y="658" fill="#97a3a3">│</text>
+    <text x="248" y="658" fill="#9de5ca" font-weight="700">S</text>
+    <text x="257" y="658" fill="#9de5ca" font-weight="700">a</text>
+    <text x="266" y="658" fill="#9de5ca" font-weight="700">v</text>
+    <text x="275" y="658" fill="#9de5ca" font-weight="700">e</text>
+    <text x="293" y="658" fill="#9de5ca" font-weight="700">a</text>
+    <text x="302" y="658" fill="#9de5ca" font-weight="700">n</text>
+    <text x="311" y="658" fill="#9de5ca" font-weight="700">d</text>
+    <text x="329" y="658" fill="#9de5ca" font-weight="700">C</text>
+    <text x="338" y="658" fill="#9de5ca" font-weight="700">l</text>
+    <text x="347" y="658" fill="#9de5ca" font-weight="700">o</text>
+    <text x="356" y="658" fill="#9de5ca" font-weight="700">s</text>
+    <text x="365" y="658" fill="#9de5ca" font-weight="700">e</text>
+    <text x="1067" y="658" fill="#97a3a3">│</text>
+    <text x="1247" y="658" fill="#f5f5f5">4</text>
+    <text x="1256" y="658" fill="#f5f5f5">d</text>
     <text x="1265" y="658" fill="#3e4a4e">│</text>
     <rect x="14" y="662" width="180" height="18" fill="#161b1e"/>
-    <rect x="194" y="662" width="900" height="18" fill="#0f1214"/>
+    <rect x="194" y="662" width="18" height="18" fill="#0f1214"/>
+    <rect x="212" y="662" width="864" height="18" fill="#20272b"/>
+    <rect x="1076" y="662" width="18" height="18" fill="#0f1214"/>
     <rect x="1094" y="662" width="180" height="18" fill="#161b1e"/>
     <text x="14" y="676" fill="#3e4a4e">│</text>
+    <text x="212" y="676" fill="#97a3a3">╰</text>
+    <text x="230" y="676" fill="#9de5ca" font-weight="700">↑</text>
+    <text x="239" y="676" fill="#9de5ca" font-weight="700">/</text>
+    <text x="248" y="676" fill="#9de5ca" font-weight="700">↓</text>
+    <text x="266" y="676" fill="#9de5ca" font-weight="700">m</text>
+    <text x="275" y="676" fill="#9de5ca" font-weight="700">o</text>
+    <text x="284" y="676" fill="#9de5ca" font-weight="700">v</text>
+    <text x="293" y="676" fill="#9de5ca" font-weight="700">e</text>
+    <text x="311" y="676" fill="#9de5ca" font-weight="700">·</text>
+    <text x="329" y="676" fill="#9de5ca" font-weight="700">E</text>
+    <text x="338" y="676" fill="#9de5ca" font-weight="700">n</text>
+    <text x="347" y="676" fill="#9de5ca" font-weight="700">t</text>
+    <text x="356" y="676" fill="#9de5ca" font-weight="700">e</text>
+    <text x="365" y="676" fill="#9de5ca" font-weight="700">r</text>
+    <text x="383" y="676" fill="#9de5ca" font-weight="700">a</text>
+    <text x="392" y="676" fill="#9de5ca" font-weight="700">p</text>
+    <text x="401" y="676" fill="#9de5ca" font-weight="700">p</text>
+    <text x="410" y="676" fill="#9de5ca" font-weight="700">l</text>
+    <text x="419" y="676" fill="#9de5ca" font-weight="700">y</text>
+    <text x="428" y="676" fill="#9de5ca" font-weight="700">/</text>
+    <text x="437" y="676" fill="#9de5ca" font-weight="700">o</text>
+    <text x="446" y="676" fill="#9de5ca" font-weight="700">p</text>
+    <text x="455" y="676" fill="#9de5ca" font-weight="700">e</text>
+    <text x="464" y="676" fill="#9de5ca" font-weight="700">n</text>
+    <text x="482" y="676" fill="#9de5ca" font-weight="700">·</text>
+    <text x="500" y="676" fill="#9de5ca" font-weight="700">T</text>
+    <text x="509" y="676" fill="#9de5ca" font-weight="700">a</text>
+    <text x="518" y="676" fill="#9de5ca" font-weight="700">b</text>
+    <text x="536" y="676" fill="#9de5ca" font-weight="700">m</text>
+    <text x="545" y="676" fill="#9de5ca" font-weight="700">o</text>
+    <text x="554" y="676" fill="#9de5ca" font-weight="700">v</text>
+    <text x="563" y="676" fill="#9de5ca" font-weight="700">e</text>
+    <text x="572" y="676" fill="#9de5ca" font-weight="700">s</text>
+    <text x="590" y="676" fill="#9de5ca" font-weight="700">·</text>
+    <text x="608" y="676" fill="#9de5ca" font-weight="700">E</text>
+    <text x="617" y="676" fill="#9de5ca" font-weight="700">s</text>
+    <text x="626" y="676" fill="#9de5ca" font-weight="700">c</text>
+    <text x="644" y="676" fill="#9de5ca" font-weight="700">b</text>
+    <text x="653" y="676" fill="#9de5ca" font-weight="700">a</text>
+    <text x="662" y="676" fill="#9de5ca" font-weight="700">c</text>
+    <text x="671" y="676" fill="#9de5ca" font-weight="700">k</text>
+    <text x="689" y="676" fill="#97a3a3">─</text>
+    <text x="698" y="676" fill="#97a3a3">─</text>
+    <text x="707" y="676" fill="#97a3a3">─</text>
+    <text x="716" y="676" fill="#97a3a3">─</text>
+    <text x="725" y="676" fill="#97a3a3">─</text>
+    <text x="734" y="676" fill="#97a3a3">─</text>
+    <text x="743" y="676" fill="#97a3a3">─</text>
+    <text x="752" y="676" fill="#97a3a3">─</text>
+    <text x="761" y="676" fill="#97a3a3">─</text>
+    <text x="770" y="676" fill="#97a3a3">─</text>
+    <text x="779" y="676" fill="#97a3a3">─</text>
+    <text x="788" y="676" fill="#97a3a3">─</text>
+    <text x="797" y="676" fill="#97a3a3">─</text>
+    <text x="806" y="676" fill="#97a3a3">─</text>
+    <text x="815" y="676" fill="#97a3a3">─</text>
+    <text x="824" y="676" fill="#97a3a3">─</text>
+    <text x="833" y="676" fill="#97a3a3">─</text>
+    <text x="842" y="676" fill="#97a3a3">─</text>
+    <text x="851" y="676" fill="#97a3a3">─</text>
+    <text x="860" y="676" fill="#97a3a3">─</text>
+    <text x="869" y="676" fill="#97a3a3">─</text>
+    <text x="878" y="676" fill="#97a3a3">─</text>
+    <text x="887" y="676" fill="#97a3a3">─</text>
+    <text x="896" y="676" fill="#97a3a3">─</text>
+    <text x="905" y="676" fill="#97a3a3">─</text>
+    <text x="914" y="676" fill="#97a3a3">─</text>
+    <text x="923" y="676" fill="#97a3a3">─</text>
+    <text x="932" y="676" fill="#97a3a3">─</text>
+    <text x="941" y="676" fill="#97a3a3">─</text>
+    <text x="950" y="676" fill="#97a3a3">─</text>
+    <text x="959" y="676" fill="#97a3a3">─</text>
+    <text x="968" y="676" fill="#97a3a3">─</text>
+    <text x="977" y="676" fill="#97a3a3">─</text>
+    <text x="986" y="676" fill="#97a3a3">─</text>
+    <text x="995" y="676" fill="#97a3a3">─</text>
+    <text x="1004" y="676" fill="#97a3a3">─</text>
+    <text x="1013" y="676" fill="#97a3a3">─</text>
+    <text x="1022" y="676" fill="#97a3a3">─</text>
+    <text x="1031" y="676" fill="#97a3a3">─</text>
+    <text x="1040" y="676" fill="#97a3a3">─</text>
+    <text x="1049" y="676" fill="#97a3a3">─</text>
+    <text x="1058" y="676" fill="#97a3a3">─</text>
+    <text x="1067" y="676" fill="#97a3a3">╯</text>
     <text x="1265" y="676" fill="#3e4a4e">│</text>
     <rect x="14" y="680" width="180" height="18" fill="#161b1e"/>
     <rect x="194" y="680" width="900" height="18" fill="#0f1214"/>
-    <rect x="1094" y="680" width="180" height="18" fill="#161b1e"/>
+    <rect x="1094" y="680" width="171" height="18" fill="#0f352e"/>
+    <rect x="1265" y="680" width="9" height="18" fill="#161b1e"/>
     <text x="14" y="694" fill="#3e4a4e">│</text>
+    <text x="1247" y="694" fill="#f5f5f5">4</text>
+    <text x="1256" y="694" fill="#f5f5f5">d</text>
     <text x="1265" y="694" fill="#3e4a4e">│</text>
-    <rect x="14" y="698" width="648" height="18" fill="#161b1e"/>
-    <rect x="662" y="698" width="108" height="18" fill="#0f1214"/>
-    <rect x="770" y="698" width="108" height="18" fill="#161b1e"/>
-    <rect x="878" y="698" width="108" height="18" fill="#0f1214"/>
-    <rect x="986" y="698" width="288" height="18" fill="#161b1e"/>
+    <rect x="14" y="698" width="180" height="18" fill="#161b1e"/>
+    <rect x="194" y="698" width="900" height="18" fill="#0f1214"/>
+    <rect x="1094" y="698" width="180" height="18" fill="#161b1e"/>
     <text x="14" y="712" fill="#3e4a4e">│</text>
-    <text x="419" y="712" fill="#3e4a4e">│</text>
-    <text x="428" y="712" fill="#3e4a4e">│</text>
-    <text x="455" y="712" fill="#efede8" font-weight="700">c</text>
-    <text x="464" y="712" fill="#efede8" font-weight="700">o</text>
-    <text x="473" y="712" fill="#efede8" font-weight="700">d</text>
-    <text x="482" y="712" fill="#efede8" font-weight="700">e</text>
-    <text x="491" y="712" fill="#efede8" font-weight="700">x</text>
-    <text x="500" y="712" fill="#efede8" font-weight="700">-</text>
-    <text x="509" y="712" fill="#efede8" font-weight="700">2</text>
-    <text x="545" y="712" fill="#97a3a3">C</text>
-    <text x="554" y="712" fill="#97a3a3">o</text>
-    <text x="563" y="712" fill="#97a3a3">d</text>
-    <text x="572" y="712" fill="#97a3a3">e</text>
-    <text x="581" y="712" fill="#97a3a3">x</text>
-    <text x="662" y="712" fill="#97a3a3">▕</text>
-    <text x="671" y="712" fill="#e8bd7b" font-weight="700">█</text>
-    <text x="680" y="712" fill="#e8bd7b" font-weight="700">█</text>
-    <text x="689" y="712" fill="#e8bd7b" font-weight="700">█</text>
-    <text x="698" y="712" fill="#e8bd7b" font-weight="700">▊</text>
-    <text x="761" y="712" fill="#97a3a3">▏</text>
-    <text x="770" y="712" fill="#e8bd7b" font-weight="700">3</text>
-    <text x="779" y="712" fill="#e8bd7b" font-weight="700">8</text>
-    <text x="788" y="712" fill="#e8bd7b" font-weight="700">%</text>
-    <text x="806" y="712" fill="#97a3a3">4</text>
-    <text x="815" y="712" fill="#97a3a3">d</text>
-    <text x="878" y="712" fill="#97a3a3">▕</text>
-    <text x="887" y="712" fill="#9de5ca" font-weight="700">█</text>
-    <text x="896" y="712" fill="#9de5ca" font-weight="700">█</text>
-    <text x="905" y="712" fill="#9de5ca" font-weight="700">█</text>
-    <text x="914" y="712" fill="#9de5ca" font-weight="700">█</text>
-    <text x="923" y="712" fill="#9de5ca" font-weight="700">█</text>
-    <text x="932" y="712" fill="#9de5ca" font-weight="700">█</text>
-    <text x="941" y="712" fill="#9de5ca" font-weight="700">█</text>
-    <text x="950" y="712" fill="#9de5ca" font-weight="700">▊</text>
-    <text x="977" y="712" fill="#97a3a3">▏</text>
-    <text x="986" y="712" fill="#9de5ca" font-weight="700">7</text>
-    <text x="995" y="712" fill="#9de5ca" font-weight="700">7</text>
-    <text x="1004" y="712" fill="#9de5ca" font-weight="700">%</text>
-    <text x="1022" y="712" fill="#97a3a3">2</text>
-    <text x="1031" y="712" fill="#97a3a3">h</text>
-    <text x="1049" y="712" fill="#97a3a3">1</text>
-    <text x="1058" y="712" fill="#97a3a3">4</text>
-    <text x="1067" y="712" fill="#97a3a3">m</text>
     <text x="1265" y="712" fill="#3e4a4e">│</text>
-    <rect x="14" y="716" width="648" height="18" fill="#161b1e"/>
-    <rect x="662" y="716" width="108" height="18" fill="#0f1214"/>
-    <rect x="770" y="716" width="504" height="18" fill="#161b1e"/>
+    <rect x="14" y="716" width="1260" height="18" fill="#161b1e"/>
     <text x="14" y="730" fill="#3e4a4e">│</text>
     <text x="419" y="730" fill="#3e4a4e">│</text>
     <text x="428" y="730" fill="#3e4a4e">│</text>
-    <text x="455" y="730" fill="#efede8" font-weight="700">k</text>
-    <text x="464" y="730" fill="#efede8" font-weight="700">i</text>
-    <text x="473" y="730" fill="#efede8" font-weight="700">m</text>
-    <text x="482" y="730" fill="#efede8" font-weight="700">i</text>
-    <text x="491" y="730" fill="#efede8" font-weight="700">-</text>
-    <text x="500" y="730" fill="#efede8" font-weight="700">1</text>
-    <text x="545" y="730" fill="#97a3a3">K</text>
-    <text x="554" y="730" fill="#97a3a3">i</text>
-    <text x="563" y="730" fill="#97a3a3">m</text>
-    <text x="572" y="730" fill="#97a3a3">i</text>
-    <text x="590" y="730" fill="#97a3a3">C</text>
-    <text x="599" y="730" fill="#97a3a3">o</text>
-    <text x="608" y="730" fill="#97a3a3">d</text>
-    <text x="617" y="730" fill="#97a3a3">e</text>
-    <text x="662" y="730" fill="#97a3a3">▕</text>
-    <text x="698" y="730" fill="#efede8" font-weight="700">A</text>
-    <text x="707" y="730" fill="#efede8" font-weight="700">P</text>
-    <text x="716" y="730" fill="#efede8" font-weight="700">I</text>
-    <text x="761" y="730" fill="#97a3a3">▏</text>
+    <text x="446" y="730" fill="#97a3a3">+</text>
+    <text x="464" y="730" fill="#97a3a3">p</text>
+    <text x="473" y="730" fill="#97a3a3">a</text>
+    <text x="482" y="730" fill="#97a3a3">y</text>
+    <text x="491" y="730" fill="#97a3a3">-</text>
+    <text x="500" y="730" fill="#97a3a3">p</text>
+    <text x="509" y="730" fill="#97a3a3">e</text>
+    <text x="518" y="730" fill="#97a3a3">r</text>
+    <text x="527" y="730" fill="#97a3a3">-</text>
+    <text x="536" y="730" fill="#97a3a3">u</text>
+    <text x="545" y="730" fill="#97a3a3">s</text>
+    <text x="554" y="730" fill="#97a3a3">e</text>
     <text x="1265" y="730" fill="#3e4a4e">│</text>
     <rect x="14" y="734" width="1260" height="18" fill="#161b1e"/>
     <text x="14" y="748" fill="#3e4a4e">╰</text>
@@ -1722,74 +1699,71 @@
     <text x="293" y="766" fill="#97a3a3">n</text>
     <text x="302" y="766" fill="#97a3a3">s</text>
     <text x="320" y="766" fill="#97a3a3">·</text>
-    <text x="338" y="766" fill="#9ec2ee" font-weight="700">o</text>
-    <text x="356" y="766" fill="#97a3a3">n</text>
-    <text x="365" y="766" fill="#97a3a3">e</text>
-    <text x="374" y="766" fill="#97a3a3">x</text>
-    <text x="383" y="766" fill="#97a3a3">t</text>
-    <text x="401" y="766" fill="#97a3a3">(</text>
-    <text x="410" y="766" fill="#97a3a3">✓</text>
-    <text x="419" y="766" fill="#97a3a3">1</text>
-    <text x="428" y="766" fill="#97a3a3">)</text>
-    <text x="446" y="766" fill="#97a3a3">·</text>
-    <text x="464" y="766" fill="#9ec2ee" font-weight="700">b</text>
-    <text x="482" y="766" fill="#97a3a3">p</text>
-    <text x="491" y="766" fill="#97a3a3">a</text>
-    <text x="500" y="766" fill="#97a3a3">n</text>
-    <text x="509" y="766" fill="#97a3a3">e</text>
-    <text x="518" y="766" fill="#97a3a3">s</text>
-    <text x="536" y="766" fill="#97a3a3">·</text>
-    <text x="554" y="766" fill="#9ec2ee" font-weight="700">q</text>
-    <text x="572" y="766" fill="#97a3a3">d</text>
-    <text x="581" y="766" fill="#97a3a3">e</text>
-    <text x="590" y="766" fill="#97a3a3">t</text>
-    <text x="599" y="766" fill="#97a3a3">a</text>
-    <text x="608" y="766" fill="#97a3a3">c</text>
-    <text x="617" y="766" fill="#97a3a3">h</text>
-    <text x="635" y="766" fill="#97a3a3">·</text>
-    <text x="653" y="766" fill="#9ec2ee" font-weight="700">u</text>
-    <text x="671" y="766" fill="#97a3a3">w</text>
+    <text x="338" y="766" fill="#9ec2ee" font-weight="700">b</text>
+    <text x="356" y="766" fill="#97a3a3">p</text>
+    <text x="365" y="766" fill="#97a3a3">a</text>
+    <text x="374" y="766" fill="#97a3a3">n</text>
+    <text x="383" y="766" fill="#97a3a3">e</text>
+    <text x="392" y="766" fill="#97a3a3">s</text>
+    <text x="410" y="766" fill="#97a3a3">·</text>
+    <text x="428" y="766" fill="#9ec2ee" font-weight="700">q</text>
+    <text x="446" y="766" fill="#97a3a3">d</text>
+    <text x="455" y="766" fill="#97a3a3">e</text>
+    <text x="464" y="766" fill="#97a3a3">t</text>
+    <text x="473" y="766" fill="#97a3a3">a</text>
+    <text x="482" y="766" fill="#97a3a3">c</text>
+    <text x="491" y="766" fill="#97a3a3">h</text>
+    <text x="509" y="766" fill="#97a3a3">·</text>
+    <text x="527" y="766" fill="#9ec2ee" font-weight="700">u</text>
+    <text x="545" y="766" fill="#97a3a3">w</text>
+    <text x="554" y="766" fill="#97a3a3">e</text>
+    <text x="563" y="766" fill="#97a3a3">b</text>
+    <text x="581" y="766" fill="#97a3a3">·</text>
+    <text x="599" y="766" fill="#9ec2ee" font-weight="700">s</text>
+    <text x="608" y="766" fill="#9ec2ee" font-weight="700">h</text>
+    <text x="617" y="766" fill="#9ec2ee" font-weight="700">i</text>
+    <text x="626" y="766" fill="#9ec2ee" font-weight="700">f</text>
+    <text x="635" y="766" fill="#9ec2ee" font-weight="700">t</text>
+    <text x="644" y="766" fill="#9ec2ee" font-weight="700">+</text>
+    <text x="653" y="766" fill="#9ec2ee" font-weight="700">r</text>
+    <text x="671" y="766" fill="#97a3a3">r</text>
     <text x="680" y="766" fill="#97a3a3">e</text>
-    <text x="689" y="766" fill="#97a3a3">b</text>
-    <text x="707" y="766" fill="#97a3a3">·</text>
-    <text x="725" y="766" fill="#9ec2ee" font-weight="700">s</text>
-    <text x="734" y="766" fill="#9ec2ee" font-weight="700">h</text>
-    <text x="743" y="766" fill="#9ec2ee" font-weight="700">i</text>
-    <text x="752" y="766" fill="#9ec2ee" font-weight="700">f</text>
-    <text x="761" y="766" fill="#9ec2ee" font-weight="700">t</text>
-    <text x="770" y="766" fill="#9ec2ee" font-weight="700">+</text>
-    <text x="779" y="766" fill="#9ec2ee" font-weight="700">r</text>
-    <text x="797" y="766" fill="#97a3a3">r</text>
-    <text x="806" y="766" fill="#97a3a3">e</text>
-    <text x="815" y="766" fill="#97a3a3">f</text>
-    <text x="824" y="766" fill="#97a3a3">r</text>
-    <text x="833" y="766" fill="#97a3a3">e</text>
+    <text x="689" y="766" fill="#97a3a3">f</text>
+    <text x="698" y="766" fill="#97a3a3">r</text>
+    <text x="707" y="766" fill="#97a3a3">e</text>
+    <text x="716" y="766" fill="#97a3a3">s</text>
+    <text x="725" y="766" fill="#97a3a3">h</text>
+    <text x="743" y="766" fill="#97a3a3">·</text>
+    <text x="761" y="766" fill="#9ec2ee" font-weight="700">s</text>
+    <text x="779" y="766" fill="#97a3a3">s</text>
+    <text x="788" y="766" fill="#97a3a3">e</text>
+    <text x="797" y="766" fill="#97a3a3">t</text>
+    <text x="806" y="766" fill="#97a3a3">t</text>
+    <text x="815" y="766" fill="#97a3a3">i</text>
+    <text x="824" y="766" fill="#97a3a3">n</text>
+    <text x="833" y="766" fill="#97a3a3">g</text>
     <text x="842" y="766" fill="#97a3a3">s</text>
-    <text x="851" y="766" fill="#97a3a3">h</text>
-    <text x="869" y="766" fill="#97a3a3">·</text>
-    <text x="887" y="766" fill="#9ec2ee" font-weight="700">s</text>
-    <text x="905" y="766" fill="#97a3a3">s</text>
-    <text x="914" y="766" fill="#97a3a3">e</text>
-    <text x="923" y="766" fill="#97a3a3">t</text>
-    <text x="932" y="766" fill="#97a3a3">t</text>
-    <text x="941" y="766" fill="#97a3a3">i</text>
-    <text x="950" y="766" fill="#97a3a3">n</text>
-    <text x="959" y="766" fill="#97a3a3">g</text>
-    <text x="968" y="766" fill="#97a3a3">s</text>
+    <text x="860" y="766" fill="#97a3a3">·</text>
+    <text x="878" y="766" fill="#9ec2ee" font-weight="700">t</text>
+    <text x="896" y="766" fill="#97a3a3">r</text>
+    <text x="905" y="766" fill="#97a3a3">e</text>
+    <text x="914" y="766" fill="#97a3a3">n</text>
+    <text x="923" y="766" fill="#97a3a3">d</text>
+    <text x="932" y="766" fill="#97a3a3">e</text>
+    <text x="941" y="766" fill="#97a3a3">r</text>
+    <text x="950" y="766" fill="#97a3a3">i</text>
+    <text x="959" y="766" fill="#97a3a3">n</text>
+    <text x="968" y="766" fill="#97a3a3">g</text>
     <text x="986" y="766" fill="#97a3a3">·</text>
     <text x="1004" y="766" fill="#9ec2ee" font-weight="700">:</text>
-    <text x="1022" y="766" fill="#97a3a3">p</text>
-    <text x="1031" y="766" fill="#97a3a3">a</text>
-    <text x="1040" y="766" fill="#97a3a3">l</text>
-    <text x="1049" y="766" fill="#97a3a3">e</text>
-    <text x="1058" y="766" fill="#97a3a3">t</text>
-    <text x="1067" y="766" fill="#97a3a3">t</text>
-    <text x="1076" y="766" fill="#97a3a3">e</text>
-    <text x="1094" y="766" fill="#97a3a3">·</text>
-    <text x="1112" y="766" fill="#9ec2ee" font-weight="700">?</text>
-    <text x="1130" y="766" fill="#97a3a3">k</text>
-    <text x="1139" y="766" fill="#97a3a3">e</text>
-    <text x="1148" y="766" fill="#97a3a3">y</text>
-    <text x="1157" y="766" fill="#97a3a3">s</text>
+    <text x="1022" y="766" fill="#97a3a3">/</text>
+    <text x="1040" y="766" fill="#97a3a3">?</text>
+    <text x="1058" y="766" fill="#97a3a3">p</text>
+    <text x="1067" y="766" fill="#97a3a3">a</text>
+    <text x="1076" y="766" fill="#97a3a3">l</text>
+    <text x="1085" y="766" fill="#97a3a3">e</text>
+    <text x="1094" y="766" fill="#97a3a3">t</text>
+    <text x="1103" y="766" fill="#97a3a3">t</text>
+    <text x="1112" y="766" fill="#97a3a3">e</text>
   </g>
 </svg>
