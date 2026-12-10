@@ -37,7 +37,7 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 ## Decision Log
 
 - Decision: move the worker path-helper fix and its native Windows test into Milestone 1. Use filepath rules on the worker, with Windows-only case folding; retain backslash as a normal Unix filename character. The managed-harness track also depends on these helpers.
-  The cross-platform regression lives in the previously unassigned `go/internal/worker/worker_runtime_paths_test.go`. The filepath cleaning also collapses `..` on Linux, so `/repo/../etc` is no longer treated as inside `/repo`.
+  The cross-platform regression lives in the previously unassigned `go/internal/worker/worker_runtime_paths_test.go`. Components preserve `..` and leading `.`, following Rust path semantics; they do not resolve parents. Windows comparisons fold case without changing stored components.
   Date/Author: 2026-12-10, parent session after advisor review.
 
 - Decision: every helper connection uses `core.LocalListener` and `core.ConnectLocalStream` (Unix sockets on POSIX, authenticated loopback TCP on Windows). Convert the direct Unix dialers to that API; add no unauthenticated or second transport.

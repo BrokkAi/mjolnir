@@ -5,10 +5,25 @@ package worker
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
 func TestWorkerRuntimeWindowsPaths(t *testing.T) {
+	for _, tc := range []struct {
+		path string
+		want []string
+	}{
+		{`C:\`, []string{`C:`, `\`}},
+		{`C:relative`, []string{`C:`, `relative`}},
+		{`\\server\share\x`, []string{`\\server\share`, `\`, `x`}},
+		{`C:/Mixed\./Child`, []string{`C:`, `\`, `Mixed`, `Child`}},
+	} {
+		if got := workerRuntimePathComponents(tc.path); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%q: %q want %q", tc.path, got, tc.want)
+		}
+	}
+
 	for _, tc := range []struct {
 		path, base, relative string
 		inside               bool

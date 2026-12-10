@@ -590,87 +590,116 @@ func workerRuntimeDecodeStrict(data []byte, v any, required ...string) error {
 	return nil
 }
 
-// workerRuntimePathComponents returns components using this worker's path rules.
+// workerRuntimePathComponents follows native path component rules without resolving parents.
 func workerRuntimePathComponents(path string) []string {
 	if path == "" {
 		return nil
 	}
-	leadingDot := len(path) > 1 && path[0] == '.' && os.IsPathSeparator(path[1])
-	path = filepath.Clean(path)
 	volume := filepath.VolumeName(path)
-	rest := strings.TrimPrefix(path, volume)
+	rest := path[len(volume):]
 	var components []string
-	if leadingDot && path != "." {
-		components = append(components, ".")
-	}
 	if volume != "" {
 		components = append(components, volume)
 	}
-	if filepath.IsAbs(path) {
+	rooted := len(rest) > 0 && os.IsPathSeparator(rest[0])
+	if rooted {
 		components = append(components, string(filepath.Separator))
 	}
-	for _, part := range strings.Split(rest, string(filepath.Separator)) {
-		if part != "" {
+	start := 0
+	for i := 0; i <= len(rest); i++ {
+		if i < len(rest) && !os.IsPathSeparator(rest[i]) {
+			continue
+		}
+		part := rest[start:i]
+		if part != "" && (part != "." || (start == 0 && !rooted)) {
 			components = append(components, part)
 		}
+		start = i + 1
 	}
 	return components
 }
 
-// workerRuntimePathParent returns the containing directory, absent for a root or empty path.
+// workerRuntimePathText joins native components without introducing a separator
+// between a drive-relative volume and its first component.
+func workerRuntimePathText(parts []string) string {
+	if len(parts) == 0 {
+		return ""
+	}
+	var result string
+	for _, part := range parts {
+		if result == "" {
+			result = part
+			continue
+		}
+		if part == string(filepath.Separator) {
+			result += part
+			continue
+		}
+		if !os.IsPathSeparator(result[len(result)-1]) && !(runtime.GOOS == "windows" && result == filepath.VolumeName(result)) {
+			result += string(filepath.Separator)
+		}
+		result += part
+	}
+	return result
+}
+
 func workerRuntimePathParent(path string) (string, bool) {
-	if path == "" {
+	parts := workerRuntimePathComponents(path)
+	if len(parts) == 0 {
 		return "", false
 	}
-	clean := filepath.Clean(path)
-	parent := filepath.Dir(clean)
-	if parent == clean {
+	if len(parts) == 1 && (parts[0] == string(filepath.Separator) || (runtime.GOOS == "windows" && parts[0] == filepath.VolumeName(parts[0]))) {
 		return "", false
 	}
-	if parent == "." {
-		return "", true
+	if len(parts) == 2 && runtime.GOOS == "windows" && parts[0] == filepath.VolumeName(parts[0]) && parts[1] == string(filepath.Separator) {
+		return "", false
 	}
-	return parent, true
+	return workerRuntimePathText(parts[:len(parts)-1]), true
 }
 
 func workerRuntimeFileName(path string) (string, bool) {
-	if path == "" {
+	parts := workerRuntimePathComponents(path)
+	if len(parts) == 0 {
 		return "", false
 	}
-	name := filepath.Base(filepath.Clean(path))
-	if name == "." || name == ".." || name == string(filepath.Separator) {
+	last := parts[len(parts)-1]
+	if last == "." || last == ".." || last == string(filepath.Separator) || (runtime.GOOS == "windows" && len(parts) == 1 && last == filepath.VolumeName(last)) {
 		return "", false
 	}
-	return name, true
+	return last, true
 }
 
-// workerRuntimeStripPrefix returns the path below base, if it is contained by base.
-func workerRuntimeStripPrefix(path, base string) (string, bool) {
-	if base == "" {
-		return path, true
-	}
-	if path == "" {
-		return "", false
-	}
-	rel, err := filepath.Rel(base, path)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", false
-	}
-	if rel == "." {
-		return "", true
-	}
-	return rel, true
-}
-
-func workerRuntimePathEqual(a, b string) bool {
-	if a == "" || b == "" {
-		return a == b
-	}
-	a, b = filepath.Clean(a), filepath.Clean(b)
+func workerRuntimeComponentEqual(a, b string) bool {
 	if runtime.GOOS == "windows" {
 		return strings.EqualFold(a, b)
 	}
 	return a == b
+}
+
+func workerRuntimeStripPrefix(path, base string) (string, bool) {
+	parts, prefix := workerRuntimePathComponents(path), workerRuntimePathComponents(base)
+	if len(prefix) > len(parts) {
+		return "", false
+	}
+	for i := range prefix {
+		if !workerRuntimeComponentEqual(parts[i], prefix[i]) {
+			return "", false
+		}
+	}
+	return workerRuntimePathText(parts[len(prefix):]), true
+}
+
+func workerRuntimePathEqual(a, b string) bool {
+	parts, other := workerRuntimePathComponents(a), workerRuntimePathComponents(b)
+	if len(parts) != len(other) {
+		return false
+	}
+	for i := range parts {
+		if !workerRuntimeComponentEqual(parts[i], other[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // preparationGate admits one harness preparation at a time and names the
