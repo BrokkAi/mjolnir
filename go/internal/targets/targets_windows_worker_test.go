@@ -298,3 +298,15 @@ func TestAWindowsTargetHasNoManagedCloneAndKeepsWindowsProjectPaths(t *testing.T
 		t.Fatalf("%q != %q", workspace, want)
 	}
 }
+
+func TestWindowsWorkerSubcommandUsesTheExplicitExecutable(t *testing.T) {
+	locator := windowsLocator()
+	command := WindowsWorkerSubcommand(core.SshTrafficClassControl, locator.SSH, `.local/share/hel/pins/a.exe`, []string{"windows-store", "--operation", "remove-pin", "--root", `.local\share\hel\pins\a.exe`})
+	if err := command.RefuseUnsupportedHost(core.SshHostOsWindows); err != nil {
+		t.Fatal(err)
+	}
+	line := remoteLine(&command)
+	if !strings.Contains(line, `".local\share\hel\pins\a.exe" "worker" "windows-store"`) || !strings.Contains(line, `"remove-pin"`) {
+		t.Fatal(line)
+	}
+}

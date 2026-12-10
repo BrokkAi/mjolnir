@@ -160,6 +160,13 @@ func (s ControlScript) MapScript(compose func(string) string) ControlScript {
 	return s
 }
 
+// WindowsWorkerSubcommand runs a worker subcommand from an explicit executable
+// path on a Windows SSH target. Paths are interpreted relative to the user's home.
+func WindowsWorkerSubcommand(class core.SshTrafficClass, ssh *core.SshTarget, executable string, arguments []string) core.CommandSpec {
+	argv := append([]string{core.TextForSSH(core.SshHostOsWindows, executable), "worker"}, arguments...)
+	return core.SSHWindowsDirectCommandInHome(class, ssh, argv)
+}
+
 // IntoLocatorCommand is this control command run at locator: the script under
 // `sh -c`, or on a Windows host `hel.exe worker <subcommand>` run directly (a
 // Windows root has no control worker to stage). A composed script has no

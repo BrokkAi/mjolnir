@@ -238,37 +238,88 @@ func PublishAndLinkWindowsWorker(store, upload, digest, root string) error {
 				return fmt.Errorf("publish worker: %w", err)
 			}
 		}
-		if err := os.MkdirAll(filepath.Dir(root), 0700); err != nil {
-			return err
-		}
-		entryInfo, err := os.Stat(entry)
+		return linkWindowsEntry(entry, root)
+	})
+}
+
+// linkWindowsEntry installs a store hard link atomically; caller holds the store lock.
+func linkWindowsEntry(entry, root string) error {
+	if err := os.MkdirAll(filepath.Dir(root), 0700); err != nil {
+		return err
+	}
+	entryInfo, err := os.Stat(entry)
+	if err != nil {
+		return err
+	}
+	rootInfo, err := os.Stat(root)
+	if err == nil && os.SameFile(entryInfo, rootInfo) {
+		return nil
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	temp, err := os.CreateTemp(filepath.Dir(root), ".hel-link-*")
+	if err != nil {
+		return err
+	}
+	name := temp.Name()
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	if err := os.Remove(name); err != nil {
+		return err
+	}
+	defer os.Remove(name)
+	if err := os.Link(entry, name); err != nil {
+		return err
+	}
+	return os.Rename(name, root)
+}
+
+// LinkWindowsWorker verifies and pins an existing image under the store lock.
+func LinkWindowsWorker(store, digest, root string) error {
+	if !windowsDigestName(digest) {
+		return errors.New("invalid worker digest")
+	}
+	return withWindowsStoreLock(store, func() error {
+		entry := filepath.Join(store, digest, "hel.exe")
+		actual, err := windowsFileDigest(entry)
 		if err != nil {
 			return err
 		}
-		rootInfo, err := os.Stat(root)
-		if err == nil && os.SameFile(entryInfo, rootInfo) {
+		if actual != digest {
+			return errors.New("stored Mjolnir worker digest mismatch")
+		}
+		return linkWindowsEntry(entry, root)
+	})
+}
+
+// RemoveWindowsWorkerPin removes a pin under the store lock. A running image
+// still has its store name while its pin is removed.
+func RemoveWindowsWorkerPin(store, pin string) error {
+	return withWindowsStoreLock(store, func() error {
+		err := os.Remove(pin)
+		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		temp, err := os.CreateTemp(filepath.Dir(root), ".hel-link-*")
-		if err != nil {
-			return err
-		}
-		name := temp.Name()
-		if err := temp.Close(); err != nil {
-			return err
-		}
-		if err := os.Remove(name); err != nil {
-			return err
-		}
-		defer os.Remove(name)
-		if err := os.Link(entry, name); err != nil {
-			return err
-		}
-		return os.Rename(name, root)
+		return err
 	})
+}
+
+// RemoveWindowsUpload removes an upload after its publishing process exits.
+func RemoveWindowsUpload(store, upload string) error {
+	absoluteStore, err := filepath.Abs(store)
+	if err != nil {
+		return err
+	}
+	absoluteUpload, err := filepath.Abs(upload)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(filepath.Dir(absoluteUpload), absoluteStore) || !strings.HasPrefix(filepath.Base(absoluteUpload), ".upload-") {
+		return errors.New("invalid worker upload directory")
+	}
+	return withWindowsStoreLock(store, func() error { return os.RemoveAll(absoluteUpload) })
 }
 
 // PromoteWindowsWorker installs a previously pinned worker.

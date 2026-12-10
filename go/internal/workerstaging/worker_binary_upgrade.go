@@ -3,6 +3,7 @@
 package workerstaging
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -154,6 +155,20 @@ done`
 // partial `.next` file behind, and on a full disk those accumulated by the
 // dozen.
 func sweepStaleStagingsCommand(locator *core.TargetsTargetLocator, workerRoot string, live []string) core.CommandSpec {
+	if ssh := WindowsHost(locator); ssh != nil {
+		root, err := core.PowershellLiteral(windowsText(workerRoot))
+		values := make([]string, 0, len(live))
+		for _, name := range live {
+			var literal string
+			if err == nil {
+				literal, err = core.PowershellLiteral(name)
+			}
+			values = append(values, literal)
+		}
+		script := targets.PowershellHomePath + "$ErrorActionPreference = 'Stop'; $r = P " + root + "; $live = @(" + strings.Join(values, ",") + "); " +
+			"if (Test-Path -LiteralPath $r) { Get-ChildItem -LiteralPath $r -File | Where-Object { $_.Name -like 'hel.prepared-*' -or $_.Name -like 'hel.store-*' } | ForEach-Object { $n = $_.Name; $keep = $false; foreach ($l in $live) { if ($n -eq $l -or $n -eq ($l + '.next') -or $n.StartsWith($l + '.store-')) { $keep = $true } }; if (-not $keep) { Remove-Item -LiteralPath $_.FullName -Force } } }"
+		return core.SSHWindowsPowershellCommand(core.SshTrafficClassControl, ssh, script, err).WithPurpose("remove stale private worker staging")
+	}
 	args := []string{"sh", "-c", staleStagingSweepScript, "mj-staging-sweep", workerRoot}
 	args = append(args, live...)
 	return core.LocatorCommand(core.SshTrafficClassControl, locator, args).
@@ -217,6 +232,9 @@ func StageWorkerBinaryForUpgrade(executor core.CommandExecutor, locator *core.Ta
 		return nil, err
 	}
 	staging := "hel.prepared-" + id
+	if WindowsHost(locator) != nil {
+		staging += ".exe"
+	}
 	root, err := core.WorkerRoot(locator, sessionID)
 	if err != nil {
 		return nil, err
@@ -237,6 +255,20 @@ func StageWorkerBinaryForUpgrade(executor core.CommandExecutor, locator *core.Ta
 		sessionID: sessionID,
 		live:      live,
 	}
+	if ssh := WindowsHost(locator); ssh != nil {
+		paths := []string{windowsJoin(root, staging), windowsJoin(root, staging+".next")}
+		literals := make([]string, 0, len(paths))
+		var scriptErr error
+		for _, p := range paths {
+			var lit string
+			if scriptErr == nil {
+				lit, scriptErr = core.PowershellLiteral(p)
+			}
+			literals = append(literals, lit)
+		}
+		script := targets.PowershellHomePath + "$ErrorActionPreference = 'Stop'; foreach ($p in @(" + strings.Join(literals, ",") + ")) { $f = P $p; if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } }"
+		prepared.cleanup = core.SSHWindowsPowershellCommand(core.SshTrafficClassControl, ssh, script, scriptErr).WithPurpose("discard private worker staging")
+	}
 	if err := InstallWorkerBinary(executor, locator, sessionID, worker, prepared.name); err != nil {
 		prepared.Close()
 		return nil, err
@@ -256,11 +288,18 @@ func InstallStagedWorkerBinary(owner *store.WorkerPermit, staging string, execut
 	if owner.SessionID() != sessionID {
 		return errors.New("prepared worker owner mismatch")
 	}
-	if !strings.HasPrefix(staging, "hel.prepared-") || strings.Contains(staging, "/") {
+	if !strings.HasPrefix(staging, "hel.prepared-") || strings.ContainsAny(staging, `/\`) {
 		return errors.New("invalid worker staging name")
 	}
 	root, err := core.WorkerRoot(locator, sessionID)
 	if err != nil {
+		return err
+	}
+	if ssh := WindowsHost(locator); ssh != nil {
+		prepared := windowsJoin(root, staging)
+		installed := windowsJoin(root, "hel.exe")
+		cmd := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, prepared, []string{"windows-store", "--operation", "promote", "--upload", prepared, "--root", installed}).WithPurpose("install the prepared Mjolnir worker")
+		_, err = targets.ExecuteChecked(executor, cmd)
 		return err
 	}
 	_, err = targets.ExecuteChecked(executor, core.LocatorCommand(core.SshTrafficClassControl, locator, []string{
@@ -594,6 +633,11 @@ func binaryUploadPlan(locator *core.TargetsTargetLocator, sessionID string, sour
 const installedFileDigestScript = "case $(uname -s) in Darwin) exec shasum -a 256 -- \"$1\";; Linux) exec sha256sum -- \"$1\";; *) echo 'unsupported target operating system for worker digest' >&2; exit 1;; esac"
 
 func InstalledFileDigestCommand(locator *core.TargetsTargetLocator, path, purpose string) core.CommandSpec {
+	if ssh := WindowsHost(locator); ssh != nil {
+		p, err := core.PowershellLiteral(windowsText(path))
+		script := targets.PowershellHomePath + "$ErrorActionPreference = 'Stop'; $p = P " + p + "; [Console]::Out.WriteLine((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant())"
+		return core.SSHWindowsPowershellCommand(core.SshTrafficClassControl, ssh, script, err).WithPurpose(purpose)
+	}
 	// Resolve at execution time: this plan is also built on controller event
 	// loops, where probing the remote platform would block. Both tools print
 	// the digest first, which is the contract the refresh gate consumes.
@@ -625,6 +669,31 @@ func WorkerLaunchRefreshPlan(locator *core.TargetsTargetLocator, sessionID strin
 }
 
 func writeLaunchConfigCommand(locator *core.TargetsTargetLocator, installed string, body []byte) core.CommandSpec {
+	if ssh := WindowsHost(locator); ssh != nil {
+		installed = windowsText(installed)
+		name := installed[strings.LastIndex(installed, `\`)+1:]
+		var bodyArchive bytes.Buffer
+		writer := tar.NewWriter(&bodyArchive)
+		err := error(nil)
+		if name == "" {
+			err = errors.New("launch configuration has no filename")
+		}
+		if err == nil {
+			err = writer.WriteHeader(&tar.Header{Name: name + ".next", Mode: 0600, Size: int64(len(body))})
+		}
+		if err == nil {
+			_, err = writer.Write(body)
+		}
+		if closeErr := writer.Close(); err == nil {
+			err = closeErr
+		}
+		var literal string
+		if err == nil {
+			literal, err = core.PowershellLiteral(installed)
+		}
+		script := targets.PowershellHomePath + windowsTar + "$ErrorActionPreference = 'Stop'; $p = P " + literal + "; $d = Split-Path -Parent $p; & $tar -xf - -C $d; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; Move-Item -LiteralPath ($p + '.next') -Destination $p -Force"
+		return core.SSHWindowsPowershellCommand(core.SshTrafficClassBulk, ssh, script, err).WithSensitiveStdin(bodyArchive.Bytes())
+	}
 	stagedArg := core.JoinRemoteCommand([]string{installed + ".next"})
 	installedArg := core.JoinRemoteCommand([]string{installed})
 	script := fmt.Sprintf("umask 077; cat > %s && mv -f -- %s %s", stagedArg, stagedArg, installedArg)
@@ -648,8 +717,15 @@ func WorkerBinaryRefreshPlan(locator *core.TargetsTargetLocator, sessionID strin
 	return sessiontypes.WorkerBinaryRefreshDeferred{Refresh: sessiontypes.DeferredWorkerBinaryRefresh{
 		Locator:         *locator,
 		SessionID:       sessionID,
-		InstalledDigest: InstalledFileDigestCommand(locator, workerRoot+"/hel", "identify installed Mjolnir worker binary"),
+		InstalledDigest: InstalledFileDigestCommand(locator, core.TextForSSH(locator.HostOS(), core.JoinForSSH(locator.HostOS(), workerRoot, workerBinaryName(locator))), "identify installed Mjolnir worker binary"),
 	}}, nil
+}
+
+func workerBinaryName(locator *core.TargetsTargetLocator) string {
+	if WindowsHost(locator) != nil {
+		return "hel.exe"
+	}
+	return "hel"
 }
 
 // RefreshTargetWorkerBinaryIfStale refreshes a worker binary during

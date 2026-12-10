@@ -1,0 +1,6 @@
+liveness: cd /d "%USERPROFILE%" && ".local\share\hel\workers\contract\hel.exe" "worker" "liveness" "--root" ".local\share\hel\workers\contract"
+holder: cd /d "%USERPROFILE%" && ".local\share\hel\workers\contract\hel.exe" "worker" "holder" "--root" ".local\share\hel\workers\contract"
+stop: cd /d "%USERPROFILE%" && ".local\share\hel\workers\contract\hel.exe" "worker" "stop" "--root" ".local\share\hel\workers\contract"
+stop --kill: $ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; function P($p) { if ([IO.Path]::IsPathRooted($p)) { $p } else { Join-Path $(if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }) $p } }; $r = P '.local\share\hel\workers\contract'; $h = Join-Path $r 'hel.exe'; if (Test-Path -LiteralPath $h -PathType Leaf) { & $h worker stop --kill --root $r; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }; foreach ($d in @()) { $p = P $d; for ($i = 1; $i -le 20; $i++) { if (-not (Test-Path -LiteralPath $p)) { break }; try { Remove-Item -LiteralPath $p -Recurse -Force; break } catch { if ($i -eq 20) { [Console]::Error.WriteLine('cannot remove ' + $p + ': ' + $_.Exception.Message); exit 1 }; Start-Sleep -Milliseconds 250 } } }
+startup: {"pid":1234,"process_birth":"birth/one"}
+job: Local\mj-worker-1234-birth-one

@@ -202,6 +202,15 @@ type workerCommandPrepareHarness struct {
 	config string
 }
 
+// workerCommandWindowsStore mutates the Windows content-addressed worker store.
+type workerCommandWindowsStore struct {
+	operation string
+	store     string
+	upload    string
+	digest    string
+	root      string
+}
+
 // workerCommandLaunch launches a detached native worker (Windows only).
 type workerCommandLaunch struct {
 	root   string //nolint:unused // read in main_windows.go
@@ -448,6 +457,7 @@ func (workerCommandBuildID) isWorkerCommand()                {}
 func (workerCommandDiscoverConfig) isWorkerCommand()         {}
 func (workerCommandRun) isWorkerCommand()                    {}
 func (workerCommandPrepareHarness) isWorkerCommand()         {}
+func (workerCommandWindowsStore) isWorkerCommand()           {}
 func (workerCommandLaunch) isWorkerCommand()                 {}
 func (workerCommandProxy) isWorkerCommand()                  {}
 func (workerCommandAcpSupervisor) isWorkerCommand()          {}
@@ -833,6 +843,8 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			return err
 		}
 		return worker.PrepareManagedHarness(ctx, launch)
+	case workerCommandWindowsStore:
+		return windowsWorkerStore(command)
 	case workerCommandLaunch:
 		return launchDetachedWorker(command)
 	case workerCommandProxy:

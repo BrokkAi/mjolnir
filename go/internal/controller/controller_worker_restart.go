@@ -1120,26 +1120,19 @@ func (c *Controller) startInstalledWorker(ctx context.Context, sessionID string,
 				}
 			}
 			if restart.DiscardQueuedPrompts != nil {
-				command, err := core.CommandOnLocator(
-					core.SshTrafficClassControl,
-					restart.Backend,
-					sessionID,
-					[]string{
-						restart.WorkerRoot + "/hel",
-						"worker",
-						"discard-queued-prompts",
-						"--root",
-						restart.WorkerRoot,
-						"--session-id",
-						sessionID,
-						"--command-id",
-						*restart.DiscardQueuedPrompts,
-					},
-					"discard queued prompts before repaired worker startup",
-				)
-				if err != nil {
-					return err
+				var command core.CommandSpec
+				arguments := []string{"discard-queued-prompts", "--root", restart.WorkerRoot, "--session-id", sessionID, "--command-id", *restart.DiscardQueuedPrompts}
+				if ssh := workerstaging.WindowsHost(restart.Backend); ssh != nil {
+					command = targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, targets.WindowsWorkerBinary(restart.WorkerRoot), arguments).WithPurpose("discard queued prompts before repaired worker startup")
+				} else {
+					argv := append([]string{restart.WorkerRoot + "/hel", "worker"}, arguments...)
+					var err error
+					command, err = core.CommandOnLocator(core.SshTrafficClassControl, restart.Backend, sessionID, argv, "discard queued prompts before repaired worker startup")
+					if err != nil {
+						return err
+					}
 				}
+
 				if _, err := targets.ExecuteChecked(executor, command); err != nil {
 					return err
 				}

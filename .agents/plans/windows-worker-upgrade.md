@@ -14,8 +14,8 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/dc1610af6c8272441fd72818fd25d790/recon.md`, not checked in) and the parent's probe of running-executable replacement on `minastirith`; plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/1e8ff0be769e597877cdebe4179a8156/findings.md` of that session's clone).
-- [ ] Milestone 1: the Windows promotion and store-collection functions, with a native Windows test proving atomic replacement of `<root>\hel.exe` while the old worker runs, collection that leaves a running image alone, and the store lock. The `go-windows.yml` lane must run this test green on `windows-latest`.
-- [ ] Milestone 2: Windows forms of every target-side step of staging, sweep, cleanup, promotion, configuration refresh, recovery digest and prompt-discard repair; a Windows compatibility test for stopping an older worker. Tell the managed-harness implementer when this is on `master`.
+- [x] (2026-12-10) Milestone 1: Go store, promotion, verified repair and collection pushed as ca7edfc2d; native tests and Windows CI lane 48670271420 passed.
+- [ ] Milestone 2 in progress: Windows forms of every target-side step of staging, sweep, cleanup, promotion, configuration refresh, recovery digest and prompt-discard repair; a Windows compatibility test for stopping an older worker. Tell the managed-harness implementer when this is on `master`.
 - [ ] Milestone 3: remove the daemon's Windows skip, after the managed-harness track's Milestone 4 is on `master`; live proof on `minastirith`, including deferral while busy or with a live shell, recovery after interruption, and the store race on a separate Windows host.
 
 - [ ] (2026-12-10) Milestone 1 in progress: reworking store primitives after the user selected a single Go store; native and CI validation pending. A copy-based promotion failed the hard-link assertion before the staging-pin revision. Review found the link-count metadata handle could block promotion and did not support long paths; it now shares deletion and uses an extended-length path. Native tests cover both cases.
@@ -43,6 +43,9 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 
 ## Decision Log
+
+- Decision: expose `InstallWindowsWorkerAt` for a verified daemon worker pinned at an arbitrary target destination, and `targets.WindowsWorkerSubcommand` to run it. A `remove-pin` worker store operation unlinks that pin under the store lock. The suspend/resume track uses these to run raw-launch cleanup while the pin holds the image.
+  Date/Author: 2026-12-10, user via parent session.
 
 - Decision: one Go store owns all Windows worker-binary mutations, including verified publication, repair, linking and collection under a store-wide lock. Scan only digest directories and aged upload directories. PowerShell extracts and verifies the upload before its executable runs and supplies the recovery digest check; the existing PowerShell publisher and link command are removed. Stale prepared links are swept by PowerShell before the new executable is available. No store format version is added; an older daemon racing a newer collector is unsupported.
   Date/Author: 2026-12-10, user after round 3 design check-in.
@@ -112,7 +115,7 @@ Merge conflicts in shared files are resolved by whoever pushes second.
 
 Milestone 1 provides the Windows Go store: one LockFileEx lock covers digest-verified publication, replacement of corrupt entries, linking and collection. Promotion renames a private prepared hard link over the root without holding that lock. Collection visits only 64-character lowercase hex digest directories and aged `.upload-*` directories; it uses the upload directory's age, not its contents' file times. Native tests cover repair while retaining a damaged linked image under a retired store name, publication retries, mismatch refusal, concurrent publication and collection, long paths, running image replacement, and fresh versus crashed uploads.
 
-Milestone 2 replaces the PowerShell publisher and link command with tar extraction and a pre-execution PowerShell digest check, followed by the uploaded executable's Go store commands. Staging creates the private prepared link before idle admission. Windows command forms cover cleanup, configuration refresh, recovery digest and prompt-discard repair. The stale prepared-name sweep uses PowerShell before any new worker exists. The control contract has a checked-in Windows golden and an older-executable live check.
+Milestone 2 replaces the PowerShell publisher and link command with tar extraction and a pre-execution PowerShell digest check, followed by the uploaded executable's Go store commands. Staging creates the private prepared link before idle admission. Windows command forms cover cleanup, configuration refresh, recovery digest and prompt-discard repair. The stale prepared-name sweep uses PowerShell before any new worker exists. The control contract has a checked-in Windows golden and an older-executable live check. The host test passed against the pre-change build 61c700a0c; a running-upload regression passed natively.
 
 Milestone 3 removes the daemon skip only after managed-harness Milestone 4 lands, and runs the live acceptance scenarios and the two-daemon store race on the separate Windows host.
 
@@ -183,7 +186,7 @@ Every promotion step is a rename or link that can be retried; the restart intent
 
 ## Artifacts and Notes
 
-Record here the promotion test output from `minastirith` and from the CI lane, and short transcripts of the live upgrade, including the daemon log lines that name a deferral reason.
+Native `minastirith`: promotion, collection, running-upload, pin removal, long-path, command-form and old-worker control tests passed on 2026-12-10. The old worker was built at 61c700a0c. Native lane https://github.com/BrokkAi/mjolnir/actions/runs/48670271420 passed for Milestone 1. Live upgrade transcripts and deferral lines remain to be recorded.
 
 
 ## Interfaces and Dependencies

@@ -348,3 +348,99 @@ func TestWindowsStoreRetiresDamagedLinkedImageAndRetries(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsStorePublishesRunningUpload(t *testing.T) {
+	base := t.TempDir()
+	store := filepath.Join(base, "store")
+	upload := filepath.Join(store, ".upload-running", "hel.exe")
+	root := filepath.Join(base, "root", "hel.exe")
+	if err := os.MkdirAll(filepath.Dir(upload), 0700); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(upload, data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(upload)
+	cmd.Env = append(os.Environ(), "MJ_STORE_HELPER=1")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	time.Sleep(time.Second)
+	digest := fmt.Sprintf("%x", sha256.Sum256(data))
+	if err := PublishAndLinkWindowsWorker(store, upload, digest, root); err != nil {
+		t.Fatal(err)
+	}
+	entry := filepath.Join(store, digest, "hel.exe")
+	a, err := os.Stat(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(a, b) {
+		t.Fatal("root does not link published executable")
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatalf("upload process exited: %v", err)
+	}
+	if err := cmd.Wait(); err == nil {
+		t.Fatal("upload helper unexpectedly succeeded")
+	}
+}
+
+func TestWindowsRemoveRunningPin(t *testing.T) {
+	base := t.TempDir()
+	store := filepath.Join(base, "store")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(data))
+	entry := filepath.Join(store, digest, "hel.exe")
+	pin := filepath.Join(base, "pins", "pin.exe")
+	for _, p := range []string{entry, pin} {
+		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(entry, data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(entry, pin); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(pin)
+	cmd.Env = append(os.Environ(), "MJ_STORE_HELPER=1")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	time.Sleep(time.Second)
+	if err := RemoveWindowsWorkerPin(store, pin); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveWindowsWorkerPin(store, pin); err != nil {
+		t.Fatal(err)
+	}
+	if err := collectWindowsWorkers(store, time.Now().Add(25*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(entry); err != nil {
+		t.Fatalf("running entry removed: %v", err)
+	}
+}
