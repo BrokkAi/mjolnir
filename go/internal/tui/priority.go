@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // MainView is what the dashboard's single main viewport shows.
@@ -44,9 +45,9 @@ const (
 
 func (t PriorityTab) label() string {
 	if t == PriorityTabDecisions {
-		return "Decisions"
+		return l10n.T("Decisions")
 	}
-	return "Activity"
+	return l10n.T("Activity")
 }
 
 // priorityCardKey names a card by what it is, never by where it sits: the

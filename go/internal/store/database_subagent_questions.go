@@ -111,10 +111,13 @@ func reconcilePendingSubagentQuestionsWith(conn *Connection) (int, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
+	committed := false
+	defer trackTxMailboxTargets(tx)(&committed)
 	type pendingRow struct{ child, body string }
 	pending, err := valuesQueryMap(tx, `SELECT m.session_id, m.pending_elicitations_json
                 FROM materialized_sessions m JOIN subagent_sessions a ON a.child_session_id=m.session_id
-                WHERE m.pending_elicitations_json != '[]'`, nil, func(rows *sql.Rows) (pendingRow, error) {
+                JOIN sessions s ON s.session_id=m.session_id
+                WHERE m.pending_elicitations_json != '[]' AND s.state <> 'stopped'`, nil, func(rows *sql.Rows) (pendingRow, error) {
 		var row pendingRow
 		err := rows.Scan(&row.child, &row.body)
 		return row, err
@@ -162,5 +165,6 @@ func reconcilePendingSubagentQuestionsWith(conn *Connection) (int, error) {
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
+	committed = true
 	return inserted, nil
 }

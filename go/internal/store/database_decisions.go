@@ -300,7 +300,7 @@ func withdrawDecisionWith(conn *Connection, session, id string) (WithdrawDecisio
 func RespondDecision(in RespondDecisionInput) (RespondDecisionOutcome, error) {
 	out, err := submitDatabaseWrite("respond decision", func(c *Connection) (RespondDecisionOutcome, error) { return respondDecisionWith(c, in) })
 	if err == nil && !out.Duplicate {
-		NotifyMailboxOutboxChanged()
+		NotifyMailboxTargetChanged(in.SessionID)
 	}
 	return out, err
 }
@@ -367,7 +367,7 @@ func RespondReviewCheckinDecision(in RespondDecisionInput, state *core.TurnRevie
 		return respondReviewCheckinDecisionWith(conn, in, state)
 	})
 	if err == nil && !out.Duplicate {
-		NotifyMailboxOutboxChanged()
+		NotifyMailboxTargetChanged(in.SessionID)
 	}
 	return out, err
 }
