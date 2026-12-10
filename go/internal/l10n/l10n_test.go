@@ -99,6 +99,12 @@ func TestEveryCatalogTranslatesEveryMessageOfTheSource(t *testing.T) {
 			if want, got := directives(english), directives(translated); !slices.Equal(want, got) {
 				t.Errorf("%s: %q formats %v but its translation %q formats %v", catalog.language, english, want, translated, got)
 			}
+			// ErrorChain (go/internal/core/main_error.go) splits a wrapped
+			// error at ": " + the cause, so a message that wraps one ends
+			// with it in every language: no space before the colon.
+			if strings.Contains(english, "%w") && !strings.HasSuffix(translated, ": %w") {
+				t.Errorf("%s: %q wraps an error, so its translation %q must end with \": %%w\"", catalog.language, english, translated)
+			}
 			if want, got := edges(english), edges(translated); want != got {
 				t.Errorf("%s: %q and its translation %q do not start and end with the same spaces", catalog.language, english, translated)
 			}

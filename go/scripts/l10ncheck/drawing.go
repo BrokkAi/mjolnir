@@ -22,8 +22,10 @@ var modulePath = strings.TrimSuffix(l10nPackage, "/internal/l10n")
 // files whose drawing calls are checked: in internal/client only the
 // settings descriptors and formatters the terminal shows.
 var drawingScope = map[string]func(file string) bool{
-	modulePath + "/internal/chat": func(string) bool { return true },
-	modulePath + "/internal/tui":  func(string) bool { return true },
+	modulePath + "/internal/chat":  func(string) bool { return true },
+	modulePath + "/internal/tui":   func(string) bool { return true },
+	modulePath + "/internal/cli":   func(string) bool { return true },
+	modulePath + "/internal/setup": func(string) bool { return true },
 	modulePath + "/internal/client": func(file string) bool {
 		name := path.Base(file)
 		return strings.HasPrefix(name, "settings") || strings.HasSuffix(name, "_format.go")
@@ -102,6 +104,37 @@ var drawing = map[string][]string{
 	"client.SettingsRow":              {"Label", "Help"},
 	"client.SettingsAction":           {"Label"},
 	"client.AddEntry":                 {"Label", "Prompt"},
+
+	// The command line: what it prints, and the sentence of its errors.
+	"cli.printLines": {"lines"},
+	"cli.UsageError": {"Message"},
+}
+
+// libraryDrawing is the standard library calls the command line (and only
+// it) prints or builds a sentence with. A variadic parameter is checked for
+// every argument it receives. Text that is not for a person (JSON for a
+// program, a file's contents, a log line, an agent's prompt, an invariant
+// that never reaches anyone) ends its line with //l10n:ignore <why>.
+var libraryDrawing = map[string][]string{
+	"fmt.Print":      {"a"},
+	"fmt.Println":    {"a"},
+	"fmt.Printf":     {"format"},
+	"fmt.Fprint":     {"a"},
+	"fmt.Fprintln":   {"a"},
+	"fmt.Fprintf":    {"format"},
+	"fmt.Errorf":     {"format"},
+	"errors.New":     {"text"},
+	"io.WriteString": {"s"},
+}
+
+// libraryScope is the package whose calls to libraryDrawing are checked.
+const libraryScope = "/internal/cli"
+
+// unconverted is the packages of the drawing scope whose text is not all
+// translated yet, which a run reports only with -strict.
+var unconverted = map[string]bool{
+	modulePath + "/internal/cli":   true,
+	modulePath + "/internal/setup": true,
 }
 
 // optOut is the comment that excuses a literal on its line from the check.
@@ -125,6 +158,12 @@ func readable(literal string) bool {
 func (c *collector) drawn(pkg *packages.Package, filePath string, file *ast.File) {
 	inScope := drawingScope[pkg.PkgPath]
 	if inScope == nil || !inScope(filePath) {
+		return
+	}
+	// The command line and the doctor are converted a package at a time;
+	// until a package is done a run checks its text only when asked
+	// (-strict).
+	if unconverted[pkg.PkgPath] && !c.strict {
 		return
 	}
 	info := pkg.TypesInfo
@@ -177,6 +216,23 @@ func (c *collector) drawn(pkg *packages.Package, filePath string, file *ast.File
 			}
 			function = function.Origin()
 			signature := function.Type().(*types.Signature)
+			if function.Pkg() != nil && strings.HasSuffix(pkg.PkgPath, libraryScope) {
+				libraryKey := function.Pkg().Path() + "." + function.Name()
+				for _, name := range libraryDrawing[libraryKey] {
+					for index := range signature.Params().Len() {
+						if signature.Params().At(index).Name() != name {
+							continue
+						}
+						last := index
+						if signature.Variadic() && index == signature.Params().Len()-1 && !node.Ellipsis.IsValid() {
+							last = len(node.Args) - 1
+						}
+						for argument := index; argument <= last && argument < len(node.Args); argument++ {
+							check(libraryKey, node.Args[argument])
+						}
+					}
+				}
+			}
 			receiver := ""
 			if signature.Recv() != nil {
 				receiver = baseTypeName(signature.Recv().Type())

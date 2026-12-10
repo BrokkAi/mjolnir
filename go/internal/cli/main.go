@@ -722,6 +722,9 @@ func runMain(parsed cli, hooks DaemonHooks) error {
 	if err := core.ApplyInstanceFlag(parsed.instance); err != nil {
 		return err
 	}
+	if parsed.instance != nil {
+		configureLanguage()
+	}
 	if parsed.command == nil && !stdinAndStdoutAreTerminals() {
 		printNoninteractiveWelcome()
 		return nil
@@ -3236,6 +3239,9 @@ func doctorCatalogs(ctx context.Context, config *core.Config) setup.Catalogs {
 
 // doctor runs `mj doctor`'s prerequisite checks and reports them.
 func doctor(ctx context.Context, args doctorArgs) error {
+	if args.json {
+		speakEnglish()
+	}
 	checks := setup.RunCurrent(setup.DoctorOptions{Smoke: args.smoke})
 	// An unreadable configuration is already reported by the checks above.
 	if config, err := core.ConfigLoadFrom(core.ConfigPath()); err == nil {

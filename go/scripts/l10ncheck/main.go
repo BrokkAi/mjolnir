@@ -89,11 +89,14 @@ type collector struct {
 	// loaded is the module-relative path of every file this run read; a
 	// partial run changes the catalogs only for these.
 	loaded map[string]bool
+	// strict also checks the text of the command line (internal/cli).
+	strict bool
 }
 
 func main() {
 	update := flag.Bool("update", false, "rewrite the catalogs instead of reporting differences")
 	only := flag.String("only", "", "comma-separated package directories (relative to the module) to check alone, on Linux")
+	strict := flag.Bool("strict", false, "also report text the command line (internal/cli) prints or returns untranslated")
 	flag.Parse()
 	if flag.NArg() != 1 {
 		fmt.Fprintln(os.Stderr, "usage: l10ncheck [-update] <module directory>")
@@ -106,7 +109,7 @@ func main() {
 	}
 	c := &collector{
 		module: module, entries: map[string]*entry{}, problems: map[string]bool{},
-		optOuts: map[string]*bool{}, typed: map[string]*types.Package{}, loaded: map[string]bool{},
+		optOuts: map[string]*bool{}, typed: map[string]*types.Package{}, loaded: map[string]bool{}, strict: *strict,
 	}
 	partial := *only != ""
 	if partial {
@@ -209,6 +212,10 @@ func (c *collector) file(pkg *packages.Package, file *ast.File) {
 		if !ok {
 			return true
 		}
+		// The empty message is no text: a hidden command's description.
+		if value == "" {
+			return false
+		}
 		e := c.entry(value, path)
 		e.plain = true
 		return false
@@ -258,7 +265,7 @@ func (c *collector) call(pkg *packages.Package, path string, call *ast.CallExpr,
 				c.problems[fmt.Sprintf("%s: the format %q takes %d arguments and the call passes %d", at(), message, want, len(call.Args)-2)] = true
 			}
 		}
-	case "F":
+	case "F", "Errorf":
 		if len(call.Args) == 0 {
 			return
 		}
