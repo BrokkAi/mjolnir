@@ -29,6 +29,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/BurntSushi/toml"
 )
@@ -470,12 +471,94 @@ func mergeTables(base map[string]any, layer map[string]any) {
 // ReadCodexProvider is Rust's `codex_provider` function (renamed: the type
 // has the same Go name). It reads the provider from EffectiveConfig; nil when
 // there is no configuration or it names no `model_provider`.
+type codexProviderCacheKey struct {
+	home       string
+	hasOverlay bool
+	overlay    string
+}
+
+type codexProviderCacheEntry struct {
+	hasBase        bool
+	base           string
+	hasOverlayText bool
+	overlayText    string
+	desc           string
+	provider       *CodexProvider
+	err            error
+}
+
+var codexProviderCache = struct {
+	sync.RWMutex
+	entries map[codexProviderCacheKey]codexProviderCacheEntry
+}{entries: make(map[codexProviderCacheKey]codexProviderCacheEntry)}
+
+func cloneCodexProvider(p *CodexProvider) *CodexProvider {
+	if p == nil {
+		return nil
+	}
+	cloneString := func(p *string) *string {
+		if p == nil {
+			return nil
+		}
+		v := *p
+		return &v
+	}
+	result := *p
+	result.ModelCatalogJSON = cloneString(p.ModelCatalogJSON)
+	switch definition := p.Definition.(type) {
+	case CodexProviderDefinitionCustom:
+		definition.Provider.EnvKey = cloneString(definition.Provider.EnvKey)
+		definition.Provider.BearerToken = cloneString(definition.Provider.BearerToken)
+		result.Definition = definition
+	case *CodexProviderDefinitionCustom:
+		if definition != nil {
+			d := *definition
+			d.Provider.EnvKey = cloneString(d.Provider.EnvKey)
+			d.Provider.BearerToken = cloneString(d.Provider.BearerToken)
+			result.Definition = &d
+		}
+	case *CodexProviderDefinitionBuiltIn:
+		if definition != nil {
+			d := *definition
+			result.Definition = &d
+		}
+	}
+	return &result
+}
+
 func ReadCodexProvider(home string, overlay *string) (*CodexProvider, error) {
-	text, err := EffectiveConfig(home, overlay)
-	if err != nil || text == nil {
+	files, err := ConfigFilesRead(home, overlay)
+	if err != nil {
 		return nil, err
 	}
-	return ParseConfig(*text, DescribeConfig(home, overlay))
+	key := codexProviderCacheKey{home: home, hasOverlay: overlay != nil}
+	if overlay != nil {
+		key.overlay = *overlay
+	}
+	entry := codexProviderCacheEntry{hasBase: files.Base != nil, desc: DescribeConfig(home, overlay)}
+	if files.Base != nil {
+		entry.base = *files.Base
+	}
+	if files.Overlay != nil && files.Overlay.Text != nil {
+		entry.hasOverlayText = true
+		entry.overlayText = *files.Overlay.Text
+	}
+	codexProviderCache.RLock()
+	cached, ok := codexProviderCache.entries[key]
+	codexProviderCache.RUnlock()
+	if ok && entry.hasBase == cached.hasBase && entry.base == cached.base && entry.hasOverlayText == cached.hasOverlayText && entry.overlayText == cached.overlayText && entry.desc == cached.desc {
+		return cloneCodexProvider(cached.provider), cached.err
+	}
+	text, err := files.Layer(home)
+	var provider *CodexProvider
+	if err == nil && text != nil {
+		provider, err = ParseConfig(*text, entry.desc)
+	}
+	entry.provider, entry.err = cloneCodexProvider(provider), err
+	codexProviderCache.Lock()
+	codexProviderCache.entries[key] = entry
+	codexProviderCache.Unlock()
+	return cloneCodexProvider(provider), err
 }
 
 // ParseConfig parses the text of a Codex `config.toml`. path names it in

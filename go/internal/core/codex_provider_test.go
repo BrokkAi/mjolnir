@@ -174,3 +174,46 @@ func TestUserSuppliedModelCatalogPathIsReported(t *testing.T) {
 		t.Fatalf("catalog %v", provider.ModelCatalogJSON)
 	}
 }
+
+func TestReadCodexProviderCacheTracksContentsAndClones(t *testing.T) {
+	home := t.TempDir()
+	base := filepath.Join(home, "config.toml")
+	overlay := "work"
+	over := filepath.Join(home, overlay+OverlaySuffix)
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(base, "model_provider = \"custom\"\nmodel_catalog_json = \"catalog\"\n[model_providers.custom]\nbase_url = \"https://example.com\"\nwire_api = \"responses\"\nenv_key = \"KEY\"\n")
+	write(over, "model = \"one\"\n")
+	p, err := ReadCodexProvider(home, &overlay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	*p.ModelCatalogJSON = "changed"
+	custom := p.Definition.(CodexProviderDefinitionCustom)
+	*custom.Provider.EnvKey = "changed"
+	p, err = ReadCodexProvider(home, &overlay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *p.ModelCatalogJSON != "catalog" || *p.Definition.(CodexProviderDefinitionCustom).Provider.EnvKey != "KEY" {
+		t.Fatal("cached provider was mutated")
+	}
+	write(over, "model_provider = \"ollama\"\n")
+	p, err = ReadCodexProvider(home, &overlay)
+	if err != nil || p.ID() != "ollama" {
+		t.Fatalf("overlay: %v %v", p, err)
+	}
+	write(base, "invalid = [\n")
+	if _, err = ReadCodexProvider(home, &overlay); err == nil {
+		t.Fatal("expected parse error")
+	}
+	write(base, "model_provider = \"openai\"\n")
+	p, err = ReadCodexProvider(home, &overlay)
+	if err != nil || p.ID() != "ollama" {
+		t.Fatalf("recovery: %v %v", p, err)
+	}
+}

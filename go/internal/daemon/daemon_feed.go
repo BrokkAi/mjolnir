@@ -41,10 +41,13 @@ type runtimeHistory struct {
 		V0 uint64
 		V1 *server.ViewerSnapshot
 	}
-	browserWatch *async.WatchSender[server.ViewerSnapshot]
-	bytes        int
-	nativeOwners nativeOwners
-	full         wiretypes.RuntimeProjection
+	browserWatch   *async.WatchSender[server.ViewerSnapshot]
+	bytes          int
+	nativeOwners   nativeOwners
+	activeChildren activeChildrenIndex
+	metadataSizes  metadataSizeCache
+	lastInputs     *runtimeCaptureInputs
+	full           wiretypes.RuntimeProjection
 	// The open cards in full were read from this store at this card change
 	// sequence. While no decision write commits (decisionCardsStoreRev) and
 	// no session changes state or archival, they are still the open cards;
@@ -126,6 +129,99 @@ func (r *runtimeHistory) cursor() wiretypes.RuntimeCursor {
 	}
 }
 
+// mapSizeCache tracks the exact serialized size of an immutable map.
+type mapSizeCache[V any] struct {
+	previous core.SnapshotMap[string, V]
+	entries  map[string]int
+	total    int
+}
+
+func (c *mapSizeCache[V]) size(next core.SnapshotMap[string, V]) (int, error) {
+	entries := c.entries
+	if entries == nil {
+		entries = map[string]int{}
+	}
+	changes := map[string]int{}
+	total := c.total
+	for key, value := range c.previous.Changes(next, deepEqualValues[V]) {
+		total -= entries[key]
+		changes[key] = 0
+		if value != nil {
+			var one core.SnapshotMap[string, V]
+			one.Insert(key, *value)
+			encoded, err := core.SerdeJSON(one)
+			if err != nil {
+				return 0, err
+			}
+			changes[key] = len(encoded) - 2
+			total += changes[key]
+		}
+	}
+	for key, size := range changes {
+		if size == 0 {
+			delete(entries, key)
+		} else {
+			entries[key] = size
+		}
+	}
+	c.previous, c.entries, c.total = next, entries, total
+	commas := len(entries) - 1
+	if commas < 0 {
+		commas = 0
+	}
+	return 2 + total + commas, nil
+}
+
+type metadataSizeCache struct {
+	attention  mapSizeCache[core.SessionAttention]
+	frontiers  mapSizeCache[uint64]
+	dismissals mapSizeCache[core.NotificationDismissal]
+	holders    mapSizeCache[string]
+	cards      mapSizeCache[wiretypes.NotificationCard]
+}
+
+func (c *metadataSizeCache) deltaSize(delta wiretypes.RuntimeDelta) (int, error) {
+	if delta.Metadata == nil {
+		encoded, err := core.SerdeJSON(delta)
+		return len(encoded), err
+	}
+	metadata := *delta.Metadata
+	extra := 0
+	add := func(n int, err error) error {
+		if err != nil {
+			return err
+		}
+		extra += n - 2
+		return nil
+	}
+	if err := add(c.attention.size(metadata.SessionAttention)); err != nil {
+		return 0, err
+	}
+	if err := add(c.frontiers.size(metadata.UnreadFrontiers)); err != nil {
+		return 0, err
+	}
+	if err := add(c.dismissals.size(metadata.NotificationDismissals)); err != nil {
+		return 0, err
+	}
+	if err := add(c.holders.size(metadata.FormHolders)); err != nil {
+		return 0, err
+	}
+	metadata.SessionAttention = core.SnapshotMap[string, core.SessionAttention]{}
+	metadata.UnreadFrontiers = core.SnapshotMap[string, uint64]{}
+	metadata.NotificationDismissals = core.SnapshotMap[string, core.NotificationDismissal]{}
+	metadata.FormHolders = core.SnapshotMap[string, string]{}
+	if metadata.NotificationCards != nil {
+		if err := add(c.cards.size(*metadata.NotificationCards)); err != nil {
+			return 0, err
+		}
+		empty := core.SnapshotMap[string, wiretypes.NotificationCard]{}
+		metadata.NotificationCards = &empty
+	}
+	delta.Metadata = &metadata
+	encoded, err := core.SerdeJSON(delta)
+	return len(encoded) + extra, err
+}
+
 func (r *runtimeHistory) retain(next wiretypes.RuntimeProjection, browser browserInputs) error {
 	if r.incarnation == "" {
 		incarnation, err := core.NewCommandID("runtime-feed")
@@ -158,11 +254,11 @@ func (r *runtimeHistory) retain(next wiretypes.RuntimeProjection, browser browse
 			delta.DecisionCards = nil
 		}
 		if size == 0 {
-			encoded, err := core.SerdeJSON(delta)
+			measured, err := r.metadataSizes.deltaSize(delta)
 			if err != nil {
 				return err
 			}
-			size = len(encoded) + cardBytes
+			size = measured + cardBytes
 		}
 	}
 	r.sequence++
@@ -520,6 +616,49 @@ type ownerCapture struct {
 	committed    *store.CommittedState
 }
 
+// runtimeCaptureInputs holds the immutable handles and small values read before
+// deriving the publication. It is installed only after a successful capture.
+type runtimeCaptureInputs struct {
+	capture      ownerCapture
+	storeRev     uint64
+	dbPath       string
+	availability *setup.AvailabilityReport
+}
+
+func (a *runtimeCaptureInputs) same(b *runtimeCaptureInputs) bool {
+	x, y := &a.capture.full, &b.capture.full
+	if x.Revision != y.Revision || a.storeRev != b.storeRev || a.dbPath != b.dbPath ||
+		a.availability != b.availability || a.capture.committed != b.capture.committed ||
+		!a.capture.browser.sameAs(&b.capture.browser) {
+		return false
+	}
+	if !snapshotMapUnchanged(x.Records, y.Records) || !snapshotMapUnchanged(x.Subagents, y.Subagents) ||
+		!snapshotMapUnchanged(x.EnvironmentOwners, y.EnvironmentOwners) || !snapshotMapUnchanged(x.Sessions, y.Sessions) ||
+		!snapshotMapUnchanged(x.Transcripts, y.Transcripts) || !snapshotMapUnchanged(x.Moves, y.Moves) ||
+		!snapshotMapUnchanged(x.SessionCPU, y.SessionCPU) ||
+		!a.capture.nativeOwners.Equal(b.capture.nativeOwners, func(a, b *core.SnapshotMap[string, core.NativeAgentSummary]) bool {
+			return snapshotMapUnchanged(*a, *b)
+		}) {
+		return false
+	}
+	m, n := x.Metadata, y.Metadata
+	if !m.Config.PtrEq(n.Config) || !m.Quotas.PtrEq(n.Quotas) || !m.Storage.PtrEq(n.Storage) ||
+		!m.HostCapacities.PtrEq(n.HostCapacities) || !m.ContainerCapacities.PtrEq(n.ContainerCapacities) ||
+		!m.ProfileCapabilities.PtrEq(n.ProfileCapabilities) ||
+		!snapshotMapUnchanged(m.ContainerSizes, n.ContainerSizes) || !snapshotMapUnchanged(m.MountHistory, n.MountHistory) {
+		return false
+	}
+	m.Config, n.Config = core.SharedSnapshot[core.Config]{}, core.SharedSnapshot[core.Config]{}
+	m.Quotas, n.Quotas = core.SharedSnapshot[wiretypes.QuotaSnapshot]{}, core.SharedSnapshot[wiretypes.QuotaSnapshot]{}
+	m.Storage, n.Storage = core.SharedSnapshot[[]core.TargetStorageView]{}, core.SharedSnapshot[[]core.TargetStorageView]{}
+	m.HostCapacities, n.HostCapacities = core.SharedSnapshot[[]wiretypes.RuntimeHostCapacity]{}, core.SharedSnapshot[[]wiretypes.RuntimeHostCapacity]{}
+	m.ContainerCapacities, n.ContainerCapacities = core.SharedSnapshot[map[string]wiretypes.RuntimeContainerCapacity]{}, core.SharedSnapshot[map[string]wiretypes.RuntimeContainerCapacity]{}
+	m.ProfileCapabilities, n.ProfileCapabilities = core.SharedSnapshot[core.ProfileCapabilitiesSnapshot]{}, core.SharedSnapshot[core.ProfileCapabilitiesSnapshot]{}
+	m.ContainerSizes, n.ContainerSizes = core.SnapshotMap[string, core.HostContainerSize]{}, core.SnapshotMap[string, core.HostContainerSize]{}
+	m.MountHistory, n.MountHistory = core.SnapshotMap[string, []string]{}, core.SnapshotMap[string, []string]{}
+	return reflect.DeepEqual(m, n)
+}
+
 func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	history := r.feed.Lock()
 	defer r.feed.Unlock()
@@ -579,14 +718,68 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	}
 	full, browser, native, committed := captured.full, captured.browser, captured.nativeOwners, captured.committed
 	storeRev, dbPath := store.DecisionCardsRevision(), store.DatabasePath()
+	var availabilityReport *setup.AvailabilityReport
+	r.availabilityField.With(func(state *availability) { availabilityReport = state.report })
+	full.Metadata.Workspaces = r.workspaces().Borrow()
+	full.Metadata.Reviews = reviews
+	r.notices.With(func(notices *[]surfaceNotice) {
+		full.Metadata.Notices = make([]wiretypes.RuntimeNotice, 0, len(*notices))
+		public := make([]wiretypes.RuntimeNotice, 0, len(*notices))
+		for _, entry := range *notices {
+			full.Metadata.Notices = append(full.Metadata.Notices, entry.notice)
+			if entry.publicText != nil {
+				visible := entry.notice
+				visible.Text = *entry.publicText
+				public = append(public, visible)
+			}
+		}
+		if len(history.snapshots) > 0 {
+			previous := history.snapshots[len(history.snapshots)-1].browser.notices
+			if slices.Equal(*previous.Get(), public) {
+				browser.notices = previous
+				return
+			}
+		}
+		browser.notices = core.NewSharedSnapshot(public)
+	})
+	r.uiRequests.With(func(board *uiRequestBoard) {
+		full.Metadata.UIRequests = board.published()
+	})
+	r.quota.With(func(board *quotaBoard) {
+		full.Metadata.Quotas = board.snapshot
+	})
+	if feed := r.capacityFeed(); feed != nil {
+		if history.hostCapacity == nil {
+			projection := newHostCapacityProjection(feed)
+			history.hostCapacity = &projection
+		}
+		full.Metadata.HostCapacities, full.Metadata.Storage = history.hostCapacity.project()
+	} else {
+		full.Metadata.Storage = targets.ViewsSnapshot()
+	}
+	if catalog, ok := r.profileCatalog.Get(); ok {
+		full.Metadata.ProfileCapabilities = catalog.Snapshot()
+	} else {
+		full.Metadata.ProfileCapabilities = core.SharedSnapshot[core.ProfileCapabilitiesSnapshot]{}
+	}
+	if launch := r.recentLaunch.Borrow(); launch != nil {
+		held := *launch
+		full.Metadata.RecentLaunch = &held
+	}
+	inputs := runtimeCaptureInputs{capture: ownerCapture{full: full, browser: browser, nativeOwners: native, committed: committed}, storeRev: storeRev, dbPath: dbPath, availability: availabilityReport}
+	if history.incarnation != "" && history.lastInputs != nil && history.lastInputs.same(&inputs) {
+		return history.cursor(), nil
+	}
+	full.Metadata.WorkspaceNames = make(map[string]string, len(full.Metadata.Workspaces))
+	for _, workspace := range full.Metadata.Workspaces {
+		full.Metadata.WorkspaceNames[workspace.ID] = workspace.Name
+	}
 	openCards, err := history.readOpenDecisionCards(full.Records, storeRev, dbPath)
 	if err != nil {
 		return wiretypes.RuntimeCursor{}, err
 	}
 	full.DecisionCards = openCards.visible
 
-	var availabilityReport *setup.AvailabilityReport
-	r.availabilityField.With(func(state *availability) { availabilityReport = state.report })
 	history.installedEngines.observeCheck(availabilityReport)
 	projected := project(availabilityReport, full.Metadata.Config.Get(), &history.installedEngines)
 	previousAvailability := history.full.Metadata.Availability
@@ -648,62 +841,12 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 			}
 		}
 	}
-	full.Metadata.Workspaces = r.workspaces().Borrow()
-	full.Metadata.WorkspaceNames = make(map[string]string, len(full.Metadata.Workspaces))
-	for _, workspace := range full.Metadata.Workspaces {
-		full.Metadata.WorkspaceNames[workspace.ID] = workspace.Name
-	}
-	full.Metadata.Reviews = reviews
-	r.notices.With(func(notices *[]surfaceNotice) {
-		full.Metadata.Notices = make([]wiretypes.RuntimeNotice, 0, len(*notices))
-		public := make([]wiretypes.RuntimeNotice, 0, len(*notices))
-		for _, entry := range *notices {
-			full.Metadata.Notices = append(full.Metadata.Notices, entry.notice)
-			if entry.publicText != nil {
-				visible := entry.notice
-				visible.Text = *entry.publicText
-				public = append(public, visible)
-			}
-		}
-		if len(history.snapshots) > 0 {
-			previous := history.snapshots[len(history.snapshots)-1].browser.notices
-			if slices.Equal(*previous.Get(), public) {
-				browser.notices = previous
-				return
-			}
-		}
-		browser.notices = core.NewSharedSnapshot(public)
-	})
-	r.uiRequests.With(func(board *uiRequestBoard) {
-		full.Metadata.UIRequests = board.published()
-	})
-	r.quota.With(func(board *quotaBoard) {
-		full.Metadata.Quotas = board.snapshot
-	})
-	if feed := r.capacityFeed(); feed != nil {
-		if history.hostCapacity == nil {
-			projection := newHostCapacityProjection(feed)
-			history.hostCapacity = &projection
-		}
-		full.Metadata.HostCapacities, full.Metadata.Storage = history.hostCapacity.project()
-	} else {
-		full.Metadata.Storage = targets.ViewsSnapshot()
-	}
-	if catalog, ok := r.profileCatalog.Get(); ok {
-		full.Metadata.ProfileCapabilities = catalog.Snapshot()
-	} else {
-		full.Metadata.ProfileCapabilities = core.SharedSnapshot[core.ProfileCapabilitiesSnapshot]{}
-	}
-	if launch := r.recentLaunch.Borrow(); launch != nil {
-		held := *launch
-		full.Metadata.RecentLaunch = &held
-	}
 	if launchInputsChanged(&history.full, &full) {
 		full.Metadata.LaunchRecency = core.NewSharedSnapshot(wiretypes.LaunchRecencyOf(full.Records))
 	} else {
 		full.Metadata.LaunchRecency = history.full.Metadata.LaunchRecency
 	}
-	projectActivity(&full, &history.attentionSource, committed, history.committed)
+	projectActivityWithChildren(&full, &history.attentionSource, committed, history.committed, history.activeChildren.update(&full))
 	source := full
 	update(&history.attentionSource, &full, committed)
 	// Preserve decorated rows as well as the attention tree across polls.
@@ -749,6 +892,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 	history.nativeOwners = native
 	history.committed = committed
 	history.full = full
+	history.lastInputs = &inputs
 	history.decisionCardsLoaded = true
 	history.decisionCardsStoreRev = storeRev
 	history.decisionCardsDBPath = dbPath

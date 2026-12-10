@@ -8,6 +8,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 func publishNotices(ctx context.Context, state *RuntimeState, cancellation context.Context) {
@@ -16,6 +17,7 @@ func publishNotices(ctx context.Context, state *RuntimeState, cancellation conte
 	local := core.RateLimitChanges()
 	sharedReported := false
 	fastinoReported := false
+	var previousSessions core.SnapshotMap[string, wiretypes.RuntimeSessionView]
 	for {
 		revisions.BorrowAndUpdate()
 		// Subscribed before the limit is read, so a change after the read
@@ -24,22 +26,23 @@ func publishNotices(ctx context.Context, state *RuntimeState, cancellation conte
 		own, limited := core.CurrentRateLimit()
 		shared := limited && own == core.RateLimitKindSharedProxy
 		fastino := limited && own == core.RateLimitKindFastino
-		withOwner(state, func(owner *runtimeStateOwner) struct{} {
-			for view := range owner.sessions.Values() {
-				if !view.Connected || view.Operational == nil {
-					continue
-				}
-				if limit := view.Operational.Get().JevRateLimit; limit != nil {
-					switch *limit {
-					case core.RateLimitKindSharedProxy:
-						shared = true
-					case core.RateLimitKindFastino:
-						fastino = true
-					}
+		sessions := withOwner(state, func(owner *runtimeStateOwner) core.SnapshotMap[string, wiretypes.RuntimeSessionView] {
+			return owner.sessions
+		})
+		for _, view := range previousSessions.Changes(sessions, wiretypes.RuntimeSessionViewEqual) {
+			if view == nil || !view.Connected || view.Operational == nil {
+				continue
+			}
+			if limit := view.Operational.Get().JevRateLimit; limit != nil {
+				switch *limit {
+				case core.RateLimitKindSharedProxy:
+					shared = true
+				case core.RateLimitKindFastino:
+					fastino = true
 				}
 			}
-			return struct{}{}
-		})
+		}
+		previousSessions = sessions
 		if shared && !sharedReported {
 			sharedReported = true
 			state.pushPublicNotice(

@@ -158,8 +158,20 @@ func (f SkillsArchiveFormat) sizeProblem(length uint64) (string, bool) {
 	return "", false
 }
 
+type skillsFileGzipEntry struct {
+	fingerprint [32]byte
+	compressed  uint64
+}
+
+// skillsFileGzipCache replaces each source slot's oversized-file map after a
+// completed walk so removed files do not linger.
+var skillsFileGzipCache = struct {
+	sync.RWMutex
+	slots map[skillsGzipKey]map[string]skillsFileGzipEntry
+}{slots: make(map[skillsGzipKey]map[string]skillsFileGzipEntry)}
+
 // contentProblem says why a file holding bytes cannot travel in this format.
-func (f SkillsArchiveFormat) contentProblem(bytes []byte) (string, bool) {
+func (f SkillsArchiveFormat) contentProblem(path string, bytes []byte, prev, next map[string]skillsFileGzipEntry) (string, bool) {
 	length := uint64(len(bytes))
 	if problem, ok := f.sizeProblem(length); ok {
 		return problem, true
@@ -167,7 +179,16 @@ func (f SkillsArchiveFormat) contentProblem(bytes []byte) (string, bool) {
 	if f == SkillsArchiveFormatPlain || length <= MaxSkillsFileBytes {
 		return "", false
 	}
-	compressed := gzipLen(func(w io.Writer) error { _, err := w.Write(bytes); return err })
+	fingerprint := sha256.Sum256(bytes)
+	var compressed uint64
+	if cached, found := prev[path]; found && cached.fingerprint == fingerprint {
+		compressed = cached.compressed
+	} else {
+		compressed = gzipLen(func(w io.Writer) error { _, err := w.Write(bytes); return err })
+	}
+	if next != nil {
+		next[path] = skillsFileGzipEntry{fingerprint, compressed}
+	}
 	if compressed > MaxSkillsFileBytes {
 		return fmt.Sprintf("is %d bytes and compresses to %d bytes, above the %d byte limit", length, compressed, MaxSkillsFileBytes), true
 	}
@@ -219,6 +240,16 @@ type SkillsArchive struct {
 // ForSession selects the managed skill for this target without scanning the
 // profile again.
 func (a SkillsArchive) ForSession(kind HarnessKind, scope SkillsScope, format SkillsArchiveFormat) (SkillsArchive, error) {
+	return a.forSession(kind, scope, format, nil)
+}
+
+// ForSessionFromSources reuses a verified gzip size for this source slot.
+func (a SkillsArchive) ForSessionFromSources(kind HarnessKind, sources SkillSources, scope SkillsScope, format SkillsArchiveFormat) (SkillsArchive, error) {
+	key := makeSkillsGzipKey(kind, sources, scope)
+	return a.forSession(kind, scope, format, &key)
+}
+
+func (a SkillsArchive) forSession(kind HarnessKind, scope SkillsScope, format SkillsArchiveFormat, key *skillsGzipKey) (SkillsArchive, error) {
 	directory := MjSkillDirectory(kind)
 	entries := make([]SkillsEntry, 0, len(a.entries))
 	for _, entry := range a.entries {
@@ -234,7 +265,7 @@ func (a SkillsArchive) ForSession(kind HarnessKind, scope SkillsScope, format Sk
 		return SkillsArchive{}, fmt.Errorf("skills tree has more than %d files", MaxSkillsFiles)
 	}
 	archive := SkillsArchive{entries: entries}
-	if err := archive.ensureFits(format, "session skills tree"); err != nil {
+	if err := archive.ensureFitsCached(format, "session skills tree", key); err != nil {
 		return SkillsArchive{}, err
 	}
 	return archive, nil
@@ -253,8 +284,12 @@ func (a *SkillsArchive) State() SkillsSyncState {
 // Collection sorts entries, so two homes holding the same tree fingerprint
 // identically.
 func (a *SkillsArchive) Fingerprint() string {
-	sum := sha256.Sum256(a.Encode(SkillsArchiveFormatPlain))
-	return LowerHex(sum[:])
+	h := sha256.New()
+	_, _ = io.WriteString(h, plainMagic)
+	if err := a.writeBody(h); err != nil {
+		panic("hashing cannot fail")
+	}
+	return LowerHex(h.Sum(nil))
 }
 
 func (a *SkillsArchive) Encode(format SkillsArchiveFormat) []byte {
@@ -290,9 +325,40 @@ func (a *SkillsArchive) plainLen() int {
 	return total
 }
 
+type skillsGzipKey struct {
+	kind               HarnessKind
+	hasShared, hasHome bool
+	shared, home       string
+	scope              SkillsScope
+}
+type skillsGzipEntry struct {
+	fingerprint string
+	compressed  uint64
+}
+
+var skillsGzipCache = struct {
+	sync.RWMutex
+	entries map[skillsGzipKey]skillsGzipEntry
+}{entries: make(map[skillsGzipKey]skillsGzipEntry)}
+
+func makeSkillsGzipKey(kind HarnessKind, sources SkillSources, scope SkillsScope) skillsGzipKey {
+	key := skillsGzipKey{kind: kind, scope: scope, hasShared: sources.SharedDir != nil, hasHome: sources.HarnessHome != nil}
+	if sources.SharedDir != nil {
+		key.shared = *sources.SharedDir
+	}
+	if sources.HarnessHome != nil {
+		key.home = *sources.HarnessHome
+	}
+	return key
+}
+
 // ensureFits fails unless this archive can travel in format. tree names the
 // tree in the error.
 func (a *SkillsArchive) ensureFits(format SkillsArchiveFormat, tree string) error {
+	return a.ensureFitsCached(format, tree, nil)
+}
+
+func (a *SkillsArchive) ensureFitsCached(format SkillsArchiveFormat, tree string, key *skillsGzipKey) error {
 	plain := a.plainLen()
 	switch format {
 	case SkillsArchiveFormatPlain:
@@ -303,7 +369,33 @@ func (a *SkillsArchive) ensureFits(format SkillsArchiveFormat, tree string) erro
 		if uint64(plain) > MaxSkillsTreeBytes {
 			return fmt.Errorf("%s is %d bytes uncompressed, above the %d byte limit", tree, plain, MaxSkillsTreeBytes)
 		}
-		compressed := uint64(len(gzipMagic)) + gzipLen(a.writeBody)
+		bodyLen := uint64(plain - len(plainMagic))
+		// RFC 1952 uses 18 header/trailer bytes; Go flate flushes at
+		// 16384 tokens, with at most five stored-block header bytes per
+		// block and two bytes for the final empty block.
+		if bodyLen+(bodyLen/16384+1)*5+20+uint64(len(gzipMagic)) <= MaxSkillsArchiveBytes {
+			return nil
+		}
+		var compressed uint64
+		var fingerprint string
+		var found bool
+		if key != nil {
+			fingerprint = a.Fingerprint()
+			skillsGzipCache.RLock()
+			cached, ok := skillsGzipCache.entries[*key]
+			skillsGzipCache.RUnlock()
+			if ok && cached.fingerprint == fingerprint {
+				compressed, found = cached.compressed, true
+			}
+		}
+		if !found {
+			compressed = uint64(len(gzipMagic)) + gzipLen(a.writeBody)
+			if key != nil {
+				skillsGzipCache.Lock()
+				skillsGzipCache.entries[*key] = skillsGzipEntry{fingerprint, compressed}
+				skillsGzipCache.Unlock()
+			}
+		}
 		if compressed > MaxSkillsArchiveBytes {
 			return fmt.Errorf("%s compresses to %d bytes, above the %d byte limit", tree, compressed, MaxSkillsArchiveBytes)
 		}
@@ -527,12 +619,23 @@ func HarnessOverriddenSkillNames(kind HarnessKind, dir string, harnessRoot strin
 // files of two versions of a skill never mix; the shared entry is skipped
 // before the walk descends into it.
 func collectFilesFromSources(kind HarnessKind, sources SkillSources, links links, format SkillsArchiveFormat) (SkillsArchive, error) {
+	var slotKey skillsGzipKey
+	var prevFiles, nextFiles map[string]skillsFileGzipEntry
+	if format == SkillsArchiveFormatGzip {
+		slotKey = makeSkillsGzipKey(kind, sources, SkillsScopeIsolated)
+		skillsFileGzipCache.RLock()
+		prevFiles = skillsFileGzipCache.slots[slotKey]
+		skillsFileGzipCache.RUnlock()
+		nextFiles = map[string]skillsFileGzipEntry{}
+	}
 	var entries []SkillsEntry
 	for _, dir := range kind.SyncedSkillDirs() {
 		walk := walk{
 			links:        links,
 			format:       format,
 			harnessOwned: kind.HarnessOwnedSkillPaths(),
+			prevGzip:     prevFiles,
+			nextGzip:     nextFiles,
 		}
 		var harnessRoot *string
 		overridden := map[string]struct{}{}
@@ -560,6 +663,15 @@ func collectFilesFromSources(kind HarnessKind, sources SkillSources, links links
 			}
 		}
 	}
+	if format == SkillsArchiveFormatGzip {
+		skillsFileGzipCache.Lock()
+		if len(nextFiles) == 0 {
+			delete(skillsFileGzipCache.slots, slotKey)
+		} else {
+			skillsFileGzipCache.slots[slotKey] = nextFiles
+		}
+		skillsFileGzipCache.Unlock()
+	}
 	sortSkillsEntries(entries)
 	return SkillsArchive{entries: entries}, nil
 }
@@ -570,7 +682,7 @@ func SessionSkillsFromSources(kind HarnessKind, sources SkillSources, format Ski
 	if err != nil {
 		return SkillsArchive{}, err
 	}
-	return collected.ForSession(kind, scope, format)
+	return collected.ForSessionFromSources(kind, sources, scope, format)
 }
 
 // SessionSkills is the skills tree a session gets: the user's own skills from
@@ -593,6 +705,10 @@ type walk struct {
 	// format is the format the tree is collected for, which decides the
 	// per-file limit.
 	format SkillsArchiveFormat
+	// prevGzip is the immutable oversized-file digest map from the prior walk;
+	// nextGzip collects entries observed during this walk.
+	prevGzip map[string]skillsFileGzipEntry
+	nextGzip map[string]skillsFileGzipEntry
 	// harnessOwned holds home-relative paths the harness maintains itself;
 	// the walk leaves them out (HarnessKind.HarnessOwnedSkillPaths).
 	harnessOwned []string
@@ -675,7 +791,7 @@ func collectTree(root string, prefix string, entries *[]SkillsEntry, walk walk, 
 			skipSkillFile(path, fmt.Sprintf("could not be read: %v", err))
 			continue
 		}
-		if problem, ok := walk.format.contentProblem(data); ok {
+		if problem, ok := walk.format.contentProblem(path, data, walk.prevGzip, walk.nextGzip); ok {
 			skipSkillFile(path, problem)
 			continue
 		}

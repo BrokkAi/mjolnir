@@ -1,0 +1,169 @@
+package daemon
+
+import (
+	"os"
+	"reflect"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
+)
+
+func TestActiveChildrenIndexMatchesScan(t *testing.T) {
+	var index activeChildrenIndex
+	var p wiretypes.RuntimeProjection
+	check := func() {
+		t.Helper()
+		if got, want := index.update(&p), verdictsChildren(&p); !reflect.DeepEqual(got, want) {
+			t.Fatalf("children: got %#v, want %#v", got, want)
+		}
+	}
+	check()
+	p.Records.Insert("child", runtimeTestSession("child", "default", core.SessionStateRunning))
+	p.Subagents.Insert("child", verdSubagentLink("parent", "child"))
+	check()
+	p.Subagents.Insert("child", verdSubagentLink("other", "child"))
+	check()
+	link := verdSubagentLink("other", "child")
+	link.Kind = core.SubagentKindReviewer
+	p.Subagents.Insert("child", link)
+	check()
+	p.Records.GetMut("child").Archived = true
+	check()
+	p.Records.GetMut("child").Archived = false
+	check()
+	native := verdNative("native", true, core.NativeAgentStateRunning)
+	p.NativeAgents.Insert(native.Agent.ViewID(), native)
+	check()
+	native.Agent.Name = "updated"
+	p.NativeAgents.Insert(native.Agent.ViewID(), native)
+	check()
+	oldNativeID := native.Agent.ViewID()
+	native.Agent.OwnerSessionID = "other"
+	p.NativeAgents.Remove(oldNativeID)
+	p.NativeAgents.Insert(native.Agent.ViewID(), native)
+	check()
+	p.NativeAgents.Remove(native.Agent.ViewID())
+	p.Records.Remove("child")
+	check()
+	p.Subagents.Remove("child")
+	check()
+}
+
+func TestMetadataSizeCacheMatchesJSON(t *testing.T) {
+	var cache metadataSizeCache
+	metadata := wiretypes.RuntimeMetadata{}
+	check := func() {
+		t.Helper()
+		delta := wiretypes.RuntimeDelta{Metadata: &metadata}
+		got, err := cache.deltaSize(delta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := core.SerdeJSON(delta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != len(encoded) {
+			t.Fatalf("size got %d want %d", got, len(encoded))
+		}
+	}
+	check()
+	var cards core.SnapshotMap[string, wiretypes.NotificationCard]
+	metadata.NotificationCards = &cards
+	check()
+	metadata.SessionAttention.Insert("a<&", core.SessionAttentionUnknown)
+	metadata.UnreadFrontiers.Insert("a", 12)
+	metadata.FormHolders.Insert("a", "b")
+	metadata.NotificationDismissals.Insert("a", core.NotificationDismissalReadThrough{Value: 42})
+	cards.Insert("a", wiretypes.NotificationCard{})
+	metadata.NotificationCards = &cards
+	check()
+	metadata.SessionAttention.Insert("b", core.SessionAttentionUnknown)
+	metadata.UnreadFrontiers.Insert("a", 10000)
+	check()
+	metadata.SessionAttention.Remove("a<&")
+	metadata.SessionAttention.Remove("b")
+	metadata.UnreadFrontiers.Remove("a")
+	metadata.FormHolders.Remove("a")
+	metadata.NotificationDismissals.Remove("a")
+	cards.Remove("a")
+	metadata.NotificationCards = &cards
+	check()
+	metadata.NotificationCards = nil
+	check()
+}
+
+func TestIncrementalAttentionRelations(t *testing.T) {
+	p := attnRuntime()
+	for _, id := range []string{"other", "unrelated"} {
+		p.Records.Insert(id, runtimeTestSession(id, "workspace", core.SessionStateRunning))
+	}
+	var empty wiretypes.RuntimeProjection
+	update(&empty, &p, nil)
+	steps := []func(*wiretypes.RuntimeProjection){
+		func(p *wiretypes.RuntimeProjection) { p.Subagents.Insert("child", verdSubagentLink("parent", "child")) },
+		func(p *wiretypes.RuntimeProjection) {
+			p.Metadata.Reviews = []wiretypes.RuntimeReviewView{attnReview("child", core.TurnReviewPhaseCapturingDelta{})}
+		},
+		func(p *wiretypes.RuntimeProjection) {
+			p.Metadata.Lifecycles = []wiretypes.RuntimeLifecycleView{feedResumeLifecycle("child")}
+		},
+		func(p *wiretypes.RuntimeProjection) { p.Subagents.Insert("child", verdSubagentLink("other", "child")) },
+		func(p *wiretypes.RuntimeProjection) { p.Subagents.Remove("child") },
+		func(p *wiretypes.RuntimeProjection) { p.Metadata.Reviews = nil; p.Metadata.Lifecycles = nil },
+	}
+	for i, edit := range steps {
+		next := p
+		edit(&next)
+		update(&p, &next, nil)
+		full := projectStates(&next, attnRecordIDs(&next), nil)
+		if got := attnValues(next.Metadata.SessionAttention); !reflect.DeepEqual(got, full.states) {
+			t.Fatalf("step %d: attention got %v want %v", i, got, full.states)
+		}
+		if got := attnValues(next.Metadata.FormHolders); !reflect.DeepEqual(got, full.holders) {
+			t.Fatalf("step %d: holders got %v want %v", i, got, full.holders)
+		}
+		if got := attnValues(*next.Metadata.NotificationCards); !reflect.DeepEqual(got, full.cards) {
+			t.Fatalf("step %d: cards got %v want %v", i, got, full.cards)
+		}
+		p = next
+	}
+}
+
+func TestCaptureRuntimeUnchangedAndNotice(t *testing.T) {
+	const child = "MJ_TEST_CAPTURE_INCREMENTAL"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("mj_daemon::capture", t.Name())).Env(child, "1").Env("MJ_INSTANCE", "capture-incremental").IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	state := testRuntimeState(t)
+	first, err := state.captureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := state.feed.Lock().lastInputs
+	state.feed.Unlock()
+	second, err := state.captureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(first, second) {
+		t.Fatalf("unchanged cursor: %v != %v", first, second)
+	}
+	after := state.feed.Lock().lastInputs
+	state.feed.Unlock()
+	if held != after {
+		t.Fatal("unchanged capture did not take fast path")
+	}
+	state.pushPublicNotice("", "incremental capture test")
+	third, err := state.captureRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if third.Sequence <= second.Sequence {
+		t.Fatalf("notice did not advance cursor: %v -> %v", second, third)
+	}
+}
