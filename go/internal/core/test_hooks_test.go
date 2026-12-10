@@ -17,7 +17,6 @@ func TestTestHooksStayOffWithoutExplicitOptIn(t *testing.T) {
 }
 
 func TestFakeCommandPreservesArgumentsOutputAndStatusWithRestrictedPath(t *testing.T) {
-	skipUnlessUnix(t)
 	directory := filepath.Join(t.TempDir(), "tools with spaces")
 	if err := os.Mkdir(directory, 0o777); err != nil {
 		t.Fatal(err)
@@ -59,7 +58,6 @@ func TestFakeCommandPreservesArgumentsOutputAndStatusWithRestrictedPath(t *testi
 }
 
 func TestFakeCommandStreamsInputWhileItsScriptIsOpenForWriting(t *testing.T) {
-	skipUnlessUnix(t)
 	directory := t.TempDir()
 	InstallFakeCommand(directory, "echo-input", "exec /bin/cat\n")
 	// An inherited writer can outlive installation. Reading the script

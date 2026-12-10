@@ -30,7 +30,6 @@ type createDefaults int
 
 const (
 	createDefaultsInteractive createDefaults = iota
-	createDefaultsWeb
 	createDefaultsHarness
 )
 
@@ -608,7 +607,7 @@ func (r *RuntimeState) startReviewerChild(ctx context.Context, child string) err
 }
 
 func (r *RuntimeState) StartCreateSessionControlled(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]]) (client.RegisteredSession, *string, *string, error) {
-	return r.startCreateSessionInner(ctx, request, control, publication, createDefaultsWeb)
+	return r.startCreateSessionInner(ctx, request, control, publication, createDefaultsInteractive)
 }
 
 // What the registration step read before the session exists: the
@@ -626,7 +625,6 @@ type createLaunchInputs struct {
 type createRegistration struct {
 	registered   client.RegisteredSession
 	reviewNotice *string
-	oracleNotice *string
 }
 
 func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults) (client.RegisteredSession, *string, *string, error) {
@@ -646,7 +644,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	slog.Info("session launch admission started", "profile_id", request.ProfileID, "target_id", request.TargetTemplateID)
 	parent := request.ProfileID
 	useRememberedPolicy := request.RememberLaunchChoices && request.Subagents == nil
-	resolveProvider := request.RememberLaunchChoices || request.Oracle == nil
+	resolveProvider := request.RememberLaunchChoices
 	inputs, err := blocking(ctx, func() (createLaunchInputs, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
@@ -769,8 +767,6 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 			Base:                  request.Base,
 			NoLaterHistory:        request.NoLaterHistory,
 			Subagents:             &policy,
-			Oracle:                request.Oracle,
-			OracleDefault:         defaults != createDefaultsWeb || !loaded.Config.Subagents.OracleConfigured(),
 			OracleChoice:          request.OracleChoice,
 			Review:                request.Review,
 			NoProjectMemory:       request.NoProjectMemory,
@@ -823,7 +819,6 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		return createRegistration{
 			registered:   client.RegisteredSession{Session: *created, RememberedContainerSize: rememberedSize},
 			reviewNotice: registration.ReviewNotice,
-			oracleNotice: registration.OracleNotice,
 		}, nil
 	})
 	if err != nil {
@@ -833,7 +828,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	admissionTiming.SetSessionID(registered.Session.ID)
 	endAdmissionTiming()
 	var notices []string
-	for _, notice := range []*string{delegationNotice, registration.oracleNotice, containerAdmission.warning} {
+	for _, notice := range []*string{delegationNotice, containerAdmission.warning} {
 		if notice != nil {
 			notices = append(notices, *notice)
 		}

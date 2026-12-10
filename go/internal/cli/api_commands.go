@@ -210,8 +210,6 @@ type newArgs struct {
 	// delegation tools). Defaults to mjolnir, with a notice when unavailable
 	// and native or none is used.
 	subagents *string
-	// oracle is oracle availability for this session: enabled or disabled.
-	oracle *string
 	// orchestrators enables orchestrators (requires Mjolnir delegation).
 	orchestrators bool
 	// subagentStraightforward overrides the configured model for
@@ -294,7 +292,6 @@ func (args *newArgs) bind(cmd *cobra.Command, run func() error) {
 	meta.option("model", "Load balance across usable profiles for this model and optional effort", storeOptional(&args.model), conflictsWith("profile"))
 	meta.option("effort", "Harness reasoning effort to select before the first prompt", storeOptional(&args.effort))
 	meta.option("subagents", "Delegation policy: native, mjolnir, or none (no delegation tools). Defaults to mjolnir, with a notice when unavailable and native or none is used", storeOptional(&args.subagents))
-	meta.option("oracle", "Oracle availability for this session", storeOptional(&args.oracle), possibleValues("enabled", "disabled"))
 	meta.flag(&args.orchestrators, "orchestrators", "Enable orchestrators (requires Mjolnir delegation)")
 	meta.option("subagent_straightforward", "Override the configured model for straightforward Mjolnir sub-agents", storeOptional(&args.subagentStraightforward))
 	meta.option("subagent_straightforward_effort", "Override straightforward sub-agent effort (requires --subagent-straightforward)", storeOptional(&args.subagentStraightforwardEffort))
@@ -1522,15 +1519,12 @@ func newSubagentPolicy(args *newArgs) (*core.SubagentPolicy, error) {
 
 // oracleOverride is the oracle model and effort the flags name, or nil when
 // they name none.
-func oracleOverride(model, effort, enabled *string) (*core.SubagentChoice, error) {
+func oracleOverride(model, effort *string) (*core.SubagentChoice, error) {
 	if effort != nil && model == nil {
 		return nil, errors.New("--subagent-oracle-effort requires --subagent-oracle")
 	}
 	if effort != nil && *effort == "adaptive" {
 		return nil, errors.New("adaptive oracle effort is not supported")
-	}
-	if model != nil && enabled != nil && *enabled == "disabled" {
-		return nil, errors.New("--subagent-oracle cannot be used with --oracle disabled")
 	}
 	if model != nil && strings.TrimSpace(*model) == "" {
 		return nil, errors.New("--subagent-oracle requires a model name")
@@ -1687,12 +1681,7 @@ func newSession(ctx context.Context, args newArgs, requestedWorkspace *string) e
 	if err != nil {
 		return err
 	}
-	var oracle *bool
-	if args.oracle != nil {
-		enabled := *args.oracle == "enabled"
-		oracle = &enabled
-	}
-	oracleChoice, err := oracleOverride(args.subagentOracle, args.subagentOracleEffort, args.oracle)
+	oracleChoice, err := oracleOverride(args.subagentOracle, args.subagentOracleEffort)
 	if err != nil {
 		return err
 	}
@@ -1711,7 +1700,6 @@ func newSession(ctx context.Context, args newArgs, requestedWorkspace *string) e
 	request := server.StartSessionRequest{
 		RememberContainerSize: false,
 		Subagents:             subagents,
-		Oracle:                oracle,
 		OracleChoice:          oracleChoice,
 		Review:                review,
 		NoProjectMemory:       args.noProjectMemory,

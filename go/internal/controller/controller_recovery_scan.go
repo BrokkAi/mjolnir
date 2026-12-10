@@ -1004,7 +1004,6 @@ func adoptedSessionRecord(sessionID string, targetID string, profileID string, h
 		idPrefix = idPrefix[:8]
 	}
 	return core.SessionRecord{
-		Oracle: true,
 		// The adopting caller probes the running container for this.
 		ContainerWorkspace: nil,
 		WorkspaceID:        workspaceID,

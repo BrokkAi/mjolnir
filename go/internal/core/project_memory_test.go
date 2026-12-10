@@ -276,9 +276,6 @@ func readMemoryFixture(t *testing.T, path string) string {
 
 // Hard-won: #1419: a link planted in the memory tree redirected sync deletes and writes outside it.
 func TestReplaceTreeNeverDeletesOrWritesThroughAPlantedLink(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("unix only")
-	}
 	directory := t.TempDir()
 	root := filepath.Join(directory, "memory")
 	outside := filepath.Join(directory, "outside")

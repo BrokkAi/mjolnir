@@ -127,9 +127,9 @@ func updateUnparkDestination(tx Queryer, record *core.SessionRecord) error {
 		return err
 	}
 	_, err = tx.Exec(`UPDATE sessions SET last_profile=?2, harness_kind=?3, target_template_id=?4,
-         native_session_id=?5, subagents=?6, oracle=?7, oracle_choice=?8 WHERE session_id=?1`,
+         native_session_id=?5, subagents=?6, oracle_choice=?7 WHERE session_id=?1`,
 		record.ID, record.LastProfile, record.HarnessKind.ID(), record.TargetTemplateID,
-		record.NativeSessionID, subagents, record.Oracle, oracleChoice)
+		record.NativeSessionID, subagents, oracleChoice)
 	return err
 }
 

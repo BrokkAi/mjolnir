@@ -2831,9 +2831,6 @@ type SessionRecord struct {
 	// a choice use native delegation. Alias "mjolnir_subagents"; decoded with
 	// deserializeOptionalPolicy.
 	Subagents *SubagentPolicy `json:"subagents"`
-	// Oracle is whether this session may consult an oracle when one is
-	// configured. Records written before the choice existed allow it.
-	Oracle bool `json:"oracle"`
 	// OracleChoice is this session's own oracle model (--subagent-oracle),
 	// overriding [subagents.oracle].
 	OracleChoice *SubagentChoice `json:"oracle_choice,omitempty"`
@@ -2976,13 +2973,13 @@ func (r *SessionRecord) UnmarshalJSON(data []byte) error {
 	type plain SessionRecord
 	aux := struct {
 		*plain
+		LegacyOracle       *bool                                     `json:"oracle"`
 		Subagents          json.RawMessage                           `json:"subagents"`
 		ResourceAllocation stateUnionJSON[SessionResourceAllocation] `json:"resource_allocation"`
 		Target             stateUnionJSON[TargetLocator]             `json:"target"`
 		Review             stateUnionJSON[SessionReview]             `json:"review"`
 	}{plain: (*plain)(r)}
 	r.WorkspaceID = defaultSessionWorkspaceID()
-	r.Oracle = defaultOracleEnabled()
 	if err := stateDecodeStrict(data, &aux); err != nil {
 		return err
 	}
@@ -3306,12 +3303,6 @@ func ResolveDefaultContainerSize(defaults ContainerSizeDefaults) ResolvedContain
 
 func defaultSessionWorkspaceID() string { return DefaultWorkspaceID }
 
-func defaultOracleEnabled() bool { return true }
-
-// OracleUnavailableNotice is what a session's creator is told when an
-// explicit request for the oracle could not be honored.
-const OracleUnavailableNotice = "Oracle is off for this session: no oracle model is configured; set [subagents.oracle] or pass --subagent-oracle."
-
 // DestructionFailurePrefix and its siblings are how a failed lifecycle
 // operation's reason begins in SessionRecord.LastError.
 //
@@ -3407,13 +3398,8 @@ func (r *SessionRecord) IsYoloTarget(config *Config) bool {
 	return err == nil && settings.IsYolo()
 }
 
-// EffectiveOracle is the oracle choices this session may consult: empty when
-// its Oracle choice is off, else its own override or the global oracle
-// choices.
+// EffectiveOracle returns the session override or the global oracle choices.
 func (r *SessionRecord) EffectiveOracle(subagents *SubagentConfig) []SubagentChoice {
-	if !r.Oracle {
-		return nil
-	}
 	if choice := r.OracleChoice; choice != nil && strings.TrimSpace(choice.Model) != "" {
 		return []SubagentChoice{*choice}
 	}
@@ -4061,9 +4047,6 @@ type LaunchPreferences struct {
 	// LastSubagentPolicies has alias "last_subagent_policy"; decoded with
 	// DeserializePolicyMap.
 	LastSubagentPolicies map[string]SubagentPolicy `json:"last_subagent_policies"`
-	// LastOracleChoices are the Oracle choices keyed by provider, with legacy
-	// profile keys.
-	LastOracleChoices map[string]bool `json:"last_oracle_choices,omitempty"`
 }
 
 // StateState is state.rs State (prefixed: activity/question_locator also
@@ -4072,13 +4055,10 @@ type StateState struct {
 	OperatorPresence OperatorPresence `json:"operator_presence"`
 	// LastSubagentPolicies has alias "last_subagent_policy"; decoded with
 	// deserializePolicyMap.
-	LastSubagentPolicies map[string]SubagentPolicy `json:"last_subagent_policies"`
-	// LastOracleChoices are the Oracle choices keyed by provider, with legacy
-	// profile keys.
-	LastOracleChoices map[string]bool                    `json:"last_oracle_choices,omitempty"`
-	Version           uint32                             `json:"version"`
-	Sessions          SnapshotMap[string, SessionRecord] `json:"sessions"`
-	CloseKinds        SnapshotMap[string, CloseKind]     `json:"close_kinds"`
+	LastSubagentPolicies map[string]SubagentPolicy          `json:"last_subagent_policies"`
+	Version              uint32                             `json:"version"`
+	Sessions             SnapshotMap[string, SessionRecord] `json:"sessions"`
+	CloseKinds           SnapshotMap[string, CloseKind]     `json:"close_kinds"`
 	// EnvironmentOwners is the physical workspace owners, projected from
 	// the environment ledger.
 	EnvironmentOwners SnapshotMap[string, string] `json:"environment_owners"`
@@ -4100,7 +4080,6 @@ func (s StateState) MarshalJSON() ([]byte, error) {
 	type mirror struct {
 		OperatorPresence     OperatorPresence                        `json:"operator_presence"`
 		LastSubagentPolicies map[string]SubagentPolicy               `json:"last_subagent_policies"`
-		LastOracleChoices    map[string]bool                         `json:"last_oracle_choices,omitempty"`
 		Version              uint32                                  `json:"version"`
 		Sessions             *SnapshotMap[string, SessionRecord]     `json:"sessions,omitempty"`
 		CloseKinds           *SnapshotMap[string, CloseKind]         `json:"close_kinds,omitempty"`
@@ -4112,7 +4091,6 @@ func (s StateState) MarshalJSON() ([]byte, error) {
 	out := mirror{
 		OperatorPresence:     s.OperatorPresence,
 		LastSubagentPolicies: s.LastSubagentPolicies,
-		LastOracleChoices:    s.LastOracleChoices,
 		Version:              s.Version,
 	}
 	if out.LastSubagentPolicies == nil {
@@ -4148,6 +4126,7 @@ func (s *StateState) UnmarshalJSON(data []byte) error {
 	aux := struct {
 		*plain
 		LastSubagentPolicies json.RawMessage `json:"last_subagent_policies"`
+		LegacyOracleChoices  json.RawMessage `json:"last_oracle_choices"`
 	}{plain: (*plain)(s)}
 	*s = NewStateState()
 	s.Version = 0
@@ -4169,7 +4148,6 @@ func NewStateState() StateState {
 	return StateState{
 		Version:              StateVersion,
 		LastSubagentPolicies: map[string]SubagentPolicy{},
-		LastOracleChoices:    map[string]bool{},
 		Sessions:             NewSnapshotMap[string, SessionRecord](),
 		CloseKinds:           NewSnapshotMap[string, CloseKind](),
 		EnvironmentOwners:    NewSnapshotMap[string, string](),
@@ -4184,7 +4162,6 @@ func NewStateState() StateState {
 func (s *StateState) LaunchPreferences() LaunchPreferences {
 	return LaunchPreferences{
 		LastSubagentPolicies: maps.Clone(s.LastSubagentPolicies),
-		LastOracleChoices:    maps.Clone(s.LastOracleChoices),
 	}
 }
 
@@ -4192,11 +4169,9 @@ func (s *StateState) LaunchPreferences() LaunchPreferences {
 // feed's. It reports whether anything changed.
 func (s *StateState) ApplyLaunchPreferences(preferences LaunchPreferences) bool {
 	changed := !maps.EqualFunc(s.LastSubagentPolicies, preferences.LastSubagentPolicies,
-		func(a, b SubagentPolicy) bool { return reflect.DeepEqual(a, b) }) ||
-		!maps.Equal(s.LastOracleChoices, preferences.LastOracleChoices)
+		func(a, b SubagentPolicy) bool { return reflect.DeepEqual(a, b) })
 	if changed {
 		s.LastSubagentPolicies = preferences.LastSubagentPolicies
-		s.LastOracleChoices = preferences.LastOracleChoices
 	}
 	return changed
 }
@@ -4224,18 +4199,6 @@ func (s *StateState) RememberedSubagentPolicyFor(profileID string, providerKey *
 	}
 	policy, ok := s.LastSubagentPolicies[""]
 	return policy, ok
-}
-
-// RememberedOracleChoiceFor is a saved provider Oracle choice, then a legacy
-// profile choice; false when neither is saved.
-func (s *StateState) RememberedOracleChoiceFor(profileID string, providerKey *string) (choice bool, ok bool) {
-	if providerKey != nil {
-		if choice, ok := s.LastOracleChoices[*providerKey]; ok {
-			return choice, true
-		}
-	}
-	choice, ok = s.LastOracleChoices[profileID]
-	return choice, ok
 }
 
 // reviewOwner: ordinary workers share the review choice of their

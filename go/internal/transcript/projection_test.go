@@ -1936,6 +1936,13 @@ func TestBackwardRelayClockNeverRegressesTranscriptChangeTimes(t *testing.T) {
 	if activity := session.GetLastActivityAtMs(); activity == nil || *activity != 1_000 {
 		t.Fatalf("last activity = %v", activity)
 	}
+	retired := projectionEvent(t, &session, core.RelayObservationFinishedKeysRetired{EventKeys: []string{core.SubagentReportKey("parent", "child", nil)}})
+	retired.RecordedAtMs = 2_000
+	projectionRedigest(t, &retired)
+	projectionApply(t, &session, retired)
+	if activity := session.GetLastActivityAtMs(); activity == nil || *activity != 1_000 {
+		t.Fatalf("retirement changed last activity = %v", activity)
+	}
 }
 
 func TestToolUpdateWithoutAnInitialCallIsIgnoredAndAdvancesTheFrontier(t *testing.T) {
@@ -3602,5 +3609,26 @@ func TestUnqueuedClearRejectionLeavesAcceptedOrdinalNone(t *testing.T) {
 	}
 	if result.AcceptedOrdinal != nil {
 		t.Fatalf("accepted ordinal = %d", *result.AcceptedOrdinal)
+	}
+}
+
+func TestFinishedPinsProjectFromBothDeliveryPaths(t *testing.T) {
+	current := core.MaterializedSessionEmpty("pins")
+	pin := core.FinishedKeyPin{EventKey: "subagent-finished-example", PinID: "pin-123"}
+	event := core.MailboxEvent{Key: pin.EventKey, Source: "parent", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodyParentMessage{Text: "done"}}
+	for name, observation := range map[string]core.RelayObservation{
+		"wake": core.RelayObservationCommandQueued{CommandID: "mailbox-wake-test", Command: core.RelayCommandMailboxWake{Events: []core.MailboxEvent{event}}, CreatedAtMs: 1, FinishedKeyPins: []core.FinishedKeyPin{pin}},
+		"hook": core.RelayObservationMailboxEventsDelivered{EventKeys: []string{pin.EventKey}, Events: []core.MailboxEvent{event}, Path: core.MailboxDeliveryPathToolHook, FinishedKeyPins: []core.FinishedKeyPin{pin}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := projectionEvent(t, &current, observation)
+			projected, err := ProjectRelayEvent(&current, &e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(projected.Mutation.FinishedKeyPins, []core.FinishedKeyPin{pin}) {
+				t.Fatalf("pins %v", projected.Mutation.FinishedKeyPins)
+			}
+		})
 	}
 }

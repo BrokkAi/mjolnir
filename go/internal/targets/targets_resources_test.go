@@ -5,16 +5,12 @@ package targets
 import (
 	"fmt"
 	"path/filepath"
-	"runtime"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func TestDarwinCapacityUsesReportedPageSizeAndLastCPUSample(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only, as in Rust")
-	}
 	for _, pageSize := range []uint64{4096, 16384} {
 		directory := t.TempDir()
 		for _, fake := range []struct{ name, body string }{

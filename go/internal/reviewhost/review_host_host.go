@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -119,6 +120,10 @@ func SpawnIn(control sessionruntime.SessionManagerControl, config ReviewConfigSo
 // calls changed whenever a surface view is added, changed or removed, and
 // settled when its startup recovery ends or it stops.
 func SpawnInNotifying(control sessionruntime.SessionManagerControl, config ReviewConfigSource, environment ReviewEnvironment, changed func(), settled func()) TurnReviewHost {
+	return spawnInNotifying(control, config, environment, changed, settled, 0)
+}
+
+func spawnInNotifying(control sessionruntime.SessionManagerControl, config ReviewConfigSource, environment ReviewEnvironment, changed func(), settled func(), retryDelay time.Duration) TurnReviewHost {
 	events := async.NewUnbounded[HostEvent]()
 	persistence := async.NewUnbounded[PersistenceRequest]()
 	shared := &HostShared{
@@ -138,6 +143,7 @@ func SpawnInNotifying(control sessionruntime.SessionManagerControl, config Revie
 		panic("new review persistence lane accepts its initial sweep")
 	}
 	state := &HostState{
+		retryDelay:                 retryDelay,
 		Control:                    control,
 		Config:                     config,
 		Environment:                environment,

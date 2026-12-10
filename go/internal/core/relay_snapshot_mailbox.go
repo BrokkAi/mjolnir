@@ -5,6 +5,7 @@
 package core
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -15,7 +16,7 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 )
 
-func claimWakeMailboxEvents(snapshot *RelaySnapshot, events []MailboxEvent, ordinal uint64) error {
+func claimWakeMailboxEvents(snapshot *RelaySnapshot, events []MailboxEvent, ordinal uint64, pins []FinishedKeyPin) error {
 	if !slices.ContainsFunc(events, func(event MailboxEvent) bool { return event.Wake }) {
 		return errors.New("mailbox wake must carry at least one waking event")
 	}
@@ -36,28 +37,263 @@ func claimWakeMailboxEvents(snapshot *RelaySnapshot, events []MailboxEvent, ordi
 	snapshot.PendingMailboxEvents = slices.DeleteFunc(slices.Clone(snapshot.PendingMailboxEvents), func(event MailboxEvent) bool {
 		return uniqueKeys[event.Key]
 	})
-	retainDeliveredMailboxEventKeys(snapshot, slices.Sorted(maps.Keys(uniqueKeys)), ordinal)
+	retainDeliveredMailboxEventKeys(snapshot, slices.Sorted(maps.Keys(uniqueKeys)), ordinal, pins)
 	return nil
 }
 
-func retainDeliveredMailboxEventKeys(snapshot *RelaySnapshot, eventKeys []string, ordinal uint64) {
+func retainDeliveredMailboxEventKeys(snapshot *RelaySnapshot, eventKeys []string, ordinal uint64, pins []FinishedKeyPin) {
 	delivered := maps.Clone(snapshot.DeliveredMailboxEventKeys)
 	if delivered == nil {
 		delivered = map[string]uint64{}
 	}
+	released := releasedFinishedKeySet(snapshot.ReleasedFinishedKeys)
 	for _, key := range eventKeys {
 		delivered[key] = ordinal
-	}
-	for len(delivered) > RelayRetryIDRetention {
-		oldestKey, oldestOrdinal, first := "", uint64(0), true
-		for key, keyOrdinal := range delivered {
-			if first || keyOrdinal < oldestOrdinal || (keyOrdinal == oldestOrdinal && key < oldestKey) {
-				oldestKey, oldestOrdinal, first = key, keyOrdinal, false
-			}
-		}
-		delete(delivered, oldestKey)
+		// A fresh delivery is pinned again.
+		delete(released, key)
 	}
 	snapshot.DeliveredMailboxEventKeys = delivered
+	if len(pins) > 0 {
+		offered := make(map[string]string, len(pins))
+		for _, pin := range pins {
+			if pin.PinID != "" && IsSubagentFinishedKey(pin.EventKey) {
+				offered[pin.EventKey] = pin.PinID
+			}
+		}
+		if len(offered) > 0 {
+			snapshot.FinishedKeyPins = maps.Clone(snapshot.FinishedKeyPins)
+			if snapshot.FinishedKeyPins == nil {
+				snapshot.FinishedKeyPins = map[string]string{}
+			}
+			for _, key := range eventKeys {
+				if id := offered[key]; id != "" {
+					snapshot.FinishedKeyPins[key] = id
+				}
+			}
+		}
+	}
+	trimDeliveredMailboxEventKeys(snapshot, released)
+}
+
+func releasedFinishedKeySet(keys []string) map[string]struct{} {
+	set := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		set[key] = struct{}{}
+	}
+	return set
+}
+
+// trimDeliveredMailboxEventKeys evicts the oldest keys of the rolling window
+// until it holds RelayRetryIDRetention. A child finish report key stays
+// pinned outside the window until the daemon settles it
+// (ApplyFinishedKeysRetired), because the daemon can enqueue the same report
+// again after any number of newer events; once released, it ages out from
+// its original delivery ordinal like any other key.
+func trimDeliveredMailboxEventKeys(snapshot *RelaySnapshot, released map[string]struct{}) {
+	delivered := snapshot.DeliveredMailboxEventKeys
+	type candidate struct {
+		key     string
+		ordinal uint64
+	}
+	var rolling []candidate
+	for key, ordinal := range delivered {
+		if !isRetirableFinishedPin(key, snapshot.FinishedKeyPins, released) {
+			rolling = append(rolling, candidate{key, ordinal})
+		}
+	}
+	excess := len(rolling) - RelayRetryIDRetention
+	if excess > 0 {
+		slices.SortFunc(rolling, func(a, b candidate) int {
+			if a.ordinal < b.ordinal {
+				return -1
+			}
+			if a.ordinal > b.ordinal {
+				return 1
+			}
+			return strings.Compare(a.key, b.key)
+		})
+		cloned := false
+		for _, item := range rolling[:excess] {
+			delete(delivered, item.key)
+			if _, ok := snapshot.FinishedKeyPins[item.key]; ok {
+				if !cloned {
+					snapshot.FinishedKeyPins = maps.Clone(snapshot.FinishedKeyPins)
+					cloned = true
+				}
+				delete(snapshot.FinishedKeyPins, item.key)
+			}
+			delete(released, item.key)
+		}
+	}
+	var kept []string
+	for key := range released {
+		if _, present := delivered[key]; present {
+			kept = append(kept, key)
+		}
+	}
+	slices.Sort(kept)
+	snapshot.ReleasedFinishedKeys = kept
+}
+
+// isRetirableFinishedPin is the single rule for keys pinned outside the
+// rolling window. ID-less legacy and cleared receipts age out normally.
+func isRetirableFinishedPin(key string, pins map[string]string, released map[string]struct{}) bool {
+	if !IsSubagentFinishedKey(key) || pins[key] == "" {
+		return false
+	}
+	_, done := released[key]
+	return !done
+}
+
+// RollingDeliveredMailboxKeyCount counts every delivered key not pinned
+// outside the rolling retention window.
+func RollingDeliveredMailboxKeyCount(delivered map[string]uint64, pins map[string]string, releasedKeys []string) int {
+	released := releasedFinishedKeySet(releasedKeys)
+	count := 0
+	for key := range delivered {
+		if !isRetirableFinishedPin(key, pins, released) {
+			count++
+		}
+	}
+	return count
+}
+
+func (s *RelaySnapshot) isActiveFinishedPin(key, id string, released map[string]struct{}) bool {
+	if s.FinishedKeyPins[key] != id || !isRetirableFinishedPin(key, s.FinishedKeyPins, released) {
+		return false
+	}
+	_, present := s.DeliveredMailboxEventKeys[key]
+	return present
+}
+
+// HasPinnedFinishedKeys reports whether any identified finish is still pinned.
+func (s *RelaySnapshot) HasPinnedFinishedKeys() bool {
+	released := releasedFinishedKeySet(s.ReleasedFinishedKeys)
+	for key, id := range s.FinishedKeyPins {
+		if s.isActiveFinishedPin(key, id, released) {
+			return true
+		}
+	}
+	return false
+}
+
+// FinishedKeyPage bounds both the response and a retirement of the whole page
+// by MaxFrameBytes, including the final cursor and relay envelope.
+func (s *RelaySnapshot) FinishedKeyPage(after string) ([]FinishedKeyPin, string, error) {
+	pins := s.PinnedFinishedKeys()
+	var page []FinishedKeyPin
+	size := 0
+	for _, pin := range pins {
+		if pin.EventKey <= after {
+			continue
+		}
+		encoded, err := json.Marshal(pin)
+		if err != nil {
+			return nil, "", err
+		}
+		cursor, err := json.Marshal(pin.EventKey)
+		if err != nil {
+			return nil, "", err
+		}
+		if size+len(encoded)+1+len(cursor)+RelayEventEnvelopeReserve > MaxFrameBytes {
+			if len(page) == 0 {
+				return nil, "", errors.New("finished pin cannot fit a relay frame")
+			}
+			break
+		}
+		size += len(encoded) + 1
+		page = append(page, pin)
+	}
+	if len(page) == 0 {
+		return nil, "", nil
+	}
+	return page, page[len(page)-1].EventKey, nil
+}
+
+// PinnedFinishedKeys returns identified active pins in key order.
+func (s *RelaySnapshot) PinnedFinishedKeys() []FinishedKeyPin {
+	released := releasedFinishedKeySet(s.ReleasedFinishedKeys)
+	var pins []FinishedKeyPin
+	for key, id := range s.FinishedKeyPins {
+		if s.isActiveFinishedPin(key, id, released) {
+			pins = append(pins, FinishedKeyPin{EventKey: key, PinID: id})
+		}
+	}
+	slices.SortFunc(pins, func(a, b FinishedKeyPin) int { return strings.Compare(a.EventKey, b.EventKey) })
+	return pins
+}
+
+// MatchingFinishedKeyPins selects the current pins named by a retirement.
+func (s *RelaySnapshot) MatchingFinishedKeyPins(pins []FinishedKeyPin) []string {
+	released := releasedFinishedKeySet(s.ReleasedFinishedKeys)
+	seen := make(map[string]struct{}, len(pins))
+	var keys []string
+	for _, pin := range pins {
+		if s.FinishedKeyPins[pin.EventKey] != pin.PinID || !s.isActiveFinishedPin(pin.EventKey, pin.PinID, released) {
+			continue
+		}
+		if _, duplicate := seen[pin.EventKey]; duplicate {
+			continue
+		}
+		seen[pin.EventKey] = struct{}{}
+		keys = append(keys, pin.EventKey)
+	}
+	return keys
+}
+
+// FinishedKeysRetiredBatches splits keys into consecutive batches whose
+// FinishedKeysRetired observation each fits RelayEventByteBudget less the
+// envelope reserve. Keys are never shortened, so a long retirement becomes
+// several events instead of one the journal would refuse.
+func FinishedKeysRetiredBatches(keys []string) ([][]string, error) {
+	empty, err := json.Marshal(RelayObservationFinishedKeysRetired{EventKeys: []string{}})
+	if err != nil {
+		return nil, err
+	}
+	budget := RelayEventByteBudget - RelayEventEnvelopeReserve - len(empty)
+	var batches [][]string
+	var batch []string
+	size := 0
+	for _, key := range keys {
+		encoded, err := json.Marshal(key)
+		if err != nil {
+			return nil, err
+		}
+		// One separating comma per key over-counts the first by a byte.
+		cost := len(encoded) + 1
+		if len(batch) > 0 && size+cost > budget {
+			batches = append(batches, batch)
+			batch, size = nil, 0
+		}
+		batch = append(batch, key)
+		size += cost
+	}
+	if len(batch) > 0 {
+		batches = append(batches, batch)
+	}
+	return batches, nil
+}
+
+// ApplyFinishedKeysRetired releases pinned finish report keys the daemon has
+// settled into the rolling window. Each keeps its delivery ordinal, so it is
+// deduplicated for exactly as long as an ordinary key delivered at the same
+// time. Keys that are absent, already released or not finish keys are left
+// alone, so a repeated retirement changes nothing.
+func (s *RelaySnapshot) ApplyFinishedKeysRetired(eventKeys []string) {
+	released := releasedFinishedKeySet(s.ReleasedFinishedKeys)
+	changed := false
+	for _, key := range eventKeys {
+		_, present := s.DeliveredMailboxEventKeys[key]
+		if present && isRetirableFinishedPin(key, s.FinishedKeyPins, released) {
+			released[key] = struct{}{}
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	s.DeliveredMailboxEventKeys = maps.Clone(s.DeliveredMailboxEventKeys)
+	trimDeliveredMailboxEventKeys(s, released)
 }
 
 func hookSteeringPrompt(snapshot *RelaySnapshot, steering *MailboxHookSteering) ([]acpschema.ContentBlock, error) {
@@ -241,7 +477,7 @@ func (s *RelaySnapshot) ApplyMailboxHookLeaseReturned(leaseID string) error {
 // ApplyMailboxEventsDelivered folds a recorded mailbox delivery claim.
 // promptCommandID, hookEvent and leaseID are Rust's Options: nil for none.
 func (s *RelaySnapshot) ApplyMailboxEventsDelivered(eventKeys []string, path MailboxDeliveryPath, promptCommandID, hookEvent *string,
-	events []MailboxEvent, leaseID *string, steering *MailboxHookSteering, ordinal uint64) error {
+	events []MailboxEvent, leaseID *string, steering *MailboxHookSteering, ordinal uint64, pins []FinishedKeyPin) error {
 	snapshot := s
 
 	if len(eventKeys) == 0 && steering == nil {
@@ -356,7 +592,7 @@ func (s *RelaySnapshot) ApplyMailboxEventsDelivered(eventKeys []string, path Mai
 			return uniqueKeys[pending.Key]
 		})
 	}
-	retainDeliveredMailboxEventKeys(snapshot, eventKeys, ordinal)
+	retainDeliveredMailboxEventKeys(snapshot, eventKeys, ordinal, pins)
 	if steering != nil {
 		if err := completeHookSteering(snapshot, steering, ordinal); err != nil {
 			return err

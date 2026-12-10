@@ -41,8 +41,11 @@ func (p *guardianPending) replyClosed() bool {
 // daemon, across relay connections. Share it as *GuardianEndpoint (Rust
 // an Arc); the zero value is ready to use (Rust Default).
 type GuardianEndpoint struct {
-	mu      sync.Mutex
-	pending map[string]*guardianPending
+	// afterRegistration is a test hook that holds a registered review and
+	// returns the duration to use once it is released.
+	afterRegistration func() time.Duration
+	mu                sync.Mutex
+	pending           map[string]*guardianPending
 	// permits counts the reviews holding one of the
 	// core.MaxPendingGuardianReviews slots (Rust a Semaphore).
 	permits int
@@ -159,6 +162,13 @@ func (e *GuardianEndpoint) review(ctx context.Context, request core.GuardianRevi
 		delete(e.pending, id)
 		e.mu.Unlock()
 	}()
+	if e.afterRegistration != nil {
+		duration := e.afterRegistration()
+		deadline = time.Now().Add(duration)
+		e.mu.Lock()
+		pending.expires = deadline
+		e.mu.Unlock()
+	}
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	select {
