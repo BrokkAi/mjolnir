@@ -1,5 +1,10 @@
 {
   "contexts": {
+    "cached tokens": {
+      "Read": "Lecture",
+      "Thought": "Réflexion",
+      "Write": "Écriture"
+    },
     "capacity reading": {
       "Stale": "Obsolète"
     },
@@ -105,6 +110,15 @@
     },
     "turn review": {
       "Review": "Relecture"
+    },
+    "usage filter": {
+      "All": "Tous"
+    },
+    "usage forecast": {
+      "idle": "inactif"
+    },
+    "usage pace": {
+      "unknown": "inconnu"
     }
   },
   "language": "fr",
@@ -130,6 +144,10 @@
     "%d account": {
       "one": "%d compte",
       "other": "%d comptes"
+    },
+    "%d active": {
+      "one": "%d actif",
+      "other": "%d actifs"
     },
     "%d agent": {
       "one": "%d agent",
@@ -232,11 +250,16 @@
       "one": "%d relecteur",
       "other": "%d relecteurs"
     },
+    "%d selected hour": {
+      "one": "%d heure sélectionnée",
+      "other": "%d heures sélectionnées"
+    },
     "%d session": {
       "one": "%d session",
       "other": "%d sessions"
     },
     "%d staged · %d unstaged · %d untracked (%s)": "indexés : %d · non indexés : %d · non suivis : %d (%s)",
+    "%d sub · %d/%d turns": "%d ss-ag. · %d/%d tours",
     "%d sub-agent": {
       "one": "%d sous-agent",
       "other": "%d sous-agents"
@@ -260,6 +283,10 @@
     "%d unanswered": {
       "one": "%d sans réponse",
       "other": "%d sans réponse"
+    },
+    "%d unreported": {
+      "one": "%d non signalé",
+      "other": "%d non signalés"
     },
     "%d untracked": {
       "one": "%d non suivi",
@@ -285,6 +312,7 @@
       "one": "%d au travail",
       "other": "%d au travail"
     },
+    "%d%% share": "%d %% du total",
     "%dd": "%d j",
     "%dd ago": {
       "one": "il y a %d j",
@@ -475,6 +503,7 @@
     "CPU must be a whole number of at least %d.": "Le nombre de CPU doit être un entier supérieur ou égal à %d.",
     "CPUs": "CPU",
     "CPUs must be a positive whole number.": "Le nombre de CPU doit être un entier positif.",
+    "Cached": "En cache",
     "Cancel": "Annuler",
     "Cancel checkpoint": "Annuler le point de contrôle",
     "Cancel cleanup": "Annuler le nettoyage",
@@ -525,6 +554,7 @@
     "Close this pane": "Fermer ce volet",
     "Closing": "Fermeture",
     "Code": "Code",
+    "Collapse %s": "Replier %s",
     "Collapse %s accounts": "Replier les comptes %s",
     "Collapse preview": "Replier l'aperçu",
     "Command Palette…": "Palette de commandes…",
@@ -612,6 +642,7 @@
     "Could not start a review: %s": "Impossible de lancer une relecture : %s",
     "Could not start recording: %s": "Impossible de démarrer l'enregistrement : %s",
     "Could not transcribe the recording: %s": "Impossible de transcrire l'enregistrement : %s",
+    "Coverage": "Couverture",
     "Create a workspace first: run `mj workspaces create <name>`.": "Créez d'abord un espace de travail : exécutez `mj workspaces create <name>`.",
     "Create an isolated managed checkout": "Créer une copie de travail gérée isolée",
     "Create bundle": "Créer le bundle",
@@ -685,6 +716,7 @@
     "Enter a folder to browse.": "Saisissez un dossier à parcourir.",
     "Enter both CPUs and memory, or leave both empty for the target default.": "Saisissez à la fois les CPU et la mémoire, ou laissez les deux vides pour utiliser la valeur par défaut de la cible.",
     "Enter the six-digit code shown by %s or in the dashboard’s Web viewer dialog.": "Saisissez le code à six chiffres affiché par %s ou dans la fenêtre Visionneuse web du tableau de bord.",
+    "Est $": "Est. $",
     "Estimated transfer: %d bytes of session state, %d bytes of keep directory, %d bytes of Git delta.": "Transfert estimé : %d octets d'état de session, %d octets du répertoire de conservation, %d octets de delta Git.",
     "Estimated transfer: %d bytes of session state, %d bytes of keep directory.": "Transfert estimé : %d octets d'état de session, %d octets du répertoire de conservation.",
     "Every attached directory needs a host path and a destination.": "Chaque répertoire attaché doit avoir un chemin sur l'hôte et une destination.",
@@ -709,8 +741,10 @@
     "Existing checkpoint, verified.": "Point de contrôle existant, vérifié.",
     "Exit": "Quitter",
     "Expand": "Déplier",
+    "Expand %s": "Déplier %s",
     "Expand %s accounts": "Déplier les comptes %s",
     "Expand preview": "Déplier l'aperçu",
+    "External / untracked": "Externe / non suivi",
     "Failed": "En échec",
     "Fetching session detail": "Récupération des détails de la session",
     "Files": "Fichiers",
@@ -722,6 +756,7 @@
     "Fix the rejected settings before saving.": "Corrigez les paramètres refusés avant d'enregistrer.",
     "Fix: %s": "Solution : %s",
     "Folder path": "Chemin du dossier",
+    "Forecast / Models": "Prévision / modèles",
     "Form waiting": "Formulaire en attente",
     "From %s / %s to %s / %s.": "De %s / %s vers %s / %s.",
     "Full detail": "Détail complet",
@@ -762,6 +797,7 @@
     },
     "Host: %s · left: %s.": "Hôte : %s · restant : %s.",
     "Host: %s. RAM left is unavailable until the capacity probe answers.": "Hôte : %s. La RAM restante n'est pas connue tant que la sonde de capacité n'a pas répondu.",
+    "Hour %s": "Heure %s",
     "How to set it up": "Comment le configurer",
     "I installed it myself": "Je l'ai installé moi-même",
     "I understand %s has uncommitted changes": "Je comprends que %s a des modifications non commitées",
@@ -784,6 +820,7 @@
     "In-progress Git operations will be aborted": "Les opérations Git en cours seront abandonnées",
     "Inactive": "Non active",
     "Inbox": "Réception",
+    "Include suspended sessions": "Inclure les sessions suspendues",
     "Incomplete": "Incomplète",
     "Info": "Infos",
     "Inherit configuration": "Hériter de la configuration",
@@ -806,6 +843,8 @@
     "Keyboard Shortcuts": "Raccourcis clavier",
     "Keyboard shortcuts": "Raccourcis clavier",
     "Keyboard shortcuts (%s)": "Raccourcis clavier (%s)",
+    "Last 24 hours": "Dernières 24 heures",
+    "Last 24h": "Dernières 24 h",
     "Launch": "Lancer",
     "Launch failed": "Échec du lancement",
     "Launch failures": "Échecs de lancement",
@@ -927,12 +966,14 @@
     "No project memory": "Sans mémoire de projet",
     "No prompts found.": "Aucun prompt trouvé.",
     "No provider returned for %s.": "Aucun fournisseur n'a été renvoyé pour %s.",
+    "No providers over 100%": "Aucun fournisseur au-delà de 100 %",
     "No recovery copy is saved; only the session history can be resumed.": "Aucune copie de récupération n'est enregistrée ; seul l'historique de la session pourra être repris.",
     "No review has run on this session.": "Aucune relecture n'a été effectuée sur cette session.",
     "No reviewers yet": "Aucun relecteur pour l'instant",
     "No session matches “%s”.": "Aucune session ne correspond à « %s ».",
     "No sessions are waiting for you.": "Aucune session ne vous attend.",
     "No sessions here yet": "Aucune session ici pour l'instant",
+    "No sessions match these filters.": "Aucune session ne correspond à ces filtres.",
     "No sessions yet": "Aucune session pour l'instant",
     "No sessions yet. Start one with New.": "Aucune session pour l'instant. Lancez-en une avec Nouvelle.",
     "No sub-agents or reviewers.": "Aucun sous-agent ni relecteur.",
@@ -984,9 +1025,14 @@
     "Oracle effort": "Effort de l'oracle",
     "Oracle model": "Modèle de l'oracle",
     "Oracle preference": "Préférence pour l'oracle",
+    "Oracles": "Oracles",
     "Orchestrators": "Orchestrateurs",
     "Other / Custom answer": "Autre / réponse personnalisée",
+    "Other subagents": "Autres sous-agents",
+    "Output": "Sortie",
+    "Over 100%:": "Au-delà de 100 % :",
     "Override container size": "Remplacer la taille du conteneur",
+    "Pace": "Rythme",
     "Parent conversation": "Conversation parente",
     "Parked": "En veille",
     "Paste": "Coller",
@@ -1009,6 +1055,7 @@
     "Previous move %s.": "Déplacement précédent : %s.",
     "Previous move %s: %s": "Déplacement précédent : %s : %s",
     "Previous session in the sidebar": "Session précédente dans la barre latérale",
+    "Primary agents": "Agents principaux",
     "Priority": "Priorité",
     "Priority views": "Vues de Priorité",
     "Priority, %d needs attention": {
@@ -1026,6 +1073,7 @@
     "Project, title, or message text": "Projet, titre ou texte de message",
     "Prompt history": "Historique des prompts",
     "Prompt history scope": "Portée de l'historique des prompts",
+    "Provider": "Fournisseur",
     "Provider unavailable · retrying in %s": "Fournisseur indisponible · nouvel essai dans %s",
     "Publication": "Publication",
     "Push": "Push",
@@ -1125,6 +1173,7 @@
     "Reviewers": "Relecteurs",
     "Reviewers (%d)": "Relecteurs (%d)",
     "Reviewing": "Relecture en cours",
+    "Role changes on timeline": "Changements de rôle sur la chronologie",
     "Routine": "Routine",
     "Run queued work after the destination is ready": "Exécuter le travail en file d'attente une fois la destination prête",
     "Run sessions on another computer you can SSH to": "Exécuter des sessions sur un autre ordinateur accessible en SSH",
@@ -1158,6 +1207,7 @@
     "Sending…": "Envoi…",
     "Services": "Services",
     "Session": "Session",
+    "Session / Model": "Session / modèle",
     "Session ID copied": "ID de session copié",
     "Session actions": "Actions de la session",
     "Session destroyed.": "Session détruite.",
@@ -1188,6 +1238,7 @@
     "Shell commands cannot carry attachments.": "Les commandes shell ne peuvent pas avoir de pièces jointes.",
     "Shells (%d)": "Shells (%d)",
     "Show All": "Tout afficher",
+    "Show all 24h": "Afficher les 24 h",
     "Show all files": "Afficher tous les fichiers",
     "Show changes": "Afficher les modifications",
     "Show form message": "Afficher le message du formulaire",
@@ -1239,6 +1290,7 @@
     "Stopping": "Arrêt",
     "Stopping…": "Arrêt…",
     "Storage": "Stockage",
+    "Straightforward": "Simples",
     "Straightforward effort": "Effort pour les tâches simples",
     "Straightforward model": "Modèle pour les tâches simples",
     "Streaming": "Réponse en cours",
@@ -1257,6 +1309,7 @@
     "Submit": "Envoyer",
     "Subtle effort": "Effort pour les tâches délicates",
     "Subtle model": "Modèle pour les tâches délicates",
+    "Subtle subagents": "Sous-agents délicats",
     "Suspend": "Suspendre",
     "Suspend preflight": "Vérification préalable de la suspension",
     "Suspend session": "Suspendre la session",
@@ -1278,6 +1331,7 @@
     "Sync index": "Synchroniser l'index",
     "Sync started.": "Synchronisation démarrée.",
     "System": "Système",
+    "Tank / Share": "Solde / part",
     "Target": "Cible",
     "Target image %s": "Image cible %s",
     "Target the session runs on": "Cible sur laquelle la session s'exécute",
@@ -1392,6 +1446,7 @@
     "Toggle sidebar (%s)": "Afficher ou masquer la barre latérale (%s)",
     "Toggle split view": "Activer ou désactiver la vue divisée",
     "Toggle terminal": "Afficher ou masquer le terminal",
+    "Tokens": "Tokens",
     "Too many incorrect codes. Wait a moment and try again.": "Trop de codes incorrects. Patientez un instant et réessayez.",
     "Tool": "Outil",
     "Tool %s": "Outil %s",
@@ -1403,6 +1458,7 @@
     "Tool permission request": "Demande d'autorisation d'outil",
     "Tool permission requested": "Autorisation d'outil demandée",
     "Tool running": "Outil en cours d'exécution",
+    "Total %s · %s · estimated API USD": "Total %s · %s · USD API estimés",
     "Tracked and untracked changes are copied into the container. Ignored files such as build output, .env, and node_modules are not.": "Les modifications suivies et non suivies sont copiées dans le conteneur. Les fichiers ignorés, comme les sorties de compilation, .env et node_modules, ne le sont pas.",
     "Tracked files (%d)": "Fichiers suivis (%d)",
     "Transcribing…": "Transcription…",
@@ -1411,10 +1467,12 @@
     "Try again": "Réessayer",
     "Type the command after “!”.": "Tapez la commande après « ! ».",
     "Unavailable: ": "Indisponible : ",
+    "Unclassified subagents": "Sous-agents non classés",
     "Uncommitted changes found": "Modifications non commitées détectées",
     "Unconfirmed": "Non confirmé",
     "Undo": "Annuler",
     "Unknown": "Inconnu",
+    "Unknown model": "Modèle inconnu",
     "Unlock Mjolnir": "Déverrouiller Mjolnir",
     "Unpublished commits and uncommitted local changes are excluded from the isolated workspace; only commits reachable from the published remote are used.": "Les commits non publiés et les modifications locales non commitées sont exclus de l'espace de travail isolé ; seuls les commits accessibles depuis le dépôt distant publié sont utilisés.",
     "Unpushed commits": "Commits sans push",
@@ -1446,6 +1504,7 @@
     "Waiting for the transcript…": "En attente de la transcription…",
     "Waiting for you": "Vous attendent",
     "Waiting for your input": "En attente de votre réponse",
+    "Weekly Pace": "Rythme hebdomadaire",
     "When not typing": "Hors saisie",
     "When the workspace can be retained, applying changed settings requires replacing the container. Otherwise the settings apply the next time a new environment is created.": "Lorsque l'espace de travail peut être conservé, appliquer les paramètres modifiés exige de remplacer le conteneur. Sinon, les paramètres s'appliquent à la prochaine création d'un environnement.",
     "When this session delegates work, its children appear here.": "Quand cette session délègue du travail, ses sessions enfants apparaissent ici.",
@@ -1480,6 +1539,9 @@
     "deleted": "supprimé",
     "destination default": "valeur par défaut de la destination",
     "detached": "détachée",
+    "dry in %dd %dh": "à sec dans %dj %dh",
+    "dry in %dh %dm": "à sec dans %dh %dmin",
+    "dry now": "à sec maintenant",
     "exit %d": "code de sortie %d",
     "exit status %d": "code de sortie %d",
     "failed": "a échoué",
@@ -1489,8 +1551,11 @@
     "new file": "nouveau fichier",
     "not loaded": "non chargé",
     "now": "maintenant",
+    "on pace · safe": "dans le rythme · sûr",
+    "over pace": "au-dessus du rythme",
     "p50 %s · avg %s": "p50 %s · moy. %s",
     "parent": "principale",
+    "payg": "usage",
     "plan mode": "mode plan",
     "reconnecting…": "reconnexion…",
     "relative keep path to skip": "chemin relatif de .mj/keep à ignorer",
@@ -1498,12 +1563,15 @@
     "review running": "relecture en cours",
     "reviewer": "relecteur",
     "since %s": "depuis %s",
+    "slack · ~%d%% unused": "marge · ~%d %% inutilisés",
     "started %s": "démarrée %s",
     "stash %s (%s)": "stash %s (%s)",
     "stopped by %s": "arrêté par %s",
     "sub-agent": "sous-agent",
     "the clipboard is not available in this browser context": "le presse-papiers n'est pas disponible dans ce contexte du navigateur",
     "this computer": "cet ordinateur",
+    "thought: %s": "réflexion : %s",
+    "tight · safe 7d": "serré · sûr 7 j",
     "tool": "outil",
     "trimmed": "tronqué",
     "truncated": "tronqué",
@@ -1512,6 +1580,7 @@
     "unknown time": "heure inconnue",
     "untracked": "non suivi",
     "upgrading…": "mise à niveau…",
+    "usage-billed": "facturé à l'usage",
     "verdict": "verdict",
     "working tree": "arbre de travail",
     "· chat %s": "· discussion %s",
