@@ -1232,7 +1232,7 @@ env:
   MBX_REMOTE_NAMESPACE: ${{ github.repository }}
 ```
 
-Consulte [Cache de compilação compartilhado no Nitro](/pt-br/project-environments/#shared-build-cache-on-nitro)
+Consulte [Cache de compilação compartilhado no Nitro](/pt-br/project-environments/#cache-de-compilação-compartilhado-no-nitro)
 para a configuração do job e da confiança do IAM.
 
 ## Ambientes de execução `[targets.<id>]`
@@ -1539,7 +1539,7 @@ acompanham. Defina-as no ambiente que inicia o daemon e depois execute
 | `MJ_WORKER_SHA256` | Digest hexadecimal de 64 caracteres obrigatório para `MJ_WORKER_URL`. |
 | `MJ_VOICE_WORKER` | Caminho do helper local de ditado. |
 | `MJ_INSTANCE` | Nome da instância; mesmo efeito que `--instance`. |
-| `MJ_SSH_CONTROL_MASTER` | Defina como `0` para desativar o compartilhamento de conexões SSH (ControlMaster) para diagnóstico. O Mjolnir descobre quantas sessões cada conexão compartilhada transporta pela recusa do servidor e não tem configuração para isso; consulte o [guia de SSH](/pt-br/ssh/#sharing-connections-per-host). |
+| `MJ_SSH_CONTROL_MASTER` | Defina como `0` para desativar o compartilhamento de conexões SSH (ControlMaster) para diagnóstico. O Mjolnir descobre quantas sessões cada conexão compartilhada transporta pela recusa do servidor e não tem configuração para isso; consulte o [guia de SSH](/pt-br/ssh/#compartilhar-conexões-por-host). |
 | `MJ_DEV_RESTART_STALE_DAEMON` | Quando definida com qualquer valor, um cliente reinicia um daemon em execução cujo executável foi substituído, ou cujos workers de desenvolvimento mudaram, desde que ele iniciou, a menos que o build do daemon seja mais novo que o do cliente. Para cópias de trabalho de desenvolvimento. |
 | `MJ_TURN_STALL_TIMEOUT_MS` | Milissegundos de silêncio do harness, sem nenhuma chamada de ferramenta aberta, depois dos quais o worker encerra o turno com o motivo `harness_inactive`. Desativado, a menos que definido com um valor positivo. |
 | `MJ_TURN_TOOL_STALL_TIMEOUT_MS` | Milissegundos que uma chamada de ferramenta pode durar antes que o worker encerre o turno da mesma forma. Desativado, a menos que definido com um valor positivo. |
