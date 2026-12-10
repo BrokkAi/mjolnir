@@ -7,7 +7,7 @@ sourceHash: "16e33c9e7aa4"
 Un entorno de ejecución es una plantilla de ejecución con nombre en
 `[targets.<id>]`, y nombra la máquina en la que se ejecuta, definida en
 `[machines.<id>]`. Una sesión combina un [perfil](/es/profiles/), un destino y
-un [bundle](/es/workspaces-bundles/#bundles-define-managed-projects) configurado
+un [bundle](/es/workspaces-bundles/#los-bundles-definen-proyectos-gestionados) configurado
 o un directorio de proyecto existente. El destino decide dónde se ejecuta el
 trabajo, qué aislamiento contiene las acciones sin restricciones del agente,
 cómo se crea el espacio de trabajo y qué se elimina tras una detención
@@ -174,7 +174,7 @@ revisión con el sandbox activado.
 Codex, Claude Code, Grok Build, Muse Code y Antigravity llevan su propio
 guardián a los destinos sin aislamiento. El guardián de Claude Code es su modo
 Auto, salvo que el perfil establezca
-[`claude_permission_mode`](/es/profiles/#choose-claudes-permission-mode)
+[`claude_permission_mode`](/es/profiles/#elegir-el-modo-de-permisos-de-claude)
 en Accept edits o Manual. Kimi Code pregunta antes de usar herramientas según
 sus reglas de permisos, OpenCode pregunta antes de cada llamada a herramienta
 que pueda llegar fuera del espacio de trabajo (un hook que agrega Mjolnir; el

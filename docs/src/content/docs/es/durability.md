@@ -60,7 +60,7 @@ de bundles en vivo esperan hasta que el objetivo se pausa o termina. Los workers
 antiguos que no pueden informar del estado del objetivo no se reemplazan automáticamente.
 
 Tras un reinicio de recuperación inevitable, Mjolnir observa cualquier continuación nativa
-y reanuda un objetivo activo en reposo sin restablecer su presupuesto ni su uso.
+y reanuda un objetivo activo que haya quedado sin actividad sin restablecer su presupuesto ni su uso.
 Los objetivos pausados, bloqueados, limitados, completados y borrados siguen inactivos.
 
 Un **Reiniciar** o **Reanudar** explícito pausa un objetivo activo antes de abrir la
@@ -165,7 +165,7 @@ configuración anterior.
 Se siguen aplicando las mismas reglas de compatibilidad de destino y perfil que usa la reanudación.
 
 La confirmación del traslado enumera los prompts en cola y los comandos de configuración. Descartar
-es la opción predeterminada y deja el destino en reposo. Si eliges Iniciar, el
+es la opción predeterminada y deja el destino inactivo. Si eliges Iniciar, el
 daemon espera a que el destino esté listo y verificado antes de admitir en orden los
 comandos conservados. Un prompt activo interrumpido nunca se vuelve a reproducir.
 
@@ -250,7 +250,7 @@ mj recover adopt --session <session-id> --target <target-id>
 ```
 
 Si el almacén del daemon se perdió y el worker ya no conserva su diario
-desde el principio, la adopción espera a un momento de reposo y recupera el estado
+desde el principio, la adopción espera a un momento sin actividad y recupera el estado
 operativo actual del worker en ese punto. Se omite toda la transcripción hasta ese corte
 de recuperación, incluidos los eventos no confirmados que aún se puedan leer en el worker.
 La transcripción recuperada muestra «Historial anterior a la recuperación no disponible.». La adopción
@@ -265,7 +265,7 @@ Los recursos más antiguos sin metadatos de propiedad actuales pueden requerir a
 recurso puede contener trabajo que no está en un archivo de recuperación. Consulta el flujo
 de recuperación en [Solución de problemas](/es/troubleshooting/).
 
-## Las actualizaciones esperan a que el worker esté en reposo
+## Las actualizaciones esperan a que el worker esté sin actividad
 
 Al iniciarse, el daemon captura los binarios de worker disponibles. Usa esas
 mismas compilaciones para las sesiones nuevas, la recuperación y las actualizaciones hasta que se reinicia; recompilar
@@ -274,12 +274,12 @@ el daemon para adoptar las compilaciones de worker recién instaladas.
 
 El daemon compara cada worker conectado con su compilación capturada. Un worker
 obsoleto se reemplaza en el mismo lugar
-solo en un momento de reposo: sin prompt activo, turno autónomo del harness, prompt
+solo en un momento sin actividad: sin prompt activo, turno autónomo del harness, prompt
 en cola, herramienta en primer plano, shell del usuario, terminal del agente, comando en segundo plano ni
 barrera de punto de control.
 
-Reemplazar un worker también termina su puente ACP, así que una sesión que nunca llega a estar
-en reposo conserva su worker actual en lugar de sacrificar trabajo activo. Las actualizaciones
+Reemplazar un worker también termina su puente ACP, así que una sesión que nunca llega a quedarse
+sin actividad conserva su worker actual en lugar de sacrificar trabajo activo. Las actualizaciones
 fallidas se reintentan con una espera progresiva acotada. La siguiente reanudación de una sesión detenida siempre
 aprovisiona un destino nuevo e instala el worker capturado por el daemon.
 
