@@ -165,7 +165,7 @@ Live tests use only the isolated instance and scratch directories under `%TEMP%`
 
 ## Artifacts and Notes
 
-- Windows raw launch cleanup: PowerShell resolves the checkout and Git common directory, removes the session's `launch`, then removes the session directory only when empty.
+- Windows raw launch cleanup: PowerShell resolves Git common directory on the target and uses verbatim Windows paths and .NET to remove the session launch record; a 270-character record path passed the native scratch check.
 
 - Native minastirith: `TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles`, `TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging`, `TestLiveSyncSqlitePageDeltaReconstructsALiveWalSnapshot`, and `TestLiveSyncLargeAppendReadsOnlyTailAndNewBytes` passed.
 

@@ -537,3 +537,8 @@ func HostPathSingleNormal(path string) (string, bool) {
 	}
 	return components[0].text, true
 }
+
+// WindowsVerbatimPathPowerShell defines V, which converts an absolute Windows
+// path on the target to its extended-length spelling. The target, not the
+// controller, resolves the user's home and Git's common directory.
+const WindowsVerbatimPathPowerShell = `function V($p) { $p=$p.Replace('/','\'); if ($p.StartsWith('\\?\')) { return $p }; if ($p.StartsWith('\\')) { return ('\\?\UNC\' + $p.Substring(2)) }; return ('\\?\' + $p) }; `

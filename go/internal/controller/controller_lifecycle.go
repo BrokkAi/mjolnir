@@ -4265,13 +4265,13 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 			if err != nil {
 				return err
 			}
-			script := "$dir=" + dir + "; if (-not [IO.Path]::IsPathRooted($dir)) { $dir=Join-Path $env:USERPROFILE $dir }; " +
-				"if (-not (Test-Path -LiteralPath $dir -PathType Container)) { exit 0 }; " +
-				"$common = & git -C $dir rev-parse --git-common-dir 2>$null; if ($LASTEXITCODE -ne 0) { exit 0 }; " +
-				"if (-not [IO.Path]::IsPathRooted($common)) { $common=Join-Path $dir $common }; " +
-				"$record=Join-Path (Join-Path $common 'mj/sessions') " + id + "; " +
-				"$launch=Join-Path $record 'launch'; if (Test-Path -LiteralPath $launch) { Remove-Item -LiteralPath $launch -Force -ErrorAction Stop }; " +
-				"if ((Test-Path -LiteralPath $record) -and -not (Get-ChildItem -LiteralPath $record -Force)) { [IO.Directory]::Delete($record) }"
+			script := core.WindowsVerbatimPathPowerShell + "$dir=" + dir + "; if (-not [IO.Path]::IsPathRooted($dir)) { $dir=[IO.Path]::Combine($env:USERPROFILE,$dir) }; " +
+				"if (-not [IO.Directory]::Exists((V $dir))) { exit 0 }; " +
+				"$common = & git -C $dir rev-parse --git-common-dir; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; " +
+				"if (-not [IO.Path]::IsPathRooted($common)) { $common=[IO.Path]::Combine($dir,$common) }; $common=V $common; " +
+				"$record=[IO.Path]::Combine($common,'mj\\sessions'," + id + "); " +
+				"[IO.File]::Delete([IO.Path]::Combine($record,'launch')); " +
+				"if ([IO.Directory]::Exists($record) -and [IO.Directory]::GetFileSystemEntries($record).Length -eq 0) { [IO.Directory]::Delete($record) }"
 			spec := core.SSHWindowsPowershellCommand(core.SshTrafficClassControl, &ssh, script, nil)
 			output, err := executor.Execute(&spec)
 			if err != nil {
