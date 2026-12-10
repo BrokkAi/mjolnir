@@ -173,7 +173,7 @@ the session; an already running worker does not continuously reread shell
 startup files. Bare sessions on this machine and SSH do not launch an
 ambient harness from this path: they use the exact Mjolnir-managed version,
 Node-based harnesses reuse compatible Node.js from the host. DSH manages
-`@brokkai/dsh-acp@0.8.2` in its harness cache and needs Node.js 24.9 or newer;
+`@brokkai/dsh-acp@0.8.4` in its harness cache and needs Node.js 24.9 or newer;
 Mjolnir supplies managed Node.js 24.22.1 when needed. A compatible `dsh-acp`
 already on `PATH` may be reused. Kimi, Grok, Muse, and OpenCode likewise
 download and verify their pinned artifacts without requiring `curl`, `tar`, or
