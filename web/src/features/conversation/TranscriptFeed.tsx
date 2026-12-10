@@ -255,10 +255,24 @@ function TranscriptFeedContent({
     prevPlacementRef.current = { sessionId, key: placementKey };
     const target = restoreFocusRef.current;
     restoreFocusRef.current = null;
-    if (target && target.isConnected && document.activeElement !== target) {
+    if (!target || !target.isConnected) return;
+    // If anchoring moved the focused control outside the scroller's viewport,
+    // bring it back into view through the scroll engine (never scrollIntoView).
+    const scroller = scroll.scrollerRef.current;
+    if (scroller) {
+      const targetRect = target.getBoundingClientRect();
+      const scrollerRect = scroller.getBoundingClientRect();
+      if (
+        scrollerRect.height > 0 &&
+        (targetRect.bottom <= scrollerRect.top || targetRect.top >= scrollerRect.bottom)
+      ) {
+        scroll.scrollToElement(target);
+      }
+    }
+    if (document.activeElement !== target) {
       target.focus({ preventScroll: true });
     }
-  }, [sessionId, placementKey]);
+  }, [sessionId, placementKey, scroll.scrollerRef, scroll.scrollToElement]);
 
   // Relative ages stay fresh only while a card is on screen.
   const [now, setNow] = useState(() => Date.now());

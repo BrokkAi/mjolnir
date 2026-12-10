@@ -228,6 +228,37 @@ describe('inline Decision Cards', () => {
     expect(document.activeElement).toBe(input);
   });
 
+  it('scrolls the focused Quick Reply back into view when late anchoring moves the card off screen', () => {
+    seed([entry(1), entry(3)], [card]);
+    render(<ConversationView sessionId="s1" />);
+    const scroller = screen.getByTestId('conversation-scroll');
+    const input = screen.getByLabelText('Quick Reply');
+    input.focus();
+    scroller.scrollTop = 900;
+    scroller.getBoundingClientRect = () => ({ top: 0, bottom: 500, height: 500 }) as DOMRect;
+    // Simulate late anchoring pushing the focused input above the viewport.
+    input.getBoundingClientRect = () => ({ top: -384, bottom: -344, height: 40 }) as DOMRect;
+
+    act(() => {
+      const nextEntries = [entry(1), proposeRow(2, 'd1'), entry(3)];
+      useTranscriptStore.setState(state => ({
+        ...state,
+        entries: {
+          ...state.entries,
+          s1: {
+            ...state.entries.s1,
+            latestSeq: 3,
+            orderedIds: nextEntries.map(e => `ordinal:${e.id}`),
+            entriesById: Object.fromEntries(nextEntries.map(e => [`ordinal:${e.id}`, e])),
+          },
+        },
+      }));
+    });
+
+    expect(scroller.scrollTop).toBe(500);
+    expect(document.activeElement).toBe(input);
+  });
+
   it('releases follow before a Context Q&A answer opens', () => {
     seed([entry(1)], [card]);
     render(<ConversationView sessionId="s1" />);
