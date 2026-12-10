@@ -610,6 +610,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var resolveSuspendBlockers workerCommandResolveSuspendBlockers
 	var suspendPreflight workerCommandSuspendPreflight
 	var restoreCheckpoint workerCommandRestoreCheckpoint
+	var removeRawLaunch workerCommandRemoveRawLaunchRecord
 	var discardQueued workerCommandDiscardQueuedPrompts
 	var installResource workerCommandInstallResource
 	var utilMcp workerCommandUtilMcp
@@ -713,6 +714,11 @@ func newCliCommand(parsed *cli) *cobra.Command {
 			nil, func() workerCommand { return workerCommandCaptureCheckpoint{} }),
 		leaf("pack-checkpoint", "Package a sealed checkpoint after ACP dispatch has resumed", true,
 			nil, func() workerCommand { return workerCommandPackCheckpoint{} }),
+		leaf("remove-raw-launch-record", "Remove an attached checkout's launch baseline", true,
+			func(flags *pflag.FlagSet) {
+				path(flags, &removeRawLaunch.checkout, "checkout", "")
+				text(flags, &removeRawLaunch.sessionID, "session_id", "")
+			}, func() workerCommand { return removeRawLaunch }),
 		leaf("restore-checkpoint", "Restore a verified archive into a freshly cloned target", false,
 			func(flags *pflag.FlagSet) {
 				path(flags, &restoreCheckpoint.spec, "spec", "")

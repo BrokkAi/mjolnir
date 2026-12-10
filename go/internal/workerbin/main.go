@@ -251,6 +251,9 @@ type workerCommandPackCheckpoint struct{}
 
 // workerCommandRestoreCheckpoint restores a verified archive into a freshly
 // cloned target.
+type workerCommandRemoveRawLaunchRecord struct{ checkout, sessionID string }
+
+// workerCommandRestoreCheckpoint restores a verified archive into a freshly cloned target.
 type workerCommandRestoreCheckpoint struct {
 	spec string
 	// missingParent restores only missing parent state; it never modifies
@@ -457,6 +460,7 @@ func (workerCommandSuspendPreflight) isWorkerCommand()       {}
 func (workerCommandCaptureCheckpoint) isWorkerCommand()      {}
 func (workerCommandPackCheckpoint) isWorkerCommand()         {}
 func (workerCommandRestoreCheckpoint) isWorkerCommand()      {}
+func (workerCommandRemoveRawLaunchRecord) isWorkerCommand()  {}
 func (workerCommandDiscardQueuedPrompts) isWorkerCommand()   {}
 func (workerCommandInstallResource) isWorkerCommand()        {}
 func (workerCommandUtilMcp) isWorkerCommand()                {}
@@ -955,6 +959,8 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			return err
 		}
 		return printJSONLine(packed)
+	case workerCommandRemoveRawLaunchRecord:
+		return worker.RemoveRawLaunchRecord(command.checkout, command.sessionID)
 	case workerCommandRestoreCheckpoint:
 		switch {
 		case command.missingParent:

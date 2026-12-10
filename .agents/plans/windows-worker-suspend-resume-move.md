@@ -15,11 +15,13 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/4f6d9df8b86e711e8d817cf586085b72/recon.md`, not checked in); cross-OS follow-up filed as #1957; plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/27342692a3c8d865007f67dad37256ce/findings.md` of that session's clone) and reconnaissance of #1791 (`.mj/agents/a22b64e458b0ee714ce7ec4d80a97315/recon.md`). Move and recovery split out.
 - [x] (2026-12-11) Milestone 1: capture and real-worker live-sync tests ported and passed natively on Windows; SQLite and large-append tests passed.
-- [ ] Milestone 2: checkpoint export refusal removed and raw launch baseline enabled, with Windows cleanup. Live mirror and delta checks remain pending managed-harness Milestone 2 on `master`. Suspend preflight remains guarded until Milestone 3.
+- [ ] Milestone 2: Go worker cleanup and its native tests implemented; host-store pin and native destroy check pending the upgrade track. Checkpoint export refusal removed and raw launch baseline enabled, with Windows cleanup. Live mirror and delta checks remain pending managed-harness Milestone 2 on `master`. Suspend preflight remains guarded until Milestone 3.
 - [ ] Milestone 3: live checks pending managed-harness Milestone 2; suspend and in-place resume on the same Windows target, keeping the user's checkout; native harness state checked against real Claude Code and Codex; daemon-restart and failed-launch-retry cases; cross-OS refusal reworded; crossed Claude-to-Codex resume and Windows Move refusal tests pending.
 
 
 ## Surprises & Discoveries
+
+- Observation: `checkpoint.RemoveLaunchRecord` already reads Git output as bytes, validates the session ID and reports file removal errors, while tolerating failure to remove the empty session directory. A wrapper treats only a failed Git probe as a successful no-op, matching the POSIX cleanup's treatment of all `rev-parse` failures.
 
 - Observation: the launch record captures initial refs, stash and worktrees. Without it, raw capture includes all local refs and stashes; Windows needs the same baseline as POSIX. Removal happens after worker teardown, so the Windows cleanup uses PowerShell and Git because a worker executable is not guaranteed to remain.
 
@@ -32,6 +34,9 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 
 ## Decision Log
+
+- Decision: run raw launch record cleanup in Go with the current daemon build from the host worker store, pinned for the operation. Publish and link a temporary pin before invoking the worker and remove it on every exit. This replaces the PowerShell script after three non-clean reviews exposed Windows path, error, and encoding fragility.
+  Date/Author: 2026-12-10, user after Milestone 2 review check-in.
 
 - Decision: refuse all Move operations with a Windows endpoint, including same-target and Windows-to-Windows, before state changes; explain that same-target suspend/resume is supported. Move still uses POSIX commands.
   Date/Author: 2026-12-11, parent after advisor review.
