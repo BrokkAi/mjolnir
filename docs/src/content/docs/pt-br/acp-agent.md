@@ -60,7 +60,7 @@ mj acp --workspace town --profile codex-work --target builder --bundle product \
 bundle; os outros repositórios usam os padrões deles. Omitir `--branch` deixa o
 HEAD destacado. `--base <revision>` define uma base de diff diferente; o padrão
 é `--at`. Sem `--at`, `--branch` indica uma branch existente para fazer
-checkout. Consulte o [contrato de criação de sessão](/pt-br/api-reference/#create-a-session)
+checkout. Consulte o [contrato de criação de sessão](/pt-br/api-reference/#criar-uma-sessão)
 para a semântica de falha, de nova tentativa e de recibo. O `session/new`
 espera a preparação e informa uma falha antes que um prompt possa ser
 executado. O ID de sessão retornado em caso de sucesso é o ID de sessão do
