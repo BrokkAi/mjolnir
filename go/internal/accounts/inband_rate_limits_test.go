@@ -297,3 +297,97 @@ func TestInBandRateLimitsLogsAcceptedObservations(t *testing.T) {
 		t.Fatalf("rejected readings emitted logs: %v", records)
 	}
 }
+
+func TestInBandRateLimitsComparisonRequiresCurrentQuotaPeriod(t *testing.T) {
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	const baseResetSeconds int64 = 1_765_000_600
+	duration, seconds := int64(300), int64(300*60)
+	remaining, utilization := uint8(50), .2
+	polled := func(reset int64) []wiretypes.QuotaWindow {
+		return []wiretypes.QuotaWindow{{
+			DurationSeconds: &seconds, RemainingPercent: &remaining, ResetsAtEpochSeconds: &reset,
+		}}
+	}
+	tracker := InBandRateLimits{}
+	tracker.Publish(map[string][]wiretypes.QuotaWindow{
+		"different-period":       polled(baseResetSeconds),
+		"expired-poll":           polled(baseResetSeconds),
+		"ambiguous-expired-poll": append(polled(baseResetSeconds), polled(baseResetSeconds+1000)...),
+		"same-period":            polled(baseResetSeconds),
+	}, nil)
+	reading := func(atMs int64, resetMs *int64) core.InBandRateLimitReading {
+		return core.InBandRateLimitReading{
+			Provider: core.HarnessKindClaude, ObservedAtMs: atMs,
+			Windows: []core.InBandRateLimitWindow{{
+				Key: "five_hour", DurationMins: &duration,
+				Utilization: &utilization, ResetsAtMs: resetMs,
+			}},
+		}
+	}
+	newPeriodReset := (baseResetSeconds + 100) * 1000
+	if !tracker.Record("different-period", reading((baseResetSeconds-100)*1000, &newPeriodReset)) {
+		t.Fatal("new-period reading was rejected")
+	}
+	if !tracker.Record("expired-poll", reading(baseResetSeconds*1000+1, nil)) {
+		t.Fatal("reading after the poll reset was rejected")
+	}
+	if !tracker.Record("ambiguous-expired-poll", reading(baseResetSeconds*1000+1, nil)) {
+		t.Fatal("ambiguous reading was rejected")
+	}
+	samePeriodReset := baseResetSeconds * 1000
+	if !tracker.Record("same-period", reading((baseResetSeconds-100)*1000, &samePeriodReset)) {
+		t.Fatal("same-period reading was rejected")
+	}
+
+	for _, profile := range []string{"different-period", "expired-poll", "ambiguous-expired-poll"} {
+		observation, ok := tracker.Observation(profile)
+		if !ok {
+			t.Fatalf("missing observation for %s", profile)
+		}
+		window := observation.Windows["five_hour"]
+		if window.PolledUtilization != nil || window.Delta != nil {
+			t.Errorf("%s comparison crossed a reset: %+v", profile, window)
+		}
+	}
+	observation, ok := tracker.Observation("same-period")
+	if !ok {
+		t.Fatal("missing same-period observation")
+	}
+	window := observation.Windows["five_hour"]
+	if window.PolledUtilization == nil || window.Delta == nil {
+		t.Fatalf("same-period comparison missing: %+v", window)
+	}
+
+	records := make(map[string]map[string]any)
+	scanner := bufio.NewScanner(bytes.NewReader(output.Bytes()))
+	for scanner.Scan() {
+		var record map[string]any
+		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
+			t.Fatal(err)
+		}
+		if record["msg"] != "observed in-band rate limit" {
+			t.Fatalf("unexpected message: %v", record["msg"])
+		}
+		records[record["profile_id"].(string)] = record
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for _, profile := range []string{"different-period", "expired-poll", "ambiguous-expired-poll"} {
+		record, ok := records[profile]
+		if !ok {
+			t.Errorf("missing log for %s", profile)
+			continue
+		}
+		if _, ok := record["delta"]; ok {
+			t.Errorf("%s log has cross-period delta: %v", profile, record["delta"])
+		}
+	}
+	if record := records["same-period"]; record["delta"] == nil || record["polled_utilization"] == nil {
+		t.Errorf("same-period log lacks comparison: %v", record)
+	}
+}

@@ -143,7 +143,7 @@ func (t *InBandRateLimits) Record(profileID string, reading core.InBandRateLimit
 			continue
 		}
 		entry := InBandRateLimitWindowObservation{Window: cloneInBandWindow(w), Provider: reading.Provider, ObservedAtMs: reading.ObservedAtMs}
-		if polledUsed, ok := inBandPolledUsed(w, reading.Windows, t.polled[profileID]); ok {
+		if polledUsed, ok := inBandPolledUsed(w, reading.Windows, reading.ObservedAtMs, t.polled[profileID]); ok {
 			delta := *w.Utilization - polledUsed
 			entry.PolledUtilization = &polledUsed
 			entry.Delta = &delta
@@ -226,7 +226,7 @@ func inBandRateLimitLogAttrs(profileID string, entry InBandRateLimitWindowObserv
 // same allowance as window, if exactly one does. When two windows of the
 // reading or two polled windows fit the same allowance, the pairing is
 // ambiguous and there is no comparison.
-func inBandPolledUsed(window core.InBandRateLimitWindow, reading []core.InBandRateLimitWindow, polled []wiretypes.QuotaWindow) (float64, bool) {
+func inBandPolledUsed(window core.InBandRateLimitWindow, reading []core.InBandRateLimitWindow, observedAtMs int64, polled []wiretypes.QuotaWindow) (float64, bool) {
 	if window.Utilization == nil || window.DurationMins == nil {
 		return 0, false
 	}
@@ -252,6 +252,22 @@ func inBandPolledUsed(window core.InBandRateLimitWindow, reading []core.InBandRa
 	}
 	if match == nil {
 		return 0, false
+	}
+	if match.ResetsAtEpochSeconds != nil {
+		polledResetSeconds := *match.ResetsAtEpochSeconds
+		// In-band resets are normalized to epoch milliseconds, while polled
+		// quota resets are epoch seconds. Compare at the wire's second
+		// precision: a 120-second coalescing tolerance is for cache jitter,
+		// not evidence that two readings describe the same quota period.
+		if window.ResetsAtMs != nil && *window.ResetsAtMs/1000 != polledResetSeconds {
+			return 0, false
+		}
+		// The poll belongs to an already-ended period even when the in-band
+		// provider omitted its reset timestamp. Division preserves the exact
+		// second boundary without multiplying the wire timestamp by 1000.
+		if observedAtMs/1000 >= polledResetSeconds {
+			return 0, false
+		}
 	}
 	remaining, ok := match.RemainingPct()
 	if !ok {
