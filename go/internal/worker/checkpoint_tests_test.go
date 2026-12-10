@@ -342,11 +342,20 @@ func TestAcceptedMailCrossesACheckpointIntoTheRestoredRelayExactlyOnce(t *testin
 	if _, count := drainMailboxForTest(t, source, "finish-drain"); count != 1 {
 		t.Fatalf("finish drain = %d", count)
 	}
-	retired := source.Handle(relayRequest("retire-finish", core.RelayRequestRetireFinishedKeys{EventKeys: []string{finishKey}}))
+	retired := source.Handle(relayRequest("retire-finish", core.RelayRequestRetireFinishedKeys{Pins: []core.FinishedKeyPin{{EventKey: finishKey, PinID: source.snapshot.FinishedKeyPins[finishKey]}}}))
 	if ok, valid := retired.Body.(core.RelayResponseBodyOk); !valid {
 		t.Fatalf("retire finish: %#v", retired.Body)
 	} else if _, valid := ok.Payload.(core.RelayResponsePayloadFinishedKeysRetired); !valid {
 		t.Fatalf("retire finish response: %#v", ok.Payload)
+	}
+	pinnedFinish := core.SubagentReportKey("parent", "pinned-checkpoint-child", nil)
+	submitRelay(source, "deliver-pinned-finish", deliver(checkpointTestsParentMail(pinnedFinish, false)))
+	if _, count := drainMailboxForTest(t, source, "pinned-finish-drain"); count != 1 {
+		t.Fatalf("pinned finish drain = %d", count)
+	}
+	pinAtCut := source.snapshot.FinishedKeyPins[pinnedFinish]
+	if pinAtCut == "" {
+		t.Fatal("missing finish pin before checkpoint")
 	}
 	submitRelay(source, "deliver-first", deliver(checkpointTestsParentMail("first", false)))
 	submitRelay(source, "deliver-second", deliver(checkpointTestsParentMail("second", false)))
@@ -375,6 +384,9 @@ func TestAcceptedMailCrossesACheckpointIntoTheRestoredRelayExactlyOnce(t *testin
 		t.Fatalf("the relay refused to report its mail at the ready cut: %s", response)
 	}
 	mailbox := payload.Data.Mailbox
+	if mailbox.FinishedKeyPins[pinnedFinish] != pinAtCut {
+		t.Fatal("checkpoint mailbox lost pin")
+	}
 	if !reflect.DeepEqual(mailbox.ReleasedFinishedKeys, []string{finishKey}) {
 		t.Fatalf("released at cut = %v", mailbox.ReleasedFinishedKeys)
 	}
@@ -553,7 +565,10 @@ func TestAcceptedMailCrossesACheckpointIntoTheRestoredRelayExactlyOnce(t *testin
 	// A producer's retry of a message under any command ID is acknowledged
 	// without a second copy, whether it is pending or was delivered.
 	restored := restore("restored", checkpoint.QueueRestorePolicyRestore)
-	if slices.Contains(restored.OperationalState().PinnedFinishedKeys, finishKey) {
+	if restored.snapshot.FinishedKeyPins[pinnedFinish] != pinAtCut {
+		t.Fatal("restored worker lost pin identity")
+	}
+	if slices.ContainsFunc(restored.OperationalState().PinnedFinishedKeys, func(pin core.FinishedKeyPin) bool { return pin.EventKey == finishKey }) {
 		t.Fatal("released finish was pinned after archive restore")
 	}
 	submitRelay(restored, "retry-finish", deliver(finish))
@@ -576,7 +591,7 @@ func TestAcceptedMailCrossesACheckpointIntoTheRestoredRelayExactlyOnce(t *testin
 	_, err = checkpoint.ExportCheckpoint(&spec)
 	checkpointTestsMust(t, err)
 	legacy := restore("legacy", checkpoint.QueueRestorePolicyRestore)
-	if !slices.Contains(legacy.OperationalState().PinnedFinishedKeys, finishKey) {
+	if !slices.ContainsFunc(legacy.OperationalState().PinnedFinishedKeys, func(pin core.FinishedKeyPin) bool { return pin.EventKey == finishKey }) {
 		t.Fatal("legacy delivered finish was not pinned")
 	}
 	submitRelay(legacy, "legacy-retry-finish", deliver(finish))

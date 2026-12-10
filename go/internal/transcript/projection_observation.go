@@ -503,6 +503,7 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			pushSystemWithID(mutation, event, stableID, observation.Message)
 		}
 	case core.RelayObservationMailboxEventsDelivered:
+		mutation.FinishedKeyPins = append(mutation.FinishedKeyPins, observation.FinishedKeyPins...)
 		for i := range observation.Events {
 			acceptMailboxEvent(mutation, &observation.Events[i], event.Ordinal)
 		}
@@ -575,6 +576,7 @@ func projectCommandQueued(
 	mutation *core.MaterializedSessionMutation,
 ) error {
 	commandID := observation.CommandID
+	mutation.FinishedKeyPins = append(mutation.FinishedKeyPins, observation.FinishedKeyPins...)
 	switch command := observation.Command.(type) {
 	case core.RelayCommandInstallPromptContext:
 		if state, ok := ParseHandoff(command.Text); ok {

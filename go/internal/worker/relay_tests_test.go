@@ -9766,7 +9766,11 @@ func TestDeliveredMailboxFinishedKeysPeerRetryAndRetirement(t *testing.T) {
 	}
 	retire := func(keys ...string) {
 		t.Helper()
-		response := relay.Handle(relayRequest("retire", core.RelayRequestRetireFinishedKeys{EventKeys: keys}))
+		var pins []core.FinishedKeyPin
+		for _, k := range keys {
+			pins = append(pins, core.FinishedKeyPin{EventKey: k, PinID: relay.snapshot.FinishedKeyPins[k]})
+		}
+		response := relay.Handle(relayRequest("retire", core.RelayRequestRetireFinishedKeys{Pins: pins}))
 		ok, valid := response.Body.(core.RelayResponseBodyOk)
 		if !valid {
 			t.Fatalf("retire: %#v", response.Body)
@@ -9784,7 +9788,7 @@ func TestDeliveredMailboxFinishedKeysPeerRetryAndRetirement(t *testing.T) {
 		if _, count := drainMailboxForTest(t, relay, "initial-"+k); count != 1 {
 			t.Fatalf("initial delivery %s: %d", k, count)
 		}
-		if !slices.Contains(relay.OperationalState().PinnedFinishedKeys, k) {
+		if !slices.ContainsFunc(relay.OperationalState().PinnedFinishedKeys, func(pin core.FinishedKeyPin) bool { return pin.EventKey == k }) {
 			t.Fatalf("%s not pinned", k)
 		}
 	}
@@ -9795,7 +9799,7 @@ func TestDeliveredMailboxFinishedKeysPeerRetryAndRetirement(t *testing.T) {
 	if state.CheckpointReady == nil || *state.CheckpointReady != cut {
 		t.Fatalf("ready cursor changed: %#v", state.CheckpointReady)
 	}
-	if !slices.Contains(state.PinnedFinishedKeys, key) {
+	if !slices.ContainsFunc(state.PinnedFinishedKeys, func(pin core.FinishedKeyPin) bool { return pin.EventKey == key }) {
 		t.Fatal("retirement released a key during the checkpoint cut")
 	}
 	response := relay.Handle(relayRequest("read-finish-at-cut", core.RelayRequestReadCheckpointMailbox{
@@ -9814,7 +9818,7 @@ func TestDeliveredMailboxFinishedKeysPeerRetryAndRetirement(t *testing.T) {
 	if relay.LatestOrdinal() <= before {
 		t.Fatal("release was not journaled")
 	}
-	if slices.Contains(relay.OperationalState().PinnedFinishedKeys, key) {
+	if slices.ContainsFunc(relay.OperationalState().PinnedFinishedKeys, func(pin core.FinishedKeyPin) bool { return pin.EventKey == key }) {
 		t.Fatal("released key still pinned")
 	}
 	if _, ok := relay.snapshot.DeliveredMailboxEventKeys[key]; !ok {
@@ -9832,6 +9836,7 @@ func TestDeliveredMailboxFinishedKeysPeerRetryAndRetirement(t *testing.T) {
 		t.Helper()
 		delivered := maps.Clone(relay.snapshot.DeliveredMailboxEventKeys)
 		released := slices.Clone(relay.snapshot.ReleasedFinishedKeys)
+		pins := maps.Clone(relay.snapshot.FinishedKeyPins)
 		relay.Shutdown()
 		if replay {
 			rtNoErr(os.Remove(filepath.Join(root, core.RelayStateFile)))
@@ -9839,6 +9844,7 @@ func TestDeliveredMailboxFinishedKeysPeerRetryAndRetirement(t *testing.T) {
 		relay = rtMust(DurableRelayOpen(root, session, "test"))
 		rtEqual(t, relay.snapshot.DeliveredMailboxEventKeys, delivered)
 		rtEqual(t, relay.snapshot.ReleasedFinishedKeys, released)
+		rtEqual(t, relay.snapshot.FinishedKeyPins, pins)
 	}
 	checkReopen(false)
 	checkReopen(true)
@@ -9861,7 +9867,7 @@ func TestDeliveredMailboxFinishedKeysPeerRetryAndRetirement(t *testing.T) {
 	checkRetry := func(suffix string) {
 		t.Helper()
 		for _, k := range []string{pinned, correction} {
-			if !slices.Contains(relay.OperationalState().PinnedFinishedKeys, k) {
+			if !slices.ContainsFunc(relay.OperationalState().PinnedFinishedKeys, func(pin core.FinishedKeyPin) bool { return pin.EventKey == k }) {
 				t.Fatalf("%s no longer pinned", k)
 			}
 			peer("fresh-"+suffix+"-"+k, k)
@@ -9877,4 +9883,47 @@ func TestDeliveredMailboxFinishedKeysPeerRetryAndRetirement(t *testing.T) {
 	checkReopen(true)
 	checkRetry("replay")
 	relay.Shutdown()
+}
+
+func TestFinishedKeyRetirementRequiresMatchingPin(t *testing.T) {
+	root := t.TempDir()
+	relay := rtMust(DurableRelayOpen(root, session, "test"))
+	defer relay.Shutdown()
+	key := core.SubagentReportKey("parent", "cas-child", nil)
+	submitRelay(relay, "cas-deliver", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent(key, false)})
+	if _, count := drainMailboxForTest(t, relay, "cas-drain"); count != 1 {
+		t.Fatalf("drained %d", count)
+	}
+	id := relay.snapshot.FinishedKeyPins[key]
+	if id == "" {
+		t.Fatal("missing pin")
+	}
+	// Replaying the same delivery from a pre-delivery cut creates a new pin.
+	restoredRoot := t.TempDir()
+	restored := rtMust(DurableRelayOpen(restoredRoot, session, "test"))
+	submitRelay(restored, "cas-deliver", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent(key, false)})
+	if _, count := drainMailboxForTest(t, restored, "cas-drain"); count != 1 {
+		t.Fatalf("restored drained %d", count)
+	}
+	fresh := restored.snapshot.FinishedKeyPins[key]
+	if fresh == "" || fresh == id {
+		t.Fatalf("restored pin = %q, prior = %q", fresh, id)
+	}
+	restored.Shutdown()
+	restored = rtMust(DurableRelayOpen(restoredRoot, session, "test"))
+	if restored.snapshot.FinishedKeyPins[key] != fresh {
+		t.Fatal("pin lost across reopen")
+	}
+	defer restored.Shutdown()
+	relay = restored
+	id, stale := fresh, id
+	before := relay.LatestOrdinal()
+	relay.Handle(relayRequest("stale-retire", core.RelayRequestRetireFinishedKeys{Pins: []core.FinishedKeyPin{{EventKey: key, PinID: stale}}}))
+	if relay.LatestOrdinal() != before || len(relay.OperationalState().PinnedFinishedKeys) != 1 {
+		t.Fatal("stale pin retired")
+	}
+	relay.Handle(relayRequest("matching-retire", core.RelayRequestRetireFinishedKeys{Pins: []core.FinishedKeyPin{{EventKey: key, PinID: id}}}))
+	if len(relay.OperationalState().PinnedFinishedKeys) != 0 || !slices.Contains(relay.snapshot.ReleasedFinishedKeys, key) {
+		t.Fatal("matching pin not retired")
+	}
 }

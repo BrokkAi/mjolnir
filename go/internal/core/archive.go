@@ -1336,7 +1336,8 @@ type CanonicalMailbox struct {
 	// ReleasedFinishedKeys are the delivered child finish report keys the
 	// daemon has already settled, sorted; they age out with the rolling
 	// window. Absent in older archives, which pin every delivered finish key.
-	ReleasedFinishedKeys []string `json:"released_finished_keys,omitempty"`
+	ReleasedFinishedKeys []string          `json:"released_finished_keys,omitempty"`
+	FinishedKeyPins      map[string]string `json:"finished_key_pins,omitempty"`
 	// PromptContexts is mail already rendered into the hidden context of a
 	// queued prompt, keyed by that prompt's command ID. A worker restart
 	// moves an interrupted prompt's claim to its recovery prompt, which
@@ -1449,6 +1450,11 @@ func (m *CanonicalMailbox) Validate() error {
 		pending[event.Key] = true
 		if _, delivered := m.DeliveredEventKeys[event.Key]; delivered {
 			return fmt.Errorf("archived mailbox event '%s' is both pending and delivered", event.Key)
+		}
+	}
+	for key, pin := range m.FinishedKeyPins {
+		if _, ok := m.DeliveredEventKeys[key]; !ok || !IsSubagentFinishedKey(key) || pin == "" {
+			return fmt.Errorf("archived mailbox has invalid finished pin for %q", key)
 		}
 	}
 	for _, key := range m.ReleasedFinishedKeys {

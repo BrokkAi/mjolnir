@@ -3598,3 +3598,24 @@ func TestUnqueuedClearRejectionLeavesAcceptedOrdinalNone(t *testing.T) {
 		t.Fatalf("accepted ordinal = %d", *result.AcceptedOrdinal)
 	}
 }
+
+func TestFinishedPinsProjectFromBothDeliveryPaths(t *testing.T) {
+	current := core.MaterializedSessionEmpty("pins")
+	pin := core.FinishedKeyPin{EventKey: "subagent-finished-example", PinID: "pin-123"}
+	event := core.MailboxEvent{Key: pin.EventKey, Source: "parent", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodyParentMessage{Text: "done"}}
+	for name, observation := range map[string]core.RelayObservation{
+		"wake": core.RelayObservationCommandQueued{CommandID: "mailbox-wake-test", Command: core.RelayCommandMailboxWake{Events: []core.MailboxEvent{event}}, CreatedAtMs: 1, FinishedKeyPins: []core.FinishedKeyPin{pin}},
+		"hook": core.RelayObservationMailboxEventsDelivered{EventKeys: []string{pin.EventKey}, Events: []core.MailboxEvent{event}, Path: core.MailboxDeliveryPathToolHook, FinishedKeyPins: []core.FinishedKeyPin{pin}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := projectionEvent(t, &current, observation)
+			projected, err := ProjectRelayEvent(&current, &e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(projected.Mutation.FinishedKeyPins, []core.FinishedKeyPin{pin}) {
+				t.Fatalf("pins %v", projected.Mutation.FinishedKeyPins)
+			}
+		})
+	}
+}

@@ -848,6 +848,7 @@ type mirrorMailboxCut struct {
 	retained      map[string]struct{}
 	delivered     map[string]uint64
 	fieldsOrdinal int64
+	pins          map[string]string
 }
 
 func buildMirrorMailboxCut(mailbox *core.CanonicalMailbox, fieldsOrdinal uint64) (mirrorMailboxCut, error) {
@@ -863,11 +864,25 @@ func buildMirrorMailboxCut(mailbox *core.CanonicalMailbox, fieldsOrdinal uint64)
 		retained[key] = struct{}{}
 		delivered[key] = ordinal
 	}
-	return mirrorMailboxCut{retained: retained, delivered: delivered, fieldsOrdinal: int64(fieldsOrdinal)}, nil
+	return mirrorMailboxCut{retained: retained, delivered: delivered, fieldsOrdinal: int64(fieldsOrdinal), pins: mailbox.FinishedKeyPins}, nil
 }
 
 func reofferMirrorMailboxEventsInTx(tx *Transaction, sessionID string, cut *mirrorMailboxCut, advanceGeneration bool) error {
 	fieldsOrdinal := cut.fieldsOrdinal
+	if _, err := tx.Exec("UPDATE mailbox_delivery_state SET pin_id=NULL WHERE session_id=?1 AND pin_id IS NOT NULL", sessionID); err != nil {
+		return err
+	}
+	for key, pin := range cut.pins {
+		ordinal, delivered := cut.delivered[key]
+		if pin == "" || !delivered || ordinal > math.MaxInt64 {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms,pin_id) VALUES (?1,?2,?3,0,?4)
+ ON CONFLICT(session_id,event_key) DO UPDATE SET pin_id=excluded.pin_id, accepted_ordinal=excluded.accepted_ordinal`, sessionID, key, int64(ordinal), pin); err != nil {
+			return err
+		}
+	}
+
 	retained := cut.retained
 	if advanceGeneration {
 		if _, err := tx.Exec(`INSERT INTO materialized_sessions(session_id, projection_generation) VALUES (?1, 1)
@@ -948,6 +963,15 @@ func reofferMirrorMailboxEventsInTx(tx *Transaction, sessionID string, cut *mirr
 			return err
 		}
 	}
+	for key, pin := range cut.pins {
+		if pin == "" {
+			continue
+		}
+		if _, err := reconcileProjectedReceiptWith(tx, sessionID, key); err != nil {
+			return err
+		}
+	}
+
 	return nil
 }
 
@@ -1572,11 +1596,11 @@ func pruneStaleSubagentQuestionsForChildWith(conn Queryer, child, parent *string
 
 // SettledFinishedKeys returns offered finish keys whose projected receipt is
 // durable and whose outbox cannot be resubmitted.
-func SettledFinishedKeys(parentSessionID string, keys []string) ([]string, error) {
-	filtered := make([]string, 0, len(keys))
-	for _, key := range keys {
-		if core.IsSubagentFinishedKey(key) {
-			filtered = append(filtered, key)
+func SettledFinishedKeys(parentSessionID string, pins []core.FinishedKeyPin) ([]core.FinishedKeyPin, error) {
+	filtered := make([]core.FinishedKeyPin, 0, len(pins))
+	for _, pin := range pins {
+		if core.IsSubagentFinishedKey(pin.EventKey) && pin.PinID != "" {
+			filtered = append(filtered, pin)
 		}
 	}
 	if len(filtered) == 0 {
@@ -1591,21 +1615,21 @@ func SettledFinishedKeys(parentSessionID string, keys []string) ([]string, error
 		return nil, err
 	}
 	defer conn.Close()
-	rows, err := conn.Query(`SELECT d.event_key FROM json_each(?2) k JOIN mailbox_delivery_state d ON d.session_id=?1 AND d.event_key=k.value
- WHERE d.accepted_ordinal IS NOT NULL AND d.accepted_ordinal>=0 AND NOT EXISTS (
+	rows, err := conn.Query(`SELECT d.event_key, d.pin_id FROM json_each(?2) k JOIN mailbox_delivery_state d ON d.session_id=?1 AND d.event_key=json_extract(k.value, '$.event_key') AND d.pin_id=json_extract(k.value, '$.pin_id')
+ WHERE d.pin_id IS NOT NULL AND d.pin_id<>'' AND d.accepted_ordinal IS NOT NULL AND d.accepted_ordinal>=0 AND NOT EXISTS (
  SELECT 1 FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key
  WHERE o.target_session_id=?1 AND o.event_key=d.event_key AND ((o.failure IS NULL AND o.accepted_at IS NULL) OR a.uncertain_reason IS NOT NULL))`, parentSessionID, string(encoded))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var result []string
+	var result []core.FinishedKeyPin
 	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
+		var pin core.FinishedKeyPin
+		if err := rows.Scan(&pin.EventKey, &pin.PinID); err != nil {
 			return nil, err
 		}
-		result = append(result, key)
+		result = append(result, pin)
 	}
 	return result, rows.Err()
 }

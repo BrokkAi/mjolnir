@@ -5853,6 +5853,27 @@ PRAGMA user_version=%[1]d;`, subagentReportMarksRevision))
 		}
 	}
 
+	// Older daemons cannot preserve pin identity through mailbox restoration.
+	if version < finishedPinRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, err = tx.Exec(fmt.Sprintf(`ALTER TABLE mailbox_delivery_state ADD COLUMN pin_id TEXT;
+UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, finishedPinRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

@@ -117,6 +117,7 @@ func RelaySeedForRestore(canonical *core.CanonicalSessionSnapshot, nativeContinu
 		mailbox := core.CanonicalMailbox{
 			DeliveredEventKeys:   maps.Clone(archived.DeliveredEventKeys),
 			ReleasedFinishedKeys: slices.Clone(archived.ReleasedFinishedKeys),
+			FinishedKeyPins:      maps.Clone(archived.FinishedKeyPins),
 		}
 		if !queuePolicy.DefersMail() {
 			mailbox.PendingEvents = slices.Clone(archived.PendingEvents)

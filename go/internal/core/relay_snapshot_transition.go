@@ -119,6 +119,7 @@ func (s *RelaySnapshot) ApplyStatefulObservation(stateful StatefulObservation, o
 			observation.InsertAtFront, ordinal, recordedAtMs); err != nil {
 			return err
 		}
+		s.ApplyFinishedKeyPins(observation.FinishedKeyPins)
 	case RelayObservationCommandStarted:
 		if err := s.ApplyCommandStarted(observation.CommandID, observation.StartedAtMs); err != nil {
 			return err
@@ -190,6 +191,7 @@ func (s *RelaySnapshot) ApplyStatefulObservation(stateful StatefulObservation, o
 			observation.HookEvent, observation.Events, observation.LeaseID, observation.Steering, ordinal); err != nil {
 			return err
 		}
+		s.ApplyFinishedKeyPins(observation.FinishedKeyPins)
 	case RelayObservationFinishedKeysRetired:
 		s.ApplyFinishedKeysRetired(observation.EventKeys)
 	case RelayObservationPermissionAutoApproved, RelayObservationSessionFault, RelayObservationWarning,

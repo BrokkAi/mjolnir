@@ -93,6 +93,11 @@ func trimDeliveredMailboxEventKeys(snapshot *RelaySnapshot, released map[string]
 			}
 		}
 		delete(delivered, oldestKey)
+		sPins := snapshot.FinishedKeyPins
+		if _, ok := sPins[oldestKey]; ok {
+			snapshot.FinishedKeyPins = maps.Clone(sPins)
+			delete(snapshot.FinishedKeyPins, oldestKey)
+		}
 		delete(released, oldestKey)
 	}
 	var kept []string
@@ -122,16 +127,34 @@ func RollingDeliveredMailboxKeyCount(delivered map[string]uint64) int {
 // PinnedFinishedKeys lists, in sorted order, the delivered child finish
 // report keys this worker still pins outside the rolling window because the
 // daemon has not yet settled them.
-func (s *RelaySnapshot) PinnedFinishedKeys() []string {
+func (s *RelaySnapshot) PinnedFinishedKeys() []FinishedKeyPin {
 	released := releasedFinishedKeySet(s.ReleasedFinishedKeys)
-	var pinned []string
-	for key := range s.DeliveredMailboxEventKeys {
-		if _, isReleased := released[key]; IsSubagentFinishedKey(key) && !isReleased {
-			pinned = append(pinned, key)
+	var pins []FinishedKeyPin
+	for key, id := range s.FinishedKeyPins {
+		if _, delivered := s.DeliveredMailboxEventKeys[key]; !delivered || id == "" || !IsSubagentFinishedKey(key) {
+			continue
+		}
+		if _, isReleased := released[key]; !isReleased {
+			pins = append(pins, FinishedKeyPin{EventKey: key, PinID: id})
 		}
 	}
-	slices.Sort(pinned)
-	return pinned
+	slices.SortFunc(pins, func(a, b FinishedKeyPin) int { return strings.Compare(a.EventKey, b.EventKey) })
+	return pins
+}
+
+func (s *RelaySnapshot) ApplyFinishedKeyPins(pins []FinishedKeyPin) {
+	if len(pins) == 0 {
+		return
+	}
+	s.FinishedKeyPins = maps.Clone(s.FinishedKeyPins)
+	if s.FinishedKeyPins == nil {
+		s.FinishedKeyPins = map[string]string{}
+	}
+	for _, pin := range pins {
+		if _, ok := s.DeliveredMailboxEventKeys[pin.EventKey]; ok && IsSubagentFinishedKey(pin.EventKey) && pin.PinID != "" {
+			s.FinishedKeyPins[pin.EventKey] = pin.PinID
+		}
+	}
 }
 
 // FinishedKeysRetiredBatches splits keys into consecutive batches whose

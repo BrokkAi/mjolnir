@@ -1271,7 +1271,7 @@ func (r *finishedKeyRetirements) start(ctx context.Context, id string, work func
 func retireSettledFinishedKeys(ctx context.Context, state *RuntimeState, sessions sessionruntime.SessionManagerControl, retirements *finishedKeyRetirements) {
 	type candidate struct {
 		id   string
-		keys []string
+		keys []core.FinishedKeyPin
 	}
 	candidates := withOwner(state, func(owner *runtimeStateOwner) []candidate {
 		var candidates []candidate
@@ -1297,7 +1297,7 @@ func retireSettledFinishedKeys(ctx context.Context, state *RuntimeState, session
 			if handle == nil {
 				return nil
 			}
-			settled, workErr, taskErr := mailboxBlocking(ctx, func() ([]string, error) { return store.SettledFinishedKeys(candidate.id, candidate.keys) })
+			settled, workErr, taskErr := mailboxBlocking(ctx, func() ([]core.FinishedKeyPin, error) { return store.SettledFinishedKeys(candidate.id, candidate.keys) })
 			if taskErr != nil {
 				return fmt.Errorf("query task: %w", taskErr)
 			}

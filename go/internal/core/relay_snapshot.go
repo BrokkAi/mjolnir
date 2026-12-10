@@ -946,8 +946,8 @@ type RelayOperationalState struct {
 	// Delivered child finish report keys the worker pins until the daemon
 	// settles them; see RelaySnapshot.PinnedFinishedKeys. The daemon answers
 	// with RelayRequestRetireFinishedKeys.
-	PinnedFinishedKeys []string        `json:"pinned_finished_keys,omitempty"`
-	AssessmentContext  *ContextHistory `json:"assessment_context,omitempty"`
+	PinnedFinishedKeys []FinishedKeyPin `json:"pinned_finished_keys,omitempty"`
+	AssessmentContext  *ContextHistory  `json:"assessment_context,omitempty"`
 	// The latest prompt's completion identity; see TurnCompletion.
 	TurnCompletion *TurnCompletion   `json:"turn_completion,omitempty"`
 	Continuation   ContinuationState `json:"continuation"`
@@ -2154,7 +2154,8 @@ type RelaySnapshot struct {
 	// Delivered child finish report keys the daemon has settled, sorted. They
 	// age out of the rolling window like ordinary keys. A snapshot without
 	// this field pins every delivered finish key.
-	ReleasedFinishedKeys []string `json:"released_finished_keys,omitempty"`
+	ReleasedFinishedKeys []string          `json:"released_finished_keys,omitempty"`
+	FinishedKeyPins      map[string]string `json:"finished_key_pins,omitempty"`
 	// Mailbox context already claimed for a prompt that has not yet reached
 	// a terminal dispatch state. This closes the journal/snapshot crash gap.
 	MailboxPromptContexts map[string]string `json:"mailbox_prompt_contexts,omitempty"`
@@ -3500,10 +3501,16 @@ func (v RelayObservationElicitationsCleared) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("type", "data", "elicitations_cleared", nil)
 }
 
+type FinishedKeyPin struct {
+	EventKey string `json:"event_key"`
+	PinID    string `json:"pin_id"`
+}
+
 type RelayObservationCommandQueued struct {
-	CommandID   string       `json:"command_id"`
-	Command     RelayCommand `json:"command"`
-	CreatedAtMs int64        `json:"created_at_ms"`
+	FinishedKeyPins []FinishedKeyPin `json:"finished_key_pins,omitempty"`
+	CommandID       string           `json:"command_id"`
+	Command         RelayCommand     `json:"command"`
+	CreatedAtMs     int64            `json:"created_at_ms"`
 	// InsertAtFront queues the command at the head of the pending queue
 	// (SubmitFront during an in-place Move).
 	InsertAtFront bool `json:"insert_at_front,omitempty"`
@@ -3788,6 +3795,7 @@ func (v RelayObservationMailboxHookLeaseReturned) MarshalJSON() ([]byte, error) 
 // Events were acknowledged by a tool hook or attached to one queued
 // prompt. MailboxWake's CommandQueued event records the wake path itself.
 type RelayObservationMailboxEventsDelivered struct {
+	FinishedKeyPins []FinishedKeyPin    `json:"finished_key_pins,omitempty"`
 	EventKeys       []string            `json:"event_keys"`
 	Path            MailboxDeliveryPath `json:"path"`
 	PromptCommandID *string             `json:"prompt_command_id,omitempty"`

@@ -666,14 +666,16 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 		}
 		payload = answer
 	case core.RelayRequestRetireFinishedKeys:
-		requested := make(map[string]struct{}, len(request.EventKeys))
-		for _, key := range request.EventKeys {
-			requested[key] = struct{}{}
+		requested := map[core.FinishedKeyPin]struct{}{}
+		for _, pin := range request.Pins {
+			if pin.PinID != "" {
+				requested[pin] = struct{}{}
+			}
 		}
 		var keys []string
-		for _, key := range r.snapshot.PinnedFinishedKeys() {
-			if _, ok := requested[key]; ok {
-				keys = append(keys, key)
+		for _, pin := range r.snapshot.PinnedFinishedKeys() {
+			if _, ok := requested[pin]; ok {
+				keys = append(keys, pin.EventKey)
 			}
 		}
 		// A ready checkpoint cut or a sealed close must not move: keep the

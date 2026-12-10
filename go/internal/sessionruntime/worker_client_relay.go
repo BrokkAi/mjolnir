@@ -2020,8 +2020,8 @@ func (c *RelayClient) SessionTerminal(ctx context.Context, request core.RelayReq
 var ErrSessionTerminalUnsupported = errors.New("the session's worker predates the session terminal")
 
 // RetireFinishedKeys releases finish-key pins after durable settlement.
-func (c *RelayClient) RetireFinishedKeys(ctx context.Context, keys []string) error {
-	request := core.RelayRequestRetireFinishedKeys{EventKeys: keys}
+func (c *RelayClient) RetireFinishedKeys(ctx context.Context, pins []core.FinishedKeyPin) error {
+	request := core.RelayRequestRetireFinishedKeys{Pins: pins}
 	if !core.RelayRequestSupportedAt(request, c.protocolVersion) {
 		return nil
 	}

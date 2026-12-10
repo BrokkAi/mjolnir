@@ -651,19 +651,19 @@ func (h *ManagedSessionHandle) receiveActorReply(ctx context.Context, result *as
 }
 
 type retireFinishedKeysJob struct {
-	keys  []string
+	pins  []core.FinishedKeyPin
 	reply *async.OneshotSender[error]
 }
 
 func (j *retireFinishedKeysJob) Run(ctx context.Context, relay *RelayClient) {
-	j.reply.Send(relay.RetireFinishedKeys(ctx, j.keys))
+	j.reply.Send(relay.RetireFinishedKeys(ctx, j.pins))
 }
 func (j *retireFinishedKeysJob) Refuse(err error)     { j.reply.Send(err) }
 func (j *retireFinishedKeysJob) WakeWhenUsable() bool { return false }
 
-func (h *ManagedSessionHandle) RetireFinishedKeys(ctx context.Context, keys []string) error {
+func (h *ManagedSessionHandle) RetireFinishedKeys(ctx context.Context, pins []core.FinishedKeyPin) error {
 	reply, response := async.NewOneshot[error]()
-	h.RunOnConnection(ctx, &retireFinishedKeysJob{keys: keys, reply: reply})
+	h.RunOnConnection(ctx, &retireFinishedKeysJob{pins: pins, reply: reply})
 	result, err := response.Recv(ctx)
 	if err != nil {
 		return fmt.Errorf("session manager stopped: %w", err)

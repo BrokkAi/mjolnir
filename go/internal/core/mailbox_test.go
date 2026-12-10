@@ -502,3 +502,23 @@ func TestFinishedKeysRetiredBatchesFitJournalEventBudget(t *testing.T) {
 		t.Fatal("batching changed key order or coverage")
 	}
 }
+
+func TestLegacyDeliveredFinishWithoutPinRemainsUnexposed(t *testing.T) {
+	const key = "subagent-finished-legacy"
+	original := NewRelaySnapshot("legacy")
+	original.DeliveredMailboxEventKeys = map[string]uint64{key: 5}
+	encoded, err := json.Marshal(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot RelaySnapshot
+	if err := json.Unmarshal(encoded, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.PinnedFinishedKeys()) != 0 {
+		t.Fatal("legacy pin exposed without identity")
+	}
+	if _, ok := snapshot.DeliveredMailboxEventKeys[key]; !ok {
+		t.Fatal("legacy delivery lost")
+	}
+}

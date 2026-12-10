@@ -1135,6 +1135,7 @@ func restoredRelaySnapshot(root, sessionID string) (core.RelaySnapshot, error) {
 		snapshot.PendingMailboxEvents = mailbox.PendingEvents
 		snapshot.DeliveredMailboxEventKeys = mailbox.DeliveredEventKeys
 		snapshot.ReleasedFinishedKeys = mailbox.ReleasedFinishedKeys
+		snapshot.FinishedKeyPins = mailbox.FinishedKeyPins
 		snapshot.MailboxPromptContexts = mailbox.PromptContexts
 		blocks := func(values []json.RawMessage) ([]acpschema.ContentBlock, error) {
 			if values == nil {

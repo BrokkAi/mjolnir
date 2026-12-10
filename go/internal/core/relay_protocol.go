@@ -3231,30 +3231,28 @@ func (v RelayRequestAckRetiredLogin) MarshalJSON() ([]byte, error) {
 // keys it currently pins (RelayOperationalState.PinnedFinishedKeys); a repeat
 // changes nothing.
 type RelayRequestRetireFinishedKeys struct {
-	EventKeys []string `json:"event_keys"`
+	Pins []FinishedKeyPin `json:"pins"`
 }
 
 func (RelayRequestRetireFinishedKeys) isRelayRequest() {}
 
-// UnmarshalJSON refuses a null or missing event_keys, as serde does.
 func (v *RelayRequestRetireFinishedKeys) UnmarshalJSON(data []byte) error {
 	members, err := serdeStructMembers(data, "RetireFinishedKeys")
 	if err != nil {
 		return err
 	}
 	var request RelayRequestRetireFinishedKeys
-	if err := serdeStructMember(members, "event_keys", &request.EventKeys, true); err != nil {
+	if err := serdeStructMember(members, "pins", &request.Pins, true); err != nil {
 		return err
 	}
 	*v = request
 	return nil
 }
 
-// MarshalJSON writes the serde-tagged form of RelayRequestRetireFinishedKeys.
 func (v RelayRequestRetireFinishedKeys) MarshalJSON() ([]byte, error) {
 	type plain RelayRequestRetireFinishedKeys
 	value := plain(v)
-	value.EventKeys = relayNonNil(value.EventKeys)
+	value.Pins = relayNonNil(value.Pins)
 	return relayAdjacentJSON("method", "params", "retire_finished_keys", value)
 }
 

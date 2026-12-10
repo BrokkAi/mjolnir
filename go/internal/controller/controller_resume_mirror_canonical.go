@@ -201,6 +201,7 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 		cloned.PendingEvents = slices.Clone(seedMailbox.PendingEvents)
 		cloned.DeliveredEventKeys = maps.Clone(seedMailbox.DeliveredEventKeys)
 		cloned.ReleasedFinishedKeys = slices.Clone(seedMailbox.ReleasedFinishedKeys)
+		cloned.FinishedKeyPins = maps.Clone(seedMailbox.FinishedKeyPins)
 		cloned.PromptContexts = maps.Clone(seedMailbox.PromptContexts)
 		canonical.Mailbox = &cloned
 	}

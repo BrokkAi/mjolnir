@@ -174,6 +174,7 @@ func (r *DurableRelay) mailboxAtCut() core.CanonicalMailbox {
 		PendingEvents:        pendingEvents,
 		DeliveredEventKeys:   maps.Clone(r.snapshot.DeliveredMailboxEventKeys),
 		ReleasedFinishedKeys: slices.Clone(r.snapshot.ReleasedFinishedKeys),
+		FinishedKeyPins:      maps.Clone(r.snapshot.FinishedKeyPins),
 		PromptContexts:       maps.Clone(r.snapshot.MailboxPromptContexts),
 		QuotaInput:           core.CanonicalQuotaInput{},
 	}
