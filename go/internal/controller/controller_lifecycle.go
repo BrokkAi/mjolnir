@@ -458,11 +458,8 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 						// around it. A handoff that closes admission meanwhile
 						// owns the durable Closing intent: leave the rollback
 						// to the next daemon's recovery.
-						if begin := executor.BeginResumableWork(); begin != nil {
-							return false, false, withLifecycleFailureReason(begin, sessiontypes.LifecycleFailureReasonSuspendPending)
-						}
-						clear := attempt.clearAfterRestart(cleanup)
-						if end := executor.EndResumableWork("clear refused suspend records"); end != nil {
+						clear, end, _ := clearSuspendRecordsYielding(attempt, executor, cleanup)
+						if end != nil {
 							return false, false, withLifecycleFailureReason(
 								fmt.Errorf("suspend refusal left to recovery: %s: %w", alternateErrorText(err), end),
 								sessiontypes.LifecycleFailureReasonSuspendPending,
@@ -706,11 +703,16 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				case core.PostStopErrorDecisionAlreadyStopped:
 					return nil
 				case core.PostStopErrorDecisionClearAndRollbackDeferred, core.PostStopErrorDecisionClearAndFailCheckpoint:
-					var cleared error
+					clearExecutor := executor
 					if userCancelled() {
-						cleared = attempt.clearAfterRestart(cleanup)
-					} else {
-						cleared = attempt.clearAfterRestart(executor)
+						clearExecutor = cleanup
+					}
+					cleared, end, _ := clearSuspendRecordsYielding(attempt, executor, clearExecutor)
+					if end != nil {
+						return withLifecycleFailureReason(
+							fmt.Errorf("suspend refusal left to recovery: %s: %w", alternateErrorText(classified), end),
+							sessiontypes.LifecycleFailureReasonSuspendPending,
+						)
 					}
 					if cleared != nil {
 						slog.Warn("could not clear an unstarted suspend", "session_id", sessionID, "cleanup", alternateErrorText(cleared))
@@ -2547,17 +2549,23 @@ func (c *Controller) parkQuiescentSession(ctx context.Context, sessionID string,
 	)
 }
 
-// Remove the stop's records from the target. The session's state is
-// already persisted, and the remote removal can stall, so admission is
-// yielded around it. A handoff that closed admission meanwhile leaves the
-// next daemon to clear them; that is not a failure of this rollback.
+// The remote removal can stall; report whether admission was reacquired.
+func clearSuspendRecordsYielding(attempt *originDeltaSuspend, executor core.CommandExecutor, cleanup core.CommandExecutor) (cleared error, readmission error, begun bool) {
+	if err := executor.BeginResumableWork(); err != nil {
+		return nil, err, false
+	}
+	cleared = attempt.clearAfterRestart(cleanup)
+	return cleared, executor.EndResumableWork("clear suspend records"), true
+}
+
+// After rollback is persisted, a handoff leaves record cleanup to the next daemon.
 // Rust: `Controller::clear_suspend_records`.
 func controllerClearSuspendRecords(attempt *originDeltaSuspend, executor core.CommandExecutor, cleanup core.CommandExecutor) error {
-	if err := executor.BeginResumableWork(); err != nil {
-		return err
-	}
-	cleared := attempt.clearAfterRestart(cleanup)
-	if executor.EndResumableWork("clear suspend records") != nil {
+	cleared, readmission, begun := clearSuspendRecordsYielding(attempt, executor, cleanup)
+	if readmission != nil {
+		if !begun {
+			return readmission
+		}
 		return nil
 	}
 	return cleared
@@ -2725,7 +2733,7 @@ func (c *Controller) restartRetainedMoveSource(ctx context.Context, admission *c
 		return false, err
 	}
 	controllerRelayLeaseRelease(relay)
-	if cleanup := attempt.clearAfterRestart(executor); cleanup != nil {
+	if cleanup := controllerClearSuspendRecords(attempt, executor, executor); cleanup != nil {
 		slog.Warn("could not clear worker suspend records after restarting Move source",
 			"session_id", sessionID, "cleanup", alternateErrorText(cleanup))
 	}
@@ -2894,8 +2902,12 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 					controllerRelayLeaseRelease(relay)
 				}
 				if attempt.accepted() {
-					if err := attempt.clearAfterRestart(executor); err != nil {
-						return false, fmt.Errorf("clear unstarted suspend acceptance: %w", err)
+					cleared, readmission, _ := clearSuspendRecordsYielding(&attempt, executor, executor)
+					if readmission != nil {
+						return false, withLifecycleFailureReason(readmission, sessiontypes.LifecycleFailureReasonSuspendPending)
+					}
+					if cleared != nil {
+						return false, fmt.Errorf("clear unstarted suspend acceptance: %w", cleared)
 					}
 				}
 				record := c.State.Sessions.GetMut(sessionID)

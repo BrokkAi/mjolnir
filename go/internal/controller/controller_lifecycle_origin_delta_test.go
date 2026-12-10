@@ -493,7 +493,35 @@ func (p *childStopProbe) StopBorrowedWorkersBeforeQuiesce(context.Context) error
 
 type suspendHandoffProbe struct {
 	childStopProbe
-	gate originDeltaProbe
+	gate                 originDeltaProbe
+	checkCleanup         bool
+	cleanupSeen          atomic.Bool
+	rejectCleanupReadmit bool
+}
+
+func (p *suspendHandoffProbe) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if p.checkCleanup && command.Purpose == "clear worker suspend records" {
+		p.cleanupSeen.Store(true)
+		if !p.gate.active.Load() {
+			message := "suspend cleanup did not yield upgrade admission"
+			p.gate.failedAssertion.Store(&message)
+		}
+		p.gate.rejectReadmit = p.rejectCleanupReadmit
+	}
+	return p.childStopProbe.Execute(command)
+}
+
+func (p *suspendHandoffProbe) ExecuteWithoutDeadline(command *core.CommandSpec) (core.CommandOutput, error) {
+	return p.Execute(command)
+}
+func (p *suspendHandoffProbe) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, _ io.Reader) (core.CommandOutput, error) {
+	return p.Execute(command)
+}
+func (p *suspendHandoffProbe) ExecuteCleanup(command *core.CommandSpec) (core.CommandOutput, error) {
+	return p.Execute(command)
+}
+func (p *suspendHandoffProbe) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ time.Duration) (core.CommandOutput, error) {
+	return p.Execute(command)
 }
 
 func (p *suspendHandoffProbe) BeginResumableWork() error { return p.gate.BeginResumableWork() }
@@ -944,6 +972,10 @@ func TestReservedSuspendStopRoutesAndRollback(t *testing.T) {
 	testReservedSuspendStop(t, []string{"invalid", "legacy", "interrupt", "recovery_busy", "recovery_no_lease_busy", "prechild_busy", "accepted"})
 }
 
+func TestCutRefusalCleanupYieldsAdmission(t *testing.T) {
+	testReservedSuspendStop(t, []string{"invalid", "readmission"})
+}
+
 func TestAlreadyQuiescentSuspendWithoutLiveActor(t *testing.T) {
 	testReservedSuspendStop(t, []string{"parked"})
 }
@@ -1044,6 +1076,10 @@ func testReservedSuspendStop(t *testing.T, modes []string) {
 			requireNoError(t, os.WriteFile(filepath.Join(data, "hook.release"), []byte("release"), 0644))
 		}
 		executor := &suspendHandoffProbe{}
+		if t.Name() == "TestCutRefusalCleanupYieldsAdmission" {
+			executor.checkCleanup = true
+			executor.rejectCleanupReadmit = os.Getenv(child) == "readmission"
+		}
 		sealed := false
 		manager := &channels.Control
 		if os.Getenv(child) == "parked" || os.Getenv(child) == "dead_recovery" {
@@ -1110,6 +1146,29 @@ func testReservedSuspendStop(t *testing.T, modes []string) {
 			_, _, err := controller.prepareCheckpointStop(ctx, &admission, id, executor, manager, attempt, &previous, &held, (os.Getenv(child) == "prechild_busy" || os.Getenv(child) == "recovery_busy" || os.Getenv(child) == "recovery_no_lease_busy" || os.Getenv(child) == "parked" || os.Getenv(child) == "dead_recovery" || os.Getenv(child) == "review" || os.Getenv(child) == "lease_stall"), nil, true, SuspendSettlementSuspend, false, latchExclusivityInterrupt, &sealed, barrier, os.Getenv(child) != "interrupt")
 			return struct{}{}, err
 		})
+		if t.Name() == "TestCutRefusalCleanupYieldsAdmission" {
+			if !executor.cleanupSeen.Load() {
+				t.Fatalf("cut refusal did not clear worker records: %v", stopErr)
+			}
+			if message := executor.gate.failedAssertion.Load(); message != nil {
+				t.Fatal(*message)
+			}
+			if executor.gate.active.Load() {
+				t.Fatal("cleanup left admission yielded")
+			}
+			state := controller.State.Sessions.Index(id).State
+			if os.Getenv(child) == "readmission" {
+				requireSuspendPending(t, stopErr)
+				if state != core.SessionStateClosing {
+					t.Fatalf("state = %v, want Closing", state)
+				}
+			} else {
+				if stopErr == nil || !CheckpointWasDeferred(stopErr) || state != core.SessionStateRunning {
+					t.Fatalf("refusal = %v, state = %v", stopErr, state)
+				}
+			}
+			return
+		}
 		if os.Getenv(child) == "lease_stall" {
 			requireNoError(t, os.WriteFile(filepath.Join(data, "hook.release"), nil, 0o644))
 			requireSuspendPending(t, stopErr)
