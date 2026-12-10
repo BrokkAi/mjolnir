@@ -52,7 +52,7 @@ Un script no necesita el tablero. `mj workspaces list` muestra los
 espacios de trabajo, y `mj workspaces create <name>` crea uno, o bien selecciona el que
 ya lleva ese nombre, así que es seguro ejecutarlo antes de cada sesión. Ambos
 son clientes ligeros de `GET` y `POST /api/v1/workspaces`; consulta la
-[referencia de la API HTTP](/es/api-reference/#list-workspaces).
+[referencia de la API HTTP](/es/api-reference/#listar-los-espacios-de-trabajo).
 
 `mj new` usa el espacio de trabajo del directorio del proyecto, o el único espacio de trabajo,
 cuando no se indica ninguno. Una instancia nueva no tiene ninguno; crea uno primero:
