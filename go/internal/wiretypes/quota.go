@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // AntigravityQuotaPool is core's pool (Rust re-exports it here).
@@ -475,7 +476,19 @@ func (q *ProfileQuota) NextCheckAt() (uint64, bool) {
 // RateLimitLabel is `quota check refused · next in N min` from a refused
 // check until the next one runs. The provider refused the check, not the
 // account; the windows beside it are the last good reading.
+//
+// It is in English: `mj api` reports it.
 func (q *ProfileQuota) RateLimitLabel(now uint64) (string, bool) {
+	return q.rateLimitLabel(now, l10n.For(l10n.English))
+}
+
+// DisplayRateLimitLabel is RateLimitLabel in the interface's language, for
+// the terminal.
+func (q *ProfileQuota) DisplayRateLimitLabel(now uint64) (string, bool) {
+	return q.rateLimitLabel(now, l10n.Current())
+}
+
+func (q *ProfileQuota) rateLimitLabel(now uint64, l l10n.Localizer) (string, bool) {
 	next, ok := q.NextCheckAt()
 	if !ok || next <= now {
 		return "", false
@@ -485,17 +498,18 @@ func (q *ProfileQuota) RateLimitLabel(now uint64) (string, bool) {
 	if remaining%60 != 0 {
 		minutes++
 	}
-	return fmt.Sprintf("quota check refused · next in %d min", minutes), true
+	return l.F("quota check refused · next in %d min", minutes), true
 }
 
 // RefusedCheckWithoutReading is the refused-check label when there is no
 // good reading behind it, so the label stands in for the reading. With a
 // good reading, the reading is shown and the label is a note beside it.
+// Only the terminal shows it, in the interface's language.
 func (q *ProfileQuota) RefusedCheckWithoutReading(now uint64) (string, bool) {
 	if q.Error == nil {
 		return "", false
 	}
-	return q.RateLimitLabel(now)
+	return q.DisplayRateLimitLabel(now)
 }
 
 func (q *ProfileQuota) WeeklyWindow() *QuotaWindow {
@@ -589,6 +603,20 @@ func (q *ProfileQuota) WindowlessLabel() (string, bool) {
 	return "", false
 }
 
+// DisplayWindowlessLabel is WindowlessLabel in the interface's language, for
+// the terminal. WindowlessLabel's values are the report's own markers, which
+// `mj api` prints and the report is compared with.
+func (q *ProfileQuota) DisplayWindowlessLabel() (string, bool) {
+	label, ok := q.WindowlessLabel()
+	switch label {
+	case NotReportedLabel:
+		return l10n.Tc("quota", NotReportedLabel), ok
+	case IdleLabel:
+		return l10n.Tc("quota", IdleLabel), ok
+	}
+	return label, ok
+}
+
 func (q *ProfileQuota) FiveHourProjectsExhaustion() bool {
 	window := q.FiveHourWindow()
 	return window != nil && projectsExhaustionBeforeReset(window, q.RefreshedAtEpochSeconds)
@@ -642,6 +670,15 @@ func (q *ProfileQuota) ErrorLabel() (string, bool) {
 	return quotaErrorLabel(*q.Error), true
 }
 
+// DisplayErrorLabel is ErrorLabel in the interface's language, for the
+// terminal. ErrorLabel stays English: it is logged and `mj api` reports it.
+func (q *ProfileQuota) DisplayErrorLabel() (string, bool) {
+	if q.Error == nil {
+		return "", false
+	}
+	return quotaErrorText(*q.Error).T(), true
+}
+
 // QuotaBilling is how a profile is billed.
 type QuotaBilling int
 
@@ -664,7 +701,13 @@ func HarnessBilling(harness core.HarnessKind) QuotaBilling {
 	}
 }
 
-func quotaErrorLabel(err string) string {
+// quotaErrorLabel is quotaErrorText in English, as the API and the logs
+// carry it.
+func quotaErrorLabel(err string) string { return string(quotaErrorText(err)) }
+
+// quotaErrorText is what a failed quota reading shows in place of the
+// reading.
+func quotaErrorText(err string) l10n.Text {
 	// This is the stable user-facing marker emitted by the Claude usage
 	// adapter. Keep the display contract independent of the controller
 	// package.
@@ -672,7 +715,7 @@ func quotaErrorLabel(err string) string {
 	case strings.HasPrefix(err, "login refused;"):
 		return "login required"
 	case err == "login expired":
-		return err
+		return "login expired"
 	case strings.HasPrefix(err, "rate limited"):
 		// The provider is throttling the usage endpoint, which is not the
 		// same as the quota being unknown for good.

@@ -16,7 +16,6 @@ import (
 )
 
 func TestDurableWorkerRestartNeverKillsALiveReplacementAndFencesOldCompletion(t *testing.T) {
-	skipRecoveryOnWindows(t)
 	if !isolatedProjectionChild(t, "MJ_DURABLE_RESTART_TEST_CHILD") {
 		return
 	}

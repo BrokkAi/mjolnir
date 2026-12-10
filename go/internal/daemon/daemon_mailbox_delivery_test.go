@@ -373,14 +373,14 @@ func TestMailboxDeliveryReconcileWakeCoalescesAndSchedules(t *testing.T) {
 	wake.wakeParents("one", "one")
 	wake.wakeQuestions()
 	wake.scheduleRetryAt(now.Add(time.Second), false, false, "later")
-	questions, unchecked, parents, startup := wake.drain(now)
+	questions, unchecked, parents, startup := drainWake(&wake, now)
 	if !questions || unchecked || startup || !reflect.DeepEqual(parents, []string{"one"}) {
 		t.Fatalf("immediate = %v %v %v", questions, unchecked, parents)
 	}
 	if deadline, ok := wake.nextDeadline(); !ok || !deadline.Equal(now.Add(time.Second)) {
 		t.Fatalf("deadline = %v %v", deadline, ok)
 	}
-	questions, unchecked, parents, startup = wake.drain(now.Add(time.Second))
+	questions, unchecked, parents, startup = drainWake(&wake, now.Add(time.Second))
 	if questions || unchecked || startup || !reflect.DeepEqual(parents, []string{"later"}) {
 		t.Fatalf("due = %v %v %v", questions, unchecked, parents)
 	}
@@ -389,7 +389,7 @@ func TestMailboxDeliveryReconcileWakeCoalescesAndSchedules(t *testing.T) {
 	}
 	wake.scheduleStartupRetry(time.Second)
 	deadline, _ := wake.nextDeadline()
-	_, _, _, startup = wake.drain(deadline)
+	_, _, _, startup = drainWake(&wake, deadline)
 	if !startup {
 		t.Fatal("startup failure was not retried at its deadline")
 	}
@@ -398,11 +398,11 @@ func TestMailboxDeliveryReconcileWakeCoalescesAndSchedules(t *testing.T) {
 	}
 	wake.scheduleRetry(time.Second, true, true, "failed-parent")
 	deadline, _ = wake.nextDeadline()
-	questions, unchecked, parents, startup = wake.drain(deadline.Add(-time.Nanosecond))
+	questions, unchecked, parents, startup = drainWake(&wake, deadline.Add(-time.Nanosecond))
 	if questions || unchecked || startup || len(parents) != 0 {
 		t.Fatal("retry ran before its deadline")
 	}
-	questions, unchecked, parents, startup = wake.drain(deadline)
+	questions, unchecked, parents, startup = drainWake(&wake, deadline)
 	if !questions || !unchecked || startup || !reflect.DeepEqual(parents, []string{"failed-parent"}) {
 		t.Fatalf("retry = %v %v %v %v", questions, unchecked, parents, startup)
 	}
@@ -411,21 +411,21 @@ func TestMailboxDeliveryReconcileWakeCoalescesAndSchedules(t *testing.T) {
 	wake.scheduleRetryAt(now.Add(10*time.Second), false, false, "soon")
 	wake.scheduleRetryAt(now.Add(20*time.Second), true, false, "later-parent")
 	wake.scheduleRetryAt(now.Add(30*time.Second), false, true)
-	questions, unchecked, parents, startup = wake.drain(now.Add(10 * time.Second))
+	questions, unchecked, parents, startup = drainWake(&wake, now.Add(10*time.Second))
 	if questions || unchecked || startup || !slices.Equal(parents, []string{"soon"}) {
 		t.Fatalf("at 10s = %v %v %v %v, want soon only", questions, unchecked, parents, startup)
 	}
 	if next, ok := wake.nextDeadline(); !ok || !next.Equal(now.Add(20*time.Second)) {
 		t.Fatalf("next deadline after 10s = %v %v, want +20s", next, ok)
 	}
-	questions, unchecked, parents, startup = wake.drain(now.Add(20 * time.Second))
+	questions, unchecked, parents, startup = drainWake(&wake, now.Add(20*time.Second))
 	if !questions || unchecked || startup || !slices.Equal(parents, []string{"later-parent"}) {
 		t.Fatalf("at 20s = %v %v %v %v, want questions + later-parent", questions, unchecked, parents, startup)
 	}
 	if next, ok := wake.nextDeadline(); !ok || !next.Equal(now.Add(30*time.Second)) {
 		t.Fatalf("next deadline after 20s = %v %v, want +30s", next, ok)
 	}
-	questions, unchecked, parents, startup = wake.drain(now.Add(30 * time.Second))
+	questions, unchecked, parents, startup = drainWake(&wake, now.Add(30*time.Second))
 	if questions || !unchecked || startup || len(parents) != 0 {
 		t.Fatalf("at 30s = %v %v %v %v, want unchecked only", questions, unchecked, parents, startup)
 	}
@@ -619,8 +619,59 @@ func TestMailboxDeliveryWakeScopedToTargetsAndReadinessChanges(t *testing.T) {
 	withHandback := mailboxActorDigest{connected: true, hasSnapshot: true, requests: core.NewSharedSnapshot([]core.SubagentToolRequest{{RequestID: "hb-1"}})}
 	clearedHandback := mailboxActorDigest{connected: true, hasSnapshot: true}
 	state.wakeMailboxActorChange(child.ID, withHandback, clearedHandback)
-	_, _, parents, _ := state.mailboxWake.drain(time.Now())
+	_, _, parents, _ := drainWake(&state.mailboxWake, time.Now())
 	if !slices.Equal(parents, []string{parent.ID}) {
 		t.Fatalf("clearing child handback queue woke parents %v, want [%s]", parents, parent.ID)
+	}
+}
+
+func TestMailboxScopedWakesAndRetries(t *testing.T) {
+	var wake mailboxReconcileWake
+	now := time.Now()
+	wake.scheduleChildAt(now.Add(time.Second), "parent", "a")
+	wake.scheduleChildAt(now.Add(2*time.Second), "parent", "b")
+	_, _, targets, _ := wake.drainScopes(now.Add(time.Second))
+	if _, ok := targets["parent"].children["a"]; !ok || len(targets["parent"].children) != 1 {
+		t.Fatalf("first retry: %#v", targets)
+	}
+	if at, ok := wake.nextDeadline(); !ok || !at.Equal(now.Add(2*time.Second)) {
+		t.Fatalf("second deadline: %v %v", at, ok)
+	}
+	wake.wakeChild("parent", "c")
+	wake.wakeParents("parent")
+	wake.wakeChild("parent", "d")
+	_, _, targets, _ = wake.drainScopes(now.Add(time.Second))
+	if target := targets["parent"]; !target.full || len(target.children) != 0 {
+		t.Fatalf("full wake: %#v", target)
+	}
+	if at, ok := wake.nextDeadline(); !ok || !at.Equal(now.Add(2*time.Second)) {
+		t.Fatal("full wake lost a later child retry")
+	}
+}
+
+func drainWake(wake *mailboxReconcileWake, now time.Time) (bool, bool, []string, bool) {
+	questions, unchecked, targets, startup := wake.drainScopes(now)
+	var parents []string
+	for parent := range targets {
+		parents = append(parents, parent)
+	}
+	slices.Sort(parents)
+	return questions, unchecked, parents, startup
+}
+
+func TestReviewCheckinCardProtocolFallsBackToRenderedText(t *testing.T) {
+	target := core.ReviewCheckinTargetCard
+	round := uint32(3)
+	event := core.MailboxEvent{Body: core.MailboxEventBodyReviewVerdict{Repository: "/repo", Verdict: core.ReviewVerdictFindings{Synthesis: "finding", Evidence: core.ReviewPassEvidence{ChainRound: &round, Checkin: &target}}}}
+	old := event
+	prepareReviewOrReport(&old, core.RelayReviewCheckinCardProtocol-1)
+	plain, ok := old.Body.(core.MailboxEventBodyPlainText)
+	if !ok || !strings.Contains(plain.Text, "propose_decision") {
+		t.Fatalf("legacy delivery: %#v", old.Body)
+	}
+	current := event
+	prepareReviewOrReport(&current, core.RelayReviewCheckinCardProtocol)
+	if plain, ok := current.Body.(core.MailboxEventBodyPlainText); !ok || !strings.Contains(plain.Text, "propose_decision") {
+		t.Fatalf("current delivery: %#v", current.Body)
 	}
 }

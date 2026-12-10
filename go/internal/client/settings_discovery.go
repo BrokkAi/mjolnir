@@ -27,6 +27,12 @@ const EffortsPending = "efforts_pending"
 // discovery could not reach; a draft that is not a configuration yet is
 // left as it is.
 func FillSubagentOptions(draft *any, capabilities *core.ProfileCapabilitiesSnapshot) (*string, error) {
+	return settingsHere().FillSubagentOptions(draft, capabilities)
+}
+
+// FillSubagentOptions is FillSubagentOptions saying what discovery could not
+// reach in s's language.
+func (s SettingsText) FillSubagentOptions(draft *any, capabilities *core.ProfileCapabilitiesSnapshot) (*string, error) {
 	config, err := ConfigFromDraft(*draft)
 	if err != nil {
 		return nil, err
@@ -55,7 +61,7 @@ func FillSubagentOptions(draft *any, capabilities *core.ProfileCapabilitiesSnaps
 				var value any
 				if options != nil {
 					if len(options.Unavailable) > 0 && unreachable == nil {
-						text := "Discovery: " + strings.Join(options.Unavailable, "; ")
+						text := s.loc.F("Discovery: %s", strings.Join(options.Unavailable, "; "))
 						unreachable = &text
 					}
 					value = subagentOptionsValue(options)

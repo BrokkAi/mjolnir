@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // CapacityWindowSummary is a host's readings over a recent window.
@@ -76,21 +77,22 @@ func CapacitySampleIsStale(sampledAt, nowEpochSeconds uint64) bool {
 
 // CapacityStaleness says why a reading cannot be trusted, if it cannot: a
 // probe that failed, or a sample that stopped refreshing. false means the
-// reading is current.
+// reading is current. The text is in the interface's language: the terminal
+// and `mj hosts` show it, and nothing stores it.
 func CapacityStaleness(hasReading bool, probeError *string, sampledAtEpochSeconds *uint64, nowEpochSeconds uint64) (string, bool) {
 	if probeError != nil {
 		// A probe that never produced a reading already says "unavailable";
 		// only say more when stale numbers are still shown and could be
 		// mistaken for current.
 		if hasReading {
-			return "stale: " + *probeError, true
+			return l10n.F("stale: %s", *probeError), true
 		}
 		return "", false
 	}
 	if sampledAtEpochSeconds == nil || !CapacitySampleIsStale(*sampledAtEpochSeconds, nowEpochSeconds) {
 		return "", false
 	}
-	return "stale: sampled " + RefreshAge(nowEpochSeconds, *sampledAtEpochSeconds), true
+	return l10n.F("stale: sampled %s", RefreshAge(nowEpochSeconds, *sampledAtEpochSeconds)), true
 }
 
 // TargetCapacityState is everything the capacity service knows about one
@@ -300,12 +302,12 @@ func (r *HostCapacityRow) FleetMachinesLabel() string {
 	if r.FleetInstances != nil {
 		count = *r.FleetInstances
 	}
-	return Counted(count, "VM", "VMs")
+	return l10n.Count(count, "%d VM", "%d VMs", count)
 }
 
-// CPUAndMemory are the CPU and RAM cells.
+// CPUAndMemory are the CPU and RAM cells, in the interface's language.
 func (r *HostCapacityRow) CPUAndMemory() (cpu, memory string) {
-	const unavailable = "unavailable"
+	unavailable := l10n.T("unavailable")
 	switch {
 	case r.Kind == DeploymentCapacityKindHost && r.HasReading:
 		cpu, memory = unavailable, unavailable
@@ -317,7 +319,7 @@ func (r *HostCapacityRow) CPUAndMemory() (cpu, memory string) {
 		}
 		return cpu, memory
 	case r.Kind == DeploymentCapacityKindAwsFleet && r.HasReading:
-		return fmt.Sprintf("%d cores on %s", r.LogicalCores, r.FleetMachinesLabel()), FormatResourceBytes(r.MemoryTotalBytes)
+		return l10n.F("%d cores on %s", r.LogicalCores, r.FleetMachinesLabel()), FormatResourceBytes(r.MemoryTotalBytes)
 	case r.Kind == DeploymentCapacityKindAwsFleet && r.OnDemand:
 		// A fleet with nothing running has no capacity figures, and the
 		// count is the whole answer.
@@ -336,30 +338,31 @@ func (r *HostCapacityRow) FilesystemPlace(filesystem *HostFilesystemRow) string 
 }
 
 // StorageConditionFlag is the condition suffix after a filesystem's free
-// space.
+// space, in the interface's language.
 func StorageConditionFlag(condition StorageCondition) string {
 	switch condition {
 	case StorageConditionFull:
-		return " full"
+		return l10n.Tc("storage condition", " full")
 	case StorageConditionLow:
-		return " low"
+		return l10n.Tc("storage condition", " low")
 	default:
 		return ""
 	}
 }
 
 // RenderHostCapacity is `mj hosts` text: a table of hosts with CPU and RAM,
-// then each host's filesystems and why its reading is stale, if it is.
+// then each host's filesystems and why its reading is stale, if it is, in
+// the interface's language.
 func RenderHostCapacity(rows []HostCapacityRow, nowEpochSeconds uint64) string {
 	if len(rows) == 0 {
-		return "no hosts"
+		return l10n.T("no hosts")
 	}
 	cells := make([][4]string, len(rows))
 	for i := range rows {
 		cpu, memory := rows[i].CPUAndMemory()
 		cells[i] = [4]string{rows[i].Host, strings.Join(rows[i].TargetIDs, ", "), cpu, memory}
 	}
-	headers := [4]string{"HOST / FLEET", "TARGETS", "CPU", "RAM"}
+	headers := [4]string{l10n.T("HOST / FLEET"), l10n.T("TARGETS"), "CPU", "RAM"}
 	var widths [4]int
 	for column := range widths {
 		widths[column] = utf8.RuneCountInString(headers[column])
@@ -387,7 +390,7 @@ func RenderHostCapacity(rows []HostCapacityRow, nowEpochSeconds uint64) string {
 		lines = append(lines, line(cells[i]))
 		for j := range row.Filesystems {
 			filesystem := &row.Filesystems[j]
-			lines = append(lines, fmt.Sprintf("  %s %s free of %s%s",
+			lines = append(lines, "  "+l10n.F("%s %s free of %s%s",
 				row.FilesystemPlace(filesystem),
 				FormatResourceBytes(filesystem.AvailableBytes),
 				FormatResourceBytes(filesystem.TotalBytes),

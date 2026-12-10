@@ -7,6 +7,7 @@
 // place.
 
 import { cookiesFrom, DaemonError, discoverLocal, NotInstalledError, OutdatedError, signInLocal, type Fetch, type MjCommand } from './daemon.ts';
+import { t, tf } from './l10n.ts';
 
 export interface StoredConnection {
   id: string;
@@ -23,6 +24,7 @@ export interface Persisted {
 
 export interface ConnectionView {
   id: string;
+  /** The name the person gave a remote daemon. The window names the local one itself, in the language it shows. */
   name: string;
   origin: string;
   local: boolean;
@@ -169,7 +171,7 @@ export class Connections {
           this.local = null;
           this.localMissing = error instanceof NotInstalledError;
           this.localOutdated = error instanceof OutdatedError;
-          this.localError = error instanceof DaemonError ? error.message : `Could not reach the local daemon: ${String(error)}`;
+          this.localError = error instanceof DaemonError ? error.message : tf('Could not reach the local daemon: %s', String(error));
         } finally {
           this.discovering = null;
           this.report(null);
@@ -207,16 +209,16 @@ export class Connections {
       const url = new URL(/^https?:\/\//i.test(input.url) ? input.url : `https://${input.url}`);
       origin = url.origin;
     } catch {
-      return 'That is not a valid address. Use the form https://host:port.';
+      return t('That is not a valid address. Use the form https://host:port.');
     }
     try {
       const response = await this.options.fetch(`${origin}/auth/session`);
       const body = (await response.json().catch(() => null)) as { signed_in?: unknown } | null;
       if (!response.ok || typeof body?.signed_in !== 'boolean') {
-        return `${origin} answered, but not as a Mjolnir daemon (HTTP ${response.status}).`;
+        return tf('%s answered, but not as a Mjolnir daemon (HTTP %d).', origin, response.status);
       }
     } catch (error) {
-      return `Could not reach ${origin}: ${error instanceof Error ? error.message : String(error)}`;
+      return tf('Could not reach %s: %s', origin, error instanceof Error ? error.message : String(error));
     }
     const id = `remote-${Date.now().toString(36)}`;
     this.remotes.push({ id, name: input.name || new URL(origin).hostname, origin, cookie: null });

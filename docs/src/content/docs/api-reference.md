@@ -1222,12 +1222,13 @@ that the dashboard and the viewer do not list. The CLI's `mj new` always names
 its workspace. `GET /api/v1/workspaces` and `POST /api/v1/workspaces`
 are the routes for choosing deliberately.
 
-`close` is accepted while provisioning or another lifecycle operation is in
-flight. It cancels cancellable work, prevents the initial prompt, waits for the
-old operation to release ownership, and then cleans up. Repeated closes join the
-same operation. A suspending session's `wait` returns `stopped`, including when an
+Suspend (`POST /api/v1/sessions/{session_id}/suspend`) is accepted while
+provisioning or another lifecycle operation is in flight. It cancels
+cancellable work, prevents the initial prompt, waits for the old operation to
+release ownership, and then cleans up. Repeated suspends join the same
+operation. A suspending session's `wait` returns `stopped`, including when an
 earlier initialization failed. Cleanup errors remain visible in session state. A
-close whose worker restart fails leaves the session in `error` with the failure
+suspend whose worker restart fails leaves the session in `error` with the failure
 recorded in its state. Retry suspension after resolving the error. Use `mj destroy` only when you intend to discard the environment and recovery copy.
 
 The CLI and `mj api-info` probe API support and obtain credentials over authenticated control. A

@@ -5,7 +5,7 @@ import { routeTitle } from '@/components/shell/routeMeta';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { routeHash, useUiStore, type Route } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
-import { bridge, type ConnectionState } from './bridge';
+import { bridge, connectionName, type ConnectionState } from './bridge';
 import { Button, withElements } from './ui';
 
 // The web viewer's screens for everything that is not a conversation. They
@@ -109,7 +109,7 @@ export function ConnectionsDialog({ onClose }: { onClose: () => void }) {
             <li key={item.id} className="flex items-center gap-2 px-3 py-2">
               <span className={`size-2 shrink-0 rounded-full ${item.id === state.activeId ? 'bg-ok' : 'border border-muted'}`} aria-hidden />
               <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium">{item.name}</span>
+                <span className="block truncate font-medium">{connectionName(item)}</span>
                 <span className="block truncate text-[11px] text-muted">{item.origin}</span>
               </span>
               {item.id === state.activeId ? (

@@ -6,12 +6,12 @@
 package client
 
 import (
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // RootGroups is the first page's groups, in the order they are drawn.
@@ -19,7 +19,7 @@ import (
 // A root key no group names is still listed, under `Other`, so a setting
 // added to the configuration can never go missing by being forgotten here.
 var RootGroups = []struct {
-	Heading string
+	Heading l10n.Text
 	Keys    []string
 }{
 	{"Setup", []string{"profiles", "bundles", "targets", "machines", "daemon"}},
@@ -52,6 +52,11 @@ func (PageRowSetting) isPageRow() {}
 //
 // The first page groups its sections by heading.
 func PagePlan(path []string, paths [][]string) []PageRow {
+	return settingsHere().PagePlan(path, paths)
+}
+
+// PagePlan is PagePlan with its headings in s's language.
+func (s SettingsText) PagePlan(path []string, paths [][]string) []PageRow {
 	if len(path) > 0 {
 		plan := make([]PageRow, len(paths))
 		for index := range paths {
@@ -60,19 +65,19 @@ func PagePlan(path []string, paths [][]string) []PageRow {
 		return plan
 	}
 	var plan []PageRow
-	group := ""
+	var group l10n.Text
 	grouped := false
 	for index, child := range paths {
 		key := ""
 		if len(child) > 0 {
 			key = child[len(child)-1]
 		}
-		heading := RootGroup(key)
+		heading := rootGroup(key)
 		if !grouped || group != heading {
 			if grouped {
 				plan = append(plan, PageRowGap{})
 			}
-			plan = append(plan, PageRowHeading{Value: heading})
+			plan = append(plan, PageRowHeading{Value: s.loc.T(heading)})
 			group, grouped = heading, true
 		}
 		plan = append(plan, PageRowSetting{Value: index})
@@ -80,8 +85,8 @@ func PagePlan(path []string, paths [][]string) []PageRow {
 	return plan
 }
 
-// RootGroup is the group heading a first-page row belongs under.
-func RootGroup(key string) string {
+// rootGroup is the group heading a first-page row belongs under.
+func rootGroup(key string) l10n.Text {
 	for _, group := range RootGroups {
 		if slices.Contains(group.Keys, key) {
 			return group.Heading
@@ -263,6 +268,11 @@ func IsEnvironment(path []string) bool {
 // chose must never be looked up in it: a machine called `local` is that
 // machine, not the "Local repository directory" setting that shares the key.
 func RowLabel(path []string, parent any, key string, value any) string {
+	return settingsHere().RowLabel(path, parent, key, value)
+}
+
+// RowLabel is RowLabel in s's language.
+func (s SettingsText) RowLabel(path []string, parent any, key string, value any) string {
 	if _, isArray := parent.([]any); isArray {
 		if id, ok := settingsString(settingsGet(value, "id")); ok {
 			return id
@@ -271,12 +281,12 @@ func RowLabel(path []string, parent any, key string, value any) string {
 		if err != nil {
 			index = 0
 		}
-		return fmt.Sprintf("Item %d", index+1)
+		return s.loc.F("Item %d", index+1)
 	}
 	if IsCollection(path, parent) {
 		return key
 	}
-	return FieldLabel(append(slices.Clone(path), key))
+	return s.FieldLabel(append(slices.Clone(path), key))
 }
 
 // Breadcrumb is the trail of page names above path, starting at the first
@@ -287,21 +297,26 @@ func RowLabel(path []string, parent any, key string, value any) string {
 // label table: a machine called `local` is that machine, not the "Local
 // repository directory" setting that shares the key.
 func Breadcrumb(path []string, draft any) string {
-	return strings.Join(BreadcrumbSegments(path, draft), " › ")
+	return strings.Join(settingsHere().BreadcrumbSegments(path, draft), " › ")
 }
 
 // BreadcrumbSegments is Breadcrumb as separate names: the first page's, then
 // one per key of path.
 func BreadcrumbSegments(path []string, draft any) []string {
-	segments := []string{"Settings"}
+	return settingsHere().BreadcrumbSegments(path, draft)
+}
+
+// BreadcrumbSegments is BreadcrumbSegments in s's language.
+func (s SettingsText) BreadcrumbSegments(path []string, draft any) []string {
+	segments := []string{s.loc.T("Settings")}
 	parent := []string{}
 	for _, key := range path {
 		child := append(slices.Clone(parent), key)
 		if value, found := settingsPointer(draft, Pointer(parent)); found {
 			childValue, _ := settingsPointer(draft, Pointer(child))
-			segments = append(segments, RowLabel(parent, value, key, childValue))
+			segments = append(segments, s.RowLabel(parent, value, key, childValue))
 		} else {
-			segments = append(segments, Label(key))
+			segments = append(segments, s.Label(key))
 		}
 		parent = child
 	}
@@ -312,35 +327,45 @@ func BreadcrumbSegments(path []string, draft any) []string {
 // What the host actually resolves an unset value to is only known once a
 // surface inspects it.
 func MachineBuildCacheSummary(path []string, value any) (string, bool) {
+	return settingsHere().MachineBuildCacheSummary(path, value)
+}
+
+// MachineBuildCacheSummary is MachineBuildCacheSummary in s's language.
+func (s SettingsText) MachineBuildCacheSummary(path []string, value any) (string, bool) {
 	if !settingsPathIs(path, "machines", "*", "build_cache") {
 		return "", false
 	}
-	enabled := "Enabled by default"
+	enabled := s.loc.T("Enabled by default")
 	if flag, ok := settingsBool(settingsGet(value, "enabled")); ok {
 		if flag {
-			enabled = "Enabled"
+			enabled = s.loc.T("Enabled")
 		} else {
-			enabled = "Disabled"
+			enabled = s.loc.T("Disabled")
 		}
 	}
-	budget := "automatic budget"
+	budget := s.loc.T("automatic budget")
 	if size, ok := settingsString(settingsGet(value, "max_total_size")); ok {
-		budget = fmt.Sprintf("%s GB budget", BuildCacheGigabytesLabel(size))
+		budget = s.loc.F("%s GB budget", BuildCacheGigabytesLabel(size))
 	}
-	return fmt.Sprintf("%s · %s", enabled, budget), true
+	return enabled + " · " + budget, true
 }
 
 // ContentsSummary is how much the page at path holds, counted the way the
 // page lists it: hidden keys are left out, and synthetic pages such as
 // `interface` count the rows they show.
 func ContentsSummary(path []string, value any) (string, bool) {
+	return settingsHere().ContentsSummary(path, value)
+}
+
+// ContentsSummary is ContentsSummary in s's language.
+func (s SettingsText) ContentsSummary(path []string, value any) (string, bool) {
 	count := len(VisiblePaths(path, value))
 	switch value.(type) {
 	case []any:
-		return core.Counted(count, "entry", "entries"), true
+		return s.loc.Count(int64(count), "%d entry", "%d entries", count), true
 	}
 	if settingsIsObject(value) {
-		return core.Counted(count, "setting", "settings"), true
+		return s.loc.Count(int64(count), "%d setting", "%d settings", count), true
 	}
 	return "", false
 }

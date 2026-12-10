@@ -1,7 +1,6 @@
 package core
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -130,23 +129,14 @@ type DecisionCard struct {
 	ContextQA      []DecisionQA            `json:"context_qa,omitempty"`
 }
 
+func (p DecisionProposalInput) IsReviewCheckin() bool {
+	return p.ReviewCheckin || strings.TrimSpace(p.ReviewRoot) != ""
+}
+
 // IsReviewCheckin reports whether this card is owned by reviewhost for a
 // Round-3 design-fragility check-in gate.
 func (c DecisionCard) IsReviewCheckin() bool {
 	return c.Kind == DecisionCardKindReviewCheckin
-}
-
-func ReviewCheckinDecisionID(reviewID, root string) string {
-	sum := sha256.Sum256([]byte(reviewID + "\x00" + root))
-	return fmt.Sprintf("dec_review_%x", sum[:8])
-}
-
-func ReviewCheckinDefaultOptions() []DecisionOption {
-	return []DecisionOption{
-		{ID: "continue", Label: "Continue", Consequence: "Continue fixing findings on the current approach."},
-		{ID: "redesign", Label: "Redesign", Consequence: "Pause and simplify or redesign the approach."},
-		{ID: "subset", Label: "Push a clean subset", Consequence: "Push a clean subset first while tricky pieces iterate."},
-	}
 }
 
 func ValidateDecisionResponse(c DecisionCard, kind DecisionResponseKind, optionID, note string, resolvedAtMs int64) (MailboxEvent, error) {
@@ -255,6 +245,8 @@ type DecisionProposalInput struct {
 	Options        []DecisionOption        `json:"options"`
 	Evidence       []DecisionEvidenceBlock `json:"evidence,omitempty"`
 	ContextQA      []DecisionQA            `json:"context_qa,omitempty"`
+	ReviewCheckin  bool                    `json:"review_checkin,omitempty"`
+	ReviewRoot     string                  `json:"review_root,omitempty"`
 }
 type DecisionAppendInput struct {
 	Evidence  []DecisionEvidenceBlock `json:"evidence,omitempty"`
