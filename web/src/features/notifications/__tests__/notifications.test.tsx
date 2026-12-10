@@ -132,7 +132,7 @@ describe('Notifications inbox', () => {
     expect(entries.map(entry => entry.completed_ordinal)).toEqual([1, 2, 3, 4]);
   });
 
-  it('dismisses the notification identity it showed and removes it optimistically', async () => {
+  it('is a pure feed: Activity cards offer Open and Updated, never Dismiss or Mute', () => {
     hydrate([
       liveRow('s1', {
         title: 'Needs a decision',
@@ -142,20 +142,50 @@ describe('Notifications inbox', () => {
         }),
       }),
     ]);
-    const fetchMock = mockFetch({
-      '/api/v1/actions': () => new Response(null, { status: 202 }),
-    });
+    mockFetch({});
     render(<NotificationsView />);
 
     const item = screen.getByTestId('notification-s1');
-    fireEvent.click(within(item).getByRole('button', { name: 'Dismiss' }));
-    await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
-    expect(actionCalls(fetchMock.calls)[0]).toEqual({
-      action: 'dismiss-notification',
-      session_id: 's1',
-      target: { question: { turn_id: 'turn-9', completed_ordinal: 7 } },
-    });
-    await waitFor(() => expect(screen.queryByTestId('notification-s1')).not.toBeInTheDocument());
+    expect(within(item).queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
+    expect(within(item).queryByRole('button', { name: 'Mute' })).not.toBeInTheDocument();
+    expect(within(item).queryByRole('button', { name: 'Unmute' })).not.toBeInTheDocument();
+    expect(within(item).getByRole('button', { name: 'Open conversation' })).toBeInTheDocument();
+    expect(within(item).getByText(/Updated/)).toBeInTheDocument();
+    // Expandable message preview is still there.
+    expect(within(item).getByRole('button', { name: 'Show full message' })).toBeInTheDocument();
+  });
+
+  it('mounts the live elicitation inline in Activity without auto-opening a sheet', async () => {
+    hydrate([
+      liveRow('s1', {
+        title: 'Asker',
+        attention: 'needs_input',
+        notification_card: card({
+          form: { source: 'elicitation', request_id: 'e1', message: 'Which colour?', raised_at_ms: NOW - 1_000 },
+        }),
+        pending_elicitations: [
+          {
+            id: 'e1',
+            message: 'Which colour?',
+            fields: [{ id: 'colour', title: 'Colour', kind: 'text', required: false }],
+          },
+        ],
+      }),
+    ]);
+    mockFetch({});
+    render(<NotificationsView />);
+
+    const item = screen.getByTestId('notification-s1');
+    expect(within(item).getByTestId('elicitation-card-s1')).toBeInTheDocument();
+    expect(within(item).getByTestId('elicitation-dock')).toBeInTheDocument();
+    // Priority hosts pass autoOpenPhone={false}: no modal sheet pops open.
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(within(item).queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
+    expect(within(item).queryByRole('button', { name: 'Mute' })).not.toBeInTheDocument();
+
+    fireEvent.click(within(item).getByRole('button', { name: 'Answer' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByLabelText(/Colour/)).toBeInTheDocument();
   });
 
   it('loads the full notification message lazily when a stack entry is expanded', async () => {

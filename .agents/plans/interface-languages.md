@@ -14,7 +14,7 @@ The first milestone is visible on its own: set `language = "fr"` in `config.toml
 - [x] (2026-12-10) Chose the mechanism (see Decision Log).
 - [x] (2026-12-10) Milestone 1: catalog package (`go/internal/l10n`), checker (`go/scripts/l10ncheck`, run in `go.yml`), `language` setting on Settings → Interface, activation in the dashboard, and the command registry and palette (279 messages) in French, Spanish and Brazilian Portuguese. Verified in a real `mj` in an isolated instance with `language = "fr"`.
 - [x] (2026-12-10) Before Milestone 2 fans out: message contexts (`l10n.Tc`), per-language translators for daemon-drawn text (`l10n.Localizer`), the catalog merge driver (`go/scripts/l10ncheck/merge.py`), everyday words in the glossary, and the daemon pinned to English.
-- [ ] Milestone 8: the documentation site in French, Spanish and Brazilian Portuguese.
+- [ ] Milestone 8: the documentation site in French, Spanish and Brazilian Portuguese (completed 2026-12-10: Starlight locales `fr`, `es`, `pt-br`, translated sidebar and components, the stale-translation banner and `docs/scripts/translations.mjs`, the translator's note `.agents/docs/docs-translation.md`, and the home page, overview and quickstart in all three languages; remaining: the other 32 pages per language, being translated in four groups per language).
 - [ ] Milestone 2: the rest of the dashboard and conversation view (`go/internal/tui`, `go/internal/chat`) and the settings descriptors and formatters in `go/internal/client`.
 - [ ] Milestone 3: labels in `go/internal/core` and `go/internal/wiretypes` that the terminal renders, plus counts, durations, relative times and dates.
 - [ ] Milestone 4: the `mj` command line (help text and runtime messages).
@@ -35,6 +35,9 @@ The first milestone is visible on its own: set `language = "fr"` in `config.toml
 
 - Observation: a translated description is often longer than the row the English fitted, and the English itself was already being cut off in places.
   Evidence: the palette's one-row description cut "Enregistrer une copie de récupération et libérer l'environnement. Reprendre cette se". The row now wraps to as many rows as the text needs, up to three, which also un-truncates four long English descriptions (the changed lines in `command-palette.txt`, `session-action-menu.txt`, `change-workspace-combobox.txt` and `dashboard-dialogs.txt`).
+
+- Observation: the English configuration reference links `/terminal-surface/#conversation-panes`, a section removed with the multi-pane grid (#1891), and still documents the split and zoom pane keys. Fragment checking therefore covers only translated pages for now.
+  Evidence: the docs worker's report on 2026-12-10; `go/internal/core/assets/skills/mj/references/configuration.md`.
 
 - Observation: the checker takes about 45 seconds, because it type-checks the module three times (Linux, macOS, Windows).
   Evidence: `time go -C go/scripts/l10ncheck run . ../..` on the development container. Acceptable in CI; locally it is run only when messages change.

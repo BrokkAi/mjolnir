@@ -1,9 +1,9 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const docsRoot = fileURLToPath(new URL('..', import.meta.url));
-for (const guide of [
+const guides = [
   {
     source: '../go/internal/core/assets/skills/mj/references/configuration.md',
     target: 'configuration.md',
@@ -34,31 +34,53 @@ for (const guide of [
     title: 'AWS EC2 machines',
     description: 'Prepare an EC2 launch template and configure disposable Mjolnir session instances.',
   },
-]) {
-  const sourcePath = join(docsRoot, guide.source);
-  const targetPath = join(docsRoot, 'src', 'content', 'docs', guide.target);
-  const heading = `# ${guide.title}`;
-  const source = readFileSync(sourcePath, 'utf8');
-  if (!source.startsWith(`${heading}\n`)) {
-    console.error(`${sourcePath} does not start with the expected heading ${JSON.stringify(heading)}.`);
+];
+
+/**
+ * The pages this script writes into src/content/docs/, rendered in memory. Each entry has the
+ * page's file name (`target`), the absolute path of its source (`sourcePath`) and the full page
+ * text (`text`). scripts/translations.mjs hashes `text`, so a translation of a generated page goes
+ * stale when its source changes.
+ */
+export function generatedPages() {
+  return guides.map((guide) => {
+    const sourcePath = join(docsRoot, guide.source);
+    const heading = `# ${guide.title}`;
+    const source = readFileSync(sourcePath, 'utf8');
+    if (!source.startsWith(`${heading}\n`)) {
+      throw new Error(`${sourcePath} does not start with the expected heading ${JSON.stringify(heading)}.`);
+    }
+    const body = source
+      .slice(heading.length)
+      .replace(/^\s*\n/, '')
+      .replaceAll('](PODMAN.md)', '](/podman/)')
+      .replaceAll('](DOCKER.md)', '](/docker/)')
+      .replaceAll('](SSH.md)', '](/ssh/)')
+      .replaceAll('](AWS.md)', '](/aws/)');
+    const frontmatter = [
+      '---',
+      `title: ${JSON.stringify(guide.title)}`,
+      `description: ${JSON.stringify(guide.description)}`,
+      `editUrl: ${JSON.stringify(new URL(guide.source, 'https://github.com/BrokkAi/mjolnir/edit/master/docs/').href)}`,
+      '---',
+      '',
+      '',
+    ].join('\n');
+    return { target: guide.target, sourcePath, text: frontmatter + body };
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  let pages;
+  try {
+    pages = generatedPages();
+  } catch (error) {
+    console.error(error.message);
     process.exit(1);
   }
-  const body = source
-    .slice(heading.length)
-    .replace(/^\s*\n/, '')
-    .replaceAll('](PODMAN.md)', '](/podman/)')
-    .replaceAll('](DOCKER.md)', '](/docker/)')
-    .replaceAll('](SSH.md)', '](/ssh/)')
-    .replaceAll('](AWS.md)', '](/aws/)');
-  const frontmatter = [
-    '---',
-    `title: ${JSON.stringify(guide.title)}`,
-    `description: ${JSON.stringify(guide.description)}`,
-    `editUrl: ${JSON.stringify(new URL(guide.source, 'https://github.com/BrokkAi/mjolnir/edit/master/docs/').href)}`,
-    '---',
-    '',
-    '',
-  ].join('\n');
-  writeFileSync(targetPath, frontmatter + body);
-  console.log(`Synced ${sourcePath} -> ${targetPath}`);
+  for (const page of pages) {
+    const targetPath = join(docsRoot, 'src', 'content', 'docs', page.target);
+    writeFileSync(targetPath, page.text);
+    console.log(`Synced ${page.sourcePath} -> ${targetPath}`);
+  }
 }

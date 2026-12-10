@@ -1,0 +1,113 @@
+---
+title: Mjolnir — le plan de contrôle des sessions pour agents de code
+description: Exécuter des sessions durables Codex, Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH et Antigravity sur des copies de travail locales, des conteneurs, des hôtes SSH et des instances EC2.
+template: splash
+hero:
+  title: Mjolnir
+  tagline: Exécutez des sessions d'agents de code de longue durée sur des cibles locales et distantes.
+  actions:
+    - text: Démarrer une session
+      link: quickstart/
+      icon: right-arrow
+      variant: primary
+    - text: Référence de configuration
+      link: configuration/
+      icon: open-book
+      variant: minimal
+sourceHash: "e384fb10f796"
+---
+
+import { Image } from 'astro:assets';
+import dashboard from '../../../assets/screenshots/dashboard.svg';
+
+<section class="home-section">
+  <p class="section-label">Un seul plan d'exploitation</p>
+  <h2>Gardez chaque session de code au travail quand vous vous éloignez.</h2>
+  <p>Mjolnir exécute simultanément de nombreuses sessions Codex, Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH et Antigravity. Les prompts attendent en file sur la cible, les sessions survivent à la fermeture du terminal, et un seul démon local coordonne leur état, leur capacité, leurs identifiants et leur récupération.</p>
+  <div class="role-grid">
+    <div class="role-grid__inner">
+      <article>
+        <small>01 / SESSION</small>
+        <h3>Le tour appartient au harness</h3>
+        <p>Choisissez un profil par session. Son modèle natif, ses modes, ses outils et sa transcription restent disponibles via ACP.</p>
+        <code>session://durable</code>
+      </article>
+      <article>
+        <small>02 / CIBLE</small>
+        <h3>Choisissez le périmètre d'exécution</h3>
+        <p>Utilisez un arbre de travail local ou SSH existant lorsque vous avez besoin d'accéder à l'hôte, ou confinez le travail sans restriction dans un conteneur ou une instance EC2 jetable.</p>
+        <code>target://selected</code>
+      </article>
+      <article>
+        <small>03 / CONTRÔLE</small>
+        <h3>Vous gardez chaque session sous les yeux</h3>
+        <p>Suivez le travail en direct, mettez des prompts en file d'attente, surveillez le quota et la capacité des hôtes, et reprenez depuis un point de contrôle vérifié.</p>
+        <code>control://local</code>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="home-section">
+  <p class="section-label">L'interface actuelle</p>
+  <h2>Sessions, conversation, cibles et quota sur un seul écran.</h2>
+  <p>Le terminal s'ouvre sur la session qui s'est exprimée le plus récemment. Chaque volet annexe reste visible, se redimensionne indépendamment et partage avec l'interface web authentifiée le même état, détenu par le démon.</p>
+  <figure class="shot">
+    <a class="shot__zoom" href={dashboard.src} aria-label="Ouvrir en taille réelle la capture d'écran du tableau de bord Mjolnir dans le terminal">
+      <Image src={dashboard} alt="Tableau de bord Mjolnir 2.0 dans le terminal, avec trois sessions actives, les zones de conversation et de prompt, la capacité de la cible locale, quatre lignes de quota de profil et des raccourcis contextuels." />
+    </a>
+    <figcaption>Une image rendue par Mjolnir lui-même. La capture de la documentation est régénérée à partir du moteur de rendu Ratatui de production à mesure que l'interface évolue.</figcaption>
+  </figure>
+</section>
+
+<section class="home-section">
+  <p class="section-label">Pourquoi Mjolnir</p>
+  <h2>Conçu pour plus d'un agent dans un seul terminal.</h2>
+  <p>Le plan de contrôle devient utile quand les sessions survivent aux terminaux, que les comptes ont des quotas différents, ou que le travail doit passer d'une machine à l'autre sans faire de chaque cible un serveur bichonné à la main.</p>
+  <div class="capability-grid">
+    <div class="capability-grid__inner">
+      <a href="sessions/">
+        <span>01 / FILE</span><h3>Sessions durables</h3><p>Les prompts en file d'attente gardent leur ordre sur la cible et se poursuivent même quand toutes les interfaces de contrôle sont détachées.</p>
+      </a>
+      <a href="targets/">
+        <span>02 / EXÉCUTION</span><h3>Cibles locales et distantes</h3><p>Exécutez en local, dans Podman ou Docker, via SSH, avec Apple container ou sur une instance EC2.</p>
+      </a>
+      <a href="profiles/">
+        <span>03 / CAPACITÉ</span><h3>Profils et quota</h3><p>Gardez plusieurs comptes par harness et voyez leur capacité utilisable dans une vue unique et cohérente.</p>
+      </a>
+      <a href="web-viewer/">
+        <span>04 / À DISTANCE</span><h3>Interface web</h3><p>Ouvrez les mêmes sessions, détenues par le démon, dans un navigateur, sur un téléphone via Tailscale.</p>
+      </a>
+      <a href="durability/">
+        <span>05 / RÉCUPÉRATION</span><h3>Points de contrôle vérifiés</h3><p>N'arrêtez qu'après une vérification octet par octet, puis reprenez dans une cible fraîchement provisionnée.</p>
+      </a>
+      <a href="cli-reference/">
+        <span>06 / AUTOMATISATION</span><h3>Vérifications pilotables par un agent</h3><p>Utilisez la sortie de doctor lisible par machine et des instructions d'installation autonomes pour faire converger un hôte.</p>
+      </a>
+      <a href="notifications/">
+        <span>07 / NOTIFICATION</span><h3>Notifications</h3><p>Priorité et cartes de décision dans le terminal et l'interface web, alertes du terminal, et Web Push par appareil quand un agent a besoin de vous.</p>
+      </a>
+      <a href="usage-and-quota/">
+        <span>08 / UTILISATION</span><h3>Utilisation et quota</h3><p>Suivez le rythme de consommation par fournisseur, le coût des tokens et les chronologies sur 24 heures de tous vos comptes, avec reprise automatique après la réinitialisation des quotas.</p>
+      </a>
+    </div>
+  </div>
+</section>
+
+<section class="home-section">
+  <p class="section-label">Converger avant le lancement</p>
+  <h2>Laissez les vérifications vous dire quand une cible est prête.</h2>
+  <p>La configuration initiale découvre les répertoires personnels des harness et les environnements d'exécution locaux. Doctor signale chaque prérequis avec une correction concrète ; son mode de test de fumée prouve que les environnements d'exécution configurés peuvent réellement démarrer et nettoyer leurs charges de test.</p>
+  <div class="command-strip" aria-label="Vérifier les prérequis de Mjolnir"><span>❯</span><code>mj doctor --json --smoke</code><small>VÉRIFIER LES CIBLES</small></div>
+</section>
+
+<section class="home-section">
+  <div class="docs-callout">
+    <div>
+      <p class="section-label">Première session</p>
+      <h2>Passez de l'installation à un agent détaché.</h2>
+      <p>Suivez le démarrage rapide à travers la découverte, la vérification des cibles, la connexion du profil, la création de la session, l'envoi du prompt et un détachement propre. Utilisez ensuite les sections de référence pour aller au-delà de la configuration générée.</p>
+    </div>
+    <a href="quickstart/">Ouvrir le démarrage rapide <span aria-hidden="true">→</span></a>
+  </div>
+</section>

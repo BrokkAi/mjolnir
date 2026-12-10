@@ -774,10 +774,7 @@ func (d *DashboardState) refreshNotificationCards() bool {
 	// A skip follows the daemon's card, not this client's filtered view: a
 	// card hidden only while its conversation is on screen keeps its place
 	// behind the others.
-	published := d.publishedCards
-	d.notifications.prunePublishedSkips(func(id string) bool {
-		return published != nil && published.ContainsKey(id)
-	})
+	d.pruneSkippedCards()
 	if ingestNotificationCardsEqual(d.notificationCards, cards) {
 		return false
 	}
@@ -1511,6 +1508,7 @@ func (d *DashboardState) ApplyPreparedMaterializedSession(prepared PreparedMater
 	detail.pendingElicitations = prepared.pendingElicitations
 	detail.pendingElicitationsAppliedEventOrdinal = &applied
 	detail.updateUnread(through)
+	d.pruneSkippedCards()
 	d.RebuildResumeRows()
 	return true
 }

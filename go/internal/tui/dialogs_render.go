@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // webDialogMinInnerWidth is render_web_dialog's MIN_INNER_WIDTH: text that
@@ -36,105 +37,101 @@ const qrQuietZone = 4
 func confirmationButtons(confirmation Confirmation) []string {
 	switch c := confirmation.(type) {
 	case ConfirmationRepairRepositoryRemotes:
-		return []string{"Cancel", "Repair and continue"}
+		return []string{l10n.T("Cancel"), l10n.T("Repair and continue")}
 	case ConfirmationConfigurationRepair:
-		return []string{"Dismiss", "Open transcript", "Open settings"}
+		return []string{l10n.T("Dismiss"), l10n.T("Open transcript"), l10n.T("Open settings")}
 	case ConfirmationLaunchFailed:
 		if c.Retry != nil {
-			return []string{"Dismiss", "Retry launch", "Settings"}
+			return []string{l10n.T("Dismiss"), l10n.T("Retry launch"), l10n.T("Settings")}
 		}
-		return []string{"Dismiss", "Settings"}
+		return []string{l10n.T("Dismiss"), l10n.T("Settings")}
 	case ConfirmationImportFailed:
-		return []string{"Dismiss"}
+		return []string{l10n.T("Dismiss")}
 	case ConfirmationDismiss:
 		if c.Intent == DismissalIntentCancelImport {
-			return []string{"Keep importing", "Cancel import"}
+			return []string{l10n.T("Keep importing"), l10n.T("Cancel import")}
 		}
-		return []string{"Keep editing", "Discard settings"}
+		return []string{l10n.T("Keep editing"), l10n.T("Discard settings")}
 	case ConfirmationInstallMbx:
 		if c.Upgrading {
-			return []string{"Cancel", "Upgrade mbx"}
+			return []string{l10n.T("Cancel"), l10n.T("Upgrade mbx")}
 		}
-		return []string{"Cancel", "Install mbx"}
+		return []string{l10n.T("Cancel"), l10n.T("Install mbx")}
 	case ConfirmationConvertRawCheckout:
-		return []string{"Cancel", "Confirm"}
+		return []string{l10n.T("Cancel"), l10n.T("Confirm")}
 	case ConfirmationDestroyStopped:
-		return []string{"Cancel", "Destroy session"}
+		return []string{l10n.T("Cancel"), l10n.T("Destroy session")}
 	case ConfirmationSuspendInterrupt:
-		return []string{"Cancel", "Retry", "Interrupt & suspend"}
+		return []string{l10n.T("Cancel"), l10n.T("Retry"), l10n.T("Interrupt & suspend")}
 	case ConfirmationCloseFailed:
-		return []string{"Cancel", "Retry suspension", "Suspend without checkpoint…"}
+		return []string{l10n.T("Cancel"), l10n.T("Retry suspension"), l10n.T("Suspend without checkpoint…")}
 	case ConfirmationSuspendSession:
 		if c.ConfirmingDiscardAllUntracked {
-			return []string{"Back", "Discard all untracked and suspend"}
+			return []string{l10n.T("Back"), l10n.T("Discard all untracked and suspend")}
 		}
 		if c.ConfirmingHistoryOnly {
-			return []string{"Back", "Suspend with history only"}
+			return []string{l10n.T("Back"), l10n.T("Suspend with history only")}
 		}
 		preflight := c.Preflight
 		if preflight == nil {
-			return []string{"Cancel"}
+			return []string{l10n.T("Cancel")}
 		}
 		if preflight.HasBlockers() {
-			buttons := []string{"Cancel"}
+			buttons := []string{l10n.T("Cancel")}
 			if preflight.HasAutoFixableBlockers() {
-				buttons = append(buttons, "Fix safe blockers")
+				buttons = append(buttons, l10n.T("Fix safe blockers"))
 			}
 			if c.CanPrompt {
-				buttons = append(buttons, "Ask session to fix")
+				buttons = append(buttons, l10n.T("Ask session to fix"))
 			}
-			buttons = append(buttons, "Suspend (history only)…")
+			buttons = append(buttons, l10n.T("Suspend (history only)…"))
 			return buttons
 		}
 		if preflight.HasUnreadableUntracked() {
-			return []string{"Cancel", "Discard all untracked…"}
+			return []string{l10n.T("Cancel"), l10n.T("Discard all untracked…")}
 		}
 		if untracked := preflight.UntrackedDiscardCount(); untracked > 0 {
-			noun := "files"
-			if untracked == 1 {
-				noun = "file"
-			}
-			return []string{"Cancel", fmt.Sprintf("Discard %d %s and continue", untracked, noun)}
+			return []string{l10n.T("Cancel"), l10n.Count(untracked, "Discard %d file and continue", "Discard %d files and continue", untracked)}
 		}
 		if preflight.HasWarnings() {
-			return []string{"Cancel", "Continue anyway"}
+			return []string{l10n.T("Cancel"), l10n.T("Continue anyway")}
 		}
-		return []string{"Cancel", "Suspend"}
+		return []string{l10n.T("Cancel"), l10n.T("Suspend")}
 	case ConfirmationInterruptWork:
 		if c.Restart {
-			return []string{"Cancel", "Restart now"}
+			return []string{l10n.T("Cancel"), l10n.T("Restart now")}
 		}
-		return []string{"Cancel", "Suspend now"}
+		return []string{l10n.T("Cancel"), l10n.T("Suspend now")}
 	case ConfirmationRestartAgent:
-		return []string{"Cancel", "Restart agent"}
+		return []string{l10n.T("Cancel"), l10n.T("Restart agent")}
 	case ConfirmationRestartContainer:
 		if c.UpgradeOnly {
 			if c.Preview.Settings != nil {
-				return []string{"Cancel", "Apply settings and restart…"}
+				return []string{l10n.T("Cancel"), l10n.T("Apply settings and restart…")}
 			}
-			return []string{"Cancel", "Upgrade container and restart…"}
+			return []string{l10n.T("Cancel"), l10n.T("Upgrade container and restart…")}
 		}
-		return []string{"Cancel", "Restart agent", "Upgrade container and restart…"}
+		return []string{l10n.T("Cancel"), l10n.T("Restart agent"), l10n.T("Upgrade container and restart…")}
 	case ConfirmationInterruptAll:
-		return []string{"Cancel", "Interrupt all"}
+		return []string{l10n.T("Cancel"), l10n.T("Interrupt all")}
 	case ConfirmationRecoverFailed:
 		switch {
 		case c.RetryLaunch:
-			return []string{"Cancel", "Open transcript", "Retry launch"}
+			return []string{l10n.T("Cancel"), l10n.T("Open transcript"), l10n.T("Retry launch")}
 		case c.Recoverable:
-			return []string{"Cancel", "Open transcript", "Recover"}
+			return []string{l10n.T("Cancel"), l10n.T("Open transcript"), l10n.T("Recover")}
 		}
-		return []string{"Cancel", "Open transcript"}
+		return []string{l10n.T("Cancel"), l10n.T("Open transcript")}
 	case ConfirmationRecoverMove:
 		if c.Operation.QueueAdmissionStarted && !c.Operation.QueueAdmissionFinished {
-			return []string{"Cancel", "Open transcript", "Retry move"}
+			return []string{l10n.T("Cancel"), l10n.T("Open transcript"), l10n.T("Retry move")}
 		}
 		if c.Operation.AwaitsWorkerReload() && !c.Operation.QueueAdmissionStarted {
-			return []string{"Cancel", "Open transcript", "Retry move", "Resume previous settings", "Cancel move"}
+			return []string{l10n.T("Cancel"), l10n.T("Open transcript"), l10n.T("Retry move"), l10n.T("Resume previous settings"), l10n.T("Cancel move")}
 		}
-		return []string{"Cancel", "Open transcript", "Retry move", "Resume previous settings"}
+		return []string{l10n.T("Cancel"), l10n.T("Open transcript"), l10n.T("Retry move"), l10n.T("Resume previous settings")}
 	case ConfirmationForceDestroy:
-		return []string{"Cancel", "Destroy session"}
+		return []string{l10n.T("Cancel"), l10n.T("Destroy session")}
 	}
 	panic(fmt.Sprintf("unknown confirmation %T", confirmation))
 }
@@ -232,12 +229,12 @@ func importProgressStatus(progress *ImportProgress) chat.Line {
 	stalledFor := time.Since(progress.lastUpdated)
 	if stalledFor >= importStallWarningAfter {
 		return chat.StyledLine(
-			fmt.Sprintf("No progress for %ds; the filesystem may be stalled.", int64(stalledFor/time.Second)),
+			l10n.F("No progress for %ds; the filesystem may be stalled.", int64(stalledFor/time.Second)),
 			chat.Style{}.Foreground(chat.ThemePalette().Warning),
 		)
 	}
 	return chat.StyledLine(
-		"The dashboard remains responsive while the import runs.",
+		l10n.T("The dashboard remains responsive while the import runs."),
 		chat.Style{}.Foreground(chat.ThemePalette().Muted),
 	)
 }
@@ -304,7 +301,7 @@ func renderImportProgress(frame *chat.Frame, area uv.Rectangle, progress *Import
 	title := dismissibleModalTitle(
 		&form.Form,
 		popup,
-		fmt.Sprintf("Importing session · progress %d/%s", progress.step, total),
+		l10n.F("Importing session · progress %d/%s", progress.step, total),
 		chat.Title(true),
 		progress.cancellable,
 	)
@@ -312,7 +309,7 @@ func renderImportProgress(frame *chat.Frame, area uv.Rectangle, progress *Import
 	chat.ButtonRender(
 		frame,
 		uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), 1),
-		"Cancel",
+		l10n.T("Cancel"),
 		progress.cancellable,
 		&form.Form,
 		DialogControlCancel,
@@ -323,7 +320,7 @@ func renderImportProgress(frame *chat.Frame, area uv.Rectangle, progress *Import
 func renderImportBundleConfirmation(frame *chat.Frame, area uv.Rectangle, confirmation *ImportBundleConfirmation, surfaces *chat.FrameSurfaces) {
 	var lines []chat.Line
 	if len(confirmation.dirtyGitRoots) > 0 {
-		lines = append(lines, chat.RawLine("These checkouts have uncommitted changes:"))
+		lines = append(lines, chat.RawLine(l10n.T("These checkouts have uncommitted changes:")))
 		for _, root := range confirmation.dirtyGitRoots {
 			lines = append(lines, chat.StyledLine(root, dialogsWarningStyle()))
 		}
@@ -332,7 +329,7 @@ func renderImportBundleConfirmation(frame *chat.Frame, area uv.Rectangle, confir
 		if len(lines) > 0 {
 			lines = append(lines, chat.RawLine(""))
 		}
-		lines = append(lines, chat.RawLine("These changed directories are outside Git and won't be included:"))
+		lines = append(lines, chat.RawLine(l10n.T("These changed directories are outside Git and won't be included:")))
 		for _, directory := range confirmation.omittedNonGitDirs {
 			lines = append(lines, chat.StyledLine(directory, dialogsWarningStyle()))
 		}
@@ -342,7 +339,7 @@ func renderImportBundleConfirmation(frame *chat.Frame, area uv.Rectangle, confir
 			lines = append(lines, chat.RawLine(""))
 		}
 		lines = append(lines, chat.RawLine(
-			"These scratch repositories are in temporary directories and stay outside the import:",
+			l10n.T("These scratch repositories are in temporary directories and stay outside the import:"),
 		))
 		for _, root := range confirmation.scratchGitRoots {
 			lines = append(lines, chat.StyledLine(root, dialogsWarningStyle()))
@@ -350,14 +347,14 @@ func renderImportBundleConfirmation(frame *chat.Frame, area uv.Rectangle, confir
 	}
 	lines = append(lines, chat.RawLine(""))
 	if len(confirmation.dirtyGitRoots) == 0 {
-		lines = append(lines, chat.RawLine("Git checkouts are clean."))
+		lines = append(lines, chat.RawLine(l10n.T("Git checkouts are clean.")))
 	}
 	if confirmation.managedWorktree.Available {
 		lines = append(lines, chat.RawLine(
-			"Checked creates a clean, separate checkout. Unchecked uses the original directory with its current files.",
+			l10n.T("Checked creates a clean, separate checkout. Unchecked uses the original directory with its current files."),
 		))
 	} else {
-		lines = append(lines, chat.RawLine("The imported session will use this project on the daemon host."))
+		lines = append(lines, chat.RawLine(l10n.T("The imported session will use this project on the daemon host.")))
 	}
 	controlLines := 4
 	if confirmation.managedWorktree.Available {
@@ -375,10 +372,10 @@ func renderImportBundleConfirmation(frame *chat.Frame, area uv.Rectangle, confir
 	frame.RenderWidget(dialogsParagraph(lines).WithWrap(chat.Wrap{Trim: false}), uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), bodyHeight))
 	form := &confirmation.form
 	form.BeginFrame()
-	title := dismissibleModalTitle(&form.Form, popup, "Confirm import", chat.Title(true), true)
+	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Confirm import"), chat.Title(true), true)
 	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
 	y := inner.Min.Y + bodyHeight
-	frame.RenderWidget(dialogsTextParagraph("Project root on daemon host:"), uv.Rect(inner.Min.X, y, inner.Dx(), 1))
+	frame.RenderWidget(dialogsTextParagraph(l10n.T("Project root on daemon host:")), uv.Rect(inner.Min.X, y, inner.Dx(), 1))
 	chat.TextFieldRender(frame, uv.Rect(inner.Min.X, y+1, inner.Dx(), 1), &confirmation.projectRoot, &form.Form, DialogControlField)
 	y += 2
 	// The worktree choice only exists when the import can create one.
@@ -386,7 +383,7 @@ func renderImportBundleConfirmation(frame *chat.Frame, area uv.Rectangle, confir
 		chat.CheckboxRender(
 			frame,
 			uv.Rect(inner.Min.X, y, inner.Dx(), 1),
-			"Create isolated checkout",
+			l10n.T("Create isolated checkout"),
 			confirmation.createManagedWorktree,
 			true,
 			&form.Form,
@@ -395,8 +392,8 @@ func renderImportBundleConfirmation(frame *chat.Frame, area uv.Rectangle, confir
 	}
 	footer := uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), 1)
 	form.RenderActions(frame, footer, []chat.ButtonSpec[DialogControl]{
-		{ID: DialogControlImportCancel, Label: "Cancel", Enabled: true},
-		{ID: DialogControlImportContinue, Label: "Continue", Enabled: true},
+		{ID: DialogControlImportCancel, Label: l10n.T("Cancel"), Enabled: true},
+		{ID: DialogControlImportContinue, Label: l10n.T("Continue"), Enabled: true},
 	})
 	form.EndFrame(DialogControlImportContinue)
 }
@@ -419,8 +416,8 @@ func renderTextPrompt(frame *chat.Frame, area uv.Rectangle, form *chat.Dialog[Di
 	frame.RenderWidget(chat.Modal().WithTitle(titleLine), popup)
 	chat.TextFieldRender(frame, field, value, &form.Form, DialogControlField)
 	form.RenderActions(frame, footer, []chat.ButtonSpec[DialogControl]{
-		{ID: DialogControlCancel, Label: "Cancel", Enabled: true},
-		{ID: DialogControlSave, Label: "Save", Enabled: true},
+		{ID: DialogControlCancel, Label: l10n.T("Cancel"), Enabled: true},
+		{ID: DialogControlSave, Label: l10n.T("Save"), Enabled: true},
 	})
 	form.EndFrame(DialogControlField)
 }
@@ -433,13 +430,13 @@ func noticeLogAges(ages []uint64) []string {
 	formatted := make([]string, 0, len(ages))
 	width := 0
 	for _, secs := range ages {
-		age := client.FormatClock(secs) + " ago"
-		width = max(width, utf8.RuneCountInString(age))
+		age := l10n.F("%s ago", client.FormatClock(secs))
+		width = max(width, chat.RawLine(age).Width())
 		formatted = append(formatted, age)
 	}
 	column := make([]string, 0, len(formatted))
 	for _, age := range formatted {
-		column = append(column, strings.Repeat(" ", width-utf8.RuneCountInString(age))+age+" ")
+		column = append(column, strings.Repeat(" ", width-chat.RawLine(age).Width())+age+" ")
 	}
 	return column
 }
@@ -456,12 +453,12 @@ func renderNoticeLog(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 	}
 	form := &dialog.form
 	form.BeginFrame()
-	title := dismissibleModalTitle(&form.Form, popup, "Recent messages", chat.Title(true), true)
+	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Recent messages"), chat.Title(true), true)
 	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
 	listArea := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), max(inner.Dy()-2, 0))
 	footer := uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), 1)
 	if len(history) == 0 {
-		frame.RenderWidget(dialogsTextParagraph("Nothing has been reported yet.").WithStyle(chat.Muted()), listArea)
+		frame.RenderWidget(dialogsTextParagraph(l10n.T("Nothing has been reported yet.")).WithStyle(chat.Muted()), listArea)
 	} else {
 		now := time.Now()
 		seconds := make([]uint64, 0, len(history))
@@ -492,7 +489,7 @@ func renderNoticeLog(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		frame.RenderWidget(paragraph.WithScroll(min(scroll, dialogsMaxU16), 0), listArea)
 	}
 	form.RenderActions(frame, footer, []chat.ButtonSpec[DialogControl]{
-		{ID: DialogControlNoticeLogClose, Label: "Close", Enabled: true},
+		{ID: DialogControlNoticeLogClose, Label: l10n.T("Close"), Enabled: true},
 	})
 	form.EndFrame(DialogControlNoticeLogClose)
 }
@@ -521,7 +518,7 @@ func renderSessionCpuReport(frame *chat.Frame, area uv.Rectangle, dashboard *Das
 	}
 	form := &dialog.form
 	form.BeginFrame()
-	title := dismissibleModalTitle(&form.Form, popup, "CPU by session", chat.Title(true), true)
+	title := dismissibleModalTitle(&form.Form, popup, l10n.T("CPU by session"), chat.Title(true), true)
 	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
 	tabsArea := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), 1)
 	// A blank row parts the tabs from the list.
@@ -536,8 +533,8 @@ func renderSessionCpuReport(frame *chat.Frame, area uv.Rectangle, dashboard *Das
 		return strings.Repeat(" ", chat.RawSpan(check).Width()) + " " + label
 	}
 	metricButtons := []chat.ButtonSpec[DialogControl]{
-		{ID: DialogControlSessionCpuReportHourly, Label: mark(CpuMetricHourly, "Hourly"), Enabled: true},
-		{ID: DialogControlSessionCpuReportRecent, Label: mark(CpuMetricRecent, "Recent"), Enabled: true},
+		{ID: DialogControlSessionCpuReportHourly, Label: mark(CpuMetricHourly, l10n.T("Hourly")), Enabled: true},
+		{ID: DialogControlSessionCpuReportRecent, Label: mark(CpuMetricRecent, l10n.Tc("CPU metric", "Recent")), Enabled: true},
 	}
 	split := chat.ButtonColumnSplit(bodyArea, metricButtons)
 	listArea, metricArea := split.Body, split.Actions
@@ -557,7 +554,7 @@ func renderSessionCpuReport(frame *chat.Frame, area uv.Rectangle, dashboard *Das
 			chat.ControlKindChoiceList{Len: 0, Selected: 0},
 			false,
 		)
-		frame.RenderWidget(dialogsTextParagraph("No active sessions.").WithStyle(chat.Muted()), listArea)
+		frame.RenderWidget(dialogsTextParagraph(l10n.T("No active sessions.")).WithStyle(chat.Muted()), listArea)
 	} else {
 		group := &groups[selectedTab]
 		chat.TabStripRender(frame, tabsArea, labels, selectedTab, &form.Form, DialogControlSessionCpuReportTabs)
@@ -577,11 +574,11 @@ func renderSessionCpuReport(frame *chat.Frame, area uv.Rectangle, dashboard *Das
 		form.Focus(DialogControlSessionCpuReportRows)
 	}
 	frame.RenderWidget(
-		dialogsTextParagraph("←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes").WithStyle(chat.Muted()),
+		dialogsTextParagraph(l10n.T("←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes")).WithStyle(chat.Muted()),
 		hintArea,
 	)
 	form.RenderActions(frame, footer, []chat.ButtonSpec[DialogControl]{
-		{ID: DialogControlSessionCpuReportClose, Label: "Close", Enabled: true},
+		{ID: DialogControlSessionCpuReportClose, Label: l10n.T("Close"), Enabled: true},
 	})
 	form.EndFrame(DialogControlSessionCpuReportClose)
 }
@@ -606,8 +603,9 @@ func renderChangedFiles(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	if session, ok := dashboard.state.Get().Sessions.Get(dialog.sessionID); ok {
 		name = sessionName(&session)
 	}
-	name = FitSessionName(name, max(popup.Dx()-24, 0))
-	title := dismissibleModalTitle(&form.Form, popup, "Changed files · "+name, chat.Title(true), true)
+	// The name gets what the title's own words and the border leave.
+	name = FitSessionName(name, max(popup.Dx()-8-chat.RawLine(l10n.F("Changed files · %s", "")).Width(), 0))
+	title := dismissibleModalTitle(&form.Form, popup, l10n.F("Changed files · %s", name), chat.Title(true), true)
 	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
 
 	header := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), 1)
@@ -616,9 +614,9 @@ func renderChangedFiles(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	var headerLine chat.Line
 	switch {
 	case !present:
-		headerLine = chat.StyledLine("Reading the checkout"+chat.ThemeGlyphs().Ellipsis, chat.Muted())
+		headerLine = chat.StyledLine(l10n.T("Reading the checkout")+chat.ThemeGlyphs().Ellipsis, chat.Muted())
 	case status.Err != nil:
-		headerLine = chat.StyledLine("Could not read the checkout: "+*status.Err, dialogsWarningStyle())
+		headerLine = chat.StyledLine(l10n.F("Could not read the checkout: %s", *status.Err), dialogsWarningStyle())
 	default:
 		git := status.Ok
 		added, removed := git.Totals()
@@ -629,7 +627,7 @@ func renderChangedFiles(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		headerLine = chat.LineFrom(
 			chat.StyledSpan(branch, chat.Title(true)),
 			chat.StyledSpan(
-				fmt.Sprintf("   %s · +%d −%d", counted(len(git.Changed), "file", "files"), added, removed),
+				fmt.Sprintf("   %s · +%d −%d", l10n.Count(len(git.Changed), "%d file", "%d files", len(git.Changed)), added, removed),
 				chat.Muted(),
 			),
 		)
@@ -639,7 +637,7 @@ func renderChangedFiles(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	if len(files) == 0 {
 		text := ""
 		if present && status.Err == nil {
-			text = "Nothing has changed since the last commit."
+			text = l10n.T("Nothing has changed since the last commit.")
 		}
 		frame.RenderWidget(dialogsTextParagraph(text).WithStyle(chat.Muted()), listArea)
 	} else {
@@ -678,33 +676,29 @@ func renderChangedFiles(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		)
 	}
 	form.RenderActions(frame, footer, []chat.ButtonSpec[DialogControl]{
-		{ID: DialogControlChangedFilesRefresh, Label: "Refresh (r)", Enabled: true},
-		{ID: DialogControlChangedFilesClose, Label: "Close", Enabled: true},
+		{ID: DialogControlChangedFilesRefresh, Label: l10n.T("Refresh (r)"), Enabled: true},
+		{ID: DialogControlChangedFilesClose, Label: l10n.T("Close"), Enabled: true},
 	})
 	form.EndFrame(DialogControlChangedFilesClose)
 }
 
 func renderRenameEditor(frame *chat.Frame, area uv.Rectangle, editor *RenameEditor, surfaces *chat.FrameSurfaces) {
-	renderTextPrompt(frame, area, &editor.form, &editor.title, "Session: "+editor.sessionName, "Rename session", surfaces)
+	renderTextPrompt(frame, area, &editor.form, &editor.title, l10n.F("Session: %s", editor.sessionName), l10n.T("Rename session"), surfaces)
 }
 
 func renderConfigIDEditor(frame *chat.Frame, area uv.Rectangle, editor *ConfigIdEditor, surfaces *chat.FrameSurfaces) {
-	renderTextPrompt(
-		frame,
-		area,
-		&editor.form,
-		&editor.value,
-		fmt.Sprintf("Current %s ID: %s", editor.kind.label(), editor.oldID),
-		fmt.Sprintf("Rename %s ID", editor.kind.label()),
-		surfaces,
-	)
+	header, title := l10n.F("Current profile ID: %s", editor.oldID), l10n.T("Rename profile ID")
+	if editor.kind == ConfigEntryKindTarget {
+		header, title = l10n.F("Current target ID: %s", editor.oldID), l10n.T("Rename target ID")
+	}
+	renderTextPrompt(frame, area, &editor.form, &editor.value, header, title, surfaces)
 }
 
 func renderTargetActions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, dialog *TargetActionsDialog, surfaces *chat.FrameSurfaces) {
 	config := dashboard.config.Get()
 	rows := make([]chat.Line, 0, len(dialog.targetIDs))
 	for _, id := range dialog.targetIDs {
-		kind := "missing"
+		kind := l10n.Tc("target kind", "missing")
 		if target, ok := config.Targets[id]; ok {
 			kind = targetKindLabel(target)
 		}
@@ -715,7 +709,7 @@ func renderTargetActions(frame *chat.Frame, area uv.Rectangle, dashboard *Dashbo
 	}
 	listRows := rows
 	if len(rows) == 0 {
-		listRows = []chat.Line{chat.StyledLine("No targets configured.", chat.Style{}.Foreground(chat.ThemePalette().Muted))}
+		listRows = []chat.Line{chat.StyledLine(l10n.T("No targets configured."), chat.Style{}.Foreground(chat.ThemePalette().Muted))}
 	}
 	height := max(len(listRows)+8, 12)
 	popup := centeredModal(frame, surfaces, 72, height, area)
@@ -728,15 +722,16 @@ func renderTargetActions(frame *chat.Frame, area uv.Rectangle, dashboard *Dashbo
 	listArea := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), max(listHeight, 1))
 	statusY := listArea.Max.Y + 1
 	if dialog.testing != nil {
-		cancelHint := " Esc cancels test"
+		cancelKey := "Esc"
 		if key, ok := dashboard.FirstKeyLabel(CommandIdCancelOperation); ok {
-			cancelHint = " " + key + " cancels test"
+			cancelKey = key
 		}
+		cancelHint := l10n.F(" %s cancels test", cancelKey)
 		frame.RenderWidget(
 			dialogsParagraph([]chat.Line{chat.LineFrom(
 				chat.CompactSpan(config.Spinner, chat.ElapsedMs()),
 				chat.StyledSpan(
-					" Testing "+*dialog.testing+chat.ThemeGlyphs().Ellipsis,
+					l10n.F(" Testing %s", *dialog.testing)+chat.ThemeGlyphs().Ellipsis,
 					chat.Style{}.Foreground(chat.ThemePalette().Accent),
 				),
 				chat.StyledSpan(cancelHint, chat.Muted()),
@@ -744,9 +739,13 @@ func renderTargetActions(frame *chat.Frame, area uv.Rectangle, dashboard *Dashbo
 			uv.Rect(inner.Min.X, statusY, inner.Dx(), 1),
 		)
 	} else if result := dialog.result; result != nil {
-		text := result.targetID + ": ready"
+		text := l10n.F("%s: ready", result.targetID)
 		color := chat.ThemePalette().Success
-		if result.failure != nil {
+		switch {
+		case result.cancelled:
+			text = l10n.T("Target test: cancelled")
+			color = chat.ThemePalette().Warning
+		case result.failure != nil:
 			text = result.targetID + ": " + *result.failure
 			color = chat.ThemePalette().Warning
 		}
@@ -757,20 +756,20 @@ func renderTargetActions(frame *chat.Frame, area uv.Rectangle, dashboard *Dashbo
 	}
 	hint := uv.Rect(inner.Min.X, max(inner.Max.Y-2, 0), inner.Dx(), 1)
 	frame.RenderWidget(
-		dialogsTextParagraph("Up/Down selects target · Tab selects action · Esc closes").
+		dialogsTextParagraph(l10n.T("Up/Down selects target · Tab selects action · Esc closes")).
 			WithStyle(chat.Style{}.Foreground(chat.ThemePalette().Muted)),
 		hint,
 	)
 	footer := uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), 1)
 	form := &dialog.form
 	form.BeginFrame()
-	title := dismissibleModalTitle(&form.Form, popup, "Target actions", chat.Title(true), true)
+	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Target actions"), chat.Title(true), true)
 	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
 	chat.ChoiceListRender(frame, listArea, listRows, dialog.targetIndex, &form.Form, DialogControlTargetList)
 	form.RenderActions(frame, footer, []chat.ButtonSpec[DialogControl]{
-		{ID: DialogControlTargetRename, Label: "Rename", Enabled: true},
-		{ID: DialogControlTargetTest, Label: "Test", Enabled: dialog.testing == nil},
-		{ID: DialogControlTargetSettings, Label: "Settings", Enabled: dialog.testing == nil},
+		{ID: DialogControlTargetRename, Label: l10n.T("Rename"), Enabled: true},
+		{ID: DialogControlTargetTest, Label: l10n.T("Test"), Enabled: dialog.testing == nil},
+		{ID: DialogControlTargetSettings, Label: l10n.T("Settings"), Enabled: dialog.testing == nil},
 	})
 	form.EndFrame(DialogControlTargetList)
 }
@@ -778,25 +777,25 @@ func renderTargetActions(frame *chat.Frame, area uv.Rectangle, dashboard *Dashbo
 func targetKindLabel(target core.TargetTemplate) string {
 	switch target.(type) {
 	case core.TargetTemplateLocalBare:
-		return "local bare"
+		return l10n.T("local bare")
 	case core.TargetTemplateLocalPodman:
-		return "local Podman"
+		return l10n.T("local Podman")
 	case core.TargetTemplateLocalDocker:
-		return "local Docker"
+		return l10n.T("local Docker")
 	case core.TargetTemplateAppleContainer:
-		return "Apple container"
+		return l10n.T("Apple container")
 	case core.TargetTemplateAwsEc2:
 		return "AWS EC2"
 	case core.TargetTemplateSshBare:
-		return "SSH bare"
+		return l10n.T("SSH bare")
 	case core.TargetTemplateSshPodman:
 		return "SSH Podman"
 	case core.TargetTemplateSshDocker:
 		return "SSH Docker"
 	case core.TargetTemplateSshAppleContainer:
-		return "SSH Apple container"
+		return l10n.T("SSH Apple container")
 	case core.TargetTemplateSshNitro:
-		return "EC2 Nitro sandbox"
+		return l10n.T("EC2 Nitro sandbox")
 	}
 	panic(fmt.Sprintf("unknown target template %T", target))
 }
@@ -840,14 +839,14 @@ func renderWebDialog(frame *chat.Frame, area uv.Rectangle, dialog *WebDialog, su
 		process := dialog.confirmStop
 		innerWidth = 60
 		lines = append(lines,
-			chat.StyledLine("Stop this Mjolnir server?", dialogsWarningStyle()),
+			chat.StyledLine(l10n.T("Stop this Mjolnir server?"), dialogsWarningStyle()),
 			chat.RawLine(fmt.Sprintf("%s · PID %d", process.Name, process.Pid)),
 			chat.RawLine(process.Executable),
 			chat.RawLine(""),
-			chat.RawLine("Other viewers and dashboards using that server will be disconnected. Mjolnir will request a graceful stop, then retry this port."),
+			chat.RawLine(l10n.T("Other viewers and dashboards using that server will be disconnected. Mjolnir will request a graceful stop, then retry this port.")),
 		)
 	case dialog.loading:
-		lines = append(lines, chat.StyledLine("Starting web viewer"+chat.ThemeGlyphs().Ellipsis, dialogsWarningStyle()))
+		lines = append(lines, chat.StyledLine(l10n.T("Starting web viewer")+chat.ThemeGlyphs().Ellipsis, dialogsWarningStyle()))
 	case dialog.message != nil:
 		innerWidth = 60
 		for _, line := range dialogsLines(*dialog.message) {
@@ -855,17 +854,17 @@ func renderWebDialog(frame *chat.Frame, area uv.Rectangle, dialog *WebDialog, su
 		}
 		if address := dialog.failedAddress; address != nil {
 			lines = append(lines,
-				chat.RawLine("Address: "+address.String()),
+				chat.RawLine(l10n.F("Address: %s", address.String())),
 				chat.RawLine(""),
-				chat.RawLine("Use another port to get connected now. The new port lasts until the daemon restarts."),
+				chat.RawLine(l10n.T("Use another port to get connected now. The new port lasts until the daemon restarts.")),
 			)
 			if dialog.portConflict {
-				lines = append(lines, chat.RawLine("Inspect the port to see which process is using it."))
+				lines = append(lines, chat.RawLine(l10n.T("Inspect the port to see which process is using it.")))
 			}
 		}
 		if dialog.inspecting {
 			lines = append(lines, chat.StyledLine(
-				"Inspecting listener"+chat.ThemeGlyphs().Ellipsis,
+				l10n.T("Inspecting listener")+chat.ThemeGlyphs().Ellipsis,
 				chat.Style{}.Foreground(chat.ThemePalette().Accent),
 			))
 		}
@@ -879,7 +878,7 @@ func renderWebDialog(frame *chat.Frame, area uv.Rectangle, dialog *WebDialog, su
 			process := dialog.listeners[dialog.listenerIndex]
 			lines = append(lines,
 				chat.RawLine(""),
-				chat.RawLine(fmt.Sprintf(
+				chat.RawLine(l10n.F(
 					"Process %d of %d: %s (PID %d)",
 					dialog.listenerIndex+1,
 					len(dialog.listeners),
@@ -901,7 +900,7 @@ func renderWebDialog(frame *chat.Frame, area uv.Rectangle, dialog *WebDialog, su
 			lines = append(lines, chat.RawLine(""))
 		} else if hasQR {
 			lines = append(lines,
-				chat.StyledLine("Terminal is too small for a scannable QR code.", dialogsWarningStyle()).Centered(),
+				chat.StyledLine(l10n.T("Terminal is too small for a scannable QR code."), dialogsWarningStyle()).Centered(),
 				chat.RawLine(""),
 			)
 		}
@@ -909,18 +908,18 @@ func renderWebDialog(frame *chat.Frame, area uv.Rectangle, dialog *WebDialog, su
 			// The QR encodes this URL; the text is the fallback for hand
 			// entry, so it wraps within the box instead of widening it.
 			lines = append(lines, chat.LineFrom(
-				chat.StyledSpan("Web: ", chat.Style{}.Foreground(chat.ThemePalette().Muted)),
+				chat.StyledSpan(l10n.T("Web: "), chat.Style{}.Foreground(chat.ThemePalette().Muted)),
 				chat.StyledSpan(*url, chat.Actionable().Underlined()),
 			))
 		}
 		if code := dialog.viewerCode; code != nil {
 			lines = append(lines, chat.LineFrom(
-				chat.StyledSpan("Viewer code: ", chat.Style{}.Foreground(chat.ThemePalette().Muted)),
+				chat.StyledSpan(l10n.T("Viewer code: "), chat.Style{}.Foreground(chat.ThemePalette().Muted)),
 				chat.StyledSpan(*code, chat.Style{}.Foreground(chat.ThemePalette().Accent)),
 			))
 		}
 		if reason := dialog.fallbackReason; reason != nil {
-			lines = append(lines, chat.StyledLine("Local fallback: "+*reason, dialogsWarningStyle()))
+			lines = append(lines, chat.StyledLine(l10n.F("Local fallback: %s", *reason), dialogsWarningStyle()))
 		}
 	}
 	lines = append(lines, chat.RawLine(""))
@@ -942,7 +941,7 @@ func renderWebDialog(frame *chat.Frame, area uv.Rectangle, dialog *WebDialog, su
 	frame.RenderWidget(paragraph, body)
 	form := &dialog.form
 	form.BeginFrame()
-	title := dismissibleModalTitle(&form.Form, popup, "Web viewer", chat.Title(true), true)
+	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Web viewer"), chat.Title(true), true)
 	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
 	footerTop := max(max(inner.Max.Y-footerHeight, 0), inner.Min.Y)
 	for index, buttons := range buttonRows {
@@ -1408,13 +1407,13 @@ func qrPenalty(code *coding.Code) int {
 
 func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *RepositoryOriginDialog, surfaces *chat.FrameSurfaces) {
 	lines := []chat.Line{
-		chat.RawLine("Repository: " + dialog.repositoryID),
+		chat.RawLine(l10n.F("Repository: %s", dialog.repositoryID)),
 		chat.RawLine(""),
-		chat.RawLine(fmt.Sprintf("The configured source does not contain checkpoint base %s.", dialog.missingCommit)),
-		chat.RawLine("Checkpoint origin: " + dialog.archivedOrigin),
-		chat.RawLine("Configured source checked: " + dialog.configuredOrigin),
+		chat.RawLine(l10n.F("The configured source does not contain checkpoint base %s.", dialog.missingCommit)),
+		chat.RawLine(l10n.F("Checkpoint origin: %s", dialog.archivedOrigin)),
+		chat.RawLine(l10n.F("Configured source checked: %s", dialog.configuredOrigin)),
 		chat.RawLine(""),
-		chat.RawLine("Enter a GitHub origin or absolute local path that contains this history:"),
+		chat.RawLine(l10n.T("Enter a GitHub origin or absolute local path that contains this history:")),
 	}
 	if dialog.error != nil {
 		lines = append(lines, chat.StyledLine(*dialog.error, dialogsWarningStyle()))
@@ -1430,24 +1429,28 @@ func renderRepositoryOrigin(frame *chat.Frame, area uv.Rectangle, dialog *Reposi
 	text := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), max(inner.Dy()-controlsHeight, 0))
 	frame.RenderWidget(bodyParagraph, text)
 	fieldY := inner.Min.Y + text.Dy()
-	labelWidth := min(8, inner.Dx())
-	frame.RenderWidget(dialogsTextParagraph("Source:"), uv.Rect(inner.Min.X, fieldY, labelWidth, 1))
-	field := uv.Rect(inner.Min.X+labelWidth, fieldY, max(inner.Dx()-8, 0), 1)
+	// The field starts one column after the label, however long the
+	// language makes it.
+	label := l10n.T("Source:")
+	labelCells := chat.RawLine(label).Width() + 1
+	labelWidth := min(labelCells, inner.Dx())
+	frame.RenderWidget(dialogsTextParagraph(label), uv.Rect(inner.Min.X, fieldY, labelWidth, 1))
+	field := uv.Rect(inner.Min.X+labelWidth, fieldY, max(inner.Dx()-labelCells, 0), 1)
 	hintY := max(inner.Max.Y-3, 0)
 	frame.RenderWidget(
-		dialogsTextParagraph("Type or paste into Source · Tab moves · Enter checks").
+		dialogsTextParagraph(l10n.T("Type or paste into Source · Tab moves · Enter checks")).
 			WithStyle(chat.Style{}.Foreground(chat.ThemePalette().Muted)),
 		uv.Rect(inner.Min.X, hintY, inner.Dx(), 1),
 	)
 	footer := uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), 1)
 	form := &dialog.form
 	form.BeginFrame()
-	title := dismissibleModalTitle(&form.Form, popup, "Repository history is missing", chat.Title(true), true)
+	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Repository history is missing"), chat.Title(true), true)
 	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
 	chat.PathFieldRender(frame, field, &dialog.replacement, &form.Form, DialogControlField)
 	form.RenderActions(frame, footer, []chat.ButtonSpec[DialogControl]{
-		{ID: DialogControlCancel, Label: "Cancel", Enabled: true},
-		{ID: DialogControlPrimary, Label: "Check origin", Enabled: true},
+		{ID: DialogControlCancel, Label: l10n.T("Cancel"), Enabled: true},
+		{ID: DialogControlPrimary, Label: l10n.T("Check origin"), Enabled: true},
 	})
 	form.EndFrame(DialogControlField)
 }
@@ -1460,8 +1463,8 @@ func sessionLine(sessionID string, sessionName *string, width int) chat.Line {
 	if sessionName != nil && *sessionName != "" {
 		name = *sessionName
 	}
-	name = FitSessionName(name, max(width-len("Session: "), 0))
-	return chat.RawLine("Session: " + name)
+	name = FitSessionName(name, max(width-chat.RawLine(l10n.F("Session: %s", "")).Width(), 0))
+	return chat.RawLine(l10n.F("Session: %s", name))
 }
 
 // confirmationBody is the title and body of one confirmation, without its
@@ -1477,271 +1480,274 @@ func confirmationBody(confirmation Confirmation, sessionName *string, width int)
 		for _, repair := range c.Repairs {
 			lines = append(lines,
 				chat.RawLine(repair.Path),
-				chat.RawLine(fmt.Sprintf("Branch %s tracks missing remote %s.", repair.Branch, repair.MissingRemote)),
-				chat.RawLine(fmt.Sprintf("Set its tracking remote to %s.", repair.ReplacementRemote)),
-				chat.RawLine("Fetch: "+repair.FetchURL),
-				chat.RawLine("Push: "+strings.Join(repair.PushURLs, ", ")),
+				chat.RawLine(l10n.F("Branch %s tracks missing remote %s.", repair.Branch, repair.MissingRemote)),
+				chat.RawLine(l10n.F("Set its tracking remote to %s.", repair.ReplacementRemote)),
+				chat.RawLine(l10n.F("Fetch: %s", repair.FetchURL)),
+				chat.RawLine(l10n.F("Push: %s", strings.Join(repair.PushURLs, ", "))),
 				chat.RawLine(""),
 			)
 		}
-		return "Repair Git tracking?", lines
+		return l10n.T("Repair Git tracking?"), lines
 	case ConfirmationConfigurationRepair:
-		return " Configuration repair ", []chat.Line{
+		return l10n.T(" Configuration repair "), []chat.Line{
 			chat.RawLine(c.Error),
 			chat.RawLine(""),
-			chat.RawLine("Open settings to restore the named entries. The session and its history are retained."),
-			chat.RawLine("PgUp/PgDn scroll the full details. Esc dismisses."),
+			chat.RawLine(l10n.T("Open settings to restore the named entries. The session and its history are retained.")),
+			chat.RawLine(l10n.T("PgUp/PgDn scroll the full details. Esc dismisses.")),
 		}
 	case ConfirmationLaunchFailed:
-		resolve := "Dismiss, resolve the problem below, then select the failed session to retry or remove it."
+		resolve := l10n.T("Dismiss, resolve the problem below, then select the failed session to retry or remove it.")
 		if c.Retry != nil {
-			resolve = "Resolve the problem below, then Retry launch with the same settings."
+			resolve = l10n.T("Resolve the problem below, then Retry launch with the same settings.")
 		}
 		lines := []chat.Line{
-			chat.RawLine("The session could not start. This message stays until you dismiss it."),
+			chat.RawLine(l10n.T("The session could not start. This message stays until you dismiss it.")),
 			chat.RawLine(resolve),
-			chat.RawLine("PgUp/PgDn scroll the full details. Esc dismisses."),
+			chat.RawLine(l10n.T("PgUp/PgDn scroll the full details. Esc dismisses.")),
 			chat.RawLine(""),
 		}
 		if strings.Contains(c.Error, "Operation not permitted") && strings.Contains(c.Error, "chmod") {
 			lines = append(lines,
-				chat.RawLine("The container user cannot change the uploaded worker's permissions. If using a custom image, try the standard Mjolnir agent image. Include the diagnostic below when reporting this problem."),
+				chat.RawLine(l10n.T("The container user cannot change the uploaded worker's permissions. If using a custom image, try the standard Mjolnir agent image. Include the diagnostic below when reporting this problem.")),
 				chat.RawLine(""),
 			)
 		}
 		for _, line := range dialogsLines(c.Error) {
 			lines = append(lines, chat.RawLine(line))
 		}
-		return " Launch failed ", lines
+		return l10n.T(" Launch failed "), lines
 	case ConfirmationImportFailed:
 		lines := []chat.Line{
-			chat.RawLine("The session was not imported."),
-			chat.RawLine("Resolve the problem below, then import the session again."),
-			chat.RawLine("PgUp/PgDn scroll the full details. Esc dismisses."),
+			chat.RawLine(l10n.T("The session was not imported.")),
+			chat.RawLine(l10n.T("Resolve the problem below, then import the session again.")),
+			chat.RawLine(l10n.T("PgUp/PgDn scroll the full details. Esc dismisses.")),
 			chat.RawLine(""),
 		}
 		for _, line := range dialogsLines(c.Error) {
 			lines = append(lines, chat.RawLine(line))
 		}
-		return " Import failed ", lines
+		return l10n.T(" Import failed "), lines
 	case ConfirmationDismiss:
 		if c.Intent == DismissalIntentCancelImport {
-			return " Cancel import? ", []chat.Line{
-				chat.RawLine("The active import has not finished."),
-				chat.RawLine("Keep importing, or cancel the operation?"),
+			return l10n.T(" Cancel import? "), []chat.Line{
+				chat.RawLine(l10n.T("The active import has not finished.")),
+				chat.RawLine(l10n.T("Keep importing, or cancel the operation?")),
 			}
 		}
-		return " Discard Settings changes? ", []chat.Line{
-			chat.RawLine("Settings has unsaved changes."),
-			chat.RawLine("Keep editing to preserve them, or discard the draft."),
+		return l10n.T(" Discard Settings changes? "), []chat.Line{
+			chat.RawLine(l10n.T("Settings has unsaved changes.")),
+			chat.RawLine(l10n.T("Keep editing to preserve them, or discard the draft.")),
 		}
 	case ConfirmationInstallMbx:
 		lines := []chat.Line{
-			chat.RawLine(fmt.Sprintf(
+			chat.RawLine(l10n.F(
 				"This installs the pinned mbx release (a build cache shared by your sessions) on %s and runs `mbx setup --yes`.",
 				c.Host,
 			)),
 			chat.RawLine(""),
-			chat.RawLine(fmt.Sprintf("It edits `%s` to add mbx to PATH.", c.ProfileFile)),
+			chat.RawLine(l10n.F("It edits `%s` to add mbx to PATH.", c.ProfileFile)),
 		}
 		if c.ProfileWarning != nil {
 			lines = append(lines, chat.RawLine(""), chat.RawLine(*c.ProfileWarning))
 		} else {
-			lines = append(lines, chat.RawLine("New login shells will pick up the PATH change."))
+			lines = append(lines, chat.RawLine(l10n.T("New login shells will pick up the PATH change.")))
 		}
 		if c.ManualPathLine != nil {
 			lines = append(lines, chat.RawLine(*c.ManualPathLine))
 		}
 		if c.Upgrading {
-			return " Upgrade mbx? ", lines
+			return l10n.T(" Upgrade mbx? "), lines
 		}
-		return " Install mbx? ", lines
+		return l10n.T(" Install mbx? "), lines
 	case ConfirmationConvertRawCheckout:
 		preview := c.Preview
 		lines := []chat.Line{chat.RawLine(preview.SummaryLine()), chat.RawLine("")}
 		for _, line := range preview.WarningLines() {
 			lines = append(lines, chat.StyledLine(line, warning))
 		}
-		return " Move this checkout into the target? ", lines
+		return l10n.T(" Move this checkout into the target? "), lines
 	case ConfirmationDestroyStopped:
-		return " Destroy suspended session? ", []chat.Line{
+		return l10n.T(" Destroy suspended session? "), []chat.Line{
 			sessionLine(c.SessionID, sessionName, width),
 			chat.RawLine(""),
-			chat.RawLine("Mjolnir will permanently destroy the recovery archive and session record."),
-			chat.RawLine("The managed clone and any unpublished work in its recovery copy will be removed."),
+			chat.RawLine(l10n.T("Mjolnir will permanently destroy the recovery archive and session record.")),
+			chat.RawLine(l10n.T("The managed clone and any unpublished work in its recovery copy will be removed.")),
 		}
 	case ConfirmationSuspendInterrupt:
 		lines := []chat.Line{
 			sessionLine(c.SessionID, sessionName, width),
 			chat.RawLine(""),
-			chat.StyledLine("Suspension refused: "+c.Error, warning),
+			chat.StyledLine(l10n.F("Suspension refused: %s", c.Error), warning),
 			chat.RawLine(""),
-			chat.RawLine("Wait for active work to finish and retry, or interrupt it and suspend now."),
+			chat.RawLine(l10n.T("Wait for active work to finish and retry, or interrupt it and suspend now.")),
 		}
 		if c.Consent.DiscardUntracked.Kind != core.ConsentNone || c.Consent.AbortOperations.Kind != core.ConsentNone {
-			lines = append(lines, chat.RawLine("Previously confirmed workspace discard and operation consent is preserved."))
+			lines = append(lines, chat.RawLine(l10n.T("Previously confirmed workspace discard and operation consent is preserved.")))
 		}
-		return " Interrupt work to suspend? ", lines
+		return l10n.T(" Interrupt work to suspend? "), lines
 	case ConfirmationCloseFailed:
 		lines := []chat.Line{
 			sessionLine(c.SessionID, sessionName, width),
 			chat.RawLine(""),
-			chat.StyledLine("Suspension failed: "+c.Error, warning),
+			chat.StyledLine(l10n.F("Suspension failed: %s", c.Error), warning),
 		}
 		if nestedRepositoryCheckpointFailure(c.Error) {
 			lines = append(lines,
 				chat.RawLine(""),
-				chat.StyledLine("Ignore and Suspend omits untracked nested Git repositories from the recovery copy.", warning),
-				chat.StyledLine("Files inside them will not be recoverable after suspension removes the environment.", warning),
+				chat.StyledLine(l10n.T("Ignore and Suspend omits untracked nested Git repositories from the recovery copy."), warning),
+				chat.StyledLine(l10n.T("Files inside them will not be recoverable after suspension removes the environment."), warning),
 			)
 		}
-		return " Suspension could not complete ", lines
+		return l10n.T(" Suspension could not complete "), lines
 	case ConfirmationRestartAgent:
 		interrupted := ""
 		if c.Interrupting {
-			interrupted = "Any running turn will be interrupted."
+			interrupted = l10n.T("Any running turn will be interrupted.")
 		}
-		return " Restart agent? ", []chat.Line{
+		return l10n.T(" Restart agent? "), []chat.Line{
 			sessionLine(c.SessionID, sessionName, width),
 			chat.RawLine(""),
-			chat.RawLine("Restart the worker and harness inside the existing container."),
-			chat.RawLine("The container filesystem, workspace, and caches are preserved."),
+			chat.RawLine(l10n.T("Restart the worker and harness inside the existing container.")),
+			chat.RawLine(l10n.T("The container filesystem, workspace, and caches are preserved.")),
 			chat.RawLine(interrupted),
 		}
 	case ConfirmationRestartContainer:
-		title := " Restart agent "
+		title := l10n.T(" Restart agent ")
 		switch {
 		case c.Preview.Settings != nil:
-			title = " Apply container settings and restart? "
+			title = l10n.T(" Apply container settings and restart? ")
 		case c.UpgradeOnly:
-			title = " Upgrade container and restart? "
+			title = l10n.T(" Upgrade container and restart? ")
 		}
-		targetImageID := "not cached"
+		targetImageID := l10n.T("not cached")
 		if c.Preview.TargetImageID != nil {
 			targetImageID = *c.Preview.TargetImageID
 		}
 		return title, []chat.Line{
 			sessionLine(c.SessionID, sessionName, width),
 			chat.RawLine(""),
-			chat.RawLine(fmt.Sprintf("Current image: %s (%s)", c.Preview.CurrentImage, c.Preview.CurrentImageID)),
-			chat.RawLine(fmt.Sprintf("Target image: %s (%s)", c.Preview.TargetImage, targetImageID)),
-			chat.RawLine("Restart agent keeps the current container and its filesystem; it interrupts any running turn."),
-			chat.RawLine("Container upgrade reattaches the existing workspace and build cache mounts."),
-			chat.StyledLine("Writable-layer state, including manually installed packages, may be lost.", warning),
-			chat.RawLine("A checkpoint does not preserve the whole environment."),
-			chat.RawLine("Upgrades wait for accepted work; pending upgrades can be cancelled."),
+			chat.RawLine(l10n.F("Current image: %s (%s)", c.Preview.CurrentImage, c.Preview.CurrentImageID)),
+			chat.RawLine(l10n.F("Target image: %s (%s)", c.Preview.TargetImage, targetImageID)),
+			chat.RawLine(l10n.T("Restart agent keeps the current container and its filesystem; it interrupts any running turn.")),
+			chat.RawLine(l10n.T("Container upgrade reattaches the existing workspace and build cache mounts.")),
+			chat.StyledLine(l10n.T("Writable-layer state, including manually installed packages, may be lost."), warning),
+			chat.RawLine(l10n.T("A checkpoint does not preserve the whole environment.")),
+			chat.RawLine(l10n.T("Upgrades wait for accepted work; pending upgrades can be cancelled.")),
 		}
 	case ConfirmationInterruptWork:
-		title := " Suspend while working? "
-		consequence := "Suspending ends that turn, saves a recovery copy, and frees the target."
+		title := l10n.T(" Suspend while working? ")
+		consequence := l10n.T("Suspending ends that turn, saves a recovery copy, and frees the target.")
 		if c.Restart {
-			title = " Restart while working? "
-			consequence = "Restarting ends that turn; the workspace and the conversation so far are kept."
+			title = l10n.T(" Restart while working? ")
+			consequence = l10n.T("Restarting ends that turn; the workspace and the conversation so far are kept.")
 		}
 		return title, []chat.Line{
 			sessionLine(c.SessionID, sessionName, width),
 			chat.RawLine(""),
-			chat.StyledLine("The agent is in the middle of a turn.", warning),
+			chat.StyledLine(l10n.T("The agent is in the middle of a turn."), warning),
 			chat.RawLine(consequence),
 		}
 	case ConfirmationInterruptAll:
-		subagents := counted(c.SubagentsRunning, "sub-agent", "sub-agents")
 		var running string
 		switch {
 		case c.ParentRunning && c.SubagentsRunning == 0:
-			running = "This session's turn is running."
+			running = l10n.T("This session's turn is running.")
 		case c.ParentRunning:
-			running = fmt.Sprintf("This session and %s have turns running.", subagents)
-		case c.SubagentsRunning == 1:
-			running = "1 sub-agent has a turn running."
+			running = l10n.Count(c.SubagentsRunning,
+				"This session and %d sub-agent have turns running.",
+				"This session and %d sub-agents have turns running.",
+				c.SubagentsRunning)
 		default:
-			running = fmt.Sprintf("%s have turns running.", subagents)
+			running = l10n.Count(c.SubagentsRunning,
+				"%d sub-agent has a turn running.",
+				"%d sub-agents have turns running.",
+				c.SubagentsRunning)
 		}
-		return " Interrupt all? ", []chat.Line{
+		return l10n.T(" Interrupt all? "), []chat.Line{
 			sessionLine(c.SessionID, sessionName, width),
 			chat.RawLine(""),
 			chat.StyledLine(running, warning),
-			chat.RawLine("Interrupting ends those turns. The sessions keep running, and their workspaces and conversations are kept."),
+			chat.RawLine(l10n.T("Interrupting ends those turns. The sessions keep running, and their workspaces and conversations are kept.")),
 		}
 	case ConfirmationSuspendSession:
-		return " Suspend session? ", suspendSessionBody(c, sessionName, width)
+		return l10n.T(" Suspend session? "), suspendSessionBody(c, sessionName, width)
 	case ConfirmationRecoverFailed:
 		lines := []chat.Line{sessionLine(c.SessionID, sessionName, width), chat.RawLine("")}
 		if c.Error != nil {
-			lines = append(lines, chat.StyledLine("Failed: "+*c.Error, warning))
+			lines = append(lines, chat.StyledLine(l10n.F("Failed: %s", *c.Error), warning))
 		} else {
-			lines = append(lines, chat.RawLine("This session failed without a recorded error."))
+			lines = append(lines, chat.RawLine(l10n.T("This session failed without a recorded error.")))
 		}
 		lines = append(lines, chat.RawLine(""))
 		switch {
 		case c.RetryLaunch:
 			lines = append(lines,
-				chat.RawLine("Relaunch this session with its saved settings."),
-				chat.RawLine("Prompts that failed with the previous launch are not resent."),
+				chat.RawLine(l10n.T("Relaunch this session with its saved settings.")),
+				chat.RawLine(l10n.T("Prompts that failed with the previous launch are not resent.")),
 			)
 		case c.Recoverable:
 			lines = append(lines,
-				chat.RawLine("Recover repairs the existing environment, or restores its recovery copy if absent."),
-				chat.RawLine("Its transcript is readable either way; opening it changes nothing."),
+				chat.RawLine(l10n.T("Recover repairs the existing environment, or restores its recovery copy if absent.")),
+				chat.RawLine(l10n.T("Its transcript is readable either way; opening it changes nothing.")),
 			)
 		default:
 			lines = append(lines,
-				chat.RawLine("There is no retained environment or verified recovery copy to resume."),
-				chat.RawLine("Its transcript is still readable."),
+				chat.RawLine(l10n.T("There is no retained environment or verified recovery copy to resume.")),
+				chat.RawLine(l10n.T("Its transcript is still readable.")),
 			)
 		}
-		return " Session failed ", lines
+		return l10n.T(" Session failed "), lines
 	case ConfirmationRecoverMove:
 		operation := &c.Operation
-		outcome := "needs recovery"
-		switch operation.Phase {
-		case core.MovePhaseFailed:
-			outcome = "failed"
-		case core.MovePhaseCancelled:
-			outcome = "was cancelled"
-		default:
-		}
-		profile := "current profile"
+		profile := l10n.T("current profile")
 		if operation.Selection.ProfileID != nil {
 			profile = *operation.Selection.ProfileID
 		}
-		target := "current target"
+		target := l10n.T("current target")
 		if operation.Selection.TargetTemplateID != nil {
 			target = *operation.Selection.TargetTemplateID
 		}
+		outcome := l10n.F("Move needs recovery at destination %s / %s.", profile, target)
+		switch operation.Phase {
+		case core.MovePhaseFailed:
+			outcome = l10n.F("Move failed at destination %s / %s.", profile, target)
+		case core.MovePhaseCancelled:
+			outcome = l10n.F("Move was cancelled at destination %s / %s.", profile, target)
+		default:
+		}
 		lines := []chat.Line{
-			chat.RawLine("Session: " + operation.Selection.SessionID),
+			chat.RawLine(l10n.F("Session: %s", operation.Selection.SessionID)),
 			chat.RawLine(""),
-			chat.StyledLine(fmt.Sprintf("Move %s at destination %s / %s.", outcome, profile, target), warning),
+			chat.StyledLine(outcome, warning),
 		}
 		if operation.Error != nil {
-			lines = append(lines, chat.StyledLine("Error: "+*operation.Error, warning))
+			lines = append(lines, chat.StyledLine(l10n.F("Error: %s", *operation.Error), warning))
 		}
 		lines = append(lines, chat.RawLine(""))
 		if operation.QueueAdmissionStarted && !operation.QueueAdmissionFinished {
 			lines = append(lines,
-				chat.RawLine("Some queued work may already have been accepted; only retry on this exact destination."),
-				chat.RawLine("Resume with previous settings is unavailable until queue admission finishes."),
+				chat.RawLine(l10n.T("Some queued work may already have been accepted; only retry on this exact destination.")),
+				chat.RawLine(l10n.T("Resume with previous settings is unavailable until queue admission finishes.")),
 			)
 		} else {
 			lines = append(lines,
-				chat.RawLine("Retry move keeps the failed destination and queue choice."),
-				chat.RawLine("Resume with previous settings restores the source configuration instead."),
+				chat.RawLine(l10n.T("Retry move keeps the failed destination and queue choice.")),
+				chat.RawLine(l10n.T("Resume with previous settings restores the source configuration instead.")),
 			)
 		}
 		if operation.Queue == core.ResumeQueueDispositionStart {
-			lines = append(lines, chat.RawLine("Queued work was selected to run after the move."))
+			lines = append(lines, chat.RawLine(l10n.T("Queued work was selected to run after the move.")))
 		} else {
-			lines = append(lines, chat.RawLine("Queued work was selected for discard."))
+			lines = append(lines, chat.RawLine(l10n.T("Queued work was selected for discard.")))
 		}
-		return " Move recovery ", lines
+		return l10n.T(" Move recovery "), lines
 	case ConfirmationForceDestroy:
-		return " Destroy session? ", []chat.Line{
+		return l10n.T(" Destroy session? "), []chat.Line{
 			sessionLine(c.SessionID, sessionName, width),
 			chat.RawLine(""),
-			chat.RawLine("Permanently destroy this session, its environment, and its recovery archive?"),
-			chat.RawLine("Cleanup failures warn about remaining resources; the session is still removed."),
-			chat.RawLine("The managed clone and any unpublished work in its recovery copy will be removed."),
+			chat.RawLine(l10n.T("Permanently destroy this session, its environment, and its recovery archive?")),
+			chat.RawLine(l10n.T("Cleanup failures warn about remaining resources; the session is still removed.")),
+			chat.RawLine(l10n.T("The managed clone and any unpublished work in its recovery copy will be removed.")),
 		}
 	}
 	panic(fmt.Sprintf("unknown confirmation %T", confirmation))
@@ -1754,29 +1760,29 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 	preflight := c.Preflight
 	if c.ConfirmingDiscardAllUntracked {
 		lines = append(lines,
-			chat.RawLine("Some untracked files could not be read to verify their contents."),
-			chat.RawLine("Confirming discards all untracked files across this session (all repositories, linked worktrees, and files changed since preflight) while saving your Git checkpoint."),
+			chat.RawLine(l10n.T("Some untracked files could not be read to verify their contents.")),
+			chat.RawLine(l10n.T("Confirming discards all untracked files across this session (all repositories, linked worktrees, and files changed since preflight) while saving your Git checkpoint.")),
 		)
 	}
 	if c.ConfirmingHistoryOnly {
 		lines = append(lines,
-			chat.RawLine("Discard workspace Git changes and save session history only?"),
-			chat.RawLine("Resuming will start from a fresh checkout with your conversation history intact."),
-			chat.RawLine("Removing the clone removes its shared .git directory, invalidating linked worktrees outside the clone (including locked ones) and discarding their unpushed commits and staged changes."),
+			chat.RawLine(l10n.T("Discard workspace Git changes and save session history only?")),
+			chat.RawLine(l10n.T("Resuming will start from a fresh checkout with your conversation history intact.")),
+			chat.RawLine(l10n.T("Removing the clone removes its shared .git directory, invalidating linked worktrees outside the clone (including locked ones) and discarding their unpushed commits and staged changes.")),
 		)
 	}
 	switch {
 	case preflight != nil && c.ConfirmingHistoryOnly:
 	case preflight == nil:
 		if c.ResolvingBlockers {
-			lines = append(lines, chat.RawLine("Fixing safe blockers…"))
+			lines = append(lines, chat.RawLine(l10n.T("Fixing safe blockers…")))
 		} else {
-			lines = append(lines, chat.RawLine("Checking workspace…"))
+			lines = append(lines, chat.RawLine(l10n.T("Checking workspace…")))
 		}
 		return lines
 	case preflight.HasBlockers():
 		lines = append(lines, chat.StyledLine(
-			"Cannot suspend until these blockers are resolved:",
+			l10n.T("Cannot suspend until these blockers are resolved:"),
 			chat.Style{}.Foreground(chat.ThemePalette().Error),
 		))
 		for index := range preflight.Blockers {
@@ -1785,7 +1791,7 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 				lines = append(lines, chat.RawLine(""))
 			}
 			lines = append(lines, chat.StyledLine(
-				fmt.Sprintf("%d. %s (%d items)", index+1, blocker.Title(), len(blocker.Paths)),
+				l10n.Count(len(blocker.Paths), "%d. %s (%d items)", "%d. %s (%d items)", index+1, blocker.Title(), len(blocker.Paths)),
 				chat.Style{}.Foreground(chat.ThemePalette().Warning),
 			))
 			limit := 5
@@ -1796,25 +1802,26 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 				lines = append(lines, chat.RawLine("  - "+path))
 			}
 			if len(blocker.Paths) > limit {
-				lines = append(lines, chat.RawLine(fmt.Sprintf("  and %d more (v to view all)", len(blocker.Paths)-limit)))
+				more := len(blocker.Paths) - limit
+				lines = append(lines, chat.RawLine(l10n.Count(more, "  and %d more (v to view all)", "  and %d more (v to view all)", more)))
 			}
-			lines = append(lines, chat.RawLine("  Fix: "+blocker.Remedy))
+			lines = append(lines, chat.RawLine(l10n.F("  Fix: %s", blocker.Remedy)))
 		}
 	case c.ConfirmingDiscardAllUntracked:
 	default:
 		if preflight.HasUnreadableUntracked() {
 			lines = append(lines, chat.StyledLine(
-				"Some untracked files could not be read, so their contents cannot be verified before discarding.",
+				l10n.T("Some untracked files could not be read, so their contents cannot be verified before discarding."),
 				chat.Style{}.Foreground(chat.ThemePalette().Warning),
 			))
 		}
 		lines = append(lines,
-			chat.RawLine("Save a recovery copy and release the environment."),
-			chat.RawLine("You can resume this session later."),
+			chat.RawLine(l10n.T("Save a recovery copy and release the environment.")),
+			chat.RawLine(l10n.T("You can resume this session later.")),
 		)
 		if preflight.Raw {
 			lines = append(lines, chat.StyledLine(
-				"Raw checkout is kept in place; untracked files do not travel with the snapshot.",
+				l10n.T("Raw checkout is kept in place; untracked files do not travel with the snapshot."),
 				warning,
 			))
 		}
@@ -1824,24 +1831,23 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 				kinds = append(kinds, operation.Kind.String())
 			}
 			lines = append(lines, chat.StyledLine(
-				fmt.Sprintf("In-progress Git operation (%s) will be aborted, discarding conflict resolution.", strings.Join(kinds, ", ")),
+				l10n.F("In-progress Git operation (%s) will be aborted, discarding conflict resolution.", strings.Join(kinds, ", ")),
 				warning,
 			))
 		}
 		if untrackedPaths := preflight.UntrackedDisplayPaths(); len(untrackedPaths) > 0 {
 			count := len(untrackedPaths)
-			noun := "files"
-			if count == 1 {
-				noun = "file"
-			}
-			outcome := "will not be kept (ignored files are never kept)"
+			heading := l10n.Count(count,
+				"%d untracked file will not be kept (ignored files are never kept):",
+				"%d untracked files will not be kept (ignored files are never kept):",
+				count)
 			if preflight.Raw {
-				outcome = "stay in the raw checkout"
+				heading = l10n.Count(count,
+					"%d untracked file stay in the raw checkout:",
+					"%d untracked files stay in the raw checkout:",
+					count)
 			}
-			lines = append(lines, chat.StyledLine(
-				fmt.Sprintf("%d untracked %s %s:", count, noun, outcome),
-				warning,
-			))
+			lines = append(lines, chat.StyledLine(heading, warning))
 			limit := 5
 			if c.ViewingAllUntracked {
 				limit = len(untrackedPaths)
@@ -1850,21 +1856,25 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 				lines = append(lines, chat.RawLine("  "+path))
 			}
 			if !c.ViewingAllUntracked && len(untrackedPaths) > limit {
+				more := len(untrackedPaths) - limit
 				lines = append(lines, chat.StyledLine(
-					fmt.Sprintf("  and %d more (v to view all)", len(untrackedPaths)-limit),
+					l10n.Count(more, "  and %d more (v to view all)", "  and %d more (v to view all)", more),
 					chat.Style{}.Foreground(chat.ThemePalette().Muted),
 				))
 			}
 		}
 		if preflight.KeepDirBytes > 0 {
-			lines = append(lines, chat.RawLine(fmt.Sprintf(".mj/keep/ size: %d bytes (not saved on suspend)", preflight.KeepDirBytes)))
+			lines = append(lines, chat.RawLine(l10n.Count(preflight.KeepDirBytes,
+				".mj/keep/ size: %d bytes (not saved on suspend)",
+				".mj/keep/ size: %d bytes (not saved on suspend)",
+				preflight.KeepDirBytes)))
 		}
 	}
 	if warningText, ok := core.OwningChildrenSuspendWarning(preflight.OwningChildrenToSuspend); ok {
 		lines = append(lines, chat.StyledLine(warningText, warning))
 	}
 	if preflight.Interrupting {
-		lines = append(lines, chat.RawLine("A turn is currently running; suspend will ask before interrupting."))
+		lines = append(lines, chat.RawLine(l10n.T("A turn is currently running; suspend will ask before interrupting.")))
 	}
 	if warningText, ok := core.SuspendWarningNaming(c.ChildWarningTitles); ok {
 		lines = append(lines, chat.StyledLine(warningText+".", warning))
