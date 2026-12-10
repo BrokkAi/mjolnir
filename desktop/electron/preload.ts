@@ -25,4 +25,5 @@ contextBridge.exposeInMainWorld('mjDesktop', {
   notify: (input: { title: string; body: string; sessionId: string }) => ipcRenderer.send('mj:notify', input),
   onOpenSession: (handler: (sessionId: string) => void) => listen('mj:open-session', handler),
   onCommand: (handler: (command: string) => void) => listen('mj:command', handler),
+  setTerminalFocus: (focused: boolean) => ipcRenderer.send('mj:terminal-focus', focused),
 });

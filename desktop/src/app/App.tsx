@@ -9,14 +9,17 @@ import { useSessionStore } from '@/stores/useSessionStore';
 import { startTranscriptSync } from '@/stores/useTranscriptStore';
 import { installUiListeners, useUiStore } from '@/stores/useUiStore';
 import { LoginView } from '@/features/auth/LoginView';
+import { DICTATE_EVENT } from '@/features/conversation/dictation';
 import { bridge, type ConnectionState } from './bridge';
 import { CommandPalette, StatusBar, TitleBar } from './Chrome';
 import { Conversation, useSplitConversation } from './Conversation';
 import { rank } from './model';
 import { ConnectionsDialog, isPageRoute, Page } from './Pages';
+import { PhoneDialog } from './PhoneDialog';
 import { Sidebar, visibleSessionIds } from './Sidebar';
 import { SidePanel } from './SidePanel';
 import { useDesktop, useFocusedSessionId } from './store';
+import { TerminalDrawer } from './TerminalDrawer';
 import { Button, Divider } from './ui';
 
 function workspaceForNewSession(): string | undefined {
@@ -54,6 +57,18 @@ function runCommand(name: string): void {
     case 'palette':
       desktop.set({ paletteOpen: !desktop.paletteOpen });
       break;
+    case 'toggle-terminal':
+      desktop.set({ terminalOpen: !desktop.terminalOpen });
+      break;
+    case 'phone':
+      desktop.set({ phoneOpen: true });
+      break;
+    case 'dictate': {
+      // The composer of the pane the person is working in.
+      const focusedId = desktop.focused === 'split' && desktop.splitId ? desktop.splitId : mainId;
+      if (focusedId) window.dispatchEvent(new CustomEvent(DICTATE_EVENT, { detail: focusedId }));
+      break;
+    }
   }
 }
 
@@ -68,6 +83,18 @@ function useShortcuts(): void {
     const onKey = (event: KeyboardEvent) => {
       const mod = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
+      // Ctrl+` on every platform, as in editors; the terminal frame sends the
+      // same command when the key is pressed inside it.
+      if (event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && event.code === 'Backquote') {
+        event.preventDefault();
+        runCommand('toggle-terminal');
+        return;
+      }
+      if (mod && event.shiftKey && !event.altKey && key === 'm') {
+        event.preventDefault();
+        runCommand('dictate');
+        return;
+      }
       if (mod && !event.shiftKey && !event.altKey) {
         const command = { k: 'palette', b: 'toggle-sidebar', d: 'toggle-panel', '\\': 'toggle-split' }[key];
         if (command) {
@@ -256,6 +283,7 @@ export function App() {
   const panel = useDesktop(state => state.panel);
   const splitId = useDesktop(state => state.splitId);
   const paletteOpen = useDesktop(state => state.paletteOpen);
+  const phoneOpen = useDesktop(state => state.phoneOpen);
   const set = useDesktop(state => state.set);
   const [connectionsOpen, setConnectionsOpen] = useState(false);
   const focusedId = useFocusedSessionId();
@@ -327,25 +355,31 @@ export function App() {
             <Divider onDrag={x => set({ sidebarWidth: Math.max(220, Math.min(520, x)) })} />
           </>
         )}
-        {page ? (
-          <Page route={page} onBack={back} />
-        ) : (
-          <>
-            <div className="flex min-w-0 flex-1">
-              {mainId ? <Conversation key={mainId} sessionId={mainId} pane="main" /> : <Welcome />}
-              {mainId && splitId && (
-                <>
-                  <div className="w-px shrink-0 bg-line" aria-hidden />
-                  <Conversation key={splitId} sessionId={splitId} pane="split" />
-                </>
-              )}
-            </div>
-            {panel && focusedId && (
+        {/* The terminal drawer keeps its place in the tree whatever is above
+            it, so opening a screen such as Settings does not end the shells. */}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex min-h-0 flex-1">
+            {page ? (
+              <Page route={page} onBack={back} />
+            ) : (
               <>
-                <Divider onDrag={x => set({ panelWidth: Math.max(320, Math.min(900, window.innerWidth - x)) })} />
-                <SidePanel sessionId={focusedId} />
+                {mainId ? <Conversation key={mainId} sessionId={mainId} pane="main" /> : <Welcome />}
+                {mainId && splitId && (
+                  <>
+                    <div className="w-px shrink-0 bg-line" aria-hidden />
+                    <Conversation key={splitId} sessionId={splitId} pane="split" />
+                  </>
+                )}
               </>
             )}
+          </div>
+          {/* Under a screen such as Settings, it still shows the shell of the conversation that screen was opened over. */}
+          <TerminalDrawer sessionId={focusedId ?? (page ? lastConversation.current : null)} />
+        </div>
+        {!page && panel && focusedId && (
+          <>
+            <Divider onDrag={x => set({ panelWidth: Math.max(320, Math.min(900, window.innerWidth - x)) })} />
+            <SidePanel sessionId={focusedId} />
           </>
         )}
       </div>
@@ -353,6 +387,7 @@ export function App() {
       <SessionActionModal />
       <ToastContainer />
       {paletteOpen && <CommandPalette onConnections={() => setConnectionsOpen(true)} />}
+      {phoneOpen && <PhoneDialog onClose={() => set({ phoneOpen: false })} />}
       {connections}
     </div>
   );

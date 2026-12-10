@@ -1,13 +1,15 @@
 // End to end: the packaged main process and renderer against a real `mj` and
 // a real daemon in its own configuration and data directories:
 //
-//     MJ_BIN=/path/to/mj npm run test:e2e        (under xvfb-run on Linux)
+//     MJ_BIN=/path/to/mj npm run test:e2e        (under xvfb-run on Linux, or
+//                                                with MJ_DESKTOP_HEADLESS=1)
 //
 // Without MJ_BIN the test is skipped, because it needs a built Mjolnir.
 
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -24,7 +26,20 @@ test('the app signs in to the local daemon and follows it across a restart', { s
   const config = join(root, 'config');
   const data = join(root, 'data');
   await mkdir(config, { recursive: true });
-  await writeFile(join(config, 'config.toml'), 'version = 23\n\n[targets.localhost]\nkind = "bare"\n');
+  // The Web UI on a loopback port of its own: the default port may belong to
+  // the person's own daemon, and a test daemon has no business on a tailnet.
+  const port = await new Promise<number>((resolve, reject) => {
+    const probe = createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port: free } = probe.address() as AddressInfo;
+      probe.close(() => resolve(free));
+    });
+  });
+  await writeFile(
+    join(config, 'config.toml'),
+    `version = 23\n\n[phone]\nbind = "127.0.0.1:${port}"\ntailscale_detect = false\n\n[targets.localhost]\nkind = "bare"\n`,
+  );
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
   // An isolated store: never the session's or the person's own instance.
@@ -39,7 +54,8 @@ test('the app signs in to the local daemon and follows it across a restart', { s
   const packaged = process.env.MJ_DESKTOP_EXECUTABLE;
   const app = await electron.launch({
     executablePath: packaged,
-    args: ['--no-sandbox', ...(packaged ? [] : [appRoot]), `--user-data-dir=${join(root, 'electron')}`],
+    // MJ_DESKTOP_HEADLESS=1 runs without a display, where there is no xvfb.
+    args: ['--no-sandbox', ...(process.env.MJ_DESKTOP_HEADLESS ? ['--ozone-platform=headless'] : []), ...(packaged ? [] : [appRoot]), `--user-data-dir=${join(root, 'electron')}`],
     env,
   });
   try {
@@ -57,6 +73,26 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     // A screen served by the web viewer's own component, through the app's protocol.
     await page.getByTitle('Targets').click();
     await page.getByText('localhost').first().waitFor();
+
+    // The phone sign-in the daemon reports, read through its viewer-only
+    // route. This daemon serves loopback only, so there is no QR code to
+    // scan: the window says so and lists the address and code that
+    // `mj daemon status` prints.
+    const [, address, code] = /web viewer (http:\S+?); viewer code (\d+)/.exec(await mj('daemon', 'status')) ?? [];
+    assert.ok(address && code);
+    await page.getByText('Open on phone', { exact: true }).click();
+    const phone = page.getByRole('dialog', { name: 'Open on your phone' });
+    await phone.getByText('only this computer can reach it').waitFor();
+    await phone.getByText(address, { exact: true }).waitFor();
+    await phone.getByText(code, { exact: true }).waitFor();
+    await phone.getByRole('button', { name: 'Close' }).click();
+
+    // The terminal drawer opens from the keyboard and, with no session to
+    // run a shell in, says what it needs.
+    await page.keyboard.press('Control+`');
+    await page.getByRole('region', { name: 'Terminal' }).getByText('Select a session').waitFor();
+    await page.keyboard.press('Control+`');
+    await page.getByRole('region', { name: 'Terminal' }).waitFor({ state: 'hidden' });
 
     const first = await daemonPid();
     assert.ok(first);

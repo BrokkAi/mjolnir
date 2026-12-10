@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { BarChart3, Bell, Columns2, Gauge, Monitor, Moon, PanelLeft, PanelRight, Search, Server, Sun } from 'lucide-react';
+import { BarChart3, Bell, Columns2, Gauge, Monitor, Moon, PanelLeft, PanelRight, Search, Server, Smartphone, SquareTerminal, Sun } from 'lucide-react';
 import type { SessionRow } from '@/api/types';
 import { useAttentionCount } from '@/components/shell/useSessionSelectors';
 import { useSessionStore } from '@/stores/useSessionStore';
@@ -16,6 +16,7 @@ export function TitleBar() {
   const sidebarOpen = useDesktop(state => state.sidebarOpen);
   const panel = useDesktop(state => state.panel);
   const split = useDesktop(state => state.splitId !== null);
+  const terminal = useDesktop(state => state.terminalOpen);
   const set = useDesktop(state => state.set);
   const theme = useUiStore(state => state.theme);
   const route = useUiStore(state => state.route.name);
@@ -42,7 +43,16 @@ export function TitleBar() {
       <IconButton title="Targets" active={route === 'targets'} onClick={() => navigate({ name: 'targets' })}><Server size={15} /></IconButton>
       <IconButton title="Quota" active={route === 'quota'} onClick={() => navigate({ name: 'quota' })}><Gauge size={15} /></IconButton>
       <IconButton title="Usage" active={route === 'usage'} onClick={() => navigate({ name: 'usage' })}><BarChart3 size={15} /></IconButton>
+      <button
+        type="button"
+        title="Open on your phone"
+        onClick={() => set({ phoneOpen: true })}
+        className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded px-2 text-[12px] text-muted hover:bg-raised hover:text-fg"
+      >
+        <Smartphone size={14} aria-hidden /> Phone
+      </button>
       <span className="mx-1 h-4 w-px bg-line" aria-hidden />
+      <IconButton title="Terminal (Ctrl `)" active={terminal} onClick={() => set({ terminalOpen: !terminal })}><SquareTerminal size={15} /></IconButton>
       <IconButton title={`Split view (${MOD} \\)`} active={split} onClick={() => window.dispatchEvent(new CustomEvent('mj-command', { detail: 'toggle-split' }))}><Columns2 size={15} /></IconButton>
       <IconButton title={`Changes, review and agents (${MOD} D)`} active={panel !== null} onClick={() => set({ panel: panel ? null : 'changes' })}><PanelRight size={15} /></IconButton>
       <IconButton title={`Theme: ${theme}`} onClick={() => useUiStore.getState().setTheme(THEME_NEXT[theme])}><ThemeIcon size={15} /></IconButton>
@@ -81,6 +91,9 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
       </button>
       <button type="button" onClick={() => set({ groupBy: 'attention', sidebarOpen: true })} className="hover:text-fg">
         <span className={you ? 'font-semibold text-warn' : ''}>{you} need you</span> · {working} working · {all.length} sessions
+      </button>
+      <button type="button" onClick={() => set({ phoneOpen: true })} title="Show the QR code and address that open these sessions on a phone" className="flex items-center gap-1 hover:text-fg">
+        <Smartphone size={11} aria-hidden /> Open on phone
       </button>
       <span className="ml-auto flex min-w-0 items-center gap-4 overflow-hidden">
         {quotas.slice(0, 4).map(profile => {
@@ -128,6 +141,9 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
       { id: 'new', label: 'New session…', hint: 'N', run: () => emit('new-session') },
       { id: 'resume', label: 'Resume a suspended session…', run: () => emit('resume-session') },
       { id: 'split', label: 'Toggle split view', hint: MOD + ' \\', run: () => emit('toggle-split') },
+      { id: 'terminal', label: 'Toggle terminal', hint: 'Ctrl `', run: () => emit('toggle-terminal') },
+      { id: 'dictate', label: 'Start or stop dictation', hint: MOD + ' Shift M', run: () => emit('dictate') },
+      { id: 'phone', label: 'Open on your phone…', run: () => emit('phone') },
       { id: 'changes', label: 'Show changes', hint: MOD + ' D', run: () => set({ panel: 'changes' }) },
       { id: 'review', label: 'Show review', run: () => set({ panel: 'review' }) },
       { id: 'agents', label: 'Show sub-agents', run: () => set({ panel: 'agents' }) },
