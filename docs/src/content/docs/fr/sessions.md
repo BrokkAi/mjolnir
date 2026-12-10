@@ -274,7 +274,7 @@ et que son parent en a été informé, Mjolnir le met en veille :
 - Si la mise en veille échoue, le sous-agent reste actif et l'échec est journalisé.
 
 Une session peut avoir au plus `max_concurrent` sous-agents actifs (consultez
-[Configuration des sous-agents](/fr/configuration/#sub-agents-subagents)). Un
+[Configuration des sous-agents](/fr/configuration/#sous-agents-subagents)). Un
 sous-agent compte tant qu'il occupe des processus, qu'il soit inactif ou non ; un sous-agent en veille, arrêté ou
 en échec ne compte pas. Un `spawn`, ou un `send_message` qui démarrerait un
 sous-agent en veille, est refusé au-delà de la limite. Le refus liste les sous-agents

@@ -177,7 +177,7 @@ relojes detallados no cambian cómo se ejecutan las sesiones: el estado normal
 
 La tabla opcional `[keys]` reasigna la tecla de prefijo y todos los comandos que
 activa. Mjolnir sigue el modelo de tmux, descrito en [Interfaz del
-terminal](/es/terminal-surface/#prefix-key): pulsa el prefijo, suéltalo y luego
+terminal](/es/terminal-surface/#tecla-de-prefijo): pulsa el prefijo, suéltalo y luego
 pulsa una segunda tecla. Un cambio aquí surte efecto la próxima vez que el
 daemon recarga el archivo, en un segundo aproximadamente. La pantalla
 Configuración del terminal muestra el prefijo en **Interfaz**; edita a mano los
@@ -304,7 +304,7 @@ es la forma normal de mover una tecla.
   prefijo, porque esa tecla ya activa el prefijo y nunca llegaría al comando.
 - Se rechaza un atajo de prefijo cuya tecla es igual al propio prefijo, porque
   esa combinación está reservada para enviar la tecla de prefijo literal
-  (consulta [Interfaz del terminal](/es/terminal-surface/#prefix-key)).
+  (consulta [Interfaz del terminal](/es/terminal-surface/#tecla-de-prefijo)).
 - Se rechazan dos atajos escritos por el usuario sobre la misma tecla, con un
   error que nombra ambos campos, por ejemplo
   `keys.pane_preset = "prefix+space": already bound
@@ -1245,7 +1245,7 @@ env:
   MBX_REMOTE_NAMESPACE: ${{ github.repository }}
 ```
 
-Consulta [Caché de compilación compartida en Nitro](/es/project-environments/#shared-build-cache-on-nitro)
+Consulta [Caché de compilación compartida en Nitro](/es/project-environments/#caché-de-compilación-compartida-en-nitro)
 para la configuración del trabajo y de la confianza de IAM.
 
 ## Entornos de ejecución `[targets.<id>]`
@@ -1551,7 +1551,7 @@ Defínelas en el entorno que inicia el daemon y luego ejecuta
 | `MJ_WORKER_SHA256` | Digest hexadecimal de 64 caracteres obligatorio para `MJ_WORKER_URL`. |
 | `MJ_VOICE_WORKER` | Ruta del programa auxiliar de dictado local. |
 | `MJ_INSTANCE` | Nombre de la instancia; mismo efecto que `--instance`. |
-| `MJ_SSH_CONTROL_MASTER` | Define `0` para desactivar el uso compartido de conexiones SSH (ControlMaster) con fines de diagnóstico. Mjolnir averigua cuántas sesiones lleva cada conexión compartida a partir del rechazo del servidor y no tiene ningún ajuste para ello; consulta la [guía de SSH](/es/ssh/#sharing-connections-per-host). |
+| `MJ_SSH_CONTROL_MASTER` | Define `0` para desactivar el uso compartido de conexiones SSH (ControlMaster) con fines de diagnóstico. Mjolnir averigua cuántas sesiones lleva cada conexión compartida a partir del rechazo del servidor y no tiene ningún ajuste para ello; consulta la [guía de SSH](/es/ssh/#compartir-conexiones-por-host). |
 | `MJ_DEV_RESTART_STALE_DAEMON` | Cuando se define con cualquier valor, un cliente reinicia un daemon en ejecución cuyo ejecutable se reemplazó, o cuyos workers de desarrollo cambiaron, desde que arrancó, salvo que la compilación del daemon sea más reciente que la del cliente. Para copias de trabajo de desarrollo. |
 | `MJ_TURN_STALL_TIMEOUT_MS` | Milisegundos de silencio del harness, sin ninguna llamada a herramienta abierta, tras los cuales el worker termina el turno con el motivo `harness_inactive`. Desactivado salvo que se defina con un valor positivo. |
 | `MJ_TURN_TOOL_STALL_TIMEOUT_MS` | Milisegundos que puede ejecutarse una llamada a herramienta antes de que el worker termine el turno de la misma forma. Desactivado salvo que se defina con un valor positivo. |

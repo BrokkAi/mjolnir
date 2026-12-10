@@ -9,6 +9,7 @@ import (
 )
 
 func TestReviewedTreeRefPointsToTheReviewedCommit(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	if _, err := gitBytes(SystemGit{}, root, []string{"init", "-q"}, nil, "initialize repository"); err != nil {
 		t.Fatal(err)

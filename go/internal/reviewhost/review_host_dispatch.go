@@ -696,6 +696,7 @@ func (s *HostState) Step(sessionID string, epoch uint64, step ReviewStep) {
 			if failed, isFailed := step.Result.Value.(core.ReviewVerdictFailed); isFailed {
 				slot.Driver.RequestFailed(failed.Reason)
 			}
+			logPushReviewCompleted(sessionID, key.ReviewID, slot, step.Result.Value, step.State.ReviewChains, step.Chains, step.LoggedRounds)
 			slot.Driver.Complete()
 		}
 		s.CloseReviewerChild(key)
@@ -866,4 +867,40 @@ func (s *HostState) dropRemovedSession(sessionID string) {
 		delete(s.ReviewOpen, sessionID)
 	}
 	s.releaseIdleSession(sessionID)
+}
+
+func reviewVerdictLabel(verdict core.ReviewVerdict) string {
+	switch verdict.(type) {
+	case core.ReviewVerdictClean:
+		return "clean"
+	case core.ReviewVerdictFindings:
+		return "findings"
+	case core.ReviewVerdictFailed:
+		return "failed"
+	default:
+		return "pending"
+	}
+}
+
+func logPushReviewCompleted(sessionID, reviewID string, slot *ReviewSlot, verdict core.ReviewVerdict, chains, deliveredChains map[string]core.ReviewChainState, loggedRounds map[string]int) {
+	snap := slot.Driver.Snapshot()
+	stacked := stackedByRoot(snap.Deltas)
+	for _, delta := range snap.Deltas {
+		chain := chains[delta.Root]
+		slog.Info("push review completed", "session_id", sessionID, "review_id", reviewID, "root", delta.Root, "chain_round", loggedRounds[delta.Root], "checkin_armed", chain.IsArmed() || deliveredChains[delta.Root].CheckinTarget != nil, "base_commit", optionalString(delta.BaseCommit), "previous_head", snap.Seed.PreviousHeads[delta.Root], "head_commit", optionalString(delta.HeadCommit), "stacked", stacked[delta.Root], "changed_files", len(delta.Files), "changed_lines", delta.ChangedLines, "verdict", reviewVerdictLabel(verdict), "complete", verdict.IsComplete())
+	}
+	for i, role := range snap.Roles {
+		profile, model, effort := "", "", ""
+		if i < len(slot.Reviewers) {
+			r := slot.Reviewers[i]
+			profile = r.Profile
+			if r.Main.Model != nil {
+				model = *r.Main.Model
+			}
+			if r.Main.Effort != nil {
+				effort = *r.Main.Effort
+			}
+		}
+		slog.Info("push review reviewer", "session_id", sessionID, "review_id", reviewID, "role", string(role.Role), "profile", profile, "model", model, "effort", effort, "outcome", reviewVerdictLabel(role.Outcome))
+	}
 }

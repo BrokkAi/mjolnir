@@ -1,18 +1,20 @@
 import { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
+import { t } from '@/l10n';
 import { parseUnifiedDiff, type DiffFile } from './diff';
 
-const STATUS_LABEL: Record<DiffFile['status'], string | null> = {
+/** What a changed file's tag says, in the language shown when it is drawn. */
+const STATUS_LABEL: Record<DiffFile['status'], (() => string) | null> = {
   modified: null,
-  added: 'new',
-  deleted: 'deleted',
-  renamed: 'renamed',
-  binary: 'binary',
+  added: () => t('new'),
+  deleted: () => t('deleted'),
+  renamed: () => t('renamed'),
+  binary: () => t('binary'),
 };
 
 function FileBlock({ file }: { file: DiffFile }) {
   const [open, setOpen] = useState(true);
-  const label = STATUS_LABEL[file.status];
+  const label = STATUS_LABEL[file.status]?.() ?? null;
   return (
     <section className="border-b border-line" aria-label={file.path}>
       <button
@@ -33,7 +35,7 @@ function FileBlock({ file }: { file: DiffFile }) {
       </button>
       {open && (
         <div className="overflow-x-auto font-mono text-[12px] leading-[1.55]">
-          {file.status === 'binary' && <p className="px-3 py-2 font-sans text-muted">Binary file; no text diff.</p>}
+          {file.status === 'binary' && <p className="px-3 py-2 font-sans text-muted">{t('Binary file; no text diff.')}</p>}
           <div className="min-w-max">
             {file.hunks.map((hunk, hunkIndex) => (
               <div key={hunkIndex}>

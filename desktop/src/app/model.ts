@@ -4,6 +4,7 @@
 
 import type { SessionAttention, SessionRow, SnapshotMetadata } from '@/api/types';
 import { sessionActivityLabel } from '@/features/dashboard/SessionCard';
+import { t, tf } from '@/l10n';
 
 const RANK: Record<SessionAttention, number> = {
   needs_input: 0,
@@ -21,16 +22,17 @@ export function rank(attention: SessionAttention): number {
   return RANK[attention] ?? 6;
 }
 
-export const ATTENTION_LABEL: Record<SessionAttention, string> = {
-  needs_input: 'Needs your answer',
-  failed: 'Failed',
-  important: 'Important',
-  unread: 'Unread',
-  working: 'Working',
-  unreachable: 'Unreachable',
-  idle: 'Idle',
-  unknown: 'Unknown',
-  inactive: 'Inactive',
+/** What each attention state is called, in the language shown when it is drawn. */
+export const ATTENTION_LABEL: Record<SessionAttention, () => string> = {
+  needs_input: () => t('Needs your answer'),
+  failed: () => t('Failed'),
+  important: () => t('Important'),
+  unread: () => t('Unread'),
+  working: () => t('Working'),
+  unreachable: () => t('Unreachable'),
+  idle: () => t('Idle'),
+  unknown: () => t('Unknown'),
+  inactive: () => t('Inactive'),
 };
 
 export interface Tree {
@@ -76,10 +78,10 @@ export function lastActivityMs(row: SessionRow): number {
 
 export function relativeAge(ms: number, now: number): string {
   const seconds = Math.max(0, Math.round((now - ms) / 1000));
-  if (seconds < 45) return 'now';
-  if (seconds < 3600) return Math.round(seconds / 60) + 'm';
-  if (seconds < 86400) return Math.round(seconds / 3600) + 'h';
-  return Math.round(seconds / 86400) + 'd';
+  if (seconds < 45) return t('now');
+  if (seconds < 3600) return tf('%dm', Math.round(seconds / 60));
+  if (seconds < 86400) return tf('%dh', Math.round(seconds / 3600));
+  return tf('%dd', Math.round(seconds / 86400));
 }
 
 /**
@@ -97,12 +99,12 @@ export function snippet(row: SessionRow, now = Date.now()): string {
     const last = [...(row.preview ?? [])].reverse().find(line => line.trim() && !line.trim().startsWith('```'));
     if (last) return last.replace(/^Mjolnir: /, '');
   }
-  if (row.lifecycle === 'suspended' && !row.operation) return 'Suspended';
-  return label === '[idle]' ? 'Idle' : label;
+  if (row.lifecycle === 'suspended' && !row.operation) return t('Suspended');
+  return label === '[idle]' ? t('Idle') : label;
 }
 
 export function projectOf(row: SessionRow): string {
-  return row.project_label || row.display_location || 'No project';
+  return row.project_label || row.display_location || t('No project');
 }
 
 export function targetKind(meta: SnapshotMetadata | null, targetId: string): string {

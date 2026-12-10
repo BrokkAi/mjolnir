@@ -346,6 +346,8 @@ type TurnReviewSeed struct {
 	// into the reviewer prompt. An older snapshot has none, and none renders
 	// nothing.
 	Brief *string `json:"brief"`
+	// PreviousHeads is immutable after the seed is constructed.
+	PreviousHeads map[string]string `json:"previous_heads,omitempty"`
 }
 
 // MarshalJSON keeps old snapshot readers working while the runtime carries
@@ -358,7 +360,8 @@ func (s TurnReviewSeed) MarshalJSON() ([]byte, error) {
 		Baselines      map[string]string `json:"baselines"`
 		ThroughOrdinal uint64            `json:"through_ordinal"`
 		Brief          *string           `json:"brief,omitempty"`
-	}{s.Task, s.UserMessages, s.Declined, map[string]string{}, 0, s.Brief}
+		PreviousHeads  map[string]string `json:"previous_heads,omitempty"`
+	}{s.Task, s.UserMessages, s.Declined, map[string]string{}, 0, s.Brief, s.PreviousHeads}
 	if out.UserMessages == nil {
 		out.UserMessages = []UserMessage{}
 	}

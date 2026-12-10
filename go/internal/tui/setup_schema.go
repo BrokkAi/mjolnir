@@ -10,11 +10,10 @@
 package tui
 
 import (
-	"fmt"
-
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // setupSectionSummary is client.SectionSummary with the theme reported as
@@ -34,12 +33,12 @@ func setupThemeReport(configured core.ThemeChoice, noColor bool, background *cha
 	label := resolution.Theme.Label()
 	switch reason := resolution.Reason.(type) {
 	case chat.ThemeReasonNoColor:
-		return fmt.Sprintf("Monochrome (NO_COLOR; configured: %s)", configured.Label())
+		return l10n.F("Monochrome (NO_COLOR; configured: %s)", configured.Label())
 	case chat.ThemeReasonTerminalBackground:
-		return fmt.Sprintf("Auto: %s (terminal background #%02x%02x%02x)", label,
+		return l10n.F("Auto: %s (terminal background #%02x%02x%02x)", label,
 			reason.Background.R, reason.Background.G, reason.Background.B)
 	case chat.ThemeReasonUnreported:
-		return fmt.Sprintf("Auto: %s (terminal did not report its background)", label)
+		return l10n.F("Auto: %s (terminal did not report its background)", label)
 	default:
 		return label
 	}
