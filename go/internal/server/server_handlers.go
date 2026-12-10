@@ -838,7 +838,8 @@ func conversation(ctx context.Context, state *serverState, r *http.Request) (*Re
 	presentationMismatch := query.PresentationKey != nil && *query.PresentationKey != transcript.PresentationKey
 	var reset bool
 	if query.AfterSeq != nil {
-		reset = projectedOnDemand || presentationMismatch || *query.AfterSeq < transcript.WindowStartSeq
+		missingHistory := query.PresentationKey == nil && transcript.ResetThroughSeq > 0 && *query.AfterSeq <= transcript.ResetThroughSeq
+		reset = projectedOnDemand || presentationMismatch || missingHistory || *query.AfterSeq < transcript.WindowStartSeq
 	} else {
 		reset = projectedOnDemand || presentationMismatch || transcript.Reset
 	}

@@ -734,4 +734,25 @@ func TestOnDemandBrowserReads(t *testing.T) {
 	if response.Code != http.StatusOK || rowID != "session-1" {
 		t.Fatalf("row hook: status %d rowID %q", response.Code, rowID)
 	}
+	cached := client.WebBrowserTranscript{
+		LatestSeq:       10,
+		PresentationKey: "g2:k",
+		WindowStartSeq:  1,
+		ResetThroughSeq: 8,
+		Entries:         []*client.BrowserTranscriptEntry{{UpdatedSeq: 5}, {UpdatedSeq: 10}},
+	}
+	resetApp := newViewerApp(t, map[string]client.WebBrowserTranscript{"session-1": cached}, nil, nil)
+	resetCookie := loginCookie(t, resetApp.handler)
+	noKeyReset := jsonBody(t, request(resetApp.handler, http.MethodGet, "/api/v1/conversations/session-1?after_seq=8", cookieHeader(resetCookie), ""))
+	if noKeyReset["reset"] != true || len(noKeyReset["entries"].([]any)) != 2 {
+		t.Fatalf("omitted key at reset baseline: %v", noKeyReset)
+	}
+	noKeyDelta := jsonBody(t, request(resetApp.handler, http.MethodGet, "/api/v1/conversations/session-1?after_seq=9", cookieHeader(resetCookie), ""))
+	if noKeyDelta["reset"] != false || len(noKeyDelta["entries"].([]any)) != 1 {
+		t.Fatalf("omitted key past reset baseline: %v", noKeyDelta)
+	}
+	sameKeyDelta := jsonBody(t, request(resetApp.handler, http.MethodGet, "/api/v1/conversations/session-1?after_seq=8&presentation_key=g2:k", cookieHeader(resetCookie), ""))
+	if sameKeyDelta["reset"] != false || len(sameKeyDelta["entries"].([]any)) != 1 {
+		t.Fatalf("matching generation key delta: %v", sameKeyDelta)
+	}
 }

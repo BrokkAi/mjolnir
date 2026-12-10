@@ -1898,7 +1898,16 @@ func TestBrowserDemandAndOnDemandProjection(t *testing.T) {
 	defer revisions.Close()
 	revisions.BorrowAndUpdate()
 	gen, release := state.acquireBrowserConversations()
-	state.installBrowserConversation(id, conversationProjectionKeyOf(&tail), *projected, gen)
+	raw := client.WebBrowserTranscript{LatestSeq: 5, PresentationKey: "raw"}
+	state.installBrowserConversation(id, conversationProjectionKeyOf(&tail), raw, gen)
+	var firstKey string
+	state.browser.With(func(b *browserState) {
+		first := b.transcripts.Borrow().GetShared(id)
+		firstKey = first.PresentationKey
+		if first.ResetThroughSeq != 5 {
+			t.Fatalf("first ResetThroughSeq = %d, want 5", first.ResetThroughSeq)
+		}
+	})
 	revisions.BorrowAndUpdate()
 	release()
 	release()
@@ -1914,14 +1923,29 @@ func TestBrowserDemandAndOnDemandProjection(t *testing.T) {
 	if gen2 == gen || gen2 == 0 {
 		t.Fatal("generation did not advance")
 	}
-	state.installBrowserConversation(id, conversationProjectionKeyOf(&tail), *projected, gen)
+	if _, err := state.projectBrowserConversation(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	state.installBrowserConversation(id, conversationProjectionKeyOf(&tail), raw, gen)
 	state.browser.With(func(b *browserState) {
 		if b.transcripts.Borrow().Len() != 0 {
-			t.Error("stale projection installed")
+			t.Error("stale or one-shot projection installed")
 		}
 	})
-	revisions.BorrowAndUpdate()
+	state.installBrowserConversation(id, conversationProjectionKeyOf(&tail), raw, gen2)
+	state.browser.With(func(b *browserState) {
+		second := b.transcripts.Borrow().GetShared(id)
+		if second == nil || second.PresentationKey == firstKey || second.PresentationKey == projected.PresentationKey {
+			t.Fatalf("gen2 PresentationKey = %v, first = %q, oneshot = %q", second, firstKey, projected.PresentationKey)
+		}
+	})
 	release2()
+	gen3, release3 := state.acquireBrowserConversations()
+	if gen3 == gen2 {
+		t.Fatal("third generation did not advance")
+	}
+	revisions.BorrowAndUpdate()
+	release3()
 	if changed, _ := revisions.HasChanged(); changed {
 		t.Fatal("empty release published revision")
 	}

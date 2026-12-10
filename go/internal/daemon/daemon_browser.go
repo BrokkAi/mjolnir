@@ -6,6 +6,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -21,6 +22,7 @@ import (
 
 type conversationPreview struct {
 	key             conversationProjectionKey
+	resetThroughSeq uint64
 	lastMessageAtMs *int64
 	lines           []string
 }
@@ -285,12 +287,24 @@ func (r *RuntimeState) installBrowserConversation(id string, key conversationPro
 			if demandGen == 0 || browser.viewers == 0 || browser.demandGeneration != demandGen {
 				return
 			}
-			if previous := browser.inputs.conversations.GetShared(id); previous != nil &&
+			previous := browser.inputs.conversations.GetShared(id)
+			if previous != nil &&
 				(key.ordinal < previous.key.ordinal ||
 					(key.ordinal == previous.key.ordinal && (key == previous.key || key != latest))) {
 				return
 			}
-			browser.inputs.conversations.Insert(id, conversationPreviewOf(key, &transcriptArg))
+			preview := conversationPreviewOf(key, &transcriptArg)
+			if previous != nil {
+				preview.resetThroughSeq = previous.resetThroughSeq
+			} else {
+				preview.resetThroughSeq = transcriptArg.LatestSeq
+			}
+			// Scope the opaque presentation key to this demand generation so
+			// clients carrying cursors across a projector clear always reset
+			// instead of filtering against discarded per-entry UpdatedSeq state.
+			transcriptArg.PresentationKey = fmt.Sprintf("g%d:%s", demandGen, transcriptArg.PresentationKey)
+			transcriptArg.ResetThroughSeq = preview.resetThroughSeq
+			browser.inputs.conversations.Insert(id, preview)
 			browser.transcripts.SendModify(func(transcripts *core.SnapshotMap[string, client.WebBrowserTranscript]) {
 				transcripts.InsertShared(id, transcriptArg)
 			})
@@ -329,7 +343,6 @@ func (r *RuntimeState) recordBrowserAction(id *string, errorArg *string, launchF
 type browserProjectionCapture struct {
 	materialized core.MaterializedSession
 	key          conversationProjectionKey
-	generation   uint64
 	found        bool
 }
 
@@ -341,13 +354,7 @@ func (r *RuntimeState) captureBrowserProjection(id string) browserProjectionCapt
 			return browserProjectionCapture{}
 		}
 		m := tail.Materialized()
-		capture := browserProjectionCapture{materialized: m, key: conversationProjectionKeyOf(&m), found: true}
-		r.browser.With(func(b *browserState) {
-			if b.viewers > 0 {
-				capture.generation = b.demandGeneration
-			}
-		})
-		return capture
+		return browserProjectionCapture{materialized: m, key: conversationProjectionKeyOf(&m), found: true}
 	})
 }
 func (r *RuntimeState) projectBrowserConversation(ctx context.Context, id string) (*client.WebBrowserTranscript, error) {
@@ -363,9 +370,9 @@ func (r *RuntimeState) projectBrowserConversation(ctx context.Context, id string
 	if err != nil {
 		return nil, err
 	}
-	if capture.generation != 0 {
-		r.installBrowserConversation(id, capture.key, projected, capture.generation)
-	}
+	// Distinct from cached "g<demandGen>:" keys so the client resets once the
+	// dispatcher publishes an incremental projection for this session.
+	projected.PresentationKey = "oneshot:" + projected.PresentationKey
 	return &projected, nil
 }
 func (r *RuntimeState) browserSnapshotViews(ctx context.Context, onlySessionID string) (server.BrowserViews, error) {
