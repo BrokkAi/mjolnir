@@ -295,7 +295,6 @@ func TestPlanningAConversionRecordsTheCheckoutsNetworkRemote(t *testing.T) {
 }
 
 func TestARawCheckoutSnapshotRestoresIntoAFreshCloneOfItsRemote(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, "#1300: fails on a Windows controller")
 	checkout, _, remote := CheckoutWithNetworkRemote(t)
 	// The pushed base: a session commit on top of it has to travel in the
 	// snapshot, and its prerequisite has to stay on the remote.
