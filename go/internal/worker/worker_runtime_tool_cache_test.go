@@ -564,4 +564,19 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 			t.Fatalf("expected warning for unused nested Nx cache mount, got %q", logs.String())
 		}
 	})
+
+	t.Run("creates_missing_shared_and_nx_cache_roots", func(t *testing.T) {
+		root := t.TempDir()
+		checkout := filepath.Join(root, "checkout")
+		toolCacheMust(t, os.MkdirAll(checkout, 0o777))
+		env := newEnv(root, checkout)
+		toolCacheMust(t, toolCachePrepare(checkout, env))
+		for _, key := range []string{"MJ_TOOL_CACHE_DIR", "MJ_NX_HOME_DIR"} {
+			info, err := os.Stat(env[key])
+			toolCacheMust(t, err)
+			if !info.IsDir() {
+				t.Fatalf("%s (%q) is not a directory", key, env[key])
+			}
+		}
+	})
 }
