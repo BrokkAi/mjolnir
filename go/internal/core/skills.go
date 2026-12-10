@@ -371,9 +371,10 @@ func (a *SkillsArchive) ensureFitsCached(format SkillsArchiveFormat, tree string
 		}
 		bodyLen := uint64(plain - len(plainMagic))
 		// RFC 1952 uses 18 header/trailer bytes; Go flate flushes at
-		// 16384 tokens, with at most five stored-block header bytes per
-		// block and two bytes for the final empty block.
-		if bodyLen+(bodyLen/16384+1)*5+20+uint64(len(gzipMagic)) <= MaxSkillsArchiveBytes {
+		// 16384 tokens with 5 stored-block header bytes per block, plus
+		// up to 5 bytes for the closing empty stored block (header,
+		// length, and complement).
+		if bodyLen+(bodyLen/16384+1)*5+23+uint64(len(gzipMagic)) <= MaxSkillsArchiveBytes {
 			return nil
 		}
 		var compressed uint64

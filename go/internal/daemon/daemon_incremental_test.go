@@ -4,6 +4,7 @@ import (
 	"os"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -157,6 +158,18 @@ func TestCaptureRuntimeUnchangedAndNotice(t *testing.T) {
 	state.feed.Unlock()
 	if held != after {
 		t.Fatal("unchanged capture did not take fast path")
+	}
+	expired := time.Now().Add(-CapacityPollInterval - time.Second)
+	history := state.feed.Lock()
+	history.installedEngines.checkedAt = &expired
+	state.feed.Unlock()
+	if _, err := state.captureRuntime(); err != nil {
+		t.Fatal(err)
+	}
+	refreshed := state.feed.Lock().lastInputs
+	state.feed.Unlock()
+	if refreshed == after {
+		t.Fatal("expired installed-engines cache did not bypass capture fast path")
 	}
 	state.pushPublicNotice("", "incremental capture test")
 	third, err := state.captureRuntime()

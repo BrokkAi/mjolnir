@@ -216,4 +216,29 @@ func TestReadCodexProviderCacheTracksContentsAndClones(t *testing.T) {
 	if err != nil || p.ID() != "ollama" {
 		t.Fatalf("recovery: %v %v", p, err)
 	}
+	secretHome := t.TempDir()
+	write(filepath.Join(secretHome, "config.toml"), "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://example.com\"\nwire_api = \"responses\"\nexperimental_bearer_token = \"secret\"\n")
+	if _, err = ReadCodexProvider(secretHome, nil); err != nil {
+		t.Fatal(err)
+	}
+	codexProviderCache.RLock()
+	_, secretCached := codexProviderCache.entries[codexProviderCacheKey{home: secretHome}]
+	codexProviderCache.RUnlock()
+	if secretCached {
+		t.Fatal("inline bearer token provider must not be cached")
+	}
+	if err := os.Remove(over); err != nil {
+		t.Fatal(err)
+	}
+	otherHome := t.TempDir()
+	write(filepath.Join(otherHome, "config.toml"), "model_provider = \"ollama\"\n")
+	if _, err = ReadCodexProvider(otherHome, nil); err != nil {
+		t.Fatal(err)
+	}
+	codexProviderCache.RLock()
+	_, removedStillCached := codexProviderCache.entries[codexProviderCacheKey{home: home, hasOverlay: true, overlay: overlay}]
+	codexProviderCache.RUnlock()
+	if removedStillCached {
+		t.Fatal("removed overlay remained cached after subsequent cache write")
+	}
 }

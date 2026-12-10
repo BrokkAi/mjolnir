@@ -767,7 +767,7 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 		full.Metadata.RecentLaunch = &held
 	}
 	inputs := runtimeCaptureInputs{capture: ownerCapture{full: full, browser: browser, nativeOwners: native, committed: committed}, storeRev: storeRev, dbPath: dbPath, availability: availabilityReport}
-	if history.incarnation != "" && history.lastInputs != nil && history.lastInputs.same(&inputs) {
+	if history.incarnation != "" && history.lastInputs != nil && history.lastInputs.same(&inputs) && history.installedEngines.isFresh(availabilityReport, currentEnvPath()) {
 		return history.cursor(), nil
 	}
 	full.Metadata.WorkspaceNames = make(map[string]string, len(full.Metadata.Workspaces))
