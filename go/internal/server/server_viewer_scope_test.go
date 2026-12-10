@@ -1,0 +1,271 @@
+package server
+
+import (
+	"net/http"
+	"reflect"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
+)
+
+func TestBrowserFeedScopeAndInternedParity(t *testing.T) {
+	parent := feedRow(t, "parent", "suspended")
+	parent.State = "suspended"
+	child := feedRow(t, "child", "suspended")
+	child.State = "parked"
+	child.SubagentParentID = &parent.ID
+	live := feedRow(t, "live", "running")
+	live.FormHolder = &parent.ID
+	snap := feedSnapshot(1, parent, child, live)
+	scope := browserFeedScopeOf(&snap)
+	if !scope.includes("parent") || !scope.includes("live") || scope.includes("child") {
+		t.Fatal("incorrect holder or parked membership")
+	}
+	keys, err := internedKeysFromSnapshot(&snap, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := map[string]struct{}{}
+	for row := range snap.Sessions.Iter() {
+		if scope.includes(row.ID) {
+			wire, err := WireRowOf(row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for key := range wire.Interned {
+				expected[key] = struct{}{}
+			}
+		}
+	}
+	if !reflect.DeepEqual(keys, expected) {
+		t.Fatalf("keys = %v, want %v", keys, expected)
+	}
+	snap.DecisionCards.Insert("decision", core.DecisionCard{DecisionID: "decision", SessionID: child.ID, Status: core.DecisionCardStatusOpen})
+	if !browserFeedScopeOf(&snap).includes(child.ID) {
+		t.Fatal("open decision omitted")
+	}
+}
+
+func TestBrowserFeedScopeTransitions(t *testing.T) {
+	row := feedRow(t, "session", "running")
+	var feed testFeed
+	frames, err := feed.start(feedSnapshot(1, row), nil)
+	_ = mustEncode(t, frames, err)
+	row.State = "suspended"
+	frames, err = feed.update(feedSnapshot(2, row))
+	frames = mustEncode(t, frames, err)
+	changes := decodeFrame(t, frames[0])["sessions"].([]any)
+	if len(changes) != 1 || changes[0].([]any)[1] != nil {
+		t.Fatalf("removal: %v", changes)
+	}
+	row.State = "running"
+	frames, err = feed.update(feedSnapshot(3, row))
+	frames = mustEncode(t, frames, err)
+	changes = decodeFrame(t, frames[0])["sessions"].([]any)
+	if len(changes) != 1 || changes[0].([]any)[1] == nil {
+		t.Fatalf("insertion: %v", changes)
+	}
+}
+
+func TestViewerSessionsPageAndStoppedRow(t *testing.T) {
+	app := newViewerApp(t, nil, func(s *ViewerSnapshot) {
+		row := s.Sessions.Rows.GetMut("session-1")
+		row.State = "suspended"
+		row.Capabilities.Open = false
+		row.Verdict.LiveDashboard = false
+		row.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
+	}, nil)
+	cookie := loginCookie(t, app.handler)
+	for _, path := range []string{"/api/v1/viewer/sessions?scope=suspended&limit=1", "/api/v1/sessions/session-1/row"} {
+		response := request(app.handler, http.MethodGet, path, cookieHeader(cookie), "")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", path, response.Code, response.Body.String())
+		}
+	}
+	for _, path := range []string{"/api/v1/viewer/sessions?scope=children", "/api/v1/viewer/sessions?scope=suspended&offset=-1"} {
+		response := request(app.handler, http.MethodGet, path, cookieHeader(cookie), "")
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("%s: %d", path, response.Code)
+		}
+	}
+}
+
+func TestDecisionClosureRemovesStoppedSession(t *testing.T) {
+	row := feedRow(t, "stopped", "suspended")
+	row.State = "suspended"
+	first := feedSnapshot(1, row)
+	first.DecisionCards.Insert("d", core.DecisionCard{DecisionID: "d", SessionID: row.ID, Status: core.DecisionCardStatusOpen})
+	var feed testFeed
+	frames, err := feed.update(first)
+	_ = mustEncode(t, frames, err)
+	next := feedSnapshot(2, row)
+	frames, err = feed.update(next)
+	frames = mustEncode(t, frames, err)
+	changes := decodeFrame(t, frames[0])["sessions"].([]any)
+	if len(changes) != 1 || changes[0].([]any)[1] != nil {
+		t.Fatalf("decision closure: %v", changes)
+	}
+}
+
+func TestViewerSessionsFiltersAndChildren(t *testing.T) {
+	app := newViewerApp(t, nil, func(s *ViewerSnapshot) {
+		parent := feedRow(t, "parent", "running")
+		parent.SubagentSessionIDs = []string{"worker", "reviewer"}
+		parent.ReviewerSessionIDs = []string{"reviewer"}
+		worker := feedRow(t, "worker", "running")
+		worker.SubagentParentID = &parent.ID
+		reviewer := feedRow(t, "reviewer", "running")
+		reviewer.SubagentParentID = &parent.ID
+		a := feedRow(t, "a", "suspended")
+		a.State = "suspended"
+		a.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
+		a.WorkspaceID = "w"
+		a.Title = "Find Me"
+		a.UpdatedAt = "2026-01-02"
+		b := a
+		b.ID = "b"
+		b.UpdatedAt = "2026-01-01"
+		s.Sessions = ViewerSessionsFromRows([]ViewerSession{parent, worker, reviewer, a, b})
+	}, nil)
+	cookie := loginCookie(t, app.handler)
+	for _, tc := range []struct {
+		path, id string
+		total    float64
+	}{
+		{"/api/v1/viewer/sessions?scope=suspended&workspace_id=w&q=FIND&limit=1", "a", 2},
+		{"/api/v1/viewer/sessions?scope=suspended&workspace_id=w&q=find&limit=1&offset=1", "b", 2},
+		{"/api/v1/viewer/sessions?scope=children&parent_id=parent&child_kind=reviewer", "reviewer", 1},
+		{"/api/v1/viewer/sessions?scope=children&parent_id=parent&child_kind=subagent", "worker", 1},
+	} {
+		response := request(app.handler, http.MethodGet, tc.path, cookieHeader(cookie), "")
+		if response.Code != 200 {
+			t.Fatalf("%s: %d %s", tc.path, response.Code, response.Body.String())
+		}
+		body := jsonBody(t, response)
+		rows := body["sessions"].([]any)
+		if body["total"] != tc.total || len(rows) != 1 || rows[0].(map[string]any)["id"] != tc.id {
+			t.Fatalf("%s: %v", tc.path, body)
+		}
+	}
+	for _, tc := range []struct {
+		path   string
+		status int
+	}{
+		{"/api/v1/viewer/sessions?scope=children&parent_id=missing", 404},
+		{"/api/v1/viewer/sessions?scope=children&parent_id=parent&child_kind=bad", 400},
+	} {
+		response := request(app.handler, http.MethodGet, tc.path, cookieHeader(cookie), "")
+		if response.Code != tc.status {
+			t.Fatalf("%s: %d", tc.path, response.Code)
+		}
+	}
+}
+
+func TestBrowserFeedExceptionalMembership(t *testing.T) {
+	base := feedRow(t, "s", "suspended")
+	base.State = "suspended"
+	cases := []struct {
+		name string
+		set  func(*ViewerSession)
+	}{
+		{"operation", func(s *ViewerSession) { s.Operation = &ViewerOperation{} }},
+		{"transition", func(s *ViewerSession) { s.Transitioning = true }},
+		{"elicitation", func(s *ViewerSession) { s.PendingElicitations = []core.ElicitationRequest{{}} }},
+		{"notification", func(s *ViewerSession) { s.NotificationCard = &wiretypes.NotificationCard{} }},
+		{"attention", func(s *ViewerSession) { s.Verdict.NeedsPerson = true; s.Attention = core.SessionAttentionNeedsInput }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			row := base
+			tc.set(&row)
+			if !isDirectlyIncludedInBrowserFeed(&row, nil) {
+				t.Fatal("exception excluded")
+			}
+		})
+	}
+	base.Verdict.NeedsPerson = true
+	base.Attention = core.SessionAttentionNeedsInput
+	base.NotificationsIgnored = true
+	if isDirectlyIncludedInBrowserFeed(&base, nil) {
+		t.Fatal("ignored attention included")
+	}
+}
+
+func TestInternedKeysParityForDetail(t *testing.T) {
+	row := feedRow(t, "detail", "running")
+	row.Capabilities.Open = true
+	row.AvailableCommands = []ViewerMjCommand{{Name: "test", Description: "description", Source: ViewerCommandSourceMj}}
+	row.ConfigOptions = []ViewerConfigOption{{Key: "model", Label: "Model", Choices: []ViewerConfigChoice{{Value: "v", Name: "name"}}}}
+	row.CompatibleResumeTargets = []string{"one"}
+	row.IncompatibleResumeTargets = []string{"two"}
+	snapshot := feedSnapshot(1, row)
+	keys, err := internedKeysFromSnapshot(&snapshot, browserFeedScopeOf(&snapshot))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := WireRowOf(&row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := map[string]struct{}{}
+	for key := range wire.Interned {
+		expected[key] = struct{}{}
+	}
+	if !reflect.DeepEqual(keys, expected) || len(keys) != 5 {
+		t.Fatalf("keys %v, want %v", keys, expected)
+	}
+}
+
+func TestIncrementalScopeMatchesFreshScope(t *testing.T) {
+	parent := feedRow(t, "parent", "suspended")
+	parent.State = "suspended"
+	child := feedRow(t, "child", "suspended")
+	child.State = "parked"
+	child.SubagentParentID = &parent.ID
+	other := feedRow(t, "other", "suspended")
+	other.State = "suspended"
+	first := feedSnapshot(1, parent, child, other)
+	first.DecisionCards.Insert("d", core.DecisionCard{DecisionID: "d", SessionID: child.ID, Status: core.DecisionCardStatusOpen})
+	second := feedSnapshot(2, parent, child, other)
+	row := second.Sessions.Rows.GetMut("other")
+	row.Operation = &ViewerOperation{}
+	row.FormHolder = &parent.ID
+	scope := browserFeedScopeOf(&first)
+	candidates := scope.advance(&first, &second)
+	fresh := browserFeedScopeOf(&second)
+	for _, id := range []string{"parent", "child", "other", "absent"} {
+		if scope.includes(id) != fresh.includes(id) {
+			t.Fatalf("%s membership differs", id)
+		}
+	}
+	for _, id := range []string{"parent", "child", "other"} {
+		if _, ok := candidates[id]; !ok {
+			t.Fatalf("missing candidate %s", id)
+		}
+	}
+	if !reflect.DeepEqual(scope.direct, fresh.direct) || !reflect.DeepEqual(scope.holderCounts, fresh.holderCounts) || !reflect.DeepEqual(scope.openDecisionCounts, fresh.openDecisionCounts) {
+		t.Fatalf("incremental scope differs: %#v vs %#v", scope, fresh)
+	}
+}
+
+func TestIncrementalScopeTracksMissingHolder(t *testing.T) {
+	live := feedRow(t, "live", "running")
+	holderID := "holder"
+	live.FormHolder = &holderID
+	first := feedSnapshot(1, live)
+	scope := browserFeedScopeOf(&first)
+	holder := feedRow(t, holderID, "suspended")
+	holder.State = "suspended"
+	second := feedSnapshot(2, live, holder)
+	candidates := scope.advance(&first, &second)
+	if candidates[holderID] || !scope.includes(holderID) {
+		t.Fatal("holder insertion was not detected")
+	}
+	third := feedSnapshot(3, live)
+	candidates = scope.advance(&second, &third)
+	if !candidates[holderID] || scope.includes(holderID) {
+		t.Fatal("holder deletion was not detected")
+	}
+}

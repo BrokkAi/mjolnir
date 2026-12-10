@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { AlertTriangle, Bot, Eye, FileDiff, GitBranch, LoaderCircle, Play, RefreshCw, X } from 'lucide-react';
 import { isSummaryRow } from '@/api/types';
 import type { SessionRow, ViewerSession } from '@/api/types';
@@ -9,7 +9,7 @@ import { selectStreamingEntryKey, sessionCanMarkRead, transcriptContentVersion }
 import { describeError } from '@/features/conversation/format';
 import { useConversationScroll } from '@/features/conversation/useConversationScroll';
 import { ElicitationHost } from '@/features/elicitation/ElicitationHost';
-import { useSessionStore } from '@/stores/useSessionStore';
+import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
 import { isHistoryOnly, useTranscriptStore, visibleOlderItems } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
@@ -96,14 +96,31 @@ function Header({ session, pane }: { session: SessionRow; pane: 'main' | 'split'
 }
 
 export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'main' | 'split' }) {
-  const session = useSessionStore(state => state.sessionsById[sessionId]);
-  const parent = useSessionStore(state => (session?.subagent_parent_id ? state.sessionsById[session.subagent_parent_id] : undefined));
+  const session = useSessionStore(state => selectSessionRow(state, sessionId));
+  const parent = useSessionStore(state => (session?.subagent_parent_id ? selectSessionRow(state, session.subagent_parent_id) : undefined));
   const cached = useTranscriptStore(state => state.entries[sessionId]);
   const detailError = useSessionStore(state => state.detailErrors[sessionId]);
   const split = useDesktop(state => state.splitId !== null);
   const focused = useDesktop(state => state.focused === pane);
   const { focus, open } = useDesktop.getState();
   const detail = session && !isSummaryRow(session) ? session : undefined;
+
+  const inLive = useSessionStore(state => Boolean(state.sessionsById[sessionId]));
+  const wasLive = useRef({ id: sessionId, live: inLive });
+  useEffect(() => {
+    const transitioned = wasLive.current.id === sessionId && wasLive.current.live && !inLive;
+    wasLive.current = { id: sessionId, live: inLive };
+    if (transitioned || !selectSessionRow(useSessionStore.getState(), sessionId)) {
+      void useSessionStore.getState().ensureSessionDetail(sessionId, { force: transitioned }).catch(() => {});
+    }
+  }, [sessionId, inLive]);
+
+  useEffect(() => {
+    const parentId = session?.subagent_parent_id;
+    if (parentId && !selectSessionRow(useSessionStore.getState(), parentId)) {
+      void useSessionStore.getState().ensureSessionDetail(parentId).catch(() => {});
+    }
+  }, [session?.subagent_parent_id]);
 
   // A prompt the session accepted into its queue is shown in the queue; its
   // optimistic transcript row must not linger as "Sending…".
@@ -127,7 +144,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
   const retry = useCallback(() => {
     void useTranscriptStore.getState().syncConversation(sessionId, { force: true });
     const store = useSessionStore.getState();
-    if (store.sessionsById[sessionId]?.detail === false) {
+    if (!selectSessionRow(store, sessionId) || selectSessionRow(store, sessionId)?.detail === false) {
       void store.ensureSessionDetail(sessionId).catch(error => console.warn('Could not load session detail', describeError(error)));
     }
   }, [sessionId]);
@@ -140,7 +157,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     </Centered>
   );
   if (!session) {
-    body = <Centered><p>{t('This session no longer exists.')}</p></Centered>;
+    body = detailError ? <ErrorCard message={detailError} onRetry={retry} /> : loading(t('Loading session details…'));
   } else if (isSummaryRow(session)) {
     body = detailError ? <ErrorCard message={detailError} onRetry={retry} /> : loading(t('Loading session details…'));
   } else if (!cached) {
@@ -222,7 +239,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
  */
 export function useSplitConversation(id: string | null): void {
   const needsDetail = useSessionStore(state =>
-    id ? state.sessionsById[id]?.detail === false || state.staleDetailIds[id] === true : false,
+    id ? !selectSessionRow(state, id) || selectSessionRow(state, id)?.detail === false || state.staleDetailIds[id] === true : false,
   );
   const version = useSessionStore(state => (id ? state.conversationVersions[id] : undefined));
   const live = useSessionStore(state => state.streamStatus === 'live');

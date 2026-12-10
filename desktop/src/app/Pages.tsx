@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import { ArrowLeft, LoaderCircle, Trash2 } from 'lucide-react';
 import { RouteErrorBoundary } from '@/components/shell/RouteOutlet';
 import { routeTitle } from '@/components/shell/routeMeta';
-import { useSessionStore } from '@/stores/useSessionStore';
+import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
 import { routeHash, useUiStore, type Route } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
 import { bridge, connectionName, type ConnectionState } from './bridge';
@@ -47,12 +47,12 @@ function view(route: PageRoute) {
 }
 
 export function Page({ route, onBack }: { route: PageRoute; onBack: () => void }) {
-  const rows = useSessionStore(state => state.sessionsById);
+  const state = useSessionStore();
   return (
-    <section className="flex min-w-0 flex-1 flex-col bg-bg" aria-label={routeTitle(route, id => rows[id])}>
+    <section className="flex min-w-0 flex-1 flex-col bg-bg" aria-label={routeTitle(route, id => selectSessionRow(state, id))}>
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-surface px-3">
         <Button onClick={onBack} title={t('Back to the conversation (Esc)')}><ArrowLeft size={13} aria-hidden /> {t('Back')}</Button>
-        <h1 className="truncate text-[14px] font-semibold">{routeTitle(route, id => rows[id])}</h1>
+        <h1 className="truncate text-[14px] font-semibold">{routeTitle(route, id => selectSessionRow(state, id))}</h1>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <RouteErrorBoundary resetKey={routeHash(route)}>

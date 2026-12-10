@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -62,7 +63,17 @@ type CommittedPublication struct {
 // DatabaseWriterExecute is synchronous and may apply bounded backpressure, so
 // async and UI callers must invoke database mutations from their existing
 // supervised blocking tasks.
+type queuedUserPrompt struct {
+	sessionID, commandID, text string
+	flush                      chan error
+}
+
 type DatabaseWriter struct {
+	promptHistoryMu     sync.Mutex
+	promptHistoryQueue  []queuedUserPrompt
+	promptHistoryClosed bool
+	promptHistoryNotify chan struct{}
+
 	id     uint64
 	sender chan databaseWriterMessage
 	// stopped is closed once the writer goroutine no longer receives (Rust's
@@ -279,7 +290,9 @@ func (o *DatabaseWriterOwner) shutdownInner() error {
 	if o.thread == nil {
 		return nil
 	}
-	clearDatabaseWriter(o.writer.id)
+	o.writer.promptHistoryMu.Lock()
+	o.writer.promptHistoryClosed = true
+	o.writer.promptHistoryMu.Unlock()
 	sent := o.writer.send(databaseWriterMessageShutdown{})
 	workerResult, reported := <-o.stopped
 	<-o.thread
@@ -455,12 +468,13 @@ func startDatabaseWriterWith(path string, installGlobally bool, identity *core.I
 	threadDone := make(chan struct{})
 	id := nextWriterID.Add(1)
 	writer := &DatabaseWriter{
-		id:        id,
-		sender:    receiver,
-		stopped:   disconnected,
-		path:      path,
-		committed: async.NewWatchCell(CommittedPublication{State: initial}),
-		identity:  identity,
+		id:                  id,
+		promptHistoryNotify: make(chan struct{}, 1),
+		sender:              receiver,
+		stopped:             disconnected,
+		path:                path,
+		committed:           async.NewWatchCell(CommittedPublication{State: initial}),
+		identity:            identity,
 	}
 	if installGlobally {
 		slot := databaseWriterSlot()
@@ -490,32 +504,74 @@ func startDatabaseWriterWith(path string, installGlobally bool, identity *core.I
 					result = fmt.Errorf("database writer thread panicked: %s", detail)
 				}
 			}()
-			for message := range receiver {
-				switch message := message.(type) {
-				case databaseWriterMessageRun:
-					slog.Debug("running database writer operation", "operation", message.label)
-					jobStarted := time.Now()
-					// Recheck compatibility even after startup, and remember
-					// forward progress to detect rollback.
-					if err := writerSchemaState(path, connection, message.label, &observedRevision); err != nil {
-						message.job(nil, err)
-					} else {
-						message.job(connection, nil)
+			drainPrompts := func(closing bool) {
+				for {
+					writer.promptHistoryMu.Lock()
+					queue := writer.promptHistoryQueue
+					writer.promptHistoryQueue = nil
+					if len(queue) == 0 && closing {
+						writer.promptHistoryClosed = true
 					}
-					// Every write waits behind the one before it, so a slow
-					// one delays all of them, the daemon's exit included.
-					if took := time.Since(jobStarted); took >= slowWrite {
-						slog.Info("slow database write", "operation", message.label, "duration_ms", took.Milliseconds())
+					writer.promptHistoryMu.Unlock()
+					if len(queue) == 0 {
+						return
 					}
-					if _, err := publication.CommittedState(); err != nil {
-						return err
+					for _, prompt := range queue {
+						if prompt.flush != nil {
+							prompt.flush <- nil
+							continue
+						}
+						err := writerSchemaState(path, connection, "record_user_prompt", &observedRevision)
+						if err == nil {
+							err = recordUserPromptWithConn(connection, prompt.sessionID, prompt.commandID, prompt.text)
+						}
+						if err != nil {
+							slog.Warn("prompt history could not be stored", "session_id", prompt.sessionID, "error", err)
+						}
 					}
-				case databaseWriterMessageShutdown:
-					return nil
+					if !closing {
+						return
+					}
 				}
 			}
-			return errors.New("database writer queue disconnected")
+
+			for {
+				select {
+				case <-writer.promptHistoryNotify:
+					drainPrompts(false)
+				case message, ok := <-receiver:
+					if !ok {
+						return errors.New("database writer queue disconnected")
+					}
+					switch message := message.(type) {
+					case databaseWriterMessageRun:
+						slog.Debug("running database writer operation", "operation", message.label)
+						jobStarted := time.Now()
+						// Recheck compatibility even after startup, and remember
+						// forward progress to detect rollback.
+						if err := writerSchemaState(path, connection, message.label, &observedRevision); err != nil {
+							message.job(nil, err)
+						} else {
+							message.job(connection, nil)
+						}
+						// Every write waits behind the one before it, so a slow
+						// one delays all of them, the daemon's exit included.
+						if took := time.Since(jobStarted); took >= slowWrite {
+							slog.Info("slow database write", "operation", message.label, "duration_ms", took.Milliseconds())
+						}
+						if _, err := publication.CommittedState(); err != nil {
+							return err
+						}
+					case databaseWriterMessageShutdown:
+						drainPrompts(true)
+						return nil
+					}
+				}
+			}
 		}()
+		writer.promptHistoryMu.Lock()
+		writer.promptHistoryClosed = true
+		writer.promptHistoryMu.Unlock()
 		// The writer no longer receives: queued jobs are dropped and their
 		// callers told the writer stopped.
 		close(disconnected)
@@ -532,6 +588,75 @@ func startDatabaseWriterWith(path string, installGlobally bool, identity *core.I
 		thread:  threadDone,
 		stopped: stopped,
 	}, nil
+}
+
+// EnqueueUserPrompt accepts history without waiting for the database writer.
+func EnqueueUserPrompt(sessionID, commandID, text string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	slot := databaseWriterSlot()
+	slot.mu.Lock()
+	writer := slot.writer
+	if writer != nil {
+		writer.promptHistoryMu.Lock()
+		if writer.promptHistoryClosed {
+			writer.promptHistoryMu.Unlock()
+			slot.mu.Unlock()
+			slog.Warn("prompt history could not be stored", "session_id", sessionID, "error", "database writer stopped")
+			return
+		}
+		writer.promptHistoryQueue = append(writer.promptHistoryQueue, queuedUserPrompt{sessionID: sessionID, commandID: commandID, text: text})
+		select {
+		case writer.promptHistoryNotify <- struct{}{}:
+		default:
+		}
+		writer.promptHistoryMu.Unlock()
+		slot.mu.Unlock()
+		return
+	}
+	slot.mu.Unlock()
+	if err := recordUserPromptTo(DatabasePath(), sessionID, commandID, text); err != nil {
+		slog.Warn("prompt history could not be stored", "session_id", sessionID, "error", err)
+	}
+}
+
+// FlushUserPrompts waits for prompts accepted before this call.
+func FlushUserPrompts(ctx context.Context) error {
+	slot := databaseWriterSlot()
+	slot.mu.Lock()
+	writer := slot.writer
+	if writer == nil {
+		slot.mu.Unlock()
+		return nil
+	}
+	writer.promptHistoryMu.Lock()
+	if writer.promptHistoryClosed {
+		writer.promptHistoryMu.Unlock()
+		slot.mu.Unlock()
+		return errors.New("database writer stopped")
+	}
+	done := make(chan error, 1)
+	writer.promptHistoryQueue = append(writer.promptHistoryQueue, queuedUserPrompt{flush: done})
+	select {
+	case writer.promptHistoryNotify <- struct{}{}:
+	default:
+	}
+	writer.promptHistoryMu.Unlock()
+	slot.mu.Unlock()
+	select {
+	case err := <-done:
+		return err
+	case <-writer.stopped:
+		select {
+		case err := <-done:
+			return err
+		default:
+			return errors.New("database writer stopped during prompt flush")
+		}
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // writerSchemaState refuses incompatible stores, rollback, and unreadable

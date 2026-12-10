@@ -9,7 +9,7 @@ import {
   MessageSquare,
   Users,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { SessionRow } from '../../api/types';
 import { copySessionId } from '../../components/copySessionId';
 import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
@@ -156,7 +156,7 @@ export interface SessionCardProps {
   workspaceName?: string;
 }
 
-export function SessionCard({ session, workspaceName }: SessionCardProps) {
+export const SessionCard = memo(function SessionCard({ session, workspaceName }: SessionCardProps) {
   const navigate = useUiStore(state => state.navigate);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -461,4 +461,4 @@ export function SessionCard({ session, workspaceName }: SessionCardProps) {
       </div>
     </article>
   );
-}
+});

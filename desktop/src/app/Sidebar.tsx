@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Columns2, Plus, Search } from 'lucide-react';
 import type { SessionRow, SnapshotMetadata } from '@/api/types';
 import { selectedWorkspaceId } from '@/stores/selectors';
-import { useSessionStore } from '@/stores/useSessionStore';
+import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tc, tf, tn } from '@/l10n';
 import { shortcutKeys } from './Chrome';
@@ -11,6 +11,9 @@ import { WhereSessionsRun } from './Runtimes';
 import { openSessionMenuAt, SessionMenuButton, useSessionMenuOpen } from './SessionMenu';
 import { useDesktop, useFocusedSessionId, type GroupBy } from './store';
 import { AttentionGlyph, TargetIcon } from './ui';
+import { useViewerPages } from './useViewerPages';
+
+let suspendedRows: SessionRow[] = [];
 
 interface Group {
   key: string;
@@ -50,7 +53,7 @@ function buildGroups(tree: Tree, groupBy: GroupBy, filter: string, meta: Snapsho
   }
   const keyOf = groupBy === 'project' ? projectOf : (row: SessionRow) => row.target_id;
   const groups = new Map<string, Group>();
-  for (const row of roots) {
+  for (const row of roots.filter(row => row.lifecycle !== 'suspended')) {
     const key = keyOf(row);
     let group = groups.get(key);
     if (!group) {
@@ -60,7 +63,7 @@ function buildGroups(tree: Tree, groupBy: GroupBy, filter: string, meta: Snapsho
     }
     group.rows.push(row);
   }
-  return [...groups.values()].sort((a, b) => a.label.localeCompare(b.label));
+  return [...[...groups.values()].sort((a, b) => a.label.localeCompare(b.label)), { key: 'suspended', label: tc('session group', 'Suspended'), rows: roots.filter(row => row.lifecycle === 'suspended') }];
 }
 
 /** Whether a row's children are folded: the person's choice, else folded unless a child needs them. */
@@ -78,14 +81,14 @@ function isGroupFolded(collapsed: Record<string, boolean>, key: string): boolean
 export function visibleSessionIds(): string[] {
   const { sessionsById, meta } = useSessionStore.getState();
   const { groupBy, filter, collapsed } = useDesktop.getState();
-  const tree = buildTree(sessionsById);
+  const tree = buildTree({ ...Object.fromEntries(suspendedRows.map(row => [row.id, row])), ...sessionsById });
   const ids: string[] = [];
   const walk = (row: SessionRow) => {
     ids.push(row.id);
     if (!isFolded(tree, collapsed, row)) tree.childrenOf(row.id).forEach(walk);
   };
   for (const group of buildGroups(tree, groupBy, filter, meta)) {
-    if (!isGroupFolded(collapsed, group.key)) group.rows.forEach(walk);
+    if (!isGroupFolded(collapsed, group.key) || (group.key === 'suspended' && filter.trim())) group.rows.forEach(walk);
   }
   return ids;
 }
@@ -114,7 +117,7 @@ function Row({ row, tree, depth, now, meta }: RowProps) {
   const waitingKids = kids.filter(kid => rank(tree.treeAttention(kid)) <= 2).length;
   const child = depth > 0;
   const isReviewer = child && Boolean(meta) && row.subagent_parent_id !== undefined &&
-    Boolean(useSessionStore.getState().sessionsById[row.subagent_parent_id]?.reviewer_session_ids?.includes(row.id));
+    Boolean(selectSessionRow(useSessionStore.getState(), row.subagent_parent_id)?.reviewer_session_ids?.includes(row.id));
 
   return (
     <>
@@ -227,18 +230,25 @@ export function Sidebar({ onConnections }: { onConnections: () => void }) {
   const filter = useDesktop(state => state.filter);
   const collapsed = useDesktop(state => state.collapsed);
   const width = useDesktop(state => state.sidebarWidth);
+  const epoch = useSessionStore(state => state.sessionRemovalEpoch);
+  const suspended = useViewerPages({ scope: 'suspended', q: filter.trim() || undefined }, !isGroupFolded(collapsed, 'suspended') || Boolean(filter.trim()), epoch);
+  suspendedRows = suspended.rows;
   const { set, setCollapsed } = useDesktop.getState();
   const now = useNow(30_000);
-  const tree = useMemo(() => buildTree(rows), [rows]);
+  const tree = useMemo(() => buildTree({ ...Object.fromEntries(suspended.rows.map(row => [row.id, row])), ...rows }), [rows, suspended.rows]);
   const groups = useMemo(
-    () => buildGroups(tree, groupBy, filter, meta).filter(group => group.rows.length > 0),
+    () => {
+      const groups = buildGroups(tree, groupBy, filter, meta).filter(group => group.rows.length > 0);
+      if (!groups.some(group => group.key === 'suspended')) groups.push({ key: 'suspended', label: tc('session group', 'Suspended'), rows: [] });
+      return groups;
+    },
     [tree, groupBy, filter, meta],
   );
   const total = Object.keys(rows).length;
 
   const newSession = () => {
     const ui = useUiStore.getState();
-    const workspaceId = selectedWorkspaceId(ui.route, meta?.workspaces ?? [], id => rows[id]);
+    const workspaceId = selectedWorkspaceId(ui.route, meta?.workspaces ?? [], id => selectSessionRow(useSessionStore.getState(), id));
     if (workspaceId) ui.navigate({ name: 'new', workspaceId });
     else ui.pushToast('error', t('Create a workspace first: run `mj workspaces create <name>`.'));
   };
@@ -287,7 +297,7 @@ export function Sidebar({ onConnections }: { onConnections: () => void }) {
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto pb-2">
         {groups.map(group => {
-          const folded = isGroupFolded(collapsed, group.key);
+          const folded = isGroupFolded(collapsed, group.key) && !(group.key === 'suspended' && filter.trim());
           return (
             <section key={group.key}>
               <button
@@ -302,6 +312,8 @@ export function Sidebar({ onConnections }: { onConnections: () => void }) {
                 {group.note && <span className="ml-auto font-normal normal-case tracking-normal">{group.note}</span>}
               </button>
               {!folded && group.rows.map(row => <Row key={row.id} row={row} tree={tree} depth={0} now={now} meta={meta} />)}
+              {group.key === 'suspended' && !folded && suspended.error && <button type="button" onClick={suspended.retry} className="px-3 text-danger" role="alert">{suspended.error}</button>}
+              {group.key === 'suspended' && !folded && suspended.hasMore && <button type="button" disabled={suspended.loading} onClick={suspended.loadMore} className="px-3 py-2 text-accent">{t('Load more')}</button>}
             </section>
           );
         })}

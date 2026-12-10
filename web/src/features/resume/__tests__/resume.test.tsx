@@ -15,6 +15,7 @@ import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
 import { jsonResponse, liveRow, mockFetch, snapshot } from '../../../test-utils';
 import ResumeView from '../ResumeView';
+import { SuspendedSessions } from '../SuspendedSessions';
 import { RawConversionPreview as Preview } from '../RawConversionPreview';
 
 const GIB = 1024 ** 3;
@@ -159,10 +160,28 @@ afterEach(() => {
 });
 
 describe('resume and session history', () => {
+  it('loads suspended sessions in pages', async () => {
+    seedStore([]);
+    const { urls } = mockFetch({
+      '/api/v1/viewer/sessions': url => {
+        const offset = new URL(url, 'http://localhost').searchParams.get('offset');
+        return jsonResponse(offset === '50'
+          ? { sessions: [liveRow('s2', { title: 'Second page' })], total: 2, has_more: false, next_offset: 51 }
+          : { sessions: [suspendedSummary()], total: 2, has_more: true, next_offset: 50 });
+      },
+    });
+    render(<SuspendedSessions workspaceId="w1" />);
+    expect(await screen.findByRole('button', { name: /Paused work/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    expect(await screen.findByRole('button', { name: /Second page/ })).toBeInTheDocument();
+    expect(urls().some(url => url.includes('offset=50'))).toBe(true);
+  });
+
   it('runs the resume preflight, shows a raw-checkout conversion, and acknowledges before resuming', async () => {
     seedStore([suspendedSummary()]);
     const bodies: Record<string, unknown>[] = [];
     const { urls } = mockFetch({
+      '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [suspendedSummary()], total: 1, has_more: false, next_offset: 1 }),
       '/api/v1/sessions/s1/row': () =>
         jsonResponse({ revision: 1, row: suspendedDetail() } as SessionRowResponse),
       '/api/v1/preflight/resume': () =>

@@ -3,8 +3,10 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -69,4 +71,42 @@ func searchPromptsFrom(path, sessionID, bundleID string, scope core.HistoryScope
 		panic("the test history fits in one page")
 	}
 	return page.Entries, nil
+}
+
+func TestPromptWriterQueueAndPersistentConnection(t *testing.T) {
+	database := dtDatabase(t, "hel.sqlite3")
+	liveSessions(t, database, [][2]string{{"session-1", "project-1"}})
+	owner := dtMust(startDatabaseWriterAt(database, true))
+	defer func() { dtOK(t, owner.Shutdown()) }()
+	started, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		_, err := DatabaseWriterExecute(owner.Writer(), "held", func(*Connection) (struct{}, error) {
+			close(started)
+			<-release
+			return struct{}{}, nil
+		})
+		done <- err
+	}()
+	<-started
+	returned := make(chan struct{})
+	go func() {
+		EnqueueUserPrompt("session-1", "cmd-1", "first")
+		EnqueueUserPrompt("session-1", "cmd-1", "duplicate")
+		close(returned)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(time.Second):
+		close(release)
+		<-done
+		t.Fatal("enqueue blocked behind the writer")
+	}
+	close(release)
+	dtOK(t, <-done)
+	dtOK(t, FlushUserPrompts(context.Background()))
+	dtOK(t, RecordUserPrompt("session-1", "cmd-2", "second"))
+	dtEqual(t, dtPromptTexts(dtMust(sessionPromptsFrom(database, "session-1"))), []string{"second", "first"})
+	EnqueueUserPrompt("session-1", "cmd-3", "shutdown")
+	dtOK(t, owner.Shutdown())
+	dtEqual(t, dtPromptTexts(dtMust(sessionPromptsFrom(database, "session-1"))), []string{"shutdown", "second", "first"})
 }

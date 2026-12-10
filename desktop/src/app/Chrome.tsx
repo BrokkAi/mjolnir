@@ -122,7 +122,7 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
   const connections = useConnections();
   const set = useDesktop(state => state.set);
   const all = Object.values(rows);
-  const you = all.filter(row => rank(row.attention) <= 2).length;
+  const you = useSessionStore(state => state.attentionCount);
   const working = all.filter(row => row.verdict.working).length;
   const active = connections?.connections.find(item => item.id === connections.activeId);
   const live = status === 'live';

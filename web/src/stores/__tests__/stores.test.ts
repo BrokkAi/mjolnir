@@ -12,7 +12,7 @@ import {
   summaryRow,
   transcript,
 } from '../../test-utils';
-import { attentionSessions, effectiveRoute } from '../selectors';
+import { attentionCount, attentionSessions, effectiveRoute } from '../selectors';
 import { DETAIL_RETRY_BACKOFF_MS, useSessionStore } from '../useSessionStore';
 import {
   TRANSCRIPT_CACHE_CAPACITY,
@@ -63,6 +63,69 @@ afterEach(() => {
 });
 
 describe('session store: snapshot and stream frames', () => {
+  it('preserves maps on metadata-only deltas and maintains the attention count', () => {
+    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1 }));
+    const before = sessions();
+    sessions().applyFrame(delta(1, 2));
+    expect(sessions().sessionsById).toBe(before.sessionsById);
+    expect(sessions().staleDetailIds).toBe(before.staleDetailIds);
+    expect(sessions().detailEpochs).toBe(before.detailEpochs);
+    expect(sessions().conversationVersions).toBe(before.conversationVersions);
+    expect(sessions().attentionCount).toBe(attentionCount(Object.values(sessions().sessionsById), sessions().meta?.launch_failures, sessions().decisionCards));
+  });
+
+  it('hydrates absent rows separately and removes them on live entry', async () => {
+    sessions().applySnapshot(snapshot([], { sequence: 1 }));
+    mockFetch({ '/api/v1/sessions/s1/row': () => jsonResponse({ row: liveRow('s1') }) });
+    await sessions().ensureSessionDetail('s1');
+    expect(sessions().onDemandSessionsById.s1).toBeDefined();
+    expect(sessions().sessionsById.s1).toBeUndefined();
+    sessions().applyFrame(delta(1, 2, { sessions: [['s1', liveRow('s1')]] }));
+    expect(sessions().onDemandSessionsById.s1).toBeUndefined();
+    expect(sessions().sessionsById.s1).toBeDefined();
+  });
+
+  it('evicts least recently used stopped rows and force refreshes', async () => {
+    sessions().applySnapshot(snapshot([], { sequence: 1 }));
+    const routes = Object.fromEntries(Array.from({ length: 65 }, (_, i) => [
+      `/api/v1/sessions/s${i}/row`, () => jsonResponse({ row: liveRow(`s${i}`) }),
+    ]));
+    const { calls } = mockFetch(routes);
+    for (let i = 0; i < 64; i++) await sessions().ensureSessionDetail(`s${i}`);
+    await sessions().ensureSessionDetail('s0');
+    await sessions().ensureSessionDetail('s64');
+    expect(Object.keys(sessions().onDemandSessionsById)).toHaveLength(64);
+    expect(sessions().onDemandSessionsById.s1).toBeUndefined();
+    expect(sessions().onDemandSessionsById.s0).toBeDefined();
+    await sessions().ensureSessionDetail('s0', { force: true });
+    expect(calls.filter(call => call.url.endsWith('/s0/row'))).toHaveLength(2);
+  });
+
+  it('fetches a removed live row into the stopped cache and records missing rows', async () => {
+    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1 }));
+    mockFetch({
+      '/api/v1/sessions/s1/row': () => jsonResponse({ row: liveRow('s1', { lifecycle: 'suspended' }) }),
+      '/api/v1/sessions/missing/row': () => new Response(JSON.stringify({ error: 'Not found' }), { status: 404 }),
+    });
+    sessions().applyFrame(delta(1, 2, { sessions: [['s1', null]] }));
+    expect(sessions().sessionRemovalEpoch).toBe(1);
+    await sessions().ensureSessionDetail('s1', { force: true });
+    expect(sessions().onDemandSessionsById.s1.lifecycle).toBe('suspended');
+    await expect(sessions().ensureSessionDetail('missing')).rejects.toThrow();
+    expect(sessions().detailErrors.missing).toBeTruthy();
+  });
+
+  it('keeps the count equal to the shared selector through row changes', () => {
+    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1 }));
+    const verify = () => expect(sessions().attentionCount).toBe(attentionCount(Object.values(sessions().sessionsById), sessions().meta?.launch_failures, sessions().decisionCards));
+    verify();
+    const row = liveRow('s2', { attention: 'failed', verdict: { ...liveRow('s2').verdict, needs_person: true } });
+    sessions().applyFrame(delta(1, 2, { sessions: [['s2', row]] }));
+    verify();
+    sessions().applyFrame(delta(2, 3, { sessions: [['s2', null]] }));
+    verify();
+  });
+
   it('installs a snapshot, expanding interned fields, and merges deltas without touching other rows', () => {
     const { capabilities, ...rest } = liveRow('s1');
     const wire = { ...rest, capabilities_ref: '1111111111111111' } as unknown as WireSessionRow;

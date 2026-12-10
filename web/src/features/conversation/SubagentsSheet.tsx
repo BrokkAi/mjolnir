@@ -6,8 +6,8 @@ import {
   MessagesSquare,
   Users,
 } from 'lucide-react';
-import { getNativeAgentHistory, getToolDetail } from '../../api/client';
-import type { NativeAgent, NativeHistoryItem, ToolCallDetailResponse } from '../../api/types';
+import { getNativeAgentHistory, getToolDetail, getViewerSessions } from '../../api/client';
+import type { NativeAgent, NativeHistoryItem, ToolCallDetailResponse, SessionRow } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { OverlaySheet } from './OverlaySheet';
@@ -243,8 +243,38 @@ export function SubagentsSheet({
   onClose,
 }: SubagentsSheetProps) {
   const rows = useSessionStore(state => state.sessionsById);
+  const [loaded, setLoaded] = useState<Record<string, SessionRow>>({});
+  const [nextOffset, setNextOffset] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [loadingChildren, setLoadingChildren] = useState(false);
+  const controllerRef = useRef<AbortController | null>(null);
+  const loadChildren = async (offset: number, controller: AbortController) => {
+    setLoadingChildren(true);
+    try {
+      const page = await getViewerSessions({ scope: 'children', parent_id: sessionId, limit: 50, offset }, controller.signal);
+      if (controller.signal.aborted) return;
+      setLoaded(previous => ({ ...(offset ? previous : {}), ...Object.fromEntries(page.sessions.map(row => [row.id, row])) }));
+      setNextOffset(page.next_offset);
+      setHasMore(page.has_more);
+      setLoadError('');
+    } catch (error) {
+      if (!controller.signal.aborted) setLoadError(describeError(error));
+    } finally {
+      if (!controller.signal.aborted) setLoadingChildren(false);
+    }
+  };
+  useEffect(() => {
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    setLoaded({});
+    setHasMore(false);
+    void loadChildren(0, controller);
+    return () => controller.abort();
+  }, [sessionId]);
   const navigating = useRef(false);
-  const total = subagentSessionIds.length + reviewerSessionIds.length + nativeAgents.length;
+  const subagentIds = [...new Set([...subagentSessionIds, ...Object.keys(loaded).filter(id => !reviewerSessionIds.includes(id))])];
+  const total = subagentIds.length + reviewerSessionIds.length + nativeAgents.length;
 
   const openChild = (childId: string, kind: 'subagent' | 'reviewer') => {
     navigating.current = true;
@@ -257,7 +287,7 @@ export function SubagentsSheet({
   };
 
   const childRow = (id: string) => {
-    const row = rows[id];
+    const row = rows[id] ?? loaded[id];
     return {
       title: row?.title || id,
       meta: row ? (row.transitioning ? tf('%s · transitioning', row.lifecycle) : row.lifecycle) : t('not loaded'),
@@ -274,14 +304,14 @@ export function SubagentsSheet({
     >
       {total === 0 && <p className="py-6 text-center text-sm text-muted">{t('No sub-agents or reviewers.')}</p>}
 
-      {subagentSessionIds.length > 0 && (
+      {subagentIds.length > 0 && (
         <section className="mb-4">
           <h3 className="mb-1 flex items-center gap-1.5 text-[11px] uppercase tracking-wide text-muted">
             <Users className="size-3.5" aria-hidden />
-            {tf('Sub-agents (%d)', subagentSessionIds.length)}
+            {tf('Sub-agents (%d)', subagentIds.length)}
           </h3>
           <ul className="divide-y divide-line/60 overflow-hidden rounded-lg border border-line">
-            {subagentSessionIds.map(id => {
+            {subagentIds.map(id => {
               const child = childRow(id);
               return (
                 <li key={id}>
@@ -328,6 +358,8 @@ export function SubagentsSheet({
         </section>
       )}
 
+      {loadError && <p role="alert" className="text-sm text-danger">{loadError}</p>}
+      {hasMore && <button type="button" disabled={loadingChildren} onClick={() => { if (controllerRef.current) void loadChildren(nextOffset, controllerRef.current); }}>{t('Load more')}</button>}
       {nativeAgents.length > 0 && (
         <section>
           <h3 className="mb-1 text-[11px] uppercase tracking-wide text-muted">

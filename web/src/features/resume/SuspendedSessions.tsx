@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, LoaderCircle, RefreshCw } from 'lucide-react';
-import { preflightResume } from '../../api/client';
+import { getViewerSessions, preflightResume } from '../../api/client';
 import {
   isSummaryRow,
   normalizeMountAccess,
@@ -13,7 +13,7 @@ import {
   type ViewerProfile,
   type ViewerTarget,
 } from '../../api/types';
-import { useSessionStore } from '../../stores/useSessionStore';
+import { selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { RawConversionPreview } from './RawConversionPreview';
@@ -99,7 +99,7 @@ function recency(iso: string | undefined): string {
 
 /** Suspended and resumable sessions, with the resume preflight for the chosen destination. */
 export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsProps) {
-  const sessionsById = useSessionStore(state => state.sessionsById);
+  const removalEpoch = useSessionStore(state => state.sessionRemovalEpoch);
   const meta = useSessionStore(state => state.meta);
   const ensureSessionDetail = useSessionStore(state => state.ensureSessionDetail);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
@@ -122,6 +122,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
   const [mounts, setMounts] = useState<AdditionalMount[]>([]);
   const [actionError, setActionError] = useState('');
   const [resuming, setResuming] = useState(false);
+  const [refresh, setRefresh] = useState(0);
 
   const initialized = useRef('');
   const preflightController = useRef<AbortController | null>(null);
@@ -140,15 +141,35 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
     setActionError('');
   }, [selectedId]);
 
-  const suspended = useMemo(() => {
-    return Object.values(sessionsById)
-      .filter(row => !row.subagent_parent_id)
-      .filter(row => row.lifecycle === 'suspended' || row.capabilities.resume === true)
-      .filter(row => allWorkspaces || !workspaceId || row.workspace_id === workspaceId)
-      .sort((left, right) => (right.updated_at || '').localeCompare(left.updated_at || ''));
-  }, [sessionsById, allWorkspaces, workspaceId]);
-
-  const selected: SessionRow | undefined = selectedId ? sessionsById[selectedId] : undefined;
+  const [suspended, setSuspended] = useState<SessionRow[]>([]);
+  const [total, setTotal] = useState(0);
+  const [nextOffset, setNextOffset] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [listError, setListError] = useState('');
+  const [listLoading, setListLoading] = useState(false);
+  const listController = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    listController.current = controller;
+    setSuspended([]);
+    setHasMore(false);
+    setListLoading(true);
+    getViewerSessions({ scope: 'suspended', workspace_id: allWorkspaces ? undefined : workspaceId, limit: 50, offset: 0 }, controller.signal)
+      .then(page => { if (!controller.signal.aborted) { setSuspended(page.sessions); setTotal(page.total); setHasMore(page.has_more); setNextOffset(page.next_offset); setListError(''); } })
+      .catch(error => { if (!controller.signal.aborted) setListError(describe(error)); })
+      .finally(() => { if (!controller.signal.aborted) setListLoading(false); });
+    return () => controller.abort();
+  }, [allWorkspaces, workspaceId, removalEpoch, refresh]);
+  const loadMore = () => {
+    const controller = listController.current;
+    if (!controller || listLoading) return;
+    setListLoading(true);
+    void getViewerSessions({ scope: 'suspended', workspace_id: allWorkspaces ? undefined : workspaceId, limit: 50, offset: nextOffset }, controller.signal)
+      .then(page => { if (!controller.signal.aborted) { setSuspended(rows => [...rows, ...page.sessions]); setTotal(page.total); setHasMore(page.has_more); setNextOffset(page.next_offset); } })
+      .catch(error => { if (!controller.signal.aborted) setListError(describe(error)); })
+      .finally(() => { if (!controller.signal.aborted) setListLoading(false); });
+  };
+  const selected = useSessionStore(state => selectedId ? selectSessionRow(state, selectedId) : undefined) ?? suspended.find(row => row.id === selectedId);
   const detail = selected && !isSummaryRow(selected) ? selected : undefined;
   const detailLoading = useSessionStore(state =>
     selectedId ? state.detailLoadingIds[selectedId] === true : false,
@@ -157,8 +178,6 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
 
   useEffect(() => {
     if (!selectedId) return;
-    const row = useSessionStore.getState().sessionsById[selectedId];
-    if (!row || row.detail !== false) return;
     void ensureSessionDetail(selectedId).catch(() => {});
   }, [selectedId, ensureSessionDetail, selected?.detail]);
 
@@ -285,6 +304,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
         ...(overrideSize && allocation ? { resource_allocation: allocation } : {}),
         ...(overrideMounts ? { additional_mounts: mounts.map(serializeAdditionalMount) } : {}),
       });
+      setRefresh(value => value + 1);
       pushToast('success', tf('Resuming %s.', detail.title || detail.id));
       navigate({ name: 'conversation', sessionId: detail.id });
     } catch (error) {
@@ -320,7 +340,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
           {t('All workspaces')}
         </label>
         <span className="text-xs text-muted">
-          {tn(suspended.length, '%d suspended session', '%d suspended sessions', suspended.length)}
+          {tn(total, '%d suspended session', '%d suspended sessions', total)}
         </span>
       </div>
 
@@ -347,6 +367,8 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
           </li>
         ))}
       </ul>
+      {listError && <p role="alert">{listError}</p>}
+      {hasMore && <button type="button" disabled={listLoading} onClick={loadMore}>{t('Load more')}</button>}
       {!suspended.length && (
         <p className="rounded-lg border border-line bg-surface p-4 text-sm text-muted">
           {allWorkspaces ? t('No suspended sessions.') : t('No suspended sessions in this workspace.')}

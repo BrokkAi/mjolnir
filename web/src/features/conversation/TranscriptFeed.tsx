@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { ArrowDown, ChevronDown, Clock, LoaderCircle } from 'lucide-react';
 import { MarkdownContent } from '../../components/MarkdownContent';
 import type { HistoryEntry } from '../../api/types';
@@ -182,8 +182,8 @@ function TranscriptFeedContent({ sessionId, cached, scroll, streamingKey, onLoad
   const entries = cached.orderedIds
     .map(id => cached.entriesById[id])
     .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
-  const older = visibleOlderItems(cached);
-  const pending = pendingLocalPrompts(cached);
+  const older = useMemo(() => visibleOlderItems(cached), [cached]);
+  const pending = useMemo(() => pendingLocalPrompts(cached), [cached]);
   const earlierSlot = cached.hasMoreHistory || cached.loadingOlder;
 
   return (

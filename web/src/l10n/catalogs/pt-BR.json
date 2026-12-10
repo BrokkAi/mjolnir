@@ -884,6 +884,7 @@
     "Live sub-agents are stopped before the source closes. The session is told which when it resumes.": "Os subagentes ativos são parados antes de a origem ser fechada. A sessão fica sabendo quais ao ser retomada.",
     "Load earlier": "Carregar anteriores",
     "Load earlier messages": "Carregar mensagens anteriores",
+    "Load more": "Carregar mais",
     "Load-balanced across configured primary models.": "Carga distribuída entre os modelos principais configurados.",
     "Loading": "Carregando",
     "Loading Guardian stats…": "Carregando as estatísticas do Guardian…",
@@ -1481,7 +1482,6 @@
     "This session is suspending. Its conversation is paused.": "Esta sessão está sendo suspensa. A conversa está pausada.",
     "This session is transitioning…": "Esta sessão está mudando de estado…",
     "This session needs a person.": "Esta sessão precisa de uma pessoa.",
-    "This session no longer exists.": "Esta sessão não existe mais.",
     "This target allows at most %d CPU per container.": {
       "one": "Este destino permite no máximo %d CPU por contêiner.",
       "other": "Este destino permite no máximo %d CPUs por contêiner."

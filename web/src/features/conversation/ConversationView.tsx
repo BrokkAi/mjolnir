@@ -3,7 +3,7 @@ import { AlertTriangle, LoaderCircle, RefreshCw } from 'lucide-react';
 import { isSummaryRow } from '../../api/types';
 import type { ViewerSession } from '../../api/types';
 import { ElicitationHost } from '../elicitation/ElicitationHost';
-import { useSessionStore } from '../../stores/useSessionStore';
+import { selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
 import { isHistoryOnly, useTranscriptStore, visibleOlderItems } from '../../stores/useTranscriptStore';
 import { Composer } from './Composer';
 import { ConversationHeader } from './ConversationHeader';
@@ -121,7 +121,7 @@ function notLiveMessage(session: ViewerSession): string {
  * keyboard inset is applied.
  */
 export default function ConversationView({ sessionId, subagentParentId, childKind }: ConversationViewProps) {
-  const session = useSessionStore(state => state.sessionsById[sessionId]);
+  const session = useSessionStore(state => selectSessionRow(state, sessionId));
   const cached = useTranscriptStore(state => state.entries[sessionId]);
   const detailLoading = useSessionStore(state => Boolean(state.detailLoadingIds[sessionId]));
   const detailError = useSessionStore(state => state.detailErrors[sessionId]);
@@ -138,13 +138,14 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
   }, [sessionId, queuedKey, cached?.pendingLocalPrompts.length]);
 
   const streamingKey = useMemo(() => selectStreamingEntryKey(session, cached), [session, cached]);
+  const olderCount = useMemo(() => cached ? visibleOlderItems(cached).length : 0, [cached]);
   const scroll = useConversationScroll({
     sessionId,
     // The transcript scroller only mounts once detail and the first page exist.
     enabled: Boolean(detail && cached?.hasLoaded),
     hasLoaded: Boolean(cached?.hasLoaded),
     contentVersion: cached ? transcriptContentVersion(cached) : 'empty',
-    olderCount: cached ? visibleOlderItems(cached).length : 0,
+    olderCount,
     latestSeq: cached?.latestSeq ?? 0,
     streaming: streamingKey,
     canMarkRead: sessionCanMarkRead(session),
@@ -152,7 +153,7 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
 
   const retryTranscript = useCallback(() => {
     void useTranscriptStore.getState().syncConversation(sessionId, { force: true });
-    if (session && isSummaryRow(session)) {
+    if (!session || isSummaryRow(session)) {
       void useSessionStore
         .getState()
         .ensureSessionDetail(sessionId)
@@ -162,7 +163,7 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
 
   let body: ReactNode;
   if (!session) {
-    body = (
+    body = detailError ? <ErrorCard message={detailError} onRetry={retryTranscript} /> : (
       <Centered>
         <LoaderCircle className="size-5 animate-spin" aria-hidden />
         <p>{t('Loading session…')}</p>

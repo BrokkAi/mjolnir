@@ -268,8 +268,10 @@ func (f viewerFrameDecisionCardRemoved) MarshalJSON() ([]byte, error) {
 // viewerFeed is one client's feed: the capture it last saw, the interned
 // values it already holds, and the transcript versions it was sent.
 type viewerFeed struct {
-	previous      *viewerFeedCapture
-	knownInterned map[string]struct{}
+	previous         *viewerFeedCapture
+	previousMetadata jsonvalue.Object
+	scope            *browserFeedScope
+	knownInterned    map[string]struct{}
 	// previousConversationVersions are the transcript cursors already sent to
 	// this client. Transcripts publish on their own watch channel, so they can
 	// move while the runtime cursor stays put.
@@ -318,13 +320,22 @@ func (f *viewerFeed) write(views BrowserViews, reconnect *wiretypes.RuntimeCurso
 	}
 	if previous != nil && previous.cursor.Incarnation == cursor.Incarnation {
 		from, base := previous.cursor, previous.snapshot
-		if len(f.knownInterned) == 0 {
-			keys, err := internedKeysFromSessions(&base.Sessions)
+		if f.scope == nil {
+			scope := browserFeedScopeOf(base)
+			f.scope = &scope
+		}
+		if f.knownInterned == nil {
+			keys, err := internedKeysFromSnapshot(base, *f.scope)
 			if err != nil {
 				return err
 			}
 			f.knownInterned = keys
 		}
+		var candidates map[string]bool
+		if from.Sequence != cursor.Sequence {
+			candidates = f.scope.advance(base, current)
+		}
+		conversationVersions = filterConversationVersions(conversationVersions, *f.scope)
 		changedVersions := f.takeChangedVersions(conversationVersions)
 		if from.Sequence == cursor.Sequence {
 			if !f.decisionCardsSent {
@@ -351,7 +362,7 @@ func (f *viewerFeed) write(views BrowserViews, reconnect *wiretypes.RuntimeCurso
 			return nil
 		}
 		cardsChanged := f.decisionCardsSent && !base.DecisionCards.Equal(current.DecisionCards, DecisionCardWireEqual)
-		frames, reset, err := f.delta(base, current, from, cursor, changedVersions, conversationVersions, cardsChanged)
+		frames, reset, err := f.delta(base, current, from, cursor, changedVersions, conversationVersions, cardsChanged, candidates)
 		if err != nil {
 			return err
 		}
@@ -371,7 +382,11 @@ func (f *viewerFeed) write(views BrowserViews, reconnect *wiretypes.RuntimeCurso
 		return err
 	}
 
-	body, err := wireSnapshot(current, &cursor, core.EpochMillis())
+	f.previousMetadata = nil
+	scope := browserFeedScopeOf(current)
+	f.scope = &scope
+	conversationVersions = filterConversationVersions(conversationVersions, scope)
+	body, err := wireSnapshotWithScope(current, scope, &cursor, core.EpochMillis())
 	if err != nil {
 		return err
 	}
@@ -390,6 +405,16 @@ func (f *viewerFeed) write(views BrowserViews, reconnect *wiretypes.RuntimeCurso
 	}
 	_, err = f.writeDecisionCardCatchUp(cursor, current, emit)
 	return err
+}
+
+func filterConversationVersions(versions map[string]conversationVersion, scope browserFeedScope) map[string]conversationVersion {
+	filtered := make(map[string]conversationVersion)
+	for id, version := range versions {
+		if scope.includes(id) {
+			filtered[id] = version
+		}
+	}
+	return filtered
 }
 
 // emitAll hands frames to emit in order; false once emit has refused one.
@@ -518,24 +543,39 @@ func (f *viewerFeed) delta(
 	from, cursor wiretypes.RuntimeCursor,
 	changedVersions, allVersions map[string]conversationVersion,
 	cardsChanged bool,
+	candidates map[string]bool,
 ) ([]encodedFrame, bool, error) {
 	now := core.EpochMillis()
-	metadata, err := changedMetadata(previous, current, now)
+	before := f.previousMetadata
+	if before == nil {
+		var err error
+		before, err = wireMetadata(previous, now)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	after, err := wireMetadata(current, now)
 	if err != nil {
 		return nil, false, err
 	}
+	metadata := compareMetadata(before, after)
+	f.previousMetadata = after
 	var sessions []viewerDeltaSession
 	var detailChanged []string
 	interned := map[string]any{}
 
-	for id, next := range previous.Sessions.Rows.Changes(current.Sessions.Rows, (*ViewerSession).Equal) {
-		previousRow := previous.Sessions.getShared(id)
-		var nextRow *ViewerSession
-		if next != nil {
-			nextRow = current.Sessions.getShared(id)
+	ids := slices.Sorted(maps.Keys(candidates))
+	for _, id := range ids {
+		wasIn, nowIn := candidates[id], f.scope.includes(id)
+		if !wasIn && !nowIn {
+			continue
 		}
-		if nextRow == nil {
+		if !nowIn {
 			sessions = append(sessions, viewerDeltaSession{ID: id})
+			continue
+		}
+		nextRow := current.Sessions.getShared(id)
+		if nextRow == nil {
 			continue
 		}
 		projected, err := WireRowOf(nextRow)
@@ -543,12 +583,14 @@ func (f *viewerFeed) delta(
 			return nil, false, err
 		}
 		unchanged := false
-		if previousRow != nil {
-			before, err := WireRowOf(previousRow)
-			if err != nil {
-				return nil, false, err
+		if wasIn {
+			if previousRow := previous.Sessions.getShared(id); previousRow != nil {
+				before, err := WireRowOf(previousRow)
+				if err != nil {
+					return nil, false, err
+				}
+				unchanged = before.Row.Equal(projected.Row)
 			}
-			unchanged = before.Row.Equal(projected.Row)
 		}
 		if unchanged {
 			if detail, ok := projected.Row.Get("detail"); ok && detail == false {
@@ -588,7 +630,8 @@ func (f *viewerFeed) delta(
 		return []encodedFrame{{id: cursorText(cursor), data: string(data)}}, false, nil
 	}
 
-	body, err := wireSnapshot(current, &cursor, now)
+	f.previousMetadata = nil
+	body, err := wireSnapshotWithScope(current, *f.scope, &cursor, now)
 	if err != nil {
 		return nil, false, err
 	}
@@ -648,6 +691,10 @@ func changedMetadata(previous, current *ViewerSnapshot, serverTimeMs int64) (jso
 	if err != nil {
 		return nil, err
 	}
+	return compareMetadata(before, after), nil
+}
+
+func compareMetadata(before, after jsonvalue.Object) jsonvalue.Object {
 	changed := jsonvalue.Object{}
 	for _, key := range metadataFields {
 		if slices.Contains(alwaysMetadata[:], key) {
@@ -676,5 +723,5 @@ func changedMetadata(previous, current *ViewerSnapshot, serverTimeMs int64) (jso
 			changed.Set(key, empty)
 		}
 	}
-	return changed, nil
+	return changed
 }

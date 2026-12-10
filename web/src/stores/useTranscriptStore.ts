@@ -23,7 +23,7 @@ import type {
   SessionRow,
   TranscriptCursor,
 } from '../api/types';
-import { useSessionStore } from './useSessionStore';
+import { selectSessionRow, useSessionStore } from './useSessionStore';
 
 /** Sessions kept in memory. A phone holds a handful of open conversations; this bounds memory, not requests. */
 export const TRANSCRIPT_CACHE_CAPACITY = 16;
@@ -225,7 +225,7 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
     if (!cached) return true;
     const epoch = epochOf(id);
     patch(id, { loading: true, error: null });
-    if (!cached.hasLoaded && isHistoryOnly(useSessionStore.getState().sessionsById[id])) {
+    if (!cached.hasLoaded && isHistoryOnly(selectSessionRow(useSessionStore.getState(), id))) {
       return loadStoredHistory(id, epoch);
     }
     try {
@@ -254,7 +254,7 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
       }
       if (error instanceof ApiError && error.status === 404) {
         // No live conversation, but the daemon may still hold stored history for it.
-        if (!cached.hasLoaded && useSessionStore.getState().sessionsById[id]?.capabilities.read_history) {
+        if (!cached.hasLoaded && selectSessionRow(useSessionStore.getState(), id)?.capabilities.read_history) {
           return loadStoredHistory(id, epoch);
         }
         patch(id, { loading: false, blocked: 'unavailable', error: null });
@@ -289,7 +289,7 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
       }
       const cached = get().entries[id];
       if (!cached) return Promise.resolve();
-      const row = useSessionStore.getState().sessionsById[id];
+      const row = selectSessionRow(useSessionStore.getState(), id);
       // Stored history of a stopped session never changes: read it once.
       if (!force && isHistoryOnly(row) && cached.hasLoaded) return Promise.resolve();
       if (!force && !needsSync(cached, useSessionStore.getState().conversationVersions[id])) {
@@ -413,17 +413,21 @@ export function startTranscriptSync(): () => void {
     }
   };
 
+  let removedLiveId: string | undefined;
   const unsubscribe = useSessionStore.subscribe((state, previous) => {
     const transcripts = useTranscriptStore.getState();
     const id = transcripts.activeId;
     if (!id) return;
     const cached = transcripts.entries[id];
     if (!cached) return;
+    if (removedLiveId && removedLiveId !== id) removedLiveId = undefined;
+    if (previous.sessionsById[id] && !state.sessionsById[id]) removedLiveId = id;
     // A transition ended or the conversation appeared. The first snapshot after boot is not
     // such a change: boot already asked for this conversation.
-    const row = state.sessionsById[id];
-    const before = previous.sessionsById[id];
-    if (isReadable(row) && !isReadable(before) && (before !== undefined || cached.blocked !== null)) {
+    const row = selectSessionRow(state, id);
+    const before = selectSessionRow(previous, id);
+    if (isReadable(row) && !isReadable(before) && (before !== undefined || cached.blocked !== null || removedLiveId === id)) {
+      removedLiveId = undefined;
       void transcripts.syncConversation(id, { force: true });
       return;
     }

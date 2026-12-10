@@ -1596,12 +1596,7 @@ func (r *RuntimeState) deliverQueuedSessionMessage(ctx context.Context, sessionI
 
 func (r *RuntimeState) submitHumanPrompt(ctx context.Context, sessionID string, handle *client.SessionHandle, commandID string, prompt []schema.ContentBlock, historyText *string) (uint64, error) {
 	if historyText != nil {
-		text := *historyText
-		if _, err := blocking(ctx, func() (struct{}, error) {
-			return struct{}{}, store.RecordUserPrompt(sessionID, commandID, text)
-		}); err != nil {
-			slog.Warn("prompt history could not be stored", "session_id", sessionID, "error", errorChainText(err))
-		}
+		store.EnqueueUserPrompt(sessionID, commandID, *historyText)
 	}
 	var priorOrdinal uint64
 	if view := handle.View(); view.Snapshot != nil {
@@ -1620,13 +1615,7 @@ func (r *RuntimeState) submitHumanPrompt(ctx context.Context, sessionID string, 
 // Submit one queued prompt and give it the history and draft handling a
 // prompt submitted from a live composer gets.
 func (r *RuntimeState) submitStartupPrompt(ctx context.Context, sessionID string, handle *sessionruntime.ManagedSessionHandle, text string, prompt *[]schema.ContentBlock, inheritedDraft *string, commandID string) (uint64, error) {
-	// History is written before the session sees the prompt; see
-	// `record_user_prompt`.
-	if _, err := blocking(ctx, func() (struct{}, error) {
-		return struct{}{}, store.RecordUserPrompt(sessionID, commandID, text)
-	}); err != nil {
-		slog.Warn("the queued prompt's history could not be stored", "session_id", sessionID, "error", errorChainText(err))
-	}
+	store.EnqueueUserPrompt(sessionID, commandID, text)
 	blocks := []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: text}}}
 	if prompt != nil {
 		blocks = slices.Clone(*prompt)

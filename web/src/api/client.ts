@@ -1,3 +1,4 @@
+import { resolveSessionInterned, type ViewerSessionsQuery, type ViewerSessionsResponse, type ViewerSessionsPage } from './types';
 // HTTP transport for the Mjolnir viewer API.
 //
 // One entry point, `apiFetch`, owns the cross-cutting rules:
@@ -567,4 +568,9 @@ export function getUsageReport(query: import('./types').UsageReportQuery = {}, s
   if (query.include_suspended !== undefined) params.set('include_suspended', String(query.include_suspended));
   const suffix = params.toString();
   return apiFetch(`/api/v1/usage/report${suffix ? `?${suffix}` : ''}`, { signal });
+}
+
+export async function getViewerSessions(params: ViewerSessionsQuery, signal?: AbortSignal): Promise<ViewerSessionsPage> {
+  const response = await apiFetch<ViewerSessionsResponse>('/api/v1/viewer/sessions', { query: { ...params }, signal });
+  return { ...response, sessions: response.sessions.map(row => resolveSessionInterned(row, response.interned ?? {})) };
 }

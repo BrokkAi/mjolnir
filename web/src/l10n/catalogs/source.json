@@ -3391,6 +3391,14 @@
         "web/src/features/conversation/TranscriptFeed.tsx"
       ]
     },
+    "Load more": {
+      "in": [
+        "desktop/src/app/SidePanel.tsx",
+        "desktop/src/app/Sidebar.tsx",
+        "web/src/features/conversation/SubagentsSheet.tsx",
+        "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
     "Load-balanced across configured primary models.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -6494,11 +6502,6 @@
     "This session needs a person.": {
       "in": [
         "web/src/features/notifications/NotificationItem.tsx"
-      ]
-    },
-    "This session no longer exists.": {
-      "in": [
-        "desktop/src/app/Conversation.tsx"
       ]
     },
     "This target allows at most %d CPU per container.": {

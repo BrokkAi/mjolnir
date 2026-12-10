@@ -2139,3 +2139,23 @@ export interface TranscriptionStatus {
   /** Why nothing can transcribe, for the backend `none`. */
   reason: string;
 }
+
+export interface ViewerSessionsQuery {
+  scope: 'suspended' | 'children';
+  workspace_id?: string;
+  parent_id?: string;
+  child_kind?: 'subagent' | 'reviewer';
+  q?: string;
+  limit?: number;
+  offset?: number;
+}
+export interface ViewerSessionsResponse {
+  sessions: WireSessionRow[];
+  interned?: InternedTable;
+  total: number;
+  has_more: boolean;
+  next_offset: number;
+}
+export interface ViewerSessionsPage extends Omit<ViewerSessionsResponse, 'sessions' | 'interned'> {
+  sessions: SessionRow[];
+}

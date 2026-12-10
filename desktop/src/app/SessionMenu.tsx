@@ -17,7 +17,7 @@ import { copySessionId } from '@/components/copySessionId';
 import { describeError } from '@/features/conversation/format';
 import { useLifecycleModal } from '@/features/lifecycle/useLifecycleModal';
 import { notificationsIgnored } from '@/features/notifications/notificationsLogic';
-import { useSessionStore } from '@/stores/useSessionStore';
+import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
 import { useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
@@ -137,7 +137,7 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
         id: 'refresh', label: t('Refresh'), icon: <RefreshCw size={14} />,
         run: () => {
           const store = useSessionStore.getState();
-          if (store.sessionsById[id]?.detail === false) void store.ensureSessionDetail(id).catch(() => {});
+          if (selectSessionRow(store, id)?.detail === false) void store.ensureSessionDetail(id).catch(() => {});
           void useTranscriptStore.getState().syncConversation(id, { force: true });
         },
       },
@@ -352,8 +352,8 @@ function Popup({ menu, session }: { menu: SessionMenuAnchor; session: SessionRow
 export function SessionMenuHost() {
   const menu = useDesktop(state => state.sessionMenu);
   const pushId = useDesktop(state => state.pushBranchFor);
-  const session = useSessionStore(state => (menu ? state.sessionsById[menu.sessionId] : undefined));
-  const pushing = useSessionStore(state => (pushId ? state.sessionsById[pushId] : undefined));
+  const session = useSessionStore(state => (menu ? selectSessionRow(state, menu.sessionId) : undefined));
+  const pushing = useSessionStore(state => (pushId ? selectSessionRow(state, pushId) : undefined));
   // A session that goes away takes its menu and its dialog with it.
   useEffect(() => {
     if (menu && !session) useDesktop.getState().set({ sessionMenu: null });

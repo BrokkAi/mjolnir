@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { SquareTerminal, Trash2, X } from 'lucide-react';
-import { useSessionStore } from '@/stores/useSessionStore';
+import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
 import { noteFrameActivity } from '@/features/notifications/operatorPresence';
 import { t, tf } from '@/l10n';
 import { bridge } from './bridge';
@@ -31,11 +31,11 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
   const visible = useDesktop(state => state.terminalOpen);
   const terminals = useDesktop(state => state.terminals);
   const height = useDesktop(state => state.terminalHeight);
-  const rows = useSessionStore(state => state.sessionsById);
+  const state = useSessionStore();
   const frames = useRef(new Map<string, HTMLIFrameElement>());
   const { set, openTerminal, endTerminal } = useDesktop.getState();
-  const session = sessionId ? rows[sessionId] : undefined;
-  const running = (id: string) => rows[id]?.lifecycle === 'live' && rows[id]?.capabilities.open === true;
+  const session = sessionId ? selectSessionRow(state, sessionId) : undefined;
+  const running = (id: string) => selectSessionRow(state, id)?.lifecycle === 'live' && selectSessionRow(state, id)?.capabilities.open === true;
   const live = sessionId !== null && running(sessionId);
 
   // Opening the drawer on a running session starts its shell.
@@ -139,7 +139,7 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
         {terminals.map(id => (
           <iframe
             key={id}
-            title={tf('Terminal for %s', rows[id]?.title || id)}
+            title={tf('Terminal for %s', selectSessionRow(state, id)?.title || id)}
             src={`/terminal.html#${encodeURIComponent(id)}`}
             ref={node => {
               if (node) frames.current.set(id, node);

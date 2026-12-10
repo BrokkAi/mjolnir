@@ -1,5 +1,5 @@
-import { useEffect } from 'react';
-import { useSessionStore } from '../../stores/useSessionStore';
+import { useEffect, useRef } from 'react';
+import { selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
 import { effectiveRoute } from '../../stores/selectors';
 import { useTranscriptStore } from '../../stores/useTranscriptStore';
 import { useUiStore } from '../../stores/useUiStore';
@@ -19,7 +19,7 @@ export function useConversationRoute(): void {
   // A summary row has no detail yet; a stale detail row has detail older than the stream.
   // Either way the fetch runs while the mounted conversation, if any, stays as it is.
   const needsDetail = useSessionStore(state =>
-    sessionId ? state.sessionsById[sessionId]?.detail === false || state.staleDetailIds[sessionId] === true : false,
+    sessionId ? (!selectSessionRow(state, sessionId) || selectSessionRow(state, sessionId)?.detail === false) || state.staleDetailIds[sessionId] === true : false,
   );
 
   useEffect(() => {
@@ -27,6 +27,14 @@ export function useConversationRoute(): void {
     void useTranscriptStore.getState().openConversation(sessionId);
     return () => useTranscriptStore.getState().closeConversation();
   }, [sessionId]);
+
+  const live = useSessionStore(state => sessionId ? Boolean(state.sessionsById[sessionId]) : false);
+  const prior = useRef({ sessionId, live });
+  useEffect(() => {
+    const removed = prior.current.sessionId === sessionId && prior.current.live && !live;
+    prior.current = { sessionId, live };
+    if (removed && sessionId) void useSessionStore.getState().ensureSessionDetail(sessionId, { force: true }).catch(() => {});
+  }, [sessionId, live]);
 
   useEffect(() => {
     if (!sessionId || !needsDetail) return;

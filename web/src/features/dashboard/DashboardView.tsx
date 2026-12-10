@@ -3,9 +3,10 @@
 
 import { ArrowLeft, FolderKanban, Plus, RotateCw, TriangleAlert, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { getViewerSessions } from '../../api/client';
 import type { SessionRow, ViewerSession } from '../../api/types';
 import { selectedWorkspaceId } from '../../stores/selectors';
-import { useSessionStore } from '../../stores/useSessionStore';
+import { selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { t, tf, tn } from '../../l10n';
 import { SessionCard } from './SessionCard';
@@ -66,14 +67,18 @@ function workspaceChain(
 }
 
 export default function DashboardView({ workspaceId, subagentParentId, childKind }: DashboardViewProps) {
-  const meta = useSessionStore(state => state.meta);
+  const workspacesValue = useSessionStore(state => state.meta?.workspaces);
+  const noticesValue = useSessionStore(state => state.meta?.notices);
+  const failuresValue = useSessionStore(state => state.meta?.launch_failures);
+  const [children, setChildren] = useState<Record<string, SessionRow>>({});
   const rows = useSessionStore(state => state.sessionsById);
+  const cachedRows = useSessionStore(state => state.onDemandSessionsById);
   const navigate = useUiStore(state => state.navigate);
   const setSelectedWorkspaceId = useUiStore(state => state.setSelectedWorkspaceId);
   const [dismissedNotices, setDismissedNotices] = useState<ReadonlySet<number>>(() => new Set());
   const [dismissedFailures, setDismissedFailures] = useState<ReadonlySet<string>>(() => new Set());
 
-  const parent = subagentParentId ? rows[subagentParentId] : undefined;
+  const parent = useSessionStore(state => subagentParentId ? selectSessionRow(state, subagentParentId) : undefined);
   const reviewer = childKind === 'reviewer';
   const detailLoading = useSessionStore(state =>
     subagentParentId ? state.detailLoadingIds[subagentParentId] === true : false,
@@ -84,13 +89,29 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
 
   useEffect(() => {
     if (!subagentParentId) return;
-    const row = useSessionStore.getState().sessionsById[subagentParentId];
-    if (row?.detail === false) {
+    const row = selectSessionRow(useSessionStore.getState(), subagentParentId);
+    if (!row || row.detail === false) {
       void useSessionStore.getState().ensureSessionDetail(subagentParentId).catch(() => {});
     }
   }, [subagentParentId]);
 
-  const workspaces = meta?.workspaces ?? [];
+  useEffect(() => {
+    if (!subagentParentId) return;
+    const controller = new AbortController();
+    setChildren({});
+    const load = async () => {
+      let offset = 0;
+      do {
+        const page = await getViewerSessions({ scope: 'children', parent_id: subagentParentId, child_kind: childKind ?? 'subagent', limit: 50, offset }, controller.signal);
+        setChildren(previous => ({ ...previous, ...Object.fromEntries(page.sessions.map(row => [row.id, row])) }));
+        if (!page.has_more) break;
+        offset = page.next_offset;
+      } while (!controller.signal.aborted);
+    };
+    void load().catch(error => { if (!controller.signal.aborted) console.warn('Could not load children', error); });
+    return () => controller.abort();
+  }, [subagentParentId, childKind]);
+  const workspaces = workspacesValue ?? [];
   const workspaceNames = useMemo(() => {
     const names: Record<string, string> = {};
     for (const workspace of workspaces) names[workspace.id] = workspace.name;
@@ -104,8 +125,8 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
   const visibleSessions = useMemo(() => {
     if (subagentParentId) {
       return sortSessions(
-        childIds(parent, reviewer)
-          .map(id => rows[id])
+        [...new Set([...childIds(parent, reviewer), ...Object.keys(children)])]
+          .map(id => rows[id] ?? children[id])
           .filter((row): row is SessionRow => Boolean(row)),
       );
     }
@@ -115,14 +136,18 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
         return workspaceId ? row.workspace_id === workspaceId : true;
       }),
     );
-  }, [parent, reviewer, rows, subagentParentId, workspaceId]);
+  }, [parent, reviewer, rows, children, subagentParentId, workspaceId]);
 
-  const notices = (meta?.notices ?? []).filter(notice => !dismissedNotices.has(notice.id));
-  const launchFailures = (meta?.launch_failures ?? []).filter(
+  const notices = (noticesValue ?? []).filter(notice => !dismissedNotices.has(notice.id));
+  const launchFailures = (failuresValue ?? []).filter(
     failure => !dismissedFailures.has(failure.id),
   );
 
-  const chain = subagentParentId ? workspaceChain(subagentParentId, rows) : [];
+  const chain = subagentParentId ? workspaceChain(subagentParentId, { ...cachedRows, ...rows }) : [];
+  const missingAncestor = chain.find(segment => !segment.row || segment.row.detail === false)?.id;
+  useEffect(() => {
+    if (missingAncestor) void useSessionStore.getState().ensureSessionDetail(missingAncestor).catch(() => {});
+  }, [missingAncestor]);
   const heading = subagentParentId
     ? reviewer
       ? t('Reviewers')

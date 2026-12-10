@@ -16,7 +16,7 @@ import {
   type SessionResourceAllocation,
 } from '../../api/types';
 import { t, tc, tf, tn } from '../../l10n';
-import { useSessionStore } from '../../stores/useSessionStore';
+import { selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { RawConversionPreview, formatBytes } from '../resume/RawConversionPreview';
@@ -85,14 +85,20 @@ function normalizeSubagents(policy: SubagentPolicy | undefined): SubagentMode {
 }
 
 export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
-  const sessionsById = useSessionStore(state => state.sessionsById);
+  const row = useSessionStore(state => selectSessionRow(state, sessionId));
+  const live = useSessionStore(state => Boolean(state.sessionsById[sessionId]));
+  const previousLive = useRef({ id: sessionId, live });
+  useEffect(() => {
+    const removed = previousLive.current.id === sessionId && previousLive.current.live && !live;
+    previousLive.current = { id: sessionId, live };
+    if (removed) void useSessionStore.getState().ensureSessionDetail(sessionId, { force: true }).catch(() => {});
+  }, [sessionId, live]);
   const meta = useSessionStore(state => state.meta);
   const ensureSessionDetail = useSessionStore(state => state.ensureSessionDetail);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
   const pushToast = useUiStore(state => state.pushToast);
   const navigate = useUiStore(state => state.navigate);
 
-  const row = sessionsById[sessionId];
   const detail = row && !isSummaryRow(row) ? row : undefined;
   const loading = useSessionStore(state => state.detailLoadingIds[sessionId] === true);
   const detailError = useSessionStore(state => state.detailErrors[sessionId] ?? '');
@@ -125,7 +131,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   useEffect(() => {
     void ensureSessionDetail(sessionId).catch(error => setLocalDetailError(describe(error)));
-  }, [sessionId, ensureSessionDetail]);
+  }, [sessionId, ensureSessionDetail, row?.id]);
 
   useEffect(() => {
     initialized.current = '';

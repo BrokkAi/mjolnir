@@ -5,7 +5,7 @@ import { ToastContainer } from '@/components/shell/ToastContainer';
 import { UpgradeBanner } from '@/components/shell/UpgradeBanner';
 import { useConversationRoute } from '@/components/shell/useConversationRoute';
 import { selectedWorkspaceId } from '@/stores/selectors';
-import { useSessionStore } from '@/stores/useSessionStore';
+import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
 import { startTranscriptSync } from '@/stores/useTranscriptStore';
 import { installUiListeners, useUiStore } from '@/stores/useUiStore';
 import { LoginView } from '@/features/auth/LoginView';
@@ -27,8 +27,9 @@ import { TerminalDrawer } from './TerminalDrawer';
 import { Button, Divider, withElements } from './ui';
 
 function workspaceForNewSession(): string | undefined {
-  const { meta, sessionsById } = useSessionStore.getState();
-  return selectedWorkspaceId(useUiStore.getState().route, meta?.workspaces ?? [], id => sessionsById[id]);
+  const state = useSessionStore.getState();
+  const { meta } = state;
+  return selectedWorkspaceId(useUiStore.getState().route, meta?.workspaces ?? [], id => selectSessionRow(state, id));
 }
 
 function runCommand(name: string): void {
@@ -156,11 +157,12 @@ function useShortcuts(): void {
 /** Tell the operating system what needs the person: the dock badge and a notification per new request. */
 function useSystemAttention(): void {
   const rows = useSessionStore(state => state.sessionsById);
+  const attentionCount = useSessionStore(state => state.attentionCount);
   const seen = useRef<Set<string> | null>(null);
   useEffect(() => {
     if (!bridge) return;
     const waiting = Object.values(rows).filter(row => rank(row.attention) <= 2 && !(row.detail !== false && row.notifications_ignored));
-    bridge.setAttention(waiting.length);
+    bridge.setAttention(attentionCount);
     const ids = new Set(waiting.map(row => row.id));
     // The first snapshot is the state of the world, not news.
     if (seen.current) {
@@ -170,7 +172,7 @@ function useSystemAttention(): void {
       }
     }
     seen.current = ids;
-  }, [rows]);
+  }, [rows, attentionCount]);
   useEffect(() => bridge?.onOpenSession(id => useDesktop.getState().open(id)), []);
 }
 
@@ -448,7 +450,7 @@ export function App() {
 
   const back = () => {
     const ui = useUiStore.getState();
-    if (lastConversation.current && useSessionStore.getState().sessionsById[lastConversation.current]) {
+    if (lastConversation.current && selectSessionRow(useSessionStore.getState(), lastConversation.current)) {
       ui.navigate({ name: 'conversation', sessionId: lastConversation.current });
     } else {
       ui.navigate({ name: 'workspace' });

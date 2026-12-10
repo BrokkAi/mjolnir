@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -149,6 +150,151 @@ func valueResponse(status int, value jsonvalue.Object) (*Response, error) {
 		return nil, err
 	}
 	return BytesResponse(status, "application/json", body), nil
+}
+
+// viewerSessions returns a page from the complete browser view.
+func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	q := r.URL.Query()
+	for key, values := range q {
+		if !slices.Contains([]string{"scope", "workspace_id", "parent_id", "child_kind", "q", "limit", "offset"}, key) || len(values) != 1 {
+			return nil, newApiError(http.StatusBadRequest, "invalid query parameter")
+		}
+	}
+	scope, parentID, kind := q.Get("scope"), q.Get("parent_id"), q.Get("child_kind")
+	if (scope != "suspended" && scope != "children") || (scope == "children" && parentID == "") || (kind != "" && kind != "subagent" && kind != "reviewer") || (scope == "suspended" && (parentID != "" || kind != "")) || (scope == "children" && (q.Get("workspace_id") != "" || q.Get("q") != "")) {
+		return nil, newApiError(http.StatusBadRequest, "invalid viewer sessions query")
+	}
+	if scope == "children" {
+		if err := validatePublicID(parentID); err != nil {
+			return nil, err
+		}
+	}
+	workspaceID := q.Get("workspace_id")
+	limit, offset := 50, 0
+	for _, param := range []struct {
+		name  string
+		value *int
+	}{{"limit", &limit}, {"offset", &offset}} {
+		if q.Has(param.name) {
+			n, err := strconv.Atoi(q.Get(param.name))
+			if err != nil || n < 0 || (param.name == "limit" && n == 0) {
+				return nil, newApiError(http.StatusBadRequest, "invalid pagination")
+			}
+			*param.value = n
+		}
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	views, err := state.browser.Views(nil)
+	if err != nil {
+		return nil, newApiError(http.StatusInternalServerError, "could not read viewer sessions")
+	}
+	snapshot := views.Current
+	rows := []*ViewerSession{}
+	if scope == "suspended" {
+		search := strings.ToLower(q.Get("q"))
+		for row := range snapshot.Sessions.Iter() {
+			if row.SubagentParentID != nil || (row.Lifecycle != sessionruntime.ViewerLifecycleCategorySuspended && !row.Capabilities.Resume) || (workspaceID != "" && row.WorkspaceID != workspaceID) {
+				continue
+			}
+			if search != "" && !strings.Contains(strings.ToLower(row.Title), search) && !strings.Contains(strings.ToLower(row.ID), search) && !strings.Contains(strings.ToLower(row.ProjectLabel), search) && !strings.Contains(strings.ToLower(row.TargetID), search) {
+				continue
+			}
+			rows = append(rows, row)
+		}
+		slices.SortFunc(rows, func(a, b *ViewerSession) int {
+			if c := strings.Compare(b.UpdatedAt, a.UpdatedAt); c != 0 {
+				return c
+			}
+			return strings.Compare(a.ID, b.ID)
+		})
+	} else {
+		parent, ok := snapshot.Sessions.Get(parentID)
+		if !ok {
+			return nil, apiErrorNotFound("session not found")
+		}
+		reviewerSet := make(map[string]struct{}, len(parent.ReviewerSessionIDs))
+		for _, id := range parent.ReviewerSessionIDs {
+			reviewerSet[id] = struct{}{}
+		}
+		for _, id := range parent.SubagentSessionIDs {
+			_, reviewer := reviewerSet[id]
+			if (kind == "reviewer" && !reviewer) || (kind == "subagent" && reviewer) {
+				continue
+			}
+			if row, ok := snapshot.Sessions.Get(id); ok {
+				rows = append(rows, row)
+			}
+		}
+		rank := func(row *ViewerSession) int {
+			switch row.Attention {
+			case core.SessionAttentionNeedsInput:
+				return 0
+			case core.SessionAttentionImportant:
+				return 1
+			case core.SessionAttentionFailed, core.SessionAttentionUnreachable:
+				return 2
+			case core.SessionAttentionUnread:
+				return 3
+			case core.SessionAttentionWorking:
+				return 4
+			case core.SessionAttentionIdle:
+				return 5
+			case core.SessionAttentionInactive:
+				return 6
+			}
+			return 7
+		}
+		stamp := func(row *ViewerSession) int64 {
+			if row.LastMessageAtMs != nil {
+				return *row.LastMessageAtMs
+			}
+			if row.LastActivityAtMs != nil {
+				return *row.LastActivityAtMs
+			}
+			t, err := time.Parse(time.RFC3339Nano, row.UpdatedAt)
+			if err != nil {
+				return 0
+			}
+			return t.UnixMilli()
+		}
+		slices.SortFunc(rows, func(a, b *ViewerSession) int {
+			if x, y := rank(a), rank(b); x != y {
+				return x - y
+			}
+			if x, y := stamp(a), stamp(b); x > y {
+				return -1
+			} else if x < y {
+				return 1
+			}
+			if c := strings.Compare(a.Title, b.Title); c != 0 {
+				return c
+			}
+			return strings.Compare(a.ID, b.ID)
+		})
+	}
+	total := len(rows)
+	start := min(offset, total)
+	end := start + min(limit, total-start)
+	projected := make([]any, 0, end-start)
+	interned := map[string]any{}
+	for _, row := range rows[start:end] {
+		wire, err := WireRowOf(row)
+		if err != nil {
+			return nil, err
+		}
+		projected = append(projected, wire.Row)
+		for key, value := range wire.Interned {
+			interned[key] = value
+		}
+	}
+	response, err := valueResponse(http.StatusOK, jsonvalue.Object{{Key: "sessions", Value: projected}, {Key: "interned", Value: jsonvalue.ObjectOf(interned)}, {Key: "total", Value: total}, {Key: "has_more", Value: end < total}, {Key: "next_offset", Value: end}})
+	if err != nil {
+		return nil, err
+	}
+	response.Header.Set("Cache-Control", "no-store")
+	return response, nil
 }
 
 // sessionRow is `GET /api/v1/sessions/{session_id}/row`: one session's detail row.
