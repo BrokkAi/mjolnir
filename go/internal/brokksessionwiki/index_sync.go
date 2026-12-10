@@ -45,8 +45,10 @@ func optionalRFC3339(t *time.Time) any {
 // messages, msgs) and tags it if an oh-my-* harness drove it. key is the
 // stored path/identity, mtime the change-token, size the byte size (0 for
 // shared-store sessions). Shared by the file-per-session and shared-store
-// paths.
-func indexOne(tx store.Queryer, session *Session, key string, mtime, size int64, outputMode ToolOutputMode) error {
+// paths. resume is the adapter's cursor for the rows written here (nil for
+// none); it is stored in the same row as the rows' count, in the same
+// transaction as the rows.
+func indexOne(tx store.Queryer, session *Session, key string, mtime, size int64, outputMode ToolOutputMode, resume []byte) error {
 	// A path that was archived (the tool deleted it, now it is back) is live
 	// again: this INSERT clears archived_at, and the durable copy is dropped.
 	if _, err := tx.Exec("DELETE FROM archive WHERE session_id = ?1", session.ID); err != nil {
@@ -59,8 +61,8 @@ func indexOne(tx store.Queryer, session *Session, key string, mtime, size int64,
 	if _, err := tx.Exec(
 		`INSERT OR REPLACE INTO files
          (path, mtime, size, session_id, tool, project, title, started, ended, msg_count, kind,
-          reader, indexed_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)`,
+          reader, indexed_at, resume)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)`,
 		key,
 		mtime,
 		size,
@@ -70,11 +72,20 @@ func indexOne(tx store.Queryer, session *Session, key string, mtime, size int64,
 		Redact(session.Title),
 		optionalRFC3339(session.Started),
 		optionalRFC3339(session.Ended),
-		int64(len(session.Messages)),
+		int64(session.KeptMessages+len(session.Messages)),
 		kind,
 		Reader,
 		indexRFC3339(time.Now()),
+		resume,
 	); err != nil {
+		return err
+	}
+	// Messages belong to the session id, not to the path. Another row of the
+	// same session (the session's key moved) would otherwise keep a cursor
+	// for rows this write is about to replace.
+	if _, err := tx.Exec(
+		"UPDATE files SET resume = NULL WHERE session_id = ?1 AND path <> ?2 AND resume IS NOT NULL",
+		session.ID, key); err != nil {
 		return err
 	}
 	if err := foldMovedCopy(tx, session, key); err != nil {
@@ -100,7 +111,7 @@ func indexOne(tx store.Queryer, session *Session, key string, mtime, size int64,
 	// whole session in FTS work (a trigram delete tokenizes the old text
 	// again), so keep the rows that match the new parse and replace only those
 	// after the first difference.
-	kept, staleFrom, err := storedPrefix(tx, session.ID, rows)
+	kept, staleFrom, err := storedPrefix(tx, session.ID, session.KeptMessages, rows)
 	if err != nil {
 		return err
 	}
@@ -252,7 +263,7 @@ func foldMovedCopy(tx store.Queryer, session *Session, key string) error {
 	for _, row := range kept {
 		if other, ok := NativeIDOf(row.path); row.sid == session.ID ||
 			!ok || other != native ||
-			row.count > int64(len(session.Messages)) ||
+			row.count > int64(session.KeptMessages+len(session.Messages)) ||
 			(!row.archived && pathExists(row.path)) {
 			continue
 		}
@@ -530,7 +541,7 @@ func indexPendingFiles(
 			report(done, &total)
 			continue
 		}
-		if err := indexOne(tx, session, file.path, file.mtime, file.size, outputMode); err != nil {
+		if err := indexOne(tx, session, file.path, file.mtime, file.size, outputMode, nil); err != nil {
 			return err
 		}
 		report(done, &total)
@@ -551,9 +562,12 @@ type messageRow struct {
 }
 
 // storedPrefix is how many leading rows are already stored for sessionID, in
-// order, and the id of the first stored row after them. That id is nil when
-// every stored row matched, so the new rows only need appending.
-func storedPrefix(conn store.Queryer, sessionID string, rows []messageRow) (int, *int64, error) {
+// order, after the first skipped stored rows (which the parse vouches for and
+// which are not read), and the id of the first stored row after them. That id
+// is nil when every stored row matched, so the new rows only need appending.
+// A session holding fewer than skipped rows contradicts the cursor that
+// produced skipped, and is an error.
+func storedPrefix(conn store.Queryer, sessionID string, skipped int, rows []messageRow) (int, *int64, error) {
 	// sameText is rusqlite's `ValueRef` comparison: NULL only matches an
 	// absent value, TEXT only the same bytes, and a BLOB or number never.
 	sameText := func(stored any, text *string) bool {
@@ -565,19 +579,29 @@ func storedPrefix(conn store.Queryer, sessionID string, rows []messageRow) (int,
 		}
 		return false
 	}
+	// Start one row early when skipping: that row is read only to confirm that
+	// the skipped rows exist.
+	offset := max(skipped-1, 0)
 	stored, err := conn.Query(
-		"SELECT id, role, text, full_text FROM messages WHERE session_id = ?1 ORDER BY id", sessionID)
+		"SELECT id, role, text, full_text FROM messages WHERE session_id = ?1 ORDER BY id LIMIT -1 OFFSET ?2",
+		sessionID, int64(offset))
 	if err != nil {
 		return 0, nil, err
 	}
 	defer stored.Close()
 	kept := 0
+	first := true
 	for stored.Next() {
 		var id int64
 		var role, text, fullText any
 		if err := stored.Scan(&id, &role, &text, &fullText); err != nil {
 			return 0, nil, err
 		}
+		if first && skipped > 0 {
+			first = false
+			continue
+		}
+		first = false
 		same := false
 		if kept < len(rows) {
 			row := rows[kept]
@@ -588,7 +612,13 @@ func storedPrefix(conn store.Queryer, sessionID string, rows []messageRow) (int,
 		}
 		kept++
 	}
-	return kept, nil, stored.Err()
+	if err := stored.Err(); err != nil {
+		return 0, nil, err
+	}
+	if skipped > 0 && first {
+		return 0, nil, fmt.Errorf("the resume cursor of session %s keeps %d stored messages, which the index does not hold", sessionID, skipped)
+	}
+	return kept, nil, nil
 }
 
 // deleteSessionMsgs removes all of a session's messages. External-content

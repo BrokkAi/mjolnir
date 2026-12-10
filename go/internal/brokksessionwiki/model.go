@@ -142,7 +142,13 @@ type Session struct {
 	// Subagent is true for subagent transcripts spawned inside a parent
 	// session.
 	Subagent bool
-	Messages []Message
+	// KeptMessages is the number of leading stored message rows of this
+	// session that the parse vouches for: Messages then holds only the
+	// messages after them. Zero means Messages is the whole session. Only a
+	// ResumableAdapter sets it, and the indexer trusts it because the cursor
+	// it handed that adapter was committed with those rows.
+	KeptMessages int
+	Messages     []Message
 }
 
 // NewToolCallMessage is Message::tool_call: a tool message carrying a call

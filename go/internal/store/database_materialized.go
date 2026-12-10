@@ -2455,6 +2455,87 @@ func readMaterializedTranscript(connection Queryer, sessionID string, limit *int
 	return items, nil
 }
 
+// TranscriptItemHeader is the part of a stored transcript item that sits before
+// its body in the row, so reading it never touches the body's overflow pages.
+// The writer refuses to move Position, to move LastChangedAtMs or
+// LatestContentEventOrdinal backwards, so a change to an item's body shows in
+// its header. Retention compaction rewrites a settled tool's body without
+// moving any of those; it shows in Compacted instead.
+type TranscriptItemHeader struct {
+	StableID                  string
+	Position                  uint64
+	LatestContentEventOrdinal *uint64
+	LastChangedAtMs           int64
+	// Compacted is whether retention spilled the item's full body to a detail
+	// file. The column is stored after the body, and typeof() is the one
+	// expression SQLite answers from the record header alone, without reading
+	// the body's overflow pages (a plain IS NOT NULL does read them).
+	Compacted bool
+}
+
+// MaterializedTranscriptTail is the part of a session's stored transcript a
+// reader needs to resume from a position: the session's title, the header of
+// every item, and the decoded items at or after the position. All three come
+// from one read snapshot.
+type MaterializedTranscriptTail struct {
+	SessionTitle *string
+	// Headers are every item's header in position, stable id order.
+	Headers []TranscriptItemHeader
+	// Items are the items with Position at or above the requested position, in
+	// the same order.
+	Items []*core.TranscriptItem
+}
+
+// LoadMaterializedTranscriptTailFrom reads a session's transcript headers and
+// the bodies of its items at or after position from. It is nil when the
+// session has no projection.
+func LoadMaterializedTranscriptTailFrom(path string, sessionID string, from uint64) (*MaterializedTranscriptTail, error) {
+	connection, done, err := openReadSnapshot(path)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	tail := &MaterializedTranscriptTail{}
+	err = connection.QueryRow("SELECT session_title FROM materialized_sessions WHERE session_id = ?1", sessionID).Scan(&tail.SessionTitle)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rows, err := connection.Query(`SELECT stable_id, position, latest_content_event_ordinal, last_changed_at_ms,
+                typeof(detail_offset) <> 'null'
+         FROM materialized_transcript_items
+         WHERE session_id = ?1
+         ORDER BY position, stable_id`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var header TranscriptItemHeader
+		if err := rows.Scan(&header.StableID, &header.Position, &header.LatestContentEventOrdinal, &header.LastChangedAtMs, &header.Compacted); err != nil {
+			return nil, err
+		}
+		tail.Headers = append(tail.Headers, header)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	tail.Items, err = queryStoredTranscriptItems(connection, sessionID, `SELECT stable_id, position, latest_content_event_ordinal, created_at_ms,
+                last_changed_at_ms, body_json
+         FROM materialized_transcript_items
+         WHERE session_id = ?1 AND position >= ?2
+         ORDER BY position, stable_id`, sessionID, from)
+	if err != nil {
+		return nil, err
+	}
+	return tail, nil
+}
+
 func readMaterializedQueuedCommandIDs(connection Queryer, sessionID string) ([]string, error) {
 	return committedStrings(connection,
 		"SELECT command_id FROM materialized_queued_prompts WHERE session_id = ?1 ORDER BY ordinal", sessionID)

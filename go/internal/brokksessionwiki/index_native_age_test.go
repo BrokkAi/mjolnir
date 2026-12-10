@@ -277,7 +277,7 @@ func TestAliasedProfileKeyPoliciesReuseExistingRowsAndReconcileDeletions(t *test
 			}
 			session.Path = key
 			session.ID = ShortID(key)
-			if err := indexOne(transaction, session, key, 0, 0, ToolOutputModeSummary); err != nil {
+			if err := indexOne(transaction, session, key, 0, 0, ToolOutputModeSummary, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -574,7 +574,7 @@ func TestExistingDuplicateAliasOwnerDoesNotChangeWhenFilesRowsAreReplaced(t *tes
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := indexOne(tx, session, keys[i], 0, 0, ToolOutputModeSummary); err != nil {
+		if err := indexOne(tx, session, keys[i], 0, 0, ToolOutputModeSummary, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

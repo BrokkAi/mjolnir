@@ -12,10 +12,10 @@ After this change, a pass over a live Mjolnir session that only grew at its end 
 
 ## Progress
 
-- [ ] Milestone 1: the indexer owns a committed resume cursor per indexed key, and an optional adapter interface receives it.
-- [ ] Milestone 2: the Mjolnir adapter resumes live sessions from the cursor.
-- [ ] Milestone 3: tests that prove resumed indexing equals full indexing, and that a failed batch cannot leave a cursor that disagrees with the stored rows.
-- [ ] Commit and push to origin/master (do not install).
+- [x] (2026-12-09) Milestone 1: the indexer owns a committed resume cursor per indexed key, and an optional adapter interface receives it (`go/internal/brokksessionwiki`: `files.resume`, `ResumableAdapter`, `Session.KeptMessages`, `indexOne`, `storedPrefix`, `committedResume`).
+- [x] (2026-12-09) Milestone 2: the Mjolnir adapter resumes live sessions from the cursor (`go/internal/sessionwiki/sessionwiki_resume.go`, `store.LoadMaterializedTranscriptTailFrom`).
+- [x] (2026-12-09) Milestone 3: tests that prove resumed indexing equals full indexing, and that a failed batch cannot leave a cursor that disagrees with the stored rows (`TestAResumedIndexEqualsAnIndexBuiltFromScratch`, `TestAFailedBatchLeavesNoResumeCursorForTheNextPass`, `TestSwitchingToolOutputModeDropsResumeCursors`, `TestIndexOneStoresTheCursorWithTheRowsAndClearsOtherPathsOfTheSession`).
+- [x] (2026-12-09) Commit and push to origin/master (not installed).
 
 
 ## Surprises & Discoveries
@@ -23,6 +23,18 @@ After this change, a pass over a live Mjolnir session that only grew at its end 
 - Observation: the change token for live Mjolnir sessions has one-second resolution, so a change written in the same second as the pass that indexed the session is not seen until the session changes again.
   Evidence: `liveTokens` in `go/internal/sessionwiki/sessionwiki.go` stores `value / 1000` of a millisecond watermark, and `needsParse` in `go/internal/brokksessionwiki/index_shared_store.go` skips a key whose stored token equals the new one. This plan does not fix it (see Decision Log); it is recorded so the parent can file it.
 
+
+- Observation: retention compaction does change the indexed text, in full tool-output mode. A settled tool's `full_text` is the tool output; compaction replaces the stored body with a trimmed one that has no output, so an index built from scratch afterwards holds `full_text` NULL while a kept row still holds the old output. In summary mode (the default) the text is the same before and after.
+  Evidence: the equivalence test in `full` mode failed at the compaction step before the digest covered compaction ("tool | ... | <9600 bytes compiling cr>" kept versus "<null>" from scratch). The plan's assumption in the Decision Log below was wrong for full mode, and the fallback the plan named was applied.
+
+- Observation: a test that saves the whole projection again after compaction silently undoes the compaction, because the save upserts every item from the in-memory copy. The live projector replaces its in-memory items with the compacted ones; the test does the same (it copies `SpilledToolBody.Body` into its items before saving).
+  Evidence: with the old items, the scratch index still showed the full output after "spilled 1".
+
+- Observation: retention compaction runs when a relay page commits with the session idle (`go/internal/sessionruntime/session_manager_standalone.go`, `SpillAndTrimSettledToolsVersioned`), so about once per turn per session. With the digest covering compaction, that turn's next index pass is a full parse, and every other pass during the turn resumes. The compaction-induced full parse is wasted in summary mode, where the text does not change; the adapter cannot tell the mode (the indexer owns it), and one extra full parse per turn is small next to one per pass.
+
+- Observation: the audit of every writer of `files` and `messages` found these paths, each either rewriting the `files` row with no cursor or leaving rows and cursor consistent. `indexOne` is the only writer of `resume`, and it also clears the cursor of any other `files` row of the same session id (messages belong to the session id, not to the path). `SetToolOutputMode` rewrites `messages.full_text` (switch to summary) or marks rows for re-parse (switch to full) without a parse; it now sets `resume` NULL in both branches. `rehydrateArchive` deletes the `files` row and inserts one without `resume`. `foldMovedCopy`, `Forget`, `archiveOrPrune` (prune branch) and `removeChildSessions` in `sessionwiki_top_level.go` delete the `files` row with the messages. The `mtime = -1` re-parse markers, `restoreUnchanged`, `archiveSession` and the `kind`/`project` updates leave messages untouched, so the cursor stays right. An older binary's `INSERT OR REPLACE INTO files` with an explicit column list resets `resume` to NULL.
+
+- Observation: the resumed parse found no way to be wrong about a legacy tool without a separate item, so sessions with legacy tools (a settled tool with terminal outputs or refs) or standalone terminal-output items are always parsed in full. No test covers that refusal; the equivalence test uses modern tools only.
 
 ## Decision Log
 
@@ -42,6 +54,36 @@ After this change, a pass over a live Mjolnir session that only grew at its end 
   Rationale: the projection already reads the spilled detail for compacted Mjolnir rows so that their summary stays the same (`pendingDetails` in `transcriptIndex.finish`), which suggests compaction is meant to leave the indexed text unchanged.
   Date/Author: 2026-12-10, parent agent.
 
+- Decision: the indexer reads the committed cursor inside the batch transaction, just before parsing each key (`committedResume` in `index_shared_store.go`), instead of loading cursors into `known` in `syncStore`.
+  Rationale: `known` is a snapshot from before the batch. Reading inside the transaction that will write the rows makes the cursor and the rows one fact, read where they are written.
+  Date/Author: 2026-12-09, implementing agent.
+
+- Decision: the tool-output mode is not part of the adapter's cursor. `SetToolOutputMode` clears every cursor when the mode changes, in both directions.
+  Rationale: the mode belongs to the indexer, and the adapter's signature does not carry it. Changing it rewrites `full_text` rows without a parse, so cursors that vouch for the old rows must go with it. A test (`TestSwitchingToolOutputModeDropsResumeCursors`) fails if this is removed. The adapter's cursor carries `sessionParseFormatVersion`, `transcript.SummaryVersion` and `brokksessionwiki.Reader`.
+  Date/Author: 2026-12-09, implementing agent.
+
+- Decision: the digest also covers whether an item was compacted, read as `typeof(detail_offset) <> 'null'`.
+  Rationale: see the compaction observation. A plain `detail_offset IS NOT NULL` walks the body's overflow pages. `typeof()` is answered from the record header (the opcode carries the type-only flag), so the header query costs the same as one without the column. Measured with the sqlite3 shell on 20,000 rows of 30 KB bodies in a warm cache: header only 26 ms, `detail_offset IS NOT NULL` 78 ms, `typeof(detail_offset)` 26 ms.
+  Date/Author: 2026-12-09, implementing agent.
+
+- Decision: the frontier is also lowered to the first streaming agent or thought item, not only to the first running tool.
+  Rationale: a streaming message can stay unsettled while later items exist. Without this, its next change would fail the digest and cost a full parse; with it, the item is read again.
+  Date/Author: 2026-12-09, implementing agent.
+
+- Decision: the full parse of a live session reads through the same `store.LoadMaterializedTranscriptTailFrom` (from position 0) as the resumed one, instead of `LoadMaterializedSessionFrom`.
+  Rationale: the cursor's digest needs the headers (including the compaction flag) from the same snapshot as the items. The tail loader also skips the queue, turn and elicitation columns and the projection validation, which indexing does not use.
+  Date/Author: 2026-12-09, implementing agent.
+
+- Decision: the cursor's newest-message time counts every message before the frontier, including messages a context reset hides, to match `finish`, which counts the whole transcript for `ended`. The plan's wording ("among the kept messages") would have dropped the hidden ones.
+  Date/Author: 2026-12-09, implementing agent.
+
+- Decision: `storedPrefix` fails when a session holds fewer stored rows than the kept count (`the resume cursor of session X keeps N stored messages, which the index does not hold`). It reads the last kept row first to check, which costs one row.
+  Rationale: a silent shortfall would write a session with fewer rows than `msg_count`. This cannot happen when the cursor and rows commit together; the error makes a faulty adapter visible, and the atomicity test relies on it.
+  Date/Author: 2026-12-09, implementing agent.
+
+- Decision: the per-pass DEBUG line ("SessionWiki parsed live Mjolnir sessions", with `resumed` and a `full` map of reason to count) is logged by `MjolnirAdapter.Store()` for the passes since its previous call, because the adapter has no end-of-pass hook. The test reads the same tally.
+  Date/Author: 2026-12-09, implementing agent.
+
 - Decision: do not fix the one-second change token here.
   Rationale: changing the token's unit changes how bounded sync interprets it (`needsParse` falls back to treating the token as Unix seconds when `ModifiedAt` is not implemented), which needs its own change and a one-time reindex. It is unrelated to the CPU cost.
   Date/Author: 2026-12-10, parent agent.
@@ -49,7 +91,11 @@ After this change, a pass over a live Mjolnir session that only grew at its end 
 
 ## Outcomes & Retrospective
 
-Not started.
+Done on 2026-12-09. A pass over a live Mjolnir session now reads only the item headers plus the bodies at and after the frontier, keeps the stored rows before it, and produces the same rows as an index built from scratch. The equivalence test runs ten passes in each tool-output mode (first pass, running tool, settled tool and reply, two appends, retention compaction, an early item rewritten in place, an append, a context reset, an append after it); six of the nine passes after the first resumed, and the other three (compaction, rewrite, context reset) parsed in full for the reasons the test names. A pass that only appends resumes. The profile gain (19% to a few percent) is for the parent to measure on the installed daemon.
+
+Reverting the protected code makes the tests fail, checked by hand once each: skipping the digest check fails the equivalence test at the rewrite and compaction steps; ignoring `KeptMessages` in `indexOne` fails it at the first resumed step; reading the cursor from a map that survives a rollback instead of inside the transaction fails the failed-batch test; removing the cursor clearing in `SetToolOutputMode` fails the mode test.
+
+What remains: the legacy-tool refusal has no test, and a retention compaction costs one full parse of that session per turn even in summary mode. A later change could skip the compaction flag when the index is in summary mode, if the adapter is given the mode.
 
 
 ## Context and Orientation
@@ -143,3 +189,6 @@ No new libraries. Use `hash/fnv` or `crypto/sha256` from the standard library fo
 In `go/internal/brokksessionwiki/adapters.go`, the `ResumableAdapter` interface above. In `go/internal/brokksessionwiki/model.go`, `Session.KeptMessages int`. In `go/internal/brokksessionwiki/index_sync.go`, `indexOne` taking the cursor to store (`resume []byte`) and honouring `KeptMessages`. In `go/internal/sessionwiki/sessionwiki.go`, `func (a *MjolnirAdapter) ParseKeyResuming(key string, committed []byte) (*brokksessionwiki.Session, []byte, error)`. In `go/internal/store/database_materialized.go`, a function that reads the header tuples of a session's items below a position without bodies, and one that loads and decodes the items at or after a position.
 
 Follow the repository's Go rules in `AGENTS.md`: gofmt, no new packages, keep helpers near their use, report errors rather than dropping them, commit only the files you changed (never `git add -A`), commit directly to `master` and push to `origin/master`; if the push is rejected, `git fetch` and `git merge origin/master`, then push. Do not run `scripts/install.sh`.
+
+
+Revision note (2026-12-09, implementing agent): marked the work done and recorded the audit, the compaction finding (full mode only) and the choices made while implementing, as the instructions for a plan being implemented require. The design in the body of the plan is unchanged except where the Decision Log above says otherwise: the compaction flag in the digest, the cursor read inside the batch transaction, the mode cleared in `SetToolOutputMode`, and the frontier also lowered to streaming items.

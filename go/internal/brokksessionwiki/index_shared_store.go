@@ -6,6 +6,8 @@
 package brokksessionwiki
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 
@@ -186,7 +188,7 @@ func claimAndIndex(
 			parsed.Path = current.key
 			indexedKey = current.key
 		}
-		if err := indexOne(tx, parsed, indexedKey, token, 0, options.outputMode); err != nil {
+		if err := indexOne(tx, parsed, indexedKey, token, 0, options.outputMode, nil); err != nil {
 			return err
 		}
 		known[indexedKey] = rowState{mtime: token}
@@ -270,7 +272,14 @@ func indexSharedPending(
 		if options.progress {
 			fmt.Fprintf(os.Stderr, "\r[%s] indexing %d/%d", tool, i+1, total)
 		}
-		session, err := ParseSessionKey(adapter, item.key)
+		// The cursor is read inside the transaction that will write the rows
+		// it describes: a cursor from a batch that rolled back was never
+		// stored, so it cannot be handed back.
+		committed, err := committedResume(tx, item.key)
+		if err != nil {
+			return err
+		}
+		session, resume, err := ParseSessionKeyResuming(adapter, item.key, committed)
 		if err != nil {
 			failed++
 			fmt.Fprintf(os.Stderr, "\r[%s] failed to parse %s: %v\n", tool, item.key, err)
@@ -278,7 +287,7 @@ func indexSharedPending(
 			onProgress(done, &total)
 			continue
 		}
-		if err := indexOne(tx, session, item.key, item.token, 0, options.outputMode); err != nil {
+		if err := indexOne(tx, session, item.key, item.token, 0, options.outputMode, resume); err != nil {
 			return err
 		}
 		known[item.key] = rowState{mtime: item.token}
@@ -290,4 +299,15 @@ func indexSharedPending(
 	}
 	reportIndexed(tool, total, failed)
 	return nil
+}
+
+// committedResume is the resume cursor stored with key's index rows, or nil
+// when there is none or the key is not indexed.
+func committedResume(conn store.Queryer, key string) ([]byte, error) {
+	var cursor []byte
+	err := conn.QueryRow("SELECT resume FROM files WHERE path = ?1", key).Scan(&cursor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return cursor, err
 }
