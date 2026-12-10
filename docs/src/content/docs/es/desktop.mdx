@@ -1,7 +1,7 @@
 ---
 title: Aplicación de escritorio
 description: Una ventana de escritorio para Mjolnir con una bandeja de entrada ordenada por atención, sesiones una junto a otra, un terminal en el espacio de trabajo de cada sesión, dictado y un panel para los cambios, la revisión y los subagentes.
-sourceHash: "86f54e07b110"
+sourceHash: "c0404c18b984"
 ---
 
 import { Image } from 'astro:assets';
@@ -88,16 +88,29 @@ para usar otro; `mj app` lo establece por ti. Inicia la aplicación con
 Si el daemon se reinicia, por ejemplo por una actualización, la barra de estado muestra
 **reconectando** y la aplicación lo vuelve a encontrar por sí sola.
 
-### Un daemon en otra máquina
+### Mjolnir en otro equipo
 
-El nombre de la conexión en la barra de estado abre **Conexiones al daemon**. Agrega la
-dirección del visor web de otro daemon, como su dirección de Tailscale de
-[Daemon por SSH](/es/daemon-ssh/), y conéctate. La aplicación pide entonces el
-código del visor de ese daemon, que `mj daemon status` imprime en esa máquina.
+**Cambiar…** en **Dónde se ejecutan las sesiones** de la barra lateral, el nombre de la conexión en la
+barra de estado y **Cambiar a Mjolnir en otro equipo…** en la ventana vacía
+y en la paleta de comandos abren **Mjolnir en otros equipos**. Agrega
+la dirección del visor web de ese Mjolnir, como su dirección de Tailscale de
+[Daemon por SSH](/es/daemon-ssh/), y conéctate. La aplicación pide entonces su código
+del visor, que `mj daemon status` imprime en ese equipo.
 
-Una ventana muestra un solo daemon a la vez. Un daemon ya gestiona las sesiones de
+Una ventana muestra un solo Mjolnir a la vez. Un Mjolnir ya gestiona las sesiones de
 todos los [destinos](/es/targets/) que conoce, así que las sesiones locales, en contenedor, por SSH y en EC2
-aparecen juntas.
+aparecen juntas. Para ejecutar las sesiones de este Mjolnir en otro equipo, agrega ese
+equipo en su lugar; consulta más abajo.
+
+### Dónde se ejecutan las sesiones
+
+La parte inferior de la barra lateral, **Dónde se ejecutan las sesiones**, lista todos los entornos de ejecución según la
+máquina en la que se ejecutan, empezando por este equipo, cada uno con un punto que indica si
+puede aceptar una sesión ahora; un entorno de ejecución que no puede explica el motivo cuando pasas el puntero sobre
+él. **Agregar una máquina** pide la dirección SSH de otro equipo y
+luego qué puede ejecutar; **Detectar entornos de ejecución** pregunta a este equipo y a cada máquina
+qué ejecutan ahora y agrega lo nuevo. La ventana vacía también ofrece **Agregar una
+máquina…**, y la paleta de comandos tiene ambas opciones.
 
 ## La ventana
 
