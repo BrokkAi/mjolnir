@@ -728,6 +728,16 @@ func (s SettingsText) RenderPage(draft any, path []string) (SettingsPage, error)
 	if isReview {
 		actions = []SettingsAction{{ID: "review.autoconfigure", Label: s.loc.T("Autoconfigure")}}
 	}
+	// A machine's page asks the machine itself whether it answers and what
+	// it can run.
+	if len(path) == 2 && path[0] == "machines" && path[1] != core.LocalMachineID {
+		test := SettingsAction{ID: MachineTestAction, Label: s.loc.T("Test")}
+		if _, _, connectable := MachineOfPage(draft, path); !connectable {
+			reason := s.loc.T("Enter the SSH host first.")
+			test.DisabledReason = &reason
+		}
+		actions = append(actions, test)
+	}
 	pageNotices := s.notices(path)
 	if isReview && reviewersUnset {
 		pageNotices = append(pageNotices, s.loc.T("Reviewers will be configured automatically after profile discovery. Choose Add reviewer to set them now."))

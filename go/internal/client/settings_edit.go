@@ -9,6 +9,7 @@ package client
 
 import (
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -494,27 +495,26 @@ func (s SettingsText) AddPrompt(collection []string) string {
 }
 
 // machineFromDestination is the SSH machine a destination describes, with
-// the id it gets: `host`, `user@host`, or a Host alias from the SSH
-// configuration. The machine is named after the host, so the one answer
-// gives it a name, a host and a user.
+// the id it gets. The machine is named after the host, so the one answer
+// gives it a name, a host, a user and a port.
 func (s SettingsText) machineFromDestination(draft any, destination string) (string, jsonvalue.Object, error) {
-	host := core.SSHHostName(destination)
-	user := strings.TrimSuffix(strings.TrimSuffix(destination, host), "@")
-	switch {
-	case destination == "":
-		return "", nil, settingsError(s.loc.T("Enter the machine's SSH destination: user@host, or a Host from your SSH config."))
-	// ssh would read it as an option, and nothing else here may either.
-	case strings.HasPrefix(destination, "-"):
-		return "", nil, settingsError(s.loc.T("An SSH destination cannot start with '-'."))
-	// A second '@' would leave one in the user, which no login name holds.
-	case host == "" || strings.Contains(user, "@") || strings.ContainsFunc(destination, unicode.IsSpace):
-		return "", nil, settingsError(s.loc.F("%s is not an SSH destination. Enter user@host, or a Host from your SSH config.", buildIdentityDebug(destination)))
+	connection, err := s.ParseSSHDestination(destination)
+	if err != nil {
+		return "", nil, err
 	}
 	machines, _ := settingsObject(settingsGet(draft, "machines"))
 	for _, member := range machines {
-		known, _ := settingsString(settingsGet(member.Value, "host"))
-		knownUser, _ := settingsString(settingsGet(member.Value, "user"))
-		if known == host && knownUser == user {
+		encoded, err := jsonvalue.Marshal(member.Value)
+		if err != nil {
+			continue
+		}
+		machine, err := core.UnmarshalMachineJSON(encoded)
+		if err != nil {
+			continue
+		}
+		// The configuration refuses two machines that are one connection;
+		// it decides what one connection is.
+		if ssh, ok := machine.(core.MachineSsh); ok && core.SSHConnectionEqual(ssh.SSH, connection) {
 			return "", nil, settingsError(s.loc.F("Machine %s already connects to %s.", member.Key, destination))
 		}
 	}
@@ -531,11 +531,102 @@ func (s SettingsText) machineFromDestination(draft any, destination string) (str
 	if !ok {
 		panic("an SSH machine's defaults are an object")
 	}
-	entry.Set("host", host)
-	if user != "" {
-		entry.Set("user", user)
+	entry.Set("host", connection.Host)
+	if connection.User != nil {
+		entry.Set("user", *connection.User)
 	}
-	return core.UniqueConfigID(taken, machineIDBase(host)), entry, nil
+	args := make([]any, 0, len(connection.ExtraArgs))
+	for _, arg := range connection.ExtraArgs {
+		args = append(args, arg)
+	}
+	entry.Set("extra_args", args)
+	return core.UniqueConfigID(taken, machineIDBase(connection.Host)), entry, nil
+}
+
+// ParseSSHDestination is the connection a person means by what they would
+// type after `ssh`: `host`, `user@host`, a Host from their SSH
+// configuration, `host:port`, an IPv6 address bare or in brackets, or an
+// `ssh://[user@]host[:port]` URI. A port becomes `-p`, because a stored host
+// is only a host: Mjolnir hands it to scp as well, which reads anything after
+// a colon as a path.
+func ParseSSHDestination(destination string) (core.SshConnection, error) {
+	return settingsHere().ParseSSHDestination(destination)
+}
+
+// ParseSSHDestination is ParseSSHDestination with its refusals in s's
+// language.
+func (s SettingsText) ParseSSHDestination(destination string) (core.SshConnection, error) {
+	destination = strings.TrimSpace(destination)
+	notDestination := func() (core.SshConnection, error) {
+		return core.SshConnection{}, settingsError(s.loc.F(
+			"%s is not an SSH destination. Enter user@host, host:port, or a Host from your SSH config.",
+			buildIdentityDebug(destination)))
+	}
+	switch {
+	case destination == "":
+		return core.SshConnection{}, settingsError(s.loc.T("Enter the machine's SSH destination: user@host, or a Host from your SSH config."))
+	// ssh would read it as an option, and nothing else here may either.
+	case strings.HasPrefix(destination, "-"):
+		return core.SshConnection{}, settingsError(s.loc.T("An SSH destination cannot start with '-'."))
+	case strings.ContainsFunc(destination, unicode.IsSpace):
+		return notDestination()
+	}
+	var user, host, port string
+	if rest, ok := strings.CutPrefix(destination, "ssh://"); ok {
+		parsed, err := url.Parse("ssh://" + rest)
+		if err != nil || parsed.Host == "" || (parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
+			return notDestination()
+		}
+		if _, hasPassword := parsed.User.Password(); hasPassword {
+			return core.SshConnection{}, settingsError(s.loc.T("Leave the password out of the destination: Mjolnir connects with your SSH keys."))
+		}
+		user, host, port = parsed.User.Username(), parsed.Hostname(), parsed.Port()
+	} else {
+		host = destination
+		if at := strings.LastIndexByte(destination, '@'); at >= 0 {
+			user, host = destination[:at], destination[at+1:]
+		}
+		switch {
+		case strings.HasPrefix(host, "["):
+			// [address] or [address]:port.
+			end := strings.IndexByte(host, ']')
+			if end < 0 {
+				return notDestination()
+			}
+			rest := host[end+1:]
+			host = host[1:end]
+			if rest != "" {
+				var hasPort bool
+				if port, hasPort = strings.CutPrefix(rest, ":"); !hasPort {
+					return notDestination()
+				}
+			}
+		case strings.Count(host, ":") == 1:
+			host, port, _ = strings.Cut(host, ":")
+		case strings.Count(host, ":") > 1:
+			// Only an IPv6 address has several colons.
+			if _, err := netip.ParseAddr(host); err != nil {
+				return notDestination()
+			}
+		}
+	}
+	if host == "" || strings.HasPrefix(host, "-") || strings.Contains(user, "@") || (user == "" && strings.HasSuffix(destination, "@"+host)) {
+		return notDestination()
+	}
+	connection := core.SshConnection{Host: host, ExtraArgs: []string{}}
+	if user != "" {
+		connection.User = &user
+	}
+	if port != "" {
+		number, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || number == 0 {
+			return notDestination()
+		}
+		if number != 22 {
+			connection.ExtraArgs = []string{"-p", strconv.FormatUint(number, 10)}
+		}
+	}
+	return connection, nil
 }
 
 // machineIDBase is the id a machine reached at host would like: the name

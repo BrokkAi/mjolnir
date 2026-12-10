@@ -144,6 +144,7 @@ func (r *RuntimeState) MachineDiscoverSetup(ctx context.Context, request client.
 						Label:       runtimeProbe.Kind.Label(),
 						Detail:      runtimeProbe.Detail,
 						Remediation: runtimeProbe.Remediation,
+						Unsupported: runtimeProbe.Status == setup.CheckStatusUnsupported,
 					})
 				}
 			}
@@ -286,6 +287,7 @@ func machineRuntimeProbe(probe setup.MachineProbe) wiretypes.MachineRuntimeProbe
 				Label:       runtimeProbe.Kind.Label(),
 				Detail:      runtimeProbe.Detail,
 				Remediation: runtimeProbe.Remediation,
+				Unsupported: runtimeProbe.Status == setup.CheckStatusUnsupported,
 			})
 		}
 		finding = wiretypes.MachineFindingAnswered{Runtimes: runtimes, Rejected: rejected}

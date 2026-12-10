@@ -227,7 +227,7 @@ function InstallMjolnir({ onConnections, outdated }: { onConnections: () => void
             {running ? (outdated ? 'Updating…' : 'Installing…') : failure ? 'Try again' : outdated ? 'Update Mjolnir' : 'Install Mjolnir'}
           </Button>
           <Button disabled={running} onClick={() => void bridge?.retryLocal()}>{outdated ? 'I updated it myself' : 'I installed it myself'}</Button>
-          <Button disabled={running} onClick={onConnections}>Use another machine…</Button>
+          <Button disabled={running} onClick={onConnections}>Use Mjolnir on another computer…</Button>
         </div>
         {failure && <p role="alert" className="select-text whitespace-pre-wrap text-left text-[12px] text-danger">{failure}</p>}
         {lines.length > 0 && (

@@ -436,6 +436,21 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "%s answered, but nothing on it can run a session.": {
+      "in": [
+        "internal/client/settings_machine_check.go"
+      ]
+    },
+    "%s answered. Added its runtimes: %s. Save to use them.": {
+      "in": [
+        "internal/client/settings_machine_check.go"
+      ]
+    },
+    "%s answered. Its runtimes: %s.": {
+      "in": [
+        "internal/client/settings_machine_check.go"
+      ]
+    },
     "%s at %s": {
       "in": [
         "internal/tui/palette.go"
@@ -446,12 +461,17 @@
         "internal/client/settings_save.go"
       ]
     },
+    "%s did not answer": {
+      "in": [
+        "internal/client/settings_machine_check.go"
+      ]
+    },
     "%s from %s": {
       "in": [
         "internal/tui/palette.go"
       ]
     },
-    "%s is not an SSH destination. Enter user@host, or a Host from your SSH config.": {
+    "%s is not an SSH destination. Enter user@host, host:port, or a Host from your SSH config.": {
       "in": [
         "internal/client/settings_edit.go"
       ]
@@ -484,6 +504,11 @@
     "%s, +%d more": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "%s: %s": {
+      "in": [
+        "internal/client/settings_machine_check.go"
       ]
     },
     "%s: %s → %s": {
@@ -758,6 +783,11 @@
     "Ask session to fix": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Asking %s what it can run…": {
+      "in": [
+        "internal/client/settings_machine_check.go"
       ]
     },
     "Assistant: ": {
@@ -1776,6 +1806,11 @@
         "internal/tui/workspaces.go"
       ]
     },
+    "Enter the SSH host first.": {
+      "in": [
+        "internal/client/settings_view.go"
+      ]
+    },
     "Enter the full path on that machine. Only the terminal Settings resolves ~ on another machine.": {
       "in": [
         "internal/client/settings_view.go"
@@ -1784,6 +1819,11 @@
     "Enter the machine's SSH destination: user@host, or a Host from your SSH config.": {
       "in": [
         "internal/client/settings_edit.go"
+      ]
+    },
+    "Enter the machine's SSH host before testing it.": {
+      "in": [
+        "internal/server/server_settings.go"
       ]
     },
     "Enter the repository's new origin.": {
@@ -2249,6 +2289,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Leave the password out of the destination: Mjolnir connects with your SSH keys.": {
+      "in": [
+        "internal/client/settings_edit.go"
+      ]
+    },
     "Leave this terminal client; the daemon and its sessions keep running.": {
       "in": [
         "internal/tui/actions.go"
@@ -2683,6 +2728,11 @@
     "None — config.toml only": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Not available there: %s. Detect runtimes on the Runtimes page says why.": {
+      "in": [
+        "internal/client/settings_machine_check.go"
       ]
     },
     "Not sent — %s": {
@@ -3602,6 +3652,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "SSH to %s failed": {
+      "in": [
+        "internal/client/settings_machine_check.go"
+      ]
+    },
     "SSH username": {
       "in": [
         "internal/client/settings_schema.go"
@@ -4305,6 +4360,7 @@
     },
     "Test": {
       "in": [
+        "internal/client/settings_view.go",
         "internal/tui/dialogs_render.go"
       ]
     },
@@ -5285,6 +5341,11 @@
     "subtle": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "the local machine": {
+      "in": [
+        "internal/client/settings_machine_check.go"
       ]
     },
     "the session's target is not running": {
