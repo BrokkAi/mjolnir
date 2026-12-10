@@ -148,6 +148,9 @@ func databaseWriterRun[T any](w *DatabaseWriter, label string, conn *Connection,
 			for id := range previous.StartupGroups.Changes(next.StartupGroups, func(a, b *StartupGroupStatus) bool { return reflect.DeepEqual(a, b) }) {
 				NotifyMailboxTargetChanged(id)
 			}
+			for id := range previous.SubagentReports.Changes(next.SubagentReports, committedRecordEqual[core.SubagentReport]) {
+				NotifyReportTargetChanged(id)
+			}
 		}
 	}
 	return value, operationErr

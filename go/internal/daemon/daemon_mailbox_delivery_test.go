@@ -406,6 +406,62 @@ func TestMailboxDeliveryReconcileWakeCoalescesAndSchedules(t *testing.T) {
 	if !questions || !unchecked || startup || !reflect.DeepEqual(parents, []string{"failed-parent"}) {
 		t.Fatalf("retry = %v %v %v %v", questions, unchecked, parents, startup)
 	}
+
+	// Staggered deadlines must release only the entry that expired.
+	wake.scheduleRetryAt(now.Add(10*time.Second), false, false, "soon")
+	wake.scheduleRetryAt(now.Add(20*time.Second), true, false, "later-parent")
+	wake.scheduleRetryAt(now.Add(30*time.Second), false, true)
+	questions, unchecked, parents, startup = wake.drain(now.Add(10 * time.Second))
+	if questions || unchecked || startup || !slices.Equal(parents, []string{"soon"}) {
+		t.Fatalf("at 10s = %v %v %v %v, want soon only", questions, unchecked, parents, startup)
+	}
+	if next, ok := wake.nextDeadline(); !ok || !next.Equal(now.Add(20*time.Second)) {
+		t.Fatalf("next deadline after 10s = %v %v, want +20s", next, ok)
+	}
+	questions, unchecked, parents, startup = wake.drain(now.Add(20 * time.Second))
+	if !questions || unchecked || startup || !slices.Equal(parents, []string{"later-parent"}) {
+		t.Fatalf("at 20s = %v %v %v %v, want questions + later-parent", questions, unchecked, parents, startup)
+	}
+	if next, ok := wake.nextDeadline(); !ok || !next.Equal(now.Add(30*time.Second)) {
+		t.Fatalf("next deadline after 20s = %v %v, want +30s", next, ok)
+	}
+	questions, unchecked, parents, startup = wake.drain(now.Add(30 * time.Second))
+	if questions || !unchecked || startup || len(parents) != 0 {
+		t.Fatalf("at 30s = %v %v %v %v, want unchecked only", questions, unchecked, parents, startup)
+	}
+	if _, ok := wake.nextDeadline(); ok {
+		t.Fatal("expected all staggered deadlines cleared")
+	}
+
+	// RejectedLogins.OnChange notifies on verdict/delivery mutations but stays
+	// silent when observedThrough advances for a healthy streaming worker.
+	changes := 0
+	logins := core.RejectedLogins{OnChange: func() { changes++ }}
+	token := "tok-1"
+	pub := core.NewWorkerPublication(&token, nil, 1)
+	logins.ObserveWorker("prof", "healthy", &pub)
+	if changes != 1 {
+		t.Fatalf("initial ObserveWorker changes = %d, want 1", changes)
+	}
+	pub.ObservedThrough = 2
+	logins.ObserveWorker("prof", "healthy", &pub)
+	if changes != 1 {
+		t.Fatalf("streaming ObserveWorker without failure bumped changes to %d", changes)
+	}
+	cause := &core.CredentialSyncCause{SessionID: "healthy", Ordinal: 3, Reason: core.CredentialSyncReasonAuthenticationFailure, LoginFingerprint: &token}
+	logins.Accept("prof", cause)
+	if changes != 2 {
+		t.Fatalf("Accept changes = %d, want 2", changes)
+	}
+	pub.ObservedThrough = 3
+	logins.ObserveWorker("prof", "healthy", &pub)
+	if changes != 3 {
+		t.Fatalf("ObserveWorker with active failure changes = %d, want 3", changes)
+	}
+	logins.Conclude(&core.CredentialSyncResult{ProfileID: "prof", Trigger: cause}, nil)
+	if changes != 4 {
+		t.Fatalf("Conclude changes = %d, want 4", changes)
+	}
 }
 
 func TestMailboxDeliveryDigestIgnoresTranscriptChunks(t *testing.T) {

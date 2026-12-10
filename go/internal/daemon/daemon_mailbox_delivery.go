@@ -32,15 +32,39 @@ const workerSweep time.Duration = 5 * time.Second
 // mailboxReconcileWake coalesces durable and memory-owned report inputs.
 // Its mutex is a leaf: no other lock is taken and no callback runs under it.
 type mailboxReconcileWake struct {
-	mu                             sync.Mutex
-	ch                             chan struct{}
-	startupPending                 bool
-	questions, unchecked           bool
-	parents                        map[string]struct{}
-	retryQuestions, retryUnchecked bool
-	retryParents                   map[string]struct{}
-	recheckAt                      time.Time
-	hasRecheck                     bool
+	mu                   sync.Mutex
+	ch                   chan struct{}
+	questions, unchecked bool
+	parents              map[string]struct{}
+	startupAt            time.Time
+	retryQuestionsAt     time.Time
+	retryUncheckedAt     time.Time
+	retryParents         map[string]time.Time
+}
+
+func normalizeDeadline(at time.Time) time.Time {
+	if at.IsZero() {
+		return time.Unix(0, 1)
+	}
+	return at
+}
+
+func earlierDeadline(current, candidate time.Time) time.Time {
+	if candidate.IsZero() {
+		return current
+	}
+	if current.IsZero() || candidate.Before(current) {
+		return candidate
+	}
+	return current
+}
+
+func (w *mailboxReconcileWake) nextDeadlineLocked() (time.Time, bool) {
+	earliest := earlierDeadline(earlierDeadline(w.startupAt, w.retryQuestionsAt), w.retryUncheckedAt)
+	for _, at := range w.retryParents {
+		earliest = earlierDeadline(earliest, at)
+	}
+	return earliest, !earliest.IsZero()
 }
 
 func (w *mailboxReconcileWake) channelLocked() chan struct{} {
@@ -89,19 +113,25 @@ func (w *mailboxReconcileWake) wakeParents(ids ...string) {
 	w.mu.Unlock()
 }
 func (w *mailboxReconcileWake) scheduleRetryAt(at time.Time, questions, unchecked bool, parents ...string) {
+	at = normalizeDeadline(at)
 	w.mu.Lock()
-	w.retryQuestions = w.retryQuestions || questions
-	w.retryUnchecked = w.retryUnchecked || unchecked
-	if w.retryParents == nil {
-		w.retryParents = make(map[string]struct{})
+	prev, hadPrev := w.nextDeadlineLocked()
+	if questions {
+		w.retryQuestionsAt = earlierDeadline(w.retryQuestionsAt, at)
+	}
+	if unchecked {
+		w.retryUncheckedAt = earlierDeadline(w.retryUncheckedAt, at)
 	}
 	for _, id := range parents {
-		if id != "" {
-			w.retryParents[id] = struct{}{}
+		if id == "" {
+			continue
 		}
+		if w.retryParents == nil {
+			w.retryParents = make(map[string]time.Time)
+		}
+		w.retryParents[id] = earlierDeadline(w.retryParents[id], at)
 	}
-	if !w.hasRecheck || at.Before(w.recheckAt) {
-		w.recheckAt, w.hasRecheck = at, true
+	if next, hasNext := w.nextDeadlineLocked(); hasNext && (!hadPrev || next.Before(prev)) {
 		w.signalLocked()
 	}
 	w.mu.Unlock()
@@ -110,11 +140,11 @@ func (w *mailboxReconcileWake) scheduleRetry(after time.Duration, questions, unc
 	w.scheduleRetryAt(time.Now().Add(after), questions, unchecked, parents...)
 }
 func (w *mailboxReconcileWake) scheduleStartupRetry(after time.Duration) {
-	at := time.Now().Add(after)
+	at := normalizeDeadline(time.Now().Add(after))
 	w.mu.Lock()
-	w.startupPending = true
-	if !w.hasRecheck || at.Before(w.recheckAt) {
-		w.recheckAt, w.hasRecheck = at, true
+	prev, hadPrev := w.nextDeadlineLocked()
+	w.startupAt = earlierDeadline(w.startupAt, at)
+	if next, hasNext := w.nextDeadlineLocked(); hasNext && (!hadPrev || next.Before(prev)) {
 		w.signalLocked()
 	}
 	w.mu.Unlock()
@@ -122,23 +152,40 @@ func (w *mailboxReconcileWake) scheduleStartupRetry(after time.Duration) {
 func (w *mailboxReconcileWake) nextDeadline() (time.Time, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.recheckAt, w.hasRecheck
+	return w.nextDeadlineLocked()
 }
 func (w *mailboxReconcileWake) drain(now time.Time) (bool, bool, []string, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	startup := false
-	if w.hasRecheck && !now.Before(w.recheckAt) {
-		startup, w.startupPending = w.startupPending, false
-		w.questions = w.questions || w.retryQuestions
-		w.unchecked = w.unchecked || w.retryUnchecked
-		if w.parents == nil {
-			w.parents = make(map[string]struct{})
-		}
-		for id := range w.retryParents {
+	startup := !w.startupAt.IsZero() && !now.Before(w.startupAt)
+	if startup {
+		w.startupAt = time.Time{}
+	}
+	if !w.retryQuestionsAt.IsZero() && !now.Before(w.retryQuestionsAt) {
+		w.questions = true
+	}
+	if w.questions {
+		w.retryQuestionsAt = time.Time{}
+	}
+	if !w.retryUncheckedAt.IsZero() && !now.Before(w.retryUncheckedAt) {
+		w.unchecked = true
+	}
+	if w.unchecked {
+		w.retryUncheckedAt = time.Time{}
+	}
+	for id, at := range w.retryParents {
+		if !now.Before(at) {
+			if w.parents == nil {
+				w.parents = make(map[string]struct{})
+			}
 			w.parents[id] = struct{}{}
+			delete(w.retryParents, id)
 		}
-		w.retryQuestions, w.retryUnchecked, w.hasRecheck = false, false, false
+	}
+	for id := range w.parents {
+		delete(w.retryParents, id)
+	}
+	if len(w.retryParents) == 0 {
 		w.retryParents = nil
 	}
 	questions, unchecked := w.questions, w.unchecked
@@ -150,21 +197,25 @@ func (w *mailboxReconcileWake) drain(now time.Time) (bool, bool, []string, bool)
 	return questions, unchecked, parents, startup
 }
 
+func (r *RuntimeState) wakeMailboxSessionLocked(owner *runtimeStateOwner, id string) {
+	var result []string
+	if _, ok := owner.indexes.reportParents.Get(id); ok {
+		result = append(result, id)
+	}
+	if relation := owner.controller().State.Subagents.GetShared(id); relation != nil {
+		result = append(result, relation.ParentSessionID)
+	}
+	r.mailboxWake.wakeParents(result...)
+}
+
 func (r *RuntimeState) wakeMailboxChildParent(id string) {
 	if r == nil || r.ownerField == nil {
 		return
 	}
-	parents := withOwner(r, func(owner *runtimeStateOwner) []string {
-		var result []string
-		if _, ok := owner.indexes.reportParents.Get(id); ok {
-			result = append(result, id)
-		}
-		if relation := owner.controller().State.Subagents.GetShared(id); relation != nil {
-			result = append(result, relation.ParentSessionID)
-		}
-		return result
+	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+		r.wakeMailboxSessionLocked(owner, id)
+		return struct{}{}
 	})
-	r.mailboxWake.wakeParents(parents...)
 }
 
 func (r *RuntimeState) ScheduleMailboxRecheck(at time.Time, parent string) {

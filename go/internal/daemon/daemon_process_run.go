@@ -549,6 +549,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	if !state.reviewerRuntime.Set(state) {
 		panic("reviewer runtime installed once")
 	}
+	state.mailboxWake.wakeUnchecked()
 	// Fires once the startup start of Apple's container service has finished,
 	// however it ended, so the image refresher's first look sees the service
 	// as startup left it instead of mid-start.

@@ -934,9 +934,6 @@ func RecordSubagentPrompt(childSessionID string, ordinal uint64) error {
 	_, err := submitDatabaseWrite("record_subagent_prompt", func(*Connection) (unitResult, error) {
 		return unitResult{}, recordSubagentPromptTo(DatabasePath(), childSessionID, ordinal)
 	})
-	if err == nil {
-		NotifyReportTargetChanged(childSessionID)
-	}
 	return err
 }
 
@@ -968,6 +965,8 @@ func RecordSubagentHandback(childSessionID string, handback *core.SubagentHandba
 	recorded, err := submitDatabaseWrite("record_subagent_handback", func(*Connection) (bool, error) {
 		return recordSubagentHandbackTo(DatabasePath(), childSessionID, &handbackCopy)
 	})
+	// Non-latest per-turn handbacks write only subagent_turn_handbacks, which
+	// CommittedState.SubagentReports does not mirror.
 	if err == nil && recorded {
 		NotifyReportTargetChanged(childSessionID)
 	}
@@ -1209,9 +1208,6 @@ func RecordHandbackReminder(childSessionID string, reminder *core.HandbackRemind
 			childSessionID, reminderCopy.CommandID, reminderCopy.ForCommandID, reminderCopy.SentAtMs)
 		return unitResult{}, err
 	})
-	if err == nil {
-		NotifyReportTargetChanged(childSessionID)
-	}
 	return err
 }
 
@@ -1231,9 +1227,6 @@ func RecordHandbackReminderFailed(childSessionID string, forCommandID string) er
 			childSessionID, forCommandID)
 		return unitResult{}, err
 	})
-	if err == nil {
-		NotifyReportTargetChanged(childSessionID)
-	}
 	return err
 }
 

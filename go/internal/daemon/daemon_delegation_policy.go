@@ -825,7 +825,6 @@ func (p *policy) Tick() {
 			defer p.rejected.Unlock()
 			return logins.Conclude(&result, profilePointer)
 		}()
-		p.state.mailboxWake.wakeUnchecked()
 		notice, noticed := withOwner2(p.state, func(owner *runtimeStateOwner) (CredentialNotice, bool) {
 			return p.notices.LeveledNotice(&result, &owner.controller().State, verdict)
 		})
