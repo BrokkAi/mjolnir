@@ -14,6 +14,28 @@
         ]
       }
     },
+    "launch availability": {
+      "ready": {
+        "in": [
+          "web/src/features/new-session/NewSessionView.tsx"
+        ]
+      },
+      "stale": {
+        "in": [
+          "web/src/features/new-session/NewSessionView.tsx"
+        ]
+      },
+      "unavailable": {
+        "in": [
+          "web/src/features/new-session/NewSessionView.tsx"
+        ]
+      },
+      "unknown": {
+        "in": [
+          "web/src/features/new-session/NewSessionView.tsx"
+        ]
+      }
+    },
     "navigation": {
       "Primary": {
         "in": [
@@ -28,15 +50,31 @@
         ]
       }
     },
+    "push URLs": {
+      "none": {
+        "in": [
+          "web/src/features/new-session/NewSessionView.tsx"
+        ]
+      }
+    },
+    "recent bundle": {
+      "Recent": {
+        "in": [
+          "web/src/features/new-session/NewSessionView.tsx"
+        ]
+      }
+    },
     "sub-agent policy": {
       "Native": {
         "in": [
-          "web/src/features/move/MoveView.tsx"
+          "web/src/features/move/MoveView.tsx",
+          "web/src/features/new-session/NewSessionView.tsx"
         ]
       },
       "None": {
         "in": [
-          "web/src/features/move/MoveView.tsx"
+          "web/src/features/move/MoveView.tsx",
+          "web/src/features/new-session/NewSessionView.tsx"
         ]
       }
     },
@@ -67,9 +105,16 @@
     },
     "%d CPU and %s GiB RAM": {
       "in": [
-        "web/src/features/move/MoveView.tsx"
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
       ],
       "other": "%d CPUs and %s GiB RAM"
+    },
+    "%d account": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ],
+      "other": "%d accounts"
     },
     "%d keep-dir entry (%s)": {
       "in": [
@@ -88,6 +133,12 @@
         "web/src/features/move/MoveView.tsx"
       ],
       "other": "%d nested repositories"
+    },
+    "%d of %d bundle": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ],
+      "other": "%d of %d bundles"
     },
     "%d queued command": {
       "in": [
@@ -209,9 +260,39 @@
         "web/src/features/conversation/CommandPalette.tsx"
       ]
     },
+    "%s suggestions": {
+      "in": [
+        "web/src/features/new-session/PathInput.tsx"
+      ]
+    },
+    "%s via %s": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "%s · folder": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "%s · repository": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "%s: %s tracks missing remote %s. Set its tracking remote to %s.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "%s: conflict resolution is discarded.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "%s: fetch %s · %s · push %s": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "%ss": {
@@ -219,9 +300,39 @@
         "web/src/features/conversation/format.ts"
       ]
     },
+    "+ Create bundle from repository": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "1 · Target": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "2 · Project": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "3 · Account": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "4 · Preflight and launch": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "A container upgrade is in progress.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "A managed checkout is only offered for a directory target where the daemon supports it.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "A turn was running when this check ran. Select \"Interrupt active work\" below to stop active work, or leave it unchecked to suspend only if idle.": {
@@ -231,12 +342,34 @@
     },
     "Access": {
       "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
+        "web/src/features/new-session/MountsEditor.tsx"
+      ]
+    },
+    "Acknowledge every repository with uncommitted changes.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Add machine…": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Add mount": {
       "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
+        "web/src/features/new-session/MountsEditor.tsx"
+      ]
+    },
+    "Additional mounts": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Advanced options": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "After the destination is provisioned": {
@@ -247,6 +380,11 @@
     "Apply queued": {
       "in": [
         "web/src/features/conversation/turnControls.ts"
+      ]
+    },
+    "At (commit)": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Attach file": {
@@ -265,9 +403,39 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Attached host directories are available for this target.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Attachments": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Auto (%s)": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Auto (%s) · Resolving…": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Auto (%s) → %s": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Auto (Primary)": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Availability is the daemon's last check.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Back": {
@@ -280,20 +448,33 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "Branch": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Browse folder": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "CPU cores": {
       "in": [
-        "web/src/features/move/MoveView.tsx"
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "CPU exceeds the %d CPU on this host.": {
       "in": [
-        "web/src/features/move/MoveView.tsx"
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
       ],
       "other": "CPU exceeds the %d CPUs on this host."
     },
     "CPU must be a whole number of at least %d.": {
       "in": [
-        "web/src/features/move/MoveView.tsx"
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "CPUs": {
@@ -391,9 +572,39 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Checking this project…": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Choose a destination profile and target.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Choose a project directory to run the preflight.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Choose a project to run the preflight.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Choose a recent project…": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Choose a saved project or create a bundle from a repository.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Choose where the session runs.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Close": {
@@ -407,9 +618,19 @@
         "web/src/features/lifecycle/ModalFrame.tsx"
       ]
     },
+    "Collapse %s accounts": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Commands": {
       "in": [
         "web/src/features/conversation/CommandPalette.tsx"
+      ]
+    },
+    "Configure orchestrator models in mj's TUI Settings → Sub-agents.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Confirm move": {
@@ -478,6 +699,11 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "Container size is committed on the host before the session starts.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Container upgrade cancellation requested.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
@@ -499,6 +725,11 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "Copy-on-write": {
+      "in": [
+        "web/src/features/new-session/MountsEditor.tsx"
+      ]
+    },
     "Could not load Mjolnir: %s": {
       "in": [
         "web/src/App.tsx"
@@ -507,6 +738,11 @@
     "Could not load prompt history: %s": {
       "in": [
         "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
+    "Could not load provider groups: %s": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Could not load the translation: %s": {
@@ -519,6 +755,11 @@
         "web/src/features/lifecycle/SessionActionModal.tsx"
       ]
     },
+    "Could not select an account: %s": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Could not start recording: %s": {
       "in": [
         "web/src/features/conversation/dictation.ts"
@@ -529,15 +770,41 @@
         "web/src/features/conversation/dictation.ts"
       ]
     },
+    "Create an isolated managed checkout": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Create bundle": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Delegation": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Delete bundle %s": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Delivery may already have occurred; retrying can deliver it twice.": {
       "in": [
         "web/src/features/conversation/SteeringNotice.tsx"
       ]
     },
+    "Derived from the project": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Destination": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
-        "web/src/features/move/MoveView.tsx"
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/MountsEditor.tsx"
       ]
     },
     "Destination checks": {
@@ -556,6 +823,11 @@
         "web/src/features/lifecycle/SessionActionModal.tsx"
       ]
     },
+    "Detect runtimes…": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Dictate": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -564,6 +836,11 @@
     "Dictation is unavailable: %s.": {
       "in": [
         "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "Diff base": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Direct pull from the source": {
@@ -586,6 +863,11 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "Disabled": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Discard all untracked and suspend": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
@@ -604,6 +886,11 @@
     "Discard workspace Git changes and save the conversation history only. Resuming starts from a fresh checkout.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Discover projects": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Dismiss": {
@@ -639,7 +926,23 @@
     },
     "Enable the oracle tool": {
       "in": [
-        "web/src/features/move/MoveView.tsx"
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Enabled": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Enter a Git URL, GitHub owner/repository, or a checkout path.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Enter a folder to browse.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Enter both CPUs and memory, or leave both empty for the target default.": {
@@ -659,7 +962,8 @@
     },
     "Every attached directory needs a host path and a destination.": {
       "in": [
-        "web/src/features/move/MoveView.tsx"
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/MountsEditor.tsx"
       ]
     },
     "Every attached directory needs a source and a destination.": {
@@ -729,9 +1033,24 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Expand %s accounts": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Files": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Filter bundles or repositories…": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Finish the project and resource choices above.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Fix: %s": {
@@ -739,14 +1058,39 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Folder path": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "From %s / %s to %s / %s.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Git start point": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Git tracking needs repair before this project can launch.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "History": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Host capacity is not available; the daemon still enforces its provisioning limits.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Host directory": {
+      "in": [
+        "web/src/features/new-session/MountsEditor.tsx"
       ]
     },
     "Host limit: %d CPU and %s RAM per container.": {
@@ -757,7 +1101,18 @@
     },
     "Host: %s · left: %s.": {
       "in": [
-        "web/src/features/move/MoveView.tsx"
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Host: %s. RAM left is unavailable until the capacity probe answers.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "I understand %s has uncommitted changes": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "I understand all untracked files, nested repositories, stashes and keep files across this session (all repositories and linked worktrees), including unreadable or newly changed files, will be discarded.": {
@@ -810,6 +1165,11 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Inherit configuration": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Interrupt": {
       "in": [
         "web/src/features/conversation/Composer.tsx",
@@ -842,6 +1202,11 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Keep only commits reachable from At and Diff base": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Keep queued": {
       "in": [
         "web/src/features/conversation/SteeringNotice.tsx"
@@ -852,9 +1217,19 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Launch": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Live sub-agents are stopped before the source closes. The session is told which when it resumes.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Load-balanced across configured primary models.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Loading": {
@@ -866,6 +1241,16 @@
     "Loading Mjolnir…": {
       "in": [
         "web/src/App.tsx"
+      ]
+    },
+    "Loading delegation choices…": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Loading launch options": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Loading session details…": {
@@ -891,23 +1276,27 @@
     "Memory (GiB)": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
-        "web/src/features/move/MoveView.tsx"
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Memory exceeds the %s GiB on this host.": {
       "in": [
-        "web/src/features/move/MoveView.tsx"
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Memory must be a positive number of GiB.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
-        "web/src/features/move/MoveView.tsx"
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Memory must be at least %s GiB.": {
       "in": [
-        "web/src/features/move/MoveView.tsx"
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Message": {
@@ -923,6 +1312,11 @@
     "Microphone access was refused. Allow it for this app in your system or browser settings, then try again.": {
       "in": [
         "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "Mjolnir cannot compute the RAM left on this host because a live container has no recorded size.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Mjolnir is upgrading. Your requests will go through when it is back.": {
@@ -945,6 +1339,16 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "More entries exist; keep typing to narrow them.": {
+      "in": [
+        "web/src/features/new-session/PathInput.tsx"
+      ]
+    },
+    "More entries exist; narrow the folder path.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Mount %d access": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
@@ -958,6 +1362,21 @@
     "Mount %d source": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Mount access %d": {
+      "in": [
+        "web/src/features/new-session/MountsEditor.tsx"
+      ]
+    },
+    "Mount destination %d": {
+      "in": [
+        "web/src/features/new-session/MountsEditor.tsx"
+      ]
+    },
+    "Mount source %d": {
+      "in": [
+        "web/src/features/new-session/MountsEditor.tsx"
       ]
     },
     "Move session": {
@@ -993,14 +1412,30 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Network sources": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "New session": {
       "in": [
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "No GitHub events": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "No additional directories are attached.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "No bundles found.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "No compatible targets": {
@@ -1028,14 +1463,29 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "No project memory": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "No prompts found.": {
       "in": [
         "web/src/features/conversation/PromptHistoryModal.tsx"
       ]
     },
+    "No provider returned for %s.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "No recovery copy is saved; only the session history can be resumed.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "No targets configured": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "No workspaces are available.": {
@@ -1048,6 +1498,11 @@
         "web/src/components/shell/ToastContainer.tsx"
       ]
     },
+    "Off": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Offline. Showing the last state received.": {
       "in": [
         "web/src/components/shell/UpgradeBanner.tsx"
@@ -1056,6 +1511,11 @@
     "Older prompts are not shown.": {
       "in": [
         "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
+    "One per line: owner/repo, https://…, or /path/to/checkout": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Open menu": {
@@ -1068,14 +1528,31 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Oracle": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Oracle effort": {
       "in": [
-        "web/src/features/move/MoveView.tsx"
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Oracle model": {
       "in": [
-        "web/src/features/move/MoveView.tsx"
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Oracle preference": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Orchestrators": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Permanently remove this session, its environment, and its recovery archive. Work held only in the environment will be lost. This also destroys its sub-agents.": {
@@ -1088,9 +1565,19 @@
         "web/src/features/conversation/PromptHistoryModal.tsx"
       ]
     },
+    "Pick where the work runs and what it starts from. Nothing launches until you confirm.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Plan mode": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Preflight passed. This project is ready to launch.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Preparation": {
@@ -1132,17 +1619,29 @@
     },
     "Profile": {
       "in": [
-        "web/src/features/move/MoveView.tsx"
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Profile default": {
       "in": [
-        "web/src/features/move/MoveView.tsx"
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Project": {
       "in": [
         "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
+    "Project bundles": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Project directory": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Prompt history": {
@@ -1176,9 +1675,24 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "Read-only": {
+      "in": [
+        "web/src/features/new-session/MountsEditor.tsx"
+      ]
+    },
+    "Read-write": {
+      "in": [
+        "web/src/features/new-session/MountsEditor.tsx"
+      ]
+    },
     "Read/write": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Recent directories": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Reconnecting…": {
@@ -1196,6 +1710,11 @@
         "web/src/components/shell/RouteOutlet.tsx"
       ]
     },
+    "Remember this size for this host": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Remove %s": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -1203,7 +1722,8 @@
     },
     "Remove mount %d": {
       "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
+        "web/src/features/new-session/MountsEditor.tsx"
       ]
     },
     "Remove queued prompt": {
@@ -1227,9 +1747,29 @@
         "web/src/features/lifecycle/SessionActionModal.tsx"
       ]
     },
+    "Repair Git tracking before launching.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Repair tracking and recheck": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Repository source": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Resource sizing": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Resources": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Resume": {
@@ -1247,9 +1787,39 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Retry": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Retry check": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Retry project catalog": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Retry queued prompt": {
       "in": [
         "web/src/features/conversation/SteeringNotice.tsx"
+      ]
+    },
+    "Review and opt-outs": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Review mode": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Review on push": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Reviewers": {
@@ -1272,14 +1842,29 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Save as a project in the catalog": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Save container settings": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "Search bundles": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Search prompts": {
       "in": [
         "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
+    "Selected bundle": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Send": {
@@ -1296,6 +1881,11 @@
     "Session destroyed.": {
       "in": [
         "web/src/features/lifecycle/DestroyDialog.tsx"
+      ]
+    },
+    "Session launch requested.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Session moved to another workspace.": {
@@ -1316,6 +1906,11 @@
     "Session suspension requested.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Session title": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Sessions": {
@@ -1394,6 +1989,11 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Start with notifications ignored": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Starting dictation…": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -1424,9 +2024,20 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Straightforward effort": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Straightforward model": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Sub-agent policy": {
       "in": [
-        "web/src/features/move/MoveView.tsx"
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Sub-agents": {
@@ -1437,6 +2048,16 @@
     "Sub-agents not handed back": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Subtle effort": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Subtle model": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Suspend preflight": {
@@ -1468,7 +2089,8 @@
     },
     "Target": {
       "in": [
-        "web/src/features/move/MoveView.tsx"
+        "web/src/features/move/MoveView.tsx",
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Target image %s": {
@@ -1480,6 +2102,11 @@
       "in": [
         "web/src/components/shell/NavContent.tsx",
         "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "The daemon can isolate this directory into a session-owned checkout.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "The daemon decides the route when the move starts": {
@@ -1500,6 +2127,11 @@
     "The destination's default sizing was applied because no size was chosen.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "The directory must exist on the selected target's host.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "The existing checkpoint is deleted with the session, so it cannot be used to resume.": {
@@ -1537,6 +2169,11 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "The target does not advertise an oracle; the choice is left to the profile.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "The target image is not cached yet.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
@@ -1547,9 +2184,24 @@
         "web/src/components/shell/NavContent.tsx"
       ]
     },
+    "These repositories have local changes. Acknowledge each to launch anyway; uncommitted work stays in the existing checkout.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "This asks for more RAM than the %s GiB left on the host; it can still start.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "This daemon is too old for dictation. Update Mjolnir on its machine.": {
       "in": [
         "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "This host has %s GiB of RAM left; choose less.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "This screen could not load.": {
@@ -1603,6 +2255,11 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "This target runs directly in a directory on its host.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Transcribing…": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -1623,14 +2280,29 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "Uncommitted changes found": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Unconfirmed": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "Unpublished commits and uncommitted local changes are excluded from the isolated workspace; only commits reachable from the published remote are used.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Untracked stashes": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Up": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Upgrade container": {
@@ -1649,9 +2321,24 @@
         "web/src/components/shell/routeMeta.ts"
       ]
     },
+    "Use saved choice (%s)": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Use the destination's default resource sizing": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Use the launch default": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Use the selected provider's default": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Wait for every attachment to finish uploading.": {
@@ -1662,6 +2349,11 @@
     "When the workspace can be retained, applying changed settings requires replacing the container. Otherwise the settings apply the next time a new environment is created.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Withhold GitHub credentials": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Workspace": {
