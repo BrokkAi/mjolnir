@@ -85,6 +85,10 @@ You can observe the improvement both by opening the web viewer against a large s
   Rationale: Closes all four Round-5 review findings without leaking stopped snapshots into browser state or bloating `detailEpochs` for untracked sessions.
   Date/Author: 2026-12-10 / Parent orchestrator (Round 5 review)
 
+- Decision: Make the server the sole search filter owner for `suspended.rows` in `desktop/src/app/Sidebar.tsx` (passing `serverMatched` IDs into `buildGroups` for both display and `visibleSessionIds`, with synchronous query-key gating in `useViewerSessionsPage.ts`), and add `CachedTranscript.historyEpoch` in `web/src/stores/useTranscriptStore.ts` incremented on every live↔history mode switch so in-flight `loadEarlierHistory` responses/errors from before a mode change are discarded.
+  Rationale: Selected by the user on the Round-6 review check-in (`dec_cdbe6e72cb0f1458e2bc93439397ac98`). Eliminates dual-predicate search filtering in desktop sidebar and mode-switch pagination cursor corruption in `useTranscriptStore`.
+  Date/Author: 2026-12-10 / User decision + Parent orchestrator (Round 6 check-in)
+
 ## Outcomes & Retrospective
 
 All implementation milestones and Round 1–4 review refinements are complete and validated against Go tests (`store`, `server`, `daemon`), full web checks (`l10n`, `typecheck`, 34 Vitest files / 358 tests, production Vite bundle rebuild into `go/internal/server/data/web/dist`), and desktop `node:test` suites (10/10 passing; note `desktop/node_modules` could not install offline due to uncached `webcrypto-core-1.9.2`).

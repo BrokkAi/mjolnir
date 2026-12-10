@@ -14,6 +14,7 @@ import { AttentionGlyph, TargetIcon } from './ui';
 import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
 
 let suspendedRows: SessionRow[] = [];
+let suspendedRowsFilter = '';
 
 interface Group {
   key: string;
@@ -31,10 +32,11 @@ const ATTENTION_GROUPS: { key: string; label: () => string; match: (row: Session
   { key: 'suspended', label: () => tc('session group', 'Suspended'), match: (row, r) => r >= 5 && row.lifecycle === 'suspended' },
 ];
 
-function buildGroups(tree: Tree, groupBy: GroupBy, filter: string, meta: SnapshotMetadata | null): Group[] {
+function buildGroups(tree: Tree, groupBy: GroupBy, filter: string, meta: SnapshotMetadata | null, serverMatched: ReadonlySet<string>): Group[] {
   const needle = filter.trim().toLowerCase();
   const matches = (row: SessionRow): boolean =>
     !needle ||
+    serverMatched.has(row.id) ||
     [row.title, projectOf(row), snippet(row), row.target_id].some(text => text.toLowerCase().includes(needle)) ||
     tree.childrenOf(row.id).some(matches);
   const roots = tree.roots
@@ -81,13 +83,15 @@ function isGroupFolded(collapsed: Record<string, boolean>, key: string): boolean
 export function visibleSessionIds(): string[] {
   const { sessionsById, meta } = useSessionStore.getState();
   const { groupBy, filter, collapsed } = useDesktop.getState();
-  const tree = buildTree({ ...Object.fromEntries(suspendedRows.map(row => [row.id, row])), ...sessionsById });
+  const matchedSuspended = suspendedRowsFilter === filter.trim() ? suspendedRows : [];
+  const tree = buildTree({ ...Object.fromEntries(matchedSuspended.map(row => [row.id, row])), ...sessionsById });
   const ids: string[] = [];
   const walk = (row: SessionRow) => {
     ids.push(row.id);
     if (!isFolded(tree, collapsed, row)) tree.childrenOf(row.id).forEach(walk);
   };
-  for (const group of buildGroups(tree, groupBy, filter, meta)) {
+  const serverMatched = new Set(matchedSuspended.map(row => row.id));
+  for (const group of buildGroups(tree, groupBy, filter, meta, serverMatched)) {
     if (!isGroupFolded(collapsed, group.key) || (group.key === 'suspended' && filter.trim())) group.rows.forEach(walk);
   }
   return ids;
@@ -232,16 +236,18 @@ export function Sidebar({ onConnections }: { onConnections: () => void }) {
   const width = useDesktop(state => state.sidebarWidth);
   const suspended = useViewerSessionsPage({ scope: 'suspended', q: filter.trim() || undefined }, { enabled: !isGroupFolded(collapsed, 'suspended') || Boolean(filter.trim()) });
   suspendedRows = suspended.rows;
+  suspendedRowsFilter = filter.trim();
   const { set, setCollapsed } = useDesktop.getState();
   const now = useNow(30_000);
+  const serverMatched = useMemo(() => new Set(suspended.rows.map(row => row.id)), [suspended.rows]);
   const tree = useMemo(() => buildTree({ ...Object.fromEntries(suspended.rows.map(row => [row.id, row])), ...rows }), [rows, suspended.rows]);
   const groups = useMemo(
     () => {
-      const groups = buildGroups(tree, groupBy, filter, meta).filter(group => group.rows.length > 0);
+      const groups = buildGroups(tree, groupBy, filter, meta, serverMatched).filter(group => group.rows.length > 0);
       if (!groups.some(group => group.key === 'suspended')) groups.push({ key: 'suspended', label: tc('session group', 'Suspended'), rows: [] });
       return groups;
     },
-    [tree, groupBy, filter, meta],
+    [tree, groupBy, filter, meta, serverMatched],
   );
   const total = Object.keys(rows).length;
 

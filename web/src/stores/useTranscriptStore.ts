@@ -49,6 +49,8 @@ export interface CachedTranscript {
   /** Where the next older page starts; `null` until the first page is read. */
   historyCursor: TranscriptCursor | null;
   hasMoreHistory: boolean;
+  /** Incremented whenever the stored-history window resets across a mode change. */
+  historyEpoch: number;
   hasLoaded: boolean;
   /** True once `olderItems` holds the session's stored history rather than a live window. */
   historyLoaded: boolean;
@@ -76,6 +78,7 @@ export function emptyTranscript(id: string): CachedTranscript {
     olderItems: [],
     historyCursor: null,
     hasMoreHistory: true,
+    historyEpoch: 0,
     hasLoaded: false,
     historyLoaded: false,
     loading: false,
@@ -114,6 +117,8 @@ export function applyTranscriptResponse(
     olderItems: cached.historyLoaded ? [] : cached.olderItems,
     historyCursor: cached.historyLoaded ? null : cached.historyCursor,
     hasMoreHistory: cached.historyLoaded ? true : cached.hasMoreHistory,
+    historyEpoch: cached.historyLoaded ? cached.historyEpoch + 1 : cached.historyEpoch,
+    loadingOlder: cached.historyLoaded ? false : cached.loadingOlder,
     hasLoaded: true,
     historyLoaded: false,
     loading: false,
@@ -222,6 +227,8 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
         windowStartSeq: 0,
         historyCursor: page.before,
         hasMoreHistory: page.before !== null,
+        historyEpoch: current.historyEpoch + 1,
+        loadingOlder: false,
         hasLoaded: true,
         historyLoaded: true,
         loading: false,
@@ -338,6 +345,7 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
       const cached = get().entries[id];
       if (!cached || cached.loadingOlder || !cached.hasMoreHistory) return;
       const epoch = epochOf(id);
+      const historyEpoch = cached.historyEpoch;
       const oldest = oldestLivePosition(cached);
       const before = cached.historyCursor ?? (oldest === null ? null : { position: oldest, stable_id: '' });
       patch(id, { loadingOlder: true, error: null });
@@ -348,6 +356,7 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
         );
         if (epochOf(id) !== epoch) return;
         patch(id, current => {
+          if (current.historyEpoch !== historyEpoch) return current;
           const known = new Set(current.olderItems.map(item => item.stable_id));
           const olderItems = [...current.olderItems, ...page.items.filter(item => !known.has(item.stable_id))].sort(
             (a, b) => a.position - b.position || a.stable_id.localeCompare(b.stable_id),
@@ -362,7 +371,11 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
         });
       } catch (error) {
         if (epochOf(id) !== epoch) return;
-        patch(id, { loadingOlder: false, error: error instanceof Error ? error.message : String(error) });
+        patch(id, current =>
+          current.historyEpoch !== historyEpoch
+            ? current
+            : { ...current, loadingOlder: false, error: error instanceof Error ? error.message : String(error) },
+        );
       }
     },
 

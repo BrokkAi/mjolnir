@@ -17,10 +17,11 @@ export interface ViewerSessionsPageState {
 }
 
 type PageData = Omit<ViewerSessionsPageState, 'loadMore' | 'retry' | 'refresh'> & {
+  queryKey: string;
   nextCursor?: string;
   failedCursor?: string;
 };
-const emptyPage = (): PageData => ({ rows: [], total: 0, loading: false, error: '', hasMore: false });
+const emptyPage = (queryKey = ''): PageData => ({ queryKey, rows: [], total: 0, loading: false, error: '', hasMore: false });
 
 export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, options?: { enabled?: boolean; limit?: number }): ViewerSessionsPageState {
   const scopeEpoch = useSessionStore(state => {
@@ -39,7 +40,7 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
   const params = useMemo(() => scope ? { scope, workspace_id: workspaceId, parent_id: parentId, child_kind: childKind, q, limit } : null,
     [scope, workspaceId, parentId, childKind, q, limit]);
   const key = JSON.stringify([enabled, scope, workspaceId, parentId, childKind, q, limit]);
-  const [page, setPage] = useState<PageData>(emptyPage);
+  const [page, setPage] = useState<PageData>(() => emptyPage(key));
   const pageRef = useRef(page);
   pageRef.current = page;
   const generation = useRef(0);
@@ -53,7 +54,7 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
   const fetchPage = useCallback((cursor: string | undefined, request: AbortController, currentGeneration: number, replay = false) => {
     if (!params) return;
     active.current = true;
-    setPage(previous => ({ ...previous, loading: true, error: '' }));
+    setPage(previous => ({ ...(previous.queryKey === key ? previous : emptyPage(key)), loading: true, error: '' }));
     const run = async () => {
       let next = cursor;
       let result;
@@ -77,17 +78,17 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
           seen.add(row.id);
           return true;
         });
-        return { rows, total: result.total, loading: false, error: '', hasMore: result.has_more, nextCursor: result.next_cursor };
+        return { queryKey: key, rows, total: result.total, loading: false, error: '', hasMore: result.has_more, nextCursor: result.next_cursor };
       });
     };
     void run().catch(error => {
       if (request.signal.aborted || generation.current !== currentGeneration) return;
       failedReplay.current = replay;
-      setPage(previous => ({ ...previous, loading: false, error: describeError(error), failedCursor: cursor }));
+      setPage(previous => ({ ...(previous.queryKey === key ? previous : emptyPage(key)), loading: false, error: describeError(error), failedCursor: cursor }));
     }).finally(() => {
       if (!request.signal.aborted && generation.current === currentGeneration) active.current = false;
     });
-  }, [params]);
+  }, [key, params]);
 
   useEffect(() => {
     controller.current?.abort();
@@ -99,13 +100,13 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
       pagesLoaded.current = 1;
       failedReplay.current = false;
       controller.current = null;
-      setPage(emptyPage());
+      setPage(emptyPage(key));
       return;
     }
     if (changed) {
       pagesLoaded.current = 1;
       failedReplay.current = false;
-      setPage(emptyPage());
+      setPage(emptyPage(key));
     }
     const request = new AbortController();
     controller.current = request;
@@ -116,14 +117,15 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
   const loadMore = useCallback(() => {
     const request = controller.current;
     const current = pageRef.current;
-    if (!request || request.signal.aborted || active.current || current.loading || !current.nextCursor) return;
+    if (!request || request.signal.aborted || active.current || current.loading || current.queryKey !== key || !current.nextCursor) return;
     fetchPage(current.nextCursor, request, generation.current);
-  }, [fetchPage]);
+  }, [fetchPage, key]);
   const retry = useCallback(() => {
     const request = controller.current;
     if (!request || request.signal.aborted || active.current || pageRef.current.loading) return;
     fetchPage(pageRef.current.failedCursor, request, generation.current, failedReplay.current);
   }, [fetchPage]);
   const refresh = useCallback(() => setRefreshEpoch(value => value + 1), []);
-  return { rows: page.rows, total: page.total, loading: page.loading, error: page.error, hasMore: page.hasMore, loadMore, retry, refresh };
+  const visible = page.queryKey === key ? page : emptyPage(key);
+  return { rows: visible.rows, total: visible.total, loading: visible.loading, error: visible.error, hasMore: visible.hasMore, loadMore, retry, refresh };
 }

@@ -23,6 +23,8 @@ it('ignores superseded results and clears state when disabled', async () => {
   await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['fresh']));
   await act(async () => pending[0](jsonResponse({ sessions: [liveRow('stale')], total: 1, has_more: false })));
   expect(result.current.rows.map(row => row.id)).toEqual(['fresh']);
+  rerender({ workspace: 'b' });
+  expect(result.current.rows).toEqual([]);
   rerender({ workspace: null });
   await waitFor(() => expect(result.current.rows).toEqual([]));
   expect(result.current).toMatchObject({ total: 0, loading: false, error: '', hasMore: false });

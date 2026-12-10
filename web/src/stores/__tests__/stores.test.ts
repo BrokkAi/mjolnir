@@ -889,6 +889,109 @@ describe('conversation fetch gating', () => {
     expect(cached.hasMoreHistory).toBe(false);
     expect(visibleOlderItems(cached).map(item => item.stable_id)).toEqual(['a']);
   });
+
+  it('discards an in-flight loadEarlierHistory page after a stopped session resumes live', async () => {
+    sessions().applySnapshot(
+      snapshot(
+        [
+          {
+            ...liveRow('c1'),
+            lifecycle: 'suspended',
+            capabilities: { ...liveRow('c1').capabilities, open: false, read_history: true },
+          },
+        ],
+        { sequence: 1 },
+      ),
+    );
+    let releaseEarlier!: (response: Response) => void;
+    let historyCalls = 0;
+    net = mockFetch({
+      '/api/v1/sessions/c1/history': () => {
+        historyCalls += 1;
+        if (historyCalls === 1) {
+          return jsonResponse({
+            items: [{ stable_id: 'h20', position: 20, role: 'agent', text: 'stopped page' }],
+            before: { position: 20, stable_id: 'h20' },
+            frontier: 21,
+          });
+        }
+        return new Promise<Response>(resolve => {
+          releaseEarlier = resolve;
+        });
+      },
+      '/api/v1/conversations/c1': () =>
+        jsonResponse(transcript({ latest_seq: 30, entries: [entry(30, { stable_id: 'live:30' })] })),
+    });
+    await open('c1');
+    expect(transcripts().entries.c1.historyLoaded).toBe(true);
+    const earlierPromise = transcripts().loadEarlierHistory('c1');
+    expect(transcripts().entries.c1.loadingOlder).toBe(true);
+
+    // Session resumes while loadEarlierHistory is still in flight.
+    sessions().applyFrame(delta(1, 2, { sessions: [['c1', liveRow('c1')]] }));
+    await flush();
+    expect(transcripts().entries.c1.historyLoaded).toBe(false);
+    expect(transcripts().entries.c1.olderItems).toEqual([]);
+    expect(transcripts().entries.c1.historyCursor).toBeNull();
+    expect(transcripts().entries.c1.loadingOlder).toBe(false);
+
+    // The pre-resume page resolves late and must not clobber the live window's cursor.
+    releaseEarlier(
+      jsonResponse({
+        items: [{ stable_id: 'h10', position: 10, role: 'user', text: 'stale older' }],
+        before: { position: 10, stable_id: 'h10' },
+        frontier: 21,
+      }),
+    );
+    await earlierPromise;
+    expect(transcripts().entries.c1.olderItems).toEqual([]);
+    expect(transcripts().entries.c1.historyCursor).toBeNull();
+    expect(transcripts().entries.c1.hasMoreHistory).toBe(true);
+  });
+
+  it('discards an in-flight loadEarlierHistory error after a live session becomes history-only', async () => {
+    await open('s1');
+    let releaseEarlier!: (response: Response) => void;
+    let historyCalls = 0;
+    net = mockFetch({
+      '/api/v1/sessions/s1/history': () => {
+        historyCalls += 1;
+        if (historyCalls === 1) {
+          return new Promise<Response>(resolve => {
+            releaseEarlier = resolve;
+          });
+        }
+        return jsonResponse({
+          items: [{ stable_id: 'final:4', position: 4, role: 'agent', text: 'final history' }],
+          before: null,
+          frontier: 5,
+        });
+      },
+    });
+    const earlierPromise = transcripts().loadEarlierHistory('s1');
+    sessions().applyFrame(
+      delta(1, 2, {
+        sessions: [
+          [
+            's1',
+            {
+              ...liveRow('s1'),
+              lifecycle: 'suspended',
+              capabilities: { ...liveRow('s1').capabilities, open: false, read_history: true },
+            },
+          ],
+        ],
+      }),
+    );
+    await flush();
+    expect(transcripts().entries.s1.historyLoaded).toBe(true);
+    expect(transcripts().entries.s1.olderItems.map(item => item.stable_id)).toEqual(['final:4']);
+
+    releaseEarlier(new Response('stale failure', { status: 500 }));
+    await earlierPromise;
+    expect(transcripts().entries.s1.error).toBeNull();
+    expect(transcripts().entries.s1.olderItems.map(item => item.stable_id)).toEqual(['final:4']);
+  });
 });
 
 describe('hash routing', () => {
