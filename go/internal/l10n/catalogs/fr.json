@@ -104,10 +104,6 @@
       "Next": "Suivant",
       "Previous": "Précédent"
     },
-    "oracle": {
-      "disabled": "désactivé",
-      "enabled": "activé"
-    },
     "pace forecast": {
       "idle": "inactif"
     },
@@ -654,7 +650,6 @@
     "--project-directory PATH (the folder on the target host)": "--project-directory PATH (le dossier sur l'hôte cible)",
     "--repo values must use OWNER/NAME form": "les valeurs de --repo doivent avoir la forme OWNER/NAME",
     "--subagent-model and --subagent-effort are retired; use --subagent-straightforward, --subagent-straightforward-effort, --subagent-subtle, and --subagent-subtle-effort": "--subagent-model et --subagent-effort sont retirées ; utilisez --subagent-straightforward, --subagent-straightforward-effort, --subagent-subtle et --subagent-subtle-effort",
-    "--subagent-oracle cannot be used with --oracle disabled": "--subagent-oracle ne peut pas être utilisé avec --oracle disabled",
     "--subagent-oracle requires a model name": "--subagent-oracle nécessite un nom de modèle",
     "--subagent-oracle-effort requires --subagent-oracle": "--subagent-oracle-effort nécessite --subagent-oracle",
     "--subagent-straightforward-effort requires --subagent-straightforward": "--subagent-straightforward-effort nécessite --subagent-straightforward",
@@ -1791,9 +1786,7 @@
     "Optional. Work needing judgment. Use a smarter model or higher effort than Straightforward.": "Facultatif. Travail qui demande du jugement. Utilisez un modèle plus intelligent ou un effort plus élevé que pour Simple.",
     "Options:": "Options :",
     "Oracle": "Oracle",
-    "Oracle availability for this session": "Disponibilité de l'oracle pour cette session",
     "Oracle effort; requires --subagent-oracle": "Effort de l'oracle ; nécessite --subagent-oracle",
-    "Oracle is not available (no oracle model is configured), so this session starts without it.": "L'oracle n'est pas disponible (aucun modèle d'oracle n'est configuré), cette session démarre donc sans lui.",
     "Oracle model for this session, independent of delegation": "Modèle de l'oracle pour cette session, indépendant de la délégation",
     "Oracles": "Oracles",
     "Orchestrators": "Orchestrateurs",
@@ -1891,8 +1884,7 @@
     "Print this message or the help of the given subcommand(s)": "Afficher ce message ou l'aide de la ou des sous-commandes indiquées",
     "Print version": "Afficher la version",
     "Priority": "Priorité",
-    "Priority (%d)": "Priorité (%d)",
-    "Priority (%d) clearing…": "Priorité (%d) effacement…",
+    "Priority · clearing…": "Priorité · effacement…",
     "Priority: Activity / Decisions": "Priorité : Activité / Décisions",
     "Privacy": "Confidentialité",
     "Private DNS name": "Nom DNS privé",
@@ -3182,7 +3174,6 @@
     "usage: /clear": "usage : /clear",
     "usage: /fast": "usage : /fast",
     "usage: /review [status]": "usage : /review [status]",
-    "use the selected provider's default": "utiliser la valeur par défaut du fournisseur choisi",
     "value": "valeur",
     "values": "valeurs",
     "view": "vue",

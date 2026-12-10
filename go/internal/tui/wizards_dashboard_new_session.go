@@ -464,8 +464,7 @@ func (d *DashboardState) createSessionActionWithoutClosing(wizard *NewWizard) Da
 	return DashboardActionCreateSession{
 		RememberContainerSize: wizard.rememberContainerSize,
 		Subagents:             wizard.subagents.createSelection(),
-		Oracle:                wizard.subagents.createOracle(),
-		OracleChoice:          wizardClonedChoice(wizard.subagents.oracleChoice),
+		OracleChoice:          nil,
 		CreateManagedWorktree: &createManagedWorktree,
 		WorkspaceID:           wizard.workspaceID,
 		ProfileID:             profileID,
@@ -639,7 +638,7 @@ func (d *DashboardState) newSessionLikeRequest(source *core.SessionRecord) (Dash
 	if chooser.Subagents != nil {
 		policy = *chooser.Subagents
 	}
-	delegation := newSubagentDraft(policy).withOracle(chooser.Oracle, wizardClonedChoice(chooser.OracleChoice))
+	delegation := newSubagentDraft(policy)
 	// The daemon picks the profile later and, for a Mjolnir policy, draws only
 	// from profiles that can delegate. So the policy is kept whenever some
 	// offered profile in the provider can run it (an empty profile checks
@@ -667,7 +666,7 @@ func (d *DashboardState) newSessionLikeRequest(source *core.SessionRecord) (Dash
 			providerKey = &key
 		}
 	}
-	delegation.refreshCreate(availabilityProfile, providerKey, config, &policy, chooser.Oracle)
+	delegation.refreshCreate(availabilityProfile, providerKey, config, &policy)
 	// The launch starts at once, so a choice the refresh could not keep is
 	// reported, like the profile and workspace above. Native shown as None
 	// for a harness without sub-agents of its own is not a change.
@@ -688,17 +687,7 @@ func (d *DashboardState) newSessionLikeRequest(source *core.SessionRecord) (Dash
 		}
 		changes = append(changes, change)
 	}
-	if chooser.Oracle && !delegation.oracleAvailable() {
-		changes = append(changes,
-			l10n.T("Oracle is not available (no oracle model is configured), so this session "+
-				"starts without it."))
-	}
 	selected := delegation.selected()
-	var oracle *bool
-	if delegation.oracleAvailable() {
-		enabled := delegation.oracle
-		oracle = &enabled
-	}
 	var review *core.SessionReview
 	if chooser.Review != nil {
 		copied := *chooser.Review
@@ -723,8 +712,7 @@ func (d *DashboardState) newSessionLikeRequest(source *core.SessionRecord) (Dash
 	return DashboardActionCreateSession{
 		RememberContainerSize: false,
 		Subagents:             &selected,
-		Oracle:                oracle,
-		OracleChoice:          wizardClonedChoice(delegation.oracleChoice),
+		OracleChoice:          wizardClonedChoice(chooser.OracleChoice),
 		Review:                review,
 		CreateManagedWorktree: &createManagedWorktree,
 		WorkspaceID:           workspaceID,

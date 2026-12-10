@@ -410,7 +410,6 @@ type ControllerActionNew struct {
 	NoLaterHistory bool `json:"no_later_history,omitempty" serde:"default"`
 	// Subagents omitted uses the selected profile's subagent setting.
 	Subagents    *core.SubagentPolicy `json:"subagents" serde:"default"`
-	Oracle       *bool                `json:"oracle,omitempty" serde:"default"`
 	OracleChoice *core.SubagentChoice `json:"oracle_choice,omitempty" serde:"default"`
 	// Review for this session. Omitted (nil) follows `[review]`; decoded by
 	// deserializeSessionReview.
