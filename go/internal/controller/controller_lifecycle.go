@@ -378,12 +378,33 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 			}
 		}
 		if !attempt.requestRecorded() && restart == nil {
+			reserveCut := func(barrier *string) error {
+				if *barrier == "" {
+					var err error
+					*barrier, err = core.NewCommandID("suspend-barrier")
+					if err != nil {
+						return err
+					}
+				}
+				return reserveSuspendCutYielding(ctx, executor, heldRelay, *barrier)
+			}
 			if hasBeforeClose {
-				if nonInterrupt && reservationBarrier != "" && *heldRelay != nil && controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() >= core.RelayCutCheckedQuiesceProtocol {
+				if nonInterrupt && *heldRelay == nil && manager != nil {
+					handle, err := manager.WaitForSession(ctx, sessionID, 5*time.Second)
+					if err != nil {
+						return false, false, err
+					}
+					lease, err := handle.LeaseConnection(ctx, admission)
+					if err != nil {
+						return false, false, err
+					}
+					*heldRelay = controllerRelayLeaseManaged{handle: *handle, lease: lease}
+				}
+				if nonInterrupt && *heldRelay != nil && controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() >= core.RelayCutCheckedQuiesceProtocol {
 					// Work starting after this check is refused at quiescence, but the children may already be stopped.
 					// No stop was requested yet, so any failure leaves the
 					// session live: restore it rather than strand it Closing.
-					if err := reserveSuspendCutYielding(ctx, executor, heldRelay, reservationBarrier); err != nil {
+					if err := reserveCut(&reservationBarrier); err != nil {
 						if hasLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending) {
 							// A handoff took admission: the next daemon
 							// recovers the durable Closing intent.
@@ -550,12 +571,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 					if !quotaMove && nonInterrupt && *heldRelay != nil && controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() >= core.RelayCutCheckedQuiesceProtocol {
 						cutChecked = true
 						if barrier == "" {
-							var err error
-							barrier, err = core.NewCommandID("suspend-barrier")
-							if err != nil {
-								return err
-							}
-							if err := reserveSuspendCutYielding(ctx, executor, heldRelay, barrier); err != nil {
+							if err := reserveCut(&barrier); err != nil {
 								return err
 							}
 						}
