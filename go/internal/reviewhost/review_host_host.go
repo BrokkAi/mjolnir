@@ -86,6 +86,29 @@ func (h TurnReviewHost) RespondReviewCheckin(ctx context.Context, in store.Respo
 	return result.Value, result.Err
 }
 
+func (h TurnReviewHost) ProposeReviewCheckin(ctx context.Context, in store.ProposeDecisionInput) (store.ProposeDecisionOutcome, error) {
+	reply, answer := async.NewOneshot[async.Result[store.ProposeDecisionOutcome]]()
+	if err := sendHostEvent(h.Events, HostEventProposeReviewCheckin{In: in, Reply: reply}); err != nil {
+		return store.ProposeDecisionOutcome{}, err
+	}
+	result, err := answer.Recv(ctx)
+	if err != nil {
+		return store.ProposeDecisionOutcome{}, err
+	}
+	return result.Value, result.Err
+}
+func (h TurnReviewHost) WithdrawReviewCheckin(ctx context.Context, sessionID, decisionID, root string, round uint32) (store.WithdrawDecisionOutcome, error) {
+	reply, answer := async.NewOneshot[async.Result[store.WithdrawDecisionOutcome]]()
+	if err := sendHostEvent(h.Events, HostEventWithdrawReviewCheckin{SessionID: sessionID, DecisionID: decisionID, Root: root, Round: round, Reply: reply}); err != nil {
+		return store.WithdrawDecisionOutcome{}, err
+	}
+	result, err := answer.Recv(ctx)
+	if err != nil {
+		return store.WithdrawDecisionOutcome{}, err
+	}
+	return result.Value, result.Err
+}
+
 // SpawnIn is the same, against a caller-supplied environment. config is read
 // at each trigger decision.
 func SpawnIn(control sessionruntime.SessionManagerControl, config ReviewConfigSource, environment ReviewEnvironment) TurnReviewHost {
