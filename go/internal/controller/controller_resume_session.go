@@ -803,7 +803,6 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	if err := targets.ValidateResourceAllocation(core.ResourceAllocationKindFrom(targetTemplate), destinationResourceAllocation); err != nil {
 		return none, err
 	}
-	selectedHost, selectedSize, selectedContainerSizeFound := selectedHostContainerSize(targetTemplate, destinationResourceAllocation)
 	historyHost, historyHostFound := core.MountHistoryHost(targetTemplate)
 	if len(destinationMounts) != 0 && !historyHostFound {
 		return none, errors.New("attached resources are unsupported for this target")
@@ -1114,18 +1113,14 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		}
 	}
 	// Resume changes target resources, while titles and drafts remain
-	// owned by their independent writers throughout provisioning.
-	var selectedContainerSize *store.HostContainerSizeChoice
-	if selectedContainerSizeFound {
-		selectedContainerSize = &store.HostContainerSizeChoice{Host: selectedHost, Size: selectedSize}
-	}
-	if err := store.AcceptResumedSession(c.State.Sessions.GetShared(sessionID), selectedContainerSize, &requests); err != nil {
+	// owned by their independent writers throughout provisioning. It does
+	// not save its size as the host's remembered one: only a new session's
+	// "remember this size" choice does, and a resumed size is often
+	// inherited or a default.
+	if err := store.AcceptResumedSession(c.State.Sessions.GetShared(sessionID), &requests); err != nil {
 		return none, err
 	}
 	onAccepted()
-	if selectedContainerSizeFound {
-		c.State.RememberContainerSize(selectedHost, selectedSize)
-	}
 
 	recreatedManagedWorktree := false
 	// Ephemeral temp directory holding an origin-delta archive for legacy

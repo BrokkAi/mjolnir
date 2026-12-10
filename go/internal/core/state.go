@@ -4030,8 +4030,9 @@ type StateState struct {
 	// MountHistory is recently used source directories, keyed by local or
 	// SSH host name.
 	MountHistory SnapshotMap[string, []string] `json:"mount_history"`
-	// ContainerSizes is the most recently launched container size on each
-	// physical target host.
+	// ContainerSizes is the container size remembered for each physical
+	// target host: the size of the last new session created there with the
+	// "remember this size" choice. Resume and Move do not write it.
 	ContainerSizes SnapshotMap[string, HostContainerSize] `json:"container_sizes"`
 }
 
