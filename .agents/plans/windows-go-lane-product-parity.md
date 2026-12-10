@@ -30,7 +30,10 @@ After this plan, someone can dispatch the Windows lane on master and see it gree
 - [x] (2026-12-10 22:10Z) Milestone 4, #1296: all 316 sessionruntime tests pass on Windows (isolated run 48633527076); #1296 rewritten around what remains (the controller exact-checkout retry test, and a Windows test that a controller finds a worker by its recorded PID). #1942 got a status comment; its only open item is the Antigravity workspace URI.
 - [ ] Follow-ups found in Milestone 4: the 50 `#1291`, 46 `#1292`, 31 `#1293`, 10 `#1297` and 1 `#1299` skips listed in those issues' "Go status" sections (part of Milestone 5's work).
 - [ ] Milestone 5: remove the 474 skips whose only reason is an inherited "Unix only" (controller 161, daemon 141, core 45, targets 37, cli 29, harnessinstall 9, others), package by package.
+  - [x] (2026-12-10 23:10Z) Owner: these tests must run on Windows too, even where the test runs differently there. Experiment for daemon and controller: dbe1ee433 removes every Windows skip there whose reason is inherited ("the Rust test is unix only", "Rust: #[cfg(unix)]") or a local-bare/shell fixture (#1291, #1296, #1297), 110 sites, mostly inside shared helpers (`checkpointTestsRequireUnix`, `suspendSkipUnlessUnix`, `liveSkipOnWindows`, `moveSessionRequireUnix`, ...). Kept: #1292, symbolic links, permission bits, the AWS stand-in script. Linux and macOS are unchanged.
+  - [ ] Next: read isolated run 48639879967 (daemon, controller at dbe1ee433's merge 41fd9fe05). For each failing test, fix the fixture or the product (patterns that worked: a second placement on the stand-in container, `sessionruntime.POSIXShell` for target-side scripts, the test binary as a portable child), or restore a skip naming the issue for a feature Windows lacks. Then delete the helpers left as no-ops (bodies of only `t.Helper()`) and their calls. Then the same for core, targets, cli, harnessinstall.
 - [ ] Milestone 6: bring the 1,372 test functions behind Unix build constraints onto Windows where the feature exists there (worker 649 first).
+  - Survey (2026-12-10, not committed): retagging internal/worker's 59 `//go:build unix` test files as `unix || windows` (and the `!unix` counterparts as `!unix && !windows`, moving `worker_runtime_root_owner_windows_test.go` aside) leaves about 60 compile errors (`GOOS=windows go test -gcflags=-e -c ./internal/worker`): Unix calls in test helpers (`syscall.Kill` 9, `Mkfifo` 4, `Socketpair` 3, `Flock`, `Umask`, `Stat_t`, `Dup`, `unix.FcntlInt`) and product functions that exist only on Unix (`discoveryProbe`, `publishAndWake`, `preserveDiscovery`, `WorkerRootOwnerFromReexec`, ...; the project-tools discovery is #1798).
 - [x] (2026-12-10 19:10Z) Found on the way: `TestDaemonAPIExchange` failed on Windows because 07d02212f added `unsupported` to rejected runtimes without updating `daemon-api-exchange-windows.txt`; the golden now has it (da6df603e).
 
 ## Surprises & Discoveries
@@ -214,6 +217,8 @@ The skip lists from Milestone 1 go here.
 
 No new libraries are needed. Windows system calls come from `golang.org/x/sys/windows`, already a dependency. Keep platform code in `_windows.go` and `_unix.go` files beside the shared code, as `go/internal/core/targets_windows.go` and `go/internal/worker/user_shell_windows.go` do, and keep one owner for each fact (for example one function that interprets a file URL).
 
+
+Revision note (2026-12-10 23:10Z, second session): Milestone 5 started with the daemon/controller experiment; Milestone 6 compile survey recorded; written as a pause point before moving the session.
 
 Revision note (2026-12-10 22:40Z, second session): the per-package timeout of the Windows and macOS lanes is 45m, and fitting under it is no longer a goal (owner).
 
