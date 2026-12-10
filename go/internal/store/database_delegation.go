@@ -306,6 +306,9 @@ func RecordStoredDelegationResult(parent string, storedResult StoredDelegationRe
 		}
 		return struct{}{}, transaction.Commit()
 	})
+	if err == nil {
+		NotifyReportTargetChanged(parent)
+	}
 	return err
 }
 

@@ -103,6 +103,18 @@ func recordTxMailboxTarget(conn Queryer, targetSessionID string) {
 	txMailboxTargets.Unlock()
 }
 
+// NotifyReportTargetChanged wakes report reconciliation for a session whose
+// durable report inputs changed without scheduling an outbox delivery read.
+func NotifyReportTargetChanged(id string) {
+	changedMailboxTargets.Lock()
+	if changedMailboxTargets.ids == nil {
+		changedMailboxTargets.ids = make(map[string]struct{})
+	}
+	changedMailboxTargets.ids[id] = struct{}{}
+	changedMailboxTargets.Unlock()
+	signalOutboxNotify()
+}
+
 // NotifyMailboxTargetChanged is called after committing a target's mailbox change.
 func NotifyMailboxTargetChanged(id string) {
 	changedMailboxTargets.Lock()

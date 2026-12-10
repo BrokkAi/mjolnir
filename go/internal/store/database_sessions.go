@@ -934,6 +934,9 @@ func RecordSubagentPrompt(childSessionID string, ordinal uint64) error {
 	_, err := submitDatabaseWrite("record_subagent_prompt", func(*Connection) (unitResult, error) {
 		return unitResult{}, recordSubagentPromptTo(DatabasePath(), childSessionID, ordinal)
 	})
+	if err == nil {
+		NotifyReportTargetChanged(childSessionID)
+	}
 	return err
 }
 
@@ -962,9 +965,13 @@ func recordSubagentPromptTo(path string, childSessionID string, ordinal uint64) 
 // the write are one transaction so two racing calls cannot both be accepted.
 func RecordSubagentHandback(childSessionID string, handback *core.SubagentHandback) (bool, error) {
 	handbackCopy := *handback
-	return submitDatabaseWrite("record_subagent_handback", func(*Connection) (bool, error) {
+	recorded, err := submitDatabaseWrite("record_subagent_handback", func(*Connection) (bool, error) {
 		return recordSubagentHandbackTo(DatabasePath(), childSessionID, &handbackCopy)
 	})
+	if err == nil && recorded {
+		NotifyReportTargetChanged(childSessionID)
+	}
+	return recorded, err
 }
 
 func recordSubagentHandbackTo(path string, childSessionID string, handback *core.SubagentHandback) (bool, error) {
@@ -1202,6 +1209,9 @@ func RecordHandbackReminder(childSessionID string, reminder *core.HandbackRemind
 			childSessionID, reminderCopy.CommandID, reminderCopy.ForCommandID, reminderCopy.SentAtMs)
 		return unitResult{}, err
 	})
+	if err == nil {
+		NotifyReportTargetChanged(childSessionID)
+	}
 	return err
 }
 
@@ -1221,6 +1231,9 @@ func RecordHandbackReminderFailed(childSessionID string, forCommandID string) er
 			childSessionID, forCommandID)
 		return unitResult{}, err
 	})
+	if err == nil {
+		NotifyReportTargetChanged(childSessionID)
+	}
 	return err
 }
 

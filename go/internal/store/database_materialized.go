@@ -2898,6 +2898,7 @@ type ProjectionPage struct {
 	operatorAwayEventFrontier  uint64
 	dirty                      bool
 	mailboxChanged             bool
+	reportChanged              bool
 	pending                    core.MaterializedSessionMutation
 	// pendingTranscript is keyed by stable id; Flush writes it in key order,
 	// as Rust's BTreeMap iterates.
@@ -3237,6 +3238,7 @@ func (p *ProjectionPage) Flush() error {
 		}
 	}
 	if p.pending.QueuedPrompts != nil {
+		p.reportChanged = true
 		if err := replaceMaterializedQueue(tx, sessionID, *p.pending.QueuedPrompts); err != nil {
 			return err
 		}
@@ -3255,6 +3257,9 @@ func (p *ProjectionPage) Flush() error {
 		if err := insertAPIEvent(tx, sessionID, pending.recordedAtMs, pending.event); err != nil {
 			return err
 		}
+	}
+	if len(p.pendingTurns) > 0 {
+		p.reportChanged = true
 	}
 	for i := range p.pendingTurns {
 		turn := &p.pendingTurns[i]
@@ -3393,6 +3398,9 @@ func applyProjectionPageWith[T any](connection *Connection, sessionID string, ex
 		return zero, err
 	}
 	committed = true
+	if page.reportChanged && !page.mailboxChanged {
+		NotifyReportTargetChanged(page.sessionID)
+	}
 	return filled, nil
 }
 

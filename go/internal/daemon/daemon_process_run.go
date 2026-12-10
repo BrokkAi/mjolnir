@@ -145,11 +145,9 @@ func (r *RuntimeState) wakeMailboxActorChange(id string, old, next mailboxActorD
 			(old.connected != next.connected || old.hasSnapshot != next.hasSnapshot || old.requests != next.requests || old.completions != next.completions || old.queueError != next.queueError) {
 			ids = append(ids, id)
 		}
-		childOld, childNext := old, next
-		childOld.requests, childNext.requests = core.SharedSnapshot[[]core.SubagentToolRequest]{}, core.SharedSnapshot[[]core.SubagentToolRequest]{}
-		childOld.completions, childNext.completions = core.SharedSnapshot[[]core.SubagentCompletion]{}, core.SharedSnapshot[[]core.SubagentCompletion]{}
-		childOld.queueError, childNext.queueError = "", ""
-		if relation := owner.controller().State.Subagents.GetShared(id); relation != nil && childOld != childNext {
+		// Keep requests, completions, and queueError in the child comparison
+		// because childHandbackPending reads the child's delegation queue.
+		if relation := owner.controller().State.Subagents.GetShared(id); relation != nil {
 			ids = append(ids, relation.ParentSessionID)
 		}
 		return ids

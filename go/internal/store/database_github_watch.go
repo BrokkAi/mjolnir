@@ -229,23 +229,22 @@ func (GithubFeedProgressReconciled) isGithubFeedProgress() {}
 // The page's items, its cursor, and every query report it causes are one
 // transaction.
 func RecordGithubPage(owner string, repo string, items []GithubSeenItem, progress GithubFeedProgress, matcher GithubQueryMatcher) error {
-	enqueued, err := submitDatabaseWrite("record_github_page", func(connection *Connection) (bool, error) {
+	_, err := submitDatabaseWrite("record_github_page", func(connection *Connection) (struct{}, error) {
 		tx, err := connection.Begin()
 		if err != nil {
-			return false, err
+			return struct{}{}, err
 		}
 		defer tx.Rollback()
+		committed := false
+		defer trackTxMailboxTargets(tx)(&committed)
 		subscriptions, err := querySubscriptionsForRepository(tx, owner, repo)
 		if err != nil {
-			return false, err
+			return struct{}{}, err
 		}
-		enqueued := false
 		for index := range items {
-			stored, err := writeSeenItem(tx, owner, repo, &items[index], subscriptions, matcher)
-			if err != nil {
-				return false, err
+			if _, err := writeSeenItem(tx, owner, repo, &items[index], subscriptions, matcher); err != nil {
+				return struct{}{}, err
 			}
-			enqueued = stored || enqueued
 		}
 		var query, through string
 		switch progress := progress.(type) {
@@ -258,20 +257,18 @@ func RecordGithubPage(owner string, repo string, items []GithubSeenItem, progres
                  AND julianday(reconciled_through) <= julianday(?3)`
 			through = progress.Through
 		default:
-			return false, fmt.Errorf("unknown GitHub feed progress %T", progress)
+			return struct{}{}, fmt.Errorf("unknown GitHub feed progress %T", progress)
 		}
 		if _, err := tx.Exec(query, owner, repo, through); err != nil {
-			return false, err
+			return struct{}{}, err
 		}
-		return enqueued, tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return struct{}{}, err
+		}
+		committed = true
+		return struct{}{}, nil
 	})
-	if err != nil {
-		return err
-	}
-	if enqueued {
-		NotifyMailboxOutboxChanged()
-	}
-	return nil
+	return err
 }
 
 func querySubscriptionsForRepository(tx Queryer, owner, repo string) ([]GithubQuerySubscription, error) {
@@ -357,25 +354,40 @@ func deliverQueryMatch(tx Queryer, subscription *GithubQuerySubscription, item *
 	if err != nil {
 		return false, err
 	}
-	// Only the first report registers: registering again on a re-read would
-	// rewind the item's timeline cursors to the item's `updated_at`.
-	if enqueued && subscription.Follow {
-		// From the state that matched, so a comment after it is not missed.
-		if err := registerGithubWatch(tx, &GithubWatchRegistration{
-			Owner:        subscription.Owner,
-			Repo:         subscription.Repo,
-			Number:       item.Number,
-			SessionID:    subscription.SessionID,
-			ClearOrdinal: 0,
-			Role:         GithubSubscriptionRoleParticipant,
-			SubscribedAt: item.UpdatedAt,
-			Kind:         item.Kind,
-			Title:        item.Title,
-			URL:          item.URL,
-			CreatedAt:    item.CreatedAt,
-			SelfAction:   nil,
-		}); err != nil {
+	// Only register on the first report (or when notice insertion was suppressed
+	// solely because the target is an archived primary) and when no existing
+	// watch already covers item.UpdatedAt, so re-reads never rewind cursors.
+	if subscription.Follow {
+		var shouldFollow bool
+		if err := tx.QueryRow(`SELECT (?1 OR EXISTS (
+                SELECT 1 FROM sessions s
+                WHERE s.session_id = ?2 AND s.archived = 1
+                  AND NOT EXISTS (SELECT 1 FROM subagent_sessions a WHERE a.child_session_id = s.session_id)
+            )) AND NOT EXISTS (
+                SELECT 1 FROM github_watch_subscriptions
+                WHERE owner = ?3 AND repo = ?4 AND number = ?5 AND session_id = ?2
+                  AND julianday(subscribed_at) <= julianday(?6)
+            )`, enqueued, subscription.SessionID, subscription.Owner, subscription.Repo, item.Number, item.UpdatedAt).Scan(&shouldFollow); err != nil {
 			return false, err
+		}
+		if shouldFollow {
+			// From the state that matched, so a comment after it is not missed.
+			if err := registerGithubWatch(tx, &GithubWatchRegistration{
+				Owner:        subscription.Owner,
+				Repo:         subscription.Repo,
+				Number:       item.Number,
+				SessionID:    subscription.SessionID,
+				ClearOrdinal: 0,
+				Role:         GithubSubscriptionRoleParticipant,
+				SubscribedAt: item.UpdatedAt,
+				Kind:         item.Kind,
+				Title:        item.Title,
+				URL:          item.URL,
+				CreatedAt:    item.CreatedAt,
+				SelfAction:   nil,
+			}); err != nil {
+				return false, err
+			}
 		}
 	}
 	return enqueued, nil
@@ -1238,9 +1250,6 @@ func CommitGithubTimeline(watch GithubItemWatch, progress GithubItemProgress, ev
 	if err != nil {
 		return false, err
 	}
-	if result.enqueued {
-		NotifyMailboxOutboxChanged()
-	}
 	return result.committed, nil
 }
 
@@ -1255,6 +1264,8 @@ func commitGithubTimelineWith(c *Connection, watch GithubItemWatch, progress Git
 		return outcome{}, err
 	}
 	defer tx.Rollback()
+	committed := false
+	defer trackTxMailboxTargets(tx)(&committed)
 	type subscriber struct{ session, role, subscribedAt string }
 	subscribers, err := valuesQueryMap(tx, "SELECT session_id,role,subscribed_at FROM github_watch_subscriptions WHERE owner=?1 AND repo=?2 AND number=?3 ORDER BY session_id",
 		[]any{watch.Owner, watch.Repo, watch.Number}, func(r *sql.Rows) (subscriber, error) {
@@ -1383,6 +1394,7 @@ func commitGithubTimelineWith(c *Connection, watch GithubItemWatch, progress Git
 	if err := tx.Commit(); err != nil {
 		return outcome{}, err
 	}
+	committed = true
 	return outcome{committed: true, enqueued: enqueued}, nil
 }
 

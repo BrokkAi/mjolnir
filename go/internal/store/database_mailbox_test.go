@@ -2557,3 +2557,80 @@ func TestForwardedChildQuestionBaselineWakesParentAndRollbackDiscardsTargets(t *
 		t.Fatalf("report wake = %v, want [parent-live]", reportTargets)
 	}
 }
+
+func TestArchivedPrimaryQueryFollowsWithoutNoticeAndTimelineWakesTarget(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	archived := session("archived-primary", "project")
+	archived.State = core.SessionStateStopped
+	archived.Archived = true
+	live := session("live-primary", "project")
+	live.State = core.SessionStateRunning
+	mailboxTestMust(t, SaveSessionTo(path, &archived))
+	mailboxTestMust(t, SaveSessionTo(path, &live))
+	conn, err := open(path)
+	mailboxTestMust(t, err)
+	defer conn.Close()
+
+	tx, err := conn.Begin()
+	mailboxTestMust(t, err)
+	committed := false
+	flush := trackTxMailboxTargets(tx)
+	sub := &GithubQuerySubscription{ID: 7, SessionID: archived.ID, Owner: "acme", Repo: "repo", Follow: true, Query: "is:issue"}
+	item := &GithubSeenItem{
+		Number: 99, Kind: "issue", Title: "bug", Body: "details", Author: "alice",
+		URL: "https://github.com/acme/repo/issues/99", UpdatedAt: "2026-01-01T00:00:00Z", CreatedAt: "2026-01-01T00:00:00Z",
+	}
+	enqueued, err := deliverQueryMatch(tx, sub, item)
+	mailboxTestMust(t, err)
+	if enqueued {
+		t.Fatal("archived primary should not receive query-match notice")
+	}
+	// Advance timeline_at and re-deliver the same match; cursor must not rewind.
+	mailboxTestExec(t, tx, "UPDATE github_watch_items SET timeline_at='2026-01-02T00:00:00Z' WHERE owner='acme' AND repo='repo' AND number=99")
+	_, err = deliverQueryMatch(tx, sub, item)
+	mailboxTestMust(t, err)
+	mailboxTestMust(t, tx.Commit())
+	committed = true
+	flush(&committed)
+
+	var watchCount int
+	var timelineAt string
+	mailboxTestMust(t, conn.QueryRow("SELECT COUNT(*) FROM github_watch_subscriptions WHERE owner='acme' AND repo='repo' AND number=99 AND session_id=?1", archived.ID).Scan(&watchCount))
+	mailboxTestMust(t, conn.QueryRow("SELECT timeline_at FROM github_watch_items WHERE owner='acme' AND repo='repo' AND number=99").Scan(&timelineAt))
+	if watchCount != 1 || timelineAt != "2026-01-02T00:00:00Z" {
+		t.Fatalf("watchCount=%d timelineAt=%s, want 1 and 2026-01-02T00:00:00Z", watchCount, timelineAt)
+	}
+
+	// Timeline commit must emit a targeted wake for the live subscriber only.
+	mailboxTestMust(t, registerGithubWatch(conn, &GithubWatchRegistration{
+		Owner: "acme", Repo: "repo", Number: 100, SessionID: live.ID,
+		Role: GithubSubscriptionRoleParticipant, SubscribedAt: "2026-01-01T00:00:00Z",
+		Kind: "issue", Title: "live", URL: "https://github.com/acme/repo/issues/100", CreatedAt: "2026-01-01T00:00:00Z",
+	}))
+	_ = DrainChangedMailboxTargets()
+	_, _ = DrainMailboxDeliveryWake()
+	watch := GithubItemWatch{Owner: "acme", Repo: "repo", Number: 100, TimelineAt: "2026-01-01T00:00:00Z", ReviewCommentsAt: "2026-01-01T00:00:00Z", ProcessedAt: "2026-01-01T00:00:00Z"}
+	progress := GithubItemProgress{TimelineAt: "2026-01-01T00:01:00Z", ReviewCommentsAt: "2026-01-01T00:00:00Z", ProcessedAt: "2026-01-01T00:01:00Z"}
+	repo := "acme/repo"
+	events := []MappedGithubEvent{{
+		Key: "comment-1", Timestamp: "2026-01-01T00:01:00Z",
+		Body: core.MailboxEventBodyGithubComment{Repo: &repo, Number: 100, Title: "live", Author: "bob", Body: "hi"},
+	}}
+	out, err := commitGithubTimelineWith(conn, watch, progress, events, nil, nil)
+	mailboxTestMust(t, err)
+	if !out.committed || !out.enqueued {
+		t.Fatalf("unexpected timeline outcome: %+v", out)
+	}
+	if targets, full := DrainMailboxDeliveryWake(); full || fmt.Sprint(targets) != "[live-primary]" {
+		t.Fatalf("timeline delivery wake = (%v, %v), want ([live-primary], false)", targets, full)
+	}
+
+	_ = DrainChangedMailboxTargets()
+	NotifyReportTargetChanged("child-report-only")
+	if targets, full := DrainMailboxDeliveryWake(); full || len(targets) != 0 {
+		t.Fatalf("report-only wake queued delivery: targets=%v full=%v", targets, full)
+	}
+	if reportTargets := DrainChangedMailboxTargets(); fmt.Sprint(reportTargets) != "[child-report-only]" {
+		t.Fatalf("report-only targets = %v, want [child-report-only]", reportTargets)
+	}
+}

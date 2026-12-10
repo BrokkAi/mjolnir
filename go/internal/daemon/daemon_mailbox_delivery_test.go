@@ -546,4 +546,22 @@ func TestMailboxDeliveryWakeScopedToTargetsAndReadinessChanges(t *testing.T) {
 	if got, full, run := nextDeliveryQuery(false, false, false, nil, retries); run || full || got != nil {
 		t.Fatalf("idle query = (%v, %v, %v), want (nil, false, false)", got, full, run)
 	}
+
+	state := testRuntimeState(t)
+	parent := runtimeTestSession("parent", "ws", core.SessionStateRunning)
+	child := runtimeTestSession("child", "ws", core.SessionStateRunning)
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		relation := core.SubagentRecord{ParentSessionID: parent.ID, ChildSessionID: child.ID}
+		owner.controller().State.Sessions.Insert(parent.ID, parent)
+		owner.controller().State.Sessions.Insert(child.ID, child)
+		owner.controller().State.Subagents.Insert(child.ID, core.SubagentMetadataFrom(&relation))
+		return struct{}{}
+	})
+	withHandback := mailboxActorDigest{connected: true, hasSnapshot: true, requests: core.NewSharedSnapshot([]core.SubagentToolRequest{{RequestID: "hb-1"}})}
+	clearedHandback := mailboxActorDigest{connected: true, hasSnapshot: true}
+	state.wakeMailboxActorChange(child.ID, withHandback, clearedHandback)
+	_, _, parents, _ := state.mailboxWake.drain(time.Now())
+	if !slices.Equal(parents, []string{parent.ID}) {
+		t.Fatalf("clearing child handback queue woke parents %v, want [%s]", parents, parent.ID)
+	}
 }
