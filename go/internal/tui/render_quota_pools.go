@@ -185,7 +185,7 @@ func readsFiles(profile *core.HarnessProfile) bool {
 }
 
 func providerUnavailable(profile *core.HarnessProfile) core.QuotaProvider {
-	return core.QuotaProviderOther{Value: fmt.Sprintf("%s (provider unavailable)", profile.Kind.DisplayName())}
+	return core.QuotaProviderOther{Value: profile.Kind.DisplayName(), Placeholder: core.QuotaProviderUnavailable}
 }
 
 // providerDiscoveryStart is ProviderDiscovery::start: discovery with a task
@@ -361,7 +361,10 @@ func compareQuotaProviders(a, b core.QuotaProvider) int {
 	}
 	otherA, _ := a.(core.QuotaProviderOther)
 	otherB, _ := b.(core.QuotaProviderOther)
-	return cmp.Compare(otherA.Value, otherB.Value)
+	if c := cmp.Compare(otherA.Value, otherB.Value); c != 0 {
+		return c
+	}
+	return cmp.Compare(otherA.Placeholder, otherB.Placeholder)
 }
 
 // PoolPeriod is the period of an allowance. Period identity keeps unrelated
@@ -401,7 +404,7 @@ func (PoolPeriodOther) ordinal() int    { return 3 }
 
 func (PoolPeriodWeek) label() string     { return l10n.Tc("quota period", "week") }
 func (PoolPeriodMonth) label() string    { return l10n.Tc("quota period", "Month") }
-func (PoolPeriodFiveHour) label() string { return "5H" }
+func (PoolPeriodFiveHour) label() string { return l10n.T("5H") }
 func (p PoolPeriodOther) label() string  { return p.Label }
 
 // comparePoolPeriods is PoolPeriod's derived Ord.
@@ -786,7 +789,7 @@ func providerPools(config *core.Config, quotas map[string]wiretypes.ProfileQuota
 	for id, profile := range config.EnabledProfiles() {
 		if profile.Kind == core.HarnessKindCodex || profile.Kind == core.HarnessKindOpenCode {
 			if _, known := providers.provider(id, &profile); !known {
-				heading := core.QuotaProviderOther{Value: fmt.Sprintf("%s (resolving)", profile.Kind.DisplayName())}
+				heading := core.QuotaProviderOther{Value: profile.Kind.DisplayName(), Placeholder: core.QuotaProviderResolving}
 				group := groupFor(heading)
 				group.Text = append(group.Text, ProfileText{ID: id, Text: l10n.T("resolving provider") + ellipsis})
 				continue
@@ -1145,7 +1148,7 @@ func profileProvider(id string, profile *core.HarnessProfile, providers *Provide
 		return provider
 	}
 	if profile.Kind == core.HarnessKindCodex || profile.Kind == core.HarnessKindOpenCode {
-		return core.QuotaProviderOther{Value: fmt.Sprintf("%s (resolving)", profile.Kind.DisplayName())}
+		return core.QuotaProviderOther{Value: profile.Kind.DisplayName(), Placeholder: core.QuotaProviderResolving}
 	}
 	return profile.QuotaProvider()
 }

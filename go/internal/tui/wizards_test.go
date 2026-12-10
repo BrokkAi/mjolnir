@@ -2356,7 +2356,7 @@ func TestNewSessionProfileStepReconcilesWhenProviderDiscoveryCompletes(t *testin
 	// Simulate having opened while Codex provider discovery was still
 	// resolving: only the temporary "(resolving)" group is in
 	// expandedProviders, while discovery has now settled to OpenAI.
-	resolving := core.QuotaProviderOther{Value: "Codex (resolving)"}
+	resolving := core.QuotaProviderOther{Value: "Codex", Placeholder: core.QuotaProviderResolving}
 	if mode, ok := dashboard.mode.(ModeNew); ok {
 		mode.expandedProviders = map[core.QuotaProvider]struct{}{resolving: {}}
 		mode.focusedProvider = nil
