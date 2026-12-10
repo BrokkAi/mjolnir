@@ -33,7 +33,7 @@ Kimi Code, OpenCode e DSH não oferecem: eles perguntam antes de usar
 ferramentas (o OpenCode por meio de um hook que o Mjolnir adiciona, o DSH antes
 de cada gravação, comando e chamada de ferramenta MCP) e executam todos os
 comandos diretamente no host, sem sandbox, por isso o
-[guardião do Mjolnir](/pt-br/security/#the-mjolnir-guardian) responde a essas
+[guardião do Mjolnir](/pt-br/security/#o-guardião-do-mjolnir) responde a essas
 solicitações.
 
 O conteúdo do repositório de uma sessão em contêiner sempre vem de um clone

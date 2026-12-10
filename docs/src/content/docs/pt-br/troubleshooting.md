@@ -89,7 +89,7 @@ Para um clone baseado em rede, faça commit e push do trabalho e selecione a
 branch que o contém; o padrão é a branch padrão do remoto. Para trabalhar
 diretamente no diretório selecionado, com as alterações atuais dele, desmarque
 **Criar cópia de trabalho isolada** na revisão final. Consulte
-[Destinos](/pt-br/targets/#bare-runtimes) e [Espaços de trabalho e
+[Destinos](/pt-br/targets/#ambientes-de-execução-bare) e [Espaços de trabalho e
 bundles](/pt-br/workspaces-bundles/).
 
 ## Um perfil de harness não está autenticado
@@ -224,7 +224,7 @@ teclado e o Mjolnir está interceptando a tecla:
 Um `?` simples continua abrindo a ajuda quando o foco está fora do Prompt,
 independentemente do prefixo. Consulte [Interface do
 terminal](/pt-br/terminal-surface/#prefix-key) para a tabela padrão completa e
-a [Referência de configuração](/pt-br/configuration/#keys-keys) para associar o
+a [Referência de configuração](/pt-br/configuration/#teclas-keys) para associar o
 prefixo a outra tecla.
 
 ## Uma edição em `[keys]` não teve efeito
