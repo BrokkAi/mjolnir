@@ -6,13 +6,16 @@ import SocialIcons from '@astrojs/starlight/components/SocialIcons.astro';
 import ThemeSelect from '@astrojs/starlight/components/ThemeSelect.astro';
 import type { StarlightRouteData } from '@astrojs/starlight/route-data';
 
-const { siteTitleHref } = (Astro.locals as { starlightRoute: StarlightRouteData }).starlightRoute;
+// t gives the `mjolnir.*` strings of src/content/i18n/<lang>.json in the page's language.
+const { starlightRoute, t } = Astro.locals as { starlightRoute: StarlightRouteData; t: (key: string) => string };
+// siteTitleHref is the root of the page's language, so these links stay in that language.
+const { siteTitleHref } = starlightRoute;
 const root = siteTitleHref.endsWith('/') ? siteTitleHref : `${siteTitleHref}/`;
 const navItems = [
-  { label: 'Quickstart', slug: 'quickstart/' },
-  { label: 'Configuration', slug: 'configuration/' },
-  { label: 'Targets', slug: 'targets/' },
-  { label: 'Reference', slug: 'cli-reference/' },
+  { label: t('mjolnir.nav.quickstart'), slug: 'quickstart/' },
+  { label: t('mjolnir.nav.configuration'), slug: 'configuration/' },
+  { label: t('mjolnir.nav.targets'), slug: 'targets/' },
+  { label: t('mjolnir.nav.reference'), slug: 'cli-reference/' },
 ];
 const currentPath = Astro.url.pathname.replace(/\/+$/, '/');
 ---
@@ -23,7 +26,7 @@ const currentPath = Astro.url.pathname.replace(/\/+$/, '/');
     <SiteTitle />
   </div>
 
-  <nav class="mj-primary-nav print:hidden" aria-label="Primary">
+  <nav class="mj-primary-nav print:hidden" aria-label={t('mjolnir.nav.label')}>
     {
       navItems.map(({ label, slug }) => {
         const href = `${root}${slug}`;
