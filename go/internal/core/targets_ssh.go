@@ -163,15 +163,29 @@ func SCPUpload(ssh *SshTarget, source string, remote string, recursive bool) Com
 	if recursive {
 		args = append(args, "-r")
 	}
-	args = append(args, OpenSSHLocalPath(source), ssh.Destination+":"+remote)
+	args = append(args, OpenSSHLocalPath(source), scpRemote(ssh.Destination, remote))
 	return scpCommand(ssh, args)
 }
 
 // SCPDownload downloads a remote file from the SSH host.
 func SCPDownload(ssh *SshTarget, remote string, local string) CommandSpec {
 	args := scpArgs(ssh)
-	args = append(args, ssh.Destination+":"+remote, OpenSSHLocalPath(local))
+	args = append(args, scpRemote(ssh.Destination, remote), OpenSSHLocalPath(local))
 	return scpCommand(ssh, args)
+}
+
+// scpRemote is remote on destination as scp names it: `[user@]host:path`.
+// scp splits that argument at the first colon of the host, so an IPv6 host,
+// which ssh takes bare, is written in brackets.
+func scpRemote(destination, remote string) string {
+	user, host := "", destination
+	if at := strings.LastIndexByte(destination, '@'); at >= 0 {
+		user, host = destination[:at+1], destination[at+1:]
+	}
+	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+		host = "[" + host + "]"
+	}
+	return user + host + ":" + remote
 }
 
 // OpenSSHLocalPath is a controller path without a Windows verbatim prefix,

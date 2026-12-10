@@ -41,6 +41,9 @@ func worktreeObservationCanonical(t *testing.T, path string) string {
 }
 
 func TestSpawnCaptureReadsTheRequestedCheckoutAndItsLinkedWorktree(t *testing.T) {
+	// The reason checked below is Git's own message, in English only when
+	// Git is asked for it.
+	t.Setenv("LC_ALL", "C")
 	temp := t.TempDir()
 	name := "repo 東京"
 	if runtime.GOOS != "windows" {

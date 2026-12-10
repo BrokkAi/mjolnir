@@ -12,11 +12,11 @@ import {
   PauseCircle, Pencil, Play, RefreshCw, RotateCcw, SlidersHorizontal, Trash2, Upload,
 } from 'lucide-react';
 import { apiFetch } from '@/api/client';
-import type { ControllerAction, SessionRow } from '@/api/types';
+import type { ControllerAction, NotificationDismissal, SessionRow } from '@/api/types';
 import { copySessionId } from '@/components/copySessionId';
 import { describeError } from '@/features/conversation/format';
 import { useLifecycleModal } from '@/features/lifecycle/useLifecycleModal';
-import { dismissalTarget, notificationsIgnored } from '@/features/notifications/notificationsLogic';
+import { notificationsIgnored } from '@/features/notifications/notificationsLogic';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
@@ -78,6 +78,15 @@ interface MenuItem {
   icon: ReactNode;
   run: () => void;
   danger?: boolean;
+}
+
+/**
+ * What dismissing the session's notification would clear: its notification
+ * card's own dismissal, or the plain notification's. The web viewer's
+ * Activity feed no longer offers this; the desktop's session menu still does.
+ */
+function dismissalTarget(row: SessionRow): NotificationDismissal | null {
+  return row.notification_card ? row.notification_card.dismissal : (row.notification_dismissal ?? null);
 }
 
 /**

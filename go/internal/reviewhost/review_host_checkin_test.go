@@ -251,14 +251,14 @@ func TestAnswerAfterBaselineClearsGate(t *testing.T) {
 	})
 	groupCMustSend(t, reply, accepted(client.ReviewerOutcomeReviewBaseSet{Changed: true, Root: "/workspace/app", Commit: "abc1234", Tree: "tree"}))
 	groupCAccepted(t, awaitPush(t, request))
-	if _, exists := environment.storedState().ReviewChains["/workspace/app"]; exists {
-		t.Fatal("baseline did not clear chain")
+	if chain := environment.storedState().ReviewChains["/workspace/app"]; chain.Round != 0 || chain.CheckinDecisionID != nil || chain.CheckinTarget != nil {
+		t.Fatalf("baseline did not reset chain: %+v", chain)
 	}
 	if _, err := host.RespondReviewCheckin(testContext(t), store.RespondDecisionInput{SessionID: session, DecisionID: card, Kind: core.DecisionResponseKindOption, OptionID: "continue"}, "/workspace/app", 3); err != nil {
 		t.Fatal(err)
 	}
-	if _, exists := environment.storedState().ReviewChains["/workspace/app"]; exists {
-		t.Fatal("answer rearmed chain")
+	if chain := environment.storedState().ReviewChains["/workspace/app"]; chain.Round != 0 || chain.IsArmed() {
+		t.Fatalf("answer rearmed chain: %+v", chain)
 	}
 	gaShutdown(t, host)
 }

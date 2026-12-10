@@ -1,0 +1,854 @@
+{
+  "contexts": {
+    "current workspace": {
+      "Current": {
+        "in": [
+          "web/src/features/lifecycle/WorkspacePickerDialog.tsx"
+        ]
+      }
+    },
+    "file list": {
+      "None": {
+        "in": [
+          "web/src/features/lifecycle/SuspendDialog.tsx"
+        ]
+      }
+    },
+    "navigation": {
+      "Primary": {
+        "in": [
+          "web/src/components/shell/BottomNav.tsx"
+        ]
+      }
+    },
+    "theme": {
+      "Dark": {
+        "in": [
+          "web/src/components/shell/NavContent.tsx"
+        ]
+      },
+      "Light": {
+        "in": [
+          "web/src/components/shell/NavContent.tsx"
+        ]
+      },
+      "System": {
+        "in": [
+          "web/src/components/shell/NavContent.tsx"
+        ]
+      }
+    }
+  },
+  "messages": {
+    "%d needs attention": {
+      "in": [
+        "web/src/components/shell/NavContent.tsx"
+      ],
+      "other": "%d need attention"
+    },
+    "%d sub-agent has not handed back; suspending stops it.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ],
+      "other": "%d sub-agents have not handed back; suspending stops them."
+    },
+    "%d untracked item will not be kept": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ],
+      "other": "%d untracked items will not be kept"
+    },
+    "%d untracked item will stay in the raw checkout": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ],
+      "other": "%d untracked items will stay in the raw checkout"
+    },
+    "%dd ago": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ],
+      "other": "%dd ago"
+    },
+    "%dh ago": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ],
+      "other": "%dh ago"
+    },
+    "%dm ago": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ],
+      "other": "%dm ago"
+    },
+    "%ds ago": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ],
+      "other": "%ds ago"
+    },
+    "%s (nested repository)": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "%s (nested repository, unreadable)": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "%s (unreadable)": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "%s: conflict resolution is discarded.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "A container upgrade is in progress.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "A turn was running when this check ran. Select \"Interrupt active work\" below to stop active work, or leave it unchecked to suspend only if idle.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Access": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Add mount": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Attached directories": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Back": {
+      "in": [
+        "web/src/components/shell/MobileHeader.tsx"
+      ]
+    },
+    "Back to settings": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "CPUs": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "CPUs must be a positive whole number.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Cancel": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
+        "web/src/features/lifecycle/DestroyDialog.tsx",
+        "web/src/features/lifecycle/RenameDialog.tsx",
+        "web/src/features/lifecycle/SuspendDialog.tsx",
+        "web/src/features/lifecycle/WorkspacePickerDialog.tsx"
+      ]
+    },
+    "Cancel upgrade": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Cannot suspend until these blockers are resolved": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Change workspace": {
+      "in": [
+        "web/src/features/lifecycle/SessionActionModal.tsx",
+        "web/src/features/lifecycle/WorkspacePickerDialog.tsx"
+      ]
+    },
+    "Check again": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Checking the workspace…": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Close": {
+      "in": [
+        "web/src/features/lifecycle/SessionActionModal.tsx"
+      ]
+    },
+    "Close dialog": {
+      "in": [
+        "web/src/features/lifecycle/ModalFrame.tsx"
+      ]
+    },
+    "Connection connecting": {
+      "in": [
+        "web/src/components/shell/MobileHeader.tsx"
+      ]
+    },
+    "Connection idle": {
+      "in": [
+        "web/src/components/shell/MobileHeader.tsx"
+      ]
+    },
+    "Connection live": {
+      "in": [
+        "web/src/components/shell/MobileHeader.tsx"
+      ]
+    },
+    "Connection offline": {
+      "in": [
+        "web/src/components/shell/MobileHeader.tsx"
+      ]
+    },
+    "Connection paused": {
+      "in": [
+        "web/src/components/shell/MobileHeader.tsx"
+      ]
+    },
+    "Connection reconnecting": {
+      "in": [
+        "web/src/components/shell/MobileHeader.tsx"
+      ]
+    },
+    "Connection upgrading": {
+      "in": [
+        "web/src/components/shell/MobileHeader.tsx"
+      ]
+    },
+    "Container replacement pending.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Container settings": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
+        "web/src/features/lifecycle/SessionActionModal.tsx"
+      ]
+    },
+    "Container settings saved for the next creation.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Container upgrade cancellation requested.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Conversation": {
+      "in": [
+        "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "Copy on write": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Could not load Mjolnir: %s": {
+      "in": [
+        "web/src/App.tsx"
+      ]
+    },
+    "Could not load the translation: %s": {
+      "in": [
+        "web/src/App.tsx"
+      ]
+    },
+    "Could not load this session: %s": {
+      "in": [
+        "web/src/features/lifecycle/SessionActionModal.tsx"
+      ]
+    },
+    "Destination": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Destroy session": {
+      "in": [
+        "web/src/features/lifecycle/DestroyDialog.tsx",
+        "web/src/features/lifecycle/SessionActionModal.tsx"
+      ]
+    },
+    "Discard all untracked and suspend": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Discard workspace Git changes and save the conversation history only. Resuming starts from a fresh checkout.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Dismiss": {
+      "in": [
+        "web/src/components/shell/ToastContainer.tsx"
+      ]
+    },
+    "Enter both CPUs and memory, or leave both empty for the target default.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Estimated transfer: %d bytes of session state, %d bytes of keep directory, %d bytes of Git delta.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Estimated transfer: %d bytes of session state, %d bytes of keep directory.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Every attached directory needs a source and a destination.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Existing checkpoint (%s), unverified.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Existing checkpoint (%s), verified.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Existing checkpoint from %s (%s), unverified.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Existing checkpoint from %s (%s), verified.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Existing checkpoint from %s, unverified.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Existing checkpoint from %s, verified.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Existing checkpoint, unverified.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Existing checkpoint, verified.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Files": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Fix: %s": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Host limit: %d CPU and %s RAM per container.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ],
+      "other": "Host limit: %d CPUs and %s RAM per container."
+    },
+    "I understand all untracked files, nested repositories, stashes and keep files across this session (all repositories and linked worktrees), including unreadable or newly changed files, will be discarded.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "I understand that state in the container's writable layer, including manually installed packages, may be lost, and that a checkpoint does not preserve the whole environment.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "I understand these Git operations will be aborted.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "I understand these untracked files, nested repositories, stashes and keep files will be discarded.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "If environment cleanup fails, the session is still removed and a warning reports any resources that may remain. This cannot be undone.": {
+      "in": [
+        "web/src/features/lifecycle/DestroyDialog.tsx"
+      ]
+    },
+    "Ignored files are never kept.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "In-progress Git operations will be aborted": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Interrupt & suspend": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Interrupt active work": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Keep directory files": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Loading": {
+      "in": [
+        "web/src/App.tsx",
+        "web/src/components/shell/RouteOutlet.tsx"
+      ]
+    },
+    "Loading Mjolnir…": {
+      "in": [
+        "web/src/App.tsx"
+      ]
+    },
+    "Loading session…": {
+      "in": [
+        "web/src/features/lifecycle/SessionActionModal.tsx"
+      ]
+    },
+    "Location": {
+      "in": [
+        "web/src/features/lifecycle/DestroyDialog.tsx"
+      ]
+    },
+    "Memory (GiB)": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Memory must be a positive number of GiB.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Mjolnir is upgrading. Your requests will go through when it is back.": {
+      "in": [
+        "web/src/components/shell/UpgradeBanner.tsx"
+      ]
+    },
+    "Mjolnir may have been upgraded since this page opened. Reloading loads the new version.": {
+      "in": [
+        "web/src/components/shell/RouteOutlet.tsx"
+      ]
+    },
+    "Mount %d access": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Mount %d destination": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Mount %d source": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Move session": {
+      "in": [
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/lifecycle/WorkspacePickerDialog.tsx"
+      ]
+    },
+    "Navigation": {
+      "in": [
+        "web/src/components/shell/DesktopSidebar.tsx",
+        "web/src/components/shell/NavigationDrawer.tsx"
+      ]
+    },
+    "Nested repositories": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "New session": {
+      "in": [
+        "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "No additional directories are attached.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "No paths reported.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "No recovery copy is saved; only the session history can be resumed.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "No workspaces are available.": {
+      "in": [
+        "web/src/features/lifecycle/WorkspacePickerDialog.tsx"
+      ]
+    },
+    "Notices": {
+      "in": [
+        "web/src/components/shell/ToastContainer.tsx"
+      ]
+    },
+    "Offline. Showing the last state received.": {
+      "in": [
+        "web/src/components/shell/UpgradeBanner.tsx"
+      ]
+    },
+    "Open menu": {
+      "in": [
+        "web/src/components/shell/MobileHeader.tsx"
+      ]
+    },
+    "Options": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Permanently remove this session, its environment, and its recovery archive. Work held only in the environment will be lost. This also destroys its sub-agents.": {
+      "in": [
+        "web/src/features/lifecycle/DestroyDialog.tsx"
+      ]
+    },
+    "Priority": {
+      "in": [
+        "web/src/components/shell/NavContent.tsx",
+        "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "Priority, %d needs attention": {
+      "in": [
+        "web/src/components/shell/MobileHeader.tsx"
+      ],
+      "other": "Priority, %d need attention"
+    },
+    "Quota": {
+      "in": [
+        "web/src/components/shell/NavContent.tsx",
+        "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "Raw checkout is kept in place; untracked files and unsupported Git state do not travel with the snapshot.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Read only": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Read/write": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Reconnecting…": {
+      "in": [
+        "web/src/components/shell/UpgradeBanner.tsx"
+      ]
+    },
+    "Reload Mjolnir": {
+      "in": [
+        "web/src/components/shell/RouteOutlet.tsx"
+      ]
+    },
+    "Remove mount %d": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Rename": {
+      "in": [
+        "web/src/features/lifecycle/RenameDialog.tsx"
+      ]
+    },
+    "Rename session": {
+      "in": [
+        "web/src/features/lifecycle/RenameDialog.tsx",
+        "web/src/features/lifecycle/SessionActionModal.tsx"
+      ]
+    },
+    "Resume": {
+      "in": [
+        "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "Retained mounts": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Reviewers": {
+      "in": [
+        "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "Save a recovery copy and release the environment. You can resume this session later.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Save container settings": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Session": {
+      "in": [
+        "web/src/features/lifecycle/DestroyDialog.tsx"
+      ]
+    },
+    "Session destroyed.": {
+      "in": [
+        "web/src/features/lifecycle/DestroyDialog.tsx"
+      ]
+    },
+    "Session moved to another workspace.": {
+      "in": [
+        "web/src/features/lifecycle/WorkspacePickerDialog.tsx"
+      ]
+    },
+    "Session name": {
+      "in": [
+        "web/src/features/lifecycle/RenameDialog.tsx"
+      ]
+    },
+    "Session renamed.": {
+      "in": [
+        "web/src/features/lifecycle/RenameDialog.tsx"
+      ]
+    },
+    "Session suspension requested.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Sessions": {
+      "in": [
+        "web/src/components/shell/NavContent.tsx"
+      ]
+    },
+    "Settings": {
+      "in": [
+        "web/src/components/shell/NavContent.tsx",
+        "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "Sign out": {
+      "in": [
+        "web/src/components/shell/NavContent.tsx"
+      ]
+    },
+    "Some untracked files could not be read, so their contents cannot be verified before discarding. Suspending requires discarding all untracked files across this session (all repositories and linked worktrees), including files changed or added since this check.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Source": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Source directories must exist on the selected target's host.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Stop running turns, monitors, or queued work instead of refusing.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Sub-agents": {
+      "in": [
+        "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "Sub-agents not handed back": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Suspend session": {
+      "in": [
+        "web/src/features/lifecycle/SessionActionModal.tsx",
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Suspend with history only": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Suspend without a checkpoint": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Suspending also suspends %d child with their own environment and drops their untracked files.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ],
+      "other": "Suspending also suspends %d children with their own environments and drops their untracked files."
+    },
+    "Target image %s": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Targets": {
+      "in": [
+        "web/src/components/shell/NavContent.tsx",
+        "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "The existing checkpoint is deleted with the session, so it cannot be used to resume.": {
+      "in": [
+        "web/src/features/lifecycle/DestroyDialog.tsx"
+      ]
+    },
+    "The keep directory holds %s that will not be saved on suspend.": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "The server reports that this replacement is not currently available.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "The target did not report container host limits.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "The target image is not cached yet.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Theme": {
+      "in": [
+        "web/src/components/shell/NavContent.tsx"
+      ]
+    },
+    "This screen could not load.": {
+      "in": [
+        "web/src/components/shell/RouteOutlet.tsx"
+      ]
+    },
+    "This session is no longer available, so the action cannot be prepared.": {
+      "in": [
+        "web/src/features/lifecycle/SessionActionModal.tsx"
+      ]
+    },
+    "This target allows at most %d CPU per container.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ],
+      "other": "This target allows at most %d CPUs per container."
+    },
+    "This target allows at most %s RAM per container.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "This target reports %s allocation rather than container sizing. Changing these fields may be refused by the server.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Try again": {
+      "in": [
+        "web/src/App.tsx"
+      ]
+    },
+    "Untracked stashes": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Upgrade container": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Usage Dashboard": {
+      "in": [
+        "web/src/components/shell/NavContent.tsx",
+        "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "When the workspace can be retained, applying changed settings requires replacing the container. Otherwise the settings apply the next time a new environment is created.": {
+      "in": [
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Workspace": {
+      "in": [
+        "web/src/features/lifecycle/WorkspacePickerDialog.tsx"
+      ]
+    },
+    "Workspaces": {
+      "in": [
+        "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "and %d more": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ],
+      "other": "and %d more"
+    },
+    "stash %s (%s)": {
+      "in": [
+        "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    }
+  }
+}

@@ -14,11 +14,12 @@ The first milestone is visible on its own: set `language = "fr"` in `config.toml
 - [x] (2026-12-10) Chose the mechanism (see Decision Log).
 - [x] (2026-12-10) Milestone 1: catalog package (`go/internal/l10n`), checker (`go/scripts/l10ncheck`, run in `go.yml`), `language` setting on Settings → Interface, activation in the dashboard, and the command registry and palette (279 messages) in French, Spanish and Brazilian Portuguese. Verified in a real `mj` in an isolated instance with `language = "fr"`.
 - [x] (2026-12-10) Before Milestone 2 fans out: message contexts (`l10n.Tc`), per-language translators for daemon-drawn text (`l10n.Localizer`), the catalog merge driver (`go/scripts/l10ncheck/merge.py`), everyday words in the glossary, and the daemon pinned to English.
-- [ ] Milestone 8: the documentation site in French, Spanish and Brazilian Portuguese.
+- [ ] Milestone 8: the documentation site in French, Spanish and Brazilian Portuguese (completed 2026-12-10: Starlight locales `fr`, `es`, `pt-br`, translated sidebar and components, the stale-translation banner and `docs/scripts/translations.mjs`, the translator's note `.agents/docs/docs-translation.md`, and the home page, overview and quickstart in all three languages; remaining: the other 32 pages per language, being translated in four groups per language).
 - [ ] Milestone 2: the rest of the dashboard and conversation view (`go/internal/tui`, `go/internal/chat`) and the settings descriptors and formatters in `go/internal/client`.
 - [ ] Milestone 3: labels in `go/internal/core` and `go/internal/wiretypes` that the terminal renders, plus counts, durations, relative times and dates.
 - [ ] Milestone 4: the `mj` command line (help text and runtime messages).
 - [ ] Milestone 5: the web viewer and the desktop wrapper.
+- [ ] After Milestones 2 and 5 land: catch forgotten text. Extend both checkers to flag a plain string literal passed to a call that draws text (Go: `SetNotice`, `RawLine`, `RawText`, `StyledSpan`, `StyledLine`, button and field labels; web: JSX text and `aria-label`, `title`, `placeholder` attributes), and add one pseudo-language golden of the main dashboard and of the web shell, where every translated message is marked so any unmarked English on screen stands out.
 - [ ] Milestone 6: text the daemon writes for a person (refusals, notices, setup checks, transcript system lines).
 - [ ] Milestone 7: turn on automatic detection for the finished languages; add further languages.
 
@@ -35,6 +36,9 @@ The first milestone is visible on its own: set `language = "fr"` in `config.toml
 
 - Observation: a translated description is often longer than the row the English fitted, and the English itself was already being cut off in places.
   Evidence: the palette's one-row description cut "Enregistrer une copie de récupération et libérer l'environnement. Reprendre cette se". The row now wraps to as many rows as the text needs, up to three, which also un-truncates four long English descriptions (the changed lines in `command-palette.txt`, `session-action-menu.txt`, `change-workspace-combobox.txt` and `dashboard-dialogs.txt`).
+
+- Observation: the English configuration reference links `/terminal-surface/#conversation-panes`, a section removed with the multi-pane grid (#1891), and still documents the split and zoom pane keys. Fragment checking therefore covers only translated pages for now.
+  Evidence: the docs worker's report on 2026-12-10; `go/internal/core/assets/skills/mj/references/configuration.md`.
 
 - Observation: the checker takes about 45 seconds, because it type-checks the module three times (Linux, macOS, Windows).
   Evidence: `time go -C go/scripts/l10ncheck run . ../..` on the development container. Acceptable in CI; locally it is run only when messages change.
@@ -98,6 +102,10 @@ The first milestone is visible on its own: set `language = "fr"` in `config.toml
 
 - Decision: the daemon's own sentences are worded per client from the client's `Accept-Language` header, not by changing what the API sends.
   Rationale: the response and feed shapes stay the same, an older client keeps reading English with no compatibility path, and the daemon already has per-client translators for the web settings pages. Only text stored for later needs a new stored form. An earlier draft of this plan proposed sending each message and its values over the wire for the client to word; that would have changed every response shape for no gain.
+  Date/Author: 2026-12-10, Claude.
+
+- Decision: translation quality and coverage are checked at a small team's level: the completeness checks already in CI, a lint for forgotten text, and one pseudo-language render per surface. No translation-management service, no per-entry review state; the owner reviews French, Spanish and Portuguese by reading the catalogs and the screens, and corrections go into the catalogs and the glossary.
+  Rationale: the owner asked for what suits a small team. Agents write translations in the same commit as the English, so the heavier practice of larger projects (a translation platform, vendor reviewers, string freezes) would add process without adding a reviewer.
   Date/Author: 2026-12-10, Claude.
 
 - Decision: Portuguese ships as Brazilian Portuguese (`pt-BR`) first.

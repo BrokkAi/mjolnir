@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/setup"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -109,13 +112,20 @@ func TestAvailabilityOffersStoppedAppleContainerTargetsAndExcludesBrokenOnes(t *
 	}
 }
 
+// The engine installation fact also decides whether this computer has no
+// container engine at all, which every surface that lists runtimes says
+// (RuntimeAvailability.NoContainerEngine): it follows the same refresh.
 func TestACompletedAvailabilityCheckRefreshesTheEngineInstallationFact(t *testing.T) {
 	bin := t.TempDir()
+	t.Setenv("PATH", bin)
 	config := core.DefaultConfig().WithLocalTargets()
 	docker := config.Targets["docker"]
 	engines := installedEngines{}
 	if !engines.runtimeMissing(docker, &bin) {
 		t.Fatal("docker is missing from an empty directory")
+	}
+	if !project(nil, &config, &engines).NoContainerEngine {
+		t.Fatal("a computer with no engine installed is not said to have none")
 	}
 
 	// The engine is looked up under the host's executable extensions.
@@ -144,6 +154,9 @@ func TestACompletedAvailabilityCheckRefreshesTheEngineInstallationFact(t *testin
 	engines.observeCheck(completed)
 	if engines.runtimeMissing(docker, &bin) {
 		t.Fatal("a completed check did not refresh the installation fact")
+	}
+	if project(nil, &config, &engines).NoContainerEngine {
+		t.Fatal("a computer with Docker installed is still said to have no container engine")
 	}
 }
 
@@ -241,4 +254,81 @@ func TestAvailabilityCaptureKeepsMissingUntilTheConfiguredEntryIsEdited(t *testi
 			t.Fatalf("an unedited target lost its verdict: %+v", after.Targets["raw"])
 		}
 	})
+}
+
+// A machine is only useful through its runtimes, which the availability
+// check adds. Whichever surface adds one (Settings in a terminal or in a
+// browser, `mj`, an edit of the file), the configuration the daemon installs
+// next has it, and the daemon then asks it what it runs rather than when a
+// picker next opens. The check's own additions are runtimes, and an install
+// that gains only runtimes must not ask again, or each check would start the
+// next. A reload and the configuration refresher (which picks up a browser's
+// save or an edit of the file) install by different routes; both are asked.
+func TestAnInstalledConfigurationThatGainsAMachineAsksWhatItRuns(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the isolated daemon runtime is unix only")
+	}
+	const child = "MJ_TEST_RELOAD_GAINS_MACHINE"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "reload-gains-machine").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	write := func(text string) {
+		t.Helper()
+		path := core.ConfigPath()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(fmt.Sprintf("version = %d\n\n[targets.localhost]\nkind = \"bare\"\n%s", core.ConfigVersion, text)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const builder = "\n[machines.builder]\nkind = \"ssh\"\nhost = \"builder.example.test\"\n"
+	write("")
+	state := testRuntimeStateLoadingTheStore(t)
+	// Whether the install asked: the signal the availability runner waits on
+	// holds a permit until it is taken.
+	asked := func() bool {
+		done, cancel := context.WithCancel(t.Context())
+		cancel()
+		return state.machineGained.Notified(done) == nil
+	}
+	reload := func(text string) bool {
+		t.Helper()
+		write(text)
+		if err := state.ReloadController(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return asked()
+	}
+
+	if reload("") {
+		t.Fatal("an install with nothing new asked for a check")
+	}
+	if !reload(builder) {
+		t.Fatal("an install that gains a machine did not ask what it runs")
+	}
+	if reload(builder + "\n[targets.builder]\nkind = \"bare\"\nmachine = \"builder\"\n") {
+		t.Fatal("the runtimes a check added asked for another check")
+	}
+	if !reload("\n[machines.builder]\nkind = \"ssh\"\nhost = \"builder.internal.test\"\n\n[targets.builder]\nkind = \"bare\"\nmachine = \"builder\"\n") {
+		t.Fatal("a machine given another host was not asked again")
+	}
+
+	// The refresher installs what it read straight into the owner.
+	write(builder + "\n[machines.nas]\nkind = \"ssh\"\nhost = \"nas.example.test\"\n")
+	refreshed, err := core.ConfigLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.installConfig(refreshed)
+		return struct{}{}
+	})
+	if !asked() {
+		t.Fatal("a machine the configuration refresher installed was not asked what it runs")
+	}
 }

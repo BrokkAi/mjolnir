@@ -361,13 +361,18 @@ func (d *TurnReviewDriver) job() *ReviewJob {
 			reason := *delta.Unattributed
 			unattributed = &reason
 		}
-		repositories = append(repositories, RepositoryCapture{
+		capture := RepositoryCapture{
 			Root:         delta.Root,
 			BaselineTree: *delta.BaselineTree,
 			CaptureTree:  delta.CurrentTree,
 			MergedIn:     append([]string{}, delta.MergedIn...),
 			Unattributed: unattributed,
-		})
+		}
+		if prev, ok := d.seed.PreviousHeads[delta.Root]; ok && prev != "" {
+			prevCopy := prev
+			capture.PreviousHead = &prevCopy
+		}
+		repositories = append(repositories, capture)
 	}
 	var brief *string
 	if d.seed.Brief != nil {

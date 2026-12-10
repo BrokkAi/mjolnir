@@ -1,0 +1,295 @@
+---
+title: Início rápido
+description: Configurar o Mjolnir, verificar a instalação e iniciar sua primeira sessão de harness.
+sourceHash: "a65ddd1aaf0b"
+---
+
+import { Image } from 'astro:assets';
+import shotDashboard from '../../../assets/screenshots/dashboard.svg';
+import shotNewSession from '../../../assets/screenshots/new-session.svg';
+
+Este passo a passo leva uma instalação nova da primeira execução até uma sessão de agente em execução. Comece no repositório que você quer que o Mjolnir reconheça:
+
+```sh
+cd path/to/your/repository
+mj
+```
+
+## 1. Abrir o dashboard
+
+Duas palavras aparecem em todas as telas:
+
+- Um **perfil** é uma conta de agente de código: qual agente (Claude Code, Codex,
+  Kimi Code, Grok Build, Muse Code, OpenCode ou DSH) e o diretório home que guarda
+  o login dele.
+- Um **destino** é onde a sessão é executada: diretamente nesta máquina (`localhost`),
+  em um contêiner local, em um host SSH ou em uma instância EC2.
+
+Quando não existe nenhum espaço de trabalho, o Mjolnir cria um com o nome do
+diretório atual. Na primeira execução, ele descobre automaticamente os agentes
+instalados e qualquer chave de API sem login exportada para o Mjolnir, adiciona
+os perfis deles e cria um projeto (um bundle: os repositórios em que uma sessão trabalha) para o repositório GitHub atual, quando encontra um. Cada execução posterior de `mj` sem argumentos adiciona perfis para os agentes
+instalados desde então (`mj go`, `mj workspaces` e a reexecução após uma atualização
+não fazem isso); desative um perfil em Configurações para deixar de usar um agente, porque um perfil
+removido de um agente instalado volta. Uma caixa de diálogo de boas-vindas, exibida uma única vez, mostra os agentes e o
+projeto detectados, além de eventuais erros de pré-requisitos. Continuar fecha a caixa de diálogo mesmo
+enquanto as verificações estão em andamento; os erros encontrados depois aparecem como avisos no dashboard.
+O Mjolnir não inicia uma sessão automaticamente.
+
+Pressione **Criar**, `N` ou `prefix+c` para abrir o assistente de criação. Escolha o
+perfil, o destino, o projeto, os recursos e os diretórios anexados antes de iniciar.
+O progresso e as falhas da inicialização aparecem no dashboard. Quando a nova sessão estiver
+pronta, digite um prompt e pressione `Enter`. As imagens de contêiner são baixadas em
+segundo plano sem bloquear o dashboard nem as sessões nesta máquina.
+Para executar sessões em outro computador, escolha **Adicionar máquina** no painel
+Destinos e informe o endereço SSH dele, como `user@host`; consulte
+[Executar em outra máquina](/pt-br/targets/#executar-em-outra-máquina). **prefix+s Configurações**
+altera as opções em tempo de execução.
+
+Uma execução de `mj` sem argumentos adiciona perfis para os agentes recém-instalados e preserva suas
+configurações. O `mj doctor` informa os erros de pré-requisitos no shell, e o
+`mj doctor --smoke` executa testes de fumaça explícitos de contêiner.
+
+O `mj go` é um atalho para depois. Execute-o em um diretório de projeto: na primeira vez,
+ele pergunta qual perfil e qual destino usar e, a partir daí, volta à última conversa
+dessa pasta. Ele usa o mesmo espaço de trabalho que o `mj` criou para
+a pasta.
+
+### Se nenhum agente de código estiver instalado
+
+Escolha **Configurar um agente gerenciado** na tela de boas-vindas da primeira execução ou abra
+Configurações (`prefix+s`) → **Perfis de agente** → **Configurar gerenciado**. Escolha o agente
+que você quer usar. O Mjolnir cria um perfil no próprio diretório de configuração,
+salva-o, instala exatamente a versão fixada do harness e abre o fluxo de login desse
+harness. Você não precisa escolher um diretório home nem instalar a CLI do agente.
+
+A tela de boas-vindas oferece esse caminho somente quando a descoberta da primeira execução não encontra
+nenhum agente instalado. Quando um agente configurado já está presente, o Mjolnir continua usando o
+perfil existente dele. A ação comum **Adicionar** continua disponível para um perfil
+avançado com um diretório home que você mesmo gerencia. O DSH não tem login interativo: exporte
+`DEEPSEEK_API_KEY` antes de iniciar o Mjolnir e adicione o perfil dele pelo
+caminho avançado; consulte [Perfis](/pt-br/profiles/).
+
+A configuração gerenciada configura a conta, não o lugar onde a sessão é executada. Ao criar
+a sessão, escolha um contêiner local do Podman, do Docker ou do Apple container se quiser que o
+agente fique isolado da sua conta normal no host. Assim, um harness como o Muse pode
+ser executado em um contêiner mesmo quando você não quer que ele seja executado diretamente no
+host.
+
+Como alternativa, instale um agente e faça login com a CLI dele, depois escolha
+**Detectar perfis**. Esse também é o caminho para um perfil
+que aponta para o seu próprio diretório home do agente; `mj login --cli` sempre usa o comando que está no
+`PATH`.
+
+Codex, Claude Code e Muse Code reutilizam o Node.js 22 ou mais recente com npm quando ele está
+disponível. O Mjolnir gerencia o `@brokkai/dsh-acp@0.8.2` e precisa do Node.js 24.9 ou
+mais recente para ele; quando necessário, o Mjolnir fornece um Node.js 24.22.1 gerenciado. Um
+`dsh-acp` compatível que já esteja no `PATH` pode ser reutilizado. Os artefatos dos harness são
+baixados pelo próprio Mjolnir e verificados por SHA-256; a configuração não exige
+`curl`, Bash nem `tar` no destino. O DSH no Linux precisa da glibc 2.34 ou mais recente.
+
+O dashboard mantém visíveis ao mesmo tempo a lista de sessões, as regiões Conversa e Prompt,
+a capacidade dos destinos e a cota dos perfis.
+
+<figure class="shot">
+  <a class="shot__zoom" href={shotDashboard.src} aria-label="Abrir a captura de tela em tamanho real: layout do dashboard do Mjolnir">
+    <Image src={shotDashboard} alt="Dashboard do Mjolnir no terminal mostrando os resumos de três sessões em execução, as regiões Conversa e Prompt ainda não abertas, a capacidade dos destinos, a cota dos perfis e o rodapé de atalhos" />
+  </a>
+  <figcaption>O dashboard mantém as sessões, o estado da conversa, a capacidade da infraestrutura e a cota das contas em uma única tela.</figcaption>
+</figure>
+
+Você pode revisar todos os valores gerados depois. Consulte [configuração](/pt-br/configuration/) para ver a localização e o esquema do arquivo, [perfis](/pt-br/profiles/) para as credenciais dos harness e [destinos](/pt-br/targets/) para os ambientes de execução.
+
+## 2. Resolver os pré-requisitos que faltam
+
+Se a primeira sessão informar uma falha de pré-requisito, desconecte com `prefix+q` e depois execute:
+
+```sh
+mj doctor
+```
+
+Para obter uma saída legível por máquina, use:
+
+```sh
+mj doctor --json
+```
+
+Corrija os erros até que os perfis e destinos relevantes sejam informados como prontos. Se um perfil de harness precisar de autenticação, execute:
+
+```sh
+mj login --profile <profile-id>
+```
+
+Os perfis do Claude Code podem usar o fluxo de setup-token de longa duração:
+
+```sh
+mj login --profile <profile-id> --setup-token
+```
+
+O comando de login reconhece perfis: ele executa o fluxo de autenticação correto do harness e armazena as credenciais no diretório home desse perfil. Consulte [perfis](/pt-br/profiles/) para ver detalhes sobre isolamento e autenticação, ou [solução de problemas](/pt-br/troubleshooting/) se o `doctor` ainda informar uma falha.
+
+## 3. Criar uma sessão personalizada (opcional)
+
+Para outro agente, projeto ou destino, pressione **Criar** ou `prefix+c` de qualquer lugar
+do dashboard. O assistente completo de nova sessão passa por:
+
+1. Um perfil de harness.
+2. Um destino em que a sessão será executada, incluindo o tamanho dos recursos quando esse destino pode ser redimensionado. **Adicionar máquina…** nesta etapa conecta outro computador e volta para cá.
+3. Um bundle de projeto ou um diretório de projeto absoluto para um destino bare.
+4. Uma revisão final, em que os destinos compatíveis também podem receber diretórios anexados.
+
+Quando há apenas um destino disponível e ele não tem tamanho a definir, como o
+`localhost` em um host sem Podman nem Docker, o assistente o escolhe e pula a
+etapa 2. A etapa em que ele para informa onde a sessão é executada e que instalar o
+Podman ou o Docker adiciona um ambiente de execução de contêiner, e oferece **Adicionar máquina…** para
+executar em outro computador. A revisão continua mostrando o destino.
+
+<figure class="shot">
+  <a class="shot__zoom" href={shotNewSession.src} aria-label="Abrir a captura de tela em tamanho real: seleção de perfil da nova sessão">
+    <Image src={shotNewSession} alt="Assistente de nova sessão do Mjolnir na etapa de seleção de perfil, sobre o dashboard no terminal" />
+  </a>
+  <figcaption>O assistente começa com um perfil de harness e depois resolve o destino e o projeto antes de iniciar.</figcaption>
+</figure>
+
+Pressione `Enter` para confirmar. O Mjolnir provisiona o destino selecionado em segundo plano, inicia o harness e devolve o foco ao painel Prompt quando a sessão está pronta. O painel Sessões mostra o progresso da inicialização e informa as falhas em vez de travar a interface.
+
+Consulte [sessões](/pt-br/sessions/) para o ciclo de vida e a persistência, e [destinos](/pt-br/targets/) para as diferenças entre a execução local, em contêiner, via SSH e no EC2.
+
+## 4. Enviar o primeiro prompt
+
+Digite uma mensagem no painel Prompt e pressione `Enter`. Enquanto o harness está trabalhando, você pode digitar outra mensagem e pressionar `Enter` para colocá-la na fila. Pressione `Esc` para cancelar o turno ativo sem parar a sessão.
+
+Controles úteis para a primeira execução:
+
+| Tecla | Ação |
+| --- | --- |
+| `Tab` / `Shift+Tab` | Percorrer Espaços de trabalho, Sessões, Prompt, Destinos e Perfis |
+| `Page Up` / `Page Down` | Rolar a transcrição com o foco em qualquer lugar |
+| `prefix+?` | Abrir a ajuda contextual |
+| `prefix+:` | Abrir a paleta de comandos pesquisável |
+| `prefix+c` | Abrir o assistente de criação completo |
+| `prefix+s` | Editar a configuração em Configurações |
+| `prefix+q` | Desconectar este terminal |
+
+O prefixo é `ctrl+b`, o mesmo do tmux: pressione-o, solte-o e depois pressione a segunda tecla. Todas as teclas daqui, incluindo o prefixo, podem ser editadas em `config.toml`, na seção `[keys]`; consulte [Interface do terminal](/pt-br/terminal-surface/#prefix-key) para a tabela padrão completa e [Configuração](/pt-br/configuration/#teclas-keys) para a sintaxe.
+
+O [guia da interface do terminal](/pt-br/terminal-surface/) cobre o dimensionamento dos painéis, o mapa de teclas completo da caixa de mensagem, a paleta de comandos e os comandos de shell com `!`.
+
+## 5. Desconectar e reconectar
+
+Pressione `prefix+q` quando estiver pronto para sair do terminal. Desconectar fecha apenas este dashboard: o daemon e as sessões continuam em execução, os turnos ativos prosseguem e os prompts na fila continuam na fila.
+
+Reconecte com:
+
+```sh
+mj
+```
+
+O Mjolnir reabre, no espaço de trabalho aberto, a sessão cujo agente falou por último e coloca o cursor no painel Prompt dela. As sessões dos outros espaços de trabalho continuam ativas e ficam disponíveis ao selecionar a aba do espaço de trabalho delas. Para acessar as mesmas sessões em um navegador, exiba o endereço do visualizador e o código de acesso com:
+
+```sh
+mj daemon status
+```
+
+Consulte o [visualizador web](/pt-br/web-viewer/) para o acesso por navegador e celular. Para a seleção de espaço de trabalho, scripts, operações do daemon e todas as flags de linha de comando, use a [referência da CLI](/pt-br/cli-reference/).
+
+## O que uma sessão faz com o seu repositório
+
+No destino `localhost`, uma nova sessão recebe o próprio clone Git em
+`.mj/clones/<id>` dentro do seu repositório. O clone começa na branch padrão
+do seu remoto `origin` (na sua branch atual quando não há
+remoto, ou na branch que você indicar com `mj new --branch`), e o `origin` dele é
+o mesmo remoto que o seu. A sua cópia de trabalho não é alterada: a branch, os arquivos
+e quaisquer alterações sem commit continuam como estão, e o Mjolnir não adiciona nenhuma branch ao
+seu repositório. Para que o agente edite diretamente a sua cópia de trabalho, desmarque
+**Criar cópia de trabalho isolada** na etapa de revisão do assistente. Os destinos de contêiner, SSH e
+EC2 também trabalham no próprio clone e não tocam na sua cópia de trabalho.
+
+Para extrair o trabalho:
+
+- Liste as alterações com `mj diff --session <id>` ou inspecione um arquivo rastreado com
+  `mj diff --session <id> <path>`.
+- Gere um arquivo de patch: `mj export --session <id> --kind patch --out work.patch`.
+- Faça push dele como uma branch: `mj export --session <id> --kind branch --branch <name>`
+  faz push do trabalho da sessão para `origin` como `<name>`.
+- Examine o próprio clone: `git -C .mj/clones/<id> log`. Os commits dele só estão
+  no seu repositório depois que recebem push.
+- No dashboard, `prefix+d` lista os arquivos alterados.
+
+**Destruir a sessão…** remove o clone e a cópia de recuperação dele. O trabalho que não
+recebeu push nem foi exportado é perdido.
+
+## Quanto custa
+
+O Mjolnir em si é gratuito. Cada turno de agente, cada revisão automática e cada
+turno de recuperação de cota usa a cota da assinatura do seu agente, como
+se você mesmo executasse o agente. O painel Perfis mostra o que resta. Os destinos EC2
+iniciam instâncias na sua conta AWS, e a AWS cobra por elas até que a
+sessão seja suspensa ou destruída. Nada mais é cobrado.
+
+Por padrão, o Mjolnir envia o texto recente dos prompts e das respostas para o Jev, um classificador hospedado (o GLiDE da Fastino, acessado por meio de um proxy da Brokk). Para desativá-lo, desmarque **Configurações → Privacidade → Jev (serviço hospedado)** ou defina `[jev] enabled = false` em `config.toml`. [Limites de segurança](/pt-br/security/#o-que-sai-desta-máquina-por-padrão) lista tudo o que sai da sua máquina.
+
+## Trazer uma sessão de outra ferramenta (opcional)
+
+A aba Importar da caixa de diálogo de sessão (`prefix+g`) e o `mj import` adotam uma
+sessão que você iniciou diretamente no Claude Code, Codex, Kimi Code, Grok Build,
+Muse Code, OpenCode, DSH ou Antigravity CLI. Do OpenCode são importadas sessões SQLite,
+e do DSH, registros de sessão do dsh-acp. A importação não altera
+o seu repositório. Para um projeto Git bare, a caixa de diálogo mostra as
+alterações sem commit e oferece **Criar cópia de trabalho isolada**. Marque essa opção para
+retomar em um clone gerenciado limpo ou desmarque-a para usar a cópia de trabalho original
+com os arquivos atuais. Consulte [sessões](/pt-br/sessions/#import-a-native-harness-session).
+
+## Parar e desinstalar
+
+Cada forma de parar deixa uma parte diferente em execução:
+
+| Ação | O que para | O que continua em execução |
+| --- | --- | --- |
+| `prefix+q` (desconectar) | Apenas este dashboard | O daemon, todas as sessões e os turnos ativos |
+| **Suspender a sessão…** (`prefix+shift+x`) ou `mj suspend --session <id> --acknowledge-unpublished-work` | O agente e o destino dessa sessão; uma cópia de recuperação é salva para **Retomar** | O daemon e as outras sessões |
+| `mj daemon stop` | O daemon | Os workers das sessões e os destinos deles, incluindo instâncias EC2; o próximo `mj` se reconecta a eles |
+| **Destruir a sessão…** ou `mj destroy --session <id>` | O destino dessa sessão, o clone e a cópia de recuperação dela. A conversa é arquivada: `mj sessions --session <id>` a lista como `archived`, e `mj resume --history <id>` inicia uma nova sessão a partir dela | O daemon e as outras sessões |
+
+O `mj suspend` exige `--acknowledge-unpublished-work` para uma sessão que trabalha
+no próprio clone, porque, enquanto a sessão está em execução, o Mjolnir não consegue verificar se
+os commits dela chegaram a um remoto; de qualquer forma, a cópia de recuperação guarda o trabalho sem push.
+A caixa de diálogo Suspender do dashboard diz o mesmo e não precisa de nenhuma flag.
+
+Para parar tudo, primeiro suspenda ou destrua cada sessão e depois execute
+`mj daemon stop`. O `mj sessions` lista o que ainda está ativo.
+
+Para desinstalar em seguida:
+
+1. Remova os programas. O instalador de versões colocou `mj`,
+   `mj-voice-worker` e os arquivos `mj-worker*` em `~/.local/bin` (ou em
+   `MJOLNIR_INSTALL_DIR`). Para o npm, execute `npm uninstall -g @brokkai/mjolnir`.
+2. Remova o diretório de configuração: `~/.config/mjolnir` no Linux, ou o
+   caminho em `MJ_CONFIG_DIR`.
+3. Remova o diretório de dados, que guarda o banco de dados de sessões, os arquivos
+   de recuperação, os logs e a memória dos projetos: `~/.local/share/mjolnir` no Linux, ou
+   o caminho em `MJ_DATA_DIR`. Excluí-lo exclui todas as sessões suspensas.
+4. Remova o cache, que guarda os espelhos Git e as instalações dos agentes nas versões fixadas:
+   `~/.cache/mjolnir`, ou `$XDG_CACHE_HOME/mjolnir` quando essa variável estiver definida.
+5. Em cada repositório que você usou, exclua a pasta `.mj`, que guarda apenas os
+   clones das sessões: `rm -rf .mj`. As sessões criadas por versões mais antigas do Mjolnir usavam
+   árvores de trabalho vinculadas em `.mj/worktrees`, nas branches `mj/<id>`; remova-as
+   primeiro com `git worktree remove` e exclua as branches `mj/<id>` que você não
+   quer mais.
+6. Remova o índice de sessões, que guarda cópias pesquisáveis das conversas dos seus agentes:
+   `~/.local/share/sessionwiki` no Linux, ou
+   `~/Library/Application Support/sessionwiki` no macOS. Ele também indexa
+   sessões que você executou fora do Mjolnir. Mantenha-o se você usa o SessionWiki de forma independente.
+7. Remova o cache de somas de verificação do instalador: `~/.cache/mjolnir-installer`.
+8. Se você permitiu que o instalador alterasse o arquivo de perfil do seu shell (por exemplo,
+   `~/.bashrc`), exclua as duas linhas que ele adicionou: `# Added by mjolnir installer`
+   e a linha `export PATH=...` logo depois dela.
+9. O Mjolnir 2.21.0 e versões anteriores deixavam pastas `projects/hel-<key>-<session>` no
+   diretório home do agente para sessões no `localhost`, por exemplo em
+   `~/.codex/projects` ou `~/.claude/projects`. As versões posteriores removem as das
+   sessões encerradas quando o daemon inicia. Exclua as que restarem. Em
+   `~/.claude/projects`, essa pasta também guarda a transcrição do Claude Code
+   dessa sessão.
+
+No macOS, os diretórios de configuração e de dados são ambos
+`~/Library/Application Support/mjolnir`.

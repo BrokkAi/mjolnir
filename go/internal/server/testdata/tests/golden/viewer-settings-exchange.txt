@@ -1066,7 +1066,7 @@
                   "oracle"
                 ],
                 "label": "Oracle",
-                "help": "For read-only tricky questions that the primary agent isn't sure about.",
+                "help": "Optional. Read-only advisor for hard questions, and consulted for a second opinion when before-push review pauses at a check-in.",
                 "control": "page",
                 "summary": "0 entries"
               }
@@ -1182,7 +1182,7 @@
                   "oracle"
                 ],
                 "label": "Oracle",
-                "help": "For read-only tricky questions that the primary agent isn't sure about.",
+                "help": "Optional. Read-only advisor for hard questions, and consulted for a second opinion when before-push review pauses at a check-in.",
                 "control": "page",
                 "summary": "0 entries"
               }
@@ -1530,7 +1530,7 @@
                   "oracle"
                 ],
                 "label": "Oracle",
-                "help": "For read-only tricky questions that the primary agent isn't sure about.",
+                "help": "Optional. Read-only advisor for hard questions, and consulted for a second opinion when before-push review pauses at a check-in.",
                 "control": "page",
                 "summary": "0 entries"
               }
@@ -2628,6 +2628,12 @@
                 "summary": "Enabled by default · automatic budget"
               }
             ]
+          }
+        ],
+        "actions": [
+          {
+            "id": "machine.test",
+            "label": "Test"
           }
         ],
         "removable": true

@@ -190,7 +190,7 @@ function Welcome() {
  * First run for someone who installed only this app: offer to install Mjolnir
  * with the project's own installer, and show what it prints while it runs.
  */
-function InstallMjolnir({ onConnections }: { onConnections: () => void }) {
+function InstallMjolnir({ onConnections, outdated }: { onConnections: () => void; outdated: boolean }) {
   const [running, setRunning] = useState(false);
   const [lines, setLines] = useState<string[]>([]);
   const [failure, setFailure] = useState<string | null>(null);
@@ -213,24 +213,112 @@ function InstallMjolnir({ onConnections }: { onConnections: () => void }) {
   return (
     <main className="drag-region grid h-full place-items-center bg-bg p-6">
       <div className="flex w-full max-w-lg flex-col items-center gap-3 text-center">
-        <p className="text-[17px] font-semibold">Install Mjolnir</p>
+        <p className="text-[17px] font-semibold">{outdated ? 'Update Mjolnir' : 'Install Mjolnir'}</p>
         <p className="text-muted">
-          This app is a window onto Mjolnir, which runs your agent sessions. Mjolnir is not installed on this computer yet.
-          Installing downloads the latest release from GitHub and places the <code className="rounded bg-raised px-1">mj</code> command in your user account. It does not need administrator rights.
+          {outdated
+            ? 'Mjolnir on this computer is older than this app, so the app cannot sign in to it. Updating downloads the latest release from GitHub and replaces the '
+            : 'This app is a window onto Mjolnir, which runs your agent sessions. Mjolnir is not installed on this computer yet. Installing downloads the latest release from GitHub and places the '}
+          <code className="rounded bg-raised px-1">mj</code> command in your user account. It does not need administrator rights.
+          {outdated && ' Your sessions keep running.'}
         </p>
         <div className="no-drag flex gap-2">
           <Button primary disabled={running} onClick={() => void install()}>
             {running && <LoaderCircle size={13} className="animate-spin" aria-hidden />}
-            {running ? 'Installing…' : failure ? 'Try again' : 'Install Mjolnir'}
+            {running ? (outdated ? 'Updating…' : 'Installing…') : failure ? 'Try again' : outdated ? 'Update Mjolnir' : 'Install Mjolnir'}
           </Button>
-          <Button disabled={running} onClick={() => void bridge?.retryLocal()}>I installed it myself</Button>
-          <Button disabled={running} onClick={onConnections}>Use another machine…</Button>
+          <Button disabled={running} onClick={() => void bridge?.retryLocal()}>{outdated ? 'I updated it myself' : 'I installed it myself'}</Button>
+          <Button disabled={running} onClick={onConnections}>Use Mjolnir on another computer…</Button>
         </div>
         {failure && <p role="alert" className="select-text whitespace-pre-wrap text-left text-[12px] text-danger">{failure}</p>}
         {lines.length > 0 && (
           <pre ref={log} aria-label="Installer output" className="no-drag max-h-48 w-full select-text overflow-y-auto whitespace-pre-wrap break-all rounded border border-line bg-surface p-2 text-left font-mono text-[11px] text-muted">
             {lines.join('\n')}
           </pre>
+        )}
+      </div>
+    </main>
+  );
+}
+
+/**
+ * The connection state, kept current: what is known at once, then every
+ * change the main process reports while it finds and signs in to the daemon.
+ */
+function useConnectionState(): ConnectionState | null {
+  const [state, setState] = useState<ConnectionState | null>(null);
+  useEffect(() => {
+    if (!bridge) return;
+    let live = true;
+    // A change reported while this was on its way is newer; keep it.
+    void bridge.stateNow().then(now => live && setState(current => current ?? now));
+    const off = bridge.onConnectionState(setState);
+    return () => {
+      live = false;
+      off();
+    };
+  }, []);
+  return state;
+}
+
+/** Seconds since `since`, counting while the screen shows. */
+function useElapsed(since: number | null): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (since === null) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [since]);
+  return since === null ? 0 : Math.max(0, Math.floor((now - since) / 1000));
+}
+
+/** Seconds after which the startup screen explains that waiting is normal. */
+const SLOW_START_SECONDS = 4;
+/** Seconds after which it also offers another daemon. */
+const OFFER_OTHERS_SECONDS = 15;
+
+/**
+ * What the window shows while it finds the daemon, signs in and loads the
+ * first snapshot: the step it is on, how long it has taken, and what `mj`
+ * last reported while it waited (a slow start, an upgrade it is waiting for).
+ */
+function Starting({ connection, onConnections }: { connection: ConnectionState | null; onConnections: () => void }) {
+  const progress = connection?.progress ?? null;
+  // The count runs from when this wait began: the first attempt's start, or
+  // this screen's when the main process has not said yet. It does not jump
+  // back when the attempt ends and the sessions load.
+  const origin = useRef<number | null>(null);
+  origin.current ??= progress?.since ?? Date.now();
+  const elapsed = useElapsed(origin.current);
+  const active = connection?.connections.find(item => item.id === connection.activeId);
+  let title: string;
+  let detail: string | null = null;
+  let hint: string | null = null;
+  if (!progress && active && !active.local) {
+    title = `Connecting to ${active.name}…`;
+  } else if (!progress && connection) {
+    title = 'Loading your sessions…';
+  } else if (progress?.step === 'signing-in') {
+    title = 'Signing in…';
+  } else if (progress?.step === 'daemon') {
+    title = 'Starting Mjolnir…';
+    // What `mj` last reported, such as an upgrade it is waiting for.
+    detail = progress.detail;
+    if (elapsed >= SLOW_START_SECONDS) {
+      hint = 'The daemon that runs your sessions is starting. The first start, and the first after an update, can take a minute while it brings its data up to date.';
+    }
+  } else {
+    title = 'Looking for Mjolnir on this computer…';
+  }
+  return (
+    <main className="drag-region grid h-full place-items-center bg-bg p-6">
+      <div role="status" aria-live="polite" className="flex max-w-md flex-col items-center gap-3 text-center">
+        <LoaderCircle className="size-6 animate-spin text-muted" aria-hidden />
+        <p className="text-[15px] font-semibold">{title}</p>
+        {detail && <p className="select-text whitespace-pre-wrap text-[12px]">{detail}</p>}
+        {hint && <p className="text-[12px] text-muted">{hint}</p>}
+        {elapsed >= SLOW_START_SECONDS && <p className="text-[11px] tabular-nums text-muted">{elapsed} s</p>}
+        {bridge && elapsed >= OFFER_OTHERS_SECONDS && (
+          <div className="no-drag"><Button onClick={onConnections}>Connect to another machine…</Button></div>
         )}
       </div>
     </main>
@@ -245,12 +333,12 @@ function InstallMjolnir({ onConnections }: { onConnections: () => void }) {
 function Boot({ onConnections }: { onConnections: () => void }) {
   const auth = useSessionStore(state => state.auth);
   const error = useSessionStore(state => state.bootError);
-  const [connection, setConnection] = useState<ConnectionState | null>(null);
-  useEffect(() => {
-    void bridge?.state().then(setConnection);
-  }, []);
-  const noDaemon = connection?.error ?? null;
-  if (auth === 'signed_out' && !noDaemon) {
+  const connection = useConnectionState();
+  // An attempt in progress is what the screen shows, not the failure of the
+  // attempt before it.
+  const finding = connection?.progress != null;
+  const noDaemon = finding ? null : (connection?.error ?? null);
+  if (auth === 'signed_out' && !noDaemon && !finding) {
     return (
       <div className="relative h-full">
         <LoginView />
@@ -263,24 +351,21 @@ function Boot({ onConnections }: { onConnections: () => void }) {
       </div>
     );
   }
-  if (bridge && connection?.notInstalled) return <InstallMjolnir onConnections={onConnections} />;
-  const message = noDaemon ?? (error ? `Could not reach the Mjolnir daemon: ${error}` : null);
+  if (bridge && !finding && (connection?.notInstalled || connection?.outdated)) {
+    return <InstallMjolnir onConnections={onConnections} outdated={connection.outdated} />;
+  }
+  const message = noDaemon ?? (error && !finding ? `Could not reach the Mjolnir daemon: ${error}` : null);
+  if (!message) return <Starting connection={connection} onConnections={onConnections} />;
   return (
     <main className="drag-region grid h-full place-items-center bg-bg p-6">
-      {message ? (
-        <div role="alert" className="flex max-w-md flex-col items-center gap-3 text-center">
-          <p className="text-[15px] font-semibold">Not connected</p>
-          <p className="select-text whitespace-pre-wrap text-muted">{message}</p>
-          <div className="flex gap-2">
-            <Button primary onClick={() => (bridge && noDaemon ? void bridge.retryLocal() : void useSessionStore.getState().boot())}>Try again</Button>
-            {bridge && <Button onClick={onConnections}>Connections…</Button>}
-          </div>
+      <div role="alert" className="flex max-w-md flex-col items-center gap-3 text-center">
+        <p className="text-[15px] font-semibold">Not connected</p>
+        <p className="select-text whitespace-pre-wrap text-muted">{message}</p>
+        <div className="no-drag flex gap-2">
+          <Button primary onClick={() => (bridge && noDaemon ? void bridge.retryLocal() : void useSessionStore.getState().boot())}>Try again</Button>
+          {bridge && <Button onClick={onConnections}>Connections…</Button>}
         </div>
-      ) : (
-        <div role="status" className="flex items-center gap-3 text-muted">
-          <LoaderCircle className="size-5 animate-spin" aria-hidden /> Connecting to Mjolnir…
-        </div>
-      )}
+      </div>
     </main>
   );
 }
