@@ -87,8 +87,8 @@ una hora, Ctrl-clic para alternar una hora, Mayús-clic para seleccionar un rang
 última hora en la que hiciste clic o Ctrl-clic, o Ctrl+Mayús-clic para agregar un rango.
 Hacer Ctrl-clic desde el gráfico completo quita esa hora de la selección. Las
 teclas de flecha seleccionan una hora; Enter restaura las 24. Marca **Incluir sesiones
-suspendidas** para incluir las sesiones principales inactivas. El informe se actualiza cada treinta
-segundos, y **Actualizar** lo vuelve a cargar de inmediato.
+suspendidas** para incluir las sesiones principales inactivas. El informe se refresca cada treinta
+segundos, y **Refrescar** lo vuelve a cargar de inmediato.
 
 Los costes suponen las tarifas estándar de tokens de la API base, incluidas las lecturas de caché y las
 escrituras de caché predeterminadas, incluso para los perfiles de suscripción. Excluyen las herramientas y los recargos por velocidad,
@@ -100,16 +100,16 @@ marca los modelos o contadores que no se pueden tarificar con la información re
 
 Para el tablero y la selección de cuota, consulta [Uso y cuota](/es/usage-and-quota/). Los detalles de la base de datos que siguen son para una inspección avanzada.
 
-Mientras el daemon está en ejecución, registra el resultado de cada actualización de la cuota en la
-tabla `quota_history` de su base de datos `mj.sqlite3`. Los perfiles se actualizan normalmente
+Mientras el daemon está en ejecución, registra el resultado de cada refresco de la cuota en la
+tabla `quota_history` de su base de datos `mj.sqlite3`. Los perfiles se refrescan normalmente
 cada diez minutos; los límites de frecuencia del proveedor pueden alargar el intervalo. Las sondas manuales y
-otras sondas solicitadas también contribuyen. El historial empieza con la primera actualización
+otras sondas solicitadas también contribuyen. El historial empieza con el primer refresco
 después de la actualización de Mjolnir; los informes almacenados en caché anteriores no se rellenan. Las reutilizaciones de
 la caché al iniciar no agregan muestras. El historial no caduca automáticamente y sobrevive a la
 eliminación de sesiones o perfiles.
 
 Cada fila tiene un `id`, un `profile_id`, un `harness`, una marca de tiempo
-`sampled_at_epoch_seconds` (segundos Unix en UTC, al inicio de la actualización), una
+`sampled_at_epoch_seconds` (segundos Unix en UTC, al inicio del refresco), una
 `identity` de configuración con hash y un `body` JSON que contiene el informe de cuota
 completo. La identidad distingue los cambios en el origen de la cuota de un perfil;
 no identifica la cuenta de la suscripción. Los perfiles que comparten una cuenta
@@ -1309,12 +1309,12 @@ contenedor personalizadas, consulta [Imágenes personalizadas](/es/custom-images
 
 ## Panel Perfiles
 
-El tablero pide a cada perfil configurado su capacidad actual y actualiza los
+El tablero pide a cada perfil configurado su capacidad actual y refresca los
 perfiles de forma independiente, para que un proveedor lento no retrase a los demás. Pulsa
-`prefix+shift+r` para actualizar Destinos y Perfiles de inmediato.
+`prefix+shift+r` para refrescar Destinos y Perfiles de inmediato.
 
 El título del panel, `Profiles ▾`, abre un pequeño menú. Haz clic en él, o pulsa `.`
-mientras el panel tiene el foco. **Actualizar** ejecuta la misma actualización que
+mientras el panel tiene el foco. **Refrescar** ejecuta el mismo refresco que
 `prefix+shift+r`, y **Configuración…** abre la página Perfiles de agente de Configuración.
 
 | Harness | Origen de la cuota que muestra Mjolnir |

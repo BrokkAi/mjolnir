@@ -513,7 +513,7 @@ ese inicio de sesión. Las sesiones locales sin aislamiento leen, en cambio, el
 propio inicio de sesión del host.
 
 Las concesiones OAuth rotativas pueden entrar en conflicto cuando varias copias
-activas se actualizan a la vez. Mjolnir actualiza las credenciales de Codex
+activas se renuevan a la vez. Mjolnir renueva las credenciales de Codex
 antes de que caduquen y distribuye la copia más reciente. Para Claude Code, usa
 un token de configuración de larga duración cuando ejecutes sesiones simultáneas
 o desatendidas:

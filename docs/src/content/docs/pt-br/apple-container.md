@@ -133,7 +133,7 @@ regras de [ponto de controle verificado e retomada em um destino
 novo](/pt-br/durability/) dos outros destinos isolados se aplicam.
 
 Consulte [Destinos de contêiner](/pt-br/containers/) para a atualização de
-imagens, o cache de clones, os anexos, as credenciais e o comportamento de
+imagens, o cache de clones, os diretórios anexados, as credenciais e o comportamento de
 recuperação comuns a todos os ambientes de execução de contêiner. Consulte
 [Imagens personalizadas](/pt-br/custom-images/) antes de substituir a imagem de
 agente de referência.

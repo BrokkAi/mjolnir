@@ -111,6 +111,7 @@ func dtHasStableID(items []*core.TranscriptItem, stableID string) bool {
 func TestActorHistoryWindowKeepsOpenStreamsAndRehydratesOldTools(t *testing.T) {
 	path := dtDatabase(t, "history.sqlite3")
 	base := longConversation(t)
+	base.LastAgentTextAtMs = dtPtr(int64(2500))
 	// An elicitation reply inside the old turn is not a turn start, and the
 	// newest turn begins with a native prompt; store and trim must agree.
 	reply := *base.Transcript[50]
@@ -157,6 +158,10 @@ func TestActorHistoryWindowKeepsOpenStreamsAndRehydratesOldTools(t *testing.T) {
 	// Completed tool rows can push every unread item outside the actor window.
 	for _, interrupted := range []bool{false, true} {
 		history := longConversation(t)
+		history.SessionID = "old-agent-history"
+		history.LastAgentTextAtMs = dtPtr(int64(2))
+		oldRecord := session(history.SessionID, "project-1")
+		dtOK(t, SaveSessionTo(path, &oldRecord))
 		toolItem := dtFixtureTool(history.SessionID)
 		if _, ok := toolItem.Body.(core.TranscriptBodyTool); !ok {
 			t.Fatal("tool fixture")
@@ -196,6 +201,7 @@ func TestActorHistoryWindowKeepsOpenStreamsAndRehydratesOldTools(t *testing.T) {
 		for range 2 {
 			reloaded, window := dtActorProjection(t, path, history.SessionID)
 			dtEqual(t, window.LatestUnreadEventOrdinal, dtPtr(expected))
+			dtEqual(t, reloaded.LastAgentTextAtMs, &history.Transcript[1].LastChangedAtMs)
 			dtEqual(t, window, liveWindow)
 			dtEqual(t, reloaded.Transcript, live.Transcript)
 			tail := wiretypes.SessionTailOf(&reloaded, &window, 0)

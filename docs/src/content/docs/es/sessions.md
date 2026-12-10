@@ -78,7 +78,7 @@ esta opción. Abrir un espacio de trabajo vacío no crea ninguna sesión.
 
 El aprovisionamiento se ejecuta en segundo plano. La nueva fila aparece de inmediato en Sesiones, su estado cambia a medida que se completa cada etapa del inicio, y un fallo sigue visible con diagnósticos útiles. `prefix+shift+c` cancela un inicio en curso sin bloquear el resto del tablero.
 
-Las elecciones de CPU, memoria y adjuntos de cada sesión se guardan en la base de datos de estado de Mjolnir, no en `config.toml`. La configuración del contenedor usa la misma asignación que Nueva sesión, Reanudar y Mover: CPU enteras y memoria en GiB. Al guardar se valida el tamaño; la admisión en el host se ejecuta cuando se crea el siguiente contenedor. Hasta entonces, un contenedor en ejecución sigue contando con el tamaño aplicado. Los cambios del contenedor hechos más tarde mediante la paleta de comandos (`prefix+:`) → **Configuración del contenedor** surten efecto la próxima vez que se cree ese contenedor.
+Las elecciones de CPU, memoria y directorios adjuntos de cada sesión se guardan en la base de datos de estado de Mjolnir, no en `config.toml`. La configuración del contenedor usa la misma asignación que Nueva sesión, Reanudar y Mover: CPU enteras y memoria en GiB. Al guardar se valida el tamaño; la admisión en el host se ejecuta cuando se crea el siguiente contenedor. Hasta entonces, un contenedor en ejecución sigue contando con el tamaño aplicado. Los cambios del contenedor hechos más tarde mediante la paleta de comandos (`prefix+:`) → **Configuración del contenedor** surten efecto la próxima vez que se cree ese contenedor.
 
 ## Trabajar, poner en cola y cancelar
 
@@ -386,8 +386,8 @@ comandos anteriores. Esto detiene su worker e inicia uno nuevo, que intenta
 volver a cargar la sesión nativa registrada. En las sesiones de contenedor, **Reiniciar el agente**
 siempre conserva el contenedor actual y
 su sistema de archivos, incluidos los archivos del espacio de trabajo, las cachés y las herramientas instaladas manualmente.
-Los cambios en los valores predeterminados de la imagen, los adjuntos o el tamaño nunca convierten Reiniciar en un reemplazo del
-contenedor. Los adjuntos y el tamaño guardados se aplican cuando se crea
+Los cambios en los valores predeterminados de la imagen, los directorios adjuntos o el tamaño nunca convierten Reiniciar en un reemplazo del
+contenedor. Los directorios adjuntos y el tamaño guardados se aplican cuando se crea
 explícitamente un entorno nuevo.
 
 Elige **Actualizar el contenedor y reiniciar…** en el menú de la sesión, o la alternativa
