@@ -21,6 +21,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -182,7 +183,7 @@ type CpuShare struct {
 // label is the row text: the share, then `+` when it is a lower bound.
 func (s CpuShare) label() string {
 	if s.included {
-		return "included in parent"
+		return l10n.T("included in parent")
 	}
 	marker := ""
 	if s.partial {
