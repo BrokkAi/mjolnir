@@ -1204,7 +1204,9 @@ func (r *DurableRelay) suspendBusyReasonIgnoringBarrier(preparation core.Harness
 		}{
 			{len(state.ToolsInFlight) != 0, "a tool call is in flight"},
 			{state.ClearContextStartedAtMs != nil, "a context clear is in progress"},
-			{state.Steering != nil, "steering is settling"},
+			// Steering keeps its last state after it settles; only a
+			// pending steer is work.
+			{facts.SteeringSettling, "steering is settling"},
 			{state.AuthenticationRetryIntent != nil, "an authentication retry is waiting"},
 			{r.inPlaceHarnessRestartInFlight != nil, "an in-place harness restart is in flight"},
 			{r.sessionSetup, "session setup is running"},
