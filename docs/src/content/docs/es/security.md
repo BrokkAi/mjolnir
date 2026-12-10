@@ -476,7 +476,7 @@ contenedores y por SSH. Lo que recibe una sesión depende del perfil:
   El id de la sesión es el nombre de sesión del rol, así que AWS CloudTrail
   atribuye cada llamada a su sesión; `source_identity = true` también lo
   registra como `SourceIdentity` inmutable. Las propias credenciales del host
-  nunca salen del controlador. Si AWS rechaza el rol, un lanzamiento falla con
+  nunca salen del controlador. Si AWS rechaza el rol, un inicio falla con
   el error de AWS y la solución. Una sesión en ejecución conserva las
   credenciales limitadas que Mjolnir emitió para ella hasta que caducan,
   mientras la sincronización informa del fallo, pero a una sesión que aún tiene
@@ -487,7 +487,7 @@ contenedores y por SSH. Lo que recibe una sesión depende del perfil:
   derivada de la clave de firma privada del controlador que una sesión no puede
   calcular, de modo que un registro que una sesión haya escrito por sí misma no cuenta para nada. Por eso, después de un reinicio del daemon, Mjolnir sigue conservando lo que emitió
   y retira todo lo demás. Una sesión en un worker demasiado antiguo para
-  retirarlas se traslada automáticamente a un worker actual cuando está
+  retirarlas se mueve automáticamente a un worker actual cuando está
   inactiva, y entonces se le retiran.
   Mjolnir nunca recurre a las credenciales del host, y el resto de la
   sincronización de la sesión (token de GitHub, skills, inicios de sesión) continúa. Consulta [Limitar las credenciales de AWS que reciben las sesiones](/es/profiles/#limitar-las-credenciales-de-aws-que-reciben-las-sesiones).
@@ -600,7 +600,7 @@ escribibles mediante una capa superpuesta de copia en escritura. Las escrituras
 del agente van a un almacenamiento propio de la sesión y no modifican el
 directorio de origen. Un origen en un sistema de archivos que se sabe
 incompatible, como NFS, SMB, FUSE, FAT u otra capa superpuesta, pasa a solo
-lectura y el lanzamiento lo indica. Los contenedores de Apple usan directorios
+lectura y el inicio lo indica. Los contenedores de Apple usan directorios
 adjuntos de solo lectura. EC2 recibe una copia del directorio de recursos en
 lugar de un montaje del host. Los destinos bare locales y bare por SSH no
 aceptan directorios adicionales.

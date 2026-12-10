@@ -57,7 +57,7 @@ mj daemon unfence
 
 - `status` imprime el PID del daemon, su versión, la hora de inicio, el número de clientes conectados y el estado del visor. Cuando el visor está listo, también imprime la URL y el código de acceso de seis dígitos; si no, informa del estado desactivado, iniciándose, detenido o de error.
 - `stop` detiene de forma ordenada el daemon controlador. Los workers desconectados siguen en ejecución.
-- `endpoint --json` imprime las credenciales de control locales; `--existing` se niega a iniciar un daemon. `afk` establece o informa de la ausencia del operador. `fence` detiene el daemon y marca el almacén de esta instancia como trasladado; `unfence` borra esa marca sin iniciarlo.
+- `endpoint --json` imprime las credenciales de control locales; `--existing` se niega a iniciar un daemon. `afk` establece o informa de la ausencia del operador. `fence` detiene el daemon y marca el almacén de esta instancia como movido; `unfence` borra esa marca sin iniciarlo.
 - `stop --force` se ocupa de un daemon que no responde; cuando el daemon se ejecuta en un contenedor, forzar la detención también detiene los workers dentro de ese contenedor. `--suspend-sessions` suspende primero las sesiones activas, y `--discard-untracked` permite descartar su estado sin seguimiento.
 - `restart` reemplaza de forma ordenada el daemon por la compilación de Mjolnir instalada y se vuelve a conectar a los workers existentes. Se niega cuando la compilación del daemon en ejecución es más reciente que la suya; para volver a una compilación anterior, ejecuta primero `mj daemon stop`.
 
@@ -82,7 +82,7 @@ mj ec2 tune <host>
 mj migrate <destination> [--dry-run]
 ```
 
-EC2 create aprovisiona un host gestionado; `--spot` solicita un host Spot de un solo uso, y `--spot-max-price <USD/h>` establece opcionalmente un precio máximo. Sin un máximo, el límite es el precio On-Demand. Los rechazos por falta de capacidad Spot pasan al siguiente tipo y zona en orden de preferencia; un precio máximo inferior al precio Spot detiene la búsqueda, porque AWS mantiene abierta esa solicitud. Los hosts Spot no se pueden detener ni iniciar; AWS puede recuperarlos con un aviso de unos dos minutos dado con el mejor esfuerzo, y las sesiones pierden el trabajo posterior a su último punto de control. List muestra los hosts gestionados y las operaciones sin terminar, destroy termina uno y elimina sus recursos, y tune vuelve a aplicar el ajuste del host. Create también acepta `--type` y `--zone`; ejecuta `mj ec2 create --help` para ver todas sus opciones. `migrate` traslada el almacén de la instancia a una dirección SSH; `--dry-run` inspecciona sin modificar los hosts.
+EC2 create aprovisiona un host gestionado; `--spot` solicita un host Spot de un solo uso, y `--spot-max-price <USD/h>` establece opcionalmente un precio máximo. Sin un máximo, el límite es el precio On-Demand. Los rechazos por falta de capacidad Spot pasan al siguiente tipo y zona en orden de preferencia; un precio máximo inferior al precio Spot detiene la búsqueda, porque AWS mantiene abierta esa solicitud. Los hosts Spot no se pueden detener ni iniciar; AWS puede recuperarlos con un aviso de unos dos minutos dado con el mejor esfuerzo, y las sesiones pierden el trabajo posterior a su último punto de control. List muestra los hosts gestionados y las operaciones sin terminar, destroy termina uno y elimina sus recursos, y tune vuelve a aplicar el ajuste del host. Create también acepta `--type` y `--zone`; ejecuta `mj ec2 create --help` para ver todas sus opciones. `migrate` mueve el almacén de la instancia a una dirección SSH; `--dry-run` inspecciona sin modificar los hosts.
 
 ## Diagnosticar la instalación
 
@@ -200,7 +200,7 @@ mj move --session <id> [--target <target-id>] [--profile <profile-id>]
 mj move-sources --session <id> [--cleanup <operation-id> --yes]
 ```
 
-Mover conserva la sesión lógica, el espacio de trabajo, la transcripción y el
+El traslado conserva la sesión lógica, el espacio de trabajo, la transcripción y el
 estado recuperable del repositorio mientras reconstruye su entorno de ejecución.
 Se requiere al menos uno de `--target`, `--profile` o el tamaño del contenedor;
 un selector omitido conserva su valor actual. El destino debe superar las mismas
@@ -208,18 +208,18 @@ comprobaciones de compatibilidad que la reanudación.
 Mover entre harness crea un traspaso de transcripción de tamaño limitado en lugar
 de copiar el estado privado del proceso del harness.
 
-Una suspensión, y un movimiento que reconstruye el entorno, conservan solo el
+Una suspensión, y un traslado que reconstruye el entorno, conservan solo el
 estado de Git: ramas, etiquetas, stashes, commits, cambios preparados y sin
 preparar en archivos con seguimiento, y árboles de trabajo vinculados dentro de
 la copia de trabajo. Los archivos sin seguimiento se pierden salvo que se les
 haga `git add` antes. Los archivos ignorados por Git nunca se conservan.
 `$MJ_KEEP_DIR` (`.mj/keep/<session-id>/` en la copia de trabajo) viaja con un
-movimiento a otra máquina y no se guarda cuando la sesión se suspende. Un
-movimiento in situ conserva el entorno, así que los archivos se quedan en el
+traslado a otra máquina y no se guarda cuando la sesión se suspende. Un
+traslado in situ conserva el entorno, así que los archivos se quedan en el
 disco. Suspender una copia de trabajo sin aislamiento también deja esa copia en
 el disco.
 
-De forma predeterminada, Mover hereda el tamaño de los recursos y los
+De forma predeterminada, el traslado hereda el tamaño de los recursos y los
 directorios adjuntos del origen. Los directorios adjuntos siguen formando parte
 de la selección fija del espacio de trabajo, y `--clear-resources` descarta el
 tamaño heredado en lugar de conservarlo.
@@ -231,12 +231,12 @@ origen o del tamaño recordado del host de destino; si no, de los mismos 4 CPU y
 a un contenedor— obtiene por tanto un contenedor con tamaño sin ninguna opción, y
 `--clear-resources` en un destino de contenedor significa ese mismo valor
 predeterminado. La confirmación imprime el tamaño de destino, de modo que el
-tamaño elegido por el movimiento se puede leer antes de que se ejecute. Un host
+tamaño elegido por el traslado se puede leer antes de que se ejecute. Un host
 fijo (bare) conserva su propia CPU y memoria, así que las opciones de tamaño se
 rechazan ahí, y `--clear-resources` es lo que permite mover a él una sesión con
 tamaño.
 
-Las opciones de tamaño por sí solas son un movimiento: `mj move --session <id> --cpus 8 --memory-gib
+Las opciones de tamaño por sí solas son un traslado: `mj move --session <id> --cpus 8 --memory-gib
 16` redimensiona el contenedor en el destino que ya indica la sesión, sin
 volver a indicar un perfil ni un destino.
 
@@ -250,7 +250,7 @@ global. Cualquiera de los dos reemplazos implica Mjolnir. La opción
 `--subagent-*-effort` correspondiente requiere su opción de modelo. Una política
 omitida conserva el reemplazo de la sesión. `--subagents none` elimina por
 completo las herramientas de delegación; todas las sesiones lo aceptan. Un
-reintento de un movimiento sellado conserva su política registrada; una política
+reintento de un traslado sellado conserva su política registrada; una política
 explícita distinta se rechaza.
 
 `--oracle enabled|disabled` activa o desactiva el oráculo de la sesión, y
@@ -260,23 +260,23 @@ explícita distinta se rechaza.
 válido. Las opciones omitidas conservan la elección de la sesión, y desactivar
 el oráculo conserva su reemplazo de modelo. Se rechaza combinar
 `--subagent-oracle` con `--oracle disabled`. Cuando pides el oráculo pero no hay
-ningún modelo configurado ni indicado, el movimiento se ejecuta igualmente con el
+ningún modelo configurado ni indicado, el traslado se ejecuta igualmente con el
 oráculo desactivado y lo indica.
 
 Una sesión que trabaja en una copia de trabajo bare en un host SSH no puede
 moverse a otra máquina. Su árbol de trabajo es la propia copia de trabajo, así
 que `--target` se rechaza con `this session's working tree lives on <host>; resume it there`.
 Una sesión así puede cambiar de perfil in situ, o moverse a otro destino bare
-del mismo host; ese movimiento es el mismo cambio de perfil in situ, que conserva
+del mismo host; ese traslado es el mismo cambio de perfil in situ, que conserva
 la copia de trabajo y no transfiere ningún archivo. Para continuar en otro lugar, haz push de su rama e inicia una sesión nueva
 a partir de esa rama. La misma regla se aplica a `mj resume --target`.
 
-Cuando el movimiento reconstruye el entorno en otro destino, transfiere esa
+Cuando el traslado reconstruye el entorno en otro destino, transfiere esa
 instantánea de Git relativa al origen y `$MJ_KEEP_DIR` directamente del origen
 al destino (pasando por el daemon solo cuando las dos máquinas no pueden llegar
 la una a la otra, sin escribir la instantánea en el disco del daemon). Los
 archivos sin seguimiento y los archivos ignorados por Git no se copian. Estas
-opciones controlan los movimientos entre destinos:
+opciones controlan los traslados entre destinos:
 
 - `--dry-run` inspecciona el espacio de trabajo, informa de la ruta de
   transferencia e imprime los archivos sin seguimiento, las operaciones de Git en
@@ -290,7 +290,7 @@ opciones controlan los movimientos entre destinos:
   origen gestionado y permanecen en el disco en una copia de trabajo sin
   aislamiento.
 
-Los orígenes de movimiento heredados que conservaban versiones anteriores siguen
+Los orígenes de traslado heredados que conservaban versiones anteriores siguen
 pudiéndose inspeccionar con `mj move-sources --session <id>` (JSON). Para
 eliminar uno, pasa su ID de operación como `--cleanup <operation-id>` y confirma
 con `--yes`; `--cleanup` sin `--yes` se rechaza.
@@ -308,7 +308,7 @@ fase. `--json` suprime el progreso en stdout y emite un único objeto final que
 contiene el ID de la operación, el ID de la sesión, el perfil y el destino
 resueltos, el resultado y cualquier indicación de recuperación. Los fallos
 devuelven un estado distinto de cero. Ctrl-C solicita la cancelación al daemon;
-desconectar un cliente no cancela un movimiento desconectado.
+desconectar un cliente no cancela un traslado desconectado.
 
 ## Actualizar el contenedor de una sesión
 
@@ -442,7 +442,7 @@ mj new --workspace eval --bundle product --target builder \
   para el que falta (el par que `GET /api/v1/options` indica como `default`).
   `mj new` nunca cambia ese valor predeterminado, la opción de subagente
   recordada ni lo que preselecciona el siguiente formulario de nueva sesión del
-  tablero. Solo lo hacen los lanzamientos interactivos (el tablero, `mj go`,
+  tablero. Solo lo hacen los inicios interactivos (el tablero, `mj go`,
   `mj simple` y el formulario web o del teléfono).
 - `mj new` entrega las notificaciones de la sesión de forma predeterminada. Pasa
   `--ignore-notifications` para suprimir las notificaciones de esa sesión.
@@ -460,7 +460,7 @@ mj new --workspace eval --bundle product --target builder \
   de Mjolnir esté disponible.
   Un perfil de Antigravity con nombre rechaza una opción `native` explícita.
   Todos los perfiles aceptan `none`, que desactiva la delegación.
-  La delegación de Mjolnir admite sesiones padre de Claude, Codex, DSH, OpenCode
+  La delegación de Mjolnir admite sesiones principales de Claude, Codex, DSH, OpenCode
   y Antigravity, y requiere una opción en `[subagents.straightforward]` o un
   reemplazo por sesión. La opción sutil es opcional. Configura las opciones
   globales en config.toml o en Configuración → Subagentes de la TUI.
@@ -477,7 +477,7 @@ mj new --workspace eval --bundle product --target builder \
   de creación omite el campo del tipo de tarea y cada hijo usa la opción
   sencilla. Consulta los
   [tipos de tarea de los subagentes](/es/profiles/) para ver cómo reparten el
-  trabajo las sesiones padre.
+  trabajo las sesiones principales.
   Mjolnir elige por cuota un perfil activado que ofrezca su modelo y su esfuerzo.
 - `mj new --oracle enabled|disabled` elige si la sesión puede consultar al
   oráculo, un asesor de solo lectura detrás de la herramienta `ask_oracle`.
@@ -508,10 +508,10 @@ mj new --workspace eval --bundle product --target builder \
   memoria que seleccionan el tablero y el visor web: el último tamaño elegido
   para ese host o, si no, 4 CPU y 8 GiB. Los contenedores nuevos necesitan al
   menos 2 CPU y 4 GiB. Sobreasignar CPU produce una advertencia en stderr y el
-  lanzamiento continúa. Sobreasignar RAM también continúa con una advertencia
+  inicio continúa. Sobreasignar RAM también continúa con una advertencia
   para Docker y Podman, incluso en macOS. Solo los destinos `container` de Apple
   rechazan sobreasignar RAM, porque sus VM no devuelven a macOS la memoria
-  liberada. La reanudación y el movimiento comparten esta política.
+  liberada. La reanudación y el traslado comparten esta política.
   `--cpus <count>` y `--memory-gib <GiB>` reemplazan cualquiera de los dos. Los
   demás destinos rechazan ambas opciones.
 - `--return-on-input` hace que `mj prompt` y `mj wait` vuelvan en cuanto el
@@ -593,7 +593,7 @@ seguimiento. El parche incluye los cambios con commit, preparados y sin
 preparar. Usa `--` antes de una ruta que empiece por un guion. Usa `mj fetch`
 para leer los archivos sin seguimiento.
 
-La comparación usa la base de lanzamiento registrada. Pasa `--base` para
+La comparación usa la base de inicio registrada. Pasa `--base` para
 comparar con otro commit o revisión de Git sin cambiar la base registrada. Una
 revisión desconocida se rechaza. `--json` incluye los ID de commit resueltos de
 `base` y `head`. Un resumen también incluye los archivos con seguimiento y su
@@ -901,7 +901,7 @@ La mayor parte del comportamiento corresponde a la [configuración](/es/configur
 | `XDG_CONFIG_HOME`, `XDG_DATA_HOME` | Raíces de la configuración de Muse y del almacenamiento externo de sesiones nativas, respectivamente. |
 | `GH_TOKEN` / `GITHUB_TOKEN` | Token de GitHub disponible para sincronizarse con todos los destinos activos, salvo un entorno de ejecución bare en esta máquina. |
 | `SLOPCOP_TOKEN` / `SLOPCOP_SERVICE` | Inicio de sesión de slopcop sincronizado con todos los destinos activos, salvo un entorno de ejecución bare en esta máquina. Tienen prioridad sobre el inicio de sesión que guardó `slopcop login`, como ocurre en el propio slopcop. |
-| `GIT_SSH_COMMAND` | Comando SSH para el Git que ejecuta el daemon para llegar a un remoto: la caché de clones (en este equipo o en la máquina SSH que la contiene), las comprobaciones de la base de los puntos de control, las comprobaciones de los árboles de trabajo gestionados y de la publicación en este equipo, y la lectura de su origen que hace un movimiento. Si no está definida, se usa un comando no interactivo que confía en una clave de host nueva la primera vez que se usa. El Git que se ejecuta en un destino sigue la propia configuración de SSH de ese destino. |
+| `GIT_SSH_COMMAND` | Comando SSH para el Git que ejecuta el daemon para llegar a un remoto: la caché de clones (en este equipo o en la máquina SSH que la contiene), las comprobaciones de la base de los puntos de control, las comprobaciones de los árboles de trabajo gestionados y de la publicación en este equipo, y la lectura de su origen que hace un traslado. Si no está definida, se usa un comando no interactivo que confía en una clave de host nueva la primera vez que se usa. El Git que se ejecuta en un destino sigue la propia configuración de SSH de ese destino. |
 | `RUST_LOG` | Filtro de registro del controlador. |
 
 Definir `MJ_WORKER_URL` requiere `MJ_WORKER_SHA256`; no se acepta un worker descargado sin verificar. Un digest definido sin una URL se ignora.

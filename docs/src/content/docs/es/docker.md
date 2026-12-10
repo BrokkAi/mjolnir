@@ -44,7 +44,7 @@ poder ejecutar Docker, y Docker Engine debe estar instalado y en ejecución all�
 Mjolnir no reenvía un socket de Docker, no crea un contexto de Docker ni instala
 Docker en la máquina controladora.
 
-Antes del lanzamiento, Mjolnir ejecuta:
+Antes del inicio, Mjolnir ejecuta:
 
 ```console
 docker info --format '{{json .}}'
@@ -141,7 +141,7 @@ conserva la propiedad y los permisos del directorio de origen. Igual que con los
 de Docker normales, los archivos adjuntos deben permitir el acceso al usuario configurado de la imagen;
 Mjolnir no reescribe la propiedad de los archivos ni ejecuta la sesión como root.
 
-Si un lanzamiento falla, Mjolnir elimina solo los recursos que llevan la identidad de sesión
+Si un inicio falla, Mjolnir elimina solo los recursos que llevan la identidad de sesión
 esperada. Al suspender o destruir, elimina primero el contenedor, luego sus volúmenes
 etiquetados y luego el volumen de respaldo. Conserva el volumen de respaldo si
 no se pudo eliminar el contenedor o algún volumen, para evitar borrar datos bajo un
@@ -150,7 +150,7 @@ montaje activo.
 OverlayFS requiere un daemon Linux con montajes overlay que funcionen. Sus directorios upper y
 work deben estar en el mismo sistema de archivos compatible. Mjolnir cambia automáticamente
 a solo lectura los orígenes de adjuntos que se sabe que son incompatibles, como NFS, SMB, FUSE, FAT
-u otro OverlayFS, e informa de ese cambio durante el lanzamiento.
+u otro OverlayFS, e informa de ese cambio durante el inicio.
 
 ## Verificar Docker y la imagen
 

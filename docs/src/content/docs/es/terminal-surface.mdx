@@ -242,7 +242,7 @@ Los comandos siguientes se ejecutan desde cualquier panel del tablero y desde el
 | `prefix+shift+z` | Recorrer los tamaños del panel de apoyo enfocado |
 | `prefix+b` | Alternar el preajuste de paneles del tablero |
 | `prefix+shift+r` | Actualizar todos los datos de capacidad de los destinos y de cuota de los perfiles |
-| `prefix+shift+c` | Cancelar la operación de lanzamiento, reanudación o suspensión en curso de la sesión seleccionada |
+| `prefix+shift+c` | Cancelar la operación de inicio, reanudación o suspensión en curso de la sesión seleccionada |
 | `prefix+a` | Marcar como leída la actividad no leída de las sesiones |
 | `prefix+o` / `prefix+shift+o` | Abrir la sesión siguiente o anterior que te necesita, en cualquier espacio de trabajo |
 | `prefix+u` | Mostrar la dirección de la interfaz web y el código de acceso |
@@ -260,7 +260,7 @@ Los comandos siguientes se ejecutan desde cualquier panel del tablero y desde el
 
 Una sesión detenida cuyo fallo te necesita permanece en Sesiones hasta que la reanudas, descartas la notificación o la destruyes. `prefix+o` selecciona su fila. Enter la reanuda, y `.` abre sus acciones, entre ellas **Descartar la notificación** y **Destruir la sesión**.
 
-`Esc` no es una tecla para desconectarse. Cierra un cuadro de diálogo o, desde la conversación, cancela el turno activo del agente o el comando de shell. `prefix+shift+c` es distinto: cancela una operación del ciclo de vida, como un lanzamiento o una reanudación. Usa `prefix+shift+x` o **Suspender la sesión** en la paleta de comandos para guardar una copia de recuperación y liberar el entorno. La suspensión pide confirmación cuando hay un turno en curso o un subagente sigue trabajando, porque suspender detiene sus subagentes. Reiniciar, Mover, Destruir la sesión, la configuración del contenedor y la gestión de perfiles o destinos no tienen tecla predeterminada.
+`Esc` no es una tecla para desconectarse. Cierra un cuadro de diálogo o, desde la conversación, cancela el turno activo del agente o el comando de shell. `prefix+shift+c` es distinto: cancela una operación del ciclo de vida, como un inicio o una reanudación. Usa `prefix+shift+x` o **Suspender la sesión** en la paleta de comandos para guardar una copia de recuperación y liberar el entorno. La suspensión pide confirmación cuando hay un turno en curso o un subagente sigue trabajando, porque suspender detiene sus subagentes. Reiniciar, Mover, Destruir la sesión, la configuración del contenedor y la gestión de perfiles o destinos no tienen tecla predeterminada.
 
 Pulsar el prefijo dos veces envía la tecla literal a lo que tenga el foco en lugar de ejecutar un comando. En el cuadro de redacción, así es como sigues llegando a `Ctrl-B`, retroceder un carácter: pulsa `ctrl+b ctrl+b`.
 
@@ -345,11 +345,11 @@ Usa `↑` / `↓` o `Ctrl+P` / `Ctrl+N` para seleccionar un comando, `Enter` par
 
 Pulsa **Crear**, `n`, `N` o `prefix+c` para abrir el asistente completo de creación
 de sesiones. Pide el perfil, luego el destino, luego el proyecto,
-y termina en un paso de revisión con las opciones de lanzamiento, incluidos los subagentes, el oráculo,
+y termina en un paso de revisión con las opciones de inicio, incluidos los subagentes, el oráculo,
 los orquestadores, el esfuerzo y la copia de trabajo aislada cuando están disponibles. El paso del destino se omite
 cuando solo hay un destino disponible y no tiene tamaño que ajustar. A continuación, el asistente
 aprovisiona la sesión en el espacio de trabajo seleccionado. La nueva fila aparece
-de inmediato con el progreso del lanzamiento en segundo plano. Crear deja la conversación
+de inmediato con el progreso del inicio en segundo plano. Crear deja la conversación
 actual y el foco del teclado donde estaban; selecciona la nueva fila para abrir
 su conversación y poner en cola un primer prompt mientras se lanza. Completar Crear
 o Mover tampoco cambia tu selección ni el foco. Una conversación movida que ya
@@ -372,7 +372,7 @@ locales utilizables. El tablero ejecuta la detección de perfiles en cada inicio
 (no con `mj go`, `mj workspaces` ni el nuevo inicio tras una actualización), así que un perfil
 eliminado de un agente instalado vuelve a aparecer; desactiva el perfil para dejar
 de usarlo. La detección automática deja en paz el directorio personal convencional de un harness una vez
-que ese harness ya tiene un perfil, porque el harness o su lanzamiento gestionado
+que ese harness ya tiene un perfil, porque el harness o su inicio gestionado
 pueden crear ese directorio sin una segunda instalación. Un directorio personal indicado por la
 propia variable de entorno del harness, o un **Detectar perfiles** explícito, pueden agregar
 otra instalación. La configuración de la revisión forma parte del mismo

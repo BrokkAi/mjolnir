@@ -9,7 +9,7 @@ que hable el [Agent Client Protocol](https://agentclientprotocol.com/). El
 programa inicia `mj acp` en lugar de un harness como `codex` o
 `claude-agent-acp`, y cada sesión que crea es una sesión de Mjolnir: se ejecuta
 en un destino configurado, aparece en `mj sessions` y en el visor web, se indexa
-para la búsqueda y se puede dirigir, guardar en un punto de control y reanudar
+para la búsqueda y se puede redirigir, guardar en un punto de control y reanudar
 como cualquier otra.
 
 Esto es para programas que dirigen un agente por sí mismos: un planificador, un
@@ -79,10 +79,10 @@ puntos de control, aparece en el visor y su transcripción se puede buscar en el
 explorar, suspender, reanudar y exportar una.
 
 La respuesta espera a que termine el aprovisionamiento y a que el worker esté
-listo para el primer prompt. Por eso, un lanzamiento lento de contenedor o por
+listo para el primer prompt. Por eso, un inicio lento de contenedor o por
 SSH puede mantener `session/new` pendiente durante varios minutos. Un
-lanzamiento fallido devuelve un error con el id de la sesión y su causa; un
-lanzamiento que sigue pendiente después de diez minutos devuelve un error que
+inicio fallido devuelve un error con el id de la sesión y su causa; un
+inicio que sigue pendiente después de diez minutos devuelve un error que
 indica la sesión que hay que inspeccionar. Las demás solicitudes ACP y las
 desconexiones del consumidor siguen respondiendo durante esta espera.
 
@@ -142,7 +142,7 @@ de esperar una respuesta que nunca llegará.
 
 El adaptador sale cuando el programa cierra su extremo de la tubería. Cualquier
 turno que siga en ejecución se interrumpe primero, porque ya nada puede
-observarlo ni dirigirlo. Lo que les ocurre después a las sesiones lo decide la
+observarlo ni redirigirlo. Lo que les ocurre después a las sesiones lo decide la
 política de salida, y la política abarca todas las sesiones que creó este
 proceso `mj acp`, terminaran como terminaran sus turnos: terminados, rechazados,
 fallidos, cancelados o cortados al cerrarse la tubería.
