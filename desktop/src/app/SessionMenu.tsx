@@ -44,9 +44,14 @@ export function openSessionMenuFromHeader(sessionId: string): boolean {
   return true;
 }
 
+/** Whether this session's menu is open from this kind of control. The button and its row both ask here. */
+export function useSessionMenuOpen(sessionId: string, from: Opener): boolean {
+  return useDesktop(state => state.sessionMenu?.sessionId === sessionId && state.sessionMenu.from === from);
+}
+
 /** The … control that opens a session's menu. The header and the sidebar row style it differently. */
 export function SessionMenuButton({ sessionId, from, size, className }: { sessionId: string; from: Opener; size: number; className: string }) {
-  const open = useDesktop(state => state.sessionMenu?.sessionId === sessionId && state.sessionMenu.from === from);
+  const open = useSessionMenuOpen(sessionId, from);
   return (
     <button
       type="button"

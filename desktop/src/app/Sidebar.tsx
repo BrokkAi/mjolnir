@@ -5,7 +5,7 @@ import { selectedWorkspaceId } from '@/stores/selectors';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { buildTree, lastActivityMs, projectOf, rank, relativeAge, snippet, targetKind, type Tree } from './model';
-import { openSessionMenuAt, SessionMenuButton } from './SessionMenu';
+import { openSessionMenuAt, SessionMenuButton, useSessionMenuOpen } from './SessionMenu';
 import { useDesktop, useFocusedSessionId, type GroupBy } from './store';
 import { AttentionGlyph, TargetIcon } from './ui';
 
@@ -98,7 +98,7 @@ function Row({ row, tree, depth, now, meta }: RowProps) {
   const collapsed = useDesktop(state => state.collapsed);
   const groupBy = useDesktop(state => state.groupBy);
   const splitId = useDesktop(state => state.splitId);
-  const menuOpen = useDesktop(state => state.sessionMenu?.from === 'row' && state.sessionMenu.sessionId === row.id);
+  const menuOpen = useSessionMenuOpen(row.id, 'row');
   const focusedId = useFocusedSessionId();
   const mainId = useUiStore(state => (state.route.name === 'conversation' ? state.route.sessionId : null));
   const { open, setCollapsed } = useDesktop.getState();
