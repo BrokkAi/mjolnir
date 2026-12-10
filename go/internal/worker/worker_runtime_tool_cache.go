@@ -229,6 +229,7 @@ func toolCacheWritableDirectories(environment map[string]string, warn bool) []st
 type hostMbxRootCandidate struct {
 	raw       string
 	canonical string
+	consulted []string
 	ok        bool
 }
 
@@ -265,6 +266,76 @@ func unixRawPathPrefix(root string, segments []string) string {
 	return root + strings.Join(segments, "/")
 }
 
+// resolveUnixPathWithLookups resolves an absolute Unix directory path left to
+// right via os.Lstat and os.Readlink so symlink expansion and `..` match POSIX
+// semantics without pre-cleaning. It also records every canonical directory
+// whose child entry name (other than `.` or `..`) was consulted, including
+// across multi-hop symlinks starting outside that directory.
+func resolveUnixPathWithLookups(raw string) (canonical string, consulted []string, ok bool) {
+	// Matches Linux's MAXSYMLINKS traversal limit (40).
+	const maxSymlinks = 40
+	resolvedRoot, pending := unixRawPathParts(raw)
+	slices.Reverse(pending)
+	var resolved []string
+	links := 0
+	lastIsDir := true
+	for len(pending) > 0 {
+		segment := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if segment == ".." {
+			if len(resolved) > 0 {
+				resolved = resolved[:len(resolved)-1]
+			}
+			lastIsDir = true
+			continue
+		}
+		parent := unixRawPathPrefix(resolvedRoot, resolved)
+		if !slices.Contains(consulted, parent) {
+			consulted = append(consulted, parent)
+		}
+		next := unixRawPathPrefix(resolvedRoot, append(slices.Clone(resolved), segment))
+		info, err := os.Lstat(next)
+		if err != nil {
+			return "", nil, false
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			links++
+			if links > maxSymlinks {
+				return "", nil, false
+			}
+			target, err := os.Readlink(next)
+			if err != nil || target == "" {
+				return "", nil, false
+			}
+			targetRoot, targetSegs := unixRawPathParts(target)
+			if strings.HasPrefix(target, "/") {
+				resolvedRoot = targetRoot
+				resolved = nil
+				lastIsDir = true
+			}
+			slices.Reverse(targetSegs)
+			pending = append(pending, targetSegs...)
+			continue
+		}
+		if len(pending) > 0 && !info.IsDir() {
+			return "", nil, false
+		}
+		lastIsDir = info.IsDir()
+		resolved = append(resolved, segment)
+	}
+	if !lastIsDir {
+		return "", nil, false
+	}
+	canonical = unixRawPathPrefix(resolvedRoot, resolved)
+	if len(resolved) == 0 && resolvedRoot == "//" {
+		info, err := os.Stat(canonical)
+		if err != nil || !info.IsDir() {
+			return "", nil, false
+		}
+	}
+	return canonical, consulted, true
+}
+
 // rawLexicallyEnters reports whether traversing childRaw steps into a child
 // entry beneath parentRaw without collapsing `..` across symlinks. Stepping
 // straight out via `<parent>/..` does not look up an entry inside parentRaw.
@@ -275,9 +346,6 @@ func rawLexicallyEnters(parentRaw, childRaw string) bool {
 }
 
 func mbxRootNestedUnder(parent, child hostMbxRootCandidate) bool {
-	if parent.raw == "" || child.raw == "" {
-		return false
-	}
 	if rawLexicallyEnters(parent.raw, child.raw) {
 		return true
 	}
@@ -286,20 +354,9 @@ func mbxRootNestedUnder(parent, child hostMbxRootCandidate) bool {
 	if rawLexicallyEnters(child.raw, parent.raw) || !parent.ok {
 		return false
 	}
-	// Walk raw prefixes left to right so `..` after a symlink is evaluated
-	// with POSIX ordering rather than collapsed lexically beforehand.
-	root, segments := unixRawPathParts(child.raw)
-	for i, next := range segments {
-		prefix := unixRawPathPrefix(root, segments[:i])
-		resolved, err := core.Canonicalize(prefix)
-		if err != nil || !pathWithinDirectory(parent.canonical, resolved) {
-			continue
-		}
-		if next != ".." || !workerRuntimePathEqual(resolved, parent.canonical) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(child.consulted, func(dir string) bool {
+		return pathWithinDirectory(parent.canonical, dir)
+	})
 }
 
 // hostMbxWritableDirectories returns existing canonical storage directories
@@ -308,9 +365,9 @@ func mbxRootNestedUnder(parent, child hostMbxRootCandidate) bool {
 // environment and configuration avoids widening the sandbox from
 // repository-controlled target symlinks; omitting missing directories avoids
 // creating uninitialized host paths or failing ACP adapters that reject
-// nonexistent additionalDirectories; skipping any root whose traversal enters
-// another mbx root keeps a symlink planted inside a writable cache from
-// gaining its own grant outside it.
+// nonexistent additionalDirectories; skipping any root whose resolution looks
+// up an entry inside another mbx root keeps a symlink planted inside a
+// writable cache from gaining its own grant outside it.
 func hostMbxWritableDirectories(environment map[string]string, warn bool) []string {
 	if runtime.GOOS == "windows" {
 		return nil
@@ -338,17 +395,13 @@ func hostMbxWritableDirectories(environment map[string]string, warn bool) []stri
 		if !filepath.IsAbs(path) {
 			continue
 		}
-		// Resolve the raw path before cleaning so `..` following a symlink
-		// matches the directory mbx opens.
-		candidate := hostMbxRootCandidate{raw: path}
-		info, statErr := os.Stat(path)
-		if statErr == nil && info.IsDir() {
-			if canonical, canonErr := core.Canonicalize(path); canonErr == nil && filepath.IsAbs(canonical) {
-				candidate.canonical = canonical
-				candidate.ok = true
-			}
-		}
-		candidates = append(candidates, candidate)
+		canonical, consulted, ok := resolveUnixPathWithLookups(path)
+		candidates = append(candidates, hostMbxRootCandidate{
+			raw:       path,
+			canonical: canonical,
+			consulted: consulted,
+			ok:        ok,
+		})
 	}
 	var directories []string
 	for i, candidate := range candidates {

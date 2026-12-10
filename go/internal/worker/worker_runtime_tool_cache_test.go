@@ -774,6 +774,18 @@ func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
 			t.Fatalf("escaping aliased target = %q, want %q", got, []string{canonicalCache})
 		}
 
+		// An external symlink whose destination chains directly through an entry
+		// inside the writable cache to an outside directory is rejected too.
+		extHop := filepath.Join(root, "ext-hop")
+		toolCacheMust(t, os.Symlink(filepath.Join(cacheDir, "targets"), extHop))
+		extHopEnv := map[string]string{
+			"MBX_CACHE_DIR":   cacheDir,
+			"MBX_TARGET_ROOT": extHop,
+		}
+		if got := acpSessionDirectories(&config, extHopEnv); !slices.Equal(got, []string{canonicalCache}) {
+			t.Fatalf("escaping external hop target = %q, want %q", got, []string{canonicalCache})
+		}
+
 		// A real subdirectory inside the cache inherits the single cache grant.
 		logs.Reset()
 		realEnv := map[string]string{
