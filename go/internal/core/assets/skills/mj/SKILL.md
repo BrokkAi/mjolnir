@@ -148,7 +148,8 @@ child sessions in the same target and filesystem:
 - `ask_oracle` — listed when the user configured an oracle model. Consult a
   strong read-only advisor before a hard-to-reverse decision; send the decision,
   options and evidence. The oracle keeps its context between questions, and its
-  answer arrives later as a message from Mjolnir.
+  answer arrives later as a message from Mjolnir. It is also consulted for a
+  second opinion when before-push review pauses at a check-in.
 
 Finished child reports arrive as messages from Mjolnir. Do independent work
 while children run. When none remains, end your turn with a brief waiting

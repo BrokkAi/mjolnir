@@ -569,7 +569,8 @@ or `--model`) automatically load-balances across the configured primary choices.
 `[[subagents.oracle]]` is optional and independent of the other categories: it
 can be set without straightforward. It names the read-only advisor behind the
 `ask_oracle` tool, which every top-level session is offered whatever its
-delegation choice. Legacy singular `[subagents.<category>]` tables still load
+delegation choice. It is also consulted for a second opinion when before-push
+review pauses at a check-in. Legacy singular `[subagents.<category>]` tables still load
 as 1-element lists, and removed `[subagents.yolo.*]` / `use_same_on_all_targets`
 keys are ignored on load and omitted on save.
 

@@ -229,7 +229,7 @@ chose entre votre clavier et Mjolnir l'intercepte :
 Un simple `?` ouvre toujours l'aide lorsque le focus est hors du volet Prompt,
 indépendamment du préfixe. Consultez [Interface du
 terminal](/fr/terminal-surface/#touche-préfixe) pour la table complète des touches
-par défaut et la [Référence de configuration](/fr/configuration/#keys-keys)
+par défaut et la [Référence de configuration](/fr/configuration/#touches-keys)
 pour réaffecter le préfixe.
 
 ## Une modification de `[keys]` n'a pas pris effet

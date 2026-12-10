@@ -224,7 +224,7 @@ Sélectionnez une session pour voir sa conversation dans la même vue principale
 
 Mjolnir utilise une touche préfixe à la manière de tmux au lieu d'une combinaison directe par commande : appuyez sur le préfixe, relâchez-le, puis appuyez sur une seconde touche. Le pied de page affiche une bannière `PREFIX` tant qu'un appui sur le préfixe est en attente. Le préfixe par défaut est `ctrl+b`, le même que tmux et [herdr](https://github.com/herdrdev/herdr), si bien que les mêmes automatismes s'appliquent. `Esc` annule un préfixe en attente sans rien envoyer ; une touche non associée après le préfixe affiche un avis dans le pied de page au lieu de ne rien faire en silence.
 
-Les commandes ci-dessous fonctionnent depuis n'importe quel volet du tableau de bord et depuis la zone de saisie, une fois le préfixe pressé. Elles sont écrites ici sous la forme `prefix+<key>`, car chacune d'elles, y compris le préfixe lui-même, peut être réassociée. Le tableau liste chaque commande qui a une touche par défaut ; la [référence `[keys]`](/fr/configuration/#keys-keys) liste aussi les commandes qui n'en ont pas :
+Les commandes ci-dessous fonctionnent depuis n'importe quel volet du tableau de bord et depuis la zone de saisie, une fois le préfixe pressé. Elles sont écrites ici sous la forme `prefix+<key>`, car chacune d'elles, y compris le préfixe lui-même, peut être réassociée. Le tableau liste chaque commande qui a une touche par défaut ; la [référence `[keys]`](/fr/configuration/#touches-keys) liste aussi les commandes qui n'en ont pas :
 
 | Touche | Action |
 | --- | --- |
@@ -264,7 +264,7 @@ Une session arrêtée dont l'échec vous attend reste dans Sessions jusqu'à ce 
 
 Appuyer deux fois sur le préfixe envoie la touche littérale à l'élément qui a le focus au lieu d'exécuter une commande. Dans la zone de saisie, c'est ainsi que vous atteignez toujours `Ctrl-B`, recul d'un caractère : appuyez sur `ctrl+b ctrl+b`.
 
-Chaque association ci-dessus, y compris le préfixe lui-même, se modifie dans `config.toml` sous `[keys]` ; consultez [Configuration](/fr/configuration/#keys-keys).
+Chaque association ci-dessus, y compris le préfixe lui-même, se modifie dans `config.toml` sous `[keys]` ; consultez [Configuration](/fr/configuration/#touches-keys).
 
 ## Sessions qui vous attendent
 
