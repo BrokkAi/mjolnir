@@ -44,16 +44,20 @@ func TestFindsAnExeByItsBareName(t *testing.T) {
 	}
 }
 
+// The search skips a file the system would not run: on Unix one without an
+// execute bit, on Windows one without an extension `PATHEXT` lists, such as
+// the extensionless shell shim npm installs beside `tool.cmd`.
 func TestExecutableSearchSkipsFilesWithoutAnExecuteBit(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only")
-	}
 	plain := t.TempDir()
 	runnable := t.TempDir()
-	if err := os.WriteFile(filepath.Join(plain, "tool"), nil, 0o644); err != nil {
+	plainFile := filepath.Join(plain, "tool")
+	if err := os.WriteFile(plainFile, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	program := filepath.Join(runnable, "tool")
+	if runtime.GOOS == "windows" {
+		program += ".cmd"
+	}
 	if err := os.WriteFile(program, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -61,8 +65,16 @@ func TestExecutableSearchSkipsFilesWithoutAnExecuteBit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, ok := FindProgramOnPath("tool", plain, true); !ok {
-		t.Fatal("plain file not found")
+	if IsExecutableFile(plainFile) {
+		t.Fatal("a file the system would not run is executable")
+	}
+	if !IsExecutableFile(program) {
+		t.Fatal("the program is not executable")
+	}
+	// A Unix program search ignores the execute bit. Windows names a program
+	// only by its executable extensions, so a bare name finds no plain file.
+	if _, ok := FindProgramOnPath("tool", plain, true); ok != (runtime.GOOS != "windows") {
+		t.Fatalf("plain file found: %v", ok)
 	}
 	if _, ok := FindExecutableOnPath("tool", plain, true); ok {
 		t.Fatal("non-executable file found")
@@ -70,7 +82,9 @@ func TestExecutableSearchSkipsFilesWithoutAnExecuteBit(t *testing.T) {
 
 	both := strings.Join([]string{plain, runnable}, string(os.PathListSeparator))
 	found, ok := FindExecutableOnPath("tool", both, true)
-	if !ok || found != program {
+	// NTFS names are case-insensitive; the search spells the extension as
+	// PATHEXT does.
+	if !ok || (found != program && !(runtime.GOOS == "windows" && strings.EqualFold(found, program))) {
 		t.Fatalf("got %q", found)
 	}
 }

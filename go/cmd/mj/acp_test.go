@@ -44,6 +44,7 @@ func storeWithWorkspace(t *testing.T, data, name string) {
 // The adapter answers a handshake, and reaching it never starts a daemon: a
 // consumer must be able to launch the agent before any daemon runs.
 func TestTheAcpCommandAnswersInitializeWithoutStartingADaemon(t *testing.T) {
+	t.Parallel()
 	storage := t.TempDir()
 	data := filepath.Join(storage, "data")
 	config := filepath.Join(storage, "config")
@@ -88,6 +89,7 @@ func TestTheAcpCommandAnswersInitializeWithoutStartingADaemon(t *testing.T) {
 //
 // Hard-won: 71b59cc8e4: Launch finding R6-2 found ACP either silently succeeding with closed stdin or starting a daemon before refusing; this checks early store validation, useful output, and no daemon.
 func TestAnUnknownWorkspaceIsRefusedAtStartFromTheStoreWithoutADaemon(t *testing.T) {
+	t.Parallel()
 	storage := t.TempDir()
 	data := filepath.Join(storage, "data")
 	storeWithWorkspace(t, data, "alpha")

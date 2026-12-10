@@ -2164,6 +2164,11 @@ type DaemonClient struct {
 	nextRequestID uint64
 }
 
+// NewDaemonClient returns a DaemonClient speaking over an existing stream.
+func NewDaemonClient(metadata DaemonMetadata, stream net.Conn) *DaemonClient {
+	return &DaemonClient{metadata: metadata, stream: stream, nextRequestID: 1}
+}
+
 // DaemonClientConnect dials the daemon metadata advertises, within one
 // second.
 func DaemonClientConnect(ctx context.Context, metadata DaemonMetadata) (*DaemonClient, error) {
@@ -3073,7 +3078,7 @@ func (m *ManagementClient) Status(ctx context.Context) (DaemonStatus, error) {
 // Stop asks the daemon to stop, waiting up to StopTimeout for it to
 // acknowledge.
 func (m *ManagementClient) Stop(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, StopTimeout)
+	ctx, cancel := context.WithTimeout(ctx, stopTimeout())
 	defer cancel()
 	err := m.inner.Stop(ctx)
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -3081,6 +3086,9 @@ func (m *ManagementClient) Stop(ctx context.Context) error {
 	}
 	return err
 }
+
+// StopTimeoutDuration is the deadline for stopping a daemon.
+func StopTimeoutDuration() time.Duration { return stopTimeout() }
 
 // ConnectManagement dials whatever daemon the metadata file advertises.
 func ConnectManagement(ctx context.Context) (*ManagementClient, error) {

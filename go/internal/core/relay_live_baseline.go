@@ -39,8 +39,9 @@ func (c *LiveQueuedCommand) UnmarshalJSON(data []byte) error {
 // LiveSessionBaseline is one coherent current-state cut; no transcript
 // history is represented.
 type LiveSessionBaseline struct {
-	State RelayOperationalState `json:"state"`
-	Queue []LiveQueuedCommand   `json:"queue"`
+	State           RelayOperationalState `json:"state"`
+	FinishedKeyPins []FinishedKeyPin      `json:"finished_key_pins,omitempty"`
+	Queue           []LiveQueuedCommand   `json:"queue"`
 	// Started startup briefs; preserves launch idempotency through a later archive.
 	DeliveredInitialPrompts []LiveQueuedCommand       `json:"delivered_initial_prompts"`
 	Questions               []ElicitationRequest      `json:"questions"`

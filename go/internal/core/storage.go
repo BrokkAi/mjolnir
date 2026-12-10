@@ -275,6 +275,7 @@ type MaterializedConfigResult struct {
 type MaterializedSessionMutation struct {
 	NativeAgent       *RelayEvent
 	MailboxDeliveries []MaterializedMailboxDeliveryEvent
+	FinishedKeyPins   []FinishedKeyPin
 	// LastActivityAtMs is the relay receipt time for this event. Persistence
 	// and the actor cache both take a monotonic maximum so removing detail
 	// rows cannot move activity backwards.

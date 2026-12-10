@@ -1899,11 +1899,12 @@ func restoreProjectionAfterFailedResume(sessionID string, canonicalSession *core
 		prompts := transcript.MaterializedQueuedPromptsFromCanonical(canonicalSession.QueuedPrompts)
 		queue = &prompts
 	}
-	advanced, err := store.AdvanceProjectionGenerationIfFrontier(
-		sessionID,
-		canonicalSession.EventFrontier,
-		canonicalSession.EventFrontierDigest,
-		queue,
+	var cut *store.MirrorMailboxSeed
+	if canonicalSession.Mailbox != nil {
+		cut = &store.MirrorMailboxSeed{Mailbox: canonicalSession.Mailbox, Ordinal: canonicalSession.EventFrontier}
+	}
+	advanced, err := store.AdvanceProjectionGenerationIfFrontierWithMirror(
+		sessionID, canonicalSession.EventFrontier, canonicalSession.EventFrontierDigest, queue, cut,
 	)
 	if err != nil {
 		slog.Warn("could not advance projection generation after a failed resume; rebuilding it from the archive",
@@ -1917,7 +1918,7 @@ func restoreProjectionAfterFailedResume(sessionID string, canonicalSession *core
 			"session_id", sessionID, "error", alternateErrorText(err))
 		return
 	}
-	if err := store.SaveMaterializedSession(&previousProjection); err != nil {
+	if err := store.SaveRestoredMaterializedSession(&previousProjection, false, cut); err != nil {
 		slog.Error("could not restore the durable projection after a failed resume",
 			"session_id", sessionID, "error", alternateErrorText(err))
 	}

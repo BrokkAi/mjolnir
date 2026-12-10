@@ -36,6 +36,7 @@ func runChecked(t testing.TB, command *exec.Cmd) string {
 }
 
 func TestCliImportUploadsClientHistoryToSeparateDaemonStore(t *testing.T) {
+	t.Parallel()
 	// The daemon storage below removes root after it stops the daemon that
 	// owns it; newTempRoot covers a test that fails before there is one.
 	root := newTempRoot(t, "mj-import-upload-")
