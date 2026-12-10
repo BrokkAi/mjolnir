@@ -97,6 +97,10 @@ type ImportSessionOption struct {
 	ProjectDirectory  string
 	Details           string
 	UnavailableReason *string
+	// MissingGitRepo says the reason is that Cwd is in no Git repository. The
+	// resume dialog chooses its button by this fact, not by matching the
+	// reason's text, which is in the language of the process that scanned.
+	MissingGitRepo bool
 	// LastActivityMs is when the harness last wrote this session's file, in
 	// epoch milliseconds. The resume dialog sorts hel records and native
 	// sessions against each other and renders their activity in one column,

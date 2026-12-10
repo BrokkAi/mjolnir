@@ -605,6 +605,24 @@ type DeadlineOutput struct {
 // child sees EOF. There is no deadline or size limit; cancelling ctx
 // terminates the child's process group.
 func CaptureWithInput(ctx context.Context, command *exec.Cmd, input []byte) (ProcessOutput, error) {
+	return captureWithInputStdio(ctx, command, input, nil)
+}
+
+// CaptureWithInputToFile is CaptureWithInput with stdout written directly to
+// output rather than buffered in memory. The returned Stdout is empty, and
+// the caller keeps owning output.
+func CaptureWithInputToFile(ctx context.Context, command *exec.Cmd, input []byte, output *os.File) (ProcessOutput, error) {
+	return captureWithInputStdio(ctx, command, input, output)
+}
+
+// captureWithInputStdio captures stdout when output is nil and sends it to
+// output otherwise; the unused stdout pipe then reads end of file at once.
+func captureWithInputStdio(ctx context.Context, command *exec.Cmd, input []byte, output *os.File) (ProcessOutput, error) {
+	// An ended ctx starts nothing: a caller that recovers from one command's
+	// cancellation must not get a fresh child for its next.
+	if err := ctx.Err(); err != nil {
+		return ProcessOutput{}, err
+	}
 	stdinRead, stdinWrite, err := os.Pipe()
 	if err != nil {
 		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", err)
@@ -615,6 +633,9 @@ func CaptureWithInput(ctx context.Context, command *exec.Cmd, input []byte) (Pro
 		_ = stdinRead.Close()
 		_ = stdinWrite.Close()
 		return ProcessOutput{}, fmt.Errorf("start captured subprocess: %w", err)
+	}
+	if output != nil {
+		command.Stdout = output
 	}
 	prepareOwnedGroup(command)
 	err = SpawnChild(command)

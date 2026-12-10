@@ -1818,12 +1818,34 @@ func intentToAddPaths(runner GitCommandRunner, checkout string) ([]string, error
 	return paths, nil
 }
 
-// snapshotTempFile is a temporary file a guard removes.
+// snapshotTempFile is a private index a guard removes.
 type snapshotTempFile struct {
 	path string
 }
 
-func (t snapshotTempFile) remove() { os.Remove(t.path) }
+// remove removes the index and sidecars Git writes beside it. Git normally
+// removes them itself, but a cancelled capture can be killed while writing
+// one; the runner has reaped that process group before the guard runs, and no
+// other process uses this private index.
+func (t snapshotTempFile) remove() {
+	removeTemporaryGitIndex(t.path)
+}
+
+// removeTemporaryGitIndex removes an index and its Git-created sidecars.
+// Callers must first ensure that no Git process using the index is running.
+func removeTemporaryGitIndex(path string) {
+	_ = os.Remove(path)
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		return
+	}
+	prefix := filepath.Base(path) + "."
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), prefix) {
+			_ = os.Remove(filepath.Join(filepath.Dir(path), entry.Name()))
+		}
+	}
+}
 
 // privateIndex is a private index beside the real one, which preserves
 // split-index lookup while letting snapshot inspection remove gitlinks or
@@ -1863,8 +1885,8 @@ func privateIndex(runner GitCommandRunner, checkout string) (snapshotTempFile, e
 			temporary.remove()
 			return snapshotTempFile{}, err
 		}
-	} else if err := os.Remove(temporary.path); err != nil {
-		return snapshotTempFile{}, err
+	} else {
+		temporary.remove()
 	}
 	return temporary, nil
 }
@@ -2219,6 +2241,17 @@ func fileURLPath(origin string) (string, error) {
 		return "", errors.New("a local Git file URL must use file://")
 	}
 	rest := origin[7:]
+	if runtime.GOOS == "windows" {
+		// Git for Windows reads a drive path right after `file://`, the way
+		// `"file://" + path` spells one (`file://C:\repo`, `file://C:/repo`),
+		// as the whole path, not as a host (parse_connect_url in connect.c).
+		if whole := snapshotPercentDecode(rest); core.IsWindowsAbsolute(string(whole)) {
+			if !utf8.Valid(whole) {
+				return "", errors.New("a local Git file URL path is not UTF-8")
+			}
+			return string(whole), nil
+		}
+	}
 	slash := strings.IndexByte(rest, '/')
 	if slash < 0 {
 		return "", errors.New("a local Git file URL must contain an absolute path")

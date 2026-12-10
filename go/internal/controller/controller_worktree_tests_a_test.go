@@ -26,8 +26,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-const worktreeLocalCheckoutWindowsSkip = "#1292: a local managed checkout runs mkdir and requires POSIX paths"
-
 // worktreeTestsCanonical is `Path::canonicalize().unwrap()`.
 func worktreeTestsCanonical(t *testing.T, path string) string {
 	t.Helper()
