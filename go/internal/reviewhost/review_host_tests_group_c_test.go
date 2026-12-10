@@ -1387,7 +1387,7 @@ func TestPushOverrideOnACurrentWorkerSaysLandingResetsTheChain(t *testing.T) {
 	groupCShutdown(t, host)
 }
 
-func TestSetReviewBaselineMovesTheBaseAndClearsTheDeclinedList(t *testing.T) {
+func TestSetReviewBaselineMovesTheBaseAndKeepsTheDeclinedList(t *testing.T) {
 	session := testSessionID("set-base")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
@@ -1426,17 +1426,21 @@ func TestSetReviewBaselineMovesTheBaseAndClearsTheDeclinedList(t *testing.T) {
 	if _, tracked := after.ReviewChains["/workspace/app"]; !tracked {
 		t.Fatal("the chain of /workspace/app stays")
 	}
-	if _, tracked := after.ReviewChains["/workspace/linked"]; tracked {
-		t.Fatal("the chain of /workspace/linked is cleared")
+	chain := after.ReviewChains["/workspace/linked"]
+	if chain.Round != 0 || chain.CheckedInRound != 0 || chain.CheckinDecisionID != nil || chain.CheckinTarget != nil || chain.LastCountedArmed {
+		t.Fatalf("chain was not reset: %+v", chain)
 	}
 	if len(after.DeclinedFindings) < 2 {
-		t.Fatalf("both declined findings stay, got %+v", after.DeclinedFindings)
+		t.Fatalf("declined findings lost: %+v", after.DeclinedFindings)
 	}
-	if got := after.DeclinedFindings[1].Repositories; !slices.Equal(got, []string{"/workspace/app"}) {
-		t.Fatalf("the shared finding covers only /workspace/app, got %v", got)
+	if got := after.DeclinedFindings[1].Repositories; !slices.Equal(got, []string{"/workspace/app", "/workspace/linked"}) {
+		t.Fatalf("shared coverage lost: %v", got)
 	}
 	if got := after.DeclinedFindings[0].Repositories; !slices.Equal(got, []string{"/workspace/app"}) {
-		t.Fatalf("the old finding covers only /workspace/app, got %v", got)
+		t.Fatalf("original coverage changed: %v", got)
+	}
+	if !strings.Contains(message, "previously declined findings stay active") {
+		t.Fatal(message)
 	}
 	// A pending findings verdict stays overridable.
 	if onlyFindings(after) == nil {
@@ -1889,4 +1893,25 @@ func TestStackedCleanReviewRecordsScopedReceipt(t *testing.T) {
 		t.Fatal("the report is answered")
 	}
 	groupCShutdown(t, host)
+}
+
+func TestSeedFromSessionDecisionOrdering(t *testing.T) {
+	user := func(id, text string) *core.TranscriptItem {
+		content, _ := json.Marshal(map[string]string{"type": "text", "text": text})
+		return &core.TranscriptItem{StableID: id, Body: core.TranscriptBodyUser{Content: []json.RawMessage{content}}}
+	}
+	message := func(source, text string) *core.TranscriptItem {
+		event := core.MailboxEvent{Source: source, Body: core.MailboxEventBodySessionMessage{From: core.Sender{Type: core.SenderUser}, Text: text}}
+		return &core.TranscriptItem{Body: core.TranscriptBodyMessage{Event: &event}}
+	}
+	items := []*core.TranscriptItem{user("user:1", "first"), message("decision", "choice one"), message("other", "ignored"), user("user:2", "second"), message("decision", "choice two")}
+	seed := SeedFromSession(&core.MaterializedSession{Transcript: items})
+	want := []core.UserMessage{core.UserMessagePrompt("first"), core.UserMessagePrompt("choice one"), core.UserMessagePrompt("second"), core.UserMessagePrompt("choice two")}
+	if seed.Task != "second" || !reflect.DeepEqual(seed.UserMessages, want) {
+		t.Fatalf("seed = %+v", seed)
+	}
+	seed = SeedFromSession(&core.MaterializedSession{Transcript: []*core.TranscriptItem{items[1], items[4]}})
+	if seed.Task != "choice two" {
+		t.Fatalf("fallback = %q", seed.Task)
+	}
 }

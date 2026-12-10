@@ -253,8 +253,12 @@ func (a *SkillsArchive) State() SkillsSyncState {
 // Collection sorts entries, so two homes holding the same tree fingerprint
 // identically.
 func (a *SkillsArchive) Fingerprint() string {
-	sum := sha256.Sum256(a.Encode(SkillsArchiveFormatPlain))
-	return LowerHex(sum[:])
+	h := sha256.New()
+	_, _ = io.WriteString(h, plainMagic)
+	if err := a.writeBody(h); err != nil {
+		panic("hashing cannot fail")
+	}
+	return LowerHex(h.Sum(nil))
 }
 
 func (a *SkillsArchive) Encode(format SkillsArchiveFormat) []byte {
@@ -302,6 +306,14 @@ func (a *SkillsArchive) ensureFits(format SkillsArchiveFormat, tree string) erro
 	case SkillsArchiveFormatGzip:
 		if uint64(plain) > MaxSkillsTreeBytes {
 			return fmt.Errorf("%s is %d bytes uncompressed, above the %d byte limit", tree, plain, MaxSkillsTreeBytes)
+		}
+		bodyLen := uint64(plain - len(plainMagic))
+		// RFC 1952 uses 18 header/trailer bytes; Go flate flushes at
+		// 16384 tokens with 5 stored-block header bytes per block, plus
+		// up to 5 bytes for the closing empty stored block (header,
+		// length, and complement).
+		if bodyLen+(bodyLen/16384+1)*5+23+uint64(len(gzipMagic)) <= MaxSkillsArchiveBytes {
+			return nil
 		}
 		compressed := uint64(len(gzipMagic)) + gzipLen(a.writeBody)
 		if compressed > MaxSkillsArchiveBytes {

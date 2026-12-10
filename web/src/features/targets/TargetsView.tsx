@@ -7,6 +7,7 @@ import {
   MemoryStick,
   Plus,
   RefreshCw,
+  ScanSearch,
   Server,
   ShieldAlert,
   XCircle,
@@ -474,6 +475,7 @@ export default function TargetsView(_props: TargetsViewProps) {
   const meta = useSessionStore(state => state.meta);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
   const addMachine = useUiStore(state => state.addMachine);
+  const detectRuntimes = useUiStore(state => state.detectRuntimes);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -520,7 +522,7 @@ export default function TargetsView(_props: TargetsViewProps) {
           </p>
           <p className="mt-1 max-w-prose text-xs text-muted">
             Sessions run on this computer or on any machine you can SSH to, directly or in its Podman or Docker.
-            Adding a machine lists what it can run here.
+            Adding a machine lists what it can run here; Detect runtimes adds one installed since.
           </p>
           {meta.no_container_engine && <NoContainerEngine />}
         </div>
@@ -534,6 +536,14 @@ export default function TargetsView(_props: TargetsViewProps) {
           >
             <Plus className="size-4" aria-hidden />
             Add machine
+          </button>
+          <button
+            type="button"
+            onClick={() => detectRuntimes({ name: 'targets' })}
+            className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-line px-3 text-sm font-semibold text-fg hover:bg-raised"
+          >
+            <ScanSearch className="size-4" aria-hidden />
+            Detect runtimes
           </button>
           <button
             type="button"

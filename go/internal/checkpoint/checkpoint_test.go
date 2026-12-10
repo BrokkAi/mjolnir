@@ -165,6 +165,7 @@ func queryStrings(t testing.TB, db *sql.DB, query string) []string {
 
 // Hard-won: f7bf63fc: a new session with no accepted prompt could not be checkpointed because export required native history.
 func TestEmptyNativeArtifactsAllowedOnlyForUnpromptedSessions(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	_, err := CollectNativeArtifacts(core.HarnessKindCodex, temp, checkpointTestNative, false)
 	if err == nil || err.Error() != "no session artifacts found" {
@@ -181,6 +182,7 @@ func TestEmptyNativeArtifactsAllowedOnlyForUnpromptedSessions(t *testing.T) {
 // refuse a different workspace path. A checkpoint keeps both records, and a
 // restore rewrites the projection and native log for its new workspace.
 func TestDshCheckpointRelocatesTheProjectionAndNativeLog(t *testing.T) {
+	t.Parallel()
 	const dshNative = "dsh-a17182fbf3f34a218842f9d5abb0702f"
 	if key := checkpointMust(dshProjectKey("/tmp/a b😀"))(t); key != "--tmp-a~0020b~D83D~DE00--" {
 		t.Fatalf("project key = %s", key)
@@ -305,6 +307,7 @@ func TestDshCheckpointRelocatesTheProjectionAndNativeLog(t *testing.T) {
 // Resuming it into a home that kept its files, log included, restores those
 // sessions without replaying the old log over them.
 func TestAnOpencodeCheckpointKeepsLiveSessionsAndNoLoginSecret(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	spec.Session.HarnessKind = core.HarnessKindOpenCode
@@ -413,6 +416,7 @@ func TestAnOpencodeCheckpointKeepsLiveSessionsAndNoLoginSecret(t *testing.T) {
 // a restore at a new workspace path records the new one.
 // Hard-won: #1736: mcode sessions could not suspend because the checkpoint scanned none of mcode's storage.
 func TestAnMcodeCheckpointKeepsTheConversationAndItsSessionRecord(t *testing.T) {
+	t.Parallel()
 	// An ID and the directory mcode 0.8.2 created for it.
 	const (
 		id        = "mvs_35bce7a8a3e74b1e93e9d2c044e8375b"
@@ -567,6 +571,7 @@ func antigravityWorkspaceRecordNaming(session string, nestedRoots []string, root
 // removes the log of the database it replaces, and a workspace record it
 // cannot read refuses the restore.
 func TestAnAntigravityCheckpointKeepsTheLiveConversationAndFollowsTheWorkspace(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	spec.Session.HarnessKind = core.HarnessKindAntigravity
@@ -747,6 +752,7 @@ func TestAnAntigravityCheckpointKeepsTheLiveConversationAndFollowsTheWorkspace(t
 // made the export require native artifacts.
 // Hard-won: adfee2e4: a pre-clear failed prompt made the new empty native thread incorrectly require artifacts.
 func TestASessionClearedAfterItsOnlyPromptCheckpointsWithoutNativeArtifacts(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	// The thread `/clear` opened; Codex has written nothing for it.
@@ -772,6 +778,7 @@ func TestASessionClearedAfterItsOnlyPromptCheckpointsWithoutNativeArtifacts(t *t
 }
 
 func TestCodexCollectionIgnoresMalformedUnrelatedRollouts(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	sessions := filepath.Join(temp, "sessions/2026/08/10")
 	checkpointMkdirAll(t, sessions)
@@ -806,6 +813,7 @@ func writeModernRollout(t testing.TB, path string, id string, sessionID string) 
 }
 
 func TestCodexCollectionKeepsOnlyTheRootThreadFromASessionTree(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	archivedRoot := filepath.Join(temp, "archived_sessions/rollout-renamed-root.jsonl")
 	child := filepath.Join(temp, "sessions/2026/08/10/rollout-child.jsonl")
@@ -822,6 +830,7 @@ func TestCodexCollectionKeepsOnlyTheRootThreadFromASessionTree(t *testing.T) {
 }
 
 func TestCodexModernRolloutNeverFallsBackToTheSessionTreeID(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	child := filepath.Join(temp, "sessions/2026/08/10/rollout-child.jsonl")
 	writeModernRollout(t, child, checkpointTestOtherNative, checkpointTestNative)
@@ -839,6 +848,7 @@ func setModifiedMs(t testing.TB, path string, millis int64) {
 }
 
 func TestUUIDV7TimestampDecodesOnlyVersionSevenUUIDs(t *testing.T) {
+	t.Parallel()
 	if millis, ok := uuidV7TimestampMs(checkpointTestNative); !ok || millis != checkpointTestNativeCreatedMs {
 		t.Fatalf("native = %d, %v", millis, ok)
 	}
@@ -865,6 +875,7 @@ func TestUUIDV7TimestampDecodesOnlyVersionSevenUUIDs(t *testing.T) {
 
 // Hard-won: 28d0ebfc: a full Codex-home scan parsed rollouts that predated the session and cost about 15 GB per checkpoint.
 func TestCodexContentProbeSkipsRolloutsOlderThanTheSession(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	rollout := filepath.Join(temp, "sessions/2026/08/10/rollout-fork.jsonl")
 	writeLegacyRollout(t, rollout, checkpointTestNative)
@@ -884,6 +895,7 @@ func TestCodexContentProbeSkipsRolloutsOlderThanTheSession(t *testing.T) {
 }
 
 func TestCodexNameMatchedRolloutIsCollectedWhateverItsMtime(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	rollout := filepath.Join(temp, "sessions/2026/08/10", "rollout-"+checkpointTestNative+".jsonl")
 	writeLegacyRollout(t, rollout, checkpointTestOtherNative)
@@ -897,6 +909,7 @@ func TestCodexNameMatchedRolloutIsCollectedWhateverItsMtime(t *testing.T) {
 
 // Hard-won: 28d0ebfc: unrelated rollouts were parsed again on every checkpoint despite their permanent negative header verdict.
 func TestCodexScanCacheMakesANegativeProbeVerdictPermanent(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	foreign := filepath.Join(temp, "sessions/2026/08/10/rollout-foreign.jsonl")
 	writeLegacyRollout(t, foreign, checkpointTestOtherNative)
@@ -921,6 +934,7 @@ func TestCodexScanCacheMakesANegativeProbeVerdictPermanent(t *testing.T) {
 
 // Hard-won: 28d0ebfc: Codex probe parsed lines past the one session_meta header in each rollout.
 func TestCodexProbeStopsAtTheFirstSessionMetaHeader(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	rollout := filepath.Join(temp, "sessions/2026/08/10/rollout-fork.jsonl")
 	checkpointMkdirAll(t, filepath.Dir(rollout))
@@ -937,6 +951,7 @@ func TestCodexProbeStopsAtTheFirstSessionMetaHeader(t *testing.T) {
 }
 
 func TestCodexExportRebuildsACorruptScanCacheAndRecordsVerdicts(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	cachePath := filepath.Join(spec.RelayRoot, codexScanCacheFile)
@@ -965,6 +980,7 @@ func TestCodexExportRebuildsACorruptScanCacheAndRecordsVerdicts(t *testing.T) {
 }
 
 func TestNativeAllowlistExcludesCredentialsAndOtherSessions(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	session := filepath.Join(temp, "sessions/workspace", "session_"+checkpointTestNative)
 	checkpointMkdirAll(t, filepath.Join(session, "agents/main"))
@@ -1013,6 +1029,7 @@ func TestNativeAllowlistExcludesCredentialsAndOtherSessions(t *testing.T) {
 }
 
 func TestGrokAllowlistCollectsOneSessionDirectoryWithoutRuntimeState(t *testing.T) {
+	t.Parallel()
 	const native = "01a00c3a-553f-71e0-95ab-aa04396d3ad7"
 	temp := t.TempDir()
 	session := filepath.Join(temp, "sessions/%2Fhome%2Fme%2Fapp", native)
@@ -1049,6 +1066,7 @@ func TestGrokAllowlistCollectsOneSessionDirectoryWithoutRuntimeState(t *testing.
 }
 
 func TestMuseCheckpointKeepsSelectedChildStreamsWithoutCredentialsOrOtherSessions(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	root := filepath.Join(temp, ".data/muse/sessions/2026/09/07")
 	selected := filepath.Join(root, checkpointTestNative)
@@ -1092,6 +1110,7 @@ func TestMuseCheckpointKeepsSelectedChildStreamsWithoutCredentialsOrOtherSession
 }
 
 func TestMuseImportNormalizesSelectedTreeToWorkerStorage(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	home := filepath.Join(temp, "private/muse")
 	root := filepath.Join(home, ".data/muse/sessions/2026/09/08")
@@ -1156,6 +1175,7 @@ func checkpointJSONString(t testing.TB, data []byte, keys ...string) any {
 }
 
 func TestRestoreRewritesGrokCwdKeyAndSessionSummaryForTargetWorkspace(t *testing.T) {
+	t.Parallel()
 	const native = "01a00c3a-553f-71e0-95ab-aa04396d3ad7"
 	repositories := testAppRepositories()
 	path := checkpointMust(restoredNativeRelativePath(
@@ -1200,6 +1220,7 @@ func TestRestoreRewritesGrokCwdKeyAndSessionSummaryForTargetWorkspace(t *testing
 }
 
 func TestGrokCwdKeyURLEncodesShortPathsAndHashesLongOnes(t *testing.T) {
+	t.Parallel()
 	if key := grokCwdKey("/home/jonathan"); key != "%2Fhome%2Fjonathan" {
 		t.Fatalf("key = %s", key)
 	}
@@ -1232,6 +1253,7 @@ func TestGrokCwdKeyURLEncodesShortPathsAndHashesLongOnes(t *testing.T) {
 // change theirs.
 // Hard-won: ea0c9720: Grok resume used a cwd spelling without the trailing separator and failed to find its live session.
 func TestRestoredNativeSessionsFollowEachHarnessReadingOfTheLaunchCwd(t *testing.T) {
+	t.Parallel()
 	const native = "01a0ee22-d1b8-72a0-9c50-e34eab622597"
 	launchCwd := "/srv/project/.mj/clones/s1/"
 	home := "/workers/s1/profile"
@@ -1293,6 +1315,7 @@ func TestRestoredNativeSessionsFollowEachHarnessReadingOfTheLaunchCwd(t *testing
 }
 
 func TestClaudeAllowlistCollectsTranscriptAndSessionSubtreeOnly(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	project := filepath.Join(temp, "projects/-workspace-app")
 	subagents := filepath.Join(project, checkpointTestNative, "subagents")
@@ -1319,6 +1342,7 @@ func TestClaudeAllowlistCollectsTranscriptAndSessionSubtreeOnly(t *testing.T) {
 }
 
 func TestClaudeAllowlistCollectsProjectMemoryForTheSessionSlugOnly(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	project := filepath.Join(temp, "projects/-workspace-app")
 	nested := filepath.Join(project, "memory/notes")
@@ -1350,6 +1374,7 @@ func TestClaudeAllowlistCollectsProjectMemoryForTheSessionSlugOnly(t *testing.T)
 
 // Hard-won: b63fedbf31: filename filtering discarded selected native artifacts and project memory.
 func TestClaudeCheckpointPreservesSessionAndProjectMemoryFilenames(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	spec.Session.HarnessKind = core.HarnessKindClaude
@@ -1392,6 +1417,7 @@ func TestClaudeCheckpointPreservesSessionAndProjectMemoryFilenames(t *testing.T)
 }
 
 func TestClaudeProjectMemoryIsSkippedWithoutASessionTranscript(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	project := filepath.Join(temp, "projects/-workspace-app")
 	checkpointMkdirAll(t, filepath.Join(project, "memory"))
@@ -1404,6 +1430,7 @@ func TestClaudeProjectMemoryIsSkippedWithoutASessionTranscript(t *testing.T) {
 }
 
 func TestClaudeProjectSlugMatchesCapturedLocalRolloutFixtures(t *testing.T) {
+	t.Parallel()
 	// These cwd/directory pairs come from the local Claude home used to
 	// establish the import format. Dots are substituted just like slash.
 	if slug := ClaudeProjectSlug("/home/jonathan/Projects/mjolnir/.mjolnir/repro"); slug != "-home-jonathan-Projects-mjolnir--mjolnir-repro" {
@@ -1415,6 +1442,7 @@ func TestClaudeProjectSlugMatchesCapturedLocalRolloutFixtures(t *testing.T) {
 }
 
 func TestRestoreRewritesClaudeProjectArtifactsForTargetWorkspace(t *testing.T) {
+	t.Parallel()
 	repositories := testAppRepositories()
 	path := checkpointMust(restoredNativeRelativePath(
 		core.HarnessKindClaude,
@@ -1441,6 +1469,7 @@ const kimiPosixKeySkip = "Kimi keys its storage by the launch directory as the h
 	"these keys were captured for POSIX directories, which a Windows worker never launches in (#1795)"
 
 func TestRestoreRewritesKimiWorkspaceAndStateForTargetWorkspace(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip(kimiPosixKeySkip)
 	}
@@ -1500,6 +1529,7 @@ func TestRestoreRewritesKimiWorkspaceAndStateForTargetWorkspace(t *testing.T) {
 
 // Hard-won: #1622: Kimi ACP sessions run without workspaces.json and failed checkpoint export
 func TestKimiCheckpointExportAndRestoreSucceedWithoutWorkspacesRegistry(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	spec, archivePath := checkpointFixture(t, temp)
 	kimiNative := "session_" + checkpointTestNative

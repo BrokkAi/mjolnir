@@ -576,6 +576,12 @@ func (r ReviewConfig) Trigger() ReviewTrigger {
 
 func (r ReviewConfig) IsPush() bool { return r.Trigger() == ReviewTriggerPush }
 
+// ReviewWithoutOracle reports whether Settings enables before-push review
+// by default without configuring a [[subagents.oracle]] model.
+func (c *Config) ReviewWithoutOracle() bool {
+	return c != nil && c.Review.IsPush() && !c.Subagents.OracleConfigured()
+}
+
 // ForSession is this configuration as it applies to a session with session's
 // choice (nil for none). The effective reviewer list enables review unless
 // the session chose Off.

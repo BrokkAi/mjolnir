@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import { SessionActionModal } from '@/features/lifecycle/SessionActionModal';
 import { ToastContainer } from '@/components/shell/ToastContainer';
@@ -11,6 +11,7 @@ import { installUiListeners, useUiStore } from '@/stores/useUiStore';
 import { LoginView } from '@/features/auth/LoginView';
 import { DICTATE_EVENT } from '@/features/conversation/dictation';
 import { operatorAwayShown, useOperatorActivity } from '@/features/notifications/operatorPresence';
+import { AUTO, configureLanguage, t, tf, useLanguage } from '@/l10n';
 import { AwayScreen, goAfk } from './Away';
 import { bridge, type ConnectionState } from './bridge';
 import { CommandPalette, SHORTCUTS, ShortcutsDialog, shortcutKeys, StatusBar, TitleBar } from './Chrome';
@@ -23,7 +24,7 @@ import { Sidebar, visibleSessionIds } from './Sidebar';
 import { SidePanel } from './SidePanel';
 import { useDesktop, useFocusedSessionId } from './store';
 import { TerminalDrawer } from './TerminalDrawer';
-import { Button, Divider } from './ui';
+import { Button, Divider, withElements } from './ui';
 
 function workspaceForNewSession(): string | undefined {
   const { meta, sessionsById } = useSessionStore.getState();
@@ -41,7 +42,7 @@ function runCommand(name: string): void {
     case 'new-session':
     case 'resume-session': {
       const workspaceId = workspaceForNewSession();
-      if (!workspaceId) ui.pushToast('error', 'Create a workspace first: run `mj workspaces create <name>`.');
+      if (!workspaceId) ui.pushToast('error', t('Create a workspace first: run `mj workspaces create <name>`.'));
       else ui.navigate({ name: name === 'new-session' ? 'new' : 'resume', workspaceId });
       break;
     }
@@ -165,7 +166,7 @@ function useSystemAttention(): void {
     if (seen.current) {
       for (const row of waiting) {
         if (seen.current.has(row.id) || document.hasFocus()) continue;
-        bridge.notify({ title: row.title || 'Mjolnir', body: row.question_message || (row.attention === 'failed' ? 'The session failed.' : 'The session needs you.'), sessionId: row.id });
+        bridge.notify({ title: row.title || 'Mjolnir', body: row.question_message || (row.attention === 'failed' ? t('The session failed.') : t('The session needs you.')), sessionId: row.id });
       }
     }
     seen.current = ids;
@@ -173,15 +174,26 @@ function useSystemAttention(): void {
   useEffect(() => bridge?.onOpenSession(id => useDesktop.getState().open(id)), []);
 }
 
-function Welcome() {
+function Welcome({ onConnections }: { onConnections: () => void }) {
   const count = useSessionStore(state => Object.keys(state.sessionsById).length);
+  const ui = () => useUiStore.getState();
   return (
     <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-3 text-center text-muted">
-      <p className="text-[15px] text-fg">{count === 0 ? 'No sessions yet' : 'Select a session'}</p>
+      <p className="text-[15px] text-fg">{count === 0 ? t('No sessions yet') : t('Select a session')}</p>
       <p className="max-w-sm">
-        {count === 0 ? 'Start an agent on a project. It keeps running when this window closes.' : 'Pick one from the sidebar, or press J and K to move through them.'}
+        {count === 0 ? t('Start an agent on a project. It keeps running when this window closes.') : t('Pick one from the sidebar, or press J and K to move through them.')}
       </p>
-      <Button primary onClick={() => runCommand('new-session')}>New session <kbd className="border-accent-fg/40 bg-transparent text-accent-fg">{shortcutKeys('new-session')}</kbd></Button>
+      <Button primary onClick={() => runCommand('new-session')}>{t('New session')} <kbd className="border-accent-fg/40 bg-transparent text-accent-fg">{shortcutKeys('new-session')}</kbd></Button>
+      {/* Where sessions run is the first thing to settle, so its two ways out sit under New session. */}
+      {count === 0 && (
+        <div className="mt-3 flex max-w-md flex-col items-center gap-2 border-t border-line pt-4">
+          <p>{t('Sessions run on this computer. They can also run on any computer you can SSH to, or you can use Mjolnir that is already running on another computer.')}</p>
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button onClick={() => ui().addMachine(ui().route)}>{t('Add machine…')}</Button>
+            {bridge && <Button onClick={onConnections}>{t('Switch to Mjolnir on another computer…')}</Button>}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -213,25 +225,26 @@ function InstallMjolnir({ onConnections, outdated }: { onConnections: () => void
   return (
     <main className="drag-region grid h-full place-items-center bg-bg p-6">
       <div className="flex w-full max-w-lg flex-col items-center gap-3 text-center">
-        <p className="text-[17px] font-semibold">{outdated ? 'Update Mjolnir' : 'Install Mjolnir'}</p>
+        <p className="text-[17px] font-semibold">{outdated ? t('Update Mjolnir') : t('Install Mjolnir')}</p>
         <p className="text-muted">
-          {outdated
-            ? 'Mjolnir on this computer is older than this app, so the app cannot sign in to it. Updating downloads the latest release from GitHub and replaces the '
-            : 'This app is a window onto Mjolnir, which runs your agent sessions. Mjolnir is not installed on this computer yet. Installing downloads the latest release from GitHub and places the '}
-          <code className="rounded bg-raised px-1">mj</code> command in your user account. It does not need administrator rights.
-          {outdated && ' Your sessions keep running.'}
+          {withElements(
+            outdated
+              ? t('Mjolnir on this computer is older than this app, so the app cannot sign in to it. Updating downloads the latest release from GitHub and replaces the %s command in your user account. It does not need administrator rights. Your sessions keep running.')
+              : t('This app is a window onto Mjolnir, which runs your agent sessions. Mjolnir is not installed on this computer yet. Installing downloads the latest release from GitHub and places the %s command in your user account. It does not need administrator rights.'),
+            <code className="rounded bg-raised px-1">mj</code>,
+          )}
         </p>
         <div className="no-drag flex gap-2">
           <Button primary disabled={running} onClick={() => void install()}>
             {running && <LoaderCircle size={13} className="animate-spin" aria-hidden />}
-            {running ? (outdated ? 'Updating…' : 'Installing…') : failure ? 'Try again' : outdated ? 'Update Mjolnir' : 'Install Mjolnir'}
+            {running ? (outdated ? t('Updating…') : t('Installing…')) : failure ? t('Try again') : outdated ? t('Update Mjolnir') : t('Install Mjolnir')}
           </Button>
-          <Button disabled={running} onClick={() => void bridge?.retryLocal()}>{outdated ? 'I updated it myself' : 'I installed it myself'}</Button>
-          <Button disabled={running} onClick={onConnections}>Use Mjolnir on another computer…</Button>
+          <Button disabled={running} onClick={() => void bridge?.retryLocal()}>{outdated ? t('I updated it myself') : t('I installed it myself')}</Button>
+          <Button disabled={running} onClick={onConnections}>{t('Use Mjolnir on another computer…')}</Button>
         </div>
         {failure && <p role="alert" className="select-text whitespace-pre-wrap text-left text-[12px] text-danger">{failure}</p>}
         {lines.length > 0 && (
-          <pre ref={log} aria-label="Installer output" className="no-drag max-h-48 w-full select-text overflow-y-auto whitespace-pre-wrap break-all rounded border border-line bg-surface p-2 text-left font-mono text-[11px] text-muted">
+          <pre ref={log} aria-label={t('Installer output')} className="no-drag max-h-48 w-full select-text overflow-y-auto whitespace-pre-wrap break-all rounded border border-line bg-surface p-2 text-left font-mono text-[11px] text-muted">
             {lines.join('\n')}
           </pre>
         )}
@@ -294,20 +307,20 @@ function Starting({ connection, onConnections }: { connection: ConnectionState |
   let detail: string | null = null;
   let hint: string | null = null;
   if (!progress && active && !active.local) {
-    title = `Connecting to ${active.name}…`;
+    title = tf('Connecting to %s…', active.name);
   } else if (!progress && connection) {
-    title = 'Loading your sessions…';
+    title = t('Loading your sessions…');
   } else if (progress?.step === 'signing-in') {
-    title = 'Signing in…';
+    title = t('Signing in…');
   } else if (progress?.step === 'daemon') {
-    title = 'Starting Mjolnir…';
+    title = t('Starting Mjolnir…');
     // What `mj` last reported, such as an upgrade it is waiting for.
     detail = progress.detail;
     if (elapsed >= SLOW_START_SECONDS) {
-      hint = 'The daemon that runs your sessions is starting. The first start, and the first after an update, can take a minute while it brings its data up to date.';
+      hint = t('The daemon that runs your sessions is starting. The first start, and the first after an update, can take a minute while it brings its data up to date.');
     }
   } else {
-    title = 'Looking for Mjolnir on this computer…';
+    title = t('Looking for Mjolnir on this computer…');
   }
   return (
     <main className="drag-region grid h-full place-items-center bg-bg p-6">
@@ -318,7 +331,7 @@ function Starting({ connection, onConnections }: { connection: ConnectionState |
         {hint && <p className="text-[12px] text-muted">{hint}</p>}
         {elapsed >= SLOW_START_SECONDS && <p className="text-[11px] tabular-nums text-muted">{elapsed} s</p>}
         {bridge && elapsed >= OFFER_OTHERS_SECONDS && (
-          <div className="no-drag"><Button onClick={onConnections}>Connect to another machine…</Button></div>
+          <div className="no-drag"><Button onClick={onConnections}>{t('Use Mjolnir on another computer…')}</Button></div>
         )}
       </div>
     </main>
@@ -344,8 +357,8 @@ function Boot({ onConnections }: { onConnections: () => void }) {
         <LoginView />
         {bridge && (
           <div className="absolute inset-x-0 bottom-6 flex flex-col items-center gap-2 text-[12px] text-muted">
-            <span>The code is printed by `mj daemon status` on the daemon's machine.</span>
-            <Button onClick={onConnections}>Connections…</Button>
+            <span>{t("The code is printed by `mj daemon status` on the daemon's machine.")}</span>
+            <Button onClick={onConnections}>{t('Connections…')}</Button>
           </div>
         )}
       </div>
@@ -354,23 +367,39 @@ function Boot({ onConnections }: { onConnections: () => void }) {
   if (bridge && !finding && (connection?.notInstalled || connection?.outdated)) {
     return <InstallMjolnir onConnections={onConnections} outdated={connection.outdated} />;
   }
-  const message = noDaemon ?? (error && !finding ? `Could not reach the Mjolnir daemon: ${error}` : null);
+  const message = noDaemon ?? (error && !finding ? tf('Could not reach the Mjolnir daemon: %s', error) : null);
   if (!message) return <Starting connection={connection} onConnections={onConnections} />;
   return (
     <main className="drag-region grid h-full place-items-center bg-bg p-6">
       <div role="alert" className="flex max-w-md flex-col items-center gap-3 text-center">
-        <p className="text-[15px] font-semibold">Not connected</p>
+        <p className="text-[15px] font-semibold">{t('Not connected')}</p>
         <p className="select-text whitespace-pre-wrap text-muted">{message}</p>
         <div className="no-drag flex gap-2">
-          <Button primary onClick={() => (bridge && noDaemon ? void bridge.retryLocal() : void useSessionStore.getState().boot())}>Try again</Button>
-          {bridge && <Button onClick={onConnections}>Connections…</Button>}
+          <Button primary onClick={() => (bridge && noDaemon ? void bridge.retryLocal() : void useSessionStore.getState().boot())}>{t('Try again')}</Button>
+          {bridge && <Button onClick={onConnections}>{t('Connections…')}</Button>}
         </div>
       </div>
     </main>
   );
 }
 
+/**
+ * Show the language the daemon's configuration chooses, once its snapshot
+ * has arrived; until then the language this window showed last stands.
+ */
+function useConfiguredLanguage(): void {
+  const configured = useSessionStore(state => (state.meta === null ? null : (state.meta.language ?? AUTO)));
+  useEffect(() => {
+    if (configured === null) return;
+    configureLanguage(configured).catch((error: unknown) => {
+      useUiStore.getState().pushToast('error', tf('Could not load the translation: %s', String(error)));
+    });
+  }, [configured]);
+}
+
 export function App() {
+  const language = useLanguage();
+  useConfiguredLanguage();
   const auth = useSessionStore(state => state.auth);
   const loaded = useSessionStore(state => state.meta !== null);
   const route = useUiStore(state => state.route);
@@ -432,24 +461,27 @@ export function App() {
   }, []);
 
   const connections = connectionsOpen && <ConnectionsDialog onClose={() => setConnectionsOpen(false)} />;
+  // A change of language draws the whole tree again, so no string translated
+  // into the previous language survives in a component that did not re-render.
+  // The terminal frames reload with it and attach to their shells again.
   if (auth !== 'signed_in' || !loaded) {
     return (
-      <>
+      <Fragment key={language}>
         <Boot onConnections={() => setConnectionsOpen(true)} />
         {connections}
-      </>
+      </Fragment>
     );
   }
 
   const page = isPageRoute(route) ? route : null;
   return (
-    <div className="flex h-full flex-col">
+    <div key={language} className="flex h-full flex-col">
       <TitleBar />
       <UpgradeBanner />
       <div className="flex min-h-0 flex-1">
         {sidebarOpen && (
           <>
-            <Sidebar />
+            <Sidebar onConnections={() => setConnectionsOpen(true)} />
             <Divider onDrag={x => set({ sidebarWidth: Math.max(220, Math.min(520, x)) })} />
           </>
         )}
@@ -461,7 +493,7 @@ export function App() {
               <Page route={page} onBack={back} />
             ) : (
               <>
-                {mainId ? <Conversation key={mainId} sessionId={mainId} pane="main" /> : <Welcome />}
+                {mainId ? <Conversation key={mainId} sessionId={mainId} pane="main" /> : <Welcome onConnections={() => setConnectionsOpen(true)} />}
                 {mainId && splitId && (
                   <>
                     <div className="w-px shrink-0 bg-line" aria-hidden />

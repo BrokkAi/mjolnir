@@ -12,7 +12,6 @@
 package chat
 
 import (
-	"fmt"
 	"math"
 	"strings"
 
@@ -20,6 +19,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // HandleSingleLinePromptKey: a single-line host uses the real Prompt editor;
@@ -167,7 +167,7 @@ func (s *ChatState) handleTerminalPaste(pasted string) ChatAction {
 		// of reading the clipboard.
 		if !(s.standby || s.promptImagesSupported) && s.elicitation == nil {
 			if _, composer := s.clipboardTarget().(clipboardTargetComposer); composer {
-				s.SetNotice(imagePasteUnsupportedNotice)
+				s.SetNotice(imagePasteUnsupportedNotice.T())
 				return ChatActionNone{}
 			}
 		}
@@ -388,7 +388,7 @@ func (s *ChatState) yank() {
 		return
 	}
 	if len(s.inputFiles)+len(s.killFiles) > core.MaxFiles {
-		s.SetNotice(fmt.Sprintf("A prompt can contain at most %d files", core.MaxFiles))
+		s.SetNotice(l10n.F("A prompt can contain at most %d files", core.MaxFiles))
 		return
 	}
 	payload := PromptPayload{

@@ -313,6 +313,39 @@ describe('new session wizard', () => {
     expect(screen.getByText('App')).toBeInTheDocument();
   });
 
+  // New session opens on a target that can run a session: a saved default
+  // that cannot falls back to this computer, and a runtime Mjolnir supplies by
+  // default whose engine this host lacks is not offered at all.
+  it('starts on a target that can run and leaves out a default runtime this host lacks', async () => {
+    const target = (id: string, kind: string, overrides: Partial<LaunchOptions['targets'][number]> = {}) =>
+      ({ id, kind, requires_project_directory: false, availability: 'ready' as const, ...overrides });
+    mockFetch({
+      '/api/v1/options': () => jsonResponse({
+        ...LAUNCH_OPTIONS,
+        targets: [
+          target('a-broken', 'ssh-bare', { availability: 'unavailable', unavailable_reason: 'builder did not answer' }),
+          target('docker', 'local-docker', { availability: 'unavailable', unavailable_reason: 'Docker is not installed on this host', runtime_missing: true, default_candidate: true }),
+          target('localhost', 'local-bare'),
+          target('podman', 'local-podman'),
+        ],
+        default: { profile_id: 'p1', target_id: 'a-broken' },
+      }),
+      '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic' } }),
+      '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+      '/api/v1/preflight/new': () => jsonResponse(preflight()),
+    });
+
+    render(<NewSessionView workspaceId="w1" />);
+
+    const select = await screen.findByLabelText('Target') as HTMLSelectElement;
+    await waitFor(() => expect(select.value).toBe('localhost'));
+    expect([...select.options].map(option => [option.value, option.disabled])).toEqual([
+      ['a-broken', true],
+      ['localhost', false],
+      ['podman', false],
+    ]);
+  });
+
   it('submits the exact AdditionalMount wire payload on the new action', async () => {
     const bodies: Record<string, unknown>[] = [];
     mockFetch({

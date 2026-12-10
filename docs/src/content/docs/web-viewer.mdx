@@ -100,8 +100,12 @@ installed web app.
 capacity. Its **Add machine** opens Settings → Machines, where an SSH
 destination such as `user@host` adds another computer to run sessions on. The
 machine is asked at once what it can run, and **Test** on its page asks again.
-New session has the same link under its target list, and after you save,
-**Back to New session** returns to it. **Quota** shows profile limits
+Its **Detect runtimes** opens Settings → Runtimes and asks this computer and
+every machine what they can run, adding what is new and saying, a line each,
+why anything was left out. New session has both links under its target list,
+and after you save, **Back to New session** returns to it. New session starts
+on your saved default target, or this computer, when that can run a session,
+and otherwise on the first target that can. **Quota** shows profile limits
 and reset windows. **Usage Dashboard**
 is available from the navigation drawer; it shows provider pace, expandable
 roles, estimated cost, and a selectable 24-hour usage timeline. See

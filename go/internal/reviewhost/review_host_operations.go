@@ -278,7 +278,7 @@ func (s *HostState) decide(operation uint64, sessionID string, name string, requ
 		// Only this repository starts a new range; other declined ranges
 		// remain.
 		if owner, held := s.ReviewState[sessionID]; held {
-			owner.Part.AdvanceReviewBases([]string{request.Root})
+			owner.Part.ResetReviewRounds(request.Root)
 		}
 		return s.saved("push review baseline state", sessionID)
 	}
