@@ -1314,6 +1314,7 @@ func recordElicitationSubmissionOutcome(chat *ChatState, result chatRemoteResult
 		}
 	case chatRemoteResultWorkerFailed:
 		sub.ClearPendingByOwner(chat)
+	default:
 	}
 }
 
@@ -1541,6 +1542,7 @@ func queueChatRemoteOperation(operations *chatRemoteOperationSender, operation c
 		case chatRemoteOperationReviewerAnswer:
 			role := operation.Role
 			chat.submissions().MarkPending(reviewerCanonicalElicitationKey(chat.sessionID, &role, operation.RequestID), chat)
+		default:
 		}
 		permit.send(operation)
 		return
