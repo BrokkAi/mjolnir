@@ -152,7 +152,7 @@ GOOS=linux GOARCH=arm64 MJ_GO_PACKAGES=./cmd/mj-worker MJ_GO_OUTPUT=go/bin/linux
 cp go/bin/linux-arm64/mj-worker go/bin/mj-worker-aarch64-unknown-linux-musl
 ```
 
-Para destinos x86_64, use `GOARCH=amd64` e o nome `mj-worker-x86_64-unknown-linux-musl`. A [referência de configuração](/pt-br/configuration/#process-and-path-overrides) cobre as substituições do caminho do worker e dos downloads verificados.
+Para destinos x86_64, use `GOARCH=amd64` e o nome `mj-worker-x86_64-unknown-linux-musl`. A [referência de configuração](/pt-br/configuration/#substituições-de-processo-e-de-caminho) cobre as substituições do caminho do worker e dos downloads verificados.
 
 O auxiliar de ditado é um módulo separado e a única parte que precisa de um compilador C:
 
