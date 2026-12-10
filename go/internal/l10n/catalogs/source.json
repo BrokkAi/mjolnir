@@ -1741,6 +1741,16 @@
         "internal/client/settings_machine_check.go"
       ]
     },
+    "%s does not support Nitro Enclaves": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "%s exited with %s: %s%s": {
+      "in": [
+        "internal/cli/ec2_aws.go"
+      ]
+    },
     "%s fable cap": {
       "in": [
         "internal/tui/render_quotas.go"
@@ -1754,6 +1764,16 @@
     "%s has an incompatible value": {
       "in": [
         "internal/chat/chat_elicitation.go"
+      ]
+    },
+    "%s has no default subnet; trying the next placement": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "%s has no local NVMe instance storage for --zfs-cache": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "%s hourly / %s recent": {
@@ -1801,6 +1821,11 @@
         "internal/tui/availability.go"
       ]
     },
+    "%s is not offered in %s": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "%s is not one of %s": {
       "in": [
         "internal/client/settings_edit.go"
@@ -1834,6 +1859,11 @@
     "%s new target": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "%s now allows %s inotify instances and %s kernel keys per user.": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "%s on %s": {
@@ -1884,6 +1914,11 @@
     "%s stopped: %s": {
       "in": [
         "internal/tui/dashboard_sessions.go"
+      ]
+    },
+    "%s target: %s": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "%s then ": {
@@ -2068,6 +2103,46 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "--env %s must be KEY=VALUE": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
+    "--forget-uncertain applies only to an uncertain launch or an instance EC2 did not list": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "--forget-uncertain requires a local record": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "--mbx-remote-region requires --mbx-remote": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "--path must be inside a repository": {
+      "in": [
+        "internal/cli/image_commands.go"
+      ]
+    },
+    "--subnet is outside --zone": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "--subnet requires exactly one --zone in one region": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "--zfs-cache is not available for Nitro hosts": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     ".mj/keep/ size: %d byte (not saved on suspend)": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -2196,9 +2271,24 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "AWS account %s differs from the host's account %s; select its original credentials": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "AWS account profile": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "AWS identity has no ARN partition": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "AWS launch response omitted the Spot request ID; retain the operation for recovery": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "AWS region": {
@@ -2209,6 +2299,21 @@
     "AWS region. Omitted uses the saved host's region or the AWS default": {
       "in": [
         "internal/cli/ec2.go"
+      ]
+    },
+    "AWS region/profile differs from the saved host; use the recorded region/profile": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "AWS returned no available zones": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "AWS returned no instance type": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "Abort any in-progress Git operation (merge, rebase, cherry-pick, revert, am, bisect)": {
@@ -2619,6 +2724,16 @@
     "Apply settings and restart…": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Apply the change to a running session with `mj restart <session>` or to a stopped one with `mj resume <session>`.": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
+    "Applying mj's kernel limits to %s (%s).": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "Applying queued input failed: %s": {
@@ -3385,6 +3500,11 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "Client token: %s; discovery: %s": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "Clipboard read already in progress…": {
       "in": [
         "internal/chat/chat_composer.go"
@@ -4088,9 +4208,19 @@
         "internal/cli/root.go"
       ]
     },
+    "Created %s (%s) at %s in %s (%s, %s).": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "Created %s. Next, Mjolnir prepares it and opens sign-in.": {
       "in": [
         "internal/tui/setup_draft.go"
+      ]
+    },
+    "Creating %s. Recovery/cleanup: %s": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "Creating session": {
@@ -4364,6 +4494,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Destroyed %s.": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "DestroyedWithDataLoss": {
       "in": [
         "internal/core/state.go"
@@ -4373,6 +4508,11 @@
       "in": [
         "internal/core/state.go",
         "internal/tui/lib.go"
+      ]
+    },
+    "Destroying %s and its sessions, disks, and owned cloud resources.": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "Destroy…": {
@@ -4693,6 +4833,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Downloading %s …": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
     "Drafts": {
       "in": [
         "internal/tui/workspaces.go"
@@ -4724,9 +4869,34 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "EC2 is waiting for IAM instance profile %s to propagate. Retrying in %s.": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "EC2 launch template": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "EC2 provisioning task failed: %w": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
+    "EC2 record has mismatched operation ID": {
+      "in": [
+        "internal/cli/ec2_record.go"
+      ]
+    },
+    "EC2 selector changed targets while waiting for its lock": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "EC2 still lists instance %s; run destroy without --forget-uncertain": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "Earlier messages": {
@@ -5223,6 +5393,11 @@
         "internal/tui/surface_controls.go"
       ]
     },
+    "Finalizing imported session…": {
+      "in": [
+        "internal/cli/import_dashboard.go"
+      ]
+    },
     "Find, adopt, or explicitly destroy managed workers missing from state": {
       "in": [
         "internal/cli/root.go"
@@ -5351,6 +5526,22 @@
     "Forget an uncertain local operation and its keys, or one whose acknowledged instance EC2 did not list (checked by ID first), without deleting AWS resources": {
       "in": [
         "internal/cli/ec2.go"
+      ]
+    },
+    "Forgot %d snapshot cache copy on the destroyed host.": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ],
+      "other": "Forgot %d snapshot cache copies on the destroyed host."
+    },
+    "Forgot local operation %s and its keys; AWS resources and configuration were not checked or deleted.": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "Forgot local operation %s and its keys; EC2 does not list instance %s as running, and AWS resources and configuration were not deleted.": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "Former spelling of `mj doctor instructions`": {
@@ -5615,6 +5806,21 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "IAM instance profile %s has an unexpected role": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "IAM role %s already exists for a different purpose": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "INSTANCE": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "Id of the input request to answer, as `mj elicitations` lists it": {
       "in": [
         "internal/cli/api_commands.go"
@@ -5710,6 +5916,11 @@
         "internal/cli/import.go"
       ]
     },
+    "Import cancelled; no Mjolnir files were changed.": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
     "Import the most recently modified session": {
       "in": [
         "internal/cli/import.go"
@@ -5723,6 +5934,11 @@
     "Important update": {
       "in": [
         "internal/core/notification_message.go"
+      ]
+    },
+    "Imported %s as Mjolnir session %s (bundle %s)": {
+      "in": [
+        "internal/cli/import.go"
       ]
     },
     "Importing": {
@@ -5857,6 +6073,11 @@
         "internal/tui/setup_previews.go"
       ]
     },
+    "Installed and opened Mjolnir Desktop (%s).": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
     "Installing %s": {
       "in": [
         "internal/core/targets.go"
@@ -5870,6 +6091,11 @@
     "Installing mbx…": {
       "in": [
         "internal/tui/setup_previews.go"
+      ]
+    },
+    "Installing mj's pinned mbx on the new host.": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "Instance types in preference order (comma-separated). Also accepts --type": {
@@ -6069,6 +6295,11 @@
     "Launch a host (Ubuntu with rootless Podman, or Amazon Linux with Nitro Sandboxes) and add an SSH machine/target. Charges continue until you stop or destroy the VM": {
       "in": [
         "internal/cli/ec2.go"
+      ]
+    },
+    "Launched %s; waiting for EC2 running state and cloud-init.": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "Leave every session as it is, for a consumer a person follows up on": {
@@ -6304,6 +6535,7 @@
     },
     "Locating native session…": {
       "in": [
+        "internal/cli/import_dashboard.go",
         "internal/tui/dialogs.go"
       ]
     },
@@ -6325,6 +6557,11 @@
     "Lost": {
       "in": [
         "internal/core/state.go"
+      ]
+    },
+    "MARKET": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "MCP Servers": {
@@ -6521,6 +6758,11 @@
     "Mj-managed build cache (mbx)": {
       "in": [
         "internal/tui/setup_previews.go"
+      ]
+    },
+    "Mjolnir Desktop is not published for %s on %s. On another computer, install it and connect to this daemon.": {
+      "in": [
+        "internal/cli/app_command.go"
       ]
     },
     "Mjolnir guardian": {
@@ -6729,6 +6971,11 @@
         "internal/cli/import.go"
       ]
     },
+    "Native session parsed.": {
+      "in": [
+        "internal/cli/import_dashboard.go"
+      ]
+    },
     "Native tool cache directory": {
       "in": [
         "internal/client/settings_schema.go"
@@ -6791,6 +7038,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "New sessions receive it; apply it to a running session with `mj restart <session>` or to a stopped one with `mj resume <session>`.": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
     "New sessions use these defaults and the new Jev setting; running sessions follow it after their next resume or restart. Web listener changes apply on its next start.": {
       "in": [
         "internal/tui/setup_results.go"
@@ -6851,6 +7103,11 @@
     "Next workspace": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Nitro sandbox": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "Nitro sandboxes cannot attach host directories; these are dropped when the session starts.": {
@@ -7226,6 +7483,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "OPERATION": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "Off": {
       "in": [
         "internal/client/settings_schema.go",
@@ -7456,6 +7718,16 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Opened Mjolnir Desktop (%s).": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
+    "Opened the Mjolnir Desktop installer (%s). Finish it, then run `mj app` again.": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
     "Opening %s in the browser…": {
       "in": [
         "internal/chat/chat_active_dispatch.go"
@@ -7576,6 +7848,11 @@
         "internal/core/suspend_consent.go"
       ]
     },
+    "Original cwd: %s": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
     "Other": {
       "in": [
         "internal/client/settings_page.go"
@@ -7659,6 +7936,11 @@
     "PROVIDER": {
       "in": [
         "internal/tui/wizards_picker.go"
+      ]
+    },
+    "PUBLIC IP": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "Pace": {
@@ -7775,12 +8057,18 @@
     },
     "Podman": {
       "in": [
+        "internal/cli/ec2_create.go",
         "internal/client/settings_schema.go"
       ]
     },
     "Podman container": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Podman did not report rootless overlay operation": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "Podman over SSH": {
@@ -7803,9 +8091,19 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Preloading %s on %s.": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "Preparing %s: %s": {
       "in": [
         "internal/core/targets.go"
+      ]
+    },
+    "Preparing file %d/%d: %s": {
+      "in": [
+        "internal/cli/import_dashboard.go"
       ]
     },
     "Preparing files before queueing the prompt…": {
@@ -7822,6 +8120,11 @@
       "in": [
         "internal/tui/wizards_dashboard.go",
         "internal/tui/wizards_projects.go"
+      ]
+    },
+    "Preparing repository %d/%d: %s": {
+      "in": [
+        "internal/cli/import_dashboard.go"
       ]
     },
     "Preparing the move before queueing the prompt…": {
@@ -8084,6 +8387,11 @@
       ]
     },
     "Proceed after acknowledging edited non-Git or scratch directories will be omitted": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "Proceed? [y/N]: ": {
       "in": [
         "internal/cli/import.go"
       ]
@@ -8399,6 +8707,11 @@
         "internal/tui/wizards_resources.go"
       ]
     },
+    "REGION": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "Raw checkout is kept in place; untracked files do not travel with the snapshot.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -8482,6 +8795,11 @@
     "Reading the checkout": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Rebooting %s to reserve the Nitro Enclaves memory pool.": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "Receive activity on watched GitHub issues and pull requests. This switch controls only the GitHub event source. Mailbox hooks, peer messages and child reports remain available at tool boundaries and through idle wakes.": {
@@ -8583,6 +8901,11 @@
         "internal/cli/ec2.go"
       ]
     },
+    "Registered %s target %s.": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "Registering on the daemon — cannot be cancelled.": {
       "in": [
         "internal/tui/dialogs.go"
@@ -8601,6 +8924,16 @@
     "Remembered directories": {
       "in": [
         "internal/tui/dialogs_container.go"
+      ]
+    },
+    "Remote cache is off for this host. AWS denied IAM profile setup (%s). Grant iam:%s to the EC2 provisioning identity.": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "Remote cache is off for this host. AWS denied launch with IAM instance profile %s. Grant iam:PassRole on the role %s to the EC2 provisioning identity: %s": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "Remove": {
@@ -9412,6 +9745,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "STATE": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "STATUS": {
       "in": [
         "internal/tui/wizards_picker.go"
@@ -9503,6 +9841,11 @@
     "Saving Git identity…": {
       "in": [
         "internal/tui/dialogs_git_identity.go"
+      ]
+    },
+    "Saving imported session…": {
+      "in": [
+        "internal/cli/import_dashboard.go"
       ]
     },
     "Saving settings…": {
@@ -9661,6 +10004,16 @@
     "Select the previous workspace tab.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Selected %s session %s at %s": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "Selected %s session %s at %s (profile %s)": {
+      "in": [
+        "internal/cli/import.go"
       ]
     },
     "Selected profile %s is no longer available. Choose a profile again.": {
@@ -10801,6 +11154,7 @@
     },
     "TARGET": {
       "in": [
+        "internal/cli/ec2_destroy.go",
         "internal/tui/resume.go",
         "internal/tui/wizards_picker.go"
       ]
@@ -10818,6 +11172,11 @@
     "TLS private key file": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "TYPE": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions": {
@@ -11100,6 +11459,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "The daemon was replaced; resubmitting this reproducible image operation once.": {
+      "in": [
+        "internal/cli/image_commands.go"
+      ]
+    },
     "The dashboard remains responsive while the import runs.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -11128,6 +11492,11 @@
     "The hidden value of %s in runtime %s was changed or removed in another client. Reopen Settings, then enter it again.": {
       "in": [
         "internal/client/settings_hidden.go"
+      ]
+    },
+    "The image operation completed before cancellation.": {
+      "in": [
+        "internal/cli/image_commands.go"
       ]
     },
     "The imported session will use this project on the daemon host.": {
@@ -11213,6 +11582,11 @@
     "The session was not imported.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "The session wrote to scratch repositories under temporary directories; they will not be part of the session's workspace on resume:": {
+      "in": [
+        "internal/cli/import.go"
       ]
     },
     "The session's full ID": {
@@ -11316,6 +11690,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "These Git checkouts have uncommitted changes:": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
     "These changed directories are outside Git and won't be included:": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -11324,6 +11703,11 @@
     "These checkouts have uncommitted changes:": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "These edited directories are outside Git and cannot be included:": {
+      "in": [
+        "internal/cli/import.go"
       ]
     },
     "These scratch repositories are in temporary directories and stay outside the import:": {
@@ -11623,6 +12007,11 @@
     "Try a command name or a word from its description.": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "Trying %s in %s (%s).": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "Turn": {
@@ -11990,6 +12379,36 @@
     "Walk the sessions that need a person in the other direction.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Warning: --mbx-remote and --mbx-remote-region apply only to Nitro hosts. Ignoring them for Podman.": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "Warning: Nitro engine preparation failed: %s. The host is registered.": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "Warning: could not forget the destroyed host's snapshot cache copies: %s": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "Warning: could not plan EC2 image warming: %s\nThe host is registered; the background image refresher can retry.": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "Warning: dev image predownload failed for %s: %s. The host is registered; the background image refresher can retry.": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "Warning: worker pre-stage failed: %s. The host is registered.": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "Watcher": {
@@ -12362,6 +12781,11 @@
         "internal/chat/components_dialog_core.go"
       ]
     },
+    "ZONE": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "Zones in preference order; repeat or separate with commas. Listed regions without explicit zones try all available ordinary zones": {
       "in": [
         "internal/cli/ec2.go"
@@ -12490,6 +12914,11 @@
         "internal/chat/chat_autocomplete.go"
       ]
     },
+    "added MCP server %s": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
     "age unknown": {
       "in": [
         "internal/tui/decision_cards.go",
@@ -12499,6 +12928,26 @@
     "all projects": {
       "in": [
         "internal/chat/chat_history.go"
+      ]
+    },
+    "an MCP server environment entry needs a name": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
+    "an MCP server named %s is already configured; remove it first with `mj mcp remove %s`": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
+    "an MCP server needs a command after `--`": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
+    "an earlier create for %s remains; use mj ec2 list, then destroy its operation before retrying": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "an operation is in progress": {
@@ -12530,6 +12979,11 @@
     "attachment cancelled": {
       "in": [
         "internal/chat/chat_composer.go"
+      ]
+    },
+    "attempts cleaned up": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "auto-AFK after %d min": {
@@ -12571,6 +13025,11 @@
     "cancel %s": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "cannot infer region from --zone": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "change any setting advertised by the active agent": {
@@ -12680,6 +13139,11 @@
         "internal/tui/native_agents.go"
       ]
     },
+    "copy selection to the terminal clipboard: %w": {
+      "in": [
+        "internal/cli/terminal_guard.go"
+      ]
+    },
     "could not inspect Git repo: %v": {
       "in": [
         "internal/cli/import_dashboard.go"
@@ -12693,6 +13157,22 @@
     "create": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "create %s: %w": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
+    "create a file in %s: %w": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
+    "create import staging directory: %w": {
+      "in": [
+        "internal/cli/import.go",
+        "internal/cli/import_dashboard.go"
       ]
     },
     "credential expired": {
@@ -12720,6 +13200,16 @@
         "internal/tui/resume.go"
       ]
     },
+    "decode AWS CLI JSON response: %w": {
+      "in": [
+        "internal/cli/ec2_aws.go"
+      ]
+    },
+    "decode the checksum of %s: %w": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
     "detach": {
       "in": [
         "internal/tui/actions.go"
@@ -12730,6 +13220,11 @@
         "internal/core/state_session_move.go"
       ]
     },
+    "discover controller public IPv4; alternatively pass --ssh-cidr: %w": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "disk full": {
       "in": [
         "internal/tui/palette.go"
@@ -12738,6 +13233,21 @@
     "disk low": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "download %s: %w": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
+    "draw the terminal frame: %w": {
+      "in": [
+        "internal/cli/terminal_guard.go"
+      ]
+    },
+    "draw the terminal frame: read the terminal size: %w": {
+      "in": [
+        "internal/cli/terminal_guard.go"
       ]
     },
     "dry in %dd %dh": {
@@ -12758,6 +13268,26 @@
     "edit last queued": {
       "in": [
         "internal/chat/chat_active_render.go"
+      ]
+    },
+    "enable terminal raw mode: %w": {
+      "in": [
+        "internal/cli/terminal_guard.go"
+      ]
+    },
+    "enable unambiguous terminal key reporting: %w": {
+      "in": [
+        "internal/cli/terminal_guard.go"
+      ]
+    },
+    "enter alternate screen and enable terminal input modes: %w": {
+      "in": [
+        "internal/cli/terminal_guard.go"
+      ]
+    },
+    "environment variable %s is given more than once": {
+      "in": [
+        "internal/cli/mcp.go"
       ]
     },
     "error:": {
@@ -12781,6 +13311,11 @@
         "internal/tui/render_sessions.go"
       ]
     },
+    "find this mj executable: %w": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
     "first 50 matches · keep typing": {
       "in": [
         "internal/chat/components.go"
@@ -12794,6 +13329,11 @@
     "force-destroyed; nothing is left to restore": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "generate EC2 operation ID: %w": {
+      "in": [
+        "internal/cli/ec2_record.go"
       ]
     },
     "give one value; set a list or table one setting at a time": {
@@ -12821,10 +13361,40 @@
         "internal/tui/render_quota_pools.go"
       ]
     },
+    "image build cancelled": {
+      "in": [
+        "internal/cli/image_commands.go"
+      ]
+    },
+    "image is not published by Canonical": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "image operation ended with the previous daemon": {
+      "in": [
+        "internal/cli/image_commands.go"
+      ]
+    },
+    "import progress consumer closed: %w": {
+      "in": [
+        "internal/cli/import_dashboard.go"
+      ]
+    },
+    "imported session disappeared": {
+      "in": [
+        "internal/cli/import_dashboard.go"
+      ]
+    },
     "included in parent": {
       "in": [
         "internal/tui/session_cpu_report.go",
         "internal/tui/session_view.go"
+      ]
+    },
+    "incomplete or no longer in AWS inventory": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "inline tools": {
@@ -12837,6 +13407,26 @@
         "internal/chat/chat_attachments.go"
       ]
     },
+    "install %s: %w": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
+    "instance not visible; retry destroy": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "instance ownership does not match provisioning record": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "instance type does not support Ubuntu amd64 or arm64": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "instruction": {
       "in": [
         "internal/chat/chat_autocomplete.go"
@@ -12847,6 +13437,11 @@
         "internal/chat/chat.go"
       ]
     },
+    "invalid managed EC2 operation ID %s": {
+      "in": [
+        "internal/cli/ec2_record.go"
+      ]
+    },
     "invalid value '%s' for '%s'": {
       "in": [
         "internal/cli/clapparse.go"
@@ -12855,6 +13450,11 @@
     "invalid value '%s' for '%s': %s": {
       "in": [
         "internal/cli/clapparse.go"
+      ]
+    },
+    "inventory unavailable": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "isolated checkout": {
@@ -12870,6 +13470,11 @@
     "it is not available": {
       "in": [
         "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "join recipe collection: %w": {
+      "in": [
+        "internal/cli/image_commands.go"
       ]
     },
     "just now": {
@@ -12893,6 +13498,26 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "launch outcome is uncertain; instance client-token and operation tags and spot request operation tags found no instance. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "launch outcome is uncertain; instance client-token and operation tags found no instance. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "launch outcome is uncertain; no spot request was found by operation tags. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "launch with IAM instance profile %s was denied: %s: %w": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "leave Mjolnir without stopping the worker": {
       "in": [
         "internal/chat/chat_autocomplete.go"
@@ -12901,6 +13526,16 @@
     "leave plan mode and implement": {
       "in": [
         "internal/chat/chat_autocomplete.go"
+      ]
+    },
+    "list searched instance operation tags; destroy searches instance client-token and operation tags": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "list searched instance operation tags; destroy searches instance client-token and operation tags, and spot request operation tags": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "loading…": {
@@ -12926,6 +13561,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "local is reserved for this computer": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "login expired": {
       "in": [
         "internal/wiretypes/quota.go"
@@ -12944,6 +13584,41 @@
     "lost without a verified checkpoint": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "machine or target %s already exists": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "machine or target %s was added concurrently; the VM is retained": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "make the installer executable: %w": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
+    "managed EC2 host %s already exists in %s": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "managed host disappeared before teardown": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "managed instance has no operation tag": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "managed instance has no target tag": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "managed target lost: %s": {
@@ -13012,6 +13687,21 @@
         "internal/tui/resume.go"
       ]
     },
+    "multiple VMs match %s; use an instance or operation ID": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "multiple provisioning records match %s; use an operation ID": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "multiple targets match %s; use an operation ID": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "name at least one setting to change": {
       "in": [
         "internal/client/settings_edit.go"
@@ -13042,9 +13732,24 @@
         "internal/tui/session_cpu_report.go"
       ]
     },
+    "no MCP server named %s is configured; configured: %s": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
+    "no MCP server named %s is configured; none are configured": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
     "no checkpoint · %s": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "no configured MCP servers": {
+      "in": [
+        "internal/cli/mcp.go"
       ]
     },
     "no desktop clipboard is reachable: run Hel in a Wayland session with wl-clipboard installed, or an X11 session with xclip installed": {
@@ -13057,6 +13762,11 @@
         "internal/core/targets_capacity_report.go"
       ]
     },
+    "no importable native session: %s": {
+      "in": [
+        "internal/cli/import_dashboard.go"
+      ]
+    },
     "no match": {
       "in": [
         "internal/chat/chat_history.go"
@@ -13067,6 +13777,21 @@
         "internal/tui/setup_results.go"
       ]
     },
+    "no mj-managed host or local provisioning operation matches %s": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "no requested EC2 placement succeeded; all refused attempts were cleaned up (history: %s)": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "no ssh machine named %s; check the name with `mj ec2 list`": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "no turn is running": {
       "in": [
         "internal/tui/actions.go"
@@ -13075,6 +13800,11 @@
     "no turn is running here or in its sub-agents": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "no unique default subnet in %s; pass --subnet": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "none for this session": {
@@ -13115,6 +13845,11 @@
     "open the conversation to interrupt its shell": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "operation %s owns more than one VM; inspect its AWS tags before destroying it": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "over pace": {
@@ -13159,6 +13894,31 @@
         "internal/tui/actions.go"
       ]
     },
+    "pass --allow-dirty and --allow-omitted-non-git to acknowledge import safety warnings": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "pass --allow-dirty to acknowledge import safety warnings": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "pass --allow-omitted-non-git to acknowledge import safety warnings": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "pass --region when destroying a host with no local record": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "pass --zone or --region": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "paste": {
       "in": [
         "internal/chat/chat_active_render.go"
@@ -13199,6 +13959,11 @@
         "internal/tui/session_cpu_report.go"
       ]
     },
+    "profile %s runs %s, not %s": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
     "project": {
       "in": [
         "internal/chat/chat_history.go"
@@ -13207,6 +13972,16 @@
     "prompt: %s": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "provisioning operation %s no longer exists": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "provisioning resources were retained for inspection; %s: %w": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "queued %d: %s": {
@@ -13254,9 +14029,35 @@
         "internal/tui/actions.go"
       ]
     },
+    "read %s: %w": {
+      "in": [
+        "internal/cli/app_command.go",
+        "internal/cli/ec2_record.go"
+      ]
+    },
     "read attachment %s: %s": {
       "in": [
         "internal/chat/chat_attachments.go"
+      ]
+    },
+    "read recipe %s: %w": {
+      "in": [
+        "internal/cli/image_commands.go"
+      ]
+    },
+    "read recipe %s: stream did not contain valid UTF-8": {
+      "in": [
+        "internal/cli/image_commands.go"
+      ]
+    },
+    "read terminal input: %w": {
+      "in": [
+        "internal/cli/terminal_guard.go"
+      ]
+    },
+    "read the terminal size: %w": {
+      "in": [
+        "internal/cli/terminal_guard.go"
       ]
     },
     "recover the failed transition first": {
@@ -13287,9 +14088,29 @@
         "internal/tui/render_quotas.go"
       ]
     },
+    "refusal cleanup failed; %s; no further launches attempted: %w": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "release v%s has no Mjolnir Desktop installers. Download one from https://github.com/BrokkAi/mjolnir/releases and run `mj app` again.": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
+    "remove local EC2 keys %s: %w": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "remove the goal without interrupting the current turn": {
       "in": [
         "internal/chat/chat_autocomplete.go"
+      ]
+    },
+    "removed MCP server %s": {
+      "in": [
+        "internal/cli/mcp.go"
       ]
     },
     "rename profile": {
@@ -13305,6 +14126,11 @@
     "reset due, awaiting reading": {
       "in": [
         "internal/tui/render_quotas.go"
+      ]
+    },
+    "resolve recipe path: %w": {
+      "in": [
+        "internal/cli/image_commands.go"
       ]
     },
     "resolving provider": {
@@ -13347,6 +14173,11 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "ring the terminal bell: %w": {
+      "in": [
+        "internal/cli/terminal_guard.go"
+      ]
+    },
     "ro · read-only": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -13365,6 +14196,21 @@
     "same-host pipe": {
       "in": [
         "internal/core/state_session_move.go"
+      ]
+    },
+    "saved instance %s exists without expected ownership tags; restore its tags before destroying it": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "saved instance %s is not visible in EC2; a recent launch can be absent from inventory briefly. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "saved instance %s matched more than one EC2 instance; inspect its AWS tags before destroying it": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "scanning %d/%d": {
@@ -13454,10 +14300,20 @@
         "internal/tui/actions.go"
       ]
     },
+    "set the terminal title: %w": {
+      "in": [
+        "internal/cli/terminal_guard.go"
+      ]
+    },
     "settings": {
       "in": [
         "internal/chat/chat_autocomplete.go",
         "internal/tui/actions.go"
+      ]
+    },
+    "several profiles run %s; select the registration profile with --profile: %s": {
+      "in": [
+        "internal/cli/import.go"
       ]
     },
     "shared folder": {
@@ -13495,6 +14351,11 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "some regions could not be inventoried; see inventory errors above": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "some similar arguments exist: %s": {
       "in": [
         "internal/cli/clapstyle.go"
@@ -13510,6 +14371,11 @@
         "internal/cli/clapstyle.go"
       ]
     },
+    "spot request has an unknown state; retain the operation for inspection": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "stale: %s": {
       "in": [
         "internal/core/targets_capacity_report.go"
@@ -13518,6 +14384,11 @@
     "stale: sampled %s": {
       "in": [
         "internal/core/targets_capacity_report.go"
+      ]
+    },
+    "start %s: %w": {
+      "in": [
+        "internal/cli/app_command.go"
       ]
     },
     "start a new conversation and clear pending mail, keeping workspace and history": {
@@ -13557,6 +14428,11 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "the S3 cache prefix cannot contain IAM wildcards or policy variables": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "the argument '%s' cannot be used multiple times": {
       "in": [
         "internal/cli/clapparse.go"
@@ -13577,14 +14453,29 @@
         "internal/tui/combined.go"
       ]
     },
+    "the downloaded %s does not match the checksum in the release; it was not installed": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
     "the following required arguments were not provided:": {
       "in": [
         "internal/cli/clapparse.go"
       ]
     },
+    "the host did not report its boot ID": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "the local machine": {
       "in": [
         "internal/client/settings_machine_check.go"
+      ]
+    },
+    "the release's update manifest has no checksum for %s": {
+      "in": [
+        "internal/cli/app_command.go"
       ]
     },
     "the session's target is not running": {
@@ -13720,6 +14611,11 @@
         "internal/chat/chat_history.go"
       ]
     },
+    "uncertain launch": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "unexpected argument '%s' found": {
       "in": [
         "internal/cli/clapparse.go"
@@ -13733,6 +14629,11 @@
     "unknown": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "unknown image operation on the current daemon; rerun mj image build": {
+      "in": [
+        "internal/cli/image_commands.go"
       ]
     },
     "unmeasured": {
@@ -13824,6 +14725,16 @@
     "working": {
       "in": [
         "internal/tui/priority_cards.go"
+      ]
+    },
+    "write the installer: %w": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
+    "zone %s is outside the requested regions": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes": {

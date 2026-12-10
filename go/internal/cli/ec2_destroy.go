@@ -6,7 +6,6 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ec2PrettyJSON is serde_json::to_string_pretty of a Value.
@@ -31,6 +31,51 @@ func ec2PrettyJSON(value any) (string, error) {
 		return "", err
 	}
 	return pretty.String(), nil
+}
+
+// The states and the note the inventory makes up for a row it has no instance
+// for. They are the text of the JSON form, which stays English; the table
+// words them through ec2DisplayState and ec2DisplayDiscovery.
+const (
+	ec2StateInventoryUnavailable = "inventory unavailable"
+	ec2StateIncomplete           = "incomplete or no longer in AWS inventory"
+	ec2StateAttemptsCleanedUp    = "attempts cleaned up"
+	ec2StateUncertainLaunch      = "uncertain launch"
+	ec2StateInstanceNotVisible   = "instance not visible; retry destroy"
+
+	ec2DiscoveryOnDemand = "list searched instance operation tags; destroy searches instance client-token and operation tags"
+	ec2DiscoverySpot     = "list searched instance operation tags; destroy searches instance client-token and operation tags, and spot request operation tags"
+)
+
+// ec2DisplayState is a row's state as the table words it: a state the
+// inventory made up in the person's language, one of EC2's own as EC2 names
+// it.
+func ec2DisplayState(state string) string {
+	switch state {
+	case ec2StateInventoryUnavailable:
+		return l10n.T("inventory unavailable")
+	case ec2StateIncomplete:
+		return l10n.T("incomplete or no longer in AWS inventory")
+	case ec2StateAttemptsCleanedUp:
+		return l10n.T("attempts cleaned up")
+	case ec2StateUncertainLaunch:
+		return l10n.T("uncertain launch")
+	case ec2StateInstanceNotVisible:
+		return l10n.T("instance not visible; retry destroy")
+	}
+	return state
+}
+
+// ec2DisplayDiscovery is the note on how an uncertain launch is looked for,
+// as the table words it.
+func ec2DisplayDiscovery(discovery string) string {
+	switch discovery {
+	case ec2DiscoveryOnDemand:
+		return l10n.T("list searched instance operation tags; destroy searches instance client-token and operation tags")
+	case ec2DiscoverySpot:
+		return l10n.T("list searched instance operation tags; destroy searches instance client-token and operation tags, and spot request operation tags")
+	}
+	return discovery
 }
 
 // ec2TextField is the text of a member of a row, or `-`.
@@ -96,7 +141,7 @@ func ec2Inventory(args ec2CommandList, root string) ([]jsonvalue.Object, bool, e
 			if refused, isRefusal := ec2RefusalOf(err, false); !isRefusal || refused != ec2RefusalRegion {
 				complete = false
 			}
-			rows = append(rows, ec2Object("region", ec2Optional(region), "state", "inventory unavailable", "error", err.Error()))
+			rows = append(rows, ec2Object("region", ec2Optional(region), "state", ec2StateInventoryUnavailable, "error", err.Error()))
 			continue
 		}
 		for _, instance := range instances {
@@ -129,9 +174,9 @@ func ec2Inventory(args ec2CommandList, root string) ([]jsonvalue.Object, bool, e
 		})
 		inInventory := existing >= 0
 		if !inInventory {
-			state := "incomplete or no longer in AWS inventory"
+			state := ec2StateIncomplete
 			if record.State == ec2RecordStateCleanedUp {
-				state = "attempts cleaned up"
+				state = ec2StateAttemptsCleanedUp
 			}
 			rows = append(rows, ec2Object(
 				"instance_id", ec2Optional(record.InstanceID), "target", record.Target, "operation", record.Operation,
@@ -146,15 +191,15 @@ func ec2Inventory(args ec2CommandList, root string) ([]jsonvalue.Object, bool, e
 		}
 		row.Set("market", market)
 		if record.LaunchUncertain {
-			row.Set("state", "uncertain launch")
+			row.Set("state", ec2StateUncertainLaunch)
 			row.Set("client_token", record.Operation)
-			discovery := "list searched instance operation tags; destroy searches instance client-token and operation tags"
+			discovery := ec2DiscoveryOnDemand
 			if record.Spot {
-				discovery = "list searched instance operation tags; destroy searches instance client-token and operation tags, and spot request operation tags"
+				discovery = ec2DiscoverySpot
 			}
 			row.Set("discovery", discovery)
 		} else if record.InstanceMissing && !inInventory {
-			row.Set("state", "instance not visible; retry destroy")
+			row.Set("state", ec2StateInstanceNotVisible)
 		}
 		attempts, err := ec2AttemptsValue(record.Attempts)
 		if err != nil {
@@ -197,7 +242,10 @@ func ec2List(args ec2CommandList, root string) error {
 		}
 		fmt.Println(text)
 	} else {
-		fmt.Println("TARGET\tINSTANCE\tTYPE\tZONE\tREGION\tMARKET\tSTATE\tPUBLIC IP\tOPERATION")
+		fmt.Println(strings.Join([]string{
+			l10n.T("TARGET"), l10n.T("INSTANCE"), l10n.T("TYPE"), l10n.T("ZONE"), l10n.T("REGION"),
+			l10n.T("MARKET"), l10n.T("STATE"), l10n.T("PUBLIC IP"), l10n.T("OPERATION"),
+		}, "\t"))
 		for _, row := range rows {
 			fmt.Printf("%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 				ec2TextField(row, "target"),
@@ -206,11 +254,11 @@ func ec2List(args ec2CommandList, root string) error {
 				ec2TextField(row, "zone"),
 				ec2TextField(row, "region"),
 				ec2TextField(row, "market"),
-				ec2TextField(row, "state"),
+				ec2DisplayState(ec2TextField(row, "state")),
 				ec2TextField(row, "public_ip"),
 				ec2TextField(row, "operation"))
 			if token, ok := valueString(valueMember(row, "client_token")); ok {
-				fmt.Printf("  Client token: %s; discovery: %s\n", token, ec2TextField(row, "discovery"))
+				fmt.Println("  " + l10n.F("Client token: %s; discovery: %s", token, ec2DisplayDiscovery(ec2TextField(row, "discovery"))))
 			}
 			if message, ok := valueString(valueMember(row, "error")); ok {
 				fmt.Printf("  %s\n", message)
@@ -231,7 +279,7 @@ func ec2List(args ec2CommandList, root string) error {
 		}
 	}
 	if !complete {
-		return errors.New("some regions could not be inventoried; see inventory errors above")
+		return l10n.Errorf("some regions could not be inventoried; see inventory errors above")
 	}
 	return nil
 }
@@ -248,7 +296,7 @@ func ec2FindRecord(root, host string) (*ec2Record, error) {
 			continue
 		}
 		if found != nil {
-			return nil, fmt.Errorf("multiple provisioning records match %s; use an operation ID", host)
+			return nil, l10n.Errorf("multiple provisioning records match %s; use an operation ID", host)
 		}
 		found = &saved[index]
 	}
@@ -282,7 +330,7 @@ func ec2LocateHost(args ec2CommandDestroy, root string) (ec2HostLocation, error)
 		// operation. Discovery needs only their common lock name.
 		for _, other := range matched[1:] {
 			if other.Target != record.Target {
-				return ec2HostLocation{}, fmt.Errorf("multiple targets match %s; use an operation ID", args.host)
+				return ec2HostLocation{}, l10n.Errorf("multiple targets match %s; use an operation ID", args.host)
 			}
 		}
 		return ec2HostLocation{target: record.Target}, nil
@@ -307,14 +355,14 @@ func ec2LocateHost(args ec2CommandDestroy, root string) (ec2HostLocation, error)
 		candidates = live
 	}
 	if len(candidates) > 1 {
-		return ec2HostLocation{}, fmt.Errorf("multiple VMs match %s; use an instance or operation ID", args.host)
+		return ec2HostLocation{}, l10n.Errorf("multiple VMs match %s; use an instance or operation ID", args.host)
 	}
 	if len(candidates) == 0 {
-		return ec2HostLocation{}, fmt.Errorf("no mj-managed host or local provisioning operation matches %s", core.RustDebugString(args.host))
+		return ec2HostLocation{}, l10n.Errorf("no mj-managed host or local provisioning operation matches %s", core.RustDebugString(args.host))
 	}
 	target, ok := ec2Tag(candidates[0], "mj:target")
 	if !ok {
-		return ec2HostLocation{}, errors.New("managed instance has no target tag")
+		return ec2HostLocation{}, l10n.Errorf("managed instance has no target tag")
 	}
 	return ec2HostLocation{target: target, instance: candidates[0]}, nil
 }
@@ -340,17 +388,17 @@ func ec2DestroyLocated(args ec2CommandDestroy, root string, location ec2HostLoca
 		return err
 	}
 	if saved == nil && location.instance == nil {
-		return fmt.Errorf("provisioning operation %s no longer exists", core.RustDebugString(args.host))
+		return l10n.Errorf("provisioning operation %s no longer exists", core.RustDebugString(args.host))
 	}
 	if saved != nil && saved.Target != location.target {
-		return errors.New("EC2 selector changed targets while waiting for its lock")
+		return l10n.Errorf("EC2 selector changed targets while waiting for its lock")
 	}
 	if args.forgetUncertain {
 		if saved == nil {
-			return errors.New("--forget-uncertain requires a local record")
+			return l10n.Errorf("--forget-uncertain requires a local record")
 		}
 		if !saved.LaunchUncertain && !saved.InstanceMissing {
-			return errors.New("--forget-uncertain applies only to an uncertain launch or an instance EC2 did not list")
+			return l10n.Errorf("--forget-uncertain applies only to an uncertain launch or an instance EC2 did not list")
 		}
 		if saved.InstanceMissing && !saved.LaunchUncertain {
 			if err := ec2EnsureInstanceNotRunning(saved, args.aws); err != nil {
@@ -360,10 +408,10 @@ func ec2DestroyLocated(args ec2CommandDestroy, root string, location ec2HostLoca
 			if saved.InstanceID != nil {
 				instanceID = *saved.InstanceID
 			}
-			fmt.Printf("Forgot local operation %s and its keys; EC2 does not list instance %s as running, and AWS resources and configuration were not deleted.\n",
-				saved.Operation, instanceID)
+			fmt.Println(l10n.F("Forgot local operation %s and its keys; EC2 does not list instance %s as running, and AWS resources and configuration were not deleted.",
+				saved.Operation, instanceID))
 		} else {
-			fmt.Printf("Forgot local operation %s and its keys; AWS resources and configuration were not checked or deleted.\n", saved.Operation)
+			fmt.Println(l10n.F("Forgot local operation %s and its keys; AWS resources and configuration were not checked or deleted.", saved.Operation))
 		}
 		directory, err := saved.directory(root)
 		if err != nil {
@@ -379,7 +427,7 @@ func ec2DestroyLocated(args ec2CommandDestroy, root string, location ec2HostLoca
 		if err := os.RemoveAll(directory); err != nil {
 			return err
 		}
-		fmt.Printf("Destroyed %s.\n", saved.Target)
+		fmt.Println(l10n.F("Destroyed %s.", saved.Target))
 		return nil
 	}
 	cloud := newEc2Cloud(args.aws)
@@ -392,7 +440,7 @@ func ec2DestroyLocated(args ec2CommandDestroy, root string, location ec2HostLoca
 			cloud.options.awsProfile = saved.AwsProfile
 		}
 		if cloud.options.region == nil || *cloud.options.region != saved.Region || !ec2SameProfile(cloud.options.awsProfile, saved.AwsProfile) {
-			return errors.New("AWS region/profile differs from the saved host; use the recorded region/profile")
+			return l10n.Errorf("AWS region/profile differs from the saved host; use the recorded region/profile")
 		}
 	}
 	identity, err := cloud.call("sts", []string{"get-caller-identity"}, ec2Object())
@@ -406,20 +454,20 @@ func ec2DestroyLocated(args ec2CommandDestroy, root string, location ec2HostLoca
 	var record ec2Record
 	if saved != nil {
 		if saved.Account != account {
-			return fmt.Errorf("AWS account %s differs from the host's account %s; select its original credentials", account, saved.Account)
+			return l10n.Errorf("AWS account %s differs from the host's account %s; select its original credentials", account, saved.Account)
 		}
 		record = *saved
 	} else {
 		if location.instance == nil {
-			return errors.New("managed host disappeared before teardown")
+			return l10n.Errorf("managed host disappeared before teardown")
 		}
 		instance := location.instance
 		operation, ok := ec2Tag(instance, "mj:operation")
 		if !ok {
-			return errors.New("managed instance has no operation tag")
+			return l10n.Errorf("managed instance has no operation tag")
 		}
 		if cloud.options.region == nil {
-			return errors.New("pass --region when destroying a host with no local record")
+			return l10n.Errorf("pass --region when destroying a host with no local record")
 		}
 		record = ec2Record{
 			Account:    account,
@@ -441,7 +489,7 @@ func ec2DestroyLocated(args ec2CommandDestroy, root string, location ec2HostLoca
 	if err := ec2CleanupRecord(cloud, &record, root); err != nil {
 		return err
 	}
-	fmt.Printf("Destroyed %s.\n", record.Target)
+	fmt.Println(l10n.F("Destroyed %s.", record.Target))
 	return nil
 }
 
@@ -454,7 +502,7 @@ func ec2EnsureInstanceNotRunning(record *ec2Record, args ec2AwsArgs) error {
 		return nil
 	}
 	id := *record.InstanceID
-	differs := errors.New("AWS region/profile differs from the saved host; use the recorded region/profile")
+	differs := l10n.Errorf("AWS region/profile differs from the saved host; use the recorded region/profile")
 	if args.region != nil && *args.region != record.Region {
 		return differs
 	}
@@ -472,7 +520,7 @@ func ec2EnsureInstanceNotRunning(record *ec2Record, args ec2AwsArgs) error {
 		return err
 	}
 	if account != record.Account {
-		return fmt.Errorf("AWS account %s differs from the host's account %s; select its original credentials", account, record.Account)
+		return l10n.Errorf("AWS account %s differs from the host's account %s; select its original credentials", account, record.Account)
 	}
 	response, err := cloud.ec2("describe-instances", ec2Object("Filters", []any{
 		ec2Object("Name", "instance-id", "Values", []any{id}),
@@ -491,7 +539,7 @@ func ec2EnsureInstanceNotRunning(record *ec2Record, args ec2AwsArgs) error {
 		}
 		for _, instance := range instances {
 			if !valueIs(valueMember(valueMember(instance, "State"), "Name"), "terminated") {
-				return fmt.Errorf("EC2 still lists instance %s; run destroy without --forget-uncertain", id)
+				return l10n.Errorf("EC2 still lists instance %s; run destroy without --forget-uncertain", id)
 			}
 		}
 	}
@@ -542,7 +590,7 @@ func ec2CleanupRecord(cloud *ec2Cloud, record *ec2Record, root string) error {
 			switch state {
 			case "open", "active", "closed", "cancelled", "failed":
 			default:
-				return errors.New("spot request has an unknown state; retain the operation for inspection")
+				return l10n.Errorf("spot request has an unknown state; retain the operation for inspection")
 			}
 		}
 		var ids []any
@@ -594,9 +642,9 @@ func ec2CleanupRecord(cloud *ec2Cloud, record *ec2Record, root string) error {
 		}
 	}
 	if len(matches) > 1 {
-		return fmt.Errorf("operation %s owns more than one VM; inspect its AWS tags before destroying it", record.Operation)
+		return l10n.Errorf("operation %s owns more than one VM; inspect its AWS tags before destroying it", record.Operation)
 	}
-	fmt.Fprintf(os.Stderr, "Destroying %s and its sessions, disks, and owned cloud resources.\n", record.Target)
+	fmt.Fprintln(os.Stderr, l10n.F("Destroying %s and its sessions, disks, and owned cloud resources.", record.Target))
 	// A discovered spot instance names its own request, so cancelling that ID
 	// resolves the request even when request tags are missing or not visible.
 	progress := *record
@@ -611,20 +659,19 @@ func ec2CleanupRecord(cloud *ec2Cloud, record *ec2Record, root string) error {
 		}
 	}
 	if record.LaunchUncertain && record.Spot && !spotRequestResolved {
-		return errors.New("launch outcome is uncertain; no spot request was found by operation tags. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys")
+		return l10n.Errorf("launch outcome is uncertain; no spot request was found by operation tags. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys")
 	}
 	if record.LaunchUncertain && len(matches) == 0 {
-		spotNote := ""
 		if record.Spot {
-			spotNote = " and spot request operation tags"
+			return l10n.Errorf("launch outcome is uncertain; instance client-token and operation tags and spot request operation tags found no instance. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys")
 		}
-		return fmt.Errorf("launch outcome is uncertain; instance client-token and operation tags%s found no instance. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys", spotNote)
+		return l10n.Errorf("launch outcome is uncertain; instance client-token and operation tags found no instance. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys")
 	}
 	if len(matches) > 0 {
 		instance := matches[0]
 		if operation, ok := ec2Tag(instance, "mj:operation"); !(ok && operation == record.Operation ||
 			record.LaunchUncertain && valueIs(valueMember(instance, "ClientToken"), record.Operation)) {
-			return errors.New("instance ownership does not match provisioning record")
+			return l10n.Errorf("instance ownership does not match provisioning record")
 		}
 		if err := ec2TerminateRecord(cloud, record, &progress, instance, spotRequestResolved, root); err != nil {
 			return err
@@ -651,7 +698,7 @@ func ec2CleanupRecord(cloud *ec2Cloud, record *ec2Record, root string) error {
 						return err
 					}
 				}
-				return fmt.Errorf("saved instance %s is not visible in EC2; a recent launch can be absent from inventory briefly. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys", id)
+				return l10n.Errorf("saved instance %s is not visible in EC2; a recent launch can be absent from inventory briefly. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys", id)
 			}
 		} else {
 			// EC2 lists the instance, so it is no longer missing even if its
@@ -663,11 +710,11 @@ func ec2CleanupRecord(cloud *ec2Cloud, record *ec2Record, root string) error {
 				}
 			}
 			if len(listed) != 1 {
-				return fmt.Errorf("saved instance %s matched more than one EC2 instance; inspect its AWS tags before destroying it", id)
+				return l10n.Errorf("saved instance %s matched more than one EC2 instance; inspect its AWS tags before destroying it", id)
 			}
 			instance := listed[0]
 			if operation, ok := ec2Tag(instance, "mj:operation"); !ok || operation != record.Operation {
-				return fmt.Errorf("saved instance %s exists without expected ownership tags; restore its tags before destroying it", id)
+				return l10n.Errorf("saved instance %s exists without expected ownership tags; restore its tags before destroying it", id)
 			}
 			if err := ec2TerminateRecord(cloud, record, &progress, instance, spotRequestResolved, root); err != nil {
 				return err
@@ -730,7 +777,7 @@ func ec2CleanupRecord(cloud *ec2Cloud, record *ec2Record, root string) error {
 	}
 	if _, err := os.Stat(directory); err == nil {
 		if err := os.RemoveAll(directory); err != nil {
-			return fmt.Errorf("remove local EC2 keys %s: %w", directory, err)
+			return l10n.Errorf("remove local EC2 keys %s: %w", directory, err)
 		}
 	}
 	return nil
@@ -776,9 +823,9 @@ func ec2RetireHostSnapshotCache(key string) {
 	retired, err := controller.RetireHostSnapshotCacheForSSHIdentity(key)
 	switch {
 	case err != nil:
-		fmt.Fprintf(os.Stderr, "Warning: could not forget the destroyed host's snapshot cache copies: %s\n", err)
+		fmt.Fprintln(os.Stderr, l10n.F("Warning: could not forget the destroyed host's snapshot cache copies: %s", err))
 	case retired != 0:
-		fmt.Fprintf(os.Stderr, "Forgot %d snapshot cache copies on the destroyed host.\n", retired)
+		fmt.Fprintln(os.Stderr, l10n.Count(retired, "Forgot %d snapshot cache copy on the destroyed host.", "Forgot %d snapshot cache copies on the destroyed host.", retired))
 	}
 }
 
@@ -822,10 +869,10 @@ func ec2Tune(args ec2CommandTune) error {
 	}
 	machine, ok := config.Machines[core.MachineID(args.host)].(core.MachineSsh)
 	if !ok {
-		return fmt.Errorf("no ssh machine named %s; check the name with `mj ec2 list`", core.RustDebugString(args.host))
+		return l10n.Errorf("no ssh machine named %s; check the name with `mj ec2 list`", core.RustDebugString(args.host))
 	}
 	ssh := machine.SSH
-	fmt.Fprintf(os.Stderr, "Applying mj's kernel limits to %s (%s).\n", args.host, ssh.Host)
+	fmt.Fprintln(os.Stderr, l10n.F("Applying mj's kernel limits to %s (%s).", args.host, ssh.Host))
 	if _, err := ec2ExecuteSSH(&ssh, "sudo bash -s", []byte(ec2SysctlScript)); err != nil {
 		return err
 	}
@@ -844,7 +891,7 @@ func ec2Tune(args ec2CommandTune) error {
 		}
 		return "?"
 	}
-	fmt.Fprintf(os.Stderr, "%s now allows %s inotify instances and %s kernel keys per user.\n",
-		args.host, value("fs.inotify.max_user_instances="), value("kernel.keys.maxkeys="))
+	fmt.Fprintln(os.Stderr, l10n.F("%s now allows %s inotify instances and %s kernel keys per user.",
+		args.host, value("fs.inotify.max_user_instances="), value("kernel.keys.maxkeys=")))
 	return nil
 }
