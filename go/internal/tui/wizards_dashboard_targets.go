@@ -6,6 +6,7 @@
 package tui
 
 import (
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -50,6 +51,62 @@ type wizardReturn struct {
 	// no record to read again from.
 	profileID *string
 	targetID  *string
+}
+
+// installEngineHint is how a computer with no container engine gets a
+// container runtime. Mjolnir adds the runtime itself once an engine is there.
+const installEngineHint = "Install Podman or Docker to run sessions in a container here"
+
+// loneRuntimeNote is what a wizard says where its target step would have
+// been, when that step was skipped because it offered one runtime: where the
+// session runs, and how to get somewhere else to run it. The target step is
+// the only place a wizard lists runtimes, so skipping it would otherwise
+// hide that there can be others. False when the step was shown, or was
+// skipped because the choice is fixed: a sub-agent moves on its parent's
+// target.
+func (d *DashboardState) loneRuntimeNote(wizard WizardDraft) (string, bool) {
+	back := wizard.Return(d)
+	if !wizard.TargetStepSkipped() || (back.moving && d.state.Get().Subagents.ContainsKey(back.sessionID)) {
+		return "", false
+	}
+	targetID := wizard.TargetID(d)
+	if _, local := d.config.Get().Targets[targetID].(core.TargetTemplateLocalBare); local && d.noContainerEngineHere() {
+		return fmt.Sprintf(
+			"Runs on %s, directly on this computer: no other runtime was found. %s, or choose Add machine… to run them on another computer.",
+			targetID, installEngineHint,
+		), true
+	}
+	return fmt.Sprintf(
+		"Runs on %s, the only runtime available. Choose Add machine… to run sessions on another computer.",
+		targetID,
+	), true
+}
+
+// addMachineNote is the note a step shows with its Add machine…, when it
+// shows one: loneRuntimeNote on the first step that follows a skipped target
+// step. New session reaches its project step first; Resume and Move have
+// only the review. The target step itself has the button and no note.
+func (d *DashboardState) addMachineNote(wizard WizardDraft) (string, bool) {
+	switch wizard.Step() {
+	case WizardStepProjectDirectory:
+		return d.loneRuntimeNote(wizard)
+	case WizardStepReview:
+		if wizard.Return(d).resume {
+			return d.loneRuntimeNote(wizard)
+		}
+	default:
+	}
+	return "", false
+}
+
+// offersAddMachine is whether wizard shows Add machine… on its current step:
+// on the target step, and wherever addMachineNote stands in for it.
+func (d *DashboardState) offersAddMachine(wizard WizardDraft) bool {
+	if wizard.Step() == WizardStepTarget {
+		return true
+	}
+	_, noted := d.addMachineNote(wizard)
+	return noted
 }
 
 // addMachineFromWizard leaves wizard for Settings' new-machine prompt, and
@@ -238,6 +295,12 @@ func (d *DashboardState) resumeTargetIncompatibility(sessionID string, targetID 
 func (d *DashboardState) loneTarget(wizard WizardDraft) (int, bool) {
 	config := d.config.Get()
 	for range config.MachinesWithoutRuntimes() {
+		return 0, false
+	}
+	// A machine just saved is on its way here with its runtimes: the step
+	// is shown while it might gain a choice, as it is for a target no check
+	// has answered for.
+	if d.savedMachinePending() {
 		return 0, false
 	}
 	ids := slices.Sorted(maps.Keys(config.Targets))

@@ -68,7 +68,7 @@ func declareWizardControls(dashboard *DashboardState, wizard WizardDraft) {
 	case WizardStepReview:
 		canAttach := core.OffersAttachedDirectories(targets[wizard.TargetID(dashboard)])
 		submitEnabled := wizard.DeclareReviewExtras(dashboard, form)
-		declareReviewControls(form, canAttach, submitEnabled)
+		declareReviewControls(form, canAttach, dashboard.offersAddMachine(wizard), submitEnabled)
 	case WizardStepBundle, WizardStepNewBundle, WizardStepProjectDirectory:
 		wizard.DeclareExtraStep(dashboard, form)
 	}
@@ -133,11 +133,14 @@ func declareMountControls(form *chat.Dialog[WizardControl], mounts *MountWizard)
 	form.SetDefaultAction(WizardControlAdd)
 }
 
-func declareReviewControls(form *chat.Dialog[WizardControl], canAttach bool, submitEnabled bool) {
+func declareReviewControls(form *chat.Dialog[WizardControl], canAttach bool, addMachine bool, submitEnabled bool) {
 	form.DeclareWithEnabled(WizardControlCancel, chat.ControlKindButton{}, true)
 	form.DeclareWithEnabled(WizardControlBack, chat.ControlKindButton{}, true)
 	if canAttach {
 		form.DeclareWithEnabled(WizardControlAdd, chat.ControlKindButton{}, true)
+	}
+	if addMachine {
+		form.DeclareWithEnabled(WizardControlAddMachine, chat.ControlKindButton{}, true)
 	}
 	form.DeclareWithEnabled(WizardControlSubmit, chat.ControlKindButton{}, submitEnabled)
 	form.SetDefaultAction(WizardControlSubmit)
@@ -296,7 +299,7 @@ func (d *DashboardState) activateWizardControl(wizard WizardDraft, id WizardCont
 		d.CancelModal()
 		return DashboardActionNone{}
 	}
-	if id == WizardControlAddMachine && wizard.Step() == WizardStepTarget {
+	if id == WizardControlAddMachine && d.offersAddMachine(wizard) {
 		return d.addMachineFromWizard(wizard)
 	}
 

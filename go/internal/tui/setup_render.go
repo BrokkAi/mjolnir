@@ -331,6 +331,10 @@ func renderControls(frame *chat.Frame, bounds uv.Rectangle, body uv.Rectangle, d
 		tailLines = append(tailLines, chat.StyledLine(line, chat.Muted()))
 	}
 	tailLines = chat.WrapLines(tailLines, body.Dx())
+	// What the machine answered comes first, set off from its settings.
+	if check := dialog.machineCheckLines(body.Dx()); len(check) > 0 {
+		tailLines = append(append([]chat.Line{chat.RawLine("")}, check...), tailLines...)
+	}
 	if slices.Equal(dialog.path, []string{"guardian"}) {
 		tailLines = append(tailLines, guardianStatsLines(dialog.guardianStats, body.Dx())...)
 	}

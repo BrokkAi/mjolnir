@@ -134,6 +134,27 @@ func (d *DashboardState) defaultEngineMissing(id string) bool {
 	return missing
 }
 
+// noContainerEngineHere reports whether this computer is known to have no
+// container engine: it has standard local container runtimes, and the engine
+// of every one was never installed. A runtime the configuration names itself,
+// one that is switched off, and one no check has answered for are not known
+// to be missing, so none of them makes this true.
+func (d *DashboardState) noContainerEngineHere() bool {
+	missing := false
+	for id, target := range d.config.Get().Targets {
+		switch target.(type) {
+		case core.TargetTemplateLocalPodman, core.TargetTemplateLocalDocker, core.TargetTemplateAppleContainer:
+		default:
+			continue
+		}
+		if !d.defaultEngineMissing(id) {
+			return false
+		}
+		missing = true
+	}
+	return missing
+}
+
 func (d *DashboardState) machineRuntimeReason(id string) (string, bool) {
 	reason, ok := d.availability.snapshot.Get().MachinesWithoutRuntime[id]
 	return reason, ok

@@ -99,3 +99,112 @@ func TestDetectionReportKeepsALongFixReachableUntilSettingsCloses(t *testing.T) 
 		t.Fatalf("rejected = %v", rejected)
 	}
 }
+
+// A machine is asked what it runs when it is added, and the answer takes as
+// long as SSH does. An answer that arrives after the connection was edited
+// describes a host the draft no longer names: it must add no runtime to the
+// draft and say nothing on the machine's page, which now shows another host.
+func TestAMachineAnswerForAnEditedConnectionIsDropped(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	dashboard.beginAddMachine()
+	dashboard.HandlePaste("dev@builder.example.test")
+	check, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionDiscoverSetup)
+	if !ok || len(check.Machines) != 1 {
+		t.Fatalf("adding a machine asks it what it runs, got %#v", check)
+	}
+	asked, ok := check.Machines[0].Second.(core.MachineSsh)
+	if !ok {
+		t.Fatal("builder is an SSH machine")
+	}
+
+	// The host is corrected while the first one is still being asked.
+	setupChoose(t, dashboard, "host")
+	dashboard.HandlePaste(".internal")
+	dashboard.HandleKey(key(tea.KeyEnter))
+	dialog := setupDialog(t, dashboard)
+	if host := setupValuePath(dialog.draft, "machines", "builder", "host"); !setupValueEqual(host, "builder.example.test.internal") {
+		t.Fatalf("host = %s", setupValueDisplay(host))
+	}
+
+	dashboard.SetupDiscovered(check.Generation, SetupDetection{
+		ProfileReadiness: map[string]*string{},
+		Scope:            DetectScopeRuntimes,
+		Config:           core.DefaultConfig(),
+		Machines: []wiretypes.MachineRuntimeProbe{{
+			MachineID: "builder",
+			Machine:   asked,
+			Finding: wiretypes.MachineFindingAnswered{
+				Runtimes: []wiretypes.DaemonPair[string, core.TargetTemplate]{
+					{First: "builder", Second: core.TargetTemplateSshBare{
+						SSH:             asked.SSH,
+						Permissions:     core.PermissionModeGuardian,
+						WorkspacePrefix: core.DefaultWorkspacePrefix,
+					}},
+				},
+			},
+		}},
+	}, nil)
+	dialog = setupDialog(t, dashboard)
+	if runtimes := dialog.machineRuntimeIDs("builder"); len(runtimes) != 0 {
+		t.Fatalf("the old host's runtimes were added: %v", runtimes)
+	}
+	if lines := dialog.machineCheckLines(80); len(lines) != 0 {
+		t.Fatalf("the page speaks for a host it no longer names: %v", lines)
+	}
+	// The question is over, so the corrected host can be asked.
+	dialog.form.Focus(SetupControlCheckMachine)
+	again, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionDiscoverSetup)
+	if !ok {
+		t.Fatal("Test asks the corrected host")
+	}
+	if corrected, ok := again.Machines[0].Second.(core.MachineSsh); !ok || corrected.SSH.Host != "builder.example.test.internal" {
+		t.Fatalf("asked %#v", again.Machines[0].Second)
+	}
+}
+
+// A machine is asked what it runs the moment it is added, and an unreachable
+// one takes as long as SSH does to say so. Leaving the changed draft in that
+// time asks first, and the answer then arrives while that question is up.
+// The answer still belongs to the dialog: dropped, it would leave the dialog,
+// once the person chooses to keep editing, asking forever, with Test and
+// Detect runtimes switched off behind a detection that had already finished.
+func TestAMachineAnswerThatArrivesOverTheDiscardQuestionStillFinishesTheCheck(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	dashboard.beginAddMachine()
+	dashboard.HandlePaste("dev@builder.example.test")
+	check, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionDiscoverSetup)
+	if !ok {
+		t.Fatal("adding a machine asks it what it runs")
+	}
+	// Esc leaves the machine's page, then Machines, then Settings, which
+	// asks before discarding the new machine.
+	for range 3 {
+		dashboard.HandleKey(key(tea.KeyEscape))
+	}
+	confirm, ok := dashboard.mode.(ModeConfirm)
+	if !ok {
+		t.Fatalf("leaving a changed draft asks first; the dashboard shows %T", dashboard.mode)
+	}
+	dashboard.SetupDiscovered(check.Generation, SetupDetection{
+		ProfileReadiness: map[string]*string{},
+		Scope:            DetectScopeRuntimes,
+		Config:           core.DefaultConfig(),
+		Machines: []wiretypes.MachineRuntimeProbe{{
+			MachineID: "builder",
+			Machine:   check.Machines[0].Second,
+			Finding: wiretypes.MachineFindingUnreachable{
+				Detail:      "`ssh dev@builder.example.test true` failed: Connection timed out",
+				Remediation: "Check that builder.example.test is up.",
+			},
+		}},
+	}, nil)
+	// Keep editing.
+	dashboard.activateConfirmationButton(confirm.confirmation, 0)
+	dialog := setupDialog(t, dashboard)
+	if dialog.discovering || dialog.checkingMachine != nil {
+		t.Fatal("the dialog is still waiting for an answer that arrived")
+	}
+	if _, unreachable := dialog.machineUnreachable("builder"); !unreachable {
+		t.Fatal("the answer was dropped")
+	}
+}

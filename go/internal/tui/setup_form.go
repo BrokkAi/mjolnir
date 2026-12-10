@@ -132,6 +132,13 @@ func (d *SetupDialog) actions() []chat.ButtonSpec[SetupControl] {
 		actions = append(actions, setupButton(SetupControlSignIn, "Sign in",
 			interactive && saved && unchanged && enabled && needsLogin && !d.discovering && !d.saving))
 	}
+	// A machine's page asks the machine itself: whether it answers, and
+	// what it can run.
+	if machineID, ok := d.machinePage(); ok && machineID != core.LocalMachineID {
+		_, connectable := d.sshMachine(machineID)
+		actions = append(actions, setupButton(SetupControlCheckMachine, "Test",
+			interactive && connectable && !d.discovering && !d.saving))
+	}
 	if label, enabled, ok := d.installMbxPageAction(); ok {
 		actions = append(actions, setupButton(SetupControlInstallMbx, label, interactive && enabled && !d.saving))
 	}

@@ -4485,6 +4485,86 @@ func addMachineLeavesTheTargetStepForSettingsAndReturnsToIt(t *testing.T) {
 	wzNoWizardReturn(t, dashboard, "the wizard has come back once")
 }
 
+// aSkippedTargetStepStillOffersAddMachineAndComesBackToTheStep: with one
+// runtime and nothing to size, the wizard skips its target step, which is
+// the only place it lists runtimes. The step it lands on then says where
+// the session runs and carries Add machine… itself.
+//
+// The save is acknowledged before the runtime feed delivers what it wrote,
+// so the wizard opens again against the configuration from before the
+// save, which still has one runtime. It must not skip the target step a
+// second time on that stale answer: the step is shown, and gains the
+// machine's runtimes when the configuration arrives.
+func aSkippedTargetStepStillOffersAddMachineAndComesBackToTheStep(t *testing.T) {
+	dashboard := wzNewDashboard(singleRawConfig(), core.NewStateState())
+	dashboard.beginNew()
+	if step := newWizard(dashboard).step; step != WizardStepProjectDirectory {
+		t.Fatalf("step %v, want ProjectDirectory", step)
+	}
+	project := strings.Join(capturedDrawn(dashboard, 100, 30), "\n")
+	wzContains(t, project, "the only runtime available")
+	wzContains(t, project, "Add machine…     Create")
+
+	wzAction(t, wzPressAddMachine(t, dashboard), DashboardActionNone{})
+	dashboard.HandlePaste("dev@builder.example.test")
+	check, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionDiscoverSetup)
+	if !ok || len(check.Machines) != 1 {
+		t.Fatalf("adding a machine asks it what it runs, got %#v", check)
+	}
+	builder, ok := check.Machines[0].Second.(core.MachineSsh)
+	if !ok {
+		t.Fatal("builder is an SSH machine")
+	}
+	runtime := core.TargetTemplateSshBare{
+		SSH:             builder.SSH,
+		Permissions:     core.PermissionModeGuardian,
+		WorkspacePrefix: core.DefaultWorkspacePrefix,
+	}
+	dashboard.SetupDiscovered(check.Generation, SetupDetection{
+		ProfileReadiness: map[string]*string{},
+		Scope:            DetectScopeRuntimes,
+		Config:           core.DefaultConfig(),
+		Machines: []wiretypes.MachineRuntimeProbe{{
+			MachineID: "builder",
+			Machine:   builder,
+			Finding: wiretypes.MachineFindingAnswered{
+				Runtimes: []wiretypes.DaemonPair[string, core.TargetTemplate]{{First: "builder", Second: runtime}},
+			},
+		}},
+	}, nil)
+	capturedDrawn(dashboard, 100, 30)
+
+	save, ok := dashboard.HandleKey(setupCtrl('s')).(DashboardActionSaveSetup)
+	if !ok {
+		t.Fatal("Ctrl-S saves the draft")
+	}
+	// Acknowledged with the controller's configuration, from before the save.
+	dashboard.SetupSaved(save.Generation, *dashboard.config.Get(), nil)
+	wzNotice(t, dashboard, "Saved. builder runs builder.")
+	reopened, ok := dashboard.TakeWizardReturn()
+	if !ok {
+		t.Fatal("the wizard opens again once Settings has closed")
+	}
+	captureAction(reopened)
+	wizard := newWizard(dashboard)
+	if wizard.step != WizardStepTarget || wizard.targetStepSkipped {
+		t.Fatalf("came back to step %v (target step skipped %t); the saved machine is on its way, so the target step is shown", wizard.step, wizard.targetStepSkipped)
+	}
+	capturedDrawn(dashboard, 100, 30)
+
+	// The runtime feed delivers what the save wrote.
+	configuration := singleRawConfig()
+	wzAddMachine(&configuration, "builder", builder)
+	configuration.Targets["builder"] = runtime
+	answer := availabilityAnswer(wzNewDashboard(configuration, core.NewStateState()), nil, nil)
+	dashboard.SetRuntimeConfig(configuration, core.NewSharedSnapshot(answer))
+	target := strings.Join(capturedDrawn(dashboard, 100, 30), "\n")
+	wzContains(t, target, "builder")
+	if dashboard.savedMachinePending() {
+		t.Fatal("the machine has arrived and is still awaited")
+	}
+}
+
 // Add machine… leaves the wizard for Settings, and Settings can close three
 // ways: saved, cancelled clean, or discarded through its own confirmation.
 // The wizard that was left opens again after each of them, and never while
@@ -6184,6 +6264,7 @@ func TestGoldenSingleChoiceFastPaths(t *testing.T) {
 		{"single_profile_and_raw_target_create_from_project_without_confirm", singleProfileAndRawTargetCreateFromProjectWithoutConfirm},
 		{"single_profile_keeps_container_sizing_and_confirm", singleProfileKeepsContainerSizingAndConfirm},
 		{"single_profile_raw_resume_starts_checks_without_confirm", singleProfileRawResumeStartsChecksWithoutConfirm},
+		{"a_skipped_target_step_still_offers_add_machine_and_comes_back_to_the_step", aSkippedTargetStepStillOffersAddMachineAndComesBackToTheStep},
 	})
 }
 

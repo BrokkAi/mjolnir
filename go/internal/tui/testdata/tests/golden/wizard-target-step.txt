@@ -799,9 +799,9 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
+│                           │ Runs on localhost, directly on this computer: no other runtime was found.        │                           │
+│                           │ Install Podman or Docker to run sessions in a container here, or choose Add      │                           │
+│                           │ machine… to run them on another computer.                                        │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
@@ -815,7 +815,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │  ─────────────────────────╯
-│                           │   Cancel     Back     Next                                                       │  ────────────────── ▁   ▄ ╮
+│                           │   Cancel     Back     Add machine…     Next                                      │  ────────────────── ▁   ▄ ╮
 │                           ╰──────────────────────────────────────────────────────────────────────────────────╯               Add machine │
 │                                                                                                                 ─────────────────────────╯
 │                                                                                                                 ────────────────── ▁   ▄ ╮
@@ -882,8 +882,8 @@ action: ValidateProjectDirectory { target_template_id: "localhost", directory: "
 │                           │   localhost  localhost  —       —                                                │                           │
 │                           │                                                                                  │                           │
 │                           │ nas did not answer.                                                              │                           │
-│                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
+│                           │ No container engine was found on this computer. Install Podman or Docker to      │                           │
+│                           │ run sessions in a container here; its runtime is then listed.                    │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
@@ -1000,14 +1000,14 @@ action: ValidateProjectDirectory { target_template_id: "localhost", directory: "
 │                     │                                                                                              │                     │
 │No sessions yet      │                                                                                              │                     │
 │Create new work or   │ Type                              SSH host ▾                                        Remove   │                     │
-│                     │ SSH host                          builder.example.test                                       │                     │
+│                     │ SSH host                          builder.example.test                              Test     │                     │
 │                     │ SSH username                      dev                                                        │                     │
 │                     │ SSH key file                      Default                                                    │                     │
 │                     │   SSH arguments                   0 entries  ›                                               │                     │
 │                     │ Workspace directory for bare runti.local/share/mjolnir/workspaces                            │                     │
 │                     │   Build caches                    Enabled by default · automatic budget  ›                   │                     │
 │                     │                                                                                              │                     │
-│                     │                                                                                              │                     │
+│                     │ Asking dev@builder.example.test what it can run…                                             │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -1024,7 +1024,7 @@ action: ValidateProjectDirectory { target_template_id: "localhost", directory: "
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │                                                                                              │         Add machine │
 │                     │                                                                                              │  ───────────────────╯
-│                     │ Resolving the build cache defaults on the machine…                                           │  ──────────── ▁   ▄ ╮
+│                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │   Back     Save and Close                                                                    │                     │
 │                     ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──────────────────────────────────────────╯                     │
 │                                                                                                                                          │
@@ -1503,6 +1503,9 @@ action: MoveSession { subagents: None, oracle: None, oracle_choice: None, consen
 │                           │ Target: machine (named SSH machine)                                              │                           │
 │                           │ Compute: fixed/default resources                                                 │                           │
 │                           │                                                                                  │                           │
+│                           │ Runs on machine, the only runtime available. Choose Add machine… to run sessions │                           │
+│                           │ on another computer.                                                             │                           │
+│                           │                                                                                  │                           │
 │                           │ Active work will be interrupted; the session is restored into a fresh            │                           │
 │                           │ environment.                                                                     │                           │
 │                           │                                                                                  │                           │
@@ -1510,15 +1513,12 @@ action: MoveSession { subagents: None, oracle: None, oracle_choice: None, consen
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │ Sub-agents Native ▾                                                              │                           │
-│                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
 │                           │                                                                                  │  ─────────────────────────╯
 │                           │                                                                                  │  ─────────────────────────╮
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │  ─────────────────────────╯
-│                           │   Cancel     Back     Move                                                       │  ────────────────── ▁   ▄ ╮
+│                           │   Cancel     Back     Add machine…     Move                                      │  ────────────────── ▁   ▄ ╮
 │                           ╰──────────────────────────────────────────────────────────────────────────────────╯               Add machine │
 │                                                                                                                 ─────────────────────────╯
 │                                                                                                                 ────────────────── ▁   ▄ ╮
