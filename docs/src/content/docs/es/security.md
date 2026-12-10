@@ -36,7 +36,7 @@ renuncias: un turno solo termina cuando el harness lo termina, de modo que un
 turno que se queda en silencio mientras el agente te espera sigue en
 **Trabajando** hasta que el harness informa del final del turno; la recuperación
 de cuota no se ejecuta. Consulta
-[Configuración](/es/configuration/#hosted-jev-service-jev).
+[Configuración](/es/configuration/#servicio-jev-alojado-jev).
 
 El código fuente del proxy está en `services/jev-proxy/`. No escribe los cuerpos
 de las solicitudes en los registros y limita las solicitudes por dirección IP de
@@ -73,7 +73,7 @@ digest SHA-256 fijado en la compilación de Mjolnir. La solicitud de descarga no
 lleva audio ni contenido de las sesiones. Los archivos se quedan en el
 directorio de caché de Mjolnir, en `speech/`; borrar ese directorio hace que el
 siguiente dictado los vuelva a descargar. Consulta
-[Dictado por voz](/es/terminal-surface/#voice-dictation).
+[Dictado por voz](/es/terminal-surface/#dictado-por-voz).
 
 [GitHub Watch](/es/github-watch/) describe el sondeo de la API de GitHub para las issues y pull requests vigiladas.
 

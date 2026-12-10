@@ -320,6 +320,9 @@ func applyWorkerRecoveryUpdate(workerRecovery *async.WatchReceiver[*sessiontypes
 
 // workerRecoveryPlanEqual is Rust's `Option<WorkerRecoveryPlan>` equality.
 func workerRecoveryPlanEqual(left, right *sessiontypes.WorkerRecoveryPlan) bool {
+	if left == right {
+		return true
+	}
 	if left == nil || right == nil {
 		return left == right
 	}
@@ -456,9 +459,13 @@ type sessionActor struct {
 	// already-started blocking filesystem work has completed.
 	memory        syncTask
 	memoryPending bool
-	livePending   *string
-	finalPending  []pendingFinalSync
-	finalActive   *async.OneshotSender[async.Result[FinalSyncReceipt]]
+	livePending         *string
+	liveFailures        uint32
+	liveRetryAt         time.Time
+	finalPending        []pendingFinalSync
+	finalActive         *async.OneshotSender[async.Result[FinalSyncReceipt]]
+	finalCoversLive     bool
+	finalCoveredPending *string
 	liveResult    *async.OneshotReceiver[async.Result[*FinalSyncReceipt]]
 	projection    *async.Unbounded[ProjectionRequest]
 	liveLastError *lastSyncError
@@ -525,6 +532,8 @@ func (a *sessionActor) run() {
 // dropped, and with it its relay proxy and observers.
 func (a *sessionActor) dropConnection() {
 	dropStandalone(&a.connection)
+	a.liveFailures = 0
+	a.liveRetryAt = time.Time{}
 }
 
 // dropStandalone drops a connection a caller holds by reference.
@@ -611,6 +620,11 @@ func (a *sessionActor) targetMissing() bool {
 	return current.Error != nil && current.Error.Kind == wiretypes.ViewErrorKindTargetMissing
 }
 
+// liveSyncReady lets a final request bypass background retry delays.
+func (a *sessionActor) liveSyncReady(now time.Time) bool {
+	return len(a.finalPending) > 0 || !now.Before(a.liveRetryAt)
+}
+
 // beginPass is the top of one pass through the loop: it reconciles what the
 // events of the last pass changed. It reports whether the actor must stop.
 func (a *sessionActor) beginPass() bool {
@@ -640,73 +654,86 @@ func (a *sessionActor) beginPass() bool {
 		a.finalPending = nil
 		a.livePending = nil
 	}
+	pendingTrigger := &a.livePending
+	var finalTrigger *string
 	if len(a.finalPending) > 0 {
 		trigger := a.finalPending[0].trigger
-		a.livePending = &trigger
+		finalTrigger = &trigger
+		pendingTrigger = &finalTrigger
 	}
 	resultTx, resultRx := async.NewOneshot[async.Result[*FinalSyncReceipt]]()
 	var projection *async.Unbounded[ProjectionRequest]
 	var selectedRepositories *[]core.SyncRepository
 	historyOnly := false
+	finalCoversLive := false
 	if len(a.finalPending) > 0 {
 		projection = a.projection
 		selectedRepositories = a.finalPending[0].repositories
 		historyOnly = a.finalPending[0].historyOnly
+		finalCoversLive = !historyOnly && selectedRepositories == nil
 	}
-	scheduleLiveSync(liveSyncWorker{target: &a.target, protocol: protocol}, a.memorySlot, &a.memory, &a.livePending, a.liveLastError,
-		func(ctx context.Context, target sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string) error {
-			receipt, err := func() (*FinalSyncReceipt, error) {
-				if !hasProvider {
-					return nil, errors.New("live sync repository provider is unavailable")
-				}
-				id := target.SessionID
-				providing := core.SpawnBlocking(func() async.Result[SyncInputs] {
-					inputs, err := repositoryProvider(id, selectedRepositories)
-					return async.Result[SyncInputs]{Value: inputs, Err: err}
-				})
-				provided, err := providing.Join(ctx)
-				if err != nil {
-					return nil, classifySyncCancel(ctx, err)
-				}
-				if provided.Err != nil {
-					return nil, provided.Err
-				}
-				if projection != nil {
-					publication, err := runFinalLiveSync(ctx, &target, guard, trigger, provided.Value, historyOnly, projection)
-					if err != nil {
-						return nil, err
+	if a.liveSyncReady(time.Now()) {
+		scheduleLiveSync(liveSyncWorker{target: &a.target, protocol: protocol}, a.memorySlot, &a.memory, pendingTrigger, a.liveLastError,
+			func(ctx context.Context, target sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string) error {
+				receipt, err := func() (*FinalSyncReceipt, error) {
+					if !hasProvider {
+						return nil, errors.New("live sync repository provider is unavailable")
 					}
-					return &FinalSyncReceipt{
-						Generation:          publication.Generation,
-						WorkerFieldsOrdinal: publication.WorkerFieldsOrdinal,
-						PublishedAtMs:       publication.PublishedAtMs,
-						SyncExclusion:       guard,
-					}, nil
+					id := target.SessionID
+					providing := core.SpawnBlocking(func() async.Result[SyncInputs] {
+						inputs, err := repositoryProvider(id, selectedRepositories)
+						return async.Result[SyncInputs]{Value: inputs, Err: err}
+					})
+					provided, err := providing.Join(ctx)
+					if err != nil {
+						return nil, classifySyncCancel(ctx, err)
+					}
+					if provided.Err != nil {
+						return nil, provided.Err
+					}
+					if projection != nil {
+						publication, err := runFinalLiveSync(ctx, &target, guard, trigger, provided.Value, historyOnly, projection)
+						if err != nil {
+							return nil, err
+						}
+						return &FinalSyncReceipt{
+							Generation:          publication.Generation,
+							WorkerFieldsOrdinal: publication.WorkerFieldsOrdinal,
+							PublishedAtMs:       publication.PublishedAtMs,
+							SyncExclusion:       guard,
+						}, nil
+					}
+					_, err = RunLiveSync(ctx, &target, guard, trigger, provided.Value)
+					return nil, err
+				}()
+				// The receipt carries the exclusion on; every other end releases
+				// it here, as dropping the guard does.
+				sent := resultTx.Send(async.Result[*FinalSyncReceipt]{Value: receipt, Err: err})
+				if receipt == nil || !sent {
+					guard.Release()
 				}
-				_, err = RunLiveSync(ctx, &target, guard, trigger, provided.Value)
-				return nil, err
-			}()
-			// The receipt carries the exclusion on; every other end releases
-			// it here, as dropping the guard does.
-			sent := resultTx.Send(async.Result[*FinalSyncReceipt]{Value: receipt, Err: err})
-			if receipt == nil || !sent {
-				guard.Release()
-			}
-			// The reply keeps the error; the logger gets a copy that keeps
-			// only whether it was the typed cancellation.
-			if isSyncCancelled(err) {
-				return errSyncCancelled
-			}
-			if err != nil {
-				return errors.New(err.Error())
-			}
-			return nil
-		})
+				// The reply keeps the error; the logger gets a copy that keeps
+				// only whether it was the typed cancellation.
+				if isSyncCancelled(err) {
+					return errSyncCancelled
+				}
+				if err != nil {
+					return errors.New(err.Error())
+				}
+				return nil
+			})
+	}
 	if wasIdle && a.memory.task != nil {
 		a.liveResult = resultRx
 		a.finalActive = nil
+		a.finalCoversLive = false
+		a.finalCoveredPending = nil
 		if len(a.finalPending) > 0 {
 			a.finalActive = a.finalPending[0].reply
+			a.finalCoversLive = finalCoversLive
+			if finalCoversLive {
+				a.finalCoveredPending = a.livePending
+			}
 			a.finalPending = a.finalPending[1:]
 		}
 	}
@@ -763,7 +790,9 @@ func (a *sessionActor) nextEvent() actorEvent {
 	var activityDone <-chan ConnectionActivity
 	var ownerDone, repairDone <-chan bool
 	var memoryDone <-chan struct{}
-	if (a.memoryPending || a.livePending != nil) && a.memory.task == nil && a.connection != nil {
+	now := time.Now()
+	liveReady := a.liveSyncReady(now)
+	if (a.memoryPending || len(a.finalPending) > 0 || (a.livePending != nil && liveReady)) && a.memory.task == nil && a.connection != nil {
 		memoryDone = startBlockingWait(waits, func(ctx context.Context) (struct{}, bool) {
 			return struct{}{}, a.memorySlot.WaitAvailable(ctx) == nil
 		})
@@ -790,6 +819,12 @@ func (a *sessionActor) nextEvent() actorEvent {
 		})
 	}
 
+	var retryTimer <-chan time.Time
+	if a.connection != nil && a.memory.task == nil && a.livePending != nil && !liveReady {
+		timer := time.NewTimer(a.liveRetryAt.Sub(now))
+		defer timer.Stop()
+		retryTimer = timer.C
+	}
 	var tickTimer <-chan time.Time
 	if !a.targetMissing() && (a.connection == nil || a.connection.OperationalState().Execution != core.RelayExecutionStateClosed) {
 		// A deadline already past still takes a turn of the timer (tokio's
@@ -837,6 +872,8 @@ func (a *sessionActor) nextEvent() actorEvent {
 			event = evProjection{request: request}
 		}
 	case <-memoryDone:
+		event = evMemoryReady{}
+	case <-retryTimer:
 		event = evMemoryReady{}
 	case <-tickTimer:
 		event = evTick{}
@@ -1164,7 +1201,25 @@ func (a *sessionActor) handleMemoryDone(taskErr error) {
 			answer = value
 		}
 		reply := a.finalActive
+		coversLive := a.finalCoversLive
+		coveredPending := a.finalCoveredPending
 		a.finalActive = nil
+		a.finalCoversLive = false
+		a.finalCoveredPending = nil
+		if answer.Err == nil {
+			if reply == nil || coversLive {
+				a.liveFailures = 0
+				a.liveRetryAt = time.Time{}
+			}
+			if reply != nil && coveredPending != nil && a.livePending == coveredPending {
+				a.livePending = nil
+			}
+		} else if reply == nil && !isSyncCancelled(answer.Err) {
+			if a.liveFailures < ^uint32(0) {
+				a.liveFailures++
+			}
+			a.liveRetryAt = time.Now().Add(ReconnectDelay(a.liveFailures))
+		}
 		if reply == nil {
 			// Nobody waits for the receipt: its exclusion ends here.
 			if answer.Value != nil {

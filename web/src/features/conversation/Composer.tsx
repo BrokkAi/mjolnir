@@ -28,6 +28,7 @@ import type {
   FileAttachmentRef,
   UploadedAttachment,
   ViewerConfigOption,
+  ViewerOperationKind,
   ViewerPromptImage,
   ViewerSession,
 } from '../../api/types';
@@ -46,6 +47,7 @@ import {
 } from './draftQueue';
 import { dictationSupported, useDictation, type DictationPhase } from './dictation';
 import { describeError } from './format';
+import { t, tf } from '../../l10n';
 import { SteeringNotice } from './SteeringNotice';
 import { turnControlView } from './turnControls';
 
@@ -59,11 +61,23 @@ import { turnControlView } from './turnControls';
  * `body`.
  */
 
-const DICTATION_LABEL: Record<DictationPhase, string> = {
-  idle: 'Dictate',
-  starting: 'Starting dictation…',
-  recording: 'Stop dictation and insert the text',
-  transcribing: 'Transcribing…',
+const DICTATION_LABEL: Record<DictationPhase, () => string> = {
+  idle: () => t('Dictate'),
+  starting: () => t('Starting dictation…'),
+  recording: () => t('Stop dictation and insert the text'),
+  transcribing: () => t('Transcribing…'),
+};
+
+/** The cancel button for each kind of operation, so a translation names the operation as its language does. */
+const CANCEL_OPERATION_LABEL: Record<ViewerOperationKind, () => string> = {
+  create: () => t('Cancel create'),
+  resume: () => t('Cancel resume'),
+  move: () => t('Cancel move'),
+  suspend: () => t('Cancel suspend'),
+  destroy: () => t('Cancel destroy'),
+  stop: () => t('Cancel stop'),
+  cleanup: () => t('Cancel cleanup'),
+  checkpoint: () => t('Cancel checkpoint'),
 };
 
 const MAX_TEXTAREA_HEIGHT_PX = 160;
@@ -374,29 +388,29 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
     const items = attachments;
     if (!value.trim() && items.length === 0) return;
     if (items.some(item => item.uploading)) {
-      setError('Wait for every attachment to finish uploading.');
+      setError(t('Wait for every attachment to finish uploading.'));
       return;
     }
     if (items.some(item => item.error)) {
-      setError('Remove the failed attachment before sending.');
+      setError(t('Remove the failed attachment before sending.'));
       return;
     }
     const shell = value.startsWith('!');
     if (shell) {
       if (!canShell) {
-        setError('Shell commands are not available in this session right now.');
+        setError(t('Shell commands are not available in this session right now.'));
         return;
       }
       if (items.length > 0) {
-        setError('Shell commands cannot carry attachments.');
+        setError(t('Shell commands cannot carry attachments.'));
         return;
       }
       if (!value.slice(1).trim()) {
-        setError('Type the command after “!”.');
+        setError(t('Type the command after “!”.'));
         return;
       }
     } else if (!canPrompt) {
-      setError('This session cannot take prompts right now.');
+      setError(t('This session cannot take prompts right now.'));
       return;
     }
 
@@ -555,9 +569,9 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
   // Pending and unconfirmed deliveries show their status instead of a second press.
   const primaryControl = turnControls.pending || turnControls.uncertain || turnControls.unavailable ? null : turnControls.primary;
   const controlStatus = turnControls.pending
-    ? turnControls.message || 'Steering…'
+    ? turnControls.message || t('Steering…')
     : turnControls.uncertain
-      ? 'Unconfirmed'
+      ? t('Unconfirmed')
       : null;
   const interruptAll = Boolean(capabilities.interrupt_all) && session.verdict.interrupt_all;
   const cancelOperation = Boolean(capabilities.cancel_operation) && Boolean(session.operation?.cancellable);
@@ -569,14 +583,14 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
     !canType || submitting || !hasContent || uploading || (text.startsWith('!') && !canShell);
   const shellMode = text.startsWith('!');
   const placeholder = !capabilities.open
-    ? 'This session is not live.'
+    ? t('This session is not live.')
     : transitioning
-      ? 'This session is transitioning…'
+      ? t('This session is transitioning…')
       : canPrompt
-        ? 'Message the agent…'
+        ? t('Message the agent…')
         : canShell
-          ? 'Shell command (!command)…'
-          : 'This session cannot take messages.';
+          ? t('Shell command (!command)…')
+          : t('This session cannot take messages.');
 
   return (
     <div className="shrink-0 border-t border-line bg-surface pb-keyboard pb-safe" data-testid="composer">
@@ -588,7 +602,7 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
           >
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
             <span className="min-w-0 flex-1 break-words">{error}</span>
-            <button type="button" aria-label="Dismiss error" onClick={() => setError(null)}>
+            <button type="button" aria-label={t('Dismiss error')} onClick={() => setError(null)}>
               <X className="size-3.5" aria-hidden />
             </button>
           </div>
@@ -602,7 +616,7 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
 
         {draftSaveFailed && (
           <p className="mb-2 text-[11.5px] text-muted" role="status">
-            Draft not saved — will retry when online
+            {t('Draft not saved — will retry when online')}
           </p>
         )}
 
@@ -666,7 +680,7 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
                 ) : (
                   <Square className="size-3" aria-hidden />
                 )}
-                Interrupt
+                {t('Interrupt')}
               </button>
             )}
             {interruptAll && (
@@ -688,7 +702,7 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
                 ) : (
                   <Square className="size-3" aria-hidden />
                 )}
-                Interrupt all
+                {t('Interrupt all')}
               </button>
             )}
             {cancelOperation && (
@@ -710,14 +724,14 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
                 ) : (
                   <X className="size-3.5" aria-hidden />
                 )}
-                Cancel {session.operation?.kind ?? 'operation'}
+                {(session.operation && CANCEL_OPERATION_LABEL[session.operation.kind]?.()) ?? t('Cancel operation')}
               </button>
             )}
           </div>
         )}
 
         {attachments.length > 0 && (
-          <ul className="mb-2 flex flex-wrap gap-1.5" aria-label="Attachments">
+          <ul className="mb-2 flex flex-wrap gap-1.5" aria-label={t('Attachments')}>
             {attachments.map(item => (
               <li
                 key={item.id}
@@ -729,15 +743,15 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
                   <Paperclip className="size-3.5 shrink-0 text-muted" aria-hidden />
                 )}
                 <span className="max-w-40 truncate text-fg">{item.name}</span>
-                {item.uploading && <LoaderCircle className="size-3 animate-spin text-muted" aria-label="Uploading" />}
+                {item.uploading && <LoaderCircle className="size-3 animate-spin text-muted" aria-label={t('Uploading')} />}
                 {item.error && (
                   <span className="text-danger" title={item.error}>
-                    failed
+                    {t('failed')}
                   </span>
                 )}
                 <button
                   type="button"
-                  aria-label={`Remove ${item.name}`}
+                  aria-label={tf('Remove %s', item.name)}
                   onClick={() => removeAttachment(item.id)}
                   className="grid size-5 shrink-0 place-items-center rounded-full text-muted hover:bg-surface hover:text-fg"
                 >
@@ -789,7 +803,7 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
               ))}
               {policyKeys.size > 0 && (
                 <p className="border-t border-line px-2 py-1 text-[10.5px] text-muted">
-                  Managed by policy: {[...policyKeys].join(', ')}
+                  {tf('Managed by policy: %s', [...policyKeys].join(', '))}
                 </p>
               )}
             </div>
@@ -820,7 +834,7 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
                     />
                     <button
                       type="button"
-                      aria-label="Attach image"
+                      aria-label={t('Attach image')}
                       onClick={() => imageInputRef.current?.click()}
                       className="grid size-8 place-items-center rounded-lg text-muted hover:bg-raised hover:text-fg"
                     >
@@ -843,7 +857,7 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
                   />
                   <button
                     type="button"
-                    aria-label="Attach file"
+                    aria-label={t('Attach file')}
                     onClick={() => fileInputRef.current?.click()}
                     className="grid size-8 place-items-center rounded-lg text-muted hover:bg-raised hover:text-fg"
                   >
@@ -865,7 +879,7 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
               onKeyDown={onKeyDown}
               onPaste={onPaste}
               placeholder={placeholder}
-              aria-label="Message"
+              aria-label={t('Message')}
               className="min-h-9 max-h-40 min-w-0 flex-1 resize-none bg-transparent px-1 py-2 text-[15px] leading-snug text-fg outline-none placeholder:text-muted disabled:opacity-60"
             />
             {canDictate && canType && (
@@ -877,8 +891,8 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
                     </span>
                     <button
                       type="button"
-                      aria-label="Discard recording"
-                      title="Discard recording"
+                      aria-label={t('Discard recording')}
+                      title={t('Discard recording')}
                       onClick={dictation.discard}
                       className="grid size-8 place-items-center rounded-lg text-muted hover:bg-raised hover:text-fg"
                     >
@@ -888,8 +902,8 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
                 )}
                 <button
                   type="button"
-                  aria-label={DICTATION_LABEL[dictation.phase]}
-                  title={DICTATION_LABEL[dictation.phase]}
+                  aria-label={DICTATION_LABEL[dictation.phase]()}
+                  title={DICTATION_LABEL[dictation.phase]()}
                   aria-pressed={dictation.phase === 'recording'}
                   disabled={dictation.phase === 'starting' || dictation.phase === 'transcribing'}
                   onClick={dictation.toggle}
@@ -909,7 +923,7 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
             )}
             <button
               type="button"
-              aria-label="Send"
+              aria-label={t('Send')}
               onClick={() => void submit()}
               disabled={sendDisabled}
               className="grid size-9 shrink-0 self-end place-items-center rounded-lg bg-accent text-accent-fg disabled:bg-raised disabled:text-muted"
@@ -928,7 +942,7 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
             <button
               type="button"
               aria-pressed={Boolean(session.plan_mode_active)}
-              aria-label={session.plan_mode_active ? 'Disable plan mode' : 'Enable plan mode'}
+              aria-label={session.plan_mode_active ? t('Disable plan mode') : t('Enable plan mode')}
               disabled={planPending || !canType}
               onClick={() => void togglePlanMode()}
               className={`inline-flex min-h-7 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium disabled:opacity-60 ${
@@ -942,7 +956,7 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
               ) : (
                 <MapIcon className="size-3" aria-hidden />
               )}
-              Plan mode
+              {t('Plan mode')}
             </button>
           )}
           {[modelOption, effortOption].map((option, index) => {
@@ -952,7 +966,7 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
             return (
               <select
                 key={option.key}
-                aria-label={index === 0 ? 'Model' : 'Effort'}
+                aria-label={index === 0 ? t('Model') : t('Effort')}
                 value={currentValue}
                 disabled={configPending !== null || !canType || !capabilities.set_config || policyKeys.has(option.key) || (option.choices.length <= 1 && matchesChoice)}
                 onChange={event => void chooseConfig(option, event.target.value)}
@@ -964,7 +978,7 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
             );
           })}
           {canConfig && (
-            <button type="button" aria-label="More configuration" aria-expanded={configOpen}
+            <button type="button" aria-label={t('More configuration')} aria-expanded={configOpen}
               onClick={() => setConfigOpen(open => !open)}
               className="inline-flex min-h-7 items-center rounded-full border border-line px-2.5 text-muted">
               <SlidersHorizontal className="size-3" aria-hidden />
@@ -976,9 +990,9 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
             className="inline-flex min-h-7 items-center gap-1.5 rounded-full border border-line px-2.5 py-0.5 text-[11px] text-muted hover:text-fg"
           >
             <History className="size-3" aria-hidden />
-            History
+            {t('History')}
           </button>
-          {shellMode && <span className="ml-auto text-[10.5px] text-muted">{canShell ? 'Shell command · runs in this session' : 'Shell commands are unavailable'}</span>}
+          {shellMode && <span className="ml-auto text-[10.5px] text-muted">{canShell ? t('Shell command · runs in this session') : t('Shell commands are unavailable')}</span>}
         </div>
       </div>
 

@@ -39,7 +39,7 @@ func TestTurningJevOffSaysRunningSessionsFollowAfterAResumeOrRestart(t *testing.
 	if saved.Jev.Enabled {
 		t.Fatal("Jev is still on")
 	}
-	dashboard.SetupSaved(generation, saved, nil)
+	dashboard.SetupSaved(generation, saved, false, nil)
 	notice, _ := dashboard.Notice()
 	if !strings.Contains(notice, "running sessions follow it after their next resume or restart") {
 		t.Fatal(notice)
@@ -51,7 +51,7 @@ func TestTurningJevOffSaysRunningSessionsFollowAfterAResumeOrRestart(t *testing.
 	dialog = setupDialog(t, dashboard)
 	generation = dialog.generation
 	saved = setupSavedConfig(t, dialog)
-	dashboard.SetupSaved(generation, saved, nil)
+	dashboard.SetupSaved(generation, saved, false, nil)
 	if notice, _ := dashboard.Notice(); strings.Contains(notice, "Jev") {
 		t.Fatal(notice)
 	}

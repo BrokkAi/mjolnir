@@ -27,6 +27,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // VoiceCommand is a command sent from the chat input to the dictation
@@ -507,14 +508,14 @@ func VoiceInputSupported() bool {
 // it can.
 func VoiceInputUnavailableReason() (string, bool) {
 	if runtime.GOOS == "android" {
-		return "Dictation is unavailable on this platform.", true
+		return l10n.T("Dictation is unavailable on this platform."), true
 	}
 	if _, err := voiceWorkerExecutable(); err != nil {
 		message := err.Error()
 		if first, size := utf8.DecodeRuneInString(message); size > 0 {
 			message = strings.ToUpper(string(first)) + message[size:]
 		}
-		return "Dictation is unavailable. " + message + ".", true
+		return l10n.F("Dictation is unavailable. %s.", message), true
 	}
 	return "", false
 }
@@ -541,7 +542,7 @@ func DictationErrorMessage(err error) string {
 		return message
 	}
 	if strings.Contains(message, "microphone") {
-		return "voice dictation could not use the microphone: " + message
+		return l10n.F("voice dictation could not use the microphone: %s", message)
 	}
-	return "voice dictation failed: " + message
+	return l10n.F("voice dictation failed: %s", message)
 }

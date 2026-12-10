@@ -222,9 +222,9 @@ Mjolnir la está interceptando:
   explicación del multiplexor no se aplica.
 
 La tecla `?` sola sigue abriendo la ayuda mientras el foco está fuera de Prompt,
-con independencia del prefijo. Consulta [Interfaz del terminal](/es/terminal-surface/#prefix-key)
+con independencia del prefijo. Consulta [Interfaz del terminal](/es/terminal-surface/#tecla-de-prefijo)
 para la tabla predeterminada completa y la
-[Referencia de configuración](/es/configuration/#keys-keys) para reasignar el
+[Referencia de configuración](/es/configuration/#teclas-keys) para reasignar el
 prefijo.
 
 ## Un cambio en `[keys]` no surtió efecto
@@ -477,7 +477,7 @@ propio motor de voz del daemon transcribe, y el primer dictado espera mientras
 se descargan unos 250 MB de GitHub: una descarga fallida se notifica y el
 siguiente dictado lo vuelve a intentar. Ese motor necesita la biblioteca estándar
 de C++ (`libstdc++`) en un host de daemon Linux. Consulta
-[Dictado por voz](/es/terminal-surface/#voice-dictation).
+[Dictado por voz](/es/terminal-surface/#dictado-por-voz).
 
 ## Qué compilación está en ejecución
 
