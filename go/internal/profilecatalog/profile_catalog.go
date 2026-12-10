@@ -213,9 +213,8 @@ func (i watchedInput) contentEq(other watchedInput) bool {
 // homeKey is a watched home: the directory and the harness whose
 // configuration files live there.
 type homeKey struct {
-	identity string
-	path     string
-	kind     core.HarnessKind
+	path string
+	kind core.HarnessKind
 }
 
 // homeFiles is the observed catalog-input state of one home. The digest
@@ -298,9 +297,10 @@ type attemptError struct {
 	diagnostics string
 	// refusal is the refusal the failure carries, kept so a reader serving
 	// the cached message still reports it as the person's to fix.
-	refusal    *core.Refusal
-	kind       failureKind
-	homeDigest *[32]byte
+	refusal          *core.Refusal
+	kind             failureKind
+	homeDigest       *[32]byte
+	credentialDigest *[32]byte
 }
 
 func newAttemptError(err error, homeDigest *[32]byte) *attemptError {
@@ -511,7 +511,8 @@ type reportedFailure struct {
 	credentialsChanged bool
 	// homeDigest is the catalog-input digest the failed attempt read, when
 	// known: a refused login is not worth another probe of that same home.
-	homeDigest *[32]byte
+	homeDigest       *[32]byte
+	credentialDigest *[32]byte
 }
 
 // reportProbe logs a change in an entry's failure episode, once: a failure
@@ -532,7 +533,7 @@ func (in *inner) reportProbe(key cacheKey, failure *attemptError) {
 		return
 	}
 	previous, reported := in.reportedFailures[key]
-	in.reportedFailures[key] = reportedFailure{kind: failure.kind, homeDigest: failure.homeDigest}
+	in.reportedFailures[key] = reportedFailure{kind: failure.kind, homeDigest: failure.homeDigest, credentialDigest: failure.credentialDigest}
 	switch {
 	case reported && previous.kind == failureExpiredLogin && failure.kind == failureExpiredLogin && !previous.credentialsChanged:
 		slog.Debug("profile login still refused", "profile", profile, "harness", harness, "model", debugModel(key))
@@ -1253,7 +1254,7 @@ func (c *ProfileCatalog) notifyCredentialsChanged(profileID string, expected *[3
 	if expected != nil {
 		found := false
 		for key, report := range in.reportedFailures {
-			if key.identity == identity && report.kind == failureExpiredLogin && !report.credentialsChanged && report.homeDigest != nil && *report.homeDigest == *expected {
+			if key.identity == identity && report.kind == failureExpiredLogin && !report.credentialsChanged && report.credentialDigest != nil && *report.credentialDigest == *expected {
 				found = true
 				break
 			}
@@ -1396,14 +1397,14 @@ func (c *ProfileCatalog) reconcileRefusedLogins(profileID string) {
 	in, unlock := c.lock()
 	for key, report := range in.reportedFailures {
 		def, ok := in.definitions[key.identity]
-		if !ok || (profileID != "" && def.id != profileID) || (profileID == "" && !in.probesAutomatically(&def)) || report.kind != failureExpiredLogin || report.credentialsChanged || report.homeDigest == nil {
+		if !ok || (profileID != "" && def.id != profileID) || (profileID == "" && !in.probesAutomatically(&def)) || report.kind != failureExpiredLogin || report.credentialsChanged || report.credentialDigest == nil {
 			continue
 		}
 		profile, ok := def.config.Profiles[def.id]
 		if !ok {
 			continue
 		}
-		observations = append(observations, observation{def.id, profile, *report.homeDigest})
+		observations = append(observations, observation{def.id, profile, *report.credentialDigest})
 	}
 	unlock()
 	for _, observed := range observations {
@@ -1412,11 +1413,7 @@ func (c *ProfileCatalog) reconcileRefusedLogins(profileID string) {
 			home = observed.profile.Home
 		}
 		observed.profile.Home = home
-		inputs, ok := hashHomeInputs(home, observed.profile.Kind)
-		if !ok {
-			continue
-		}
-		current, ok := credentialHomeDigest(homeDigest(observed.profile.Kind, inputs), observed.profile)
+		current, ok := credentialDigest(observed.id, observed.profile)
 		if ok && current != observed.digest {
 			c.notifyCredentialsChanged(observed.id, &observed.digest)
 		}
@@ -1452,9 +1449,9 @@ func (c *ProfileCatalog) startWatchingHomes() {
 // until a probe that read the edited home published: one that read it
 // earlier records the old digest, and one that fails records nothing.
 func (c *ProfileCatalog) watchHomes() {
+	c.reconcileRefusedLogins("")
 	in, unlock := c.lock()
 	identitiesByHome := map[homeKey]map[string]bool{}
-	profilesByHome := map[homeKey]core.HarnessProfile{}
 	for identity, def := range in.definitions {
 		if def.cancellation.Err() != nil {
 			continue
@@ -1467,9 +1464,7 @@ func (c *ProfileCatalog) watchHomes() {
 		if err != nil {
 			home = profile.Home
 		}
-		key := homeKey{identity: identity, path: home, kind: profile.Kind}
-		profile.Home = home
-		profilesByHome[key] = profile
+		key := homeKey{path: home, kind: profile.Kind}
 		if identitiesByHome[key] == nil {
 			identitiesByHome[key] = map[string]bool{}
 		}
@@ -1516,9 +1511,6 @@ func (c *ProfileCatalog) watchHomes() {
 			previous = &files
 		}
 		files, ok := pollHomeFiles(home.path, home.kind, previous)
-		if ok {
-			files.digest, ok = credentialHomeDigest(files.digest, profilesByHome[home])
-		}
 		polled[home] = polledHome{files: files, ok: ok}
 	}
 	stale := map[string]bool{}
@@ -1556,11 +1548,7 @@ func (c *ProfileCatalog) watchHomes() {
 		}()
 		if pollBlind {
 			if fresh, ok := hashHomeInputs(home.path, home.kind); ok {
-				digest, ok := credentialHomeDigest(homeDigest(home.kind, fresh), profilesByHome[home])
-				if !ok {
-					continue
-				}
-				current = homeFiles{digest: digest, inputs: fresh}
+				current = homeFiles{digest: homeDigest(home.kind, fresh), inputs: fresh}
 			}
 		}
 		// The stat cache is only a polling optimization; store whatever the
@@ -1920,16 +1908,23 @@ func (c *ProfileCatalog) buildAttempt(def *definition, model *string, refresh bo
 		var digestAtStart *[32]byte
 		if hasHome {
 			if inputs, ok := hashHomeInputs(home.path, home.kind); ok {
-				profile := config.Profiles[id]
-				profile.Home = home.path
-				if digest, ok := credentialHomeDigest(homeDigest(home.kind, inputs), profile); ok {
-					digestAtStart = &digest
-				}
+				digest := homeDigest(home.kind, inputs)
+				digestAtStart = &digest
 			}
+		}
+		profile := config.Profiles[id]
+		profile.Home = home.path
+		credentialAtStart, credentialKnown := credentialDigest(id, profile)
+		failureFor := func(err error) *attemptError {
+			failure := newAttemptError(err, digestAtStart)
+			if credentialKnown {
+				failure.credentialDigest = &credentialAtStart
+			}
+			return failure
 		}
 		discovery, err := probe()
 		if err != nil {
-			return probeOutcome{}, newAttemptError(err, digestAtStart)
+			return probeOutcome{}, failureFor(err)
 		}
 		// A cache-served answer predates the home edit the digest just
 		// captured: it settles nothing, so the watch keeps the entry pending
@@ -1940,7 +1935,7 @@ func (c *ProfileCatalog) buildAttempt(def *definition, model *string, refresh bo
 		}
 		var hidden *attemptError
 		if discovery.Failure != nil {
-			hidden = newAttemptError(discovery.Failure, digestAtStart)
+			hidden = failureFor(discovery.Failure)
 		}
 		return probeOutcome{choices: discovery.Choices, homeDigest: settled, probed: discovery.Probed, failure: hidden}, nil
 	})
@@ -2771,7 +2766,7 @@ func pollHomeFiles(home string, kind core.HarnessKind, previous *homeFiles) (hom
 	if contentChanged {
 		digest = homeDigest(kind, inputs)
 	} else {
-		digest = homeDigest(kind, inputs)
+		digest = previous.digest
 	}
 	return homeFiles{inputs: inputs, digest: digest}, true
 }
@@ -2812,25 +2807,18 @@ func readWatchedInput(path string, previous *watchedInput) (watchedInput, error)
 	}
 }
 
-// credentialHomeDigest incorporates the same active login store that login
-// compares. Failure to read it leaves the previous observation in place.
-func credentialHomeDigest(digest [32]byte, profile core.HarnessProfile) ([32]byte, bool) {
-	fingerprint, err := accounts.ProfileCredentialFingerprint(&profile)
+// credentialDigest distinguishes an absent login from a present one without
+// retaining the credential itself. Errors leave the prior observation intact.
+func credentialDigest(profileID string, profile core.HarnessProfile) ([32]byte, bool) {
+	fingerprint, err := accounts.ProfileCredentialFingerprint(profileID, &profile)
 	if err != nil {
 		slog.Debug("home credential fingerprint unavailable", "error", err)
 		return [32]byte{}, false
 	}
-	h := sha256.New()
-	h.Write(digest[:])
-	if fingerprint != nil {
-		h.Write([]byte{1})
-		h.Write([]byte(*fingerprint))
-	} else {
-		h.Write([]byte{0})
+	if fingerprint == nil {
+		return sha256.Sum256([]byte{0}), true
 	}
-	var result [32]byte
-	copy(result[:], h.Sum(nil))
-	return result, true
+	return sha256.Sum256(append([]byte{1}, []byte(*fingerprint)...)), true
 }
 
 // homeDigest is the identity of a home's catalog inputs: every input's name

@@ -47,13 +47,14 @@ func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, 
 	// OpenCode keeps its logins in its database, so its fingerprint is the
 	// logins read from there, and a live session reloads to take them up.
 	_, stored := profile.AuthScheme().(core.AuthSchemeNativeLoginStore)
-	before, err := ProfileCredentialFingerprint(profile)
+	before, err := ProfileCredentialFingerprint(profileID, profile)
 	if err != nil {
 		return 0, false, err
 	}
 	plan, signedIn, err := prepareLogin(ctx, profileID, profile, options)
 	if err != nil {
-		return 0, false, err
+		changed, fingerprintErr := reportLoginChange(profileID, profile, before, stored, false)
+		return 0, changed, errors.Join(err, fingerprintErr)
 	}
 	if signedIn {
 		changed, err := reportLoginChange(profileID, profile, before, stored, true)
@@ -208,7 +209,37 @@ func loginCommand(program string, args []string, environment []string) *exec.Cmd
 
 // ProfileCredentialFingerprint is the credential fingerprint a login is
 // expected to change; nil when the profile holds no login.
-func ProfileCredentialFingerprint(profile *core.HarnessProfile) (*string, error) {
+func ProfileCredentialFingerprint(profileID string, profile *core.HarnessProfile) (*string, error) {
+	native, err := nativeProfileCredentialFingerprint(profile)
+	if err != nil || profile.Kind != core.HarnessKindClaude {
+		return native, err
+	}
+	var setup string
+	if token, ok := profile.Environment.Get(core.ClaudeOauthTokenEnv); ok && strings.TrimSpace(token) != "" {
+		setup = token
+	} else {
+		token, present, err := core.ReadClaudeOauthToken(core.ClaudeOauthTokenPath(profileID))
+		if err != nil {
+			return nil, err
+		}
+		if present {
+			setup = token
+		}
+	}
+	if setup == "" {
+		return native, nil
+	}
+	// The native store can still change during login even while a setup token
+	// takes precedence. Include both so both changes are observable.
+	material := []byte("setup:" + core.CredentialFingerprint([]byte(setup)))
+	if native != nil {
+		material = append(material, []byte(";native:"+*native)...)
+	}
+	fingerprint := core.CredentialFingerprint(material)
+	return &fingerprint, nil
+}
+
+func nativeProfileCredentialFingerprint(profile *core.HarnessProfile) (*string, error) {
 	if _, stored := profile.AuthScheme().(core.AuthSchemeNativeLoginStore); stored {
 		logins, err := ProfileLogins(profile)
 		if err != nil {
@@ -247,15 +278,15 @@ func ProfileCredentialFingerprint(profile *core.HarnessProfile) (*string, error)
 // Keychain login), the change is unknown: a login that succeeded may have
 // changed it, one that failed is taken not to have.
 func reportLoginChange(profileID string, profile *core.HarnessProfile, before *string, stored bool, succeeded bool) (bool, error) {
-	after, err := ProfileCredentialFingerprint(profile)
+	after, err := ProfileCredentialFingerprint(profileID, profile)
 	if err != nil {
 		return false, err
 	}
-	if _, keychain := profile.Kind.LoginStore(core.HarnessHostCurrent(), profile.Home).(core.HarnessLoginStoreMacKeychain); keychain && !stored {
+	changed := !quotaEqualOptional(after, before)
+	if _, keychain := profile.Kind.LoginStore(core.HarnessHostCurrent(), profile.Home).(core.HarnessLoginStoreMacKeychain); keychain && !stored && !changed {
 		fmt.Println(l10n.F("Mjolnir could not read the stored credentials of profile %s to tell whether they changed.", profileID))
 		return succeeded, nil
 	}
-	changed := !quotaEqualOptional(after, before)
 	switch {
 	case changed && after == nil:
 		fmt.Println(l10n.F("Credentials for profile %s were removed.", profileID))

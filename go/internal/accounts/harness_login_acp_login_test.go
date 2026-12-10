@@ -495,3 +495,80 @@ func TestOpencodeTerminalFallbackUsesThePinnedEntrypoint(t *testing.T) {
 		t.Fatalf("%#v", command)
 	}
 }
+
+func TestACPLoginReportsCredentialWrittenBeforeFailure(t *testing.T) {
+	acpLoginTestLock.Lock()
+	defer acpLoginTestLock.Unlock()
+	root := t.TempDir()
+	tools := filepath.Join(root, "tools")
+	if err := os.MkdirAll(tools, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	acpWriteTools(tools)
+	cache := filepath.Join(root, "cache")
+	cacheRoot, err := core.ManagedHarnessCacheRoot(cache, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := core.ManagedHarnessInstallDir(cacheRoot, core.HarnessKindCodex)
+	pin := core.Pin(core.HarnessKindCodex)
+	bridge := filepath.Join(install, filepath.FromSlash(pin.Entrypoint))
+	cli := filepath.Join(install, filepath.FromSlash(pin.CLIEntrypoint))
+	for _, path := range []string{bridge, cli} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body := acpBridgeScript(t, root, `[{"id":"chat-gpt","name":"ChatGPT"}]`)
+	body = strings.Replace(body, `printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}'`, `printf '{"token":"new"}' > "$CODEX_HOME/auth.json"; printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"failed"}}'`, 1)
+	acpWriteScript(filepath.Dir(bridge), filepath.Base(bridge), body)
+	acpWriteScript(filepath.Dir(cli), filepath.Base(cli), "#!/bin/sh\nexit 0\n")
+	acpWriteManifest(t, install, core.HarnessKindCodex)
+	env := acpHome(root)
+	env["XDG_CACHE_HOME"] = cache
+	env["PATH"] = tools + ":/usr/bin:/bin"
+	env["CODEX_API_KEY"] = ""
+	env["OPENAI_API_KEY"] = ""
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, root)
+	profile.Environment = core.EnvironmentFromMap(env)
+	_, changed, err := Login(t.Context(), "acp-error", &profile, LoginOptions{})
+	if err == nil || !changed {
+		t.Fatalf("changed=%v error=%v", changed, err)
+	}
+	if err := os.Remove(filepath.Join(root, "auth.json")); err != nil {
+		t.Fatal(err)
+	}
+	body = acpBridgeScript(t, root, `[{"id":"chat-gpt","name":"ChatGPT"}]`)
+	body = strings.Replace(body, `printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}'`, `printf '{"token":"cancelled"}' > "$CODEX_HOME/auth.json"; exec sleep 60`, 1)
+	acpWriteScript(filepath.Dir(bridge), filepath.Base(bridge), body)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type loginResult struct {
+		changed bool
+		err     error
+	}
+	done := make(chan loginResult, 1)
+	go func() {
+		_, changed, err := Login(ctx, "acp-error", &profile, LoginOptions{})
+		done <- loginResult{changed, err}
+	}()
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-deadline.C:
+			t.Fatal("ACP login did not write credentials")
+		case <-ticker.C:
+			if info, err := os.Stat(filepath.Join(root, "auth.json")); err == nil && info.Size() > 0 {
+				cancel()
+				result := <-done
+				if !result.changed || result.err == nil {
+					t.Fatalf("cancelled: changed=%v error=%v", result.changed, result.err)
+				}
+				return
+			}
+		}
+	}
+}

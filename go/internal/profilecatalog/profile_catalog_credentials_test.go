@@ -783,3 +783,96 @@ func TestDisabledRefusedCachedChoicesRefreshOnCredentialsChanged(t *testing.T) {
 		}
 	})
 }
+
+func TestHealthyChoicesIgnoreCredentialRenewal(t *testing.T) {
+	home := t.TempDir()
+	credential := filepath.Join(home, "auth.json")
+	if err := os.WriteFile(credential, []byte(`{"token":"old"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		defaults, models := newCalls(), newCalls()
+		probe := func(id string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) { defaults.Add(1); return TestChoices(id), nil }
+		}
+		modelProbe := func(id, model string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) { models.Add(1); return TestChoices(id), nil }
+		}
+		catalog := build(shutdown, probe, modelProbe)
+		config := TestConfig([]ProfileCandidate{{ID: "parent", Kind: core.HarnessKindCodex}})
+		profile := config.Profiles["parent"]
+		profile.Home = home
+		config.Profiles["parent"] = profile
+		catalog.SyncNow(context.Background(), &config)
+		if _, err := catalog.fetchSettled(context.Background(), &config, "parent", stringPointer("chosen")); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		catalog.watchHomes()
+		if err := os.WriteFile(credential, []byte(`{"token":"new"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		catalog.watchHomes()
+		synctest.Wait()
+		if _, err := catalog.fetchSettled(context.Background(), &config, "parent", stringPointer("chosen")); err != nil {
+			t.Fatal(err)
+		}
+		expectCalls(t, defaults, 1, "credential renewal leaves healthy default")
+		expectCalls(t, models, 1, "credential renewal keeps per-model cache")
+		if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("model = 'other'\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		catalog.watchHomes()
+		synctest.Wait()
+		expectCalls(t, defaults, 2, "structural edit refreshes default")
+		if got := models.Load(); got < 2 {
+			t.Fatalf("structural edit did not refresh selected model: %d calls", got)
+		}
+	})
+}
+
+func TestClaudeSetupTokenEditWakesRefusedDiscovery(t *testing.T) {
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	home := t.TempDir()
+	profileID := "claude-test"
+	tokenPath := core.ClaudeOauthTokenPath(profileID)
+	if err := core.WriteClaudeOauthToken(tokenPath, []byte("sk-ant-oat01-first")); err != nil {
+		t.Fatal(err)
+	}
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		calls := newCalls()
+		probe := func(id string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				if calls.Add(1) <= 2 {
+					return core.ProfileConfig{}, DiscoveryLoginRefused{Err: errors.New("expired")}
+				}
+				return TestChoices(id), nil
+			}
+		}
+		config := TestConfig([]ProfileCandidate{{ID: profileID, Kind: core.HarnessKindClaude}})
+		profile := config.Profiles[profileID]
+		profile.Home = home
+		config.Profiles[profileID] = profile
+		catalog := withProbe(shutdown, probe)
+		catalog.SyncNow(context.Background(), &config)
+		synctest.Wait()
+		catalog.watchHomes()
+		synctest.Wait()
+		expectCalls(t, calls, 1, "unchanged token")
+		if err := core.WriteClaudeOauthToken(tokenPath, []byte("sk-ant-oat01-second")); err != nil {
+			t.Fatal(err)
+		}
+		catalog.watchHomes()
+		synctest.Wait()
+		expectCalls(t, calls, 2, "replaced setup token")
+		if err := os.Remove(tokenPath); err != nil {
+			t.Fatal(err)
+		}
+		catalog.watchHomes()
+		synctest.Wait()
+		expectCalls(t, calls, 3, "removed setup token")
+		if e := credentialEntry(catalog, &config, profileID); e.kind != entryReady {
+			t.Fatalf("entry: %+v", e)
+		}
+	})
+}

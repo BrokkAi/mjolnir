@@ -4,6 +4,8 @@ package accounts
 
 import (
 	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -45,5 +47,48 @@ func TestTheVerificationReadsWhichCredentialClaudeCodeActuallyUsed(t *testing.T)
 		if method, ok := reportedAuthMethod([]byte(status.stdout)); method != status.method || ok != status.ok {
 			t.Fatalf("%q: %q, %t", status.stdout, method, ok)
 		}
+	}
+}
+
+func TestClaudeCredentialFingerprintIncludesSetupTokenAndNativeLogin(t *testing.T) {
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	home := t.TempDir()
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, home)
+	path := core.ClaudeOauthTokenPath("first")
+	if err := core.WriteClaudeOauthToken(path, []byte("sk-ant-oat01-first")); err != nil {
+		t.Fatal(err)
+	}
+	fingerprint := func(id string) *string {
+		t.Helper()
+		value, err := ProfileCredentialFingerprint(id, &profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	first := fingerprint("first")
+	if first == nil || fingerprint("other") != nil {
+		t.Fatal("setup tokens must be scoped to the profile")
+	}
+	if err := core.WriteClaudeOauthToken(path, []byte("sk-ant-oat01-second")); err != nil {
+		t.Fatal(err)
+	}
+	second := fingerprint("first")
+	if second == nil || *first == *second {
+		t.Fatal("replaced setup token did not change fingerprint")
+	}
+	if err := os.WriteFile(filepath.Join(home, ".credentials.json"), []byte(`{"token":"native"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withNative := fingerprint("first")
+	if withNative == nil || *withNative == *second {
+		t.Fatal("native login change was not observed")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	withoutSetup := fingerprint("first")
+	if withoutSetup == nil || *withoutSetup == *withNative {
+		t.Fatal("removing setup token did not change fingerprint")
 	}
 }
