@@ -19,12 +19,14 @@ After this plan, someone can dispatch the Windows lane on master and see it gree
 - [x] (2026-12-10) A `!` user shell command runs in Windows PowerShell inside a job object (4397c115f; issue #1940, closed).
 - [x] (2026-12-10) Project paths are respelled to their on-disk case on Windows in the session index (985d8b814).
 - [x] (2026-12-10) 36 of 38 controller and daemon tests that skipped as "local bare fixture" now run on Windows on a container placement (bb41ef122, 435618dda).
-- [ ] Issue #1942, checkpoint restore fidelity on Windows (completed by a background agent on 2026-12-10 and pushed: byte-exact restore of dirty files 3926725a4, long paths 7c85ce6dc, bracketed submodule paths 521cc1e44, one-separator message 52ddf25d7, scratch objects outside the repository d2296a059, platform home for the home-relative path test 8ca66c757, fewer Git processes per capture 5c09c1c92 and 0b8defbee; remaining: confirm the whole `internal/checkpoint` package fits the lane's 20-minute per-package limit in a normal lane run, confirm `internal/controller` `TestCutoffWorkspaceSurvivesProfileMoveAndCheckpointResume` passes on Linux again, the Antigravity workspace URI item stays open).
-- [ ] Milestone 1: make an isolated Windows run report which tests skipped, then produce the audited list of Windows skips.
-- [ ] Milestone 2: remove the two remaining local-bare skips in internal/daemon.
-- [ ] Milestone 3: close the small product gaps listed in Plan of Work.
+- [x] Issue #1942, checkpoint restore fidelity on Windows: the code was completed by a background agent on 2026-12-10 and pushed (byte-exact restore of dirty files 3926725a4, long paths 7c85ce6dc, bracketed submodule paths 521cc1e44, one-separator message 52ddf25d7, scratch objects outside the repository d2296a059, platform home for the home-relative path test 8ca66c757, fewer Git processes per capture 5c09c1c92 and 0b8defbee). The Antigravity workspace URI item stays open (Decision Log).
+- [x] (2026-12-10 18:30Z) Checked #1942's two follow-ups. `internal/controller` `TestCutoffWorkspaceSurvivesProfileMoveAndCheckpointResume` passes on Linux (1.1 s). `internal/checkpoint` did not fit the lane's 20-minute package limit: the normal run 48606292520 at fc55f3280, which already had the fewer-Git-processes commits, timed out in `TestSeededSubmoduleFailuresAreNoticesAndConfigurationIsADeclaredLoss`, while the isolated run 48606287157 passed all 304 tests. The isolated run 48614103727 measured the package's test time on the runner at 869 s. Fix: every checkpoint test but one now calls `t.Parallel` (da6df603e; Linux 121 s to 53 s, clean under `-race`). Remaining: confirm the fit in normal run 48617865035.
+- [x] (2026-12-10 18:20Z) Milestone 1, part one: `go/scripts/test-isolated.sh` runs each test with `-test.v`, lists every skipped test with the lines it logged (its reason), and prints the tests' summed time and the slowest ten (1af649d5d).
+- [ ] Milestone 1, part two: isolated runs of every package at b871f91bd: 48614091805 (worker), 48614097598 (controller, daemon), 48614103727 (checkpoint, sessionruntime, cmd/mj, cmd/mj-worker), 48614109205 (store, core and the rest; still running when this was written). The skip lists are summarised under Artifacts and Notes. Remaining: the audit of every skip against the Decision Log (most of the reasons are new work items; see Surprises).
+- [ ] Milestone 2: remove the two remaining local-bare skips in internal/daemon (delegated to a background agent on 2026-12-10; not yet reported).
+- [x] (2026-12-10 19:00Z) Milestone 3, all four gaps, each with a test that fails before the fix: one file URL interpretation, chosen by the URL's shape on every platform (74fe1812d); the OpenCode index test's home set through `USERPROFILE` too (e8ec81c5b); 8.3 short names spelled long before the session index respells a project path (57cb481e8); `mj new --target <unknown>` refused by naming the targets there are (b90bf13fa). Remaining: their Windows proof in isolated run 48617872226.
 - [ ] Milestone 4: reconcile the Rust-era Windows issues #1291, #1293, #1296, #1297, #1299, #1300 with the Go lane and close or rescope each with evidence.
-
+- [x] (2026-12-10 19:10Z) Found on the way: `TestDaemonAPIExchange` failed on Windows because 07d02212f added `unsupported` to rejected runtimes without updating `daemon-api-exchange-windows.txt`; the golden now has it (da6df603e).
 
 ## Surprises & Discoveries
 
@@ -46,6 +48,20 @@ After this plan, someone can dispatch the Windows lane on master and see it gree
 
 - Observation: Linux CI (`go.yml`) has been red since merge c16e8261a for an unrelated reason: `internal/daemon` `TestHTTPRuntimeChangesServesLargeFramesAndWaitsWithoutUpgradeAdmission` ("an empty delta moved the cursor"). It belongs to another contributor's mailbox-wake work and is tracked as issue #1945. Do not fix it under this plan unless its owner asks; do not mistake it for a regression from Windows work.
 
+
+- Observation: the Windows skips are an order of magnitude more than this plan assumed. The isolated runs at b871f91bd list 267 skipped tests in internal/controller and 165 in internal/daemon, against the 38 local-bare skips the plan counted. Most carry reasons inherited from the Rust port that say only "Unix only", "Rust: #[cfg(unix)]" or "the Rust test is unix only" (controller 83 + 59 + 11, daemon 117 + 11 + 11 + 6 + 3), which is exactly the "works differently" class the owner's rule forbids, plus #1292 (a local managed checkout runs mkdir and needs POSIX paths, 45 tests) and #1291 (local bare, 32 controller tests).
+  Evidence: `skipped tests of ./internal/controller (267)` and `skipped tests of ./internal/daemon (165)` in job 149394079813 of run 48614097598; the grouped reasons are under Artifacts and Notes.
+
+- Observation: skips are not the only way a test avoids Windows. 1,372 of the module's 9,877 test functions sit in files with a `unix`, `linux`, `linux || darwin` or `!windows` build constraint (or a `_unix_test.go`/`_linux_test.go` name), so Windows never compiles them and no log names them. The largest groups: internal/worker 649, internal/cli 99, internal/core 91, internal/workerreview 79, internal/workerstaging 69, cmd/mj 53, cmd/mj-worker 40. Some are genuinely Unix-only (PTY, signals, the Linux-only microvm, 36); many cover features a Windows worker or controller has.
+  Evidence: counted with a scan of `//go:build` lines in `go/**/_test.go` at f4a41bee1.
+
+- Observation: on the runner, the checkpoint tests' own time adds up to 869 s when they run one after another, against 112 s on Linux; the slowest are the 1 GiB transcript move (62 s), the line-ending restore matrix (45 s) and the Review* teardown tests (16 to 39 s each). A Windows process start is the cost: every Git command is one.
+  Evidence: `tests of ./internal/checkpoint take 869s one after another` in run 48614103727.
+
+- Observation: a normal lane run hit `panic: runtime error: growslice: len out of range` inside `log/slog` (`commonHandler.newHandleState`, the `ReplaceAttr` branch of the default handler) from `sessionruntime.logCredentialTransfer` in `TestTheNewestLoginIsDeliveredAndJudgedWhenAnotherPassReplacedThePinnedOne`. The default handler has no `ReplaceAttr`, so the handler's memory was not what the code wrote; the Windows-only `unsafe` code in `go/internal/core/subprocess_windows.go` and the overlapped pipe in `targets_windows.go` were read and look correct. Not reproduced yet.
+  Evidence: run 48606292520, job 149366042031.
+
+- Observation: upstream commit 58ba3c2da left `go/internal/sessionruntime/session_manager_actor.go` unformatted (`gofmt -l` lists it); it belongs to that commit's author.
 
 ## Decision Log
 
