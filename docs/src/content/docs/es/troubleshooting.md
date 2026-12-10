@@ -453,7 +453,7 @@ mj destroy --session <old-id>
 
 La destrucción indexa la conversación en el índice del historial antes de
 eliminar los recursos de la sesión fallida. Consulta
-[Qué sobrevive a un fallo](/es/durability/#what-survives-a-failure)
+[Qué sobrevive a un fallo](/es/durability/#qué-sobrevive-a-un-fallo)
 para las garantías relacionadas.
 
 ## Notificaciones y Web Push
