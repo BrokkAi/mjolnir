@@ -529,7 +529,7 @@ workers delas.
 Não grave segredos em nenhuma das tabelas como strings simples: o `config.toml`
 é copiado e lido como configuração comum. Escreva `{ from_secret = "NAME" }`
 para ler o `secrets.toml` ao lado dele ou `{ from_env = "NAME" }` para ler o
-ambiente do daemon; consulte [Segredos](/pt-br/configuration/#secrets-secretstoml).
+ambiente do daemon; consulte [Segredos](/pt-br/configuration/#segredos-secretstoml).
 Use o fluxo de login do harness para as credenciais do provedor e o fluxo de
 token do GitHub do controlador para o acesso ao GitHub. Consulte
 [Perfis e harness](/pt-br/profiles/).
