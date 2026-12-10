@@ -1010,6 +1010,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		StepClock:     stepClock,
 		ToolsInFlight: toolsInFlight,
 		TerminalOwner: &terminalOwner,
+		StopMonitor:   controller.stopMonitor,
 		TurnContext:   turnContext,
 	}
 	guardHandedOn = true

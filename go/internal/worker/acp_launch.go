@@ -307,7 +307,11 @@ type LaunchSpec struct {
 	// this nil; a non-nil pointer whose value is gone means the owner went
 	// away.
 	TerminalOwner *weak.Pointer[RelayCell]
-	TurnContext   *transcript.TurnContext
+	// StopMonitor stops one utility monitor by task id through the worker's
+	// utility service, the way monitor_stop does. Nil on launches with no
+	// utility service (reviewers, scratch connections).
+	StopMonitor func(ctx context.Context, taskID string) error
+	TurnContext *transcript.TurnContext
 	// Verdict is retained for source compatibility. Active ACP turns never
 	// consult Jev; completed-turn classification belongs to the durable relay
 	// coordinator.

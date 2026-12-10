@@ -760,9 +760,14 @@ type BackgroundTaskStopTargetAirAsyncTask struct {
 	TaskID    string
 }
 
+type BackgroundTaskStopTargetUtilMonitor struct {
+	TaskID string
+}
+
 func (BackgroundTaskStopTargetNativeAgent) isBackgroundTaskStopTarget()    {}
 func (BackgroundTaskStopTargetHostedTerminal) isBackgroundTaskStopTarget() {}
 func (BackgroundTaskStopTargetAirAsyncTask) isBackgroundTaskStopTarget()   {}
+func (BackgroundTaskStopTargetUtilMonitor) isBackgroundTaskStopTarget()    {}
 
 // HarnessTurn is a turn the harness started on its own, with no prompt in
 // flight.

@@ -386,6 +386,20 @@ func (c *UtilMCPController) reconcile(harness core.HarnessKind, environment map[
 	return true, nil
 }
 
+// stopMonitor stops one monitor through the service this controller
+// currently runs, as monitor_stop does. It is the LaunchSpec stopper behind
+// a utility monitor's background-task stop target.
+func (c *UtilMCPController) stopMonitor(ctx context.Context, taskID string) error {
+	c.mu.Lock()
+	guard := c.service
+	c.mu.Unlock()
+	if guard == nil {
+		return errors.New("unknown monitor")
+	}
+	_, err := utilMCPMonitorStop(ctx, guard.service, taskID)
+	return err
+}
+
 // utilMCPControllerGuard stops the controller's service when shut down
 // (Rust: Drop of UtilMcpControllerGuard).
 type utilMCPControllerGuard struct {

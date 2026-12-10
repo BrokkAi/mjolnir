@@ -4111,6 +4111,30 @@ func TestBackgroundTaskStopTargetsAreLiveCapabilityCheckedAndNamespaced(t *testi
 	if _, err := relay.BackgroundTaskStopTarget("terminal:shared-id"); err == nil {
 		t.Fatal("a stale UI id must never resolve after its task exits")
 	}
+
+	// A utility monitor is listed like any other background work, under
+	// every policy, and resolves to its own stop target while it runs.
+	rtMust(relay.registerMonitor("watcher", "watching the log"))
+	listed := false
+	for _, command := range relay.OperationalState().BackgroundCommands {
+		if command.ID == "monitor:watcher" {
+			listed = command.Command == "watching the log" && command.CanStop && command.StartedAtMs > 0
+		}
+	}
+	if !listed {
+		t.Fatalf("the monitor is not listed: %#v", relay.OperationalState().BackgroundCommands)
+	}
+	rtEqual(t, rtMust(relay.BackgroundTaskStopTarget("monitor:watcher")), core.BackgroundTaskStopTarget(core.BackgroundTaskStopTargetUtilMonitor{TaskID: "watcher"}))
+	if !relay.cancelMonitor("watcher") {
+		t.Fatal("the monitor was not running")
+	}
+	if _, err := relay.BackgroundTaskStopTarget("monitor:watcher"); err == nil {
+		t.Fatal("a cancelled monitor cannot be stopped again")
+	}
+	relay.unregisterMonitor("watcher")
+	if _, err := relay.BackgroundTaskStopTarget("monitor:watcher"); err == nil {
+		t.Fatal("a stale UI id must never resolve after its monitor exits")
+	}
 }
 
 // Hard-won: 460153f3: stopping a Claude task left an idle session marked Working with nothing running.

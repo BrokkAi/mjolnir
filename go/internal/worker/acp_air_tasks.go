@@ -261,7 +261,9 @@ func (r *AirAsyncTaskStopResponse) UnmarshalJSON(data []byte) error {
 const backgroundTaskStopTimeout = 5 * time.Second
 
 // stopBackgroundTask stops target; the error is the refusal the relay shows.
-func stopBackgroundTask(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, terminals *TerminalRegistry, target core.BackgroundTaskStopTarget) error {
+// stopMonitor executes a utility monitor target (nil where no utility
+// service runs).
+func stopBackgroundTask(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, terminals *TerminalRegistry, stopMonitor func(context.Context, string) error, target core.BackgroundTaskStopTarget) error {
 	switch target := target.(type) {
 	case core.BackgroundTaskStopTargetNativeAgent:
 		request := NativeAgentCancelRequest{SessionID: sessionID, SubagentSessionID: target.SessionID}
@@ -286,6 +288,11 @@ func stopBackgroundTask(ctx context.Context, connection *acp.Connection, session
 			return nil
 		}
 		return errors.New("background task is no longer running")
+	case core.BackgroundTaskStopTargetUtilMonitor:
+		if stopMonitor == nil {
+			return errors.New("background task is no longer running")
+		}
+		return stopMonitor(ctx, target.TaskID)
 	case core.BackgroundTaskStopTargetAirAsyncTask:
 		request := AirAsyncTaskStopRequest{SessionID: schema.SessionId(target.SessionID), AsyncTaskID: target.TaskID}
 		answered, drop := acpStartCall[AirAsyncTaskStopResponse](ctx, connection, airAsyncTaskStopMethod, request)
@@ -310,8 +317,8 @@ func stopBackgroundTask(ctx context.Context, connection *acp.Connection, session
 
 // resolveBackgroundTaskStop stops target and answers resolved, a oneshot
 // channel with room for the one result.
-func resolveBackgroundTaskStop(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, terminals *TerminalRegistry, target core.BackgroundTaskStopTarget, resolved chan<- error) {
-	result := stopBackgroundTask(ctx, connection, sessionID, terminals, target)
+func resolveBackgroundTaskStop(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, terminals *TerminalRegistry, stopMonitor func(context.Context, string) error, target core.BackgroundTaskStopTarget, resolved chan<- error) {
+	result := stopBackgroundTask(ctx, connection, sessionID, terminals, stopMonitor, target)
 	select {
 	case resolved <- result:
 	default:

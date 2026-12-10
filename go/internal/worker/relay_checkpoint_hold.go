@@ -456,9 +456,8 @@ func (r *DurableRelay) currentBackgroundWork() map[string]struct{} {
 	for id := range r.activeAgentTerminals {
 		current["terminal:"+id] = struct{}{}
 	}
-	for id := range r.activeMonitors {
-		current["monitor:"+id] = struct{}{}
-	}
+	// Monitors need no entry of their own: backgroundCommands lists every
+	// registered monitor, so the loop above already carries monitor:<id>.
 	return current
 }
 

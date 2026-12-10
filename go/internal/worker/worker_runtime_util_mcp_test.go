@@ -547,7 +547,10 @@ func TestUtilMcpMonitorStopAndDropKillDescendants(t *testing.T) {
 		}
 		id, _ := result.(jsonvalue.Object).Get("task_id")
 		if mode == 0 {
-			if _, err := utilMCPMonitorStop(context.Background(), guard.service, id.(string)); err != nil {
+			// Stop the way a background-task stop does: through the
+			// controller the LaunchSpec stopper delegates to.
+			controller := &UtilMCPController{service: guard}
+			if err := controller.stopMonitor(context.Background(), id.(string)); err != nil {
 				t.Fatal(err)
 			}
 		}

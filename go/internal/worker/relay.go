@@ -3401,6 +3401,7 @@ func seedMissingNotificationTime(snapshot *core.RelaySnapshot) {
 // ActiveMonitor is a utility monitor that is running.
 type ActiveMonitor struct {
 	description string
+	startedAtMs int64
 	cancelled   bool
 }
 
@@ -3424,7 +3425,7 @@ func (r *DurableRelay) registerMonitor(taskID, description string) (bool, error)
 	}
 	previousWork := maps.Clone(r.knownBackgroundWork)
 	previous, hadPrevious := r.activeMonitors[taskID]
-	r.activeMonitors[taskID] = ActiveMonitor{description: description}
+	r.activeMonitors[taskID] = ActiveMonitor{description: description, startedAtMs: core.EpochMillis()}
 	if err := r.noteBackgroundWork(); err != nil {
 		if hadPrevious {
 			r.activeMonitors[taskID] = previous
