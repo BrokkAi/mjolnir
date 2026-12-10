@@ -105,9 +105,9 @@ func resumeDebug(value any) string {
 			strconv.Quote(value.ProfileID), strconv.Quote(value.NativeSessionID), strconv.Quote(value.DisplayTitle),
 		)
 	case DashboardActionSearchArchivedSessions:
-		return fmt.Sprintf("SearchArchivedSessions { request_id: %d, query: %s }", value.RequestID, strconv.Quote(value.Query))
+		return fmt.Sprintf("SearchArchivedSessions { request_id: %d, query: %s, user_only: %t }", value.RequestID, strconv.Quote(value.Query), value.UserOnly)
 	case DashboardActionLoadArchivedHits:
-		return fmt.Sprintf("LoadArchivedHits { wiki_id: %s, query: %s }", strconv.Quote(value.WikiID), strconv.Quote(value.Query))
+		return fmt.Sprintf("LoadArchivedHits { wiki_id: %s, query: %s, user_only: %t }", strconv.Quote(value.WikiID), strconv.Quote(value.Query), value.UserOnly)
 	case DashboardActionLoadArchivedBrief:
 		return fmt.Sprintf("LoadArchivedBrief { wiki_id: %s }", strconv.Quote(value.WikiID))
 	}
@@ -656,7 +656,7 @@ func TestLostAndDestroyedRowsAreMarkedAndRefuseToResume(t *testing.T) {
 		if !dashboard.ApplyWikiSync(true, 1, completed, nil) {
 			t.Fatal("the sync completion applies")
 		}
-		refresh, _, ok := dashboard.RefreshWikiSearch()
+		refresh, _, _, ok := dashboard.RefreshWikiSearch()
 		if !ok {
 			t.Fatal("refresh under confirmation")
 		}
@@ -934,7 +934,7 @@ func resumeSelectTheArchivedRow(t *testing.T, dashboard *DashboardState) {
 func TestAnUnknownIndexedProfileLeavesTheRestoreWizardOnItsFirstChoice(t *testing.T) {
 	dashboard := resumeNewDashboard(resumeConfigWithBareTarget(), resumeStateWith(nil))
 	openResumeDialog(dashboard, 1, []ImportProfileOption{resumeCodexProfile(nil)})
-	requestID, _, ok := dashboard.NextWikiSearch()
+	requestID, _, _, ok := dashboard.NextWikiSearch()
 	if !ok {
 		t.Fatal("a search is asked for")
 	}
@@ -983,6 +983,78 @@ func TestTypingAsksForASearchAndStaleAnswersAreDropped(t *testing.T) {
 	dialog := resumeOpenDialog(t, dashboard)
 	if len(dialog.wiki) != 1 || dialog.wiki[0].ID != "fresh" {
 		t.Fatalf("wiki = %#v", dialog.wiki)
+	}
+}
+
+// Toggling "User messages only" reruns the search like a query edit: the
+// action carries the filter under a new request id, stale answers are
+// dropped, the displayed rows stop answering the current inputs until the
+// new answer lands, and a hit transcript fetched without the filter does
+// not satisfy the preview with it. A mouse click toggles it back.
+func TestUserOnlyToggleRerunsTheSearchAndSeparatesHitCache(t *testing.T) {
+	dashboard := resumeNewDashboard(config(), resumeStateWith([]core.SessionRecord{stoppedSession()}))
+	openResumeDialog(dashboard, 1, []ImportProfileOption{resumeCodexProfile(nil)})
+	resumeApplyReadyRows(t, dashboard, nil)
+	resumeSwitchToHel(t, dashboard)
+	resumeFocusControl(t, dashboard, ResumeFocusSearch)
+
+	helID := "session-1"
+	freshHit := resumeWikiRow("fresh", false)
+	freshHit.HelSessionID = &helID
+	untoggled := dashboard.HandleKey(key('g'))
+	search, ok := untoggled.(DashboardActionSearchArchivedSessions)
+	if !ok || search.UserOnly {
+		t.Fatalf("typing must search without the filter, got %#v", untoggled)
+	}
+	dashboard.ApplyWikiSearch(search.RequestID, resumeReadyPage([]client.WikiRow{freshHit}))
+
+	resumeFocusControl(t, dashboard, ResumeFocusUserOnly)
+	action := dashboard.HandleKey(key(' '))
+	toggled, ok := action.(DashboardActionSearchArchivedSessions)
+	if !ok {
+		t.Fatalf("toggling must ask for a search, got %#v", action)
+	}
+	if !toggled.UserOnly || toggled.Query != "g" || toggled.RequestID <= search.RequestID {
+		t.Fatalf("toggle search = %#v, want user-only %q under a newer request", toggled, "g")
+	}
+	dialog := resumeOpenDialog(t, dashboard)
+	if !dialog.userOnly {
+		t.Fatal("the dialog holds the toggled filter")
+	}
+	if len(dialog.wiki) != 0 {
+		t.Fatalf("the toggle must clear the previous answer: %#v", dialog.wiki)
+	}
+	if dashboard.ApplyResumeTextSearchResult(search.RequestID, nil, nil) {
+		t.Fatal("a live answer to the pre-toggle request is dropped")
+	}
+	dashboard.ApplyWikiSearch(search.RequestID-1, resumeReadyPage([]client.WikiRow{resumeWikiRow("stale", true)}))
+	if len(dialog.wiki) != 0 {
+		t.Fatalf("a stale answer must not land: %#v", dialog.wiki)
+	}
+	dashboard.ApplyWikiSearch(toggled.RequestID, resumeReadyPage([]client.WikiRow{freshHit}))
+	if len(dialog.wiki) != 1 || dialog.wiki[0].ID != "fresh" {
+		t.Fatalf("wiki = %#v", dialog.wiki)
+	}
+
+	// A transcript fetched without the filter is a different cache entry.
+	transcript := &client.WikiHitTranscript{Blocks: []client.WikiHitBlock{{Role: "user", Text: "g fresh"}}}
+	dashboard.ApplyWikiHits("fresh", "g", false, transcript)
+	resumeAssertAction(t, dashboard.NextWikiPreview(), DashboardActionLoadArchivedHits{
+		WikiID: "fresh", Query: "g", UserOnly: true,
+	})
+	dashboard.ApplyWikiHits("fresh", "g", true, transcript)
+	resumeAssertAction(t, dashboard.NextWikiPreview(), DashboardActionNone{})
+
+	lines := drawn(dashboard, 120, 40)
+	at := point(lines, "User messages only")
+	dashboard.HandleMouse(mouseAt(resumeLeftDown, at))
+	dashboard.HandleMouse(mouseAt(resumeLeftUp, at))
+	dialog = resumeOpenDialog(t, dashboard)
+	if dialog.userOnly {
+		t.Fatal("clicking the checkbox toggles the filter back off")
+	}
+	if rendered := strings.Join(drawn(dashboard, 120, 40), "\n"); !strings.Contains(rendered, "User messages only") {
+		t.Fatalf("the checkbox label vanished:\n%s", rendered)
 	}
 }
 
@@ -1312,7 +1384,7 @@ func TestGoldenResumeDialogTable(t *testing.T) {
 		completed.Finished = 1
 		completed.Successful = 1
 		progress.ApplyWikiSync(true, 900, completed, nil)
-		if _, _, ok := progress.RefreshWikiSearch(); !ok {
+		if _, _, _, ok := progress.RefreshWikiSearch(); !ok {
 			t.Fatal("the dialog refreshes its search")
 		}
 		resumeDialogMut(&progress.mode).history = HistoryLoadLoading{}
@@ -1367,7 +1439,7 @@ func TestGoldenResumeDialogPreview(t *testing.T) {
 	if !ok {
 		t.Fatal("the selected archived row has a preview")
 	}
-	dashboard.ApplyWikiHits(selected, "needle", &client.WikiHitTranscript{
+	dashboard.ApplyWikiHits(selected, "needle", false, &client.WikiHitTranscript{
 		Blocks:       []client.WikiHitBlock{resumeHitBlock("user", 0), resumeHitBlock("assistant", 60)},
 		OmittedAfter: 2,
 	})
@@ -1400,7 +1472,7 @@ func TestGoldenResumeDialogPreview(t *testing.T) {
 	resumeAppendGoldenValue(&output, "hit request action", action)
 	duplicate := dashboard.NextWikiPreview()
 	resumeAppendGoldenValue(&output, "duplicate hit request", duplicate)
-	dashboard.ApplyWikiHits("archive-0", "needle", &client.WikiHitTranscript{})
+	dashboard.ApplyWikiHits("archive-0", "needle", false, &client.WikiHitTranscript{})
 	cached := dashboard.NextWikiPreview()
 	resumeAppendGoldenValue(&output, "cached hit request", cached)
 	resumeReplaceSearch(t, dashboard, "other")
@@ -1454,7 +1526,7 @@ func TestLiveConversationMatchesOpenAndPreviewWithoutAHistoryPageHit(t *testing.
 	})
 	block := resumePlainBlock("user", "update rvector to use rq8")
 	block.Hits = [][2]int{{7, 14}}
-	dashboard.ApplyWikiHits("live-remote", "rvector", &client.WikiHitTranscript{
+	dashboard.ApplyWikiHits("live-remote", "rvector", false, &client.WikiHitTranscript{
 		Blocks:       []client.WikiHitBlock{block},
 		OmittedAfter: 0,
 	})
@@ -2015,7 +2087,7 @@ func TestASyncRefreshPreservesResultsAndSelectionUntilBothAnswersArrive(t *testi
 	if !dashboard.ApplyWikiSync(true, 1, completed, nil) {
 		t.Fatal("the sync completion applies")
 	}
-	refresh, _, ok := dashboard.RefreshWikiSearch()
+	refresh, _, _, ok := dashboard.RefreshWikiSearch()
 	if !ok {
 		t.Fatal("the dialog refreshes its search")
 	}
@@ -2054,7 +2126,7 @@ func TestAnEmptyTabKeepsItsAnswerWhileTheIndexSyncs(t *testing.T) {
 	openResumeDialog(dashboard, 1, []ImportProfileOption{resumeCodexProfile(nil)})
 	resumeReplaceSearch(t, dashboard, "quokka")
 	resumeSwitchToHel(t, dashboard)
-	requestID, _, ok := dashboard.NextWikiSearch()
+	requestID, _, _, ok := dashboard.NextWikiSearch()
 	if !ok {
 		t.Fatal("a search is asked for")
 	}
@@ -2099,8 +2171,8 @@ func TestSearchErrorsObeyQueryIdentityAndEndThePendingState(t *testing.T) {
 	openResumeDialog(dashboard, 1, nil)
 	resumeSwitchToArchive(t, dashboard)
 	resumeReplaceSearch(t, dashboard, "quokka")
-	old, _, _ := dashboard.NextWikiSearch()
-	current, _, _ := dashboard.NextWikiSearch()
+	old, _, _, _ := dashboard.NextWikiSearch()
+	current, _, _, _ := dashboard.NextWikiSearch()
 	if dashboard.ApplyWikiSearchResult(old, client.WikiSearchPage{}, errors.New("stale failure")) {
 		t.Fatal("a stale failure is dropped")
 	}
@@ -2123,11 +2195,11 @@ func TestSearchErrorsObeyQueryIdentityAndEndThePendingState(t *testing.T) {
 	if !dashboard.ApplyWikiSync(true, 1, completed, nil) {
 		t.Fatal("the sync completion applies")
 	}
-	refresh, _, _ := dashboard.RefreshWikiSearch()
+	refresh, _, _, _ := dashboard.RefreshWikiSearch()
 	dashboard.ApplyWikiSearch(refresh, resumeReadyPage(nil))
 	dashboard.ApplyResumeTextSearchResult(refresh, nil, nil)
 	// Hard-won: 7d06e3b: a later typed query's failure stuck as a sync failure.
-	typed, _, _ := dashboard.NextWikiSearch()
+	typed, _, _, _ := dashboard.NextWikiSearch()
 	dashboard.ApplyWikiSearchResult(typed, client.WikiSearchPage{}, errors.New("ordinary search failed"))
 	dashboard.ApplyResumeTextSearchResult(typed, nil, errors.New("ordinary conversation search failed"))
 	if label, ok := resumeDialog(dashboard.mode).sync.Label(); ok {
@@ -2135,7 +2207,7 @@ func TestSearchErrorsObeyQueryIdentityAndEndThePendingState(t *testing.T) {
 	}
 	dashboard.ApplyWikiSearch(typed, resumeReadyPage(nil))
 	dashboard.ApplyResumeTextSearchResult(typed, nil, nil)
-	refresh, _, _ = dashboard.RefreshWikiSearch()
+	refresh, _, _, _ = dashboard.RefreshWikiSearch()
 	if !dashboard.ApplyWikiSearchResult(refresh, client.WikiSearchPage{}, errors.New("final read failed")) {
 		t.Fatal("the refresh failure applies")
 	}
@@ -2148,13 +2220,13 @@ func TestSearchErrorsObeyQueryIdentityAndEndThePendingState(t *testing.T) {
 func TestReopeningTheDialogCannotAcceptThePreviousQuerysAnswer(t *testing.T) {
 	dashboard := resumeNewDashboard(config(), resumeStateWith(nil))
 	openResumeDialog(dashboard, 1, nil)
-	old, _, _ := dashboard.NextWikiSearch()
+	old, _, _, _ := dashboard.NextWikiSearch()
 	dashboard.mode = ModeDashboard{}
 	if _, ok := dashboard.ResumeSearchRequestID(); ok {
 		t.Fatal("no dialog, no request")
 	}
 	openResumeDialog(dashboard, 2, nil)
-	current, _, _ := dashboard.NextWikiSearch()
+	current, _, _, _ := dashboard.NextWikiSearch()
 	if old == current {
 		t.Fatalf("request ids repeat: %d", old)
 	}
@@ -2458,7 +2530,7 @@ func TestSearchReplyClearsPendingForMatchingRequestOnly(t *testing.T) {
 		Outcome:    client.WikiSyncOutcomeSucceeded{},
 	}, nil)
 	resumeReplaceSearch(t, dashboard, "the phrase")
-	requestID, _, ok := dashboard.NextWikiSearch()
+	requestID, _, _, ok := dashboard.NextWikiSearch()
 	if !ok {
 		t.Fatal("a search is asked for")
 	}

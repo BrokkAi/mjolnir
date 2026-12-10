@@ -125,7 +125,7 @@ func TestCompressedCodexRolloutsIndexParentsAndExcludeChildren(t *testing.T) {
 	if _, err := topLevelPrune(connection, excluded, ownership); err != nil {
 		t.Fatalf("prune: %v", err)
 	}
-	rows, err := queryRowsFrom(connection, "", 10, map[string]struct{}{}, false, newQueryVisibility(ownership, cache))
+	rows, err := queryRowsFrom(connection, "", 10, map[string]struct{}{}, false, false, newQueryVisibility(ownership, cache))
 	if err != nil {
 		t.Fatalf("query rows: %v", err)
 	}
@@ -205,7 +205,7 @@ func TestCodexHistorySurvivesPreparationAndPrunesNativeAndOwnedChildren(t *testi
 		if pruned != 2 {
 			t.Errorf("pass %d: pruned %d sessions, want 2", pass, pruned)
 		}
-		rows, err := queryRowsFrom(connection, "", 10, map[string]struct{}{}, false, newQueryVisibility(ownership, cache))
+		rows, err := queryRowsFrom(connection, "", 10, map[string]struct{}{}, false, false, newQueryVisibility(ownership, cache))
 		if err != nil {
 			t.Fatalf("pass %d: query rows: %v", pass, err)
 		}
