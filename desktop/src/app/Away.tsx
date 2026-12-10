@@ -9,13 +9,14 @@ import type { SessionRow } from '@/api/types';
 import { AFK_EXPLANATION, setOperatorAway, useOperatorAway } from '@/features/notifications/operatorPresence';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
+import { t, tf, tn } from '@/l10n';
 import { lastActivityMs } from './model';
-import { Button } from './ui';
+import { Button, withElements } from './ui';
 
 /** Go AFK from a button, the palette, a shortcut or the menu. */
 export function goAfk(): void {
   void setOperatorAway(true).then(error => {
-    if (error) useUiStore.getState().pushToast('error', `Could not go AFK: ${error}`);
+    if (error) useUiStore.getState().pushToast('error', tf('Could not go AFK: %s', error));
   });
 }
 
@@ -71,28 +72,28 @@ export function AwayScreen() {
     <div className="drag-region fixed inset-0 z-[70] grid place-items-center bg-bg/95 p-6">
       <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="afk-title" className="no-drag outline-none flex w-[520px] max-w-full flex-col items-center gap-4 rounded-lg border border-warn/50 bg-surface p-8 text-center shadow-2xl">
         <Hammer size={40} className="text-warn" aria-hidden />
-        <h2 id="afk-title" className="text-[22px] font-semibold tracking-wide text-warn">AFK</h2>
+        <h2 id="afk-title" className="text-[22px] font-semibold tracking-wide text-warn">{t('AFK')}</h2>
         <p className="text-muted">{AFK_EXPLANATION}</p>
         {waiting.length === 0 ? (
-          <p className="text-muted">No sessions are waiting for you.</p>
+          <p className="text-muted">{t('No sessions are waiting for you.')}</p>
         ) : (
           <div className="w-full text-left">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">Waiting for you</p>
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">{t('Waiting for you')}</p>
             <ul className="mt-1 divide-y divide-line rounded border border-line">
               {waiting.slice(0, LISTED).map(row => (
                 <li key={row.id} className="truncate px-3 py-1.5">{row.title || row.id}</li>
               ))}
             </ul>
-            {waiting.length > LISTED && <p className="mt-1 text-[12px] text-muted">and {waiting.length - LISTED} more</p>}
+            {waiting.length > LISTED && <p className="mt-1 text-[12px] text-muted">{tn(waiting.length - LISTED, 'and %d more', 'and %d more', waiting.length - LISTED)}</p>}
           </div>
         )}
         <div className="flex items-center gap-2">
-          <Button primary onClick={comeBack} title="End AFK: questions go to you again (Enter or Esc)">
-            I'm back
+          <Button primary onClick={comeBack} title={t('End AFK: questions go to you again (Enter or Esc)')}>
+            {t("I'm back")}
           </Button>
-          <span className="text-[12px] text-muted"><kbd>Enter</kbd> or <kbd>Esc</kbd></span>
+          <span className="text-[12px] text-muted">{withElements(t('%s or %s'), <kbd>Enter</kbd>, <kbd>Esc</kbd>)}</span>
         </div>
-        {failed && <p role="alert" className="select-text text-[12px] text-danger">Could not end AFK: {failed}</p>}
+        {failed && <p role="alert" className="select-text text-[12px] text-danger">{tf('Could not end AFK: %s', failed)}</p>}
       </div>
     </div>
   );
@@ -107,11 +108,11 @@ export function AwayButton({ shortcut }: { shortcut: string }) {
       type="button"
       onClick={goAfk}
       disabled={going || away}
-      title={`Go AFK (${shortcut}). ${AFK_EXPLANATION}`}
+      title={tf('Go AFK (%s). %s', shortcut, AFK_EXPLANATION)}
       className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-line px-2 text-[12px] font-medium text-fg hover:border-warn hover:text-warn disabled:opacity-60"
     >
       {going ? <LoaderCircle size={13} className="animate-spin" aria-hidden /> : <Hammer size={13} aria-hidden />}
-      {going ? 'Going AFK…' : 'Go AFK'}
+      {going ? t('Going AFK…') : t('Go AFK')}
     </button>
   );
 }
