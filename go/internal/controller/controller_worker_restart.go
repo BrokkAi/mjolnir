@@ -575,8 +575,22 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	var reserved core.ManagedSessionSnapshot
 	if lease.unverified {
 		// The actor's bare connection already holds ReserveIdle, and there
-		// is no projection to sync a barrier snapshot from. The build
-		// check below reads the hello build that connection reported.
+		// is no projection to sync a barrier snapshot from. The harness
+		// can still start its own turn while dispatch is frozen, so
+		// revalidate the reservation against a fresh Status from that
+		// connection, with the same check the synced path applies to its
+		// snapshot. The build check below reads the hello build.
+		status, err := lease.lease.ConnectionMut().Client.Status(ctx)
+		if err != nil {
+			return nil, err
+		}
+		valid, err := reservedBarrierValid(&status, lease.harness, lease.replacement, lease.commandID, &lease.readyCursor)
+		if err != nil {
+			return nil, err
+		}
+		if !valid {
+			return WorkerUpgradeOutcomeDeferred{}, nil
+		}
 		reserved = core.ManagedSessionSnapshot{WorkerBuild: lease.lease.ConnectionMut().Client.WorkerBuild()}
 	} else {
 		var idle bool

@@ -152,8 +152,10 @@ func IdleWorkspaceLeaseAcquireUnverified(ctx context.Context, admission *core.Se
 			if lease.Unverified {
 				return &IdleWorkspaceLease{
 					lease:       lease,
+					commandID:   lease.BarrierCommandID,
 					harness:     harness,
 					replacement: core.WorkerReplacementAutomaticUpgrade,
+					readyCursor: lease.BarrierReadyCursor,
 					workerOwner: workerOwner,
 					unverified:  true,
 				}, nil
@@ -309,24 +311,41 @@ func idleWorkspaceLeaseVerifyReservedSnapshot(ctx context.Context, connection *s
 	if err != nil {
 		return core.ManagedSessionSnapshot{}, false, err
 	}
-	published := snapshot.Operational.Get().CheckpointReady
-	if !checkpointBarrierIsReady(&snapshot, commandID) || published == nil || *published != *readyCursor {
-		return core.ManagedSessionSnapshot{}, false, nil
-	}
-	if err := validateCheckpointBarrierSnapshot(&snapshot, commandID, readyCursor); err != nil {
-		if CheckpointWasDeferred(err) {
-			return core.ManagedSessionSnapshot{}, false, nil
-		}
+	verified, err := reservedBarrierValid(snapshot.Operational.Get(), harness, replacement, commandID, readyCursor)
+	if err != nil {
 		return core.ManagedSessionSnapshot{}, false, err
 	}
-	holdingBarrier := core.NewIdleContext(harness, replacement).HoldingBarrier()
-	idle := snapshot.Operational.Get().IdleFor(&holdingBarrier, core.EpochMillis()).IsIdle()
-	// The caller reads the worker's facts, not the barrier that holds them.
-	snapshot.Operational.Mut().CheckpointBarrier = nil
-	if !idle {
+	if !verified {
 		return core.ManagedSessionSnapshot{}, false, nil
 	}
+	// The caller reads the worker's facts, not the barrier that holds them.
+	snapshot.Operational.Mut().CheckpointBarrier = nil
 	return snapshot, true, nil
+}
+
+// reservedBarrierValid is the final check before a reserved worker is
+// stopped, over one operational state: the barrier still publishes its
+// ready cursor for commandID, no harness turn started after that cursor,
+// and the worker is idle behind the holding barrier. The synced verifier
+// feeds it a synced snapshot's state; the unverified swap feeds it a
+// fresh Status from the lease's bare connection. A false result with no
+// error means defer (the worker started work, or its barrier moved); a
+// non-deferred validation error propagates, as it always has here.
+func reservedBarrierValid(operational *core.RelayOperationalState, harness core.HarnessKind, replacement core.WorkerReplacement, commandID string, readyCursor *core.RelayCursor) (bool, error) {
+	if !sessionruntime.CheckpointBarrierReadyOn(operational, commandID) || operational.CheckpointReady == nil || *operational.CheckpointReady != *readyCursor {
+		return false, nil
+	}
+	if err := validateCheckpointBarrierOn(operational, commandID, readyCursor); err != nil {
+		if CheckpointWasDeferred(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	holdingBarrier := core.NewIdleContext(harness, replacement).HoldingBarrier()
+	if !operational.IdleFor(&holdingBarrier, core.EpochMillis()).IsIdle() {
+		return false, nil
+	}
+	return true, nil
 }
 
 // The replacement worker's connection takes the lease's place, the lease goes

@@ -175,6 +175,11 @@ type ManagedSessionLease struct {
 	// (hello, Status, ReserveIdle) and no projection: it must never be
 	// synced or handed back to the actor, only replaced or dropped.
 	Unverified bool
+	// BarrierCommandID and BarrierReadyCursor name the ReserveIdle
+	// barrier an unverified lease holds, so the swap can revalidate it
+	// before stopping the worker. Zero for ordinary leases.
+	BarrierCommandID   string
+	BarrierReadyCursor core.RelayCursor
 }
 
 // ConnectionMut is the leased connection.
@@ -194,6 +199,8 @@ func (l *ManagedSessionLease) ReplaceConnection(connection *StandaloneSession) {
 	// The replacement is a full synced connection, so the lease may hand
 	// it back to the actor like any other.
 	l.Unverified = false
+	l.BarrierCommandID = ""
+	l.BarrierReadyCursor = core.RelayCursor{}
 }
 
 // Release hands the connection back to its actor. An unverified lease's

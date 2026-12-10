@@ -570,24 +570,20 @@ func (a *sessionActor) publishConnected(snapshot core.ManagedSessionSnapshot) {
 }
 
 // publishUnverifiedFailure publishes the unverified-events view. The
-// snapshot is the last published one with this connection's build and
-// Status laid over it, so the daemon can observe the worker for upgrade
-// without a synced connection.
+// snapshot is the failure's carried snapshot when it has one (the
+// connect's durable projection with its hello build and Status), else a
+// clone of the last published one, else none — never a zero-valued
+// snapshot a dashboard could accept as a real empty transcript. The
+// carried build and Status let the daemon observe the worker for
+// upgrade without a synced connection.
 func (a *sessionActor) publishUnverifiedFailure(failure *RelayEventVerificationError, err error) {
 	var published *core.ManagedSessionSnapshot
-	if snapshot := a.viewTx.Borrow().Snapshot; snapshot != nil {
+	if failure.Snapshot != nil {
+		clone := *failure.Snapshot
+		published = &clone
+	} else if snapshot := a.viewTx.Borrow().Snapshot; snapshot != nil {
 		clone := *snapshot
 		published = &clone
-	} else if failure.Operational != nil || failure.WorkerBuild != nil {
-		published = &core.ManagedSessionSnapshot{}
-	}
-	if published != nil {
-		if failure.Operational != nil {
-			published.Operational = core.NewSharedSnapshot(*failure.Operational)
-		}
-		if failure.WorkerBuild != nil {
-			published.WorkerBuild = failure.WorkerBuild
-		}
 	}
 	detail := "worker events failed verification"
 	if err != nil {
@@ -1369,13 +1365,15 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 	}
 	a.applyRecoveryUpdate()
 	a.harnessReadiness.LostContact()
-	// A verification failure on an established connection carries no Status
-	// (the connect that opened it is long past), but its hello build is
-	// still on the connection for free. The next tick reconnects through
-	// connectStandaloneInner, which carries a fresh Status on the error.
+	// A verification failure on an established connection carries no
+	// snapshot (the connect that opened it is long past), but the
+	// connection's own snapshot — durable projection, hello build, last
+	// synced Status — is still here for free. The next tick reconnects
+	// through connectStandaloneInner, which carries a fresh one.
 	verification, unverified := RelayEventVerificationFailure(err)
-	if unverified && a.connection != nil && verification.WorkerBuild == nil {
-		verification.WorkerBuild = a.connection.Client.WorkerBuild()
+	if unverified && a.connection != nil && verification.Snapshot == nil {
+		snapshot := a.connection.Snapshot()
+		verification.Snapshot = &snapshot
 	}
 	a.dropConnection()
 	a.updates.PublishCPU(id, nil)
@@ -2015,7 +2013,7 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 	a.connection = nil
 	// The reply owns the return guard too: cancellation after send but
 	// before receive cannot strand the actor.
-	if a.grantLease(command, connection, false) {
+	if a.grantLease(command, connection, false, "", core.RelayCursor{}) {
 		activated = true
 		return
 	}
@@ -2030,13 +2028,15 @@ func (a *sessionActor) handleLease(command ActorCommandLease) {
 // grantLease hands connection to a lease requester under a fresh lease id
 // and activates the lease. It reports whether the lease activated; when the
 // requester is gone the caller decides what becomes of its connection.
-func (a *sessionActor) grantLease(command ActorCommandLease, connection *StandaloneSession, unverified bool) bool {
+// barrierCommandID and barrierReadyCursor name an unverified lease's
+// ReserveIdle barrier (zero for ordinary leases).
+func (a *sessionActor) grantLease(command ActorCommandLease, connection *StandaloneSession, unverified bool, barrierCommandID string, barrierReadyCursor core.RelayCursor) bool {
 	id := a.target.SessionID
 	leaseID := a.nextLeaseID
 	if a.nextLeaseID++; a.nextLeaseID == 0 {
 		a.nextLeaseID = 1
 	}
-	lease := &ManagedSessionLease{SessionID: id, LeaseID: &leaseID, Connection: connection, Releases: command.Returns, Unverified: unverified}
+	lease := &ManagedSessionLease{SessionID: id, LeaseID: &leaseID, Connection: connection, Releases: command.Returns, Unverified: unverified, BarrierCommandID: barrierCommandID, BarrierReadyCursor: barrierReadyCursor}
 	if command.Reply.Send(async.Result[*ManagedSessionLease]{Value: lease}) {
 		a.lifecycle.ActivateLease(leaseID, command.Admission)
 		return true
@@ -2103,7 +2103,7 @@ func (a *sessionActor) leaseUnverified(command ActorCommandLease, mode LeaseMode
 			a.connection.StopObserving(a.ctx)
 			connection := a.connection
 			a.connection = nil
-			if a.grantLease(command, connection, false) {
+			if a.grantLease(command, connection, false, "", core.RelayCursor{}) {
 				return true
 			}
 			a.connection = connection
@@ -2184,7 +2184,8 @@ func (a *sessionActor) leaseUnverified(command ActorCommandLease, mode LeaseMode
 	// idleness behind the holding barrier — the same gate the synced
 	// reservation path applies. The caller's reservation timeout bounds
 	// the wait by dropping its reply, which the loop observes.
-	if err := a.waitUnverifiedBarrierReady(reqCtx, client, &status, commandID, idleContext, reply, seedDigest, seedOrdinal); err != nil {
+	readyCursor, err := a.waitUnverifiedBarrierReady(reqCtx, client, &status, commandID, idleContext, reply, seedDigest, seedOrdinal)
+	if err != nil {
 		// Dropping the connection releases the barrier.
 		client.Close()
 		if errors.Is(err, errLeaseRequesterGone) {
@@ -2210,7 +2211,7 @@ func (a *sessionActor) leaseUnverified(command ActorCommandLease, mode LeaseMode
 		lifetime:             lifetime,
 		cancelLifetime:       cancelLifetime,
 	}
-	if a.grantLease(command, connection, true) {
+	if a.grantLease(command, connection, true, commandID, readyCursor) {
 		return true
 	}
 	closeStandalone(connection)
@@ -2231,7 +2232,8 @@ var errUnverifiedNotHolding = errors.New("worker is not idle behind its barrier"
 // holding-barrier context, mirroring the synced reservation path. It
 // observes state with Status calls only — WaitForChange wakes it where
 // the protocol supports it, and a short poll covers older workers — and
-// never attaches events. On success *status holds the ready state.
+// never attaches events. On success *status holds the ready state and
+// the returned cursor is its published ready cursor.
 // seedUnverifiedWait returns the position the first barrier wait carries,
 // seeded the same way native-session readiness seeds its waits
 // (ReadinessObservation): the digest over the state exactly as the worker
@@ -2249,7 +2251,7 @@ func seedUnverifiedWait(ctx context.Context, client *RelayClient) (string, uint6
 	return position.Digest, position.Ordinal, nil
 }
 
-func (a *sessionActor) waitUnverifiedBarrierReady(waitCtx context.Context, client *RelayClient, status *core.RelayOperationalState, commandID string, idleContext core.IdleContext, reply *async.OneshotSender[async.Result[*ManagedSessionLease]], seedDigest string, seedOrdinal uint64) error {
+func (a *sessionActor) waitUnverifiedBarrierReady(waitCtx context.Context, client *RelayClient, status *core.RelayOperationalState, commandID string, idleContext core.IdleContext, reply *async.OneshotSender[async.Result[*ManagedSessionLease]], seedDigest string, seedOrdinal uint64) (core.RelayCursor, error) {
 	waitForChange := core.RelayRequestSupportedAt(core.RelayRequestWaitForChange{AfterOrdinal: 0}, client.ProtocolVersion())
 	observedOrdinal := seedOrdinal
 	digest := seedDigest
@@ -2257,20 +2259,20 @@ func (a *sessionActor) waitUnverifiedBarrierReady(waitCtx context.Context, clien
 		if CheckpointBarrierReadyOn(status, commandID) {
 			holding := idleContext.HoldingBarrier()
 			if status.IdleFor(&holding, core.EpochMillis()).IsIdle() {
-				return nil
+				return *status.CheckpointReady, nil
 			}
-			return errUnverifiedNotHolding
+			return core.RelayCursor{}, errUnverifiedNotHolding
 		}
 		if reply.IsClosed() || waitCtx.Err() != nil {
-			return errLeaseRequesterGone
+			return core.RelayCursor{}, errLeaseRequesterGone
 		}
 		if waitForChange {
 			change, err := client.WaitForChange(waitCtx, observedOrdinal, &digest)
 			if err != nil {
 				if waitCtx.Err() != nil || reply.IsClosed() {
-					return errLeaseRequesterGone
+					return core.RelayCursor{}, errLeaseRequesterGone
 				}
-				return err
+				return core.RelayCursor{}, err
 			}
 			// The worker's own digest carries the wait from here; never
 			// recompute it over a stamped Status result. A wake that
@@ -2282,23 +2284,23 @@ func (a *sessionActor) waitUnverifiedBarrierReady(waitCtx context.Context, clien
 			if queueOnlyWake {
 				select {
 				case <-waitCtx.Done():
-					return errLeaseRequesterGone
+					return core.RelayCursor{}, errLeaseRequesterGone
 				case <-time.After(25 * time.Millisecond):
 				}
 			}
 		} else {
 			select {
 			case <-waitCtx.Done():
-				return errLeaseRequesterGone
+				return core.RelayCursor{}, errLeaseRequesterGone
 			case <-time.After(25 * time.Millisecond):
 			}
 		}
 		next, err := client.Status(waitCtx)
 		if err != nil {
 			if waitCtx.Err() != nil || reply.IsClosed() {
-				return errLeaseRequesterGone
+				return core.RelayCursor{}, errLeaseRequesterGone
 			}
-			return err
+			return core.RelayCursor{}, err
 		}
 		*status = next
 		observedOrdinal = next.LatestOrdinal

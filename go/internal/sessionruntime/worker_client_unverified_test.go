@@ -176,9 +176,9 @@ func minimalConnection(client *RelayClient, state core.RelayOperationalState) *S
 
 // A verification failure on an established connection publishes the
 // unverified-events view on the first failure (no unreachable threshold),
-// carrying the hello build the connection already holds. No Status is
-// probed for: the next tick's reconnect carries a fresh one, and until
-// then the view's operational state stays unknown.
+// carrying the connection's own snapshot (hello build and last synced
+// operational state). No fresh Status is probed for: the next tick's
+// reconnect carries a fresh one.
 func TestTickFailedPublishesUnverifiedImmediately(t *testing.T) {
 	if !isolatedProjectionChild(t, "MJ_TEST_TICK_UNVERIFIED_CHILD") {
 		return
@@ -222,14 +222,15 @@ func TestTickFailedPublishesUnverifiedImmediately(t *testing.T) {
 	if view.Snapshot == nil || view.Snapshot.WorkerBuild == nil || *view.Snapshot.WorkerBuild != peerBuild {
 		t.Fatalf("view snapshot build = %+v, want the hello build", view.Snapshot)
 	}
-	if !view.Snapshot.Operational.PtrEq(core.SharedSnapshot[core.RelayOperationalState]{}) {
-		t.Fatalf("view snapshot operational = %+v, want unknown (no Status probed)", view.Snapshot.Operational.Get())
+	if got := view.Snapshot.Operational.Get(); got == nil || got.SessionID != core.LeasedRelaySession {
+		t.Fatalf("view snapshot operational = %+v, want the connection's last synced state", got)
 	}
 }
 
-// The failed connect path carries the hello build and Status it already
-// obtained onto the verification error, instead of discarding them when
-// the first sync rejects an event.
+// The failed connect path carries the snapshot it already built — the
+// stored transcript, the hello build and the Status state — onto the
+// verification error, instead of discarding them when the first sync
+// rejects an event.
 func TestConnectCarriesHelloAndStatusOnVerificationFailure(t *testing.T) {
 	if !isolatedProjectionChild(t, "MJ_TEST_CONNECT_UNVERIFIED_CHILD") {
 		return
@@ -237,10 +238,6 @@ func TestConnectCarriesHelloAndStatusOnVerificationFailure(t *testing.T) {
 	writer := store.InstallIsolatedTestWriter()
 	defer func() { _ = writer.Shutdown() }()
 	RegisterLeasedRelaySession()
-	empty := core.MaterializedSessionEmpty(core.LeasedRelaySession)
-	if err := store.SaveMaterializedSession(&empty); err != nil {
-		t.Fatal(err)
-	}
 	root := t.TempDir()
 	durable, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
 	if err != nil {
@@ -248,6 +245,26 @@ func TestConnectCarriesHelloAndStatusOnVerificationFailure(t *testing.T) {
 	}
 	oldBuild := "old-build"
 	durable.SetWorkerBuild(&oldBuild)
+	// Event 1 is good and already projected (the stored transcript); event
+	// 2 is the one the peer rewrites below, so the connect fails on it
+	// with the stored projection in hand.
+	if _, err := durable.RecordObservation(core.RelayObservationWarning{Message: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	storedState := durable.OperationalState()
+	stored := core.MaterializedSessionEmpty(core.LeasedRelaySession)
+	stored.AppliedEventOrdinal = storedState.LatestOrdinal
+	stored.AppliedEventDigest = storedState.LatestDigest
+	stored.Transcript = append(stored.Transcript, &core.TranscriptItem{
+		StableID:        "stored-1",
+		Position:        1,
+		CreatedAtMs:     1,
+		LastChangedAtMs: 1,
+		Body:            core.TranscriptBodySystem{Text: "stored transcript"},
+	})
+	if err := store.SaveMaterializedSession(&stored); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := durable.RecordObservation(core.RelayObservationWarning{Message: "quota probability 6.640116052643908e-6"}); err != nil {
 		t.Fatal(err)
 	}
@@ -307,11 +324,18 @@ func TestConnectCarriesHelloAndStatusOnVerificationFailure(t *testing.T) {
 	if !ok {
 		t.Fatalf("connect must fail verification: %v", err)
 	}
-	if failure.WorkerBuild == nil || *failure.WorkerBuild != oldBuild {
-		t.Fatalf("carried build = %+v, want the hello build", failure.WorkerBuild)
+	if failure.Snapshot == nil {
+		t.Fatal("the failure must carry the connect's snapshot, not an empty transcript")
 	}
-	if failure.Operational == nil || failure.Operational.SessionID != core.LeasedRelaySession {
-		t.Fatalf("carried operational = %+v, want the Status state", failure.Operational)
+	if failure.Snapshot.WorkerBuild == nil || *failure.Snapshot.WorkerBuild != oldBuild {
+		t.Fatalf("carried build = %+v, want the hello build", failure.Snapshot.WorkerBuild)
+	}
+	if got := failure.Snapshot.Operational.Get(); got == nil || got.SessionID != core.LeasedRelaySession {
+		t.Fatalf("carried operational = %+v, want the Status state", got)
+	}
+	transcript := failure.Snapshot.Materialized.Transcript
+	if len(transcript) != 1 || transcript[0].StableID != "stored-1" {
+		t.Fatalf("carried transcript = %+v, want the stored item", transcript)
 	}
 }
 
@@ -547,6 +571,12 @@ func TestLeaseUnverifiedReservesIdleWithoutSyncing(t *testing.T) {
 	lease := granted.Value
 	if !lease.Unverified {
 		t.Fatal("the granted lease must be marked unverified (bare connection, no projection)")
+	}
+	if lease.BarrierCommandID == "" {
+		t.Fatal("the granted lease must name its ReserveIdle barrier for the swap's revalidation")
+	}
+	if want := (core.RelayCursor{Ordinal: idleState.LatestOrdinal, Digest: idleState.LatestDigest}); lease.BarrierReadyCursor != want {
+		t.Fatalf("lease ready cursor = %+v, want the barrier's published cursor %+v", lease.BarrierReadyCursor, want)
 	}
 	if build := lease.Connection.Client.WorkerBuild(); build == nil || *build != "old-build" {
 		t.Fatalf("lease connection build = %+v, want the hello build", build)

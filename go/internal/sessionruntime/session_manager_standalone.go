@@ -343,12 +343,15 @@ func connectStandaloneInner(ctx context.Context, target *sessiontypes.RelaySessi
 	}
 	loadedOrdinal := connection.Materialized.AppliedEventOrdinal
 	if _, err := connection.SyncInPlace(ctx); err != nil {
-		// A verification failure must not throw away the hello build and
-		// Status this connect already obtained: the actor publishes them
-		// with its failure view so the daemon can replace an idle worker
-		// it cannot verify.
-		state := operational
-		return nil, withVerificationObservation(err, client.WorkerBuild(), &state)
+		// A verification failure must not throw away what this connect
+		// already obtained: the actor publishes the connection's
+		// snapshot (the durable projection it loaded, plus any pages
+		// committed before the failure; Snapshot already carries the
+		// hello build and the Status state) with its failure view, so
+		// dashboards keep the real transcript and the daemon can
+		// replace an idle worker it cannot verify.
+		snapshot := connection.Snapshot()
+		return nil, withVerificationObservation(err, &snapshot)
 	}
 	if connection.Materialized.AppliedEventOrdinal == loadedOrdinal {
 		// An already-current projection can predate title publication.

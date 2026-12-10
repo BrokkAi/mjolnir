@@ -450,14 +450,13 @@ func (r *RuntimeState) publishSession(ctx context.Context, sessionID string, vie
 		} else if snapshot := view.Snapshot; !view.Connected && snapshot != nil && view.Error != nil &&
 			view.Error.Kind == wiretypes.ViewErrorKindUnverifiedEvents && session.State.HasLiveWorker() {
 			// The worker answered but its events failed verification. The
-			// view's snapshot carries the hello build and Status from the
-			// failed connect, so the supervisor can replace the worker
-			// once it is idle. The policy stays (never deleted for this
-			// kind) and each actor retry refreshes it. A view whose
-			// snapshot carries no operational state (an established
-			// connection's first verification failure, before the next
-			// reconnect supplies a fresh Status) has unknown quiet: never
-			// send an observation for it.
+			// view's snapshot carries the hello build and an operational
+			// state (the failed connect's Status, or an established
+			// connection's last synced state), so the supervisor can
+			// replace the worker once it is idle. The policy stays
+			// (never deleted for this kind) and each actor retry
+			// refreshes it. A view carrying no snapshot has unknown
+			// quiet: never send an observation for it.
 			operationalKnown := !snapshot.Operational.PtrEq(core.SharedSnapshot[core.RelayOperationalState]{})
 			quiet := false
 			if operationalKnown {
