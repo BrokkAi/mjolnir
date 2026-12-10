@@ -34,8 +34,9 @@ import (
 //	/settings/edit => POST edit_settings [named_body_limit(MAX_SETTINGS_BODY_BYTES)]
 //	/settings/save => POST save_settings [named_body_limit(MAX_SETTINGS_BODY_BYTES)]
 //	/viewer/web-access => GET web_access [require_session]
-//	/viewer/sessions/{session_id}/terminal => POST open_session_terminal [require_session]
-//	/viewer/terminals/{terminal_id}/input => POST send_login_input [require_session]
+//	/viewer/sessions/{session_id}/terminal => POST attach_session_terminal [require_session]
+//	/viewer/sessions/{session_id}/terminal/{terminal_id}/input => POST session_terminal_input [require_session]
+//	/viewer/sessions/{session_id}/terminal/{terminal_id} => DELETE end_session_terminal [require_session]
 //	/viewer/audio/transcription-available => GET transcription_available [require_session]
 //	/viewer/audio/transcribe => POST transcribe_audio [require_session, named_body_limit(25 * 1024 * 1024)]
 //	/push/key => GET push_key
@@ -144,13 +145,14 @@ func router(state *serverState) *Router {
 		RouteLayer(requireSession)
 	// What only the person at a signed-in viewer may do: read the phone
 	// sign-in details (the viewer code and the QR login URL are credentials),
-	// dictate through the daemon's ChatGPT login, and hold a shell in a
+	// dictate through the daemon's transcription, and hold a shell in a
 	// session's working directory. The terminal `mj` reaches the first two
 	// backends on its loopback routes; an API token reaches none of them.
 	viewerOnly := NewRouter().
 		Route(get, "/viewer/web-access", webAccess).
-		Route(post, "/viewer/sessions/{session_id}/terminal", openSessionTerminal).
-		Route(post, "/viewer/terminals/{terminal_id}/input", sendLoginInput).
+		Route(post, "/viewer/sessions/{session_id}/terminal", attachSessionTerminal).
+		Route(post, "/viewer/sessions/{session_id}/terminal/{terminal_id}/input", sessionTerminalInput).
+		Route(delete, "/viewer/sessions/{session_id}/terminal/{terminal_id}", endSessionTerminal).
 		Route(get, "/viewer/audio/transcription-available", transcriptionAvailable).
 		// The same documented upload limit as the terminal's route.
 		Route(post, "/viewer/audio/transcribe", transcribeAudio, namedBodyLimit(25*1024*1024)).

@@ -534,9 +534,11 @@ A signed-in viewer is you. Besides prompts, lifecycle commands and Settings, it
 can read the Web UI's address, six-digit code and QR login URL (the desktop
 app's **Open on your phone**), and it can open a shell in a live session's
 working directory on that session's target (the desktop app's terminal). On a
-bare local or SSH target that shell runs as your account there. The daemon
-ends the shell when the viewer closes it, when the session stops, or when the
-daemon itself stops.
+bare local or SSH target that shell runs as your account there. The session's
+worker runs the shell, with the worker's own environment, and keeps the last
+megabyte of its output for a viewer that attaches later; none of it enters the
+transcript. The shell ends when a viewer ends it or the session stops, not
+when the viewer disconnects.
 
 The personal Web UI is enabled by default. `mj daemon status` prints its
 URL and a six-digit login code. The code is exchanged for a signed session

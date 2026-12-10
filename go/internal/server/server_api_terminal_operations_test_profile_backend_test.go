@@ -338,7 +338,15 @@ func (b *profileBackend) TerminalOpenLogin(request client.LoginTerminalRequest, 
 	panic("not implemented")
 }
 
-func (b *profileBackend) ViewerOpenSessionTerminal(ctx context.Context, sessionID string, cols, rows uint16, shutdown context.Context) (string, TerminalStream, error) {
+func (b *profileBackend) ViewerAttachSessionTerminal(ctx context.Context, sessionID string, attach SessionTerminalAttach, shutdown context.Context) (string, TerminalStream, error) {
+	panic("not implemented")
+}
+
+func (b *profileBackend) ViewerSessionTerminalInput(ctx context.Context, sessionID, terminalID string, input client.TerminalInput) error {
+	panic("not implemented")
+}
+
+func (b *profileBackend) ViewerEndSessionTerminal(ctx context.Context, sessionID, terminalID string) error {
 	panic("not implemented")
 }
 

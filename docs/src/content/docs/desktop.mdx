@@ -127,19 +127,26 @@ the audio goes.
 **Terminal.** `Ctrl` `` ` ``, or the terminal button in the title bar, opens a
 shell under the conversation. It starts in the session's working directory on
 the session's own target: inside the container for a container session, on the
-remote host for an SSH or EC2 session. Each session keeps its own shell, so
-switching sessions switches terminals, and hiding the drawer or opening
-Settings leaves the shells running. The trash button ends one.
+remote host for an SSH or EC2 session. On a Windows target it is PowerShell.
+Each session has one shell, so switching sessions switches terminals. The
+trash button ends it.
 
 While the terminal has the keyboard, the keys are the shell's: `Ctrl` `D`,
 `Ctrl` `B` and the rest reach it instead of the window's shortcuts. Copy and
 paste are `Ctrl` `Shift` `C` and `Ctrl` `Shift` `V` (`⌘` `C` and `⌘` `V` on
 macOS).
 
-The daemon holds the shell for this window. It ends when you quit the app, when
-the session stops, or when the daemon restarts, for example for an upgrade; the
-drawer says so and Enter starts a new one. Run anything that must outlive the
-window in `tmux` on the target, or ask the agent to.
+The shell belongs to the session, not to this window. Hide the drawer, quit
+the app, or restart the daemon, and it is still running when you come back,
+with its recent output on the screen; keys typed while the daemon is away are
+delivered when it returns. A second window on the same session shows the same
+shell. Mjolnir does not upgrade a session's worker by itself while its shell
+is open, so an upgrade does not end it either.
+
+The shell ends when you end it, and when the session stops: a suspend, a move
+to another target or account, a destroy, or a worker restart you ask for. A
+job started with `nohup` outlives the shell, as it would a closed terminal
+window, until the session stops.
 
 **Split view.** Alt-click a session, or use the split button on its row, to
 open it beside the current one. Both stay live.
@@ -202,9 +209,10 @@ you. Sessions set to **Ignore notifications** are left out of both.
 
 ## What it does not do yet
 
-- A terminal's shell does not survive a daemon restart, and there is no
-  terminal for sessions on a Windows host or target; use `!command` in the
-  composer there.
+- The terminal needs the session's worker to be from a build that has it. A
+  session started before that keeps its older worker until it is next idle;
+  the drawer says so, and the terminal works once the worker has been
+  replaced.
 - Commit and pull-request buttons are not built in. Ask the agent, or push a
   branch from the **…** menu.
 - One daemon per window: sessions from several daemons are not merged into one

@@ -56,31 +56,60 @@ type TerminalStreams interface {
 	// TerminalOpenLogin answers the terminal id and its output stream.
 	TerminalOpenLogin(request client.LoginTerminalRequest, shutdown context.Context) (string, TerminalStream, error)
 	TerminalSendLoginInput(ctx context.Context, id string, input client.TerminalInput) error
-	// ViewerOpenSessionTerminal answers the id and output stream of a shell
-	// in the session's working directory. It takes input and ends the way a
-	// login terminal does: through TerminalSendLoginInput under its id, and
-	// when its stream is closed or shutdown ends.
-	ViewerOpenSessionTerminal(ctx context.Context, sessionID string, cols, rows uint16, shutdown context.Context) (string, TerminalStream, error)
+	// ViewerAttachSessionTerminal answers the id and the output stream of
+	// the session's terminal: the shell its worker hosts, started when there
+	// is none. The worker owns the shell, so closing the stream only detaches
+	// this viewer. A viewer that was attached before names the shell and the
+	// offset it had reached, and reads on from there.
+	ViewerAttachSessionTerminal(ctx context.Context, sessionID string, attach SessionTerminalAttach, shutdown context.Context) (string, TerminalStream, error)
+	// ViewerSessionTerminalInput types into the shell or resizes it.
+	ViewerSessionTerminalInput(ctx context.Context, sessionID, terminalID string, input client.TerminalInput) error
+	// ViewerEndSessionTerminal ends the shell.
+	ViewerEndSessionTerminal(ctx context.Context, sessionID, terminalID string) error
 }
 
-// sessionTerminalRequest is the body of a session terminal's open request:
-// the size of the viewer's terminal, in character cells.
-type sessionTerminalRequest struct {
+// SessionTerminalAttach is the body of a session terminal's attach request.
+type SessionTerminalAttach struct {
+	// Cols and Rows are the viewer's terminal, in character cells: the size
+	// of a shell this request starts.
 	Cols uint16 `json:"cols"`
 	Rows uint16 `json:"rows"`
+	// TerminalID and After continue an earlier attachment: the shell, and
+	// the offset of the first output byte the viewer lacks. Both are absent
+	// from a viewer that has none.
+	TerminalID *string `json:"terminal_id"`
+	After      *uint64 `json:"after"`
 }
 
-// openSessionTerminal is `POST /api/v1/viewer/sessions/{session_id}/terminal`:
-// Path<String>, Json<sessionTerminalRequest>. Like the login terminal's, the
-// response carries the terminal id in the client.LoginTerminalIDHeader header
-// and streams client.TerminalOutput as NDJSON; closing it ends the shell.
-func openSessionTerminal(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+// SessionTerminalFrame is one NDJSON line of a session terminal's stream.
+type SessionTerminalFrame struct {
+	// Offset is the position of Data's first byte in everything the shell
+	// has printed; the viewer continues from Offset plus Data's length.
+	Offset uint64 `json:"offset"`
+	// Data is base64 of the output.
+	Data string `json:"data"`
+	// Reset: output before Offset was not kept, so the viewer clears what it
+	// shows before it writes Data.
+	Reset bool `json:"reset,omitempty"`
+	// Exited is the shell's exit status, on the last frame of a shell that
+	// ended.
+	Exited *uint32 `json:"exited,omitempty"`
+	// Gone: the shell this viewer named no longer exists (it ended, or its
+	// worker was replaced). The last frame.
+	Gone bool `json:"gone,omitempty"`
+}
+
+// attachSessionTerminal is `POST /api/v1/viewer/sessions/{session_id}/terminal`:
+// Path<String>, Json<SessionTerminalAttach>. The response carries the
+// terminal id in the client.LoginTerminalIDHeader header and streams
+// SessionTerminalFrame as NDJSON.
+func attachSessionTerminal(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	sessionID := r.PathValue("session_id")
 	if err := validatePublicID(sessionID); err != nil {
 		return nil, err
 	}
 	recordRequestSession(ctx, sessionID)
-	request, err := ExtractJSON[sessionTerminalRequest](r, false)
+	attach, err := ExtractJSON[SessionTerminalAttach](r, false)
 	if err != nil {
 		return nil, err
 	}
@@ -88,13 +117,54 @@ func openSessionTerminal(ctx context.Context, state *serverState, r *http.Reques
 	if err != nil {
 		return nil, err
 	}
-	id, stream, err := backend.ViewerOpenSessionTerminal(ctx, sessionID, request.Cols, request.Rows, state.shutdown)
+	id, stream, err := backend.ViewerAttachSessionTerminal(ctx, sessionID, attach, state.shutdown)
 	if err != nil {
 		return nil, err
 	}
 	response := ndjsonResponse(ctx, stream)
 	response.Header.Set(client.LoginTerminalIDHeader, id)
 	return response, nil
+}
+
+// sessionTerminalInput is
+// `POST /api/v1/viewer/sessions/{session_id}/terminal/{terminal_id}/input`:
+// Path<(String, String)>, Json<client.TerminalInput>.
+func sessionTerminalInput(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	sessionID, terminalID := r.PathValue("session_id"), r.PathValue("terminal_id")
+	if err := validatePublicID(sessionID); err != nil {
+		return nil, err
+	}
+	recordRequestSession(ctx, sessionID)
+	input, err := extractJSONWith(r, client.UnmarshalTerminalInputJSON)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	if err := backend.ViewerSessionTerminalInput(ctx, sessionID, terminalID, input); err != nil {
+		return nil, err
+	}
+	return StatusResponse(http.StatusNoContent), nil
+}
+
+// endSessionTerminal is
+// `DELETE /api/v1/viewer/sessions/{session_id}/terminal/{terminal_id}`.
+func endSessionTerminal(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	sessionID, terminalID := r.PathValue("session_id"), r.PathValue("terminal_id")
+	if err := validatePublicID(sessionID); err != nil {
+		return nil, err
+	}
+	recordRequestSession(ctx, sessionID)
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	if err := backend.ViewerEndSessionTerminal(ctx, sessionID, terminalID); err != nil {
+		return nil, err
+	}
+	return StatusResponse(http.StatusNoContent), nil
 }
 
 // runtimeChanges: Json<client.RuntimeChangesRequest>.

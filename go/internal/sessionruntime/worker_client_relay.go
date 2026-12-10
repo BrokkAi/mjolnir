@@ -1958,8 +1958,13 @@ func (c *RelayClient) ReserveSuspendIdle(ctx context.Context, commandID string) 
 	return 0, nil, errors.New("relay returned an unexpected suspend reservation response")
 }
 
-func (c *RelayClient) ReserveIdle(ctx context.Context, commandID string) (bool, error) {
-	payload, err := c.Call(ctx, core.RelayRequestReserveIdle{CommandID: commandID})
+func (c *RelayClient) ReserveIdle(ctx context.Context, commandID string, automaticUpgrade bool) (bool, error) {
+	payload, err := c.Call(ctx, core.RelayRequestReserveIdle{
+		CommandID: commandID,
+		// An older worker refuses a field it does not know, and hosts no
+		// session terminal for the field to protect.
+		AutomaticUpgrade: automaticUpgrade && c.protocolVersion >= core.RelaySessionTerminalProtocol,
+	})
 	if err != nil {
 		return false, err
 	}
@@ -1968,3 +1973,28 @@ func (c *RelayClient) ReserveIdle(ctx context.Context, commandID string) (bool, 
 	}
 	return false, errors.New("relay returned an unexpected idle reservation response")
 }
+
+// SessionTerminal runs one operation on the session terminal the worker
+// hosts. A read waits for output up to core.RelayChangeWaitBound, so it is
+// given that long on top of an ordinary request's time.
+func (c *RelayClient) SessionTerminal(ctx context.Context, request core.RelayRequestSessionTerminal) (core.RelayResponsePayloadSessionTerminal, error) {
+	if !core.RelayRequestSupportedAt(request, c.protocolVersion) {
+		return core.RelayResponsePayloadSessionTerminal{}, ErrSessionTerminalUnsupported
+	}
+	timeout := c.requestTimeout
+	if request.Operation == core.RelaySessionTerminalRead {
+		timeout += core.RelayChangeWaitBound
+	}
+	payload, err := c.CallWithTimeout(ctx, request, timeout)
+	if err != nil {
+		return core.RelayResponsePayloadSessionTerminal{}, err
+	}
+	if terminal, ok := payload.(core.RelayResponsePayloadSessionTerminal); ok {
+		return terminal, nil
+	}
+	return core.RelayResponsePayloadSessionTerminal{}, errors.New("relay returned an unexpected session terminal response")
+}
+
+// ErrSessionTerminalUnsupported: the session's worker was started by a build
+// that does not host a terminal.
+var ErrSessionTerminalUnsupported = errors.New("the session's worker predates the session terminal")

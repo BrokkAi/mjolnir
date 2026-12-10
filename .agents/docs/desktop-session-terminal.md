@@ -1,63 +1,59 @@
-# The desktop app's session terminal
+# The session terminal
 
 Design note for agents. The user-facing description is
-`docs/src/content/docs/desktop.mdx`.
+`docs/src/content/docs/desktop.mdx`; the plan that built it is
+`.agents/plans/worker-owned-session-terminal.md`.
 
 ## What it is
 
 A shell in a session's working directory on the session's target, shown in a
-drawer of the desktop app. The pieces, in the order a keystroke meets them:
+drawer of the desktop app. The session's worker owns the shell and the last
+megabyte of its output. The daemon only relays, so the shell outlives the
+daemon and the app, and a viewer attaches again at the offset it had reached.
 
-- `desktop/src/terminal/main.ts` is the terminal frame: xterm.js in a document
-  of its own (`desktop/terminal.html`). It is a separate document because
-  xterm.js writes inline styles; `desktop/electron/main.ts` serves that one
-  document with a looser `style-src`, and the window keeps the strict policy.
-- `desktop/src/app/TerminalDrawer.tsx` keeps one frame per session whose
-  terminal was opened, and keeps them mounted while hidden.
-- `POST /api/v1/viewer/sessions/{id}/terminal` and
-  `POST /api/v1/viewer/terminals/{terminal}/input`
-  (`go/internal/server/server_api_terminal_operations_streams.go`), cookie-only.
-- `RuntimeState.ViewerOpenSessionTerminal`
-  (`go/internal/daemon/daemon_terminal_streams.go`) runs the command on the
-  pseudo-terminal runner the login terminal already used
-  (`accounts.LoginTerminalServeChannels`).
-- `Controller.SessionTerminalProcess` and `core.LocatorTerminalCommand` build
-  that command for each target kind: `sh` locally, `<engine> exec -i -t` for a
-  container, `ssh -tt` for a host, and the two combined for a container on a
-  host.
+The pieces, from the shell outwards:
 
-The transport is the login terminal's: output is an NDJSON response body, input
-is one POST per batch. There is no WebSocket because the desktop renderer
-reaches the daemon only through Electron's `mj://app` protocol handler, which
-forwards `fetch`.
+- `go/internal/worker/session_terminal.go` (`SessionTerminals`) starts the
+  shell on a pseudo-terminal (`core.StartOnPTY`), reads it into a ring, and
+  answers the relay request. `session_terminal_unix.go` and
+  `session_terminal_windows.go` hold the shell command (a login shell;
+  PowerShell on Windows) and how it is ended. The registry is created by the
+  worker's daemon body and hangs off `RelayCell.terminals`, so it outlives
+  harness restarts.
+- `core.RelayRequestSessionTerminal` (protocol 115) carries five operations:
+  `ensure`, `read`, `write`, `resize`, `close`. A `read` waits up to
+  `core.RelayChangeWaitBound` for output and so occupies its connection.
+- `go/internal/daemon/daemon_session_terminal.go` holds two relay connections
+  per attached viewer stream: one reads, one carries input. They are
+  connections only; the next daemon opens its own.
+- Routes, cookie-only, in `go/internal/server/server_api_routes.go`:
+  `POST /api/v1/viewer/sessions/{id}/terminal` (attach; NDJSON of
+  `server.SessionTerminalFrame`), `POST .../terminal/{terminal}/input`,
+  `DELETE .../terminal/{terminal}`.
+- `desktop/src/terminal/main.ts` is the frame: xterm.js in a document of its
+  own, because xterm.js writes inline styles and the window keeps a strict
+  content policy. It reattaches by itself when its stream is cut.
+  `desktop/src/app/TerminalDrawer.tsx` keeps one frame per session.
 
-## Who owns the shell
+## Rules it relies on
 
-The daemon, for the HTTP response that carries its output. Closing the
-response, the session's target going away, or the daemon stopping ends the
-shell. Nothing is stored, and a daemon handoff does not wait for it: an open
-response does not hold upgrade admission.
-
-This was chosen over a worker-owned shell deliberately, as the smallest thing
-that works on every target with mechanisms that already existed. Its cost is
-stated in the docs: the shell does not survive a daemon restart or upgrade.
-
-## If the shell has to survive a daemon restart
-
-Then the worker must own it, as it owns the turn. That needs relay requests to
-open, write, resize, read from an offset, and close a pseudo-terminal in
-`go/internal/worker`, a new `Relay…Protocol` constant with the minimum-protocol
-cases in `go/internal/core/relay_protocol.go`, a bounded scrollback in the
-worker for a viewer that reattaches, and a decision on whether an open shell
-keeps an idle worker from being replaced. The HTTP routes and the frame would
-not change shape: the daemon would relay instead of running the process.
+- One live shell per session, decided by the worker (`ensure`), so two viewers
+  share a shell instead of racing to start two.
+- A live shell holds an admission on the relay writer
+  (`sessionTerminalAdmission`). `reserve_idle` with `automatic_upgrade` is
+  refused while one is held, and no shell is admitted under a barrier. A
+  replacement the person asked for, and a suspend, end the shell.
+- Ending a shell hangs it up, then kills what is left of the process tree
+  that was read before the hangup. A job that outlives a shell that exited by
+  itself (`nohup`) is left alone until the worker stops.
+- A worker older than protocol 115 hosts no terminal. There is no
+  daemon-owned fallback; the route answers 409 and says the worker is
+  replaced when the session is idle.
 
 ## Known limits
 
-- No terminal for a Windows host or target (`LocatorTerminalCommand` refuses
-  with what to use instead).
-- A dropped SSH connection to a container host can leave podman an exited exec
-  record, because the terminal cannot use the output drain of
-  `core.DrainedContainerExec`, which is a pipe.
-- The shell gets the target's environment, not the worker's launch
+- The shell gets the worker's environment, not the harness's session
   environment, so a profile's `environment` entries are absent from it.
+- A shell's writes are not coordinated with checkpoints, like any editor
+  outside the agent.
+- Suspend does not ask before ending a shell with a job in the foreground.

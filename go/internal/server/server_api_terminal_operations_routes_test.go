@@ -169,15 +169,24 @@ func (b *terminalRecorder) WebAccess(ctx context.Context) (client.WebViewerAcces
 	return client.WebViewerAccessReady{ViewerURL: "https://forge.example.ts.net:3765", ViewerCode: "123456", QrLoginURL: &login}, nil
 }
 
-func (b *terminalRecorder) ViewerOpenSessionTerminal(ctx context.Context, sessionID string, cols, rows uint16, shutdown context.Context) (string, TerminalStream, error) {
-	b.note("open_session_terminal(%s,%dx%d)", sessionID, cols, rows)
+func (b *terminalRecorder) ViewerAttachSessionTerminal(ctx context.Context, sessionID string, attach SessionTerminalAttach, shutdown context.Context) (string, TerminalStream, error) {
+	resumed := "new"
+	if attach.TerminalID != nil && attach.After != nil {
+		resumed = fmt.Sprintf("%s@%d", *attach.TerminalID, *attach.After)
+	}
+	b.note("attach_session_terminal(%s,%dx%d,%s)", sessionID, attach.Cols, attach.Rows, resumed)
 	stream := newScriptedStream()
 	close(stream.chunks)
 	return "abc123", stream, nil
 }
 
-func (b *terminalRecorder) TerminalSendLoginInput(ctx context.Context, id string, input client.TerminalInput) error {
-	b.note("send_terminal_input(%s,%#v)", id, input)
+func (b *terminalRecorder) ViewerSessionTerminalInput(ctx context.Context, sessionID, terminalID string, input client.TerminalInput) error {
+	b.note("session_terminal_input(%s,%s,%#v)", sessionID, terminalID, input)
+	return nil
+}
+
+func (b *terminalRecorder) ViewerEndSessionTerminal(ctx context.Context, sessionID, terminalID string) error {
+	b.note("end_session_terminal(%s,%s)", sessionID, terminalID)
 	return nil
 }
 
@@ -200,8 +209,10 @@ func TestViewerOnlyRoutesAnswerACookieAndRefuseTheAPITokenAndTheLoopbackCredenti
 		{"GET", "/viewer/web-access", "", `{"Ready":{"viewer_url":"https://forge.example.ts.net:3765","viewer_code":"123456","qr_login_url":"https://forge.example.ts.net:3765/auth/login?token=secret","fallback_reason":null,"certificate_sha256":null}}`, "web_access"},
 		{"GET", "/viewer/audio/transcription-available?preferred_profile=codex", "", "true", "transcription_available(codex)"},
 		{"POST", "/viewer/audio/transcribe?preferred_profile=codex", audio, `{"text":"heard"}`, fmt.Sprintf("transcribe_audio(codex,%d)", len(audio))},
-		{"POST", "/viewer/sessions/session-1/terminal", `{"cols":120,"rows":40}`, "", "open_session_terminal(session-1,120x40)"},
-		{"POST", "/viewer/terminals/abc123/input", `{"Resize":{"cols":100,"rows":30}}`, "", "send_terminal_input(abc123,client.TerminalInputResize{Cols:0x64, Rows:0x1e})"},
+		{"POST", "/viewer/sessions/session-1/terminal", `{"cols":120,"rows":40}`, "", "attach_session_terminal(session-1,120x40,new)"},
+		{"POST", "/viewer/sessions/session-1/terminal", `{"cols":120,"rows":40,"terminal_id":"abc123","after":4096}`, "", "attach_session_terminal(session-1,120x40,abc123@4096)"},
+		{"POST", "/viewer/sessions/session-1/terminal/abc123/input", `{"Resize":{"cols":100,"rows":30}}`, "", "session_terminal_input(session-1,abc123,client.TerminalInputResize{Cols:0x64, Rows:0x1e})"},
+		{"DELETE", "/viewer/sessions/session-1/terminal/abc123", "", "", "end_session_terminal(session-1,abc123)"},
 	} {
 		for _, refused := range []string{"Bearer test-api-token", "Bearer terminal-token"} {
 			before := recorded.calls.Len()

@@ -1090,6 +1090,8 @@ func RelayRequestMethodName(request RelayRequest) string {
 		return "read_file_attachment"
 	case RelayRequestCpuUsage:
 		return "cpu_usage"
+	case RelayRequestSessionTerminal:
+		return "session_terminal"
 	case RelayRequestCredentialState:
 		return "credential_state"
 	case RelayRequestReadCredentials:
@@ -1177,6 +1179,8 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 		return RelaySlopcopLoginProtocol
 	case RelayRequestCpuUsage:
 		return RelayCpuUsageProtocol
+	case RelayRequestSessionTerminal:
+		return RelaySessionTerminalProtocol
 	case RelayRequestDrainMailbox, RelayRequestAckMailbox:
 		return 33
 	case RelayRequestReserveIdle:
@@ -2858,6 +2862,11 @@ func (v RelayRequestAckMailbox) MarshalJSON() ([]byte, error) {
 // Uses the existing barrier journal and connection-disconnect cleanup.
 type RelayRequestReserveIdle struct {
 	CommandID string `json:"command_id"`
+	// AutomaticUpgrade: the reservation is for replacing the worker with a
+	// newer build that nobody asked for. A worker refuses it while a session
+	// terminal's shell is live. Sent, and understood, from
+	// RelaySessionTerminalProtocol on; an older worker hosts no terminal.
+	AutomaticUpgrade bool `json:"automatic_upgrade,omitempty"`
 }
 
 func (RelayRequestReserveIdle) isRelayRequest() {}
@@ -3093,6 +3102,55 @@ func (RelayRequestCpuUsage) isRelayRequest() {}
 // MarshalJSON writes the serde-tagged form of RelayRequestCpuUsage.
 func (v RelayRequestCpuUsage) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("method", "params", "cpu_usage", nil)
+}
+
+// RelaySessionTerminalOperation is what a RelayRequestSessionTerminal asks
+// of the session's terminal.
+type RelaySessionTerminalOperation string
+
+const (
+	// RelaySessionTerminalEnsure answers the session's live shell, starting
+	// one of the given size when there is none. The worker decides, so two
+	// viewers cannot start two.
+	RelaySessionTerminalEnsure RelaySessionTerminalOperation = "ensure"
+	// RelaySessionTerminalRead answers output after an offset, waiting up to
+	// RelayChangeWaitBound for some.
+	RelaySessionTerminalRead RelaySessionTerminalOperation = "read"
+	// RelaySessionTerminalWrite types Data into the shell.
+	RelaySessionTerminalWrite RelaySessionTerminalOperation = "write"
+	// RelaySessionTerminalResize tells the shell the viewer's window size.
+	RelaySessionTerminalResize RelaySessionTerminalOperation = "resize"
+	// RelaySessionTerminalClose ends the shell and forgets it.
+	RelaySessionTerminalClose RelaySessionTerminalOperation = "close"
+)
+
+// RelayRequestSessionTerminal is one operation on the session terminal: the
+// shell a person holds open in the session's working directory. The worker
+// owns the shell and the tail of its output, so both outlive the daemon; a
+// daemon only relays between a viewer and this request. Connection-only and
+// never journaled: nothing a terminal carries belongs in the transcript.
+//
+// One request type carries every operation because they share one handler
+// and one admission class. Fields an operation does not use are zero.
+type RelayRequestSessionTerminal struct {
+	Operation RelaySessionTerminalOperation `json:"operation"`
+	// TerminalID names the shell; empty for ensure.
+	TerminalID string `json:"terminal_id"`
+	// Cols and Rows are the viewer's window, for ensure and resize.
+	Cols uint16 `json:"cols"`
+	Rows uint16 `json:"rows"`
+	// After is the offset of the first output byte the reader lacks.
+	After uint64 `json:"after"`
+	// Data is base64 of the bytes a write types.
+	Data string `json:"data"`
+}
+
+func (RelayRequestSessionTerminal) isRelayRequest() {}
+
+// MarshalJSON writes the serde-tagged form of RelayRequestSessionTerminal.
+func (v RelayRequestSessionTerminal) MarshalJSON() ([]byte, error) {
+	type plain RelayRequestSessionTerminal
+	return relayAdjacentJSON("method", "params", "session_terminal", plain(v))
 }
 
 // Report non-secret metadata for this session's harness credentials.
@@ -3588,6 +3646,7 @@ var relayRequestVariants = map[string]func(json.RawMessage) (RelayRequest, error
 	"replace_project_memory_tree":     relayRequiredVariant[RelayRequestReplaceProjectMemoryTree, RelayRequest](),
 	"project_memory_transfer":         relayRequiredVariant[RelayRequestProjectMemoryTransfer, RelayRequest](),
 	"cpu_usage":                       relayRequiredVariant[RelayRequestCpuUsage, RelayRequest](),
+	"session_terminal":                relayRequiredVariant[RelayRequestSessionTerminal, RelayRequest](),
 	"credential_state":                relayRequiredVariant[RelayRequestCredentialState, RelayRequest](),
 	"read_credentials":                relayRequiredVariant[RelayRequestReadCredentials, RelayRequest](),
 	"read_retired_logins":             relayRequiredVariant[RelayRequestReadRetiredLogins, RelayRequest](),
@@ -4607,6 +4666,34 @@ func (v *RelayResponsePayloadProjectMemoryTransfer) UnmarshalJSON(data []byte) e
 
 // Fingerprint and freshness of a session's harness credentials. Neither
 // value is secret.
+// RelayResponsePayloadSessionTerminal answers every session terminal
+// operation: which shell, and for a read, output from Offset on.
+type RelayResponsePayloadSessionTerminal struct {
+	TerminalID string `json:"terminal_id"`
+	// Offset is the position of the first byte of Data in everything the
+	// shell has printed, and where the next read continues when Data is
+	// empty.
+	Offset uint64 `json:"offset"`
+	// Data is base64 of the output.
+	Data string `json:"data"`
+	// Reset: output between the reader's offset and Offset was dropped from
+	// the retained tail, so what the reader holds is no longer continuous.
+	Reset bool `json:"reset"`
+	// Exited: the shell has ended and Data is the last of its output.
+	Exited   bool   `json:"exited"`
+	ExitCode uint32 `json:"exit_code"`
+	// Failure is why the terminal could not run, when it could not.
+	Failure *string `json:"failure"`
+}
+
+func (RelayResponsePayloadSessionTerminal) isRelayResponsePayload() {}
+
+// MarshalJSON writes the serde-tagged form of RelayResponsePayloadSessionTerminal.
+func (v RelayResponsePayloadSessionTerminal) MarshalJSON() ([]byte, error) {
+	type plain RelayResponsePayloadSessionTerminal
+	return relayAdjacentJSON("type", "data", "session_terminal", plain(v))
+}
+
 type RelayResponsePayloadCpuUsage struct {
 	Usage *SessionCpuUsage `json:"usage"`
 }
@@ -5006,6 +5093,7 @@ var relayResponsePayloadVariants = map[string]func(json.RawMessage) (RelayRespon
 	"project_memory_tree_replaced":             relayVariant[RelayResponsePayloadProjectMemoryTreeReplaced, RelayResponsePayload](false),
 	"project_memory_transfer":                  relayVariant[RelayResponsePayloadProjectMemoryTransfer, RelayResponsePayload](false),
 	"cpu_usage":                                relayVariant[RelayResponsePayloadCpuUsage, RelayResponsePayload](false),
+	"session_terminal":                         relayVariant[RelayResponsePayloadSessionTerminal, RelayResponsePayload](false),
 	"credential_state":                         relayVariant[RelayResponsePayloadCredentialState, RelayResponsePayload](false),
 	"aws_credentials_scope":                    relayVariant[RelayResponsePayloadAwsCredentialsScope, RelayResponsePayload](false),
 	"credentials":                              relayVariant[RelayResponsePayloadCredentials, RelayResponsePayload](false),

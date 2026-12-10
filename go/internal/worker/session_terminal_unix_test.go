@@ -1,0 +1,213 @@
+//go:build linux || darwin
+
+package worker
+
+import (
+	"context"
+	"encoding/base64"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// terminalReader reads one viewer's copy of a session terminal's output.
+type terminalReader struct {
+	t         *testing.T
+	terminals *SessionTerminals
+	id        string
+	next      uint64
+	text      string
+	resets    int
+	exit      *uint32
+}
+
+func (r *terminalReader) serve(request core.RelayRequestSessionTerminal) core.RelayResponsePayloadSessionTerminal {
+	r.t.Helper()
+	request.TerminalID = r.id
+	answer, err := r.terminals.Serve(context.Background(), request)
+	if err != nil {
+		r.t.Fatalf("%s: %v", request.Operation, err)
+	}
+	return answer
+}
+
+func (r *terminalReader) typeIn(text string) {
+	r.t.Helper()
+	r.serve(core.RelayRequestSessionTerminal{Operation: core.RelaySessionTerminalWrite, Data: base64.StdEncoding.EncodeToString([]byte(text))})
+}
+
+// until reads on until done says the text read so far is enough, or the
+// shell exits.
+func (r *terminalReader) until(what string, done func() bool) {
+	r.t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for !done() && r.exit == nil {
+		if time.Now().After(deadline) {
+			r.t.Fatalf("timed out waiting for %s; read %d bytes ending %q", what, len(r.text), tail(r.text))
+		}
+		answer := r.serve(core.RelayRequestSessionTerminal{Operation: core.RelaySessionTerminalRead, After: r.next})
+		data, err := base64.StdEncoding.DecodeString(answer.Data)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		if answer.Reset {
+			r.resets++
+			r.text = ""
+		} else if answer.Offset != r.next {
+			r.t.Fatalf("read after %d answered offset %d without a reset", r.next, answer.Offset)
+		}
+		r.text += string(data)
+		r.next = answer.Offset + uint64(len(data))
+		if answer.Exited {
+			code := answer.ExitCode
+			r.exit = &code
+		}
+	}
+}
+
+func tail(text string) string {
+	if len(text) > 200 {
+		return text[len(text)-200:]
+	}
+	return text
+}
+
+// The session terminal with a real shell on a real pseudo-terminal: it
+// starts in the session's directory even when the name needs quoting; a
+// second viewer is given the same shell and replays what the first saw; a
+// viewer that fell behind more output than is kept is told so instead of
+// being handed a gap; and the shell's own exit status arrives with the last
+// of its output and returns the admission that kept the worker from being
+// upgraded under it.
+func TestSessionTerminalIsOneShellWhoseOutputAViewerCanRejoin(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("ENV", "")
+	directory := filepath.Join(home, "it's a dir")
+	if err := os.Mkdir(directory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var admitted, released atomic.Int32
+	terminals := NewSessionTerminals(directory, func() (func(), error) {
+		admitted.Add(1)
+		return func() { released.Add(1) }, nil
+	})
+	defer terminals.Close()
+
+	ensure := func() string {
+		t.Helper()
+		answer, err := terminals.Serve(context.Background(), core.RelayRequestSessionTerminal{Operation: core.RelaySessionTerminalEnsure, Cols: 100, Rows: 30})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return answer.TerminalID
+	}
+	first := &terminalReader{t: t, terminals: terminals, id: ensure()}
+	first.typeIn("echo \"at=$PWD term=$TERM size=$(stty size)\"\n")
+	want := "at=" + directory + " term=" + SessionTerminalType + " size=30 100"
+	first.until("the shell's first answer", func() bool { return strings.Contains(first.text, want) })
+
+	// A second viewer: the same shell, and what it printed before.
+	second := &terminalReader{t: t, terminals: terminals, id: ensure()}
+	if second.id != first.id || admitted.Load() != 1 || terminals.Live() != 1 {
+		t.Fatalf("a second viewer got shell %s beside %s (%d admitted, %d live)", second.id, first.id, admitted.Load(), terminals.Live())
+	}
+	second.until("the replay", func() bool { return strings.Contains(second.text, want) })
+	// Reading from the start of a shell that has dropped nothing is a plain
+	// read, not a reset.
+	if second.resets != 0 {
+		t.Fatalf("the replay reset %d times", second.resets)
+	}
+
+	// More output than is kept, while the second viewer reads nothing: more
+	// than a pipe buffer many times over, and the shell is never held up.
+	first.serve(core.RelayRequestSessionTerminal{Operation: core.RelaySessionTerminalResize, Cols: 120, Rows: 40})
+	first.typeIn("head -c 1500000 /dev/zero | tr '\\0' x; echo; echo \"done size=$(stty size)\"\n")
+	first.until("the flood", func() bool { return strings.Contains(first.text, "done size=40 120") })
+	before := second.resets
+	second.until("the flood, rejoined", func() bool { return strings.Contains(second.text, "done size=40 120") })
+	if second.resets != before+1 {
+		t.Fatalf("a viewer behind the kept output was reset %d times, want once", second.resets-before)
+	}
+	if len(second.text) > sessionTerminalScrollbackBytes+sessionTerminalSlackBytes {
+		t.Fatalf("the rejoining viewer was sent %d bytes, more than is kept", len(second.text))
+	}
+
+	first.typeIn("exit 7\n")
+	first.until("the exit", func() bool { return false })
+	if first.exit == nil || *first.exit != 7 {
+		t.Fatalf("exit = %v, want the shell's own 7", first.exit)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for released.Load() != 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if released.Load() != 1 || terminals.Live() != 0 {
+		t.Fatalf("after the exit: %d admissions returned, %d live", released.Load(), terminals.Live())
+	}
+	// The next viewer starts a new shell; the old one is gone.
+	if next := ensure(); next == first.id || admitted.Load() != 2 {
+		t.Fatalf("after the exit, ensure answered %s (first %s), %d admitted", next, first.id, admitted.Load())
+	}
+}
+
+// Ending the terminal ends a shell that is in the middle of something, and
+// what it left running, and waits for both: nothing of a session's terminal
+// outlives its worker.
+func TestClosingSessionTerminalsEndsTheShellAndItsJobs(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SHELL", "/bin/sh")
+	t.Setenv("ENV", "")
+	var released atomic.Int32
+	terminals := NewSessionTerminals(home, func() (func(), error) { return func() { released.Add(1) }, nil })
+	answer, err := terminals.Serve(context.Background(), core.RelayRequestSessionTerminal{Operation: core.RelaySessionTerminalEnsure, Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := &terminalReader{t: t, terminals: terminals, id: answer.TerminalID}
+	// A job that ignores the hangup, and a shell that waits on it.
+	reader.typeIn("sh -c 'trap \"\" HUP; echo job=$$; sleep 600'\n")
+	// The typed line echoes `job=$$`; only the job's own line has digits.
+	printed := regexp.MustCompile(`job=(\d+)\r?\n`)
+	reader.until("the job's pid", func() bool { return printed.MatchString(reader.text) })
+	job, err := strconv.Atoi(printed.FindStringSubmatch(reader.text)[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan struct{})
+	go func() {
+		terminals.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(60 * time.Second):
+		t.Fatal("closing the terminals did not finish")
+	}
+	if released.Load() != 1 {
+		t.Fatalf("%d admissions returned, want 1", released.Load())
+	}
+	// The job was killed before Close returned; whoever adopted it reaps it
+	// a moment later, and until then its process id still answers signal 0,
+	// which only asks whether the process exists.
+	gone := time.Now().Add(30 * time.Second)
+	for syscall.Kill(job, 0) == nil {
+		if time.Now().After(gone) {
+			t.Fatalf("job %d outlived its terminal", job)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := terminals.Serve(context.Background(), core.RelayRequestSessionTerminal{Operation: core.RelaySessionTerminalEnsure, Cols: 80, Rows: 24}); err == nil {
+		t.Fatal("a shell started after the terminals were closed")
+	}
+}
