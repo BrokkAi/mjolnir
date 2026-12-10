@@ -7,7 +7,7 @@ sourceHash: "2588d968f7a0"
 Un entorno de ejecución es una plantilla de ejecución con nombre en
 `[targets.<id>]`, y nombra la máquina en la que se ejecuta, definida en
 `[machines.<id>]`. Una sesión combina un [perfil](/es/profiles/), un destino y
-un [bundle](/es/workspaces-bundles/#bundles-define-managed-projects) configurado
+un [bundle](/es/workspaces-bundles/#los-bundles-definen-proyectos-gestionados) configurado
 o un directorio de proyecto existente. El destino decide dónde se ejecuta el
 trabajo, qué aislamiento contiene las acciones sin restricciones del agente,
 cómo se crea el espacio de trabajo y qué se elimina tras una detención
