@@ -13,11 +13,26 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // Handle processes one event and reports true once shutdown has drained
 // persistence and the host loop may stop.
 func (s *HostState) Handle(ctx context.Context, event HostEvent) bool {
+	if s.deferDuringRootCheckin(event) {
+		return false
+	}
+	var waiting []HostEvent
+	if saved, ok := event.(HostEventStateSaved); ok {
+		if open, ok := saved.Completion.(PersistenceCompletionOpen); ok {
+			if pending := s.PendingOpen[ReviewKey{SessionID: saved.SessionID, ReviewID: open.ReviewID}]; pending != nil {
+				waiting, pending.WaitingCheckins = pending.WaitingCheckins, nil
+			}
+		}
+	}
+	if s.deferDuringLandingOpen(event) {
+		return false
+	}
 	if closed, isClose := event.(HostEventChildClosed); isClose {
 		// Rust's host loop reads the close tasks beside its events and hands
 		// each to `child_closed` directly, outside `handle`.
@@ -28,7 +43,150 @@ func (s *HostState) Handle(ctx context.Context, event HostEvent) bool {
 	// Every handling path can open, close, prepare or cancel a review.
 	// Reconciling here catches all of them, including recovery settling.
 	s.SyncAllReviewOpen()
+	if e, ok := event.(HostEventStep); ok {
+		if _, delivered := e.Step.(ReviewStepPushDelivered); delivered {
+			if pending, ok := s.PendingDeliveries[e.SessionID]; ok && pending.Epoch == e.Epoch {
+				delete(s.PendingDeliveries, e.SessionID)
+				for i, next := range pending.Events {
+					if s.Handle(ctx, next) {
+						for _, rest := range pending.Events[i+1:] {
+							refuseShuttingDown(rest)
+						}
+						return true
+					}
+				}
+			}
+		}
+	}
+
+	for i, next := range waiting {
+		if s.Handle(ctx, next) {
+			for _, rest := range waiting[i+1:] {
+				refuseShuttingDown(rest)
+			}
+			return true
+		}
+	}
 	return stopped
+}
+
+// deferDuringLandingOpen waits for the durable landing decision before answering a gate.
+func (s *HostState) deferDuringLandingOpen(event HostEvent) bool {
+	var session string
+	switch e := event.(type) {
+	case HostEventRespondReviewCheckin:
+		session = e.In.SessionID
+	case HostEventRecordRootCheckin:
+		session = e.SessionID
+	case HostEventRecordSupervisorCheckin:
+		session = e.SessionID
+	default:
+		return false
+	}
+	for _, key := range sortedKeys(s.PendingOpen) {
+		if pending := s.PendingOpen[key]; key.SessionID == session && len(pending.Landed) > 0 {
+			pending.WaitingCheckins = append(pending.WaitingCheckins, event)
+			return true
+		}
+	}
+	return false
+}
+
+// deferDuringRootCheckin serializes changes to a session with the candidate
+// row being committed; a later save must never overwrite that candidate.
+func (s *HostState) deferDuringRootCheckin(event HostEvent) bool {
+	if len(s.PendingRootCheckins) == 0 && len(s.PendingDeliveries) == 0 {
+		return false
+	}
+	session := ""
+	switch e := event.(type) {
+	case HostEventRootCheckinSaved, HostEventRetain, HostEventChildClosed, HostEventCloseChild, HostEventHasOpenReview,
+		HostEventInterrupted, HostEventQuestionTarget, HostEventRestoreGroups, HostEventReviewOpenSessions, HostEventStartupRecoveryFailed:
+		return false
+	case hostEventRetainSession:
+		session = e.SessionID
+	case HostEventRespondReviewCheckin:
+		session = e.In.SessionID
+	case HostEventRecordRootCheckin:
+		session = e.SessionID
+	case HostEventRecordSupervisorCheckin:
+		session = e.SessionID
+	case HostEventView:
+		session = e.SessionID
+	case HostEventReviewOpenPublished:
+		session = e.SessionID
+	case HostEventConfirmReviewOpen:
+		session = e.SessionID
+	case HostEventStartPush:
+		session = e.SessionID
+	case HostEventOverridePush:
+		session = e.SessionID
+	case HostEventSetPushBase:
+		session = e.SessionID
+	case HostEventOperationRequest:
+		if op := s.Operations[e.Operation]; op != nil {
+			session = op.SessionID
+		}
+	case HostEventOperationFinished:
+		if op := s.Operations[e.Operation]; op != nil {
+			session = op.SessionID
+		}
+	case HostEventPrepared:
+		if p := s.Preparations[e.Request]; p != nil {
+			session = p.SessionID
+		}
+	case HostEventSessionLoaded:
+		session = e.SessionID
+	case HostEventStateSaved:
+		session = e.SessionID
+	case HostEventStep:
+		session = e.SessionID
+	case HostEventReviewerFinished:
+		session = e.SessionID
+	case HostEventReviewerOutcomeSaved:
+		session = e.SessionID
+	case HostEventChildRegistered:
+		session = e.SessionID
+	case HostEventRoleFailed:
+		session = e.SessionID
+	case HostEventRetryPushDelivery:
+		session = e.SessionID
+	case HostEventReviewerStandingUnread:
+		session = e.SessionID
+	case HostEventRetryReviewerStanding:
+		session = e.SessionID
+	case HostEventResolve:
+		session = e.SessionID
+	case HostEventChildEnded:
+		session = s.sessionForChild(e.ChildSessionID)
+	case HostEventReviewerEndNotSaved:
+		session = s.sessionForChild(e.ChildSessionID)
+	case HostEventShutdown:
+		for id := range s.PendingRootCheckins {
+			session = id
+			break
+		}
+		if session == "" {
+			for id := range s.PendingDeliveries {
+				session = id
+				break
+			}
+		}
+	}
+	if pending, saving := s.PendingDeliveries[session]; saving {
+		if step, ok := event.(HostEventStep); ok {
+			if _, delivered := step.Step.(ReviewStepPushDelivered); delivered && step.Epoch == pending.Epoch {
+				return false
+			}
+		}
+		pending.Events = append(pending.Events, event)
+		return true
+	}
+	if _, saving := s.PendingRootCheckins[session]; saving {
+		s.PendingRootCheckins[session] = append(s.PendingRootCheckins[session], event)
+		return true
+	}
+	return false
 }
 
 func (s *HostState) dispatch(ctx context.Context, event HostEvent) bool {
@@ -52,6 +210,12 @@ func (s *HostState) dispatch(ctx context.Context, event HostEvent) bool {
 		return s.handleWithoutStartupFailure(ctx, event)
 	}
 	switch event := event.(type) {
+	case HostEventRespondReviewCheckin:
+		event.Reply.Send(async.Result[store.RespondDecisionOutcome]{Err: errors.New(reason)})
+		return false
+	case HostEventRecordRootCheckin:
+		event.Reply.Send(errors.New(reason))
+		return false
 	case HostEventRecordSupervisorCheckin:
 		slog.Warn("dropping review check-in after startup failure", "session_id", event.SessionID, "reason", reason)
 		return false
@@ -87,7 +251,7 @@ func (s *HostState) dispatch(ctx context.Context, event HostEvent) bool {
 func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostEvent) bool {
 	if !s.StartupReady {
 		switch event.(type) {
-		case HostEventRecordSupervisorCheckin, HostEventStartPush, HostEventOverridePush,
+		case HostEventRespondReviewCheckin, HostEventRecordRootCheckin, HostEventRecordSupervisorCheckin, HostEventStartPush, HostEventOverridePush,
 			HostEventSetPushBase, HostEventResolve, HostEventQuestionTarget:
 			s.DeferredAdmissions = append(s.DeferredAdmissions, event)
 			return false
@@ -98,6 +262,10 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 	// once and then owns. They wait for it.
 	var waitsFor *string
 	switch event := event.(type) {
+	case HostEventRespondReviewCheckin:
+		waitsFor = &event.In.SessionID
+	case HostEventRecordRootCheckin:
+		waitsFor = &event.SessionID
 	case HostEventRecordSupervisorCheckin:
 		waitsFor = &event.SessionID
 	case HostEventStartPush:
@@ -114,11 +282,105 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 		}
 	}
 	switch event := event.(type) {
-	case HostEventRecordSupervisorCheckin:
-		if owner, held := s.ReviewState[event.SessionID]; held && owner.Part.RecordSupervisorCheckin() {
-			if err := s.Persist(event.SessionID, nil); err != nil {
-				slog.Warn("could not persist review check-in", "session_id", event.SessionID, "error", err)
+	case HostEventRespondReviewCheckin:
+		candidate, err := s.Compose(event.In.SessionID)
+		if err != nil {
+			event.Reply.Send(async.Result[store.RespondDecisionOutcome]{Err: err})
+			break
+		}
+		changed := candidate.RecordRootCheckinForDecision(event.Root, event.Round, event.In.DecisionID)
+		var state *core.TurnReviewState
+		if changed {
+			state = &candidate
+		}
+		if s.PendingRootCheckins == nil {
+			s.PendingRootCheckins = make(map[string][]HostEvent)
+		}
+		s.PendingRootCheckins[event.In.SessionID] = nil
+		if s.Persistence == nil {
+			delete(s.PendingRootCheckins, event.In.SessionID)
+			event.Reply.Send(async.Result[store.RespondDecisionOutcome]{Err: errPersistenceStopped})
+			break
+		}
+		if err := s.Persistence.Send(PersistenceRequestSaveRootCheckin{SessionID: event.In.SessionID, Root: event.Root, Round: event.Round, DecisionID: event.In.DecisionID, State: state, Changed: changed, ResponseInput: &event.In, Response: event.Reply}); err != nil {
+			delete(s.PendingRootCheckins, event.In.SessionID)
+			event.Reply.Send(async.Result[store.RespondDecisionOutcome]{Err: errPersistenceStopped})
+		}
+	case HostEventRecordRootCheckin:
+		candidate, err := s.Compose(event.SessionID)
+		if err != nil {
+			event.Reply.Send(err)
+			break
+		}
+		if !candidate.RecordRootCheckin(event.Root, event.Round) {
+			event.Reply.Send(nil)
+			break
+		}
+		if s.PendingRootCheckins == nil {
+			s.PendingRootCheckins = make(map[string][]HostEvent)
+		}
+		s.PendingRootCheckins[event.SessionID] = nil
+		if s.Persistence == nil {
+			delete(s.PendingRootCheckins, event.SessionID)
+			event.Reply.Send(errPersistenceStopped)
+			break
+		}
+		if err := s.Persistence.Send(PersistenceRequestSaveRootCheckin{SessionID: event.SessionID, Root: event.Root, Round: event.Round, State: &candidate, Reply: event.Reply}); err != nil {
+			delete(s.PendingRootCheckins, event.SessionID)
+			event.Reply.Send(errPersistenceStopped)
+		}
+	case HostEventRootCheckinSaved:
+		waiting := s.PendingRootCheckins[event.SessionID]
+		delete(s.PendingRootCheckins, event.SessionID)
+		if event.Err == nil {
+			if owner := s.ReviewState[event.SessionID]; owner != nil {
+				if event.Supervisor {
+					owner.Part.ClearSupervisorRoots(event.SupervisorRoots)
+				} else if event.Response == nil || (event.Changed && !event.Outcome.Duplicate) {
+					owner.Part.RecordRootCheckinForDecision(event.Root, event.Round, event.DecisionID)
+				}
 			}
+		} else if event.Supervisor {
+			slog.Warn("could not persist supervisor review check-in", "session_id", event.SessionID, "error", event.Err)
+		}
+		if event.Reply != nil {
+			event.Reply.Send(event.Err)
+		}
+		if event.Response != nil {
+			event.Response.Send(async.Result[store.RespondDecisionOutcome]{Value: event.Outcome, Err: event.Err})
+		}
+		for i, next := range waiting {
+			if s.Handle(ctx, next) {
+				for _, remaining := range waiting[i+1:] {
+					refuseShuttingDown(remaining)
+				}
+				return true
+			}
+		}
+	case HostEventRecordSupervisorCheckin:
+		candidate, err := s.Compose(event.SessionID)
+		if err != nil {
+			slog.Warn("could not compose supervisor check-in", "session_id", event.SessionID, "error", err)
+			break
+		}
+		probe := candidate
+		probe.ReviewChains = maps.Clone(candidate.ReviewChains)
+		roots := probe.RecordSupervisorCheckinRoots()
+		if len(roots) == 0 {
+			break
+		}
+		if s.PendingRootCheckins == nil {
+			s.PendingRootCheckins = make(map[string][]HostEvent)
+		}
+		s.PendingRootCheckins[event.SessionID] = nil
+		if s.Persistence == nil {
+			delete(s.PendingRootCheckins, event.SessionID)
+			slog.Warn("could not persist supervisor check-in", "session_id", event.SessionID, "error", errPersistenceStopped)
+			break
+		}
+		if err := s.Persistence.Send(PersistenceRequestSaveRootCheckin{SessionID: event.SessionID, SupervisorRoots: roots, Supervisor: true, State: &candidate}); err != nil {
+			delete(s.PendingRootCheckins, event.SessionID)
+			slog.Warn("could not persist supervisor check-in", "session_id", event.SessionID, "error", err)
 		}
 	case HostEventView:
 		s.view(event)
@@ -131,6 +393,12 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 		s.ConfirmReviewOpen(event.SessionID, event.Reply)
 	case HostEventRetain:
 		s.RetainSessions(event.Live)
+	case hostEventRetainSession:
+		if s.LastRetainLive != nil {
+			if _, isLive := s.LastRetainLive[event.SessionID]; !isLive {
+				s.dropRemovedSession(event.SessionID)
+			}
+		}
 	case HostEventStartPush:
 		s.BeginPush(event.SessionID, event.Scope, event.DefaultBase, event.Reply)
 	case HostEventOverridePush:
@@ -351,6 +619,10 @@ func (s *HostState) startupRecoveryFailed(reason string) {
 	s.DeferredAdmissions = nil
 	for _, deferred := range admissions {
 		switch event := deferred.(type) {
+		case HostEventRespondReviewCheckin:
+			event.Reply.Send(async.Result[store.RespondDecisionOutcome]{Err: errors.New(failure)})
+		case HostEventRecordRootCheckin:
+			event.Reply.Send(errors.New(failure))
 		case HostEventRecordSupervisorCheckin:
 			slog.Warn("dropping review check-in after startup failure", "session_id", event.SessionID, "error", reason)
 		case HostEventStartPush:
@@ -370,7 +642,7 @@ func (s *HostState) startupRecoveryFailed(reason string) {
 			}
 		case HostEventQuestionTarget:
 			event.Reply.Send(nil)
-		case HostEventView, HostEventReviewOpenPublished, HostEventConfirmReviewOpen, HostEventRetain,
+		case HostEventRootCheckinSaved, HostEventView, HostEventReviewOpenPublished, HostEventConfirmReviewOpen, HostEventRetain, hostEventRetainSession,
 			HostEventOperationRequest, HostEventOperationFinished, HostEventPrepared, HostEventSessionLoaded,
 			HostEventStateSaved, HostEventStep, HostEventCloseChild, HostEventChildEnded, HostEventReviewerFinished,
 			HostEventReviewerEndNotSaved, HostEventReviewerOutcomeSaved, HostEventChildRegistered, HostEventRoleFailed,
@@ -400,12 +672,25 @@ func (s *HostState) Step(sessionID string, epoch uint64, step ReviewStep) {
 			s.DeliveryFailed(key, step.Result.Err.Error())
 		}
 	case ReviewStepPushDelivered:
+		if step.Result.Err == nil {
+			if owner := s.ReviewState[sessionID]; owner != nil {
+				owner.Part.ReviewChains = step.State.ReviewChains
+				owner.Part.PushFindings = step.State.PushFindings
+				owner.Part.DeclinedFindings = step.State.DeclinedFindings
+				for root, delivered := range step.Chains {
+					if cur, ok := owner.Part.ReviewChains[root]; ok && cur.Round == delivered.Round {
+						cur.CheckinDecisionID = delivered.CheckinDecisionID
+						cur.CheckinTarget = delivered.CheckinTarget
+						owner.Part.ReviewChains[root] = cur
+					}
+				}
+			}
+		}
 		if step.Result.Err != nil {
 			s.DeliveryFailed(key, step.Result.Err.Error())
 			return
 		}
 		if slot, held := s.Reviews[key]; held {
-			slot.DeliveryUndo = nil
 			if failed, isFailed := step.Result.Value.(core.ReviewVerdictFailed); isFailed {
 				slot.Driver.RequestFailed(failed.Reason)
 			}
@@ -486,39 +771,97 @@ func (s *HostState) DropReviewIfOwnerGone(sessionID string, epoch uint64, otherw
 	})
 }
 
+func (s *HostState) sessionForChild(child string) string {
+	for _, key := range sortedKeys(s.Reviews) {
+		if registeredChild(&s.Reviews[key].Open, child) {
+			return key.SessionID
+		}
+	}
+	return ""
+}
+
+func (s *HostState) hasPendingSave(sessionID string) bool {
+	if _, saving := s.PendingDeliveries[sessionID]; saving {
+		return true
+	}
+	_, saving := s.PendingRootCheckins[sessionID]
+	return saving
+}
+
 // RetainSessions releases the retained last-view for every session no longer
 // in the live set, so a stopped or destroyed session's MaterializedSession
 // (its full transcript) does not linger. The in-flight review state in
 // `reviews`/`closing` is separate and keeps its own lifetime.
 func (s *HostState) RetainSessions(live map[string]struct{}) {
-	removed := map[string]struct{}{}
+	snapshot := maps.Clone(live)
+	if snapshot == nil {
+		snapshot = map[string]struct{}{}
+	}
+	s.LastRetainLive = snapshot
+	candidates := map[string]struct{}{}
 	for key := range s.Reviews {
-		if _, isLive := live[key.SessionID]; !isLive {
-			removed[key.SessionID] = struct{}{}
+		if _, isLive := snapshot[key.SessionID]; !isLive {
+			candidates[key.SessionID] = struct{}{}
 		}
 	}
-	for _, sessionID := range slices.Sorted(maps.Keys(removed)) {
+	for sessionID := range s.Sessions {
+		if _, isLive := snapshot[sessionID]; !isLive {
+			candidates[sessionID] = struct{}{}
+		}
+	}
+	for sessionID := range s.ReviewOpen {
+		if _, isLive := snapshot[sessionID]; !isLive {
+			candidates[sessionID] = struct{}{}
+		}
+	}
+	for sessionID := range s.ReviewState {
+		if _, isLive := snapshot[sessionID]; !isLive {
+			candidates[sessionID] = struct{}{}
+		}
+	}
+	for sessionID := range s.PendingRootCheckins {
+		if _, isLive := snapshot[sessionID]; !isLive {
+			candidates[sessionID] = struct{}{}
+		}
+	}
+	for sessionID := range s.PendingDeliveries {
+		if _, isLive := snapshot[sessionID]; !isLive {
+			candidates[sessionID] = struct{}{}
+		}
+	}
+	for _, sessionID := range slices.Sorted(maps.Keys(candidates)) {
+		if s.hasPendingSave(sessionID) {
+			s.deferDuringRootCheckin(hostEventRetainSession{SessionID: sessionID})
+			continue
+		}
+		s.dropRemovedSession(sessionID)
+	}
+}
+
+func (s *HostState) dropRemovedSession(sessionID string) {
+	hasReview := false
+	for key := range s.Reviews {
+		if key.SessionID == sessionID {
+			hasReview = true
+			break
+		}
+	}
+	if hasReview {
 		if err := s.Resolve(sessionID, core.ResolutionCancelled); err != nil {
 			slog.Debug("review was already committing when its session was removed", "session_id", sessionID, "error", err)
 		}
 	}
-	for sessionID := range s.Sessions {
-		if _, isLive := live[sessionID]; !isLive {
-			delete(s.Sessions, sessionID)
-		}
-	}
+	delete(s.Sessions, sessionID)
 	// A removed session's publication state is only worth keeping until its
 	// last in-flight command finishes or a caller is still waiting on it; the
 	// next retain drops it then. Dropping an entry drops any waiting oneshot
 	// cleanly when a session is removed or destroyed; only an actual
 	// publication keeps it.
-	for sessionID, sync := range s.ReviewOpen {
-		if _, isLive := live[sessionID]; !isLive && sync.InFlight == nil {
-			for _, waiter := range sync.ConfirmOpenWaiters {
-				waiter.Drop()
-			}
-			delete(s.ReviewOpen, sessionID)
+	if sync, ok := s.ReviewOpen[sessionID]; ok && sync.InFlight == nil {
+		for _, waiter := range sync.ConfirmOpenWaiters {
+			waiter.Drop()
 		}
+		delete(s.ReviewOpen, sessionID)
 	}
-	s.ReleaseIdleState(live)
+	s.releaseIdleSession(sessionID)
 }

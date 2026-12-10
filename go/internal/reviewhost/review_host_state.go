@@ -29,6 +29,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // Overlap is what owns a root another request asked for. Sealed:
@@ -171,6 +172,14 @@ func (s *HostState) HasOpenWork(sessionID string) bool {
 // cloneReviewChain is Rust's `ReviewChainState::clone`: the string pointers
 // are copied too, so nothing returned can alias the chain it came from.
 func cloneReviewChain(chain core.ReviewChainState) core.ReviewChainState {
+	if chain.CheckinDecisionID != nil {
+		id := *chain.CheckinDecisionID
+		chain.CheckinDecisionID = &id
+	}
+	if chain.CheckinTarget != nil {
+		target := *chain.CheckinTarget
+		chain.CheckinTarget = &target
+	}
 	if chain.LastCountedReviewID != nil {
 		id := *chain.LastCountedReviewID
 		chain.LastCountedReviewID = &id
@@ -367,11 +376,35 @@ func (s *HostState) CheckinRefusal(sessionID string, roots []string) error {
 	if len(blocked) == 0 {
 		return nil
 	}
-	names := make([]string, len(blocked))
-	for index, armed := range blocked {
-		names[index] = fmt.Sprintf("%s (round %d)", armed.Root, armed.Round)
+	var cards, parent, direct, legacy []string
+	for _, armed := range blocked {
+		chain := owner.Part.ReviewChains[armed.Root]
+		name := fmt.Sprintf("%s (round %d)", armed.Root, armed.Round)
+		switch {
+		case chain.CheckinDecisionID != nil:
+			cards = append(cards, fmt.Sprintf("%s (round %d, card %s)", armed.Root, armed.Round, *chain.CheckinDecisionID))
+		case chain.CheckinTarget == nil:
+			legacy = append(legacy, name)
+		case *chain.CheckinTarget == core.ReviewCheckinTargetParent:
+			parent = append(parent, name)
+		default:
+			direct = append(direct, name)
+		}
 	}
-	return StartRefusal(fmt.Sprintf("Review paused for %s; follow the check-in verdict: report to the user and end your turn (an answer to a question tool does not resume reviews), or hand back to your parent if you are a sub-agent.", strings.Join(names, ", ")))
+	var clauses []string
+	if len(cards) > 0 {
+		clauses = append(clauses, fmt.Sprintf("Review paused for %s; freeze edits to paused roots, enrich the existing check-in card with `append_decision_context`, and continue independent work while waiting for the user to answer the card.", strings.Join(cards, ", ")))
+	}
+	if len(parent) > 0 {
+		clauses = append(clauses, fmt.Sprintf("Review paused for %s; wait for or close running workers, summarize recurring findings, evidence and your recommendation, and call `handback` to check in with your parent for approval.", strings.Join(parent, ", ")))
+	}
+	if len(direct) > 0 {
+		clauses = append(clauses, fmt.Sprintf("Review paused for %s; report recurring findings, evidence and options to the user, ask for approval on how to proceed, and end your turn (an answer to a question tool does not resume reviews).", strings.Join(direct, ", ")))
+	}
+	if len(legacy) > 0 {
+		clauses = append(clauses, fmt.Sprintf("Review paused for %s; report to the user and end your turn (an answer to a question tool does not resume reviews), or hand back to your parent if you are a sub-agent with `handback`.", strings.Join(legacy, ", ")))
+	}
+	return StartRefusal(strings.Join(clauses, " "))
 }
 
 // Persist queues a save of the composed row. completion (nil for none) says
@@ -452,11 +485,16 @@ func (s *HostState) BaseGeneration(sessionID string) uint64 {
 // order.
 func (s *HostState) ReleaseIdleState(live map[string]struct{}) {
 	for sessionID := range s.ReviewState {
-		_, isLive := live[sessionID]
-		_, loading := s.Loading[sessionID]
-		if !isLive && !s.HasOpenWork(sessionID) && !loading {
-			delete(s.ReviewState, sessionID)
+		if _, isLive := live[sessionID]; !isLive {
+			s.releaseIdleSession(sessionID)
 		}
+	}
+}
+
+func (s *HostState) releaseIdleSession(sessionID string) {
+	_, loading := s.Loading[sessionID]
+	if !s.HasOpenWork(sessionID) && !loading {
+		delete(s.ReviewState, sessionID)
 	}
 }
 
@@ -732,6 +770,10 @@ func refuse(event HostEvent, reason string) {
 		event.Reply.Send(async.Result[any]{Err: StartRefusal(reason)})
 	case HostEventSetPushBase:
 		event.Reply.Send(async.Result[any]{Err: StartRefusal(reason)})
+	case HostEventRespondReviewCheckin:
+		event.Reply.Send(async.Result[store.RespondDecisionOutcome]{Err: fmt.Errorf("%s", reason)})
+	case HostEventRecordRootCheckin:
+		event.Reply.Send(fmt.Errorf("%s", reason))
 	case HostEventRecordSupervisorCheckin:
 		slog.Warn("dropping review check-in", "session_id", event.SessionID, "reason", reason)
 	default:

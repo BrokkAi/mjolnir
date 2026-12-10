@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -32,10 +33,11 @@ func TestAReviewVerdictForAParkedSubAgentStartsItAndReachesItsRelay(t *testing.T
 		round := uint32(3)
 		return core.MailboxEvent{Key: key, Source: "review", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodyReviewVerdict{ReviewID: "review-1", Repository: "/workspace/app", BaseCommit: "aaaaaaa", HeadCommit: "bbbbbbb", Tree: "ccccccc", Verdict: core.ReviewVerdictFindings{Synthesis: "a finding", Evidence: core.ReviewPassEvidence{ChainRound: &round, Checkin: &checkin}}}}
 	}
-	environment := &ControllerEnvironment{}
+	environment := &ControllerEnvironment{runtimeField: new(async.OnceLock[*RuntimeState])}
 	for _, pair := range [][2]string{{"parent-1", "push-review:parent"}, {"child-1", "push-review:child"}, {"child-no-handback", "push-review:no-handback"}} {
 		event := verdict(pair[1])
-		if err := environment.EnqueueVerdict(pair[0], &event); err != nil {
+		state := core.TurnReviewState{ReviewChains: map[string]core.ReviewChainState{"/workspace/app": {Round: 3}}}
+		if _, err := environment.DeliverVerdict(pair[0], "review-1", &state, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event}); err != nil {
 			t.Fatal(err)
 		}
 	}

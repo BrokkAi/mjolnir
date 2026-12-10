@@ -41,7 +41,16 @@ func (r *RuntimeState) RespondDecision(ctx context.Context, in store.RespondDeci
 	}
 	return apiBlocking(ctx, "respond decision", func() (store.RespondDecisionOutcome, error) {
 		defer admission.Release()
-		out, err := store.RespondDecision(in)
+		card, err := store.LoadDecisionCard(in.SessionID, in.DecisionID)
+		if err != nil {
+			return store.RespondDecisionOutcome{}, err
+		}
+		var out store.RespondDecisionOutcome
+		if card.Status == core.DecisionCardStatusOpen && card.IsReviewCheckin() {
+			out, err = r.reviewHost.RespondReviewCheckin(context.Background(), in, card.ReviewRoot, card.ReviewRound)
+		} else {
+			out, err = store.RespondDecision(in)
+		}
 		if err == nil {
 			r.publishRevision()
 		}

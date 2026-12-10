@@ -188,7 +188,7 @@ func setWith(conn *Connection, away bool, autoAfkWindow time.Duration) (bool, er
 			return false, err
 		}
 		recipients, err := valuesQueryMap(tx, `SELECT DISTINCT d.session_id FROM decision_cards d JOIN sessions s ON s.session_id=d.session_id
-            WHERE d.status='open' AND s.archived=0 AND s.state IN ('running','disconnected','provisioning','checkpointing','parked')
+            WHERE d.status='open' AND d.kind != 'review_checkin' AND s.archived=0 AND s.state IN ('running','disconnected','provisioning','checkpointing','parked')
             AND NOT EXISTS (SELECT 1 FROM subagent_sessions a WHERE a.child_session_id=s.session_id)`, nil, func(rows *sql.Rows) (string, error) {
 			var id string
 			err := rows.Scan(&id)
@@ -198,7 +198,7 @@ func setWith(conn *Connection, away bool, autoAfkWindow time.Duration) (bool, er
 			return false, err
 		}
 		for _, session := range recipients {
-			headlines, err := valuesQueryMap(tx, `SELECT headline FROM decision_cards WHERE session_id=?1 AND status='open' ORDER BY created_at_ms DESC,decision_id LIMIT 8`, []any{session}, func(rows *sql.Rows) (string, error) { var h string; err := rows.Scan(&h); return h, err })
+			headlines, err := valuesQueryMap(tx, `SELECT headline FROM decision_cards WHERE session_id=?1 AND status='open' AND kind != 'review_checkin' ORDER BY created_at_ms DESC,decision_id LIMIT 8`, []any{session}, func(rows *sql.Rows) (string, error) { var h string; err := rows.Scan(&h); return h, err })
 			if err != nil {
 				return false, err
 			}
@@ -225,7 +225,7 @@ func setWith(conn *Connection, away bool, autoAfkWindow time.Duration) (bool, er
 				notified[session] = true
 			}
 		}
-		sessions, err := valuesQueryMap(tx, `SELECT target_session_id FROM mailbox_outbox WHERE accepted_at IS NOT NULL AND failure IS NULL AND event_key = 'operator-away-cards-' || target_session_id || '-' || ?1 UNION SELECT session_id FROM decision_cards WHERE status='open' AND proposed_away_period=?1`, []any{period}, func(rows *sql.Rows) (string, error) { var id string; err := rows.Scan(&id); return id, err })
+		sessions, err := valuesQueryMap(tx, `SELECT target_session_id FROM mailbox_outbox WHERE accepted_at IS NOT NULL AND failure IS NULL AND event_key = 'operator-away-cards-' || target_session_id || '-' || ?1 UNION SELECT session_id FROM decision_cards WHERE status='open' AND kind != 'review_checkin' AND proposed_away_period=?1`, []any{period}, func(rows *sql.Rows) (string, error) { var id string; err := rows.Scan(&id); return id, err })
 		if err != nil {
 			return false, err
 		}
@@ -241,7 +241,7 @@ func setWith(conn *Connection, away bool, autoAfkWindow time.Duration) (bool, er
 			if !eligible {
 				continue
 			}
-			headlines, e := valuesQueryMap(tx, `SELECT headline FROM decision_cards WHERE session_id=?1 AND status='open' ORDER BY created_at_ms DESC,decision_id LIMIT 8`, []any{session}, func(rows *sql.Rows) (string, error) { var h string; err := rows.Scan(&h); return h, err })
+			headlines, e := valuesQueryMap(tx, `SELECT headline FROM decision_cards WHERE session_id=?1 AND status='open' AND kind != 'review_checkin' ORDER BY created_at_ms DESC,decision_id LIMIT 8`, []any{session}, func(rows *sql.Rows) (string, error) { var h string; err := rows.Scan(&h); return h, err })
 			if e != nil {
 				return false, e
 			}

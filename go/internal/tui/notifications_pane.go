@@ -617,10 +617,10 @@ func (d *DashboardState) notificationSession(id string) *core.SessionRecord {
 	return session
 }
 
-// priorityCandidates is every card the deck can show, in no particular
-// order: the visible Decision Cards, the published cards (or, with no
-// published cards, the served questions and updates), and the failed or
-// unreachable sessions that have no card of their own.
+// priorityCandidates is every card the deck can show: visible Decision Cards
+// first, then published cards (or, with no published cards, the served
+// questions and updates), and finally failed or unreachable sessions that have
+// no card of their own.
 func (d *DashboardState) priorityCandidates() []priorityCandidate {
 	var candidates []priorityCandidate
 	cards := *d.decisionCards.Get()
@@ -735,6 +735,43 @@ func (e *NotificationEntry) marker() string {
 	return "!"
 }
 
+// notificationRecency returns a notification card's newest timestamp in O(1):
+// published.Entries is ordered oldest-first, so the last entry is the latest
+// completion; with nothing stamped on the card, the session's last activity
+// stands in.
+func (d *DashboardState) notificationRecency(
+	id string,
+	session *core.SessionRecord,
+	published *wiretypes.NotificationCard,
+) uint64 {
+	var recency uint64
+	if published != nil {
+		recency = uint64(max(published.SinceMs, 0))
+		if published.Form != nil {
+			recency = max(recency, uint64(max(published.Form.RaisedAtMs, 0)))
+		}
+		if n := len(published.Entries); n > 0 {
+			recency = max(recency, uint64(max(published.Entries[n-1].CompletedAtMs, 0)))
+		}
+	}
+	if recency == 0 {
+		detail := (*d.sessionDetails.Get())[id]
+		if detail != nil && detail.lastActivityAtMs != nil && *detail.lastActivityAtMs > 0 {
+			recency = *detail.lastActivityAtMs
+		} else {
+			if session == nil {
+				session = d.state.Get().Sessions.GetShared(id)
+			}
+			if session != nil {
+				if millis, ok := sessionUpdatedAtEpochMillis(session); ok {
+					recency = millis
+				}
+			}
+		}
+	}
+	return recency
+}
+
 func (d *DashboardState) notificationEntry(
 	id string,
 	level AttentionLevel,
@@ -745,32 +782,12 @@ func (d *DashboardState) notificationEntry(
 	if session == nil || session.NotificationsIgnored {
 		return nil
 	}
-	// A card is as recent as the newest thing it carries; with none of those
-	// stamped, the session's own last activity stands in.
-	var recency uint64
-	if published != nil {
-		recency = uint64(max(published.SinceMs, 0))
-		if published.Form != nil {
-			recency = max(recency, uint64(max(published.Form.RaisedAtMs, 0)))
-		}
-		for index := range published.Entries {
-			recency = max(recency, uint64(max(published.Entries[index].CompletedAtMs, 0)))
-		}
-	}
-	if recency == 0 {
-		detail := (*d.sessionDetails.Get())[id]
-		if detail != nil && detail.lastActivityAtMs != nil && *detail.lastActivityAtMs > 0 {
-			recency = *detail.lastActivityAtMs
-		} else if millis, ok := sessionUpdatedAtEpochMillis(session); ok {
-			recency = millis
-		}
-	}
 	return &NotificationEntry{
 		sessionID: id,
 		level:     level,
 		title:     session.ListedTitle(),
 		project:   d.state.Get().ProjectIdentitySession(session).ProjectName(d.config.Get()),
-		recency:   recency,
+		recency:   d.notificationRecency(id, session, published),
 		target:    target,
 		published: published,
 	}
