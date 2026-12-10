@@ -89,7 +89,7 @@ Para um clone baseado em rede, faça commit e push do trabalho e selecione a
 branch que o contém; o padrão é a branch padrão do remoto. Para trabalhar
 diretamente no diretório selecionado, com as alterações atuais dele, desmarque
 **Criar cópia de trabalho isolada** na revisão final. Consulte
-[Destinos](/pt-br/targets/#bare-runtimes) e [Espaços de trabalho e
+[Destinos](/pt-br/targets/#ambientes-de-execução-bare) e [Espaços de trabalho e
 bundles](/pt-br/workspaces-bundles/).
 
 ## Um perfil de harness não está autenticado
@@ -224,7 +224,7 @@ teclado e o Mjolnir está interceptando a tecla:
 Um `?` simples continua abrindo a ajuda quando o foco está fora do Prompt,
 independentemente do prefixo. Consulte [Interface do
 terminal](/pt-br/terminal-surface/#prefix-key) para a tabela padrão completa e
-a [Referência de configuração](/pt-br/configuration/#keys-keys) para associar o
+a [Referência de configuração](/pt-br/configuration/#teclas-keys) para associar o
 prefixo a outra tecla.
 
 ## Uma edição em `[keys]` não teve efeito
@@ -453,7 +453,7 @@ mj destroy --session <old-id>
 
 A destruição indexa a conversa no índice de histórico antes de remover os
 recursos da sessão com falha. Consulte [O que sobrevive a uma
-falha](/pt-br/durability/#what-survives-a-failure) para as garantias
+falha](/pt-br/durability/#o-que-sobrevive-a-uma-falha) para as garantias
 relacionadas.
 
 ## Notificações e Web Push
@@ -502,7 +502,7 @@ bug deve indicar os dois.
 
 As versões até a 3.1.0 eram compiladas a partir do código-fonte original em
 Rust do Mjolnir; consulte [Migrar de uma versão em
-Rust](/pt-br/install/#moving-from-a-rust-release).
+Rust](/pt-br/install/#migrar-de-uma-versão-em-rust).
 
 ## Coletar diagnósticos úteis
 

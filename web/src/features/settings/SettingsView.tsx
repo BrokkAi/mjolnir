@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  ArrowLeft,
   CheckCircle2,
   ChevronRight,
   LoaderCircle,
@@ -22,7 +23,7 @@ import type {
   SettingsRow,
 } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
-import { useUiStore, type Theme } from '../../stores/useUiStore';
+import { useUiStore, type Route, type Theme } from '../../stores/useUiStore';
 import { GuardianStatsCard } from './GuardianStatsCard';
 import { GitIdentityCard } from './GitIdentityCard';
 import { PushBanner } from '../push/PushBanner';
@@ -105,6 +106,13 @@ function pageActions(page: SettingsPage): SettingsActionView[] {
   return (page.actions as unknown as SettingsActionView[]).filter(
     action => action && typeof action.id === 'string' && typeof action.label === 'string',
   );
+}
+
+/** The settings action that asks the machine whose page is open what it can run. */
+const MACHINE_TEST_ACTION = 'machine.test';
+
+function pageAction(page: SettingsPage, id: string): SettingsActionView | undefined {
+  return pageActions(page).find(action => action.id === id);
 }
 
 function pageAdd(page: SettingsPage): SettingsAddView | null {
@@ -256,10 +264,13 @@ function ChoiceControl({
 function AddEntryControl({
   add,
   disabled,
+  focus,
   onAdd,
 }: {
   add: SettingsAddView;
   disabled: boolean;
+  /** Whether the name field takes the keyboard: the person came here to add one. */
+  focus: boolean;
   onAdd: (name: string | undefined) => void;
 }) {
   const [name, setName] = useState('');
@@ -271,6 +282,7 @@ function AddEntryControl({
           type="text"
           aria-label={add.prompt}
           placeholder={add.prompt}
+          autoFocus={focus}
           value={name}
           disabled={disabled}
           onChange={event => setName(event.target.value)}
@@ -422,8 +434,21 @@ function ThemePreference() {
   );
 }
 
+/** What Settings calls the screen Add machine was chosen from. */
+function returnLabel(route: Route): string {
+  switch (route.name) {
+    case 'new':
+      return 'Back to New session';
+    case 'targets':
+      return 'Back to Targets';
+    default:
+      return 'Back';
+  }
+}
+
 export default function SettingsView({ path }: SettingsViewProps) {
   const navigate = useUiStore(state => state.navigate);
+  const addMachineReturn = useUiStore(state => state.addMachineReturn);
   const pushToast = useUiStore(state => state.pushToast);
   const signOut = useSessionStore(state => state.signOut);
 
@@ -449,6 +474,10 @@ export default function SettingsView({ path }: SettingsViewProps) {
   const [subagentOptions, setSubagentOptions] = useState<JsonValue>(null);
   const [reviewerOptions, setReviewerOptions] = useState<JsonValue>(null);
   const [pollGeneration, setPollGeneration] = useState(0);
+  /** The machine being asked what it can run, while the Test action is in flight. */
+  const [testing, setTesting] = useState<string | null>(null);
+  /** A machine page whose machine was just added: it is asked as soon as it shows. */
+  const pendingTestRef = useRef<string | null>(null);
 
   const pagePathRef = useRef<string>('[]');
   const draftRef = useRef<JsonValue>(null);
@@ -596,6 +625,8 @@ export default function SettingsView({ path }: SettingsViewProps) {
     const editPageKey = JSON.stringify(editPage);
     const structural = edit.kind === 'add' || edit.kind === 'remove' || edit.kind === 'action';
     if (structural) setBusy(true);
+    const testingMachine = edit.kind === 'action' && edit.id === MACHINE_TEST_ACTION ? editPage[1] ?? null : null;
+    setTesting(testingMachine);
     setError(null);
     setNotice(null);
     pollSuppressedRef.current = false;
@@ -626,6 +657,11 @@ export default function SettingsView({ path }: SettingsViewProps) {
           setFieldErrors(next);
         }
         if (!result.error && result.notice) setNotice(result.notice);
+        // A machine is only useful through what it can run, so a new one is
+        // asked at once, as the terminal asks it.
+        if (!result.error && edit.kind === 'add' && editPageKey === JSON.stringify(['machines']) && pageAction(result.page, MACHINE_TEST_ACTION)) {
+          pendingTestRef.current = JSON.stringify(result.page.path);
+        }
         if (pathKeyRef.current === editPageKey) {
           applyPage(result.page);
           if (JSON.stringify(result.page.path) !== editPageKey) navigate({ name: 'settings', path: result.page.path });
@@ -643,10 +679,20 @@ export default function SettingsView({ path }: SettingsViewProps) {
         }
       } finally {
         if (valid() && structural) setBusy(false);
+        if (testingMachine !== null) setTesting(null);
       }
     });
     return outcome;
   };
+
+  // The new machine's page has shown: ask the machine what it can run.
+  useEffect(() => {
+    const pending = pendingTestRef.current;
+    if (pending === null || busy || pageLoading || !page || JSON.stringify(page.path) !== pending || pathKey !== pending) return;
+    pendingTestRef.current = null;
+    const action = pageAction(page, MACHINE_TEST_ACTION);
+    if (action && !action.disabled_reason) void runEdit({ kind: 'action', id: MACHINE_TEST_ACTION });
+  });
 
   const discard = () => {
     ++epochRef.current;
@@ -826,6 +872,24 @@ export default function SettingsView({ path }: SettingsViewProps) {
         </p>
       )}
 
+      {testing !== null && (
+        <p role="status" className="flex items-center gap-2 text-sm text-muted">
+          <LoaderCircle className="size-4 animate-spin" aria-hidden /> Asking {testing} what it can run…
+        </p>
+      )}
+
+      {/* Back where Add machine was chosen, once nothing here is unsaved. */}
+      {addMachineReturn && !dirty && !busy && page.path[0] === 'machines' && (
+        <button
+          type="button"
+          onClick={() => navigate(addMachineReturn)}
+          className="inline-flex h-10 items-center gap-1.5 self-start rounded-lg bg-accent px-3 text-sm font-semibold text-accent-fg"
+        >
+          <ArrowLeft className="size-4" aria-hidden />
+          {returnLabel(addMachineReturn)}
+        </button>
+      )}
+
       {actions.length > 0 && (
         <div className="flex flex-wrap gap-2">
           {actions.map(action => (
@@ -879,6 +943,7 @@ export default function SettingsView({ path }: SettingsViewProps) {
           <AddEntryControl
             add={add}
             disabled={busy || pageLoading}
+            focus={addMachineReturn !== null && page.path.length === 1 && page.path[0] === 'machines'}
             onAdd={name => void runEdit({ kind: 'add', path: page.path, name })}
           />
         </section>

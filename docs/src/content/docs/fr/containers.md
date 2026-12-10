@@ -49,7 +49,7 @@ conservent le `/workspace` partagé. Les fichiers que Git ignore et tout ce qui
 se trouve hors de la copie de travail ne sont pas transférés, et une copie de
 travail sans dépôt distant réseau ne peut pas devenir un espace de travail de
 conteneur. Consultez
-[Reprendre une session locale dans un conteneur](/fr/sessions/#resume-a-local-session-into-a-container).
+[Reprendre une session locale dans un conteneur](/fr/sessions/#reprendre-une-session-locale-dans-un-conteneur).
 
 Suspendre une session écrit et vérifie d'abord une archive de récupération, puis
 supprime exactement ce conteneur. Aucun espace de travail de session modifiable
@@ -190,7 +190,7 @@ produisent une erreur de préservation avant l'arrêt du worker.
 
 Utilisez `mj upgrade-container --session <id>` pour afficher un aperçu, ajoutez
 `--acknowledge-writable-layer-loss` pour mettre la demande en file d'attente, ou
-utilisez `--cancel` pour annuler une demande en attente. L'[API HTTP](/fr/api-reference/#container-upgrades)
+utilisez `--cancel` pour annuler une demande en attente. L'[API HTTP](/fr/api-reference/#mises-à-niveau-des-conteneurs)
 expose la même sémantique d'aperçu, d'acquittement et d'annulation.
 
 ## Choisir un environnement d'exécution dans l'interface

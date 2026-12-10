@@ -670,6 +670,8 @@ func changedMetadata(previous, current *ViewerSnapshot, serverTimeMs int64) (jso
 				empty = ""
 			case "workspaces", "capacity", "launch_failures", "notices":
 				empty = []any{}
+			case "no_container_engine":
+				empty = false
 			}
 			changed.Set(key, empty)
 		}
