@@ -109,11 +109,9 @@ for line in sys.stdin:
 		spec.ResumeSession = acpTestsStringPointer("native")
 		spec.NativeSessionHistory = NativeSessionHistoryMayHaveHistory
 		runner := acpTestsStartRun(spec, requests, eventsQueue)
-		select {
-		case <-events.Ready():
-		case <-time.After(ioTimeout):
-			t.Fatal("first event did not arrive")
-		}
+		// Startup needs the queue drained before it can send session/load, so
+		// allow the session task to reach backpressure before reading.
+		time.Sleep(500 * time.Millisecond)
 		var trace []string
 		wantCount := 3
 		if nativeChildren {

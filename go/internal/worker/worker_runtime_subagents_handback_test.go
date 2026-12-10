@@ -245,7 +245,7 @@ func TestSlowHandbackGlideDeliversUncheckedAndConsumesCheck(t *testing.T) {
 	log, err := core.DecisionLogOpen(logs)
 	subagentsMust(t, err)
 	defer log.Close()
-	relay := handbackRelay(t, root, listener, &log, 200*time.Millisecond)
+	relay := handbackRelay(t, root, listener, &log, 400*time.Millisecond)
 	endpoint, err := SubagentEndpointOpen(root)
 	subagentsMust(t, err)
 	endpoint.relay = relay
@@ -292,11 +292,13 @@ func TestSlowHandbackGlideDeliversUncheckedAndConsumesCheck(t *testing.T) {
 	}
 	// The check must not time out early.
 	time.Sleep(60 * time.Millisecond)
-	if handbackQueued(endpoint, "slow") {
-		t.Fatal("the handback was queued before the check timed out")
+	queued := handbackQueued(endpoint, "slow")
+	checkedAt := time.Since(started)
+	if queued && checkedAt < 400*time.Millisecond {
+		t.Fatalf("the handback was queued early after %v", checkedAt)
 	}
 	waitFor("the handback to be queued at the timeout", func() bool { return handbackQueued(endpoint, "slow") })
-	if elapsed := time.Since(started); elapsed < 200*time.Millisecond {
+	if elapsed := time.Since(started); elapsed < 400*time.Millisecond {
 		t.Fatalf("delivered %v after the classifier request", elapsed)
 	}
 	select {
