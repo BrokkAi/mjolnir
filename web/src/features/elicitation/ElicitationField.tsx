@@ -9,6 +9,7 @@ import { Check, ChevronDown, ChevronUp, Eye, EyeOff } from 'lucide-react';
 import { useId, useState } from 'react';
 import type { ElicitationField, ElicitationOption } from '../../api/types';
 import { MarkdownContent } from '../../components/MarkdownContent';
+import { t, tc, tf } from '../../l10n';
 import {
   FREE_TEXT_CHOICE,
   listValue,
@@ -45,7 +46,7 @@ function FieldHeading({
             *
           </span>
         )}
-        {field.required && <span className="sr-only"> (required)</span>}
+        {field.required && <span className="sr-only">{t(' (required)')}</span>}
       </label>
     </div>
   );
@@ -107,7 +108,7 @@ function OptionPreview({ text }: { text: string }) {
           className="mt-1 inline-flex min-h-11 items-center gap-1 rounded px-1 text-xs font-medium text-accent hover:underline"
         >
           {expanded ? <ChevronUp className="size-3.5" aria-hidden /> : <ChevronDown className="size-3.5" aria-hidden />}
-          {expanded ? 'Collapse preview' : 'Expand preview'}
+          {expanded ? t('Collapse preview') : t('Expand preview')}
         </button>
       )}
     </div>
@@ -124,7 +125,7 @@ function OptionBody({ option }: { option: ElicitationOption }) {
         </span>
         {recommended && (
           <span className="shrink-0 rounded-full border border-accent/40 bg-accent/15 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-accent">
-            Recommended
+            {tc('decision option', 'Recommended')}
           </span>
         )}
       </span>
@@ -193,7 +194,7 @@ function TextControl({
           <button
             type="button"
             onClick={() => setRevealed(current => !current)}
-            aria-label={revealed ? 'Hide value' : 'Show value'}
+            aria-label={revealed ? t('Hide value') : t('Show value')}
             aria-pressed={revealed}
             disabled={disabled}
             className="absolute inset-y-0 right-0 inline-flex min-w-11 items-center justify-center rounded-r-lg text-muted hover:text-fg"
@@ -254,10 +255,10 @@ function NumberControl({
       {(field.minimum != null || field.maximum != null) && (
         <p className="mt-1 text-[13px] text-muted">
           {field.minimum != null && field.maximum != null
-            ? `Between ${field.minimum} and ${field.maximum}.`
+            ? tf('Between %v and %v.', field.minimum, field.maximum)
             : field.minimum != null
-              ? `At least ${field.minimum}.`
-              : `At most ${field.maximum}.`}
+              ? tf('At least %v.', field.minimum)
+              : tf('At most %v.', field.maximum ?? '')}
         </p>
       )}
       <FieldError id={`${id}-error`} message={error} />
@@ -298,7 +299,7 @@ function BooleanControl({
         />
         <OptionIndicator selected={value} multiple />
         <span className="min-w-0 flex-1 break-words text-[15px] font-medium text-fg">
-          {value ? 'Yes' : 'No'}
+          {value ? t('Yes') : t('No')}
         </span>
       </label>
       <FieldError id={`${id}-error`} message={error} />
@@ -356,16 +357,16 @@ function ChoiceControl({
             *
           </span>
         )}
-        {field.required && <span className="sr-only"> (required)</span>}
+        {field.required && <span className="sr-only">{t(' (required)')}</span>}
       </legend>
       {field.description && <FieldDescription text={field.description} />}
       {multiple && (minimum != null || maxItems != null) && (
         <p className="mt-1 text-[13px] text-muted">
           {minimum != null && maxItems != null
-            ? `Select ${minimum} to ${maxItems}.`
+            ? tf('Select %d to %d.', minimum, maxItems)
             : minimum != null
-              ? `Select at least ${minimum}.`
-              : `Select at most ${maxItems}.`}
+              ? tf('Select at least %d.', minimum)
+              : tf('Select at most %d.', maxItems ?? '')}
         </p>
       )}
       <div className="mt-2 space-y-2">
@@ -403,7 +404,7 @@ function ChoiceControl({
             />
             <OptionIndicator selected={selectedSingle === FREE_TEXT_CHOICE} multiple={false} />
             <span className="min-w-0 flex-1 break-words text-[15px] font-medium text-fg">
-              {customChoiceTitle || 'Other / Custom answer'}
+              {customChoiceTitle || t('Other / Custom answer')}
             </span>
           </label>
         )}
@@ -520,7 +521,7 @@ export function CompanionField({
       />
       <FieldError id={`${id}-error`} message={error} />
       {!error && (
-        <p className="mt-1 text-[12px] text-muted">Ctrl/Cmd+Enter submits.</p>
+        <p className="mt-1 text-[12px] text-muted">{t('Ctrl/Cmd+Enter submits.')}</p>
       )}
     </div>
   );
