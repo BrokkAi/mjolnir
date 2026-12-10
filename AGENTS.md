@@ -471,6 +471,20 @@ linters and these checks over `go/` and `go/voice-worker`, and CI fails on any
 finding, so run `golangci-lint run ./...` from `go/` before pushing. Where a
 linter is wrong about a line, mark it `//nolint:<linter> // <why>`. Prefer clear package boundaries that match the existing runtime/UI split. Name Go files with `snake_case`. Keep comments short and useful, especially around async runtime behavior, terminal ownership, or protocol edge cases. Repository-facing text, code comments, and documentation should be written in English.
 
+## Interface text
+
+Text the terminal shows a person is translated (`go/internal/l10n`; plan in
+`.agents/plans/interface-languages.md`). In a package that has been converted,
+write new interface text as `l10n.T("…")`, `l10n.F("… %s …", value)` or
+`l10n.Count(n, "%d file", "%d files", n)`, or as an `l10n.Text` field of a
+table, and translate it into every catalog in the same commit: run
+`go -C go/scripts/l10ncheck run . -update ../..`, then fill in the empty
+entries of `go/internal/l10n/catalogs/*.json` following
+`.agents/docs/translation-glossary.md`. Write a sentence as one format string,
+never as fragments joined in code, and measure a label's width instead of
+assuming the English one. Text for the agent (prompts, tool descriptions),
+logs, and anything a person types or a file stores stay English.
+
 ## Testing Guidelines
 
 Always test new code in a separate named instance using `--instance <test-name>`.

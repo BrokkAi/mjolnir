@@ -28,12 +28,12 @@
 │                │  Restart                                                                           │  ──────────────╮
 │                │  Interrupt all (parent + sub-agents)… — No turn is running here or in its sub-…    │                │
 │                │  Destroy…                                                                          │                │
-│                │Toggle whether this session raises bell, desktop, and push notifications. Its attent│  ──────────────╯
-│                │                                                                                    │  ─────── ▁   ▄ ╮
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
-│                                                                                                        ──────────────╯
+│                │Toggle whether this session raises bell, desktop, and push notifications. Its       │  ──────────────╯
+│                │attention state still renders.                                                      │  ─────── ▁   ▄ ╮
+│                │                                                                                    │                │
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
-│                                      ││ANTHROPIC                                                                     │
+│                                                                                                                      │
 │                                      ││ + refreshing…                                                                │
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
@@ -112,12 +112,12 @@ menu popup action: None
 │          │  Restart                                              │  ─────────╮
 │          │  Interrupt all (parent + sub-agents)… — No turn i…    │           │
 │          │  Destroy…                                             │  Enter on │
-╰────────  │Move the selected session, and its sub-agents, to anoth│  ─────────╯
-╭ Targets  │                                                       │  ── ▁   ▄ ╮
-│  Host /  ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ╯           │
-╰────────                                                             ─────────╯
+╰────────  │Move the selected session, and its sub-agents, to      │  ─────────╯
+╭ Targets  │another workspace, after you confirm.                  │  ── ▁   ▄ ╮
+│  Host /  │                                                       │           │
+╰────────  ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ╯  ─────────╯
 ╭ Profile                                                             ── ▁   ▄ ╮
-│ANTHROPIC                                                                     │
+│ANTHROPI                                                                      │
 │ + refreshing…                                                                │
 │OPENAI                                                                        │
 │ + 2 refreshing…                                                              │
@@ -146,12 +146,12 @@ palette popup action: None
 │             │change workspace                                                      │             │
 │             │  ACP pretty name  ─────────────────────────────────────────────────  │             │
 │             │› Change workspace ▾                                                  │             │
-│             │Move the selected session, and its sub-agents, to another workspace, a│             │
-│             │  │Default (current)                      │                           │             │
-│             ╰ ↑│Other                                  │ Esc closes ───────────────╯             │
-│                │Third                                  │                                         │
+│             │Move the selected session, and its sub-agents, to another workspace,  │             │
+│             │after you confirm.t)                      │                           │             │
+│             │  │Other                                  │                           │             │
+│             ╰ ↑│Third                                  │ Esc closes ───────────────╯             │
 │                ╰───────────────────────────────────────╯                                         │
-│                                      │╰──────────────────────────────────────────────────────────╯
+│                                                                                       ───────────╯
 │                                      │╭ No conversation open ────────────────────────────────────╮
 │                                      ││No conversation open.                                     │
 │                                      ││Press Tab for Sessions, then Enter on the one to open.    │
@@ -238,12 +238,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                │  │Workspace w5                          ││                                         │  ──────────────╮
 │                │  │Workspace w6                          ││ turn is running here or in its sub-…    │                │
 │                │  ╰───────────────────────────────────────╯                                         │                │
-│                │Move the selected session, and its sub-agents, to another workspace, after you confi│  ──────────────╯
-│                │                                                                                    │  ─────── ▁   ▄ ╮
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
-│                                                                                                        ──────────────╯
+│                │Move the selected session, and its sub-agents, to another workspace, after you      │  ──────────────╯
+│                │confirm.                                                                            │  ─────── ▁   ▄ ╮
+│                │                                                                                    │                │
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
-│                                      ││ANTHROPIC                                                                     │
+│                                                                                                                      │
 │                                      ││ + refreshing…                                                                │
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
@@ -280,12 +280,12 @@ first Escape action: None
 │                │  Restart                                                                           │  ──────────────╮
 │                │  Interrupt all (parent + sub-agents)… — No turn is running here or in its sub-…    │                │
 │                │  Destroy…                                                                          │                │
-│                │Move the selected session, and its sub-agents, to another workspace, after you confi│  ──────────────╯
-│                │                                                                                    │  ─────── ▁   ▄ ╮
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
-│                                                                                                        ──────────────╯
+│                │Move the selected session, and its sub-agents, to another workspace, after you      │  ──────────────╯
+│                │confirm.                                                                            │  ─────── ▁   ▄ ╮
+│                │                                                                                    │                │
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
-│                                      ││ANTHROPIC                                                                     │
+│                                                                                                                      │
 │                                      ││ + refreshing…                                                                │
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │

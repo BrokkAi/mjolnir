@@ -16,7 +16,6 @@ package tui
 
 import (
 	"cmp"
-	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -28,6 +27,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // PaletteEntry is one row of the palette: a command and whether it can be
@@ -204,9 +204,19 @@ func paletteSessionFacts(dashboard *DashboardState, session *core.SessionRecord)
 	}
 	top = append(top, session.LastProfile)
 	facts = append(facts, chat.RawLine(strings.Join(top, " · ")))
+	// The values start one column after the widest label, whatever the
+	// language makes that.
+	labels := []string{l10n.T("Sub-agents"), l10n.T("Disk"), l10n.T("Checkout"), l10n.T("Branch"), l10n.T("CPU"), l10n.T("Container")}
+	labelWidth := 0
+	for _, label := range labels {
+		labelWidth = max(labelWidth, chat.RawLine(label).Width()+1)
+	}
+	padded := func(label string) string {
+		return label + strings.Repeat(" ", max(labelWidth-chat.RawLine(label).Width(), 0))
+	}
 	fact := func(label, value string) chat.Line {
 		return chat.LineFrom(
-			chat.StyledSpan(fmt.Sprintf("%-11s", label), chat.Muted()),
+			chat.StyledSpan(padded(label), chat.Muted()),
 			chat.RawSpan(value),
 		)
 	}
@@ -229,10 +239,10 @@ func paletteSessionFacts(dashboard *DashboardState, session *core.SessionRecord)
 			return name + ": " + choice.Model + effort, true
 		}
 		var overrides []string
-		if text, ok := label("straightforward", policy.Straightforward); ok {
+		if text, ok := label(l10n.T("straightforward"), policy.Straightforward); ok {
 			overrides = append(overrides, text)
 		}
-		if text, ok := label("subtle", policy.Subtle); ok {
+		if text, ok := label(l10n.T("subtle"), policy.Subtle); ok {
 			overrides = append(overrides, text)
 		}
 		if len(overrides) == 0 {
@@ -241,15 +251,15 @@ func paletteSessionFacts(dashboard *DashboardState, session *core.SessionRecord)
 			delegation = "Mjolnir (" + strings.Join(overrides, "; ") + ")"
 		}
 	case core.SubagentPolicyNone:
-		delegation = "None"
+		delegation = l10n.T("None")
 	default:
-		delegation = "Native"
+		delegation = l10n.T("Native")
 	}
 	if total := dashboard.SubagentCountFor(session.ID); total > 0 {
 		// `total` counts direct children, so pair it with direct working branches.
-		delegation += fmt.Sprintf(" · %d of %d working", dashboard.verdict(session.ID).WorkingChildren, total)
+		delegation += l10n.F(" · %d of %d working", dashboard.verdict(session.ID).WorkingChildren, total)
 	}
-	facts = append(facts, fact("Sub-agents", delegation))
+	facts = append(facts, fact(l10n.T("Sub-agents"), delegation))
 
 	// A full or low filesystem the session writes to changes what every
 	// write-bearing action can do.
@@ -257,13 +267,13 @@ func paletteSessionFacts(dashboard *DashboardState, session *core.SessionRecord)
 		var condition string
 		switch filesystem.Filesystem.Condition {
 		case core.StorageConditionLow:
-			condition = "disk low"
+			condition = l10n.T("disk low")
 		case core.StorageConditionFull:
-			condition = "disk full"
+			condition = l10n.T("disk full")
 		default:
 			continue
 		}
-		facts = append(facts, fact("Disk", condition+": "+filesystem.View.Explanation(filesystem.Filesystem)))
+		facts = append(facts, fact(l10n.T("Disk"), condition+": "+filesystem.View.Explanation(filesystem.Filesystem)))
 	}
 
 	checkout, err := dashboard.state.Get().Checkout(session.ID)
@@ -271,34 +281,34 @@ func paletteSessionFacts(dashboard *DashboardState, session *core.SessionRecord)
 		checkout = session.RecordCheckout()
 	}
 	if worktree := checkout.ManagedWorktree(); worktree != nil {
-		kind := "Worktree"
+		source := l10n.F("Worktree of %s", worktree.SourceProjectDirectory)
 		if worktree.Kind == core.ManagedCheckoutKindClone {
-			kind = "Clone"
+			source = l10n.F("Clone of %s", worktree.SourceProjectDirectory)
 		}
-		facts = append(facts, fact("Checkout", kind+" of "+worktree.SourceProjectDirectory))
+		facts = append(facts, fact(l10n.T("Checkout"), source))
 		branch := worktree.Branch
 		if worktree.BaseCommit != nil {
-			branch = worktree.Branch + " from " + shortCommit(*worktree.BaseCommit)
+			branch = l10n.F("%s from %s", worktree.Branch, shortCommit(*worktree.BaseCommit))
 		}
-		facts = append(facts, fact("Branch", branch))
+		facts = append(facts, fact(l10n.T("Branch"), branch))
 	} else if directory, ok := checkout.ProjectDirectory(); ok {
-		facts = append(facts, fact("Checkout", directory+" (in place)"))
+		facts = append(facts, fact(l10n.T("Checkout"), l10n.F("%s (in place)", directory)))
 	} else if exact := session.Checkout; exact != nil {
-		facts = append(facts, fact("Checkout", exact.RepositoryID+" at "+shortCommit(exact.Commit)))
+		facts = append(facts, fact(l10n.T("Checkout"), l10n.F("%s at %s", exact.RepositoryID, shortCommit(exact.Commit))))
 		if exact.Branch != nil {
-			facts = append(facts, fact("Branch", *exact.Branch))
+			facts = append(facts, fact(l10n.T("Branch"), *exact.Branch))
 		}
 	}
 
 	cpu := cpuSummary(dashboard, session.ID)
 	cpuLine := []chat.Span{
-		chat.StyledSpan(fmt.Sprintf("%-11s", "CPU"), chat.Muted()),
+		chat.StyledSpan(padded(l10n.T("CPU")), chat.Muted()),
 		cpu.mainSpan(),
 	}
 	if cpu.detail != nil && cpu.tree {
 		facts = append(facts, chat.LineFrom(cpuLine...))
 		facts = append(facts, chat.LineFrom(
-			chat.RawSpan(strings.Repeat(" ", 11)),
+			chat.RawSpan(strings.Repeat(" ", labelWidth)),
 			chat.StyledSpan("("+*cpu.detail+")", chat.Muted()),
 		))
 	} else {
@@ -310,17 +320,17 @@ func paletteSessionFacts(dashboard *DashboardState, session *core.SessionRecord)
 
 	var container []string
 	if allocation, ok := session.ResourceAllocation.(core.SessionResourceAllocationContainer); ok {
-		container = append(container, fmt.Sprintf("%d CPUs", allocation.Cpus))
-		container = append(container, memoryGibText(allocation.MemoryBytes)+" GiB memory")
+		container = append(container, l10n.Count(allocation.Cpus, "%d CPU", "%d CPUs", allocation.Cpus))
+		container = append(container, l10n.F("%s GiB memory", memoryGibText(allocation.MemoryBytes)))
 	}
 	if len(session.AdditionalMounts) > 0 {
-		container = append(container, counted(len(session.AdditionalMounts), "mount", "mounts"))
+		container = append(container, l10n.Count(len(session.AdditionalMounts), "%d mount", "%d mounts", len(session.AdditionalMounts)))
 	}
 	if session.BuildCache != nil {
-		container = append(container, "build cache")
+		container = append(container, l10n.T("build cache"))
 	}
 	if len(container) > 0 {
-		facts = append(facts, fact("Container", strings.Join(container, " · ")))
+		facts = append(facts, fact(l10n.T("Container"), strings.Join(container, " · ")))
 	}
 	return facts
 }
@@ -344,10 +354,10 @@ func commandDescription(dashboard *DashboardState, id CommandId) string {
 	if id == CommandIdOpenSession {
 		if session, ok := dashboard.commandSessionID(); ok &&
 			(dashboard.IsNativeAgent(session) || dashboard.IsStoppedSubagent(session)) {
-			return "Show the selected agent's conversation (read-only)."
+			return l10n.T("Show the selected agent's conversation (read-only).")
 		}
 	}
-	return spec(id).description
+	return spec(id).description.T()
 }
 
 func firstReady(entries []PaletteEntry) int {
@@ -360,41 +370,41 @@ func sessionMenuLabel(dashboard *DashboardState, palette *CommandPalette, id Com
 	switch id {
 	// Opens a second choice, so it carries the menu's submenu glyph.
 	case CommandIdChangeWorkspace:
-		return "Change Workspace " + chat.ThemeGlyphs().Navigate
+		return l10n.T("Change Workspace") + " " + chat.ThemeGlyphs().Navigate
 	// One row that flips with the session's preference.
 	case CommandIdIgnoreNotifications:
 		if palette.sessionID != nil {
 			if session := dashboard.state.Get().Sessions.GetShared(*palette.sessionID); session != nil && session.NotificationsIgnored {
-				return "Stop ignoring"
+				return l10n.T("Stop ignoring")
 			}
 		}
-		return "Ignore"
+		return l10n.T("Ignore")
 	// Names the child the row's own status line names.
 	case CommandIdOpenWaitingQuestion:
 		if palette.sessionID != nil {
 			if kind, ok := dashboard.waitingChildKind(*palette.sessionID); ok && kind == core.SubagentKindReviewer {
-				return "Open reviewer question"
+				return l10n.T("Open reviewer question")
 			}
 		}
-		return "Open sub-agent question"
+		return l10n.T("Open sub-agent question")
 	case CommandIdOpenSession:
-		return "Open"
+		return l10n.T("Open")
 	case CommandIdRenameSession:
-		return "Rename…"
+		return l10n.T("Rename…")
 	case CommandIdMoveSession:
-		return "Move…"
+		return l10n.T("Move…")
 	case CommandIdSuspendSession:
-		return "Suspend…"
+		return l10n.T("Suspend…")
 	case CommandIdRestartSession:
-		return "Restart"
+		return l10n.T("Restart")
 	case CommandIdUpgradeContainer:
-		return "Upgrade container and restart…"
+		return l10n.T("Upgrade container and restart…")
 	case CommandIdInterruptAll:
-		return "Interrupt all (parent + sub-agents)…"
+		return l10n.T("Interrupt all (parent + sub-agents)…")
 	case CommandIdDestroySession:
-		return "Destroy…"
+		return l10n.T("Destroy…")
 	default:
-		return spec(id).label
+		return spec(id).label.T()
 	}
 }
 
@@ -541,7 +551,13 @@ func rank(entries []PaletteEntry, query string) []PaletteEntry {
 	var scored []scoredEntry
 	for _, entry := range entries {
 		command := spec(entry.id)
-		if score, ok := matchScore(command.label, command.description, query); ok {
+		// The documentation names commands in English, so a query finds a
+		// command by that name too, whatever language the palette shows.
+		score, ok := matchScore(command.label.T(), command.description.T(), query)
+		if english, matched := matchScore(string(command.label), string(command.description), query); matched {
+			score, ok = max(score, english), true
+		}
+		if ok {
 			scored = append(scored, scoredEntry{score: score, entry: entry})
 		}
 	}
@@ -797,7 +813,7 @@ func (d *DashboardState) handlePaletteEvent(event tea.Msg) DashboardAction {
 		}
 		entry := palette.entries[palette.selected]
 		if blocked, ok := entry.availability.(AvailabilityBlocked); ok {
-			d.notices.Set(fmt.Sprintf("%s is unavailable: %s.", spec(entry.id).label, blocked.Reason))
+			d.notices.Set(l10n.F("%s is unavailable: %s.", spec(entry.id).label.T(), blocked.Reason))
 			return DashboardActionNone{}
 		}
 		if entry.id == CommandIdChangeWorkspace {
@@ -808,7 +824,7 @@ func (d *DashboardState) handlePaletteEvent(event tea.Msg) DashboardAction {
 		}
 		if spec(entry.id).scope == ScopeSession {
 			if palette.sessionID == nil || !d.state.Get().Sessions.ContainsKey(*palette.sessionID) {
-				d.SetNotice("This session is no longer available.")
+				d.SetNotice(l10n.T("This session is no longer available."))
 				return DashboardActionNone{}
 			}
 			id := *palette.sessionID
@@ -883,11 +899,11 @@ func paletteLines(dashboard *DashboardState, palette *CommandPalette) []PaletteL
 				}
 				switch next {
 				case 0:
-					lines = append(lines, PaletteLineHeading("Content"))
+					lines = append(lines, PaletteLineHeading(l10n.T("Content")))
 				case 1:
-					lines = append(lines, PaletteLineHeading("Organize"))
+					lines = append(lines, PaletteLineHeading(l10n.T("Organize")))
 				default:
-					lines = append(lines, PaletteLineHeading("Lifecycle"))
+					lines = append(lines, PaletteLineHeading(l10n.T("Lifecycle")))
 				}
 				section = next
 			}
@@ -909,7 +925,7 @@ func paletteLines(dashboard *DashboardState, palette *CommandPalette) []PaletteL
 			if group != nil {
 				lines = append(lines, PaletteLineHeading(headingFor(dashboard, *group)))
 			} else {
-				lines = append(lines, PaletteLineHeading("Recent"))
+				lines = append(lines, PaletteLineHeading(l10n.T("Recent")))
 			}
 			previous = group
 			started = true
@@ -938,9 +954,20 @@ func renderPalette(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSta
 	}
 	// The popup grows with the complete list. The shared modal helper clamps
 	// it to the usable terminal bounds when the list cannot fit.
-	extraHeight := factsHeight + 5
+	description := l10n.T("Try a command name or a word from its description.")
+	if palette.selected >= 0 && palette.selected < len(palette.entries) {
+		description = commandDescription(dashboard, palette.entries[palette.selected].id)
+	}
+	// The description takes the rows it wraps to, because a translation is
+	// often longer than the English it stands for. Three rows hold the
+	// longest one at the palette's usual width and leave a short terminal
+	// its list.
+	const widthPercent = 72
+	describing := chat.NewParagraph(chat.RawText(description)).WithStyle(chat.Muted()).WithWrap(chat.Wrap{Trim: true})
+	descriptionHeight := min(max(describing.LineCount(max(centeredRect(widthPercent, 1, area).Dx()-2, 0)), 1), 3)
+	extraHeight := factsHeight + 4 + descriptionHeight
 	popupHeight := min(max(len(lines)+extraHeight, 5), math.MaxUint16)
-	popup := centeredModal(frame, surfaces, 72, popupHeight, area)
+	popup := centeredModal(frame, surfaces, widthPercent, popupHeight, area)
 	inner := chat.Modal().Inner(popup)
 	var rows []uv.Rectangle
 	if palette.sessionOnly {
@@ -949,14 +976,14 @@ func renderPalette(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSta
 			chat.ConstraintLength(1),
 			chat.ConstraintLength(min(factsHeight, math.MaxUint16)),
 			chat.ConstraintMin(1),
-			chat.ConstraintLength(1),
+			chat.ConstraintLength(descriptionHeight),
 			chat.ConstraintLength(1),
 		).Split(inner)
 	} else {
 		rows = chat.VerticalLayout(
 			chat.ConstraintLength(1),
 			chat.ConstraintMin(1),
-			chat.ConstraintLength(1),
+			chat.ConstraintLength(descriptionHeight),
 			chat.ConstraintLength(1),
 		).Split(inner)
 	}
@@ -977,7 +1004,7 @@ func renderPalette(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSta
 	form := &palette.form
 	form.BeginFrame()
 	form.SetBounds(popup)
-	title := chat.ThemeGlyphs().Spark + " Commands"
+	title := chat.ThemeGlyphs().Spark + " " + l10n.T("Commands")
 	if palette.sessionTitle != nil {
 		title = FitSessionName(*palette.sessionTitle, max(popup.Dx()-8, 0))
 	}
@@ -985,7 +1012,7 @@ func renderPalette(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSta
 	outer := chat.Modal().WithTitle(titleLine)
 	if !palette.sessionOnly {
 		outer = outer.WithTitle(
-			chat.StyledLine(" "+counted(len(palette.entries), "command", "commands")+" ", chat.Muted()).RightAligned(),
+			chat.StyledLine(" "+l10n.Count(len(palette.entries), "%d command", "%d commands", len(palette.entries))+" ", chat.Muted()).RightAligned(),
 		)
 	}
 	outer = outer.WithTitleBottom(chat.DialogShellHints(true))
@@ -1000,14 +1027,14 @@ func renderPalette(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSta
 		form.RenderActionsAligned(
 			frame,
 			rows[0],
-			[]chat.ButtonSpec[PaletteControl]{{ID: PaletteControlCopySessionId, Label: "Copy session ID", Enabled: enabled}},
+			[]chat.ButtonSpec[PaletteControl]{{ID: PaletteControlCopySessionId, Label: l10n.T("Copy session ID"), Enabled: enabled}},
 			chat.RowAlignRight,
 		)
 	} else {
 		chat.TextFieldRender(frame, rows[0], &palette.query, &form.Form, PaletteControlQuery)
 		if palette.query.IsEmpty() {
 			frame.RenderWidget(
-				chat.StyledLine("Search commands"+chat.ThemeGlyphs().Ellipsis, chat.Muted().Italic()),
+				chat.StyledLine(l10n.T("Search commands")+chat.ThemeGlyphs().Ellipsis, chat.Muted().Italic()),
 				rows[0],
 			)
 		}
@@ -1062,7 +1089,7 @@ func renderPalette(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSta
 			keys = truncateToCells(keys, max(width-4, 0)/2, TruncatePlain)
 			keyWidth := chat.RawLine(keys).Width()
 			labelWidth := max(width-(keyWidth+4), 0)
-			label := command.label
+			label := command.label.T()
 			if palette.sessionOnly {
 				label = sessionMenuLabel(dashboard, palette, entry.id)
 			}
@@ -1100,7 +1127,7 @@ func renderPalette(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSta
 		}
 	}
 	if len(items) == 0 {
-		frame.RenderWidget(chat.RawLine("No matching command"), listArea)
+		frame.RenderWidget(chat.RawLine(l10n.T("No matching command")), listArea)
 		form.Register(PaletteControlCommands, chat.ControlKindChoiceList{Len: 0, Selected: 0}, listArea, false)
 	} else {
 		chat.ChoiceListRenderWithRows(
@@ -1135,7 +1162,7 @@ func renderPalette(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSta
 		form.RenderActions(
 			frame,
 			rows[3],
-			[]chat.ButtonSpec[PaletteControl]{{ID: PaletteControlRun, Label: "Run", Enabled: palette.selectedReady()}},
+			[]chat.ButtonSpec[PaletteControl]{{ID: PaletteControlRun, Label: l10n.T("Run"), Enabled: palette.selectedReady()}},
 		)
 	}
 	// Drawn after every other control so the list lies over the rows below.
@@ -1149,9 +1176,5 @@ func renderPalette(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSta
 		form.EndFrame(PaletteControlQuery)
 	}
 
-	description := "Try a command name or a word from its description."
-	if palette.selected >= 0 && palette.selected < len(palette.entries) {
-		description = commandDescription(dashboard, palette.entries[palette.selected].id)
-	}
-	frame.RenderWidget(chat.NewParagraph(chat.RawText(description)).WithStyle(chat.Muted()), descriptionRow)
+	frame.RenderWidget(describing, descriptionRow)
 }

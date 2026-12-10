@@ -28,12 +28,12 @@
 │                │  Restart                                                                           │  ──────────────╮
 │                │  Interrupt all (parent + sub-agents)… — No turn is running here or in its sub-…    │                │
 │                │  Destroy…                                                                          │                │
-│                │Toggle whether this session raises bell, desktop, and push notifications. Its attent│  ──────────────╯
-│                │                                                                                    │  ─────── ▁   ▄ ╮
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
-│                                                                                                        ──────────────╯
+│                │Toggle whether this session raises bell, desktop, and push notifications. Its       │  ──────────────╯
+│                │attention state still renders.                                                      │  ─────── ▁   ▄ ╮
+│                │                                                                                    │                │
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
-│                                      ││ANTHROPIC                                                                     │
+│                                                                                                                      │
 │                                      ││ + refreshing…                                                                │
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
@@ -44,15 +44,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
-│ Create   Open   Filter: _____________││                                                                              │
+│ Create   Open                                                                                                        │
 │○ Priority                                                                                                            │
-│                                                                                                                      │
-│hel ──────────  ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
-│› · ACP pretty  │                                                                   Copy session ID  │                │
-│  Idle  podman  │  codex-1                                                                           │                │
-│  │ No message  │  Sub-agents Mjolnir                                                                │                │
-│  │             │  CPU        no CPU data yet                                                        │                │
-│                │  Container  4 CPUs · 8 GiB memory                                                  │                │
+│                ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
+│hel ──────────  │                                                                   Copy session ID  │                │
+│› · ACP pretty  │  codex-1                                                                           │                │
+│  Idle  podman  │  Sub-agents Mjolnir                                                                │                │
+│  │ No message  │  CPU        no CPU data yet                                                        │                │
+│  │             │  Container  4 CPUs · 8 GiB memory                                                  │                │
 │                │                                                                                    │                │
 │                │  Content  ───────────────────────────────────────────────────────────────────────  │                │
 │                │  Changed files — The session's target is not running.                    ctrl+b d  │                │
@@ -65,12 +64,13 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                │                                                                                    │                │
 │                │  Lifecycle  ─────────────────────────────────────────────────────────────────────  │                │
 │                │  Container settings                                                                │                │
-│                │  Move…                                                                             │  ──────────────╯
-│                │  Suspend…                                                          ctrl+b shift+x  │  ──────────────╮
-│                │  Restart                                                                           │                │
+│                │  Move…                                                                             │                │
+│                │  Suspend…                                                          ctrl+b shift+x  │  ──────────────╯
+│                │  Restart                                                                           │  ──────────────╮
 │                │  Interrupt all (parent + sub-agents)… — No turn is running here or in its sub-…    │                │
-│                │  Destroy…                                                                          │  ──────────────╯
-│                │Toggle whether this session raises bell, desktop, and push notifications. Its attent│  ─────── ▁   ▄ ╮
+│                │  Destroy…                                                                          │                │
+│                │Toggle whether this session raises bell, desktop, and push notifications. Its       │  ──────────────╯
+│                │attention state still renders.                                                      │  ─────── ▁   ▄ ╮
 │                │                                                                                    │                │
 │                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
@@ -85,15 +85,14 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
-│ Create   Open   Filter: _____________││                                                                              │
+│ Create   Open                                                                                                        │
 │○ Priority                                                                                                            │
-│                                                                                                                      │
-│hel ──────────  ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
-│› · ACP pretty  │                                                                   Copy session ID  │                │
-│  Idle  podman  │  codex-1                                                                           │                │
-│  │ No message  │  Sub-agents Native · 0 of 1 working                                                │                │
-│  │             │  CPU        2.0%+ hourly / 3.0%+ recent                                            │                │
-│                │             (tree of 2; process tree 3.0%, 1 of 2 measured)                        │                │
+│                ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
+│hel ──────────  │                                                                   Copy session ID  │                │
+│› · ACP pretty  │  codex-1                                                                           │                │
+│  Idle  podman  │  Sub-agents Native · 0 of 1 working                                                │                │
+│  │ No message  │  CPU        2.0%+ hourly / 3.0%+ recent                                            │                │
+│  │             │             (tree of 2; process tree 3.0%, 1 of 2 measured)                        │                │
 │                │                                                                                    │                │
 │                │  Content  ───────────────────────────────────────────────────────────────────────  │                │
 │                │  Changed files — The session's target is not running.                    ctrl+b d  │                │
@@ -106,12 +105,13 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                │                                                                                    │                │
 │                │  Lifecycle  ─────────────────────────────────────────────────────────────────────  │                │
 │                │  Container settings                                                                │                │
-│                │  Move…                                                                             │  ──────────────╯
-│                │  Suspend…                                                          ctrl+b shift+x  │  ──────────────╮
-│                │  Restart                                                                           │                │
+│                │  Move…                                                                             │                │
+│                │  Suspend…                                                          ctrl+b shift+x  │  ──────────────╯
+│                │  Restart                                                                           │  ──────────────╮
 │                │  Interrupt all (parent + sub-agents)… — No turn is running here or in its sub-…    │                │
-│                │  Destroy…                                                                          │  ──────────────╯
-│                │Toggle whether this session raises bell, desktop, and push notifications. Its attent│  ─────── ▁   ▄ ╮
+│                │  Destroy…                                                                          │                │
+│                │Toggle whether this session raises bell, desktop, and push notifications. Its       │  ──────────────╯
+│                │attention state still renders.                                                      │  ─────── ▁   ▄ ╮
 │                │                                                                                    │                │
 │                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
@@ -151,12 +151,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                │  Restart                                                                           │  ──────────────╮
 │                │  Interrupt all (parent + sub-agents)… — No turn is running here or in its sub-…    │                │
 │                │  Destroy…                                                                          │                │
-│                │Toggle whether this session raises bell, desktop, and push notifications. Its attent│  ──────────────╯
-│                │                                                                                    │  ─────── ▁   ▄ ╮
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
-│                                                                                                        ──────────────╯
+│                │Toggle whether this session raises bell, desktop, and push notifications. Its       │  ──────────────╯
+│                │attention state still renders.                                                      │  ─────── ▁   ▄ ╮
+│                │                                                                                    │                │
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
-│                                      ││ANTHROPIC                                                                     │
+│                                                                                                                      │
 │                                      ││ + refreshing…                                                                │
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
@@ -192,12 +192,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                │  Restart                                                                           │  ──────────────╮
 │                │  Interrupt all (parent + sub-agents)… — No turn is running here or in its sub-…    │                │
 │                │  Destroy…                                                                          │                │
-│                │Toggle whether this session raises bell, desktop, and push notifications. Its attent│  ──────────────╯
-│                │                                                                                    │  ─────── ▁   ▄ ╮
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
-│                                                                                                        ──────────────╯
+│                │Toggle whether this session raises bell, desktop, and push notifications. Its       │  ──────────────╯
+│                │attention state still renders.                                                      │  ─────── ▁   ▄ ╮
+│                │                                                                                    │                │
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
-│                                      ││ANTHROPIC                                                                     │
+│                                                                                                                      │
 │                                      ││ + refreshing…                                                                │
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
@@ -360,12 +360,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                │  Restart                                                                           │  ──────────────╮
 │                │  Interrupt all (parent + sub-agents)… — No turn is running here or in its sub-…    │                │
 │                │  Destroy…                                                                          │                │
-│                │Toggle whether this session raises bell, desktop, and push notifications. Its attent│  ──────────────╯
-│                │                                                                                    │  ─────── ▁   ▄ ╮
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
-│                                                                                                        ──────────────╯
+│                │Toggle whether this session raises bell, desktop, and push notifications. Its       │  ──────────────╯
+│                │attention state still renders.                                                      │  ─────── ▁   ▄ ╮
+│                │                                                                                    │                │
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
-│                                      ││ANTHROPIC                                                                     │
+│                                                                                                                      │
 │                                      ││ + refreshing…                                                                │
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
@@ -614,12 +614,12 @@ dismiss exact question: DismissNotification { session_id: "session-1", target: Q
 │                │  Restart                                                                           │  ──────────────╮
 │                │  Interrupt all (parent + sub-agents)…                                              │                │
 │                │  Destroy…                                                                          │                │
-│                │Toggle whether this session raises bell, desktop, and push notifications. Its attent│  ──────────────╯
-│                │                                                                                    │  ─────── ▁   ▄ ╮
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
-│                                                                                                        ──────────────╯
+│                │Toggle whether this session raises bell, desktop, and push notifications. Its       │  ──────────────╯
+│                │attention state still renders.                                                      │  ─────── ▁   ▄ ╮
+│                │                                                                                    │                │
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
-│                                      ││ANTHROPIC                                                                     │
+│                                                                                                                      │
 │                                      ││ + refreshing…                                                                │
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │
@@ -656,12 +656,12 @@ dismissal failure: Some("Could not dismiss notification: Worker disconnected")
 │                │  Restart                                                                           │  ──────────────╮
 │                │  Interrupt all (parent + sub-agents)… — No turn is running here or in its sub-…    │                │
 │                │  Destroy…                                                                          │                │
-│                │Toggle whether this session raises bell, desktop, and push notifications. Its attent│  ──────────────╯
-│                │                                                                                    │  ─────── ▁   ▄ ╮
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
-│                                                                                                        ──────────────╯
+│                │Toggle whether this session raises bell, desktop, and push notifications. Its       │  ──────────────╯
+│                │attention state still renders.                                                      │  ─────── ▁   ▄ ╮
+│                │                                                                                    │                │
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
-│                                      ││ANTHROPIC                                                                     │
+│                                                                                                                      │
 │                                      ││ + refreshing…                                                                │
 │                                      ││OPENAI                                                                        │
 │                                      ││ + 2 refreshing…                                                              │

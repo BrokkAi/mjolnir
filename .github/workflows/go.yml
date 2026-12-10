@@ -167,6 +167,11 @@ jobs:
           echo "$findings" >&2
           exit 1
         fi
+    # Every message the interface shows is in each language's catalog
+    # (go/internal/l10n/catalogs). The checker prints what is out of step and
+    # nothing when all is (run it with `-update` to rewrite the catalogs).
+    - name: translation catalogs match the source
+      run: go -C scripts/l10ncheck run . ../..
     - name: go.mod and go.sum are tidy
       run: go mod tidy -diff
 

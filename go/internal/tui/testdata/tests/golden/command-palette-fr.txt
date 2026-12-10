@@ -1,0 +1,270 @@
+=== dashboard footer (120x44) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                            ≡ ││                                                                              │
+╰──────────────────────────────────────╯│                                                                              │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
+│ Create   Open   Filter: _____________││                                                                              │
+│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│hel ──────────────────────────────────││                                                                              │
+│› · ACP pretty name                 ⋯ ││                                                                              │
+│  Idle  podman  codex-1               ││                                                                              │
+│  │ No messages yet                   ││                                                                              │
+│  │                                   ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
+│                                      ││                                                                              │
+│                                      ││                  Select a session to open its conversation.                  │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ No conversation open ────────────────────────────────────────────────────────╮
+│                                      ││No conversation open.                                                         │
+│                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + refreshing…                                                                │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b then c créer · : / ? palette
+=== palette (120x44) ===
+╭ Workspaces ──                                                                                          ──────────────╮
+│ default                                                                                                              │
+╰──────────────  ╭ × ✦ Commandes ─────────────────────────────────────────────────────── 49 commandes ╮                │
+╭ Sessions ────  │Rechercher des commandes…                                                           │                │
+│ Create   Open  │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
+│○ Priority      │› Suspendre la session…                                             ctrl+b shift+x ▐│                │
+│                │  Redémarrer l'agent                                                               ▐│                │
+│hel ──────────  │  Renommer la session                                               ctrl+b shift+t ▐│                │
+│› · ACP pretty  │  Fichiers modifiés — La cible de la session n'est pas en cours d'exécu…  ctrl+b d ▐│                │
+│  Idle  podman  │  Fermer la notification — Aucune notification active ne peut être fermée.         ▐│                │
+│  │ No message  │  Ignorer les notifications                                                        ▐│                │
+│  │             │  Interrompre le tour — Aucun tour n'est en cours.                        ctrl+b i ▐│                │
+│                │  Tout interrompre — Aucun tour n'est en cours ici ni dans ses sous-agents.        ▐│                │
+│                │  Actions de la session…                                              . / ctrl+b . ▐│                │
+│                │  Sous-agents — Cette session n'a pas de sous-agents.               ctrl+b shift+a ▐│                │
+│                │  Paramètres du conteneur                                                          ▐│                │
+│                │  Changer d'espace de travail… — Il n'y a pas d'autre espace de travail.           ▐│                │
+│                │  Déplacer la session…                                                             ▐│                │
+│                │  Copier l'ID de session                                                           ▐│                │
+│                │  Détruire la session…                                                             ▐│                │
+│                │  Volet Sessions  ──────────────────────────────────────────────────────────────── ▐│                │
+│                │  Ouvrir la session                                                          Enter ▐│                │
+│                │  Créer une session                                               n / N / ctrl+b c ▐│                │
+│                │  Tout marquer comme lu                                                   ctrl+b a ▐│                │
+│                │  Rechercher des sessions                                                        / ▐│                │
+│                │  Replier le projet                                                          Space ││                │
+│                │  Volets  ──────────────────────────────────────────────────────────────────────── ││                │
+│                │  Volet suivant                                                   Tab / ctrl+b tab ││                │
+│                │  Volet précédent                                                 ctrl+b shift+tab ││                │
+│                │  Taille du volet                                                   ctrl+b shift+z ││  ──────────────╯
+│                │  Disposition des volets                                                  ctrl+b b ││  ──────────────╮
+│                │  Paramètres  ──────────────────────────────────────────────────────────────────── ││                │
+│                │  Gérer les profils d'agent                                                        ││                │
+│                │  Gérer les machines                                                               ││  ──────────────╯
+│                │  Gérer les environnements d'exécution                                             ││  ─────── ▁   ▄ ╮
+│                │  Ouvrir les paramètres                                                   ctrl+b s ││                │
+│                │  Indicateur d'activité suivant                                                    ││  ──────────────╯
+│                │  Partout  ───────────────────────────────────────────────────────────────────────  │  ─────── ▁   ▄ ╮
+│                │Enregistrer une copie de récupération et libérer l'environnement. Reprendre cette   │                │
+│                │session plus tard.                                                                  │                │
+│                │  Exécuter                                                                          │                │
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+╰──────────────                                                                                          ──────────────╯
+Enter ouvrir ·                                                                                           tte
+=== French name (120x44) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                            ≡ ││                                                                              │
+╰──────────────────────────────────────╯│                                                                              │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
+│ Create   Open   Filter: _____________││                                                                              │
+│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│hel ──────────────────────────────────││                                                                              │
+│› · ACP pretty name                 ⋯ ││                                                                              │
+│  Idle  podman  codex-1               ││                                                                              │
+│  │ No messages yet                   ││                                                                              │
+│  │                                   ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
+│                                      ││                                                                              │
+│                                      ││                  Select a session to open its conversation.                  │
+│                                      ││                                                                              │
+│                                                                                                                      │
+│                                                                                                                      │
+│                ╭ × ✦ Commandes ───────────────────────────────────────────────────────── 1 commande ╮                │
+│                │suspendre                                                                           │                │
+│                │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
+│                │› Suspendre la session…                                             ctrl+b shift+x  │                │
+│                │Enregistrer une copie de récupération et libérer l'environnement. Reprendre cette   │                │
+│                │session plus tard.                                                                  │                │
+│                │  Exécuter                                                                          │                │
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                      ││                                                                              │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ No conversation open ────────────────────────────────────────────────────────╮
+│                                      ││No conversation open.                                                         │
+│                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + refreshing…                                                                │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b then c créer · : / ? palette
+=== English name (120x44) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                            ≡ ││                                                                              │
+╰──────────────────────────────────────╯│                                                                              │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
+│ Create   Open   Filter: _____________││                                                                              │
+│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│hel ──────────────────────────────────││                                                                              │
+│› · ACP pretty name                 ⋯ ││                                                                              │
+│  Idle  podman  codex-1               ││                                                                              │
+│  │ No messages yet                   ││                                                                              │
+│  │                                   ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
+│                                      ││                                                                              │
+│                                      ││                  Select a session to open its conversation.                  │
+│                                                                                                                      │
+│                                                                                                                      │
+│                ╭ × ✦ Commandes ──────────────────────────────────────────────────────── 2 commandes ╮                │
+│                │suspend                                                                             │                │
+│                │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
+│                │› Suspendre la session…                                             ctrl+b shift+x  │                │
+│                │  Partout  ───────────────────────────────────────────────────────────────────────  │                │
+│                │  Supprimer l'espace de travail…                                    ctrl+b shift+d  │                │
+│                │Enregistrer une copie de récupération et libérer l'environnement. Reprendre cette   │                │
+│                │session plus tard.                                                                  │                │
+│                │  Exécuter                                                                          │                │
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ No conversation open ────────────────────────────────────────────────────────╮
+│                                      ││No conversation open.                                                         │
+│                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + refreshing…                                                                │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b then c créer · : / ? palette
+=== word of a French description (120x44) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                            ≡ ││                                                                              │
+╰──────────────────────────────────────╯│                                                                              │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
+│ Create   Open   Filter: _____________││                                                                              │
+│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│hel ──────────────────────────────────││                                                                              │
+│› · ACP pretty name                 ⋯ ││                                                                              │
+│  Idle  podman  codex-1               ││                                                                              │
+│  │ No messages yet                   ││                                                                              │
+│  │                                   ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
+│                                      ││                                                                              │
+│                                      ││                  Select a session to open its conversation.                  │
+│                                      ││                                                                              │
+│                                                                                                                      │
+│                                                                                                                      │
+│                ╭ × ✦ Commandes ───────────────────────────────────────────────────────── 1 commande ╮                │
+│                │presse-papiers                                                                      │                │
+│                │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
+│                │› Copier l'ID de session                                                            │                │
+│                │Copier l'ID complet de la session sélectionnée dans le presse-papiers.              │                │
+│                │  Exécuter                                                                          │                │
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ No conversation open ────────────────────────────────────────────────────────╮
+│                                      ││No conversation open.                                                         │
+│                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + refreshing…                                                                │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b then c créer · : / ? palette
+=== no match (120x44) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+│ default                            ≡ ││                                                                              │
+╰──────────────────────────────────────╯│                                                                              │
+╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
+│ Create   Open   Filter: _____________││                                                                              │
+│○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
+│hel ──────────────────────────────────││                                                                              │
+│› · ACP pretty name                 ⋯ ││                                                                              │
+│  Idle  podman  codex-1               ││                                                                              │
+│  │ No messages yet                   ││                                                                              │
+│  │                                   ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
+│                                      ││                                                                              │
+│                                      ││                  Select a session to open its conversation.                  │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                                                                                                      │
+│                                                                                                                      │
+│                ╭ × ✦ Commandes ───────────────────────────────────────────────────────── 0 commande ╮                │
+│                │zzz                                                                                 │                │
+│                │Aucune commande correspondante                                                      │                │
+│                │Essayez le nom d'une commande ou un mot de sa description.                          │                │
+│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ No conversation open ────────────────────────────────────────────────────────╮
+│                                      ││No conversation open.                                                         │
+│                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│                                      ││ + refreshing…                                                                │
+│                                      ││OPENAI                                                                        │
+│                                      ││ + 2 refreshing…                                                              │
+╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
+Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b then c créer · : / ? palette
