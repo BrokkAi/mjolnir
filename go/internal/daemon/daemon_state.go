@@ -153,7 +153,12 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 			}
 			return review
 		},
-		revisions.notifier(),
+		func() {
+			revisions.publish()
+			if runtime, ok := reviewerRuntime.Get(); ok && runtime != nil {
+				runtime.mailboxWake.wakeUnchecked()
+			}
+		},
 		sessionGate,
 		reviewerRuntime,
 	)
@@ -192,6 +197,7 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 		quotaTelemetry:        accounts.NewQuotaTelemetryStore(),
 		quotaReserveRefresh:   quotaReserveRefresh,
 	}
+	state.rejectedLogins.Logins.OnChange = state.mailboxWake.wakeUnchecked
 	state.nextNoticeID.Store(1)
 	*state.configMutation.Lock() = clock
 	state.configMutation.Unlock()

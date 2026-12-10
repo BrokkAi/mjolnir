@@ -831,6 +831,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 	releasePermanentCloseHold := func() {
 		if permanentCloseHold != nil {
 			permanentCloseHold.Release()
+			state.wakeMailboxChildParent(sessionID)
 		}
 	}
 	defer releasePermanentCloseHold()

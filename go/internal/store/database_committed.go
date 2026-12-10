@@ -512,10 +512,28 @@ func committedNativeAgents(transaction *Transaction) (core.SnapshotMap[string, c
 	return nativeAgents, rows.Err()
 }
 
+type committedMailboxWakes struct {
+	mailboxTargets []string
+	reportTargets  []string
+	questions      bool
+}
+
+func (w *committedMailboxWakes) emit() {
+	for _, id := range w.mailboxTargets {
+		NotifyMailboxTargetChanged(id)
+	}
+	for _, id := range w.reportTargets {
+		NotifyReportTargetChanged(id)
+	}
+	if w.questions {
+		NotifySubagentQuestionsChanged()
+	}
+}
+
 // finishOperation reads all changed records from one committed WAL snapshot.
 // The caller owns the sole write lane, so no later job can overtake this
 // publication. Nil when nothing published changed.
-func finishOperation(connection *Connection, previous *CommittedState, sessionsRoot string) (*CommittedState, error) {
+func finishOperation(connection *Connection, previous *CommittedState, sessionsRoot string, wakes *committedMailboxWakes) (*CommittedState, error) {
 	var changes *pendingChanges
 	if path, ok := observedConnectionPath(connection); ok {
 		pending.Lock()
@@ -656,6 +674,9 @@ func finishOperation(connection *Connection, previous *CommittedState, sessionsR
 					state.CloseKinds.Insert(key, *closeKind)
 				} else {
 					state.CloseKinds.Remove(key)
+				}
+				if wakes != nil {
+					wakes.mailboxTargets = append(wakes.mailboxTargets, key)
 				}
 				changed = true
 			}
@@ -910,17 +931,45 @@ func finishOperation(connection *Connection, previous *CommittedState, sessionsR
 	}
 	waitRevisions := previous.WaitRevisions
 	next := previous.Sequence + 1
-	for id := range previous.State.Sessions.Changes(state.Sessions, committedRecordEqual[core.SessionRecord]) {
+	for id, record := range previous.State.Sessions.Changes(state.Sessions, committedRecordEqual[core.SessionRecord]) {
 		waitRevisions.InsertShared(id, next)
+		if wakes == nil {
+			continue
+		}
+		old := previous.State.Sessions.GetShared(id)
+		stateChanged := (old == nil) != (record == nil) || (old != nil && old.State != record.State)
+		if stateChanged || (old != nil && (old.Archived != record.Archived || old.LastProfile != record.LastProfile || !committedRecordEqual(old.LastError, record.LastError))) {
+			wakes.mailboxTargets = append(wakes.mailboxTargets, id)
+		}
+		if stateChanged && ((record != nil && (record.State == core.SessionStateRunning || record.State == core.SessionStateDisconnected || record.State == core.SessionStateProvisioning || record.State == core.SessionStateCheckpointing || record.State == core.SessionStateParked)) ||
+			state.Subagents.GetShared(id) != nil || previous.State.Subagents.GetShared(id) != nil) {
+			wakes.questions = true
+		}
 	}
-	for id := range previous.State.Subagents.Changes(state.Subagents, committedRecordEqual[core.SubagentMetadata]) {
+	for id, relation := range previous.State.Subagents.Changes(state.Subagents, committedRecordEqual[core.SubagentMetadata]) {
 		waitRevisions.InsertShared(id, next)
+		if wakes == nil {
+			continue
+		}
+		wakes.mailboxTargets = append(wakes.mailboxTargets, id)
+		if old := previous.State.Subagents.GetShared(id); old != nil {
+			wakes.mailboxTargets = append(wakes.mailboxTargets, old.ParentSessionID)
+		}
+		if relation != nil {
+			wakes.mailboxTargets = append(wakes.mailboxTargets, relation.ParentSessionID)
+		}
 	}
 	for id := range previous.StartupGroups.Changes(startupGroups, committedRecordEqual[StartupGroupStatus]) {
 		waitRevisions.InsertShared(id, next)
+		if wakes != nil {
+			wakes.mailboxTargets = append(wakes.mailboxTargets, id)
+		}
 	}
 	for id := range previous.SubagentReports.Changes(subagentReports, committedRecordEqual[core.SubagentReport]) {
 		waitRevisions.InsertShared(id, next)
+		if wakes != nil {
+			wakes.reportTargets = append(wakes.reportTargets, id)
+		}
 	}
 	for id := range previous.Turns.Changes(turns, (*CommittedTurn).Equal) {
 		waitRevisions.InsertShared(id, next)

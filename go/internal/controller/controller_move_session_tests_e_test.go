@@ -87,17 +87,20 @@ func teTimeout[T any](t *testing.T, limit time.Duration, message string, work fu
 // teRecoveredParkedMoveCase is `recovered_parked_move_case`.
 func teRecoveredParkedMoveCase(t *testing.T, kind ParkedMoveCase) {
 	t.Helper()
-	teRequireUnix(t)
 	const marker = "MJ_TEST_REVIEW_PARKED_MOVE"
 	if _, ok := os.LookupEnv(marker); !ok {
-		directory := t.TempDir()
-		workerSource := filepath.Join(directory, "worker-source")
-		requireNoError(t, os.WriteFile(workerSource, []byte(core.WorkerBuildStamp()), 0o666))
-		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(teModulePath, t.Name())).
-			Env(marker, "1").
-			Env("MJ_WORKER_BINARY", workerSource).
-			Env("MJ_INSTANCE", "review-parked-move").
-			IsolatedStore(directory))
+		// Rust runs the local bare placement, on Unix only.
+		for _, placement := range parkPlacements() {
+			directory := t.TempDir()
+			workerSource := filepath.Join(directory, "worker-source")
+			requireNoError(t, os.WriteFile(workerSource, []byte(core.WorkerBuildStamp()), 0o666))
+			runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(teModulePath, t.Name())).
+				Env(marker, "1").
+				Env(subagentParkPlacementKey, string(placement)).
+				Env("MJ_WORKER_BINARY", workerSource).
+				Env("MJ_INSTANCE", "review-parked-move").
+				IsolatedStore(directory))
+		}
 		return
 	}
 	parkedMoveCase(t, kind)
