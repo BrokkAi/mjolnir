@@ -530,7 +530,7 @@ No escribas secretos en ninguna de las dos tablas como cadenas simples:
 `config.toml` se copia y se lee como configuración normal. Escribe
 `{ from_secret = "NAME" }` para leer el `secrets.toml` que está a su lado, o
 `{ from_env = "NAME" }` para leer el entorno del daemon; consulta
-[Secretos](/es/configuration/#secrets-secretstoml). Usa el flujo de inicio de
+[Secretos](/es/configuration/#secretos-secretstoml). Usa el flujo de inicio de
 sesión del harness para las credenciales del proveedor y el flujo del token de
 GitHub del controlador para el acceso a GitHub. Consulta
 [Perfiles y harness](/es/profiles/).
