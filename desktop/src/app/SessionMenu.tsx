@@ -257,7 +257,6 @@ function Popup({ menu, session }: { menu: SessionMenuAnchor; session: SessionRow
     const items = () => [...(box.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
     // Only what had the focus before the menu did: this effect can run again while the menu is open.
     if (!box.current?.contains(document.activeElement)) opener.current = document.activeElement;
-    items()[0]?.focus({ preventScroll: true });
     // While the menu is open the keyboard is its own: the window's
     // single-letter shortcuts would otherwise walk the sidebar underneath it,
     // also after a row update removed the item that had the focus.
@@ -284,6 +283,15 @@ function Popup({ menu, session }: { menu: SessionMenuAnchor; session: SessionRow
       window.removeEventListener('blur', close);
     };
   }, [menu]);
+
+  // The first item has the keyboard when the menu opens, and an item takes it
+  // again whenever a row update removes the one that had it, so Enter always
+  // has something to run. Declared after the effect that records the opener.
+  useEffect(() => {
+    if (!box.current?.contains(document.activeElement)) {
+      box.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+    }
+  });
 
   return (
     <>
