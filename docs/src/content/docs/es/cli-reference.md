@@ -549,7 +549,7 @@ mj new --workspace eval --bundle product --target builder \
   máquina ocupada, o desde un script que elige un destino. `--host` acepta un
   host o uno de los nombres de sus destinos. Lee la última muestra del daemon y
   no contacta con el propio host, así que las cifras del tablero pueden diferir
-  en una actualización.
+  en un refresco.
 - `mj quota` imprime la última lectura de cuota del daemon para cada perfil
   activado, o para uno con `--profile`: el modo de facturación, cada ventana
   notificada con lo que queda y su reinicio, y hace cuánto se obtuvo el valor. Un

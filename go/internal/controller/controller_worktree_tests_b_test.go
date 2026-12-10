@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -454,7 +455,8 @@ func TestAConversionPreviewReportsAManagedWorktreeAsNotRetained(t *testing.T) {
 	}
 	workspace, err := core.NewContainerWorkspace(sessionID)
 	requireNoError(t, err)
-	if want := filepath.Join(workspace, sessionID); preview.Destination != want {
+	// A path in the container, which is POSIX on every controller.
+	if want := core.Join(workspace, sessionID); preview.Destination != want {
 		t.Fatalf("destination = %q, want %q", preview.Destination, want)
 	}
 }
@@ -809,7 +811,11 @@ func TestOriginSeededCloneRestoresAndRetiresAfterSourceRepositoryDeletion(t *tes
 
 	// Verify SSH managed clone origin-delta resume seeds the empty clone via
 	// the remote executor and delegates snapshot unpacking to target-side
-	// `restore_repositories` (rather than refusing non-local targets).
+	// `restore_repositories` (rather than refusing non-local targets). This
+	// machine plays the SSH host: its scripts run in a POSIX shell, and the
+	// SSH worktree's paths are spelled with `/`, as a POSIX host's are.
+	targetShell, err := sessionruntime.POSIXShell()
+	requireNoError(t, err)
 	localSSHShim := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		if command.Program != "ssh" {
 			t.Errorf("expected ssh command: %+v", command)
@@ -818,12 +824,13 @@ func TestOriginSeededCloneRestoresAndRetiresAfterSourceRepositoryDeletion(t *tes
 			panic("ssh command carries remote shell script")
 		}
 		script := command.Args[len(command.Args)-1]
-		shell := core.NewCommandSpec("/bin/sh", []string{"-c", script})
+		shell := core.NewCommandSpec(targetShell, []string{"-c", script})
 		return core.ProcessExecutor{}.Execute(&shell)
 	}}
 	sshCloneRoot := filepath.Join(temp, "ssh-clone-root")
 	sshWorktree := worktree
-	sshWorktree.WorktreeRoot = sshCloneRoot
+	sshWorktree.SourceRepository = filepath.ToSlash(worktree.SourceRepository)
+	sshWorktree.WorktreeRoot = filepath.ToSlash(sshCloneRoot)
 	sshWorktree.Target = core.ManagedWorktreeTargetSsh{Destination: "remote-box", SSHArgs: []string{}}
 	sshOutcome, err := restoreManagedCloneOriginDelta(localSSHShim, &sshWorktree, archivePath, &verified.Manifest)
 	requireNoError(t, err)
@@ -918,6 +925,10 @@ func TestCloneRetirementRemovesReadOnlyDirectoriesWithoutFollowingSymlinks(t *te
 	requireNoError(t, os.Symlink(outside, filepath.Join(readOnly, "link")))
 	requireNoError(t, os.Chmod(outside, 0o500))
 	requireNoError(t, os.Chmod(readOnly, 0o500))
+	// The mode the platform gives `outside`: 0500 on Unix, read-only (0555)
+	// on Windows, where a mode sets only the read-only attribute.
+	before, err := os.Stat(outside)
+	requireNoError(t, err)
 	// Whatever happens, leave nothing the temporary directory cannot remove.
 	t.Cleanup(func() {
 		_ = os.Chmod(outside, 0o700)
@@ -942,8 +953,8 @@ func TestCloneRetirementRemovesReadOnlyDirectoriesWithoutFollowingSymlinks(t *te
 	if _, err := os.Lstat(clone); err == nil {
 		t.Fatal("the clone survived its retirement")
 	}
-	if outsideMode != 0o500 {
-		t.Fatalf("outside mode = %o, want 500", outsideMode)
+	if outsideMode != before.Mode().Perm() {
+		t.Fatalf("outside mode = %o, want %o: the retirement changed a directory behind a link", outsideMode, before.Mode().Perm())
 	}
 	content, err := os.ReadFile(filepath.Join(outside, "file"))
 	requireNoError(t, err)

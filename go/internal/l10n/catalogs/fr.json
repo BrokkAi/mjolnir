@@ -332,7 +332,6 @@
     "%.1fM": "%.1fM",
     "%.1fT": "%.1fT",
     "%3d%% share": "%3d %% de part",
-    "%[1]s %[2]s %[3]d %[4]s": "%[1]s %[3]d %[2]s %[4]s",
     "%d (default)": "%d (par défaut)",
     "%d (disabled)": "%d (désactivé)",
     "%d CPU": {
@@ -494,7 +493,7 @@
     },
     "%d%%": "%d %%",
     "%d%% of host memory": "%d %% de la mémoire de l'hôte",
-    "%d. %s (%d items)": {
+    "%d. %s (%d item)": {
       "one": "%d. %s (%d élément)",
       "other": "%d. %s (%d éléments)"
     },
@@ -531,8 +530,10 @@
     "%s %s is not bound": "%s %s n'est associé à aucune commande",
     "%s %s is not bound; %s opens the command palette": "%s %s n'est associé à aucune commande ; %s ouvre la palette de commandes",
     "%s (in place)": "%s (sur place)",
+    "%s (provider unavailable)": "%s (fournisseur indisponible)",
     "%s (refreshing)": "%s (actualisation)",
     "%s (required)": "%s (obligatoire)",
+    "%s (resolving)": "%s (résolution en cours)",
     "%s (stale)": "%s (périmé)",
     "%s (timed out)": "%s (délai dépassé)",
     "%s (unavailable)": "%s (indisponible)",
@@ -636,7 +637,7 @@
       "other": "*[… %d messages omis …]*"
     },
     "+%d more": "+%d de plus",
-    ".mj/keep/ size: %d bytes (not saved on suspend)": {
+    ".mj/keep/ size: %d byte (not saved on suspend)": {
       "one": "Taille de .mj/keep/ : %d octet (non enregistré à la suspension)",
       "other": "Taille de .mj/keep/ : %d octets (non enregistrés à la suspension)"
     },
@@ -673,7 +674,7 @@
     "Activity animation": "Animation d'activité",
     "Add": "Ajouter",
     "Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir sub-agents.": "Ajoutez des paires (modèle, effort) par catégorie (une par fournisseur). Simple active les sous-agents de Mjolnir.",
-    "Add SSH hosts or EC2 launch templates and edit their shared settings.": "Ajouter des hôtes SSH ou des modèles de lancement EC2 et modifier leurs paramètres partagés.",
+    "Add SSH hosts and edit the shared settings of SSH and EC2 machines.": "Ajouter des hôtes SSH et modifier les paramètres partagés des machines SSH et EC2.",
     "Add a follow-up while the agent works…": "Ajouter une suite pendant que l'agent travaille…",
     "Add a profile, then choose Sign in. Detect profiles finds installed agents.": "Ajoutez un profil, puis choisissez Se connecter. Détecter les profils trouve les agents installés.",
     "Add a runtime (the engine or directory a target runs in) and choose the machine it runs on.": "Ajouter un environnement d'exécution (le moteur ou le répertoire dans lequel une cible s'exécute) et choisir la machine qui l'héberge.",
@@ -1404,6 +1405,7 @@
     "Mjolnir will permanently destroy the recovery archive and session record.": "Mjolnir détruira définitivement l'archive de récupération et l'enregistrement de la session.",
     "Model": "Modèle",
     "Model %d": "Modèle %d",
+    "Mon Jan 2 15:04": "Mon 2 Jan 15:04",
     "Monochrome (NO_COLOR; configured: %s)": "Monochrome (NO_COLOR ; configuré : %s)",
     "Move": "Déplacer",
     "Move failed at destination %s / %s.": "Le déplacement vers la destination %s / %s a échoué.",
@@ -1669,6 +1671,7 @@
     "Projects can contain one or more repositories. Choose the main repository where the agent starts.": "Un projet peut contenir un ou plusieurs dépôts. Choisissez le dépôt principal où l'agent démarre.",
     "Prompts that failed with the previous launch are not resent.": "Les messages qui ont échoué lors du lancement précédent ne sont pas renvoyés.",
     "Provider": "Fournisseur",
+    "Provider unavailable · retrying in %dm%02ds": "Fournisseur indisponible · nouvelle tentative dans %d min %02d s",
     "Provisioning": "En préparation",
     "Public DNS name": "Nom DNS public",
     "Public IP address": "Adresse IP publique",
@@ -2060,7 +2063,7 @@
     "Sub-agents: %s is not available, so this session uses %s.": "Sous-agents : %s n'est pas disponible, cette session utilise donc %s.",
     "Subagents": "Sous-agents",
     "Submit these answers": "Envoyer ces réponses",
-    "Submit with %d unanswered questions?": {
+    "Submit with %d unanswered question?": {
       "one": "Envoyer avec %d question sans réponse ?",
       "other": "Envoyer avec %d questions sans réponse ?"
     },
@@ -2392,7 +2395,7 @@
     "all projects": "tous les projets",
     "an operation is in progress": "une opération est en cours",
     "applies queued": "appliquer la file",
-    "archived · %d messages": {
+    "archived · %d message": {
       "one": "archivée · %d message",
       "other": "archivée · %d messages"
     },
@@ -2428,6 +2431,7 @@
     "connection lost: %v": "connexion perdue : %v",
     "container": "conteneur",
     "controlled by parent": "contrôlé par le parent",
+    "could not inspect Git repo: %v": "impossible d'examiner le dépôt Git : %v",
     "cow · container-private copy-on-write": "cow · copie sur écriture privée au conteneur",
     "create": "créer",
     "credential expired": "identifiants expirés",
@@ -2486,6 +2490,7 @@
     "message": "message",
     "message %d of %d": "message %d sur %d",
     "message not available": "message indisponible",
+    "missing Git repo": "dépôt Git manquant",
     "move needs recovery": "déplacement à récupérer",
     "move queue needs retry": "file de déplacement à relancer",
     "name at least one setting to change": "nommez au moins un paramètre à modifier",

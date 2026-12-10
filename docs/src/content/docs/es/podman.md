@@ -170,14 +170,14 @@ y `newer` también descargan durante el inicio. La política `newer` de Podman c
 imagen en caché cuando su registro no está disponible temporalmente.
 `mj doctor --smoke` además crea un contenedor desechable a partir de la imagen configurada,
 ejecuta `true` en él y lo elimina. Las comprobaciones rápidas del entorno de ejecución en sí nunca
-descargan una imagen; la descarga se produce en la actualización en segundo plano del daemon, o durante el
+descargan una imagen; la descarga se produce en el refresco en segundo plano del daemon, o durante el
 aprovisionamiento cuando el host no tiene ninguna copia de la imagen o el destino establece una política
 `always` o `newer` explícita.
 
 ### Caché de clones de Git
 
 Para los bundles respaldados por GitHub, Mjolnir mantiene espejos de objetos bare en
-`~/.cache/mjolnir/git/mirrors` en el host de Podman. Un inicio actualiza el espejo,
+`~/.cache/mjolnir/git/mirrors` en el host de Podman. Un inicio refresca el espejo,
 crea una instantánea local específica de la sesión en `~/.cache/mjolnir/git/sessions`
 y monta solo esa instantánea, en solo lectura, en el contenedor. El clon normal
 la usa entonces como referencia de objetos de Git, lo que evita descargar repetidamente los objetos
@@ -185,7 +185,7 @@ y conserva el comportamiento de la imagen al crear la copia de trabajo. Los arch
 inmutables, así que las instantáneas locales pueden compartirlos con enlaces duros; no se requieren
 permisos de reflink del sistema de archivos ni de ZFS.
 
-Los inicios concurrentes comparten una misma actualización del espejo cuando se solapan. Cada inicio fija su
+Los inicios concurrentes comparten un mismo refresco del espejo cuando se solapan. Cada inicio fija su
 propia instantánea local antes de liberar el bloqueo del espejo y luego compila cualquier
 bundle con historial limitado y establece los permisos de la instantánea de forma independiente. Un bundle
 lento no bloquea otros inicios, y el desalojo de la caché no puede eliminar objetos

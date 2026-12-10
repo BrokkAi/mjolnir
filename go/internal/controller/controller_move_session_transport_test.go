@@ -324,8 +324,12 @@ func TestSshNitroUsesMicrovmEngineShellWords(t *testing.T) {
 func TestProcessStreamPipeAppliesEnvCwdAndRemoteSpecsCarrySshSession(t *testing.T) {
 	dir := t.TempDir()
 	dstFile := filepath.Join(dir, "env-out.txt")
+	// The source reads this file by a relative name, which proves its working
+	// directory whatever spelling its shell gives that directory (Git for
+	// Windows' bash says `/tmp/...` for the Windows temporary directory).
+	transportWrite(t, filepath.Join(dir, "cwd-marker"), []byte(dir))
 
-	srcSpec := core.NewCommandSpec("bash", []string{"-c", `printf '%s:%s' "$MJ_TEST_VAR" "$(pwd)"`})
+	srcSpec := core.NewCommandSpec("bash", []string{"-c", `printf '%s:' "$MJ_TEST_VAR" && cat cwd-marker`})
 	srcSpec.Env["MJ_TEST_VAR"] = "hello-pipe"
 	srcSpec.Cwd = &dir
 
@@ -339,8 +343,8 @@ func TestProcessStreamPipeAppliesEnvCwdAndRemoteSpecsCarrySshSession(t *testing.
 	if !strings.HasPrefix(written, "hello-pipe:") {
 		t.Fatalf("written = %q, want the variable first", written)
 	}
-	if !strings.HasSuffix(written, dir) {
-		t.Fatalf("written = %q, want the working directory last", written)
+	if !strings.HasSuffix(written, ":"+dir) {
+		t.Fatalf("written = %q, want the working directory's marker last", written)
 	}
 
 	// Verify remote SSH locators produce specs carrying `ssh_session: Some(_)`.

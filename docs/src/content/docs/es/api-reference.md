@@ -1262,13 +1262,13 @@ por la configuración del perfil y la versión de instalación del harness. Los
 esfuerzos se guardan en caché por modelo. Las consultas en frío simultáneas
 comparten el descubrimiento. Los fallos de sondeo se pueden reintentar y
 devuelven `503` con su causa. Los workers gestionados activos con una
-compilación coincidente actualizan sus entradas específicas del modelo. Los
+compilación coincidente refrescan sus entradas específicas del modelo. Los
 harness en contenedor siguen siendo la referencia sobre la configuración que
 aceptan realmente.
 
 `POST /sessions` descubre y valida automáticamente el `model` y el `effort`
 pedidos antes de crear el bundle o de aprovisionar. Un selector desconocido
-devuelve `400` con los valores disponibles, después de actualizar las opciones
+devuelve `400` con los valores disponibles, después de refrescar las opciones
 en caché. Con un `profile_id` omitido, el daemon usa el perfil predeterminado
 guardado como ancla de admisibilidad y ordena los perfiles que ofrecen la
 selección pedida por el margen de cuota ajustado a los momentos de reinicio de
