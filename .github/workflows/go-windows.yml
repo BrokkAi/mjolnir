@@ -103,7 +103,7 @@ jobs:
       if: ${{ !cancelled() && inputs.isolate == '' }}
       env:
         CGO_ENABLED: "0"
-        NOT_ON_WINDOWS: brokksessionwiki|buildcache|checkpoint|cli|client|controller|daemon|harnessinstall|mjimport|sessionruntime|sessionwiki|store|worker
+        NOT_ON_WINDOWS: brokksessionwiki|buildcache|checkpoint|cli|client|controller|daemon|harnessinstall|mjimport|sessionruntime|sessionwiki|store
       run: |
         $packages = go list ./... | Where-Object { $_ -notmatch "/internal/($env:NOT_ON_WINDOWS)$" }
         go test -count=1 -timeout 20m $packages
