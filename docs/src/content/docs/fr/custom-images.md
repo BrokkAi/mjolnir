@@ -39,7 +39,7 @@ configuration globale propre à l'utilisateur de la session, de sorte que les pa
 fait pointer les assistants d'identifiants de `github.com` et `gist.github.com` vers
 l'enveloppe `gh` du worker. Un fichier est utilisé parce que certains harness retirent
 les noms de variables qui ressemblent à des identifiants des processus qu'ils démarrent, ce qui
-ne transmettrait qu'une partie d'un réglage équivalent par variables d'environnement.
+ne transmettrait qu'une partie d'un paramètre équivalent par variables d'environnement.
 
 ## Ponts ACP
 
@@ -176,7 +176,7 @@ La configuration des modèles de conteneur expose exactement sept clés : `image
 `platform`, `cpus`, `memory`, `environment`, `pull_policy` et
 `workspace_storage`. La politique de téléchargement s'applique aux cibles Podman, Docker et Apple container.
 Toutes trois participent aux téléchargements d'images en arrière-plan et aux actualisations admissibles
-des étiquettes mobiles, y compris pour les cibles Podman et Docker via SSH ; le lancement
+des tags mobiles, y compris pour les cibles Podman et Docker via SSH ; le lancement
 évalue aussi la politique configurée. Un stockage d'espace de travail autre que celui par défaut
 est réservé à Podman ; les cibles Docker et Apple le refusent.
 Il n'existe aucune clé de configuration

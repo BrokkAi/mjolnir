@@ -162,7 +162,7 @@ pour la session de cette ligne et sans déplacer la sélection :
 - **Copier l'ID de session**, la même copie que ci-dessus.
 - **Nouvelle session avec ces paramètres** démarre immédiatement une nouvelle session de premier niveau,
   sans boîte de dialogue, en reprenant le profil, l'environnement d'exécution, l'espace de travail, le projet,
-  les répertoires attachés, les choix de délégation et d'oracle, le réglage de relecture, les refus de GitHub
+  les répertoires attachés, les choix de délégation et d'oracle, le paramètre de relecture, les refus de GitHub
   et de la mémoire du projet, et la taille du conteneur de la session. Elle laisse de côté le
   titre, la conversation, le lien vers le parent et tout arbre de travail géré, pour lequel elle
   en demande un nouveau. Un modèle ou un effort choisi dans la session n'est pas
@@ -570,7 +570,7 @@ Les répertoires non Git ou temporaires modifiés sont omis. Une importation int
 L'Historique des sessions de Mjolnir conserve un index de recherche plein texte des sessions de
 Claude Code, Codex et des autres harness. Il utilise le format d'index interopérable
 de [SessionWiki](https://github.com/jbellis/sessionwiki), un outil distinct.
-L'indexation est toujours active. Le seul réglage est la durée pendant laquelle une session
+L'indexation est toujours active. Le seul paramètre est la durée pendant laquelle une session
 suspendue est conservée avant que la copie propre à Mjolnir ne soit supprimée :
 
 ```toml

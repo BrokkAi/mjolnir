@@ -506,7 +506,7 @@ L'ancienne clé `[mailbox] enabled` se charge toujours silencieusement ;
 l'enregistrement écrit `[github.watch] enabled`.
 
 `interval_seconds` contrôle l'intervalle d'interrogation, et `api_base` choisit
-le point de terminaison de l'API GitHub.
+l'endpoint de l'API GitHub.
 
 `mj new --no-github-events` empêche la surveillance GitHub d'enregistrer la
 session comme destinataire des remises. Les sous-agents héritent de l'option.
@@ -1111,7 +1111,7 @@ Pour les projets Autoconf, exécutez `mbx exec ./configure` afin que la
 configuration enregistre les lanceurs de compilateur mis en cache avant
 d'exécuter `make`.
 Chaque session copie l'exécutable de l'hôte sous le nom `mbx` dans son propre
-répertoire de worker, et le conteneur prend un instantané de la configuration
+répertoire de worker, et le conteneur prend un snapshot de la configuration
 mbx de l'hôte dans son propre répertoire de contrôle ; le montage du cache
 partagé ne contient ni l'un ni l'autre. Mjolnir vérifie la copie dans le conteneur avant d'ajouter ses
 lanceurs marqués Cargo et `mbx`. Les deux sont actualisés lorsque le worker de
@@ -1333,7 +1333,7 @@ Comportement des politiques de téléchargement :
 
 - `auto` démarre à partir d'une image existante et ne la télécharge qu'en cas
   d'absence. Le démon actualise en arrière-plan les tags mobiles éligibles pour Podman, Docker et Apple container.
-  Les tags versionnés, les références par condensé et les images locales restent
+  Les tags versionnés, les références par digest et les images locales restent
   épinglés ou en cache.
   Apple container résout `auto` pendant le provisionnement.
 - `always` et `newer` demandent une actualisation au lancement ; Docker traite

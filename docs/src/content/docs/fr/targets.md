@@ -534,7 +534,7 @@ inchangés. Les nouvelles sessions utilisent l'image actualisée ; les sessions
 existantes nécessitent **Mettre à niveau le conteneur et redémarrer…** et un
 acquittement explicite de la perte de la couche inscriptible. Redémarrer
 conserve le conteneur et le système de fichiers actuels. Avec `auto`, les
-références par condensé restent épinglées et les tags versionnés restent en
+références par digest restent épinglées et les tags versionnés restent en
 cache : le démon télécharge l'une ou l'autre une seule fois si l'hôte ne l'a
 pas, puis vérifie seulement qu'elle est toujours présente. Une image
 `localhost/` ou `local/` ne peut pas être téléchargée depuis un registre : une

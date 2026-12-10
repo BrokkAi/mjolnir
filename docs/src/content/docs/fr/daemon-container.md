@@ -34,7 +34,7 @@ mj sessions
 
 Le premier démarrage télécharge `ghcr.io/brokkai/mjolnir/daemon`, crée le volume
 nommé et le conteneur, puis démarre `mj daemon-run` à l'intérieur. Les versions
-publiées utilisent l'étiquette de leur version et les builds de développement
+publiées utilisent le tag de leur version et les builds de développement
 utilisent `:latest`. Les démarrages suivants réutilisent le même conteneur et le
 même volume. `mj daemon status` indique le nom du conteneur.
 

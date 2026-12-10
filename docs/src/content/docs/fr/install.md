@@ -105,7 +105,7 @@ Un `mj` issu d'une version Rust (v3.1.0 ou antérieure) atteint le build Go par 
 
 Lorsque `mj` trouve le démon en train d'exécuter un autre build, il ne remplace le démon que si son propre build est plus récent : une version ultérieure ou, au sein d'une même version, un build d'un commit ultérieur, ou, pour un même commit, celui dont l'exécutable a été installé en dernier. Un `mj` plus ancien, comme une copie périmée placée plus tôt dans `PATH`, utilise le démon plus récent et le signale. Lorsque `mj` ne peut pas déterminer quel build est le plus récent, il conserve aussi le démon en cours d'exécution et le signale ; `mj daemon restart` le remplace alors.
 
-La vérification contacte le point d'accès propre au canal — GitHub Releases, le registre npm ou le tap Homebrew sur GitHub — et elle est entièrement ignorée pour les commandes non interactives, les builds de développement, ou lorsque `MJOLNIR_NO_UPDATE_CHECK` est défini. Définissez cette variable pour désactiver complètement les vérifications automatiques de mise à jour.
+La vérification contacte l'endpoint propre au canal — GitHub Releases, le registre npm ou le tap Homebrew sur GitHub — et elle est entièrement ignorée pour les commandes non interactives, les builds de développement, ou lorsque `MJOLNIR_NO_UPDATE_CHECK` est défini. Définissez cette variable pour désactiver complètement les vérifications automatiques de mise à jour.
 
 ## npm ou npx
 
