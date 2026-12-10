@@ -174,10 +174,17 @@ func mjolnirToolArg(tool core.MjolnirMCPTool, summary *ToolSummary) string {
 // candidate with a single-token top-level status wins; a per-recipient
 // result list (`session_ids`) has none and yields nothing.
 func sendMessageOutcome(summary *ToolSummary) (string, bool) {
-	if summary.IsError == nil || *summary.IsError || summary.Output == nil {
+	if summary.IsError == nil || *summary.IsError {
 		return "", false
 	}
-	result, ok := jsParse(strings.TrimSpace(*summary.Output))
+	output := summary.Result
+	if output == "" {
+		if summary.Output == nil {
+			return "", false
+		}
+		output = *summary.Output
+	}
+	result, ok := jsParse(strings.TrimSpace(output))
 	if !ok {
 		return "", false
 	}

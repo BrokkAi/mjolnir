@@ -99,6 +99,10 @@ func TestMjolnirToolSummariesRenderAllowlistedIdentifiers(t *testing.T) {
 			"Run mcp_" + c.server + "_" + c.tool,
 			"Run mcp__" + c.server + "__" + c.tool + " [in_progress]",
 		}
+		if c.tool != "bogus_tool" {
+			// dsh-acp's spaced spelling resolves only known tools.
+			spellings = append(spellings, "mcp  "+c.server+"  "+strings.ReplaceAll(c.tool, "_", " "))
+		}
 		if c.bare {
 			spellings = append(spellings, c.tool)
 		}
@@ -128,6 +132,12 @@ func TestOtherMjolnirServersKeepGenericRendering(t *testing.T) {
 	// qualifies it: `fetch` without its server renders as it always has.
 	summary = summaryOf("fetch", summaryJSON(t, `{"path":"/x"}`), summaryStrPtr("done"), summaryBoolPtr(false))
 	if got, want := RenderSummary(&summary), "→ fetch(/x) ⇒ ok · 1 line"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	// dsh-acp's spaced spelling carries its path argument in the title;
+	// the allowlist fields still come from the call's arguments.
+	summary = summaryOf("mcp  mj-agents  fetch /repo/x", summaryJSON(t, `{"session_id":"0123456789abcdef","path":"/repo/x"}`), summaryStrPtr("done"), summaryBoolPtr(false))
+	if got, want := RenderSummary(&summary), "→ mj-agents.fetch(01234567, /repo/x) ⇒ ok · 1 line"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
@@ -169,6 +179,17 @@ func TestSendMessageOutcomeRendersOnlyOnSuccess(t *testing.T) {
 	multiOK := summaryOf("mcp__mj-agents__send_message", summaryJSON(t, multiArgs), summaryStrPtr(accepted), summaryBoolPtr(false))
 	if got, want := RenderSummary(&multiOK), "→ mj-agents.send_message(01234567, fedcba98, accepted via mailbox) ⇒ ok · 1 line"; got != want {
 		t.Fatalf("session_ids top-level status: got %q, want %q", got, want)
+	}
+	// The outcome also reads Result, which is never stored as output.
+	byResult := ToolSummary{
+		Name: "mcp__mj-agents__send_message", Args: summaryJSON(t, args),
+		Result: accepted, IsError: summaryBoolPtr(false),
+	}
+	if got, want := RenderSummary(&byResult), "→ mj-agents.send_message(01234567, accepted via mailbox) ⇒ ok · 0 lines"; got != want {
+		t.Fatalf("Result outcome: got %q, want %q", got, want)
+	}
+	if _, ok := RenderOutput(&byResult, 100, 80); ok {
+		t.Fatal("Result rendered as stored output")
 	}
 	// On error the outcome is absent, and the message body never appears.
 	summary := summaryOf("mcp__mj-agents__send_message", summaryJSON(t, args), summaryStrPtr(accepted), summaryBoolPtr(true))

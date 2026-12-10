@@ -422,6 +422,15 @@ func (a *Codex) Parse(path string) (*Session, error) {
 	// indexed from the event, unless a `function_call` already stands for
 	// the same call - by id, or by identical arguments under another id.
 	functionCallIDs, functionCallArgs := codexFunctionCalls(lines)
+	// Where each emitted `function_call` landed, by call id and by its
+	// parsed (unredacted) arguments, so a suppressed duplicate event can
+	// qualify exactly that call.
+	emittedByID := map[string]int{}
+	type emittedCall struct {
+		index int
+		args  any
+	}
+	var emittedCalls []emittedCall
 
 	for _, numbered := range lines {
 		ordinal, line := numbered.Ordinal, numbered.Text
@@ -498,6 +507,7 @@ func (a *Codex) Parse(path string) (*Session, error) {
 				} else {
 					args = jsonvalue.Object{}
 				}
+				rawArgs := args
 				args = codexRedactJSONStrings(args)
 				name, ok := jsStr(jsIndex(payload, "name"))
 				if !ok {
@@ -506,7 +516,12 @@ func (a *Codex) Parse(path string) (*Session, error) {
 				if namespace, ok := jsStr(jsIndex(payload, "namespace")); ok {
 					name = mjolnirQualifiedToolName(namespace, name)
 				}
-				messages = append(messages, NewToolCallMessage(ts, ToolCall{ID: codexCallID(payload), Name: name, Args: args}))
+				callID := codexCallID(payload)
+				messages = append(messages, NewToolCallMessage(ts, ToolCall{ID: callID, Name: name, Args: args}))
+				if callID != nil {
+					emittedByID[*callID] = len(messages) - 1
+				}
+				emittedCalls = append(emittedCalls, emittedCall{index: len(messages) - 1, args: rawArgs})
 			case "custom_tool_call":
 				input := jsStrOr(jsIndex(payload, "input"))
 				var name string
@@ -580,27 +595,34 @@ func (a *Codex) Parse(path string) (*Session, error) {
 			}
 			if paired {
 				// The duplicate is suppressed, but its server still
-				// qualifies the call already emitted (by id, else by
-				// identical arguments): a namespace-less `function_call`
-				// for an mj-agents tool must not keep its bare name.
+				// qualifies the call it stands for — the exact emitted
+				// message, found by id or by its unredacted arguments,
+				// and only while it still carries the event's bare tool
+				// name: a namespace-less `function_call` for an mj-agents
+				// tool must not keep that name, and no other call changes.
 				if server, ok := jsStr(jsPath(v, "payload", "invocation", "server")); ok {
-					for i := range messages {
-						part, ok := messages[i].Tool.(*ToolEventPart)
-						if !ok {
-							continue
+					target := -1
+					if pairedByID && id != nil {
+						if index, found := emittedByID[*id]; found {
+							target = index
 						}
-						call, ok := part.Part.(ToolPartCall)
-						if !ok {
-							continue
+					}
+					if target < 0 && !pairedByID {
+						for _, emitted := range emittedCalls {
+							if jsonvalue.Equal(emitted.args, args) {
+								target = emitted.index
+								break
+							}
 						}
-						matched := pairedByID && call.Call.ID != nil && id != nil && *call.Call.ID == *id
-						if !matched && !pairedByID {
-							matched = jsonvalue.Equal(call.Call.Args, args)
-						}
-						if matched {
-							call.Call.Name = mjolnirQualifiedToolName(server, call.Call.Name)
-							messages[i].Tool = &ToolEventPart{Part: ToolPartCall{Call: call.Call}}
-							break
+					}
+					if target >= 0 {
+						if part, ok := messages[target].Tool.(*ToolEventPart); ok {
+							if call, ok := part.Part.(ToolPartCall); ok {
+								if bare, ok := jsStr(jsPath(v, "payload", "invocation", "tool")); ok && call.Call.Name == bare {
+									call.Call.Name = mjolnirQualifiedToolName(server, call.Call.Name)
+									messages[target].Tool = &ToolEventPart{Part: ToolPartCall{Call: call.Call}}
+								}
+							}
 						}
 					}
 				}

@@ -745,15 +745,21 @@ func TestProjectedTranscriptRendersCompactedMjolnirToolsFromSpilledDetail(t *tes
 	inlineBody := inline.Body.(core.TranscriptBodyTool)
 	inlineBody.Presentation = &core.ToolCallPresentation{OutputLineCount: &inlineLines, OutputIsError: &inlineOK}
 	inline.Body = inlineBody
+	dsh := toolItem("tool:fetch-dsh", 5, `{"toolCallId":"c5","title":"mcp  mj-agents  fetch /repo/y","kind":"other","status":"completed","rawInput":{"session_id":"bbbbbbbbbbbbbbbb","path":"/repo/y"}}`)
+	dshBody := dsh.Body
+	if !transcript.CompactToolCallForRetention(&dshBody) {
+		t.Fatal("compacting the dsh row changed nothing")
+	}
+	dsh.Body = dshBody
 
 	projection := core.MaterializedSessionEmpty(sessionID)
-	projection.AppliedEventOrdinal = 4
+	projection.AppliedEventOrdinal = 5
 	projection.AppliedEventDigest = strings.Repeat("a", 64)
-	projection.Transcript = []*core.TranscriptItem{spawn, send, legacy, inline}
+	projection.Transcript = []*core.TranscriptItem{spawn, send, legacy, inline, dsh}
 	if err := store.SaveMaterializedSessionTo(path, &projection); err != nil {
 		t.Fatalf("save the projection: %v", err)
 	}
-	spilled, err := store.SpillAndTrimSettledToolsThroughFrom(path, sessionID, 4)
+	spilled, err := store.SpillAndTrimSettledToolsThroughFrom(path, sessionID, 5)
 	if err != nil {
 		t.Fatalf("spill settled tools: %v", err)
 	}
@@ -776,9 +782,24 @@ func TestProjectedTranscriptRendersCompactedMjolnirToolsFromSpilledDetail(t *tes
 		"→ mj-agents.send_message(01234567, accepted via mailbox) ⇒ ok · 0 lines",
 		"→ mj-agents.fetch() ⇒ ok · 0 lines",
 		"→ mj-agents.send_message(fedcba98, accepted via mailbox) ⇒ ok · 1 line",
+		"→ mj-agents.fetch() ⇒ ok · 0 lines",
 	}
 	if !reflect.DeepEqual(texts, want) {
 		t.Fatalf("got %q, want %q", texts, want)
+	}
+	// The send_message payloads behind those lines live only in Result:
+	// Output (what full-output storage persists) stays untouched.
+	for _, index := range []int{1, 3} {
+		event, ok := indexed.messages[index].Tool.(*brokksessionwiki.ToolEventSummary)
+		if !ok {
+			t.Fatalf("message %d tool = %T", index, indexed.messages[index].Tool)
+		}
+		if event.Summary.Output != nil {
+			t.Errorf("message %d Output = %q, want nil", index, *event.Summary.Output)
+		}
+		if event.Summary.Result == "" {
+			t.Errorf("message %d Result is empty", index)
+		}
 	}
 	for _, sentinel := range []string{"SENTINEL-INSTRUCTIONS", "SENTINEL-MESSAGE", "SENTINEL-FETCH", "SENTINEL-INLINE", "padding"} {
 		for _, text := range texts {

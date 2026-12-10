@@ -786,7 +786,7 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 		}
 	}
 	if sendMessage && summary.IsError != nil && !*summary.IsError && mjOutput != "" {
-		summary.Output = &mjOutput
+		summary.Result = mjOutput
 	}
 	x.messages = append(x.messages, positionedMessage{
 		position: position,

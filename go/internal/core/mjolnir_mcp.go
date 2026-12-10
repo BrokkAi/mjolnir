@@ -1,6 +1,7 @@
 package core
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -111,9 +112,87 @@ func ToolTitleToken(title string) (token, suffix string, strippedRun, ok bool) {
 	return token, suffix, strippedRun, true
 }
 
+// subagentMCPAllTools is every tool any mj-agents role lists, plus
+// read_remote, which ToolNames does not list yet.
+var subagentMCPAllTools = func() []string {
+	seen := map[string]bool{}
+	var tools []string
+	add := func(tool string) {
+		if !seen[tool] {
+			seen[tool] = true
+			tools = append(tools, tool)
+		}
+	}
+	roles := []SubagentMcpRole{
+		SubagentMcpRoleParent, SubagentMcpRoleOrchestrator,
+		SubagentMcpRoleMessageOnly, SubagentMcpRoleFetchOnly, SubagentMcpRoleChild,
+	}
+	for _, role := range roles {
+		for _, oracle := range []bool{false, true} {
+			for _, orchestrators := range []bool{false, true} {
+				for _, tool := range role.ToolNames(oracle, orchestrators) {
+					add(tool)
+				}
+			}
+		}
+	}
+	add("read_remote")
+	return tools
+}()
+
+// mjolnirMCPKnownTool is whether tool is a known tool of server.
+func mjolnirMCPKnownTool(server, tool string) bool {
+	switch server {
+	case SubagentMCPServer:
+		return slices.Contains(subagentMCPAllTools, tool)
+	case ReviewMCPServer:
+		return slices.Contains(ReviewMCPTools, tool)
+	}
+	return false
+}
+
+// parseDSHMjolnirTitle parses dsh-acp's spaced title form
+// `mcp  <server>  <words>`: the double underscores of
+// `mcp__<server>__<tool>` shown as spaces, then optionally a space and an
+// argument. The argument is not separable from the tool words by
+// spacing, so the tool is the longest leading word sequence that, joined
+// with `_`, is a known tool of the server; the rest is the suffix. Other
+// servers in this spelling do not match.
+func parseDSHMjolnirTitle(title string) (MjolnirMCPTool, string, bool) {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(title), "mcp  ")
+	if !ok {
+		return MjolnirMCPTool{}, "", false
+	}
+	serverPart, after, found := strings.Cut(rest, "  ")
+	if !found {
+		return MjolnirMCPTool{}, "", false
+	}
+	server := strings.ReplaceAll(serverPart, "_", "-")
+	if server != SubagentMCPServer && server != ReviewMCPServer {
+		return MjolnirMCPTool{}, "", false
+	}
+	words := strings.Fields(after)
+	for count := len(words); count >= 1; count-- {
+		tool := strings.Join(words[:count], "_")
+		if !mjolnirMCPKnownTool(server, tool) {
+			continue
+		}
+		suffix := ""
+		if count < len(words) {
+			suffix = " " + strings.Join(words[count:], " ")
+		}
+		return MjolnirMCPTool{Server: server, Tool: tool}, suffix, true
+	}
+	return MjolnirMCPTool{}, "", false
+}
+
 // ParseMjolnirMCPToolTitle is ParseMjolnirMCPTool over ToolTitleToken: the
-// Mjolnir MCP tool a title names, with its bracketed status suffix.
+// Mjolnir MCP tool a title names, with its bracketed status suffix (for
+// the dsh-acp spaced spelling, the argument suffix instead).
 func ParseMjolnirMCPToolTitle(title string) (MjolnirMCPTool, string, bool) {
+	if tool, suffix, ok := parseDSHMjolnirTitle(title); ok {
+		return tool, suffix, true
+	}
 	token, suffix, strippedRun, ok := ToolTitleToken(title)
 	if !ok || token == "" {
 		return MjolnirMCPTool{}, "", false

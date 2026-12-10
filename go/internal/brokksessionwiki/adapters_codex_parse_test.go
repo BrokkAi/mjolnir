@@ -186,7 +186,8 @@ func TestCodexMcpToolFailuresAreMarkedAsErrors(t *testing.T) {
 // call's namespace, the unpaired event's invocation server), so they
 // render through the allowlist with only identifier fields. A paired call
 // recorded without a namespace takes the server from its suppressed
-// duplicate event instead.
+// duplicate event instead, and only that call: an event paired by
+// identical arguments to a different tool's call leaves it untouched.
 func TestCodexMcpCallsRecordedOnlyAsEventsAreIndexed(t *testing.T) {
 	s := codexParseFixture(t, "codex", "codex/rollout-2026-07-08T12-00-00-mcp-events-only.jsonl")
 	want := []string{
@@ -196,6 +197,7 @@ func TestCodexMcpCallsRecordedOnlyAsEventsAreIndexed(t *testing.T) {
 		"→ mj-agents.fetch(01234567, /repo/file) ⇒ ok · 1 line",
 		"→ mj-agents.send_message(01234567, accepted via mailbox) ⇒ ok · 1 line",
 		"→ mj-agents.send_message(01234567, accepted via mailbox) ⇒ ok · 1 line",
+		"→ navigate(https://example.invalid/same) ⇒ pending",
 	}
 	if got := codexToolLines(s); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %q\nwant %q", got, want)

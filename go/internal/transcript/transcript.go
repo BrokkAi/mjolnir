@@ -844,22 +844,24 @@ func presentationFromTitle(title string, toolKind acp.ToolKind) core.ToolCallPre
 // `mcp__<server>__<tool>`, `mcp:<server>/<tool>`, `mcp.<server>.<tool>`,
 // `<server>.<tool>`, `<server>_<tool>` with a hyphen server name (OpenCode
 // titles `mj-agents_spawn_worker`), or Antigravity's `Run mcp_<server>_<tool>` /
-// `mcp_<server>_<tool>`, sometimes followed by a bracketed status such as
-// ` [in_progress]`, which is kept. For any other tool titled `Run <tool>`
+// `mcp_<server>_<tool>`, dsh-acp's spaced `mcp  <server>  <tool words>`
+// (followed by any argument), sometimes followed by a bracketed status
+// such as ` [in_progress]`, which is kept. For any other tool titled
+// `Run <tool>`
 // (a single tool-name token, optionally followed by a bracketed status),
 // the leading `Run ` prefix is stripped. Multi-word titles and other
 // strings are left alone. Stored titles and the logic that matches on them
 // keep the raw spelling.
 func ToolDisplayTitle(title string) string {
+	if tool, suffix, ok := core.ParseMjolnirMCPToolTitle(title); ok {
+		return "mj_" + tool.Tool + suffix
+	}
 	name, suffix, strippedRun, ok := core.ToolTitleToken(title)
 	if !ok {
 		return title
 	}
 	if strippedRun && !core.IsToolNameToken(name) {
 		return title
-	}
-	if tool, found := core.ParseMjolnirMCPTool(name); found {
-		return "mj_" + tool.Tool + suffix
 	}
 	if strippedRun {
 		return name + suffix

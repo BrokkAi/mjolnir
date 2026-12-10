@@ -103,8 +103,12 @@ type ToolResult struct {
 type ToolSummary struct {
 	Name string
 	// Args is a JSON value in acp-go's jsonvalue representation.
-	Args    any
-	Output  *string
+	Args   any
+	Output *string
+	// Result is the call's full result text, read only to render the
+	// summary line (a send_message outcome). It is never stored as
+	// output: full-output storage and RenderOutput read Output only.
+	Result  string
 	IsError *bool
 	Lines   *int
 }
