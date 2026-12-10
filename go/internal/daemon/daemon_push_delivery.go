@@ -206,13 +206,38 @@ func runAlerts(ctx context.Context, state *RuntimeState, cancellation context.Co
 	}
 }
 
+func recordNotificationsIgnored(records core.SnapshotMap[string, core.SessionRecord], id string) bool {
+	record := records.GetShared(id)
+	return record != nil && record.NotificationsIgnored
+}
+
 // Payload text and revision are read at claim time; they do not change
-// whether a delivery is eligible. Deadlines, receipts and store wakes retry it.
+// whether a delivery is eligible. Records only affect CardEntries through
+// NotificationsIgnored for sessions carrying a notification or decision card.
+// Deadlines, receipts and store wakes retry claimed or queued entries.
 func pushEligibilityEqual(a, b wiretypes.RuntimeProjection) bool {
 	ac, bc := a.Metadata.NotificationCards, b.Metadata.NotificationCards
-	return a.Metadata.OperatorPresence.Away == b.Metadata.OperatorPresence.Away &&
-		((ac == nil && bc == nil) || (ac != nil && bc != nil && *ac == *bc)) &&
-		a.DecisionCards == b.DecisionCards && a.Metadata.SessionAttention == b.Metadata.SessionAttention && a.Records == b.Records
+	if a.Metadata.OperatorPresence.Away != b.Metadata.OperatorPresence.Away ||
+		!((ac == nil && bc == nil) || (ac != nil && bc != nil && *ac == *bc)) ||
+		a.DecisionCards != b.DecisionCards || a.Metadata.SessionAttention != b.Metadata.SessionAttention {
+		return false
+	}
+	if a.Records == b.Records {
+		return true
+	}
+	for _, card := range b.DecisionCards.All() {
+		if recordNotificationsIgnored(a.Records, card.SessionID) != recordNotificationsIgnored(b.Records, card.SessionID) {
+			return false
+		}
+	}
+	if bc != nil {
+		for session := range bc.Keys() {
+			if recordNotificationsIgnored(a.Records, session) != recordNotificationsIgnored(b.Records, session) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func pushDeliveryRun(ctx context.Context, state *RuntimeState) error {

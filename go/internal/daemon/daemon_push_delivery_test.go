@@ -43,9 +43,22 @@ func TestPushEligibilityInputs(t *testing.T) {
 		t.Fatal("attention change missed")
 	}
 	after = before
-	after.Records.Insert("session", core.SessionRecord{})
-	if pushEligibilityEqual(before, after) {
-		t.Fatal("record change missed")
+	title := "renamed"
+	after.Records.Insert("unrelated", core.SessionRecord{SessionTitleOverride: &title})
+	if !pushEligibilityEqual(before, after) {
+		t.Fatal("unrelated record change invalidated eligibility")
+	}
+	withCard := before
+	withCard.Metadata.NotificationCards = &cards2
+	renamedCard := withCard
+	renamedCard.Records.Insert("session", core.SessionRecord{SessionTitleOverride: &title})
+	if !pushEligibilityEqual(withCard, renamedCard) {
+		t.Fatal("card session rename invalidated eligibility")
+	}
+	ignoredCard := renamedCard
+	ignoredCard.Records.Insert("session", core.SessionRecord{SessionTitleOverride: &title, NotificationsIgnored: true})
+	if pushEligibilityEqual(renamedCard, ignoredCard) {
+		t.Fatal("NotificationsIgnored toggle missed for card session")
 	}
 	after = before
 	after.DecisionCards.Insert("decision", core.DecisionCard{})

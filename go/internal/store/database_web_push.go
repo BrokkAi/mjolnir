@@ -214,35 +214,43 @@ func ReconcileNotifications(runtime *wiretypes.RuntimeProjection) (*Notification
 		return nil, nil
 	}
 	defer work.Release()
-	result, err := submitDatabaseWrite("observe notification entries", func(db *Connection) (*NotificationReconcile, error) {
+	type outcome struct {
+		reconcile *NotificationReconcile
+		active    bool
+	}
+	result, err := submitDatabaseWrite("observe notification entries", func(db *Connection) (outcome, error) {
 		before, _, err := alertEventsSinceWith(db, nil)
 		if err != nil {
-			return nil, err
+			return outcome{}, err
 		}
 		tx, err := db.Begin()
 		if err != nil {
-			return nil, err
+			return outcome{}, err
 		}
 		defer tx.Rollback()
 		complete := true
 		if entries, ok := CardEntries(runtime); ok {
 			if complete, err = pushObserveIn(tx, runtime, entries, time.Now().Unix()); err != nil {
-				return nil, err
+				return outcome{}, err
 			}
 		}
+		active, err := pushHasActiveStateWith(tx)
+		if err != nil {
+			return outcome{}, err
+		}
 		if err := tx.Commit(); err != nil {
-			return nil, err
+			return outcome{}, err
 		}
 		after, _, err := alertEventsSinceWith(db, nil)
 		if err != nil {
-			return nil, err
+			return outcome{}, err
 		}
-		return &NotificationReconcile{AlertsChanged: after != before, Complete: complete}, nil
+		return outcome{reconcile: &NotificationReconcile{AlertsChanged: after != before, Complete: complete}, active: active}, nil
 	})
-	if err == nil && result != nil {
+	if err == nil && result.active {
 		Wake()
 	}
-	return result, err
+	return result.reconcile, err
 }
 
 // PushReady claims the due deliveries, and the next deadline if any.
@@ -268,13 +276,15 @@ func PushReconcile(runtime *wiretypes.RuntimeProjection) ([]PushDelivery, *int64
 		due     []PushDelivery
 		next    *int64
 		changed bool
+		active  bool
 	}
 	result, err := submitDatabaseWrite("reconcile Web Push entries", func(db *Connection) (reconciled, error) {
 		before, _, err := alertEventsSinceWith(db, nil)
 		if err != nil {
 			return reconciled{}, err
 		}
-		due, next, err := pushReconcileWith(db, runtime, time.Now().Unix(), true)
+		var active bool
+		due, next, err := pushReconcileActiveWith(db, runtime, time.Now().Unix(), true, &active)
 		if err != nil {
 			return reconciled{}, err
 		}
@@ -282,12 +292,18 @@ func PushReconcile(runtime *wiretypes.RuntimeProjection) ([]PushDelivery, *int64
 		if err != nil {
 			return reconciled{}, err
 		}
-		return reconciled{due, next, after != before}, nil
+		return reconciled{due, next, after != before, active}, nil
 	})
-	if err == nil {
+	if err == nil && result.active {
 		Wake()
 	}
 	return result.due, result.next, result.changed, err
+}
+
+func pushHasActiveStateWith(queryer Queryer) (bool, error) {
+	var active bool
+	err := queryer.QueryRow("SELECT EXISTS(SELECT 1 FROM push_devices) OR EXISTS(SELECT 1 FROM push_entry_deliveries WHERE accepted IN (0,3))").Scan(&active)
+	return active, err
 }
 
 func pushReconcileWith(db *Connection, runtime *wiretypes.RuntimeProjection, now int64, observe bool) ([]PushDelivery, *int64, error) {
@@ -321,7 +337,8 @@ func pushReconcileActiveWith(db *Connection, runtime *wiretypes.RuntimeProjectio
 		return nil, nil, err
 	}
 	if active != nil {
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM push_devices) OR EXISTS(SELECT 1 FROM push_entry_deliveries WHERE accepted IN (0,3))").Scan(active); err != nil {
+		var err error
+		if *active, err = pushHasActiveStateWith(tx); err != nil {
 			return nil, nil, err
 		}
 	}
