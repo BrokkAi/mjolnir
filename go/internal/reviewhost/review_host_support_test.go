@@ -1384,6 +1384,14 @@ func observeQuestion(t *testing.T, host TurnReviewHost, child, message string) {
 // role, as a new daemon finds it. It returns once every child has been
 // started.
 func restoreBusyGroup(t *testing.T, manager *fakeManager, environment *fakeEnvironment, count int, notStarted ...string) (TurnReviewHost, []string) {
+	return restoreBusyGroupWithRetry(t, manager, environment, count, 0, notStarted...)
+}
+
+func fastReviewHost(control sessionruntime.SessionManagerControl, config ReviewConfigSource, environment ReviewEnvironment) TurnReviewHost {
+	return spawnInNotifying(control, config, environment, func() {}, func() {}, 50*time.Millisecond)
+}
+
+func restoreBusyGroupWithRetry(t *testing.T, manager *fakeManager, environment *fakeEnvironment, count int, delay time.Duration, notStarted ...string) (TurnReviewHost, []string) {
 	t.Helper()
 	driver, _ := newTestDriver("restored-group", count)
 	driver.DeltaCaptured([]core.RepoDelta{pushDelta("/workspace/app", "newtree")})
@@ -1408,7 +1416,7 @@ func restoreBusyGroup(t *testing.T, manager *fakeManager, environment *fakeEnvir
 			Registrations: registrations,
 		},
 	}}})
-	host := SpawnIn(manager.control, pushConfigCount(count), environment)
+	host := spawnInNotifying(manager.control, pushConfigCount(count), environment, func() {}, func() {}, delay)
 	waitUntil(t, "the new daemon reattaches every restored reviewer", func() bool {
 		for _, child := range children {
 			if !slices.Contains(notStarted, child) && !environment.hasStarted(child) {

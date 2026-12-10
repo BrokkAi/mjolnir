@@ -2545,11 +2545,6 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
-    "Disabled": {
-      "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
-      ]
-    },
     "Discard": {
       "in": [
         "web/src/features/settings/SettingsView.tsx"
@@ -2672,17 +2667,6 @@
     "Enable plan mode": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
-      ]
-    },
-    "Enable the oracle tool": {
-      "in": [
-        "web/src/features/move/MoveView.tsx",
-        "web/src/features/new-session/NewSessionView.tsx"
-      ]
-    },
-    "Enabled": {
-      "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Enabled on this device": {
@@ -4369,25 +4353,7 @@
     },
     "Oracle": {
       "in": [
-        "web/src/features/new-session/NewSessionView.tsx",
         "web/src/features/targets/TargetsView.tsx"
-      ]
-    },
-    "Oracle effort": {
-      "in": [
-        "web/src/features/move/MoveView.tsx",
-        "web/src/features/new-session/NewSessionView.tsx"
-      ]
-    },
-    "Oracle model": {
-      "in": [
-        "web/src/features/move/MoveView.tsx",
-        "web/src/features/new-session/NewSessionView.tsx"
-      ]
-    },
-    "Oracle preference": {
-      "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Oracles": {
@@ -4591,7 +4557,6 @@
     },
     "Profile default": {
       "in": [
-        "web/src/features/move/MoveView.tsx",
         "web/src/features/new-session/NewSessionView.tsx",
         "web/src/features/resume/WikiPanel.tsx"
       ]
@@ -6277,11 +6242,6 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
-    "The target does not advertise an oracle; the choice is left to the profile.": {
-      "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
-      ]
-    },
     "The target image is not cached yet.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
@@ -6898,11 +6858,6 @@
       ]
     },
     "Use the launch default": {
-      "in": [
-        "web/src/features/new-session/NewSessionView.tsx"
-      ]
-    },
-    "Use the selected provider's default": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
       ]

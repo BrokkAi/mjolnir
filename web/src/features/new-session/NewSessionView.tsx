@@ -238,9 +238,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const [subagentOptionsLoading, setSubagentOptionsLoading] = useState(false);
   const [subagentOptionsError, setSubagentOptionsError] = useState('');
 
-  const [oracleEdit, setOracleEdit] = useState<{ scope: string; enabled: boolean } | null>(null);
-  const [oracleModel, setOracleModel] = useState('');
-  const [oracleEffort, setOracleEffort] = useState('');
   const [reviewMode, setReviewMode] = useState<ReviewMode>('inherit');
 
   const [noProjectMemory, setNoProjectMemory] = useState(false);
@@ -649,29 +646,13 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     return () => controller.abort();
   }, [delegationMode, profileId]);
 
-  const profileCapabilities = meta?.profile_capabilities?.profiles?.[profileId];
-  const capabilityChoices =
-    profileCapabilities?.choices.status === 'ready' ? profileCapabilities.choices.value : null;
-  const oracleModels = capabilityChoices?.models ?? [];
-  const oracleEfforts = capabilityChoices?.efforts ?? [];
   const provider = autoProvider ?? ownEntry(providers, profileId);
   // The preference maps share a namespace with legacy profile IDs.
   const providerKey = provider ? `provider:${JSON.stringify(provider)}` : '';
-  const oracleScope = autoProvider ? providerKey : profileId;
-  const oracleOverride = oracleEdit?.scope === oracleScope ? oracleEdit.enabled : null;
-  const rememberedOracle =
-    ownEntry(meta?.last_oracle_choices, providerKey) ??
-    ownEntry(meta?.last_oracle_choices, profileId);
   const rememberedDelegation =
     ownEntry(meta?.last_subagent_policies, providerKey) ??
     ownEntry(meta?.last_subagent_policies, profileId) ??
     meta?.last_subagent_policies?.[''];
-  const oracleApplicable = Boolean(
-    meta?.oracle_configured || viewerTarget?.oracle_configured || rememberedOracle !== undefined,
-  );
-  const showsSavedOracle = provider !== undefined && rememberedOracle !== undefined;
-  const oracleEnabled = oracleOverride ?? (showsSavedOracle ? rememberedOracle : undefined) ?? false;
-
   /* ---------------------------------------------------------------------- */
   /* Project actions                                                         */
   /* ---------------------------------------------------------------------- */
@@ -854,13 +835,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     if (base.trim()) action.base = base.trim();
     if (noLaterHistory && at.trim()) action.no_later_history = true;
     if (subagentPolicy) action.subagents = subagentPolicy;
-    if (oracleOverride !== null) action.oracle = oracleOverride;
-    if (oracleEnabled && oracleModel) {
-      action.oracle_choice = {
-        model: oracleModel,
-        ...(oracleEffort ? { effort: oracleEffort } : {}),
-      };
-    }
     if (reviewMode !== 'inherit') {
       action.review = { mode: reviewMode } satisfies SessionReview;
     }
@@ -899,10 +873,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     base,
     noLaterHistory,
     subagentPolicy,
-    oracleEnabled,
-    oracleOverride,
-    oracleModel,
-    oracleEffort,
     reviewMode,
     noProjectMemory,
     noGithubEvents,
@@ -1458,73 +1428,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                   </p>
                 )}
               </div>
-            )}
-          </div>
-
-          <div className="flex flex-col gap-2">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">{t('Oracle')}</h3>
-            {showsSavedOracle ? (
-              <label className="flex items-center gap-2 text-sm text-fg">
-                <input
-                  type="checkbox"
-                  checked={oracleEnabled}
-                  onChange={event => setOracleEdit({ scope: oracleScope, enabled: event.target.checked })}
-                />
-                {t('Enable the oracle tool')}
-              </label>
-            ) : (
-              <Field label={t('Oracle preference')}>
-                <select
-                  value={oracleOverride === null ? 'inherit' : oracleOverride ? 'on' : 'off'}
-                  onChange={event => setOracleEdit(
-                    event.target.value === 'inherit'
-                      ? null
-                      : { scope: oracleScope, enabled: event.target.value === 'on' },
-                  )}
-                  className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
-                >
-                  <option value="inherit">{t("Use the selected provider's default")}</option>
-                  <option value="on">{t('Enabled')}</option>
-                  <option value="off">{t('Disabled')}</option>
-                </select>
-              </Field>
-            )}
-            {oracleEnabled && (
-              <div className="grid gap-2 sm:grid-cols-2">
-                <label className="flex flex-col gap-1 text-xs text-muted">
-                  <span>{t('Oracle model')}</span>
-                  <select
-                    value={oracleModel}
-                    onChange={event => setOracleModel(event.target.value)}
-                    className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
-                  >
-                    <option value="">{t('Profile default')}</option>
-                    {oracleModels.map(choice => (
-                      <option key={choice.value} value={choice.value}>
-                        {choice.name || choice.value}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="flex flex-col gap-1 text-xs text-muted">
-                  <span>{t('Oracle effort')}</span>
-                  <select
-                    value={oracleEffort}
-                    onChange={event => setOracleEffort(event.target.value)}
-                    className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
-                  >
-                    <option value="">{t('Profile default')}</option>
-                    {oracleEfforts.map(choice => (
-                      <option key={choice.value} value={choice.value}>
-                        {choice.name || choice.value}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-            )}
-            {!oracleApplicable && (
-              <p className="text-xs text-muted">{t('The target does not advertise an oracle; the choice is left to the profile.')}</p>
             )}
           </div>
 

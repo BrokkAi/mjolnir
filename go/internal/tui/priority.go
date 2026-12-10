@@ -77,6 +77,9 @@ type priorityTabState struct {
 	// scrollPending is a scroll that no frame has drawn yet: what the person
 	// saw is not what the keyboard would act on.
 	scrollPending bool
+	// scrollToEnd asks the next frame to pin the viewport to the stream's end,
+	// even if promoting the newly visible card expands an inline form.
+	scrollToEnd bool
 }
 
 // priorityScrollAnchor is a position in the stream that survives the stream
@@ -241,8 +244,22 @@ func (d *DashboardState) PriorityTab() PriorityTab {
 
 // SetPriorityTab shows a tab. Each tab keeps its own active card and scroll.
 func (d *DashboardState) SetPriorityTab(tab PriorityTab) {
+	if d.notifications.priority.tab != tab {
+		d.notifications.scrollbar.Clear()
+	}
 	d.notifications.priority.tab = tab
 	d.notifications.decisions.qaArmed = false
+}
+
+func (d *DashboardState) scrollPriorityTo(offset int, toEnd bool) {
+	state := d.notifications.priority.current()
+	state.scroll = max(offset, 0)
+	state.anchor = nil
+	state.scrollPending = true
+	state.scrollToEnd = toEnd
+	state.reveal = false
+	state.revealInput = false
+	d.focus = FocusNotifications
 }
 
 // PriorityWaiting is how many cards want the person, whatever the tab: the

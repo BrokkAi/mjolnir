@@ -611,10 +611,9 @@ Cuando `[[subagents.primary]]` está configurado, `mj new` sin más (sin
 principales configuradas.
 `[[subagents.oracle]]` es opcional e independiente de las demás categorías: se
 puede definir sin la sencilla. Indica el asesor de solo lectura que hay detrás
-de la herramienta `ask_oracle`, que se ofrece a todas las sesiones de nivel
-superior sea cual sea su elección de delegación. También se le pide una segunda
-opinión cuando la revisión antes del push se detiene en una consulta. Las
-antiguas tablas singulares
+de la herramienta `ask_oracle`, que se ofrece automáticamente a todas las sesiones propietarias de un espacio de
+trabajo, sea cual sea su elección de delegación. También se le pide una segunda opinión cuando la revisión
+antes del push se detiene en una consulta. Las antiguas tablas singulares
 `[subagents.<category>]` se siguen cargando como listas de un elemento, y las
 claves retiradas `[subagents.yolo.*]` / `use_same_on_all_targets` se ignoran al
 cargar y se omiten al guardar.
@@ -658,15 +657,7 @@ opciones retiradas `--subagent-model` y `--subagent-effort` fallan con
 indicaciones para usar las cuatro opciones por tipo. `none` (solo en la CLI)
 deja a una sesión sin herramientas de delegación, sea cual sea su harness.
 
-`mj new` y `mj move` aceptan `--oracle enabled|disabled` y
-`--subagent-oracle M` (con `--subagent-oracle-effort E` opcional, que requiere
-el modelo y rechaza `adaptive`). La opción de modelo implica `enabled` y se
-rechaza con `--oracle disabled`; ninguna de ellas necesita
-`--subagents mjolnir`. `mj new` sin `--oracle` usa la última elección hecha para
-el perfil, que al principio es activado; `mj move` sin ella conserva la elección
-de la sesión, y desactivar el oráculo conserva su sustitución de modelo. Pedir el
-oráculo cuando no hay ningún modelo configurado ni indicado inicia o mueve la
-sesión con el oráculo desactivado y un aviso.
+Cuando `[subagents].oracle` está configurado, todas las sesiones que poseen un espacio de trabajo reciben automáticamente el oráculo de solo lectura, independientemente de la política de delegación. `--subagent-oracle M` reemplaza el modelo del oráculo para esta sesión; `--subagent-oracle-effort E` es opcional, requiere el modelo y no admite `adaptive`.
 
 | Campo | Tipo TOML | Obligatorio | Valor predeterminado | Validación y comportamiento |
 | --- | --- | --- | --- | --- |

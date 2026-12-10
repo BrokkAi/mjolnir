@@ -285,7 +285,6 @@ func ImportNativeSession(
 	state.Sessions.Insert(sessionID, core.SessionRecord{
 		PublishedMirrorAtMs:  nil,
 		OracleChoice:         nil,
-		Oracle:               true,
 		NotificationsIgnored: false,
 		Project:              &project,
 		TargetRuntime:        nil,

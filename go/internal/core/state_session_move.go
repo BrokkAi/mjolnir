@@ -175,9 +175,6 @@ type MoveSelection struct {
 	// Subagents is the delegation policy for the destination. Nil keeps the
 	// session's own.
 	Subagents *SubagentPolicy `json:"subagents,omitempty"`
-	// Oracle is the Oracle choice for the destination; omitted retains the
-	// session value.
-	Oracle *bool `json:"oracle,omitempty"`
 	// OracleChoice is the destination oracle model override; omitted retains
 	// the session value.
 	OracleChoice *SubagentChoice `json:"oracle_choice,omitempty"`
@@ -190,6 +187,7 @@ func (s *MoveSelection) UnmarshalJSON(data []byte) error {
 	type plain MoveSelection
 	aux := struct {
 		*plain
+		LegacyOracle       *bool                                     `json:"oracle"`
 		ResourceAllocation stateUnionJSON[SessionResourceAllocation] `json:"resource_allocation"`
 	}{plain: (*plain)(s)}
 	if err := stateDecodeStrict(data, &aux); err != nil {
@@ -705,7 +703,6 @@ type LegacyMoveSelection struct {
 	ResourceAllocation      SessionResourceAllocation `json:"resource_allocation"`
 	ClearResourceAllocation bool                      `json:"clear_resource_allocation"`
 	Subagents               *SubagentPolicy           `json:"subagents"`
-	Oracle                  *bool                     `json:"oracle"`
 	OracleChoice            *SubagentChoice           `json:"oracle_choice"`
 }
 
@@ -851,7 +848,6 @@ func (o *LegacyMoveOperation) IntoRetryableMoveOperation(sessionID string) MoveO
 		}
 		selection.ResourceAllocation = sel.ResourceAllocation
 		selection.Subagents = sel.Subagents
-		selection.Oracle = sel.Oracle
 		selection.OracleChoice = sel.OracleChoice
 	}
 	checkpoint := o.Handoff

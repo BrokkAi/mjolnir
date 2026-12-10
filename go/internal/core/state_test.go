@@ -230,7 +230,6 @@ func TestARunningSessionReportsNoCompletedTurn(t *testing.T) {
 
 func stateSampleState() StateState {
 	session := SessionRecord{
-		Oracle:           true,
 		WorkspaceID:      DefaultWorkspaceID,
 		ID:               "0123456789abcdef",
 		Title:            "Build Hel",
@@ -2038,23 +2037,36 @@ func TestCloseKindStateReadsExistingJSONAndSharesSnapshotOnClone(t *testing.T) {
 	}
 }
 
-func TestOracleStateReadsOldSessionsEnabledAndOmitsEmptyPreferences(t *testing.T) {
+func TestOracleStateDiscardsLegacySessionAndPreferenceFields(t *testing.T) {
 	encoded, _ := json.Marshal(stateSampleSession())
 	var object map[string]json.RawMessage
 	_ = json.Unmarshal(encoded, &object)
-	delete(object, "oracle")
+	object["oracle"] = json.RawMessage(`false`)
 	delete(object, "oracle_choice")
 	encoded, _ = json.Marshal(object)
 	var restored SessionRecord
 	if err := json.Unmarshal(encoded, &restored); err != nil {
 		t.Fatal(err)
 	}
-	if !restored.Oracle || restored.OracleChoice != nil {
-		t.Fatalf("oracle = %v, choice = %v", restored.Oracle, restored.OracleChoice)
+	if restored.OracleChoice != nil {
+		t.Fatalf("choice = %v", restored.OracleChoice)
+	}
+	config := DefaultSubagentConfig()
+	config.Oracle = []SubagentChoice{{Model: "advisor"}}
+	if got := restored.EffectiveOracle(&config); len(got) != 1 || got[0].Model != "advisor" {
+		t.Fatalf("legacy disabled session oracle choices = %v", got)
 	}
 	encoded, _ = json.Marshal(NewStateState())
 	if strings.Contains(string(encoded), "last_oracle_choices") {
 		t.Fatal(string(encoded))
+	}
+	var state StateState
+	if err := json.Unmarshal([]byte(`{"last_oracle_choices":{"codex":false}}`), &state); err != nil {
+		t.Fatal(err)
+	}
+	var move MoveSelection
+	if err := json.Unmarshal([]byte(`{"session_id":"session","oracle":false}`), &move); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -2153,54 +2165,6 @@ func TestResolveDefaultContainerSizePreservesPrecedenceAndClamping(t *testing.T)
 	}
 	if _, err := ParseContainerMemory("18446744073709551615g"); err == nil {
 		t.Fatal("an overflowing limit parsed")
-	}
-}
-
-// Go-only part of mj-cli's remembered_oracle_choice_reaches_the_new_session_draft_from_startup_and_updates
-// (990b32bdd), whose dashboard half needs LoadedDashboard::from_daemon, still
-// unported: applying the feed's preferences, with the same assertions.
-func TestApplyLaunchPreferencesReportsChangesAndKeepsTheSavedOracleChoice(t *testing.T) {
-	draftOracle := func(state *StateState) bool {
-		choice, ok := state.RememberedOracleChoiceFor("codex-1", nil)
-		return !ok || choice
-	}
-	// Apply takes the maps, as Rust's takes the value; Rust's callers clone.
-	cloned := func(preferences LaunchPreferences) LaunchPreferences {
-		return LaunchPreferences{
-			LastSubagentPolicies: maps.Clone(preferences.LastSubagentPolicies),
-			LastOracleChoices:    maps.Clone(preferences.LastOracleChoices),
-		}
-	}
-	daemon := NewStateState()
-	daemon.LastOracleChoices["codex-1"] = false
-	state := NewStateState()
-	if !state.ApplyLaunchPreferences(daemon.LaunchPreferences()) {
-		t.Fatal("startup preferences were not applied")
-	}
-	if draftOracle(&state) {
-		t.Fatal("startup keeps the saved choice")
-	}
-
-	// An update that changes only another preference leaves the choice alone.
-	update := daemon.LaunchPreferences()
-	update.LastSubagentPolicies["codex-1"] = SubagentPolicy{Mode: SubagentPolicyNone}
-	if !state.ApplyLaunchPreferences(cloned(update)) {
-		t.Fatal("a changed policy was not applied")
-	}
-	if draftOracle(&state) {
-		t.Fatal("the choice was lost by an unrelated update")
-	}
-	if state.ApplyLaunchPreferences(cloned(update)) {
-		t.Fatal("unchanged")
-	}
-
-	// A later choice replaces it.
-	clear(update.LastOracleChoices)
-	if !state.ApplyLaunchPreferences(cloned(update)) {
-		t.Fatal("a cleared choice was not applied")
-	}
-	if !draftOracle(&state) {
-		t.Fatal("the cleared choice must default to enabled")
 	}
 }
 

@@ -712,9 +712,6 @@ func TestReviewerChildrenUseTheResolvedProfileWithoutDelegationPolicyOrCapacity(
 	if oracleSession.Subagents == nil || oracleSession.Subagents.Mode != core.SubagentPolicyNone {
 		t.Fatalf("oracle policy = %+v", oracleSession.Subagents)
 	}
-	if oracleSession.Oracle {
-		t.Fatal("the oracle may consult an oracle")
-	}
 	museParentID := "fedcba9876543210fedcba9876543210"
 	museParent := *controller.State.Sessions.Index(parentID)
 	museParent.ID = museParentID

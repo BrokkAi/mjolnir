@@ -184,7 +184,7 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 	}
 	request := func(profile string, policy *core.SubagentPolicy, remember bool) client.CreateSessionRequest {
 		no := false
-		return client.CreateSessionRequest{Oracle: &no, RememberLaunchChoices: remember, CreateManagedWorktree: &no, Subagents: policy, WorkspaceID: workspace.ID, ProfileID: profile, BundleID: core.RawProjectContextID(project), ProjectDirectory: &project, TargetTemplateID: "localhost", AdditionalMounts: []core.AdditionalMount{}, Title: "create delegation"}
+		return client.CreateSessionRequest{RememberLaunchChoices: remember, CreateManagedWorktree: &no, Subagents: policy, WorkspaceID: workspace.ID, ProfileID: profile, BundleID: core.RawProjectContextID(project), ProjectDirectory: &project, TargetTemplateID: "localhost", AdditionalMounts: []core.AdditionalMount{}, Title: "create delegation"}
 	}
 	mjolnir := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
 	native := core.SubagentPolicy{Mode: core.SubagentPolicyNative}
@@ -210,12 +210,6 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 		control := NewLifecycleControl()
 		launch := request(c.profile, c.supplied, true)
-		explicitEnable := c.profile == "codex" && c.supplied != nil && c.supplied.Mode == core.SubagentPolicyNone
-		if c.profile == "codex-second" || c.profile == "codex-proxy" {
-			launch.Oracle = nil
-		} else {
-			launch.Oracle = &explicitEnable
-		}
 		registered, _, notice, err := state.StartCreateSessionControlled(t.Context(), launch, control, publication)
 		if err != nil {
 			publisher.Drop()
@@ -239,14 +233,6 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		remembered, found := stored.LastSubagentPolicies[key]
 		if found != (c.remembered != nil) || (found && !reflect.DeepEqual(remembered, *c.remembered)) {
 			t.Fatalf("%s remembered: %#v %v", c.profile, remembered, found)
-		}
-		expectedOracle := explicitEnable || c.profile == "codex-second"
-		if registered.Session.Oracle != expectedOracle {
-			t.Fatalf("%s oracle: %v", c.profile, registered.Session.Oracle)
-		}
-		choice, found := stored.LastOracleChoices[key]
-		if !found || choice != expectedOracle {
-			t.Fatalf("%s remembered oracle: %v %v", c.profile, choice, found)
 		}
 		if c.fallback != "" {
 			if notice == nil || !strings.Contains(*notice, "mode "+c.fallback) || !strings.Contains(*notice, c.reason) {

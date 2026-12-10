@@ -499,7 +499,6 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 		Base:                  request.Base,
 		NoLaterHistory:        request.NoLaterHistory,
 		Subagents:             request.Subagents,
-		Oracle:                request.Oracle,
 		OracleChoice:          request.OracleChoice,
 		Review:                request.Review,
 		NoProjectMemory:       request.NoProjectMemory,
