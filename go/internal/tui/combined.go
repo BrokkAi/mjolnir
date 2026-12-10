@@ -671,21 +671,17 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	var workspaceHeight int
 	if narrow {
 		compact := dimensions[0].dimensions.minimized
-		preferred := compact + priorityRowSpacing
-		if sidebarHeight >= preferred+paneMinimum {
-			workspaceHeight = max(sidebarHeight-preferred, paneMinimum)
-		} else {
-			workspaceHeight = max(sidebarHeight-compact, 0)
-		}
+		workspaceHeight = min(workspaceTarget, max(sidebarHeight-compact, 0))
 	} else {
 		// Sessions keeps its minimum frame plus its Priority row(s) and first
 		// list item (project heading plus clickable session row when sessions
 		// exist). The workspace pane gives up rows for that floor, but never
-		// shrinks below its own minimum, and Sessions' minimum frame always wins.
+		// shrinks below its own minimum or yields workspace tabs to the
+		// optional Priority spacer, and Sessions' minimum frame always wins.
 		contentWidth := max(sidebarArea.Dx()-2, 0)
 		_, hasSyncLine := dashboard.sessionsSyncLine(contentWidth)
 		minListRows := sessionsMinimumListRows(dashboard, &sessionsLayout, *dashboard.sessionsFilter.Get() != nil, contentWidth, area.Dy())
-		sessionsFloor := sessionsMinimumHeight(dashboard.prioritySidebarHeight(), priorityRowSpacing, hasSyncLine, minListRows)
+		sessionsFloor := sessionsMinimumHeight(dashboard.prioritySidebarHeight(), 0, hasSyncLine, minListRows)
 		workspaceHeight = min(
 			min(workspaceTarget, max(max(sidebarHeight-sessionsFloor, 0), paneMinimum)),
 			max(sidebarHeight-paneMinimum, 0),

@@ -2009,6 +2009,47 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 	if dashboard.ViewingPriority() {
 		t.Fatal("clicking the blank spacer row opened Priority")
 	}
+	// Side-by-side: the optional blank Priority spacer yields before hiding a
+	// second row of workspace tabs, and appears as soon as another row fits.
+	wsDash := dashboardWithSession(runningSession())
+	wsDash.workspaceOrder = []string{core.DefaultWorkspaceID, "alpha-workspace", "beta-workspace", "gamma-workspace"}
+	wsDash.SetPaneSize(SupportPaneTargets, core.PaneSizeStandard)
+	wsDash.SetPaneSize(SupportPaneQuota, core.PaneSizeStandard)
+	// At width 95, Targets and Profiles are full-width below the conversation.
+	// Find the exact terminal height where the sidebar gets 10 rows (4 for two
+	// workspace tab rows + 6 for Sessions without the spacer), and verify height+1
+	// keeps both workspace tab rows while adding the 1-row Priority spacer.
+	tightHeight := 0
+	for h := 14; h <= 30; h++ {
+		out := strings.Join(drawn(wsDash, 95, h), "\n")
+		if strings.Contains(out, "Terminal too small") || wsDash.workspacePaneArea == nil || wsDash.paneAreas == nil {
+			continue
+		}
+		if wsDash.workspacePaneArea.Dy()+wsDash.paneAreas[0].Dy() == 10 {
+			tightHeight = h
+			break
+		}
+	}
+	if tightHeight == 0 {
+		t.Fatal("could not find a 95-column frame with a 10-row sidebar")
+	}
+	wsTight := strings.Join(drawn(wsDash, 95, tightHeight), "\n")
+	if wsDash.workspacePaneArea == nil || wsDash.paneAreas == nil || wsDash.priorityRowArea == nil {
+		t.Fatalf("side-by-side workspace test missing areas:\n%s", wsTight)
+	}
+	if got := wsDash.workspacePaneArea.Dy(); got != 4 {
+		t.Fatalf("optional Priority spacer stole a workspace row at 95x%d: workspace height = %d, want 4:\n%s", tightHeight, got, wsTight)
+	}
+	if len(wsDash.sessionRowAreas) == 0 {
+		t.Fatalf("side-by-side workspace test left no clickable session:\n%s", wsTight)
+	}
+	wsRoom := strings.Join(drawn(wsDash, 95, tightHeight+1), "\n")
+	if wsDash.workspacePaneArea.Dy() != 4 {
+		t.Fatalf("side-by-side workspace test shrank workspaces at 95x%d: %d\n%s", tightHeight+1, wsDash.workspacePaneArea.Dy(), wsRoom)
+	}
+	if gap := wsDash.projectHeadingAreas[0].Second.Min.Y - wsDash.priorityRowArea.Max.Y; gap != 1 {
+		t.Fatalf("side-by-side workspace test at 95x%d gap = %d, want 1:\n%s", tightHeight+1, gap, wsRoom)
+	}
 	// Narrow 18-cell Priority row keeps a bare numeric count instead of dropping it.
 	narrow := newRatatuiTestTerminal(18, 1)
 	narrow.draw(func(frame *chat.Frame) {
