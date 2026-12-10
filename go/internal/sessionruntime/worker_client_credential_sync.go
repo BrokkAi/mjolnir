@@ -788,8 +788,8 @@ func (c *coordinatorLoop) run(ctx context.Context, triggers *async.Unbounded[cor
 		stopWatching()
 		// The newest publication is consumed before anything acts on the
 		// targets, so a trigger that arrives with a publication sees it.
-		if !targetsChanged {
-			targetsChanged = c.targetsChanged()
+		if c.targetsChanged() {
+			targetsChanged = true
 		}
 		if targetsChanged {
 			c.onTargetsChanged(ctx)

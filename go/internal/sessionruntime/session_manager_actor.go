@@ -459,11 +459,13 @@ type sessionActor struct {
 	// already-started blocking filesystem work has completed.
 	memory        syncTask
 	memoryPending bool
-	livePending   *string
-	liveFailures  uint32
-	liveRetryAt   time.Time
-	finalPending  []pendingFinalSync
-	finalActive   *async.OneshotSender[async.Result[FinalSyncReceipt]]
+	livePending         *string
+	liveFailures        uint32
+	liveRetryAt         time.Time
+	finalPending        []pendingFinalSync
+	finalActive         *async.OneshotSender[async.Result[FinalSyncReceipt]]
+	finalCoversLive     bool
+	finalCoveredPending *string
 	liveResult    *async.OneshotReceiver[async.Result[*FinalSyncReceipt]]
 	projection    *async.Unbounded[ProjectionRequest]
 	liveLastError *lastSyncError
@@ -652,21 +654,26 @@ func (a *sessionActor) beginPass() bool {
 		a.finalPending = nil
 		a.livePending = nil
 	}
+	pendingTrigger := &a.livePending
+	var finalTrigger *string
 	if len(a.finalPending) > 0 {
 		trigger := a.finalPending[0].trigger
-		a.livePending = &trigger
+		finalTrigger = &trigger
+		pendingTrigger = &finalTrigger
 	}
 	resultTx, resultRx := async.NewOneshot[async.Result[*FinalSyncReceipt]]()
 	var projection *async.Unbounded[ProjectionRequest]
 	var selectedRepositories *[]core.SyncRepository
 	historyOnly := false
+	finalCoversLive := false
 	if len(a.finalPending) > 0 {
 		projection = a.projection
 		selectedRepositories = a.finalPending[0].repositories
 		historyOnly = a.finalPending[0].historyOnly
+		finalCoversLive = !historyOnly && selectedRepositories == nil
 	}
 	if a.liveSyncReady(time.Now()) {
-		scheduleLiveSync(liveSyncWorker{target: &a.target, protocol: protocol}, a.memorySlot, &a.memory, &a.livePending, a.liveLastError,
+		scheduleLiveSync(liveSyncWorker{target: &a.target, protocol: protocol}, a.memorySlot, &a.memory, pendingTrigger, a.liveLastError,
 			func(ctx context.Context, target sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string) error {
 				receipt, err := func() (*FinalSyncReceipt, error) {
 					if !hasProvider {
@@ -719,8 +726,14 @@ func (a *sessionActor) beginPass() bool {
 	if wasIdle && a.memory.task != nil {
 		a.liveResult = resultRx
 		a.finalActive = nil
+		a.finalCoversLive = false
+		a.finalCoveredPending = nil
 		if len(a.finalPending) > 0 {
 			a.finalActive = a.finalPending[0].reply
+			a.finalCoversLive = finalCoversLive
+			if finalCoversLive {
+				a.finalCoveredPending = a.livePending
+			}
 			a.finalPending = a.finalPending[1:]
 		}
 	}
@@ -779,7 +792,7 @@ func (a *sessionActor) nextEvent() actorEvent {
 	var memoryDone <-chan struct{}
 	now := time.Now()
 	liveReady := a.liveSyncReady(now)
-	if (a.memoryPending || (a.livePending != nil && liveReady)) && a.memory.task == nil && a.connection != nil {
+	if (a.memoryPending || len(a.finalPending) > 0 || (a.livePending != nil && liveReady)) && a.memory.task == nil && a.connection != nil {
 		memoryDone = startBlockingWait(waits, func(ctx context.Context) (struct{}, bool) {
 			return struct{}{}, a.memorySlot.WaitAvailable(ctx) == nil
 		})
@@ -1188,10 +1201,19 @@ func (a *sessionActor) handleMemoryDone(taskErr error) {
 			answer = value
 		}
 		reply := a.finalActive
+		coversLive := a.finalCoversLive
+		coveredPending := a.finalCoveredPending
 		a.finalActive = nil
+		a.finalCoversLive = false
+		a.finalCoveredPending = nil
 		if answer.Err == nil {
-			a.liveFailures = 0
-			a.liveRetryAt = time.Time{}
+			if reply == nil || coversLive {
+				a.liveFailures = 0
+				a.liveRetryAt = time.Time{}
+			}
+			if reply != nil && coveredPending != nil && a.livePending == coveredPending {
+				a.livePending = nil
+			}
 		} else if reply == nil && !isSyncCancelled(answer.Err) {
 			if a.liveFailures < ^uint32(0) {
 				a.liveFailures++

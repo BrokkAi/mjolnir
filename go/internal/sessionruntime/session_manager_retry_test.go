@@ -60,8 +60,20 @@ func TestBackgroundLiveSyncRetryAndFinalBypass(t *testing.T) {
 		t.Fatal("final sync blocked by backoff")
 	}
 	a.finalPending = nil
+	finalReply, _ := async.NewOneshot[async.Result[FinalSyncReceipt]]()
+	a.finalActive = finalReply
+	a.finalCoversLive = true
+	a.finalCoveredPending = a.livePending
+	complete(errors.New("final failed"))
+	if a.livePending != &trigger {
+		t.Fatal("failed final sync dropped pending background trigger")
+	}
+	finalReply, _ = async.NewOneshot[async.Result[FinalSyncReceipt]]()
+	a.finalActive = finalReply
+	a.finalCoversLive = true
+	a.finalCoveredPending = a.livePending
 	complete(nil)
-	if a.liveFailures != 0 || !a.liveSyncReady(time.Now()) {
-		t.Fatal("success did not reset backoff")
+	if a.livePending != nil || a.liveFailures != 0 || !a.liveSyncReady(time.Now()) {
+		t.Fatal("successful full final sync did not clear pending background trigger and backoff")
 	}
 }
