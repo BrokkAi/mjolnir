@@ -32,7 +32,7 @@ func skipWhileUnported(t *testing.T, dependency string, setup func()) {
 // the default workspace.
 func restLiveSession(id, createdAt string) core.SessionRecord {
 	return core.SessionRecord{
-		Oracle:           true,
+
 		WorkspaceID:      core.DefaultWorkspaceID,
 		ID:               id,
 		Title:            id,

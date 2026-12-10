@@ -604,10 +604,9 @@ Lorsque `[[subagents.primary]]` est configuré, un simple `mj new` (sans
 `--profile` ni `--model`) répartit automatiquement la charge entre les choix
 principaux configurés. `[[subagents.oracle]]` est facultatif et indépendant des
 autres catégories : il peut être défini sans le choix simple. Il désigne le
-conseiller en lecture seule derrière l'outil `ask_oracle`, qui est proposé à
-chaque session de premier niveau, quel que soit son choix de délégation. Il est
-aussi consulté pour un second avis lorsque la relecture avant push se met en
-pause à un point d'étape. Les anciennes tables au singulier `[subagents.<category>]` se chargent toujours
+conseiller en lecture seule derrière l'outil `ask_oracle`, qui est automatiquement proposé à chaque session propriétaire d’un espace de
+travail, quel que soit son choix de délégation. Il est aussi consulté pour un second avis lorsque la relecture
+avant push se met en pause à un point d'étape. Les anciennes tables au singulier `[subagents.<category>]` se chargent toujours
 comme des listes à un élément, et les clés supprimées `[subagents.yolo.*]` /
 `use_same_on_all_targets` sont ignorées au chargement et omises à
 l'enregistrement.
@@ -651,15 +650,7 @@ harness. Les options retirées `--subagent-model` et `--subagent-effort` échoue
 en indiquant d'utiliser les quatre options par type. `none` (CLI uniquement) ne
 donne à une session aucun outil de délégation, quel que soit son harness.
 
-`mj new` et `mj move` acceptent `--oracle enabled|disabled` et `--subagent-oracle M`
-(avec l'option facultative `--subagent-oracle-effort E`, qui exige le modèle et
-rejette `adaptive`). L'option de modèle implique `enabled` et est refusée avec
-`--oracle disabled` ; aucune d'elles n'a besoin de `--subagents mjolnir`.
-`mj new` sans `--oracle` utilise le dernier choix fait pour le profil, activé au
-départ ; `mj move` sans cette option conserve le choix de la session, et
-désactiver l'oracle conserve sa surcharge de modèle. Demander l'oracle alors
-qu'aucun modèle n'est configuré ni fourni démarre ou déplace la session avec
-l'oracle désactivé et un avis.
+Lorsque `[subagents].oracle` est configuré, toutes les sessions qui possèdent un espace de travail reçoivent automatiquement l'oracle en lecture seule, indépendamment de la politique de délégation. `--subagent-oracle M` remplace le modèle de l'oracle pour cette session ; `--subagent-oracle-effort E` est facultatif, nécessite le modèle et refuse `adaptive`.
 
 | Champ | Type TOML | Obligatoire | Par défaut | Validation et comportement |
 | --- | --- | --- | --- | --- |

@@ -21,7 +21,6 @@ type ViewerMoveRecovery struct {
 	// FailureNotice is the public diagnostic owned by this Move, without the
 	// raw error chain.
 	FailureNotice               *string              `json:"failure_notice,omitempty"`
-	Oracle                      *bool                `json:"oracle,omitempty"`
 	OracleChoice                *core.SubagentChoice `json:"oracle_choice,omitempty"`
 	OperationID                 string               `json:"operation_id"`
 	SourceProfileID             string               `json:"source_profile_id"`
@@ -59,7 +58,6 @@ type ViewerMoveRecovery struct {
 // as serde's deny_unknown_fields error lists them.
 var viewerMoveRecoveryFields = []string{
 	"failure_notice",
-	"oracle",
 	"oracle_choice",
 	"operation_id",
 	"source_profile_id",
@@ -247,7 +245,6 @@ func ViewerMoveRecoveryFromOperation(operation *core.MoveOperation) *ViewerMoveR
 	}
 	return &ViewerMoveRecovery{
 		FailureNotice:                 nil,
-		Oracle:                        cloneBoolPointer(selection.Oracle),
 		OracleChoice:                  cloneSubagentChoicePointer(selection.OracleChoice),
 		OperationID:                   operation.OperationID,
 		SourceProfileID:               operation.SourceProfileID,
@@ -311,15 +308,6 @@ func viewerMoveQueue(queue core.ResumeQueueDisposition) string {
 		return "discard"
 	}
 	return string(queue)
-}
-
-// cloneBoolPointer is Rust's `Option<bool>::clone`.
-func cloneBoolPointer(value *bool) *bool {
-	if value == nil {
-		return nil
-	}
-	copied := *value
-	return &copied
 }
 
 // cloneSubagentChoicePointer is Rust's `Option<SubagentChoice>::clone`.

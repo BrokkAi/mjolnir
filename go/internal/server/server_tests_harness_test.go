@@ -89,7 +89,7 @@ func sampleConfigState() (core.Config, core.StateState) {
 	state.EnvironmentOwners.Insert("session-1", "session-1")
 	state.Sessions = core.NewSnapshotMap[string, core.SessionRecord]()
 	state.Sessions.Insert("session-1", core.SessionRecord{
-		Oracle:           true,
+
 		WorkspaceID:      core.DefaultWorkspaceID,
 		ID:               "session-1",
 		Title:            "Build Hel",

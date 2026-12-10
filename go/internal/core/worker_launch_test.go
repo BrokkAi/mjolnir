@@ -483,7 +483,7 @@ func TestSubtleSubagentsDefaultsOnAndIsWrittenOnlyWhenOff(t *testing.T) {
 	}
 }
 
-func TestOracleDefaultsOffAndIsWrittenOnlyWhenOn(t *testing.T) {
+func TestWorkerOracleOffAndIsWrittenOnlyWhenOn(t *testing.T) {
 	launch := workerLaunchMustDecode(t, workerLaunchJSON())
 	if launch.Oracle || launch.SubagentKind != nil {
 		t.Fatalf("oracle %v kind %v", launch.Oracle, launch.SubagentKind)

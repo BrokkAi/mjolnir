@@ -5,6 +5,7 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sync"
@@ -32,9 +33,14 @@ func PackedTextPlain(text string) PackedText {
 // NewPackedText compresses text when its zstd frame is smaller (Rust's
 // From<String> and From<&str>).
 func NewPackedText(text string) PackedText {
+	if text == "" {
+		return PackedText{}
+	}
 	frame := packedTextEncoder().EncodeAll([]byte(text), nil)
 	if len(frame) < len(text) {
-		return PackedText{frame: frame, length: len(text)}
+		// EncodeAll preallocates dst to the uncompressed upper bound when
+		// passed nil; clone so retained text pins only its compressed bytes.
+		return PackedText{frame: bytes.Clone(frame), length: len(text)}
 	}
 	return PackedTextPlain(text)
 }

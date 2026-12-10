@@ -1837,10 +1837,10 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 input/cursor: "alpha "@0
 
 === Up leaves text editing for the Sessions pane (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (0) ──────────────────────────────────────────────── Activity (0)   Decisions (0) ╮
-│ default                                  ≡ ││Nothing needs you                                                                           │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority ──────────────────────────────────────────────────────────────────────────────────╮
+│ default                                  ≡ ││ Activity (0)   Decisions (0)                                                               │
 ╰────────────────────────────────────────────╯│                                                                                            │
-╭ Sessions · /alpha × ──────────── ▁   ▄   □ ╮│                                                                                            │
+╭ Sessions · /alpha × ──────────── ▁   ▄   □ ╮│Nothing needs you                                                                           │
 │ Create   Open   Filter: alpha _____________││                                                                                            │
 │› ○ Priority                                ││                                                                                            │
 │                                            ││                                                                                            │

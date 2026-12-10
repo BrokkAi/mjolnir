@@ -264,7 +264,7 @@ func TestStartReturnsTheCreatedSessionAndHandsItsPromptToTheFollowup(t *testing.
 		MemoryBytes: core.BaselineContainerMemoryBytes,
 	})
 	want := ControllerActionNew{
-		Oracle:                nil,
+
 		OracleChoice:          nil,
 		RememberLaunchChoices: false,
 		RememberContainerSize: true,
