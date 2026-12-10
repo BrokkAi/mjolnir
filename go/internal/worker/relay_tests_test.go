@@ -6447,7 +6447,9 @@ func TestCodexDecisionResponseDrainsViaHookWhenSteeringUnavailable(t *testing.T)
 
 			card := core.DecisionCard{DecisionID: "dec_hook", Headline: "Proceed?", Options: []core.DecisionOption{{ID: "yes", Label: "Yes", Consequence: "Continues"}}}
 			decision := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindOption, "yes", "", 1)
+			parent := mailboxFixtureEvent("reserved-parent", true)
 			submitRelay(relay, "deliver-decision-hook", core.RelayCommandDeliverMailboxEvent{Event: decision})
+			submitRelay(relay, "deliver-parent-reserved", core.RelayCommandDeliverMailboxEvent{Event: parent})
 
 			if tc.reserveBaseline {
 				if claims := rtMust(relay.ClaimPendingCommands(true)); len(claims) != 0 {
@@ -6461,6 +6463,9 @@ func TestCodexDecisionResponseDrainsViaHookWhenSteeringUnavailable(t *testing.T)
 			gate := relay.drainGateSnapshot()
 			if gate.reserveCodexSteerable {
 				t.Fatal("drain gate reserved decision while Codex steering cannot accept it")
+			}
+			if !gate.reserveCodexParent {
+				t.Fatal("drain gate dropped parent-message reservation while steering-capable Codex is active")
 			}
 			if !drainNeedsLock(&gate, "PostToolUse", nil) {
 				t.Fatal("drain gate refused PostToolUse while decision cannot steer")
@@ -6479,8 +6484,12 @@ func TestCodexDecisionResponseDrainsViaHookWhenSteeringUnavailable(t *testing.T)
 				t.Fatal("expected a PostToolUse lease carrying the decision response")
 			}
 			acknowledgeMailboxForTest(t, relay, "hook-ack", *drained.LeaseID)
-			if len(relay.snapshot.PendingMailboxEvents) != 0 {
-				t.Fatalf("decision remained pending after PostToolUse ack: %#v", relay.snapshot.PendingMailboxEvents)
+			// The decision drained via PostToolUse while the parent message
+			// stays reserved in PendingMailboxEvents for its own dedicated wake.
+			rtEqual(t, relay.snapshot.PendingMailboxEvents, []core.MailboxEvent{parent})
+			afterGate := relay.drainGateSnapshot()
+			if drainNeedsLock(&afterGate, "PostToolUse", nil) {
+				t.Fatal("drain gate allowed PostToolUse when only a reserved parent message remains")
 			}
 		})
 	}

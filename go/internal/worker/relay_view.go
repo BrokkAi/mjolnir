@@ -24,8 +24,10 @@ type drainGateSnapshot struct {
 	hasActiveLease         bool
 	acpStealsWakePending   bool
 	reserveCodexSteerable  bool
+	reserveCodexParent     bool
 	hasPendingAny          bool
 	hasPendingNonSteerable bool
+	hasPendingNonParent    bool
 	hasPostToolBatchSteer  bool
 }
 
@@ -34,7 +36,7 @@ func (r *DurableRelay) drainGateSnapshot() drainGateSnapshot {
 	if drainGateAudit && r.ClosePending() && !r.SealedByClose() {
 		panic("an accepted Close must have sealed the relay")
 	}
-	hasPendingAny, hasPendingNonSteerable, hasWakingUnleased, hasSteerableUnleased := false, false, false, false
+	hasPendingAny, hasPendingNonSteerable, hasPendingNonParent, hasWakingUnleased, hasSteerableUnleased := false, false, false, false, false
 	for _, event := range r.unleasedPendingMailboxEvents() {
 		hasPendingAny = true
 		if event.IsCodexSteerable() {
@@ -42,10 +44,13 @@ func (r *DurableRelay) drainGateSnapshot() drainGateSnapshot {
 		} else {
 			hasPendingNonSteerable = true
 		}
+		if !event.IsParentMessage() {
+			hasPendingNonParent = true
+		}
 		if event.Wake {
 			hasWakingUnleased = true
 		}
-		if hasPendingNonSteerable && hasWakingUnleased && hasSteerableUnleased {
+		if hasPendingNonSteerable && hasPendingNonParent && hasWakingUnleased && hasSteerableUnleased {
 			break
 		}
 	}
@@ -56,8 +61,10 @@ func (r *DurableRelay) drainGateSnapshot() drainGateSnapshot {
 		hasActiveLease:         r.activeHookLease != nil || r.snapshot.MailboxHookLease != nil,
 		acpStealsWakePending:   hasWakingUnleased && r.acpCanSteerMailboxWake(),
 		reserveCodexSteerable:  hasSteerableUnleased && r.codexCanSteerMailboxWake(),
+		reserveCodexParent:     r.codexSteerableSteering(),
 		hasPendingAny:          hasPendingAny,
 		hasPendingNonSteerable: hasPendingNonSteerable,
+		hasPendingNonParent:    hasPendingNonParent,
 	}
 	if r.snapshot.NativeSessionID != nil {
 		gate.nativeSessionID, gate.hasNativeSessionID = *r.snapshot.NativeSessionID, true
@@ -91,6 +98,9 @@ func drainNeedsLock(gate *drainGateSnapshot, hookEvent string, conversationID *s
 	if hookEvent == "PostToolUse" {
 		if gate.reserveCodexSteerable {
 			return gate.hasPendingNonSteerable
+		}
+		if gate.reserveCodexParent {
+			return gate.hasPendingNonParent
 		}
 		return gate.hasPendingAny
 	}

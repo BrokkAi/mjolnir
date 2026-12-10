@@ -196,10 +196,11 @@ func (s *RelaySnapshot) ApplyMailboxHookLeaseCreated(lease *MailboxHookLease) er
 		return errors.New("mailbox hook lease repeats an event key")
 	}
 	pending := snapshot.PendingMailboxEvents
-	// A PostToolUse lease claims the non-steerable partition. Journals
-	// written before decision responses became Codex-steerable leased the
-	// non-parent partition instead, which still included the decision
-	// response, so replay accepts either partition.
+	// A PostToolUse lease claims either the non-steerable partition (when
+	// active Codex steering can take both parent messages and decision
+	// responses) or the non-parent partition (when steering is unavailable and
+	// decision responses fall back to the hook, or when replaying a journal
+	// written before decision responses became Codex-steerable).
 	withoutSteerable := slices.DeleteFunc(slices.Clone(pending), func(event MailboxEvent) bool {
 		return event.IsCodexSteerable()
 	})

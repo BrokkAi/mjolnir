@@ -53,8 +53,16 @@ func TestDrainGateDecidesHookEligibility(t *testing.T) {
 	check(&gate, "PostToolBatch", nil, true)
 	gate.hasPendingNonSteerable = true
 	check(&gate, "PostToolUse", nil, true)
-	gate.hasPendingAny = false
+	gate.reserveCodexSteerable = false
+	gate.reserveCodexParent = true
 	gate.hasPendingNonSteerable = false
+	gate.hasPendingNonParent = false
+	check(&gate, "PostToolUse", nil, false)
+	gate.hasPendingNonParent = true
+	check(&gate, "PostToolUse", nil, true)
+	gate.reserveCodexParent = false
+	gate.hasPendingNonParent = false
+	gate.hasPendingAny = false
 	gate.hasPostToolBatchSteer = true
 	check(&gate, "PostToolUse", nil, false)
 	check(&gate, "PostToolBatch", nil, true)

@@ -3343,13 +3343,23 @@ func (r *DurableRelay) drainMailboxWithInitialSteps(hookEvent string, conversati
 	if r.activeHookLease != nil || r.snapshot.MailboxHookLease != nil {
 		return empty, nil
 	}
-	reserveSteerable := hookEvent == "PostToolUse" && r.codexCanSteerMailboxWake()
-	var partition *bool
-	if reserveSteerable {
+	var events []core.MailboxEvent
+	switch {
+	case hookEvent == "PostToolUse" && r.codexCanSteerMailboxWake():
 		steerable := false
-		partition = &steerable
+		events = r.pendingMailboxPartition(&steerable)
+	case hookEvent == "PostToolUse" && r.codexSteerableSteering():
+		// Keep parent messages reserved for their own dedicated turn while
+		// letting decision responses fall back to PostToolUse whenever active
+		// steering cannot take them right now.
+		for _, event := range r.unleasedPendingMailboxEvents() {
+			if !event.IsParentMessage() {
+				events = append(events, core.DeepClone(event))
+			}
+		}
+	default:
+		events = r.pendingMailboxPartition(nil)
 	}
-	events := r.pendingMailboxPartition(partition)
 	hookSteering, steeringText, steering := r.pendingHookSteering(hookEvent)
 	if len(events) == 0 && !steering {
 		return empty, nil
