@@ -3017,7 +3017,7 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 			return 0, err
 		}
 	}
-	if text := mutation.LatestAgentTextAtMs(); text != nil && (p.pending.LastAgentTextAtMs == nil || *text > *p.pending.LastAgentTextAtMs) {
+	if text := mutation.LastAgentTextAtMs; text != nil && (p.pending.LastAgentTextAtMs == nil || *text > *p.pending.LastAgentTextAtMs) {
 		p.pending.LastAgentTextAtMs = text
 	}
 	if activityAtMs := mutation.LastActivityAtMs; activityAtMs != nil {

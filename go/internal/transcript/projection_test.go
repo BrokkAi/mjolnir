@@ -1836,6 +1836,10 @@ func TestStreamedChunksAreOneUnreadLogicalAgentMessage(t *testing.T) {
 	}
 
 	projectionApplyObservation(t, &session, projectionPromptCompleted("prompt-1", "end_turn"))
+	// Closing the stream changes the item but carries no text.
+	if session.LastAgentTextAtMs == nil || *session.LastAgentTextAtMs != 200 {
+		t.Fatalf("text watermark after the turn closed = %v", session.LastAgentTextAtMs)
+	}
 	if latest := session.Transcript[0].LatestContentEventOrdinal; latest == nil || *latest != 2 {
 		t.Fatalf("latest content ordinal = %v", latest)
 	}
