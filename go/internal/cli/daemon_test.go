@@ -891,9 +891,9 @@ func TestSplashRefreshesBlockersEachSecondForReplacingAndQueuedClients(t *testin
 			go func() {
 				defer close(done)
 				if queued {
-					lock, err := acquireStartLock(waitingCtx, path, true, listener.dial)
+					guard, err := acquireSharedStartGuard(waitingCtx, path, listener.dial)
 					if err == nil {
-						releaseStartLock(&lock)
+						guard.release()
 					}
 					waiting <- err
 					return

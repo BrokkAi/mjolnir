@@ -470,8 +470,8 @@ func acquireStartGuard(ctx context.Context, path string) (*daemonStartGuard, err
 	return &daemonStartGuard{lock: lock}, nil
 }
 
-func acquireSharedStartGuard(ctx context.Context, path string) (*sharedStartGuard, error) {
-	lock, err := acquireStartLock(ctx, path, true)
+func acquireSharedStartGuard(ctx context.Context, path string, dials ...daemonDialFunc) (*sharedStartGuard, error) {
+	lock, err := acquireStartLock(ctx, path, true, dials...)
 	if err != nil {
 		return nil, err
 	}
