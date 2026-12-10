@@ -244,16 +244,18 @@ func deleteNode(r *snapshotRoot, n *snapshotNode, key any) (*snapshotNode, bool)
 		if left > 0 {
 			left--
 		}
-		a := cloneNode(n.children[left], nil)
-		b := cloneNode(n.children[left+1], nil)
-		a.keys = append(a.keys, b.keys...)
-		if len(a.children) > 0 {
-			a.children = append(a.children, b.children...)
+		leftNode := n.children[left]
+		rightNode := n.children[left+1]
+		keys := slices.Concat(leftNode.keys, rightNode.keys)
+		var values []any
+		var children []*snapshotNode
+		if len(leftNode.children) > 0 {
+			children = slices.Concat(leftNode.children, rightNode.children)
 		} else {
-			a.values = append(a.values, b.values...)
+			values = slices.Concat(leftNode.values, rightNode.values)
 		}
-		if len(a.keys) <= snapshotMaxEntries {
-			n.children[left] = a
+		if len(keys) <= snapshotMaxEntries {
+			n.children[left] = &snapshotNode{keys: keys, values: values, children: children}
 			copy(n.children[left+1:], n.children[left+2:])
 			copy(n.keys[left+1:], n.keys[left+2:])
 			n.children[len(n.children)-1] = nil
@@ -261,15 +263,15 @@ func deleteNode(r *snapshotRoot, n *snapshotNode, key any) (*snapshotNode, bool)
 			n.children = n.children[:len(n.children)-1]
 			n.keys = n.keys[:len(n.keys)-1]
 		} else {
-			mid := len(a.keys) / 2
-			b.keys = slices.Clone(a.keys[mid:])
-			a.keys = slices.Clone(a.keys[:mid])
-			if len(a.children) > 0 {
-				b.children = slices.Clone(a.children[mid:])
-				a.children = slices.Clone(a.children[:mid])
+			mid := len(keys) / 2
+			a := &snapshotNode{keys: slices.Clone(keys[:mid])}
+			b := &snapshotNode{keys: slices.Clone(keys[mid:])}
+			if len(children) > 0 {
+				a.children = slices.Clone(children[:mid])
+				b.children = slices.Clone(children[mid:])
 			} else {
-				b.values = slices.Clone(a.values[mid:])
-				a.values = slices.Clone(a.values[:mid])
+				a.values = slices.Clone(values[:mid])
+				b.values = slices.Clone(values[mid:])
 			}
 			n.children[left] = a
 			n.children[left+1] = b

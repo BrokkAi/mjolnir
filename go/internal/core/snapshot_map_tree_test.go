@@ -382,6 +382,14 @@ func TestSnapshotTreeNodeSliceCapacityBounded(t *testing.T) {
 		persistent.Remove(i)
 	}
 	check("persistent-delete", persistent.tree.root.node)
+	var merged SnapshotMap[int, int]
+	for i := range snapshotMaxEntries + 1 {
+		merged.Insert(i, i)
+	}
+	merged.Insert(-1, -1)
+	merged.Remove(snapshotMaxEntries - 1)
+	merged.Remove(snapshotMaxEntries)
+	check("persistent-merge-17-15", merged.tree.root.node)
 	var built SnapshotMap[int, int]
 	built.Extend(func(yield func(int, int) bool) {
 		for i := range 2048 {
