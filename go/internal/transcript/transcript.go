@@ -1226,6 +1226,8 @@ invocations:
 			break invocations
 		}
 		words = append(words, basename)
+		// Windows launchers use the same command grammar as their Unix names.
+		basename = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(basename, ".exe"), ".cmd"), ".bat")
 		if !isSummaryExecutable(basename) {
 			break invocations
 		}
@@ -1244,6 +1246,10 @@ invocations:
 			argument := arguments[index]
 			if !argument.literal {
 				break invocations
+			}
+			if (basename == "make" || basename == "gmake") && !strings.HasPrefix(argument.value, "-") && strings.Contains(argument.value, "=") {
+				index++
+				continue
 			}
 			if argument.value == "--" || strings.HasPrefix(argument.value, "-") {
 				if basename == "cmake" && slices.Contains([]string{"--build", "--install", "--workflow"}, argument.value) {
@@ -1501,6 +1507,23 @@ func knownOptionArguments(basename string, group *string, arguments []invocation
 		}
 		return 0, false
 	}
+	if basename == "make" || basename == "gmake" {
+		// Make's jobs option has an optional numeric operand; a target may follow -j directly.
+		if option == "-j" || option == "--jobs" {
+			if index+1 < len(arguments) && arguments[index+1].literal {
+				if _, err := strconv.ParseUint(arguments[index+1].value, 10, 64); err == nil {
+					return 2, true
+				}
+			}
+			return 1, true
+		}
+		for _, prefix := range []string{"-j", "--jobs="} {
+			if value, ok := strings.CutPrefix(option, prefix); ok && value != "" {
+				_, err := strconv.ParseUint(value, 10, 64)
+				return 1, err == nil
+			}
+		}
+	}
 	if basename == "ssh" {
 		// Short flags can be bundled; a value-taking option consumes the
 		// remainder of its bundle, or the next argument when there is none.
@@ -1551,6 +1574,14 @@ func knownOptionArguments(basename string, group *string, arguments []invocation
 	switch basename {
 	case "git":
 		attachedShortValue = hasAnyPrefix("-C", "-c")
+	case "make", "gmake":
+		attachedShortValue = hasAnyPrefix("-C", "-f", "-I")
+	case "ninja":
+		attachedShortValue = hasAnyPrefix("-C", "-f", "-j", "-k", "-l")
+	case "mvn", "mvnw":
+		attachedShortValue = hasAnyPrefix("-D")
+	case "gradle", "gradlew":
+		attachedShortValue = hasAnyPrefix("-D", "-P")
 	case "gh":
 		attachedShortValue = hasAnyPrefix("-R")
 	case "docker", "podman":
@@ -1570,6 +1601,16 @@ func knownOptionArguments(basename string, group *string, arguments []invocation
 			"--super-prefix", "--work-tree")
 	case "go":
 		takesValue = isOneOf("-C", "--C")
+	case "make", "gmake":
+		takesValue = isOneOf("-C", "--directory", "-f", "--file", "--makefile", "-I", "--include-dir")
+	case "ninja":
+		takesValue = isOneOf("-C", "-f", "-j", "-k", "-l", "-d")
+	case "mvn", "mvnw":
+		takesValue = isOneOf("-f", "--file", "-s", "--settings", "-pl", "--projects", "-P", "--activate-profiles", "-D", "--define", "-T", "--threads")
+	case "gradle", "gradlew":
+		takesValue = isOneOf("-p", "--project-dir", "-g", "--gradle-user-home", "--console", "-I", "--init-script", "-D", "--system-prop", "-P", "--project-prop")
+	case "npx":
+		takesValue = isOneOf("-p", "--package", "--cache", "--registry")
 	case "gh":
 		takesValue = isOneOf("-R", "--hostname", "--repo", "--jq", "--template")
 	case "cargo":
@@ -1625,6 +1666,16 @@ func knownOptionArguments(basename string, group *string, arguments []invocation
 		knownFlag = isOneOf("-2", "-C", "-CC", "-D", "-l", "-N", "-u", "-v")
 	case "go", "go-dev":
 		knownFlag = group != nil && *group == "tool" && optionName == "-n"
+	case "make", "gmake":
+		knownFlag = isOneOf("-s", "--silent", "--quiet", "-n", "--just-print", "--dry-run", "-k", "--keep-going", "-B", "--always-make")
+	case "ninja":
+		knownFlag = isOneOf("-v", "--verbose", "-n", "--quiet")
+	case "mvn", "mvnw":
+		knownFlag = isOneOf("-q", "--quiet", "-B", "--batch-mode", "-e", "--errors", "-X", "--debug", "-o", "--offline", "-U", "--update-snapshots", "-ntp", "--no-transfer-progress")
+	case "gradle", "gradlew":
+		knownFlag = isOneOf("--no-daemon", "--daemon", "--offline", "-q", "--quiet", "-i", "--info", "-d", "--debug", "-s", "--stacktrace", "--parallel", "--no-parallel", "--build-cache", "--no-build-cache")
+	case "npx":
+		knownFlag = isOneOf("-y", "--yes", "--no", "-q", "--quiet")
 	case "timeout":
 		knownFlag = isOneOf("-f", "--foreground", "-p", "--preserve-status", "-v", "--verbose")
 	}

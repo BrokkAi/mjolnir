@@ -184,6 +184,48 @@ scala-cli test
 === Coursier fetch (transcript row) ===
 cs fetch
 
+=== Make build variable (transcript row) ===
+make test
+
+=== Make parallel build (transcript row) ===
+make test
+
+=== Make jobs operand (transcript row) ===
+make test
+
+=== Make unlimited jobs (transcript row) ===
+make test
+
+=== Make long jobs option (transcript row) ===
+make test
+
+=== Make working directory (transcript row) ===
+make test
+
+=== Make unknown option (transcript row) ===
+make
+
+=== Ninja parallel build (transcript row) ===
+ninja install
+
+=== Maven quiet build (transcript row) ===
+mvn package
+
+=== Maven Windows wrapper (transcript row) ===
+mvnw.cmd test
+
+=== Gradle background option (transcript row) ===
+gradle build
+
+=== Gradle Windows wrapper (transcript row) ===
+gradlew.bat build
+
+=== npx without prompt (transcript row) ===
+npx tsc
+
+=== dotnet Windows executable (transcript row) ===
+dotnet.exe tool restore
+
 === gh registered namespace (transcript row) ===
 gh pr list
 
