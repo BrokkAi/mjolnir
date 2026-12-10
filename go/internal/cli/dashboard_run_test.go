@@ -663,3 +663,93 @@ func TestHandleInputBatchPreservesMotionCancellingArmedControl(t *testing.T) {
 		t.Fatalf("Priority tab switched to %v despite off-target MouseNone motion cancelling the press", dashboard.PriorityTab())
 	}
 }
+
+func TestHandleInputBatchClampsPriorityWheelAcrossDirectionReversal(t *testing.T) {
+	dashboard := populatedDashboard()
+	// Populate enough multi-line Decision Cards so Priority overflows a 30-row terminal.
+	var cards []core.DecisionCard
+	for index := range 12 {
+		id := "dec_" + string(rune('a'+index))
+		cards = append(cards, core.DecisionCard{
+			DecisionID:  id,
+			SessionID:   "session-1",
+			Status:      core.DecisionCardStatusOpen,
+			CreatedAtMs: int64(1000 + index),
+			Headline:    "Decision headline " + id,
+			Summary:     "Line 1\nLine 2\nLine 3\nLine 4",
+			Options: []core.DecisionOption{
+				{ID: "opt1", Label: "Option 1", Consequence: "First path"},
+				{ID: "opt2", Label: "Option 2", Consequence: "Second path"},
+			},
+		})
+	}
+	dashboard.SetDecisionCards(cards)
+	dashboard.ShowPriority()
+	dashboard.SetPriorityTab(tui.PriorityTabDecisions)
+
+	guard := &terminalGuard{console: stubBatchConsole{cols: 120, rows: 30}}
+	guard.renderer = uv.NewTerminalRenderer(&guard.pending, nil)
+	guard.resize(120, 30)
+	events := make(chan terminalEvent, 8)
+	ctx := &dashboardContext{
+		dashboard: dashboard,
+		chats:     map[string]*chat.ActiveChat{},
+		events:    events,
+		selection: chat.NewSelectionState(),
+		autoAfk:   &autoAfkReporter{},
+		notices:   chat.NewNotices(),
+		terminal:  guard,
+	}
+	if err := ctx.draw(); err != nil {
+		t.Fatalf("initial draw: %v", err)
+	}
+
+	// Scroll to the bottom of Priority by issuing a large burst of downward wheel notches.
+	wheelX, wheelY := 90, 15
+	for range 200 {
+		dashboard.HandleMouse(tea.MouseWheelMsg{X: wheelX, Y: wheelY, Button: tea.MouseWheelDown})
+	}
+	if err := ctx.draw(); err != nil {
+		t.Fatalf("bottom draw: %v", err)
+	}
+	bottomLines := make([]string, guard.frame.Height())
+	for y := range guard.frame.Height() {
+		var row strings.Builder
+		for x := range guard.frame.Width() {
+			if cell := guard.frame.CellAt(x, y); cell != nil && cell.Content != "" {
+				row.WriteString(cell.Content)
+			} else {
+				row.WriteByte(' ')
+			}
+		}
+		bottomLines[y] = row.String()
+	}
+
+	// At the bottom, queue one downward notch followed by one upward notch in the
+	// same batch: the downward notch must settle/clamp at the bottom rather than
+	// overshooting and cancelling the upward notch.
+	events <- terminalEvent{msg: tea.MouseWheelMsg{X: wheelX, Y: wheelY, Button: tea.MouseWheelUp}}
+	var action tui.DashboardAction = tui.DashboardActionNone{}
+	var chatOutcome chat.ChatEventOutcome = chat.ChatEventOutcomeNone{}
+	if _, err := ctx.handleInputBatch(tea.MouseWheelMsg{X: wheelX, Y: wheelY, Button: tea.MouseWheelDown}, &action, &chatOutcome); err != nil {
+		t.Fatalf("handleInputBatch(down + up at bottom): %v", err)
+	}
+	if err := ctx.draw(); err != nil {
+		t.Fatalf("final draw: %v", err)
+	}
+	afterLines := make([]string, guard.frame.Height())
+	for y := range guard.frame.Height() {
+		var row strings.Builder
+		for x := range guard.frame.Width() {
+			if cell := guard.frame.CellAt(x, y); cell != nil && cell.Content != "" {
+				row.WriteString(cell.Content)
+			} else {
+				row.WriteByte(' ')
+			}
+		}
+		afterLines[y] = row.String()
+	}
+	if slices.Equal(bottomLines, afterLines) {
+		t.Fatal("queued MouseWheelDown + MouseWheelUp at bottom left Priority pinned at the bottom instead of moving up")
+	}
+}

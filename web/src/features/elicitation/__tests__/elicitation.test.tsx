@@ -214,6 +214,28 @@ describe('elicitation rendering', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.getByTestId('elicitation-dock')).toHaveTextContent('Run rm -rf /tmp/demo?');
   });
+
+  it('auto-opens the second already-queued request on a phone after submitting the first', async () => {
+    setViewport(false);
+    const first = request(
+      [{ id: 'choice', title: 'Approve', kind: 'single_select', required: false, options: [{ value: 'yes', title: 'Allow' }] }],
+      { id: 'q1', message: 'First question?' },
+    );
+    const second = request(
+      [{ id: 'choice', title: 'Approve', kind: 'single_select', required: false, options: [{ value: 'yes', title: 'Allow' }] }],
+      { id: 'q2', message: 'Second question?' },
+    );
+    mockFetch({
+      '/api/v1/actions': () => new Response(null, { status: 202 }),
+    });
+    render(<ElicitationHost session={liveRow('s1', { pending_elicitations: [first, second] })} />);
+
+    expect(await screen.findByRole('dialog')).toHaveTextContent('First question?');
+    fireEvent.click(screen.getByRole('radio', { name: /Allow/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+
+    await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent('Second question?'));
+  });
 });
 
 describe('elicitation companion roles', () => {

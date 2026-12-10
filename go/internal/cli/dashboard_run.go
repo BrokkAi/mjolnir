@@ -841,19 +841,22 @@ func (c *dashboardContext) handleInputBatch(event tea.Msg, action *tui.Dashboard
 		c.cancelStartupSession()
 	}
 	previousConsumed := false
-	previousWheel := false
+	previousWheel := tea.MouseNone
 	needsFrame := false
 	for {
 		_, isMouse := event.(tea.MouseMsg)
-		_, isWheel := event.(tea.MouseWheelMsg)
+		wheel, isWheel := event.(tea.MouseWheelMsg)
 		drawFirst := c.dashboard.NotificationInputNeedsFrame()
 		if !drawFirst && previousConsumed {
-			// Consecutive wheel notches in Priority (with no modal open)
-			// need no rebuilt frame between notches: hit-testing is the
-			// pane's and scrolling is by count. Painting between notches is
-			// the lag this avoids.
+			// Consecutive same-direction wheel notches in Priority (with no
+			// modal open) need no rebuilt frame between notches: hit-testing
+			// is the pane's, scrolling is by count, and clamping at the final
+			// frame matches clamping per notch. A direction reversal settles
+			// first so a notch past the bottom boundary cannot cancel a
+			// following upward notch.
 			if isMouse || c.dashboard.ModalOpen() {
-				drawFirst = !(previousWheel && isWheel && c.dashboard.ViewingPriority() && !c.dashboard.ModalOpen())
+				sameWheelDir := isWheel && wheel.Button != tea.MouseNone && previousWheel == wheel.Button
+				drawFirst = !(sameWheelDir && c.dashboard.ViewingPriority() && !c.dashboard.ModalOpen())
 			}
 		}
 		if drawFirst {
@@ -916,7 +919,11 @@ func (c *dashboardContext) handleInputBatch(event tea.Msg, action *tui.Dashboard
 			}
 		}
 		previousConsumed = consumed
-		previousWheel = isWheel
+		if isWheel {
+			previousWheel = wheel.Button
+		} else {
+			previousWheel = tea.MouseNone
+		}
 		if consumed || !isPureMouseMotion(event) {
 			needsFrame = true
 		}

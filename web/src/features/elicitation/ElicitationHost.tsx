@@ -94,18 +94,20 @@ export function ElicitationHost({
   const requestKey = active ? `${session.id}:${active.id}` : null;
   const expanded = requestKey !== null && expandedKey === requestKey;
 
-  // Auto-open once per unseen request on a phone viewport.
   useEffect(() => {
-    if (!requestKey || visible.length === 0) return;
-    let unseen = false;
-    for (const request of visible) {
-      if (!seenIds.current.has(request.id)) {
-        seenIds.current.add(request.id);
-        unseen = true;
-      }
-    }
-    if (unseen && isPhone && autoOpenPhone) setExpandedKey(requestKey);
-  }, [autoOpenPhone, isPhone, pendingSignature, requestKey]); // eslint-disable-line react-hooks/exhaustive-deps
+    setExpandedKey(current => (current !== null && current !== requestKey ? null : current));
+  }, [requestKey]);
+
+  // Auto-open once per unseen active request on a phone viewport. Marking only
+  // the active request as seen ensures a second request that was already queued
+  // still auto-opens on phone once the first is answered, while Priority
+  // (autoOpenPhone=false) keeps explicit-open behavior.
+  useEffect(() => {
+    if (!active || !requestKey) return;
+    if (seenIds.current.has(active.id)) return;
+    seenIds.current.add(active.id);
+    if (isPhone && autoOpenPhone) setExpandedKey(requestKey);
+  }, [active, autoOpenPhone, isPhone, requestKey]);
 
   // A request that left the stream also loses its draft. A summary row omits
   // `pending_elicitations`; it must not delete drafts the detail row still owns.
@@ -119,12 +121,6 @@ export function ElicitationHost({
     if (!expanded) return;
     return useUiStore.getState().registerBackLayer(() => setExpandedKey(null));
   }, [expanded]);
-
-  useEffect(() => {
-    if (expandedKey !== null && expandedKey !== requestKey) {
-      setExpandedKey(null);
-    }
-  }, [expandedKey, requestKey]);
 
   if (!active || !requestKey || visible.length === 0) return null;
 
