@@ -224,7 +224,7 @@ teclado e o Mjolnir está interceptando a tecla:
 Um `?` simples continua abrindo a ajuda quando o foco está fora do Prompt,
 independentemente do prefixo. Consulte [Interface do
 terminal](/pt-br/terminal-surface/#prefix-key) para a tabela padrão completa e
-a [Referência de configuração](/pt-br/configuration/#keys-keys) para associar o
+a [Referência de configuração](/pt-br/configuration/#teclas-keys) para associar o
 prefixo a outra tecla.
 
 ## Uma edição em `[keys]` não teve efeito

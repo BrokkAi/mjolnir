@@ -35,7 +35,7 @@ retome ou a reinicie. Do que você abre mão: um turno só termina quando o harn
 o encerra, então um turno que fica em silêncio enquanto o agente espera por você
 continua **Trabalhando** até que o harness informe o fim do turno; a
 recuperação de cota não é executada. Consulte
-[Configuração](/pt-br/configuration/#hosted-jev-service-jev).
+[Configuração](/pt-br/configuration/#serviço-jev-hospedado-jev).
 
 O código-fonte do proxy está em `services/jev-proxy/`. Ele não grava o corpo das
 solicitações nos logs e limita as solicitações por endereço IP de cliente. O
