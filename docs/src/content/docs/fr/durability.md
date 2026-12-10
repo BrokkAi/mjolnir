@@ -232,7 +232,7 @@ Si l'historique natif du fournisseur a disparu et qu'aucun point de contrôle de
 la reprise laisse la session en `Error` et conserve la copie de travail et la transcription
 Mjolnir. Relancer `mj resume` ne recrée pas cet historique. Récupérez la
 copie de travail dans une nouvelle session comme décrit dans
-[L'historique natif a disparu, mais la copie de travail a survécu](/fr/troubleshooting/#native-history-is-missing-but-the-checkout-survived).
+[L'historique natif est absent, mais la copie de travail a survécu](/fr/troubleshooting/#lhistorique-natif-est-absent-mais-la-copie-de-travail-a-survécu).
 
 Mjolnir est prudent avec les redémarrages à chaud : il ne tue pas un worker simplement
 parce qu'une connexion a échoué. Il distingue un worker mort, une poignée de main
