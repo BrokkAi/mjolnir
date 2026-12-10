@@ -4463,9 +4463,7 @@ func stopDaemonInner(ctx context.Context, startup startLockHeld, metadata *clien
 				}
 			}
 		}
-		stopCtx, cancel := context.WithTimeout(ctx, testStopTimeout())
-		defer cancel()
-		return management.Stop(stopCtx)
+		return management.Stop(ctx)
 	}
 	err := attempt()
 	var aborted stopAborted
@@ -4605,7 +4603,7 @@ func signalDaemon(ctx context.Context, metadata *client.DaemonMetadata) error {
 	if err := signalHostDaemon(metadata.Pid); err != nil {
 		return err
 	}
-	return waitForDaemonRelease(ctx, metadata, testStopTimeout())
+	return waitForDaemonRelease(ctx, metadata, client.StopTimeoutDuration())
 }
 
 // hostPID is what runs at a daemon's recorded PID, judged by its command
