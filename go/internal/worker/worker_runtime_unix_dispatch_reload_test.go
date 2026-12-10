@@ -29,7 +29,7 @@ func stagedReloadRequest(request core.RelayRequest) core.RelayRequestEnvelope {
 
 func stagedReloadSetup(t *testing.T, root string) (*RelayCell, core.WorkerLaunchConfig, string) {
 	t.Helper()
-	durable, err := DurableRelayOpen(root, "session-1", "1.0.0")
+	durable, err := openRelay(t, root, "session-1", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +472,7 @@ func TestReloadCommitSessionFaultReturnsTypedFailureAndWorkerStartupExit(t *test
 // Hard-won: in-place Move: boot configuration promoted a terminal reload failure.
 func TestFailedAfterCommitSurvivesBootAndLaterErrorResponse(t *testing.T) {
 	root := t.TempDir()
-	durable, err := DurableRelayOpen(root, "session-1", "1.0.0")
+	durable, err := openRelay(t, root, "session-1", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,7 +486,7 @@ func TestFailedAfterCommitSurvivesBootAndLaterErrorResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	durable.Shutdown()
-	reopened, err := DurableRelayOpen(root, "session-1", "1.0.0")
+	reopened, err := openRelay(t, root, "session-1", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -539,7 +539,7 @@ func TestFailedAfterCommitSurvivesBootAndLaterErrorResponse(t *testing.T) {
 
 func TestReloadCommitReadyAfterBootSettlesTheDurableHold(t *testing.T) {
 	root := t.TempDir()
-	durable, err := DurableRelayOpen(root, "session-1", "1.0.0")
+	durable, err := openRelay(t, root, "session-1", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -553,7 +553,7 @@ func TestReloadCommitReadyAfterBootSettlesTheDurableHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	durable.Shutdown()
-	reopened, err := DurableRelayOpen(root, "session-1", "1.0.0")
+	reopened, err := openRelay(t, root, "session-1", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}

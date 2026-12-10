@@ -42,6 +42,7 @@ interface DesktopState extends Saved {
   terminals: string[];
   paletteOpen: boolean;
   phoneOpen: boolean;
+  shortcutsOpen: boolean;
 
   open: (id: string, inSplit?: boolean) => void;
   closeSplit: () => void;
@@ -64,6 +65,7 @@ export const useDesktop = create<DesktopState>((set, get) => ({
   terminals: [],
   paletteOpen: false,
   phoneOpen: false,
+  shortcutsOpen: false,
 
   open(id, inSplit) {
     const { focused, splitId } = get();

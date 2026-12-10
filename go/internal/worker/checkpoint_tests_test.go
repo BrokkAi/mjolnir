@@ -317,7 +317,7 @@ func TestAcceptedMailCrossesACheckpointIntoTheRestoredRelayExactlyOnce(t *testin
 		return core.RelayCommandDeliverMailboxEvent{Event: event}
 	}
 	configured := func(root string) *DurableRelay {
-		relay, err := DurableRelayOpen(root, checkpointTestsSession, "1.0.0")
+		relay, err := openRelay(t, root, checkpointTestsSession, "1.0.0")
 		checkpointTestsMust(t, err)
 		_, err = relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 		checkpointTestsMust(t, err)

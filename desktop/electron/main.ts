@@ -180,14 +180,35 @@ function openSession(id: string): void {
 
 function buildMenu(): Menu {
   const mac = process.platform === 'darwin';
+  const settings: MenuItemConstructorOptions = { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: command('settings') };
   const template: MenuItemConstructorOptions[] = [
-    ...(mac ? [{ role: 'appMenu' } as MenuItemConstructorOptions] : []),
+    // The `appMenu` role has no place for Settings, so the menu is spelled out.
+    ...(mac
+      ? [{
+          role: 'appMenu',
+          submenu: [
+            { role: 'about' },
+            { type: 'separator' },
+            settings,
+            { type: 'separator' },
+            { role: 'services' },
+            { type: 'separator' },
+            { role: 'hide' },
+            { role: 'hideOthers' },
+            { role: 'unhide' },
+            { type: 'separator' },
+            { role: 'quit' },
+          ],
+        } as MenuItemConstructorOptions]
+      : []),
     {
       label: 'File',
       submenu: [
         { label: 'New Session', accelerator: 'CmdOrCtrl+N', click: command('new-session') },
         { label: 'Resume Session…', click: command('resume-session') },
         { type: 'separator' },
+        // macOS keeps Settings in the application menu.
+        ...(mac ? [] : [settings, { type: 'separator' } as MenuItemConstructorOptions]),
         { label: 'Open on Your Phone…', click: command('phone') },
         { type: 'separator' },
         mac ? { role: 'close' } : { role: 'quit' },
@@ -216,7 +237,10 @@ function buildMenu(): Menu {
     { role: 'windowMenu' },
     {
       role: 'help',
-      submenu: [{ label: 'Mjolnir Documentation', click: () => void shell.openExternal('https://mjolnir.brokk.ai/') }],
+      submenu: [
+        { label: 'Keyboard Shortcuts', accelerator: 'CmdOrCtrl+/', click: command('shortcuts') },
+        { label: 'Mjolnir Documentation', click: () => void shell.openExternal('https://mjolnir.brokk.ai/') },
+      ],
     },
   ];
   return Menu.buildFromTemplate(template);
@@ -232,7 +256,11 @@ function createWindow(): void {
     backgroundColor: '#0b0d12',
     title: 'Mjolnir',
     // On macOS the app draws its own title bar under the window buttons.
-    ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const } : { autoHideMenuBar: true }),
+    // macOS takes the icon from the app bundle. Elsewhere the window carries it,
+    // which is what a taskbar shows for an AppImage nobody installed.
+    ...(process.platform === 'darwin'
+      ? { titleBarStyle: 'hiddenInset' as const }
+      : { autoHideMenuBar: true, icon: join(__dirname, '..', 'build', 'icon.png') }),
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'),
       contextIsolation: true,

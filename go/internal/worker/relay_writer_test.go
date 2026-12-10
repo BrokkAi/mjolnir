@@ -19,7 +19,7 @@ func newTestRelayCell(t testing.TB, relay *DurableRelay) *RelayCell {
 
 func writerTestRelay(t *testing.T) *RelayCell {
 	t.Helper()
-	return newTestRelayCell(t, rtMust(DurableRelayOpen(t.TempDir(), "writer-test", "test")))
+	return newTestRelayCell(t, rtMust(openRelay(t, t.TempDir(), "writer-test", "test")))
 }
 
 func TestWritePublishesBeforeReplyButReadDoesNotRelease(t *testing.T) {

@@ -62,7 +62,7 @@ func TestDrainGateDecidesHookEligibility(t *testing.T) {
 
 func TestDrainGateGuardPublishesOnlyChanges(t *testing.T) {
 	temp := t.TempDir()
-	relay := NewRelayCell(rtMust(DurableRelayOpen(temp, "018f9dd2-a3b4-7c8d-9000-123456789abc", "test")))
+	relay := NewRelayCell(rtMust(openRelay(t, temp, "018f9dd2-a3b4-7c8d-9000-123456789abc", "test")))
 	before := relay.publishedDrainGate()
 	relay.Read(func(*DurableRelay) {})
 	if relay.publishedDrainGate() != before {
@@ -104,7 +104,7 @@ func TestDrainGateGuardPublishesOnlyChanges(t *testing.T) {
 
 func TestSpoilingALiveCheckpointCutPublishesTheDrainGate(t *testing.T) {
 	temp := t.TempDir()
-	inner := rtMust(DurableRelayOpen(temp, "018f9dd2-a3b4-7c8d-9000-123456789abc", "test"))
+	inner := rtMust(openRelay(t, temp, "018f9dd2-a3b4-7c8d-9000-123456789abc", "test"))
 	inner.SetMailboxDeliveryMode(core.MailboxDeliveryModeToolBoundary)
 	payload, refusal, err := inner.submitCommand("mailbox-deliver-1", core.RelayCommandDeliverMailboxEvent{
 		Event: core.MailboxEvent{

@@ -453,10 +453,11 @@ type dashboardIoUpdateWikiBrief struct {
 // dashboardIoUpdateWikiHits is one archived session's matching passages,
 // for the resume dialog's preview while a query is active; nil when none.
 type dashboardIoUpdateWikiHits struct {
-	wikiID string
-	query  string
-	hits   *client.WikiHitTranscript
-	err    error
+	wikiID   string
+	query    string
+	userOnly bool
+	hits     *client.WikiHitTranscript
+	err      error
 }
 
 type dashboardIoUpdateWebListeners struct {
@@ -1589,11 +1590,11 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			return
 		}
 		if update.dialog {
-			if requestID, query, ok := c.dashboard.RefreshWikiSearch(); ok {
+			if requestID, query, userOnly, ok := c.dashboard.RefreshWikiSearch(); ok {
 				previous := c.wikiSearchTask
 				c.wikiSearchTask = &generationTask{
 					generation: requestID,
-					cancel:     spawnWikiSearch(requestID, query, 0, c.dashboardIoTx),
+					cancel:     spawnWikiSearch(requestID, query, userOnly, 0, c.dashboardIoTx),
 				}
 				// Rust drops the replaced guard, which cancels its task.
 				if previous != nil {
@@ -1629,11 +1630,11 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 	case dashboardIoUpdateWikiHits:
 		if update.err == nil {
-			c.dashboard.ApplyWikiHits(update.wikiID, update.query, update.hits)
+			c.dashboard.ApplyWikiHits(update.wikiID, update.query, update.userOnly, update.hits)
 		} else {
 			// Shown in the pane the same way a failed briefing is, so the
 			// reason sits where the passages were promised.
-			c.dashboard.ApplyWikiHits(update.wikiID, update.query, &client.WikiHitTranscript{
+			c.dashboard.ApplyWikiHits(update.wikiID, update.query, update.userOnly, &client.WikiHitTranscript{
 				Blocks: []client.WikiHitBlock{{
 					Text: fmt.Sprintf("Could not load the matching passages: %s", update.err.Error()),
 				}},
@@ -2086,7 +2087,7 @@ func (c *dashboardContext) loadResumePreview() {
 	case tui.DashboardActionLoadArchivedBrief:
 		spawnWikiBrief(action.WikiID, c.dashboardIoTx)
 	case tui.DashboardActionLoadArchivedHits:
-		spawnWikiHits(action.WikiID, action.Query, c.dashboardIoTx)
+		spawnWikiHits(action.WikiID, action.Query, action.UserOnly, c.dashboardIoTx)
 	default:
 	}
 }
