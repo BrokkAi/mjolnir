@@ -1807,6 +1807,9 @@ func TestACancelOfATurnTheHarnessStartedEndsItAsInterrupted(t *testing.T) {
 func TestStreamedChunksAreOneUnreadLogicalAgentMessage(t *testing.T) {
 	session := core.MaterializedSessionEmpty("session-1")
 	projectionApplyObservation(t, &session, projectionAgentChunk("hel", "answer-1"))
+	if session.LastAgentTextAtMs == nil || *session.LastAgentTextAtMs != 100 {
+		t.Fatalf("first text watermark = %v", session.LastAgentTextAtMs)
+	}
 	if latest := session.Transcript[0].LatestContentEventOrdinal; latest == nil || *latest != 1 {
 		t.Fatalf("latest content ordinal = %v", latest)
 	}
@@ -1815,6 +1818,9 @@ func TestStreamedChunksAreOneUnreadLogicalAgentMessage(t *testing.T) {
 	}
 
 	projectionApplyObservation(t, &session, projectionAgentChunk("lo", "answer-1"))
+	if session.LastAgentTextAtMs == nil || *session.LastAgentTextAtMs != 200 {
+		t.Fatalf("appended text watermark = %v", session.LastAgentTextAtMs)
+	}
 	if session.UnreadAgentMessagesAfter(0) != 1 || session.UnreadAgentMessagesAfter(1) != 1 {
 		t.Fatal("unread agent messages after the second chunk")
 	}
@@ -2742,6 +2748,7 @@ func TestCanonicalRoundTripPreservesCursorAndLogicalPositions(t *testing.T) {
 	session.AppliedEventDigest = strings.Repeat("a", 64)
 	activity := int64(40)
 	session.LastActivityAtMs = &activity
+	session.LastAgentTextAtMs = &activity
 	title := "Build it"
 	session.SessionTitle = &title
 	exitCode := uint32(0)

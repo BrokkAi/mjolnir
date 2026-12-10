@@ -279,6 +279,7 @@ type MaterializedSessionMutation struct {
 	// and the actor cache both take a monotonic maximum so removing detail
 	// rows cannot move activity backwards.
 	LastActivityAtMs    *int64
+	LastAgentTextAtMs   *int64
 	Execution           *MaterializedExecutionState
 	SessionTitle        **string
 	Configuration       *SessionConfiguration
@@ -300,6 +301,20 @@ type MaterializedSessionMutation struct {
 	ConfigResults     []MaterializedConfigResult
 	ProviderCost      *ProviderCost
 	APIEvents         []ApiEventData
+}
+
+// LatestAgentTextAtMs is the latest text-bearing item changed by this mutation.
+func (m *MaterializedSessionMutation) LatestAgentTextAtMs() *int64 {
+	var latest *int64
+	for _, change := range m.Transcript {
+		if upsert, ok := change.(TranscriptMutationUpsert); ok && upsert.Item.HasAgentText() {
+			value := upsert.Item.LastChangedAtMs
+			if latest == nil || value > *latest {
+				latest = &value
+			}
+		}
+	}
+	return latest
 }
 
 // ClientSessionState is one viewer's stored state for one session.

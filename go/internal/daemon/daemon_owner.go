@@ -72,6 +72,7 @@ func runtimeMaterializedEqual(a, b *wiretypes.RuntimeMaterializedSession) bool {
 	return reflect.DeepEqual(a.Execution, b.Execution) &&
 		(a.LastActivityAtMs == nil) == (b.LastActivityAtMs == nil) &&
 		(a.LastActivityAtMs == nil || *a.LastActivityAtMs == *b.LastActivityAtMs) &&
+		wiretypes.QuotaOptionalEqual(a.LastAgentTextAtMs, b.LastAgentTextAtMs) &&
 		slices.EqualFunc(a.QueuedPrompts, b.QueuedPrompts, func(x, y core.QueuedPrompt) bool { return reflect.DeepEqual(x, y) }) &&
 		slices.EqualFunc(a.PendingElicitations, b.PendingElicitations, func(x, y core.ElicitationRequest) bool { return reflect.DeepEqual(x, y) })
 }
@@ -552,8 +553,15 @@ func (r *runtimeStateOwner) publishView(sessionID string, view client.ManagedSes
 		next := wiretypes.RuntimeMaterializedSession{
 			Execution:           session.Execution,
 			LastActivityAtMs:    session.LastActivityAtMs,
+			LastAgentTextAtMs:   session.LastAgentTextAtMs,
 			QueuedPrompts:       QueuedPromptProjection(session),
 			PendingElicitations: slices.Clone(session.PendingElicitations),
+		}
+		if previous != nil {
+			old := previous.Get().LastAgentTextAtMs
+			if old != nil && (next.LastAgentTextAtMs == nil || *old > *next.LastAgentTextAtMs) {
+				next.LastAgentTextAtMs = old
+			}
 		}
 		if previous != nil && runtimeMaterializedEqual(previous.Get(), &next) {
 			materialized = previous
@@ -1074,7 +1082,7 @@ func loadMaterializedSeed() (map[string]wiretypes.RuntimeMaterializedSession, er
 	}
 	seed := make(map[string]wiretypes.RuntimeMaterializedSession, len(activity))
 	for id, entry := range activity {
-		seed[id] = wiretypes.RuntimeMaterializedSession{LastActivityAtMs: entry.LastActivityAtMs, Execution: entry.Execution}
+		seed[id] = wiretypes.RuntimeMaterializedSession{LastActivityAtMs: entry.LastActivityAtMs, LastAgentTextAtMs: entry.LastAgentTextAtMs, Execution: entry.Execution}
 	}
 	queues, err := store.LoadMaterializedQueuedPromptsForStartup()
 	if err != nil {

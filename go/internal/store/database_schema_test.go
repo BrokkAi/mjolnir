@@ -205,6 +205,17 @@ func restorePre145ReviewColumns(t testing.TB, connection *Connection) {
              ALTER TABLE turn_review_state DROP COLUMN open_reviews;`)
 }
 
+// restorePre192AgentTextWatermark rewinds revision 192: the agent text
+// watermark column and its backfill marker. Does nothing to a store that
+// already has that shape.
+func restorePre192AgentTextWatermark(t testing.TB, connection *Connection) {
+	t.Helper()
+	schemaTestExec(t, connection, "DROP TABLE IF EXISTS agent_text_backfill_done;")
+	if schemaTestExists(t, connection, "SELECT 1 FROM pragma_table_info('materialized_sessions') WHERE name='last_agent_text_at_ms'") {
+		schemaTestExec(t, connection, "ALTER TABLE materialized_sessions DROP COLUMN last_agent_text_at_ms;")
+	}
+}
+
 // restorePre191SubagentReportMarks rewinds revision 191: the report counters
 // and every trigger that moves them. Does nothing to a store that already has
 // that shape.
@@ -229,6 +240,7 @@ func restorePre190ReviewCheckinCards(t testing.TB, connection *Connection) {
 
 func restorePre189DecisionCards(t testing.TB, connection *Connection) {
 	t.Helper()
+	restorePre192AgentTextWatermark(t, connection)
 	if !schemaTestExists(t, connection, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='decision_cards'") {
 		return
 	}
@@ -2805,6 +2817,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < agentTextWatermarkRevision {
+		restorePre192AgentTextWatermark(t, connection)
+	}
 	if version < subagentReportMarksRevision {
 		restorePre191SubagentReportMarks(t, connection)
 	}

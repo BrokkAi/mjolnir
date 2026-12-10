@@ -1099,6 +1099,10 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		backfillToolDetails(ctx, cancellation)
 		return struct{}{}
 	})
+	agentTextBackfill := core.Spawn(func() struct{} {
+		backfillAgentText(ctx, cancellation, state)
+		return struct{}{}
+	})
 	turnSelectionBackfill := core.Spawn(func() struct{} {
 		reconcileTurnSelections(ctx, cancellation)
 		return struct{}{}
@@ -1390,6 +1394,9 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	background := context.Background()
 	if _, err := toolDetailBackfill.Join(background); err != nil {
 		slog.Warn("tool detail backfill task failed", "error", err)
+	}
+	if _, err := agentTextBackfill.Join(background); err != nil {
+		slog.Warn("agent text backfill task failed", "error", err)
 	}
 	if _, err := turnSelectionBackfill.Join(background); err != nil {
 		slog.Warn("turn selection reconciliation task failed", "error", err)

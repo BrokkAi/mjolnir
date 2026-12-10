@@ -587,9 +587,10 @@ type MaterializedSession struct {
 	// LastActivityAtMs is a monotonic controller projection watermark
 	// derived from relay event receipt times. It is deliberately independent
 	// of retained rows.
-	LastActivityAtMs *int64                     `json:"last_activity_at_ms"`
-	Execution        MaterializedExecutionState `json:"execution"`
-	SessionTitle     *string                    `json:"session_title,omitempty"`
+	LastActivityAtMs  *int64                     `json:"last_activity_at_ms"`
+	LastAgentTextAtMs *int64                     `json:"last_agent_text_at_ms,omitempty"`
+	Execution         MaterializedExecutionState `json:"execution"`
+	SessionTitle      *string                    `json:"session_title,omitempty"`
 	// Configuration is omitted when empty.
 	Configuration SessionConfiguration `json:"configuration"`
 	// Transcript items are shared by pointer so cloning a snapshot copies
@@ -614,6 +615,7 @@ func (s MaterializedSession) MarshalJSON() ([]byte, error) {
 		AppliedEventOrdinal uint64                     `json:"applied_event_ordinal"`
 		AppliedEventDigest  string                     `json:"applied_event_digest"`
 		LastActivityAtMs    *int64                     `json:"last_activity_at_ms"`
+		LastAgentTextAtMs   *int64                     `json:"last_agent_text_at_ms,omitempty"`
 		Execution           MaterializedExecutionState `json:"execution"`
 		SessionTitle        *string                    `json:"session_title,omitempty"`
 		Configuration       *SessionConfiguration      `json:"configuration,omitempty"`
@@ -625,7 +627,7 @@ func (s MaterializedSession) MarshalJSON() ([]byte, error) {
 		LastCommandResult   *CommandResult             `json:"last_command_result,omitempty"`
 	}
 	out := mirror{
-		s.SessionID, s.AppliedEventOrdinal, s.AppliedEventDigest, s.LastActivityAtMs,
+		s.SessionID, s.AppliedEventOrdinal, s.AppliedEventDigest, s.LastActivityAtMs, s.LastAgentTextAtMs,
 		s.Execution, s.SessionTitle, nil, s.Transcript, s.QueuedPrompts,
 		s.PendingElicitations, s.ActiveTurn, s.LastTurnOutcome, s.LastCommandResult,
 	}
@@ -942,8 +944,6 @@ type ProjectionWindow struct {
 	// from stored projection rows. Clients consume served attention rather
 	// than this daemon-local fact.
 	LatestUnreadEventOrdinal *uint64 `json:"-"`
-	// LatestAgentMessageAtMs survives tail trimming.
-	LatestAgentMessageAtMs *int64 `json:"latest_agent_message_at_ms,omitempty"`
 	// OmittedItems is the number of transcript items before the window. Zero
 	// when the projection is whole.
 	OmittedItems int `json:"omitted_items"`
@@ -959,7 +959,6 @@ type ProjectionWindow struct {
 func (w *ProjectionWindow) Trim(session *MaterializedSession, target int) {
 	observed := ProjectionWindowOf(session)
 	w.LatestUnreadEventOrdinal = stateMaxOption(w.LatestUnreadEventOrdinal, observed.LatestUnreadEventOrdinal)
-	w.LatestAgentMessageAtMs = stateMaxOption(w.LatestAgentMessageAtMs, observed.LatestAgentMessageAtMs)
 	if w.ProvisionalTitle == nil {
 		w.ProvisionalTitle = observed.ProvisionalTitle
 	}
@@ -1025,7 +1024,7 @@ func (w *ProjectionWindow) Trim(session *MaterializedSession, target int) {
 }
 
 // stateMaxOption is Option::max: None is less than any Some.
-func stateMaxOption[T ~uint64 | ~int64](a, b *T) *T {
+func stateMaxOption(a, b *uint64) *uint64 {
 	if a == nil {
 		return b
 	}
@@ -1039,9 +1038,6 @@ func stateMaxOption[T ~uint64 | ~int64](a, b *T) *T {
 func ProjectionWindowOf(session *MaterializedSession) ProjectionWindow {
 	var window ProjectionWindow
 	for _, item := range session.Transcript {
-		if item.IsNonemptyAgentMessage() {
-			window.LatestAgentMessageAtMs = stateMaxOption(window.LatestAgentMessageAtMs, &item.CreatedAtMs)
-		}
 		if item.IsNonemptyAgentMessage() && item.LatestContentEventOrdinal != nil {
 			ordinal := *item.LatestContentEventOrdinal
 			window.LatestUnreadEventOrdinal = stateMaxOption(window.LatestUnreadEventOrdinal, &ordinal)

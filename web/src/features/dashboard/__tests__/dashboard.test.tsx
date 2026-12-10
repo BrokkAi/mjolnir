@@ -105,9 +105,9 @@ describe('Workspaces dashboard', () => {
   it('orders flagged sessions by agent message time, then uses creation time', () => {
     hydrate([
       liveRow('working', { attention: 'working', created_at: '2026-01-05T00:00:00Z' }),
-      liveRow('older-flag', { attention: 'needs_input', last_agent_message_at_ms: Date.parse('2026-01-01T00:00:00Z') }),
+      liveRow('older-flag', { attention: 'needs_input', last_agent_text_at_ms: Date.parse('2026-01-01T00:00:00Z') }),
       liveRow('newer-flag', { attention: 'unread', created_at: '2026-01-03T00:00:00Z' }),
-      liveRow('idle', { attention: 'idle', last_agent_message_at_ms: Date.parse('2026-01-06T00:00:00Z') }),
+      liveRow('idle', { attention: 'idle', last_agent_text_at_ms: Date.parse('2026-01-06T00:00:00Z') }),
     ]);
     mockFetch({});
     render(<DashboardView />);

@@ -20,7 +20,7 @@ export type DashboardViewProps = {
 const FLAGGED_ATTENTION = new Set(['needs_input', 'important', 'failed', 'unreachable', 'unread']);
 
 function sessionTime(row: SessionRow): number {
-  const timestamp = row.last_agent_message_at_ms ?? Date.parse(row.created_at);
+  const timestamp = row.last_agent_text_at_ms ?? Date.parse(row.created_at);
   return Number.isFinite(timestamp) ? timestamp : 0;
 }
 

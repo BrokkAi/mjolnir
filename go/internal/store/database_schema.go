@@ -5835,6 +5835,29 @@ PRAGMA user_version=%[1]d;`, subagentReportMarksRevision))
 		}
 	}
 
+	// Compatible: old daemons ignore the nullable watermark and their explicit
+	// column writes preserve it. The marker only tracks background backfill.
+	if version < agentTextWatermarkRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, err = tx.Exec(fmt.Sprintf(`
+ALTER TABLE materialized_sessions ADD COLUMN last_agent_text_at_ms INTEGER;
+CREATE TABLE agent_text_backfill_done (session_id TEXT PRIMARY KEY REFERENCES materialized_sessions(session_id) ON DELETE CASCADE);
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, agentTextWatermarkRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err

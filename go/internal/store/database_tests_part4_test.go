@@ -260,6 +260,25 @@ func TestProjectionActivityWatermarkIsAtomicAndMonotonic(t *testing.T) {
 	dtEqual(t, len(loaded.QueuedPrompts), 0)
 	dtEqual(t, loaded.GetLastActivityAtMs(), dtPtr(int64(500)))
 	dtEqual(t, loaded.AppliedEventOrdinal, uint64(2))
+
+	first := agentMessageMutation(3)
+	item := first.Transcript[0].(core.TranscriptMutationUpsert).Item
+	dtMust(applyProjectionEventTest(database, "session-1", 3, EventDigest(2), EventDigest(3), &first))
+	item.LastChangedAtMs = 2_000
+	item.LatestContentEventOrdinal = dtPtr(uint64(4))
+	second := core.MaterializedSessionMutation{Transcript: []core.TranscriptMutation{core.TranscriptMutationUpsert{Item: item}}}
+	dtMust(applyProjectionEventTest(database, "session-1", 4, EventDigest(3), EventDigest(4), &second))
+	image := agentMessageMutation(5)
+	imageItem := image.Transcript[0].(core.TranscriptMutationUpsert).Item
+	imageItem.LastChangedAtMs = 3_000
+	imageItem.Body = core.TranscriptBodyAgent{Chunks: []json.RawMessage{json.RawMessage(`{"content":{"type":"image","data":"abc"}}`)}}
+	image.Transcript[0] = core.TranscriptMutationUpsert{Item: imageItem}
+	dtMust(applyProjectionEventTest(database, "session-1", 5, EventDigest(4), EventDigest(5), &image))
+	loaded = dtMust(LoadMaterializedSessionFrom(database, "session-1"))
+	dtEqual(t, loaded.LastAgentTextAtMs, dtPtr(int64(2_000)))
+	loaded.LastAgentTextAtMs = dtPtr(int64(500))
+	dtOK(t, SaveMaterializedSessionTo(database, loaded))
+	dtEqual(t, dtMust(LoadMaterializedSessionFrom(database, "session-1")).LastAgentTextAtMs, dtPtr(int64(2_000)))
 }
 
 // agentMessageMutation is one agent message per relay event, shaped so the

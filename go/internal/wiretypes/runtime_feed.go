@@ -1371,7 +1371,6 @@ func compareTailKeys(a, b TailKey) int {
 // projectionWindowEqual is ProjectionWindow's PartialEq.
 func projectionWindowEqual(a, b *core.ProjectionWindow) bool {
 	return QuotaOptionalEqual(a.LatestUnreadEventOrdinal, b.LatestUnreadEventOrdinal) &&
-		QuotaOptionalEqual(a.LatestAgentMessageAtMs, b.LatestAgentMessageAtMs) &&
 		a.OmittedItems == b.OmittedItems &&
 		QuotaOptionalEqual(a.ProvisionalTitle, b.ProvisionalTitle) &&
 		QuotaOptionalEqual(a.LatestTurnStartPosition, b.LatestTurnStartPosition)

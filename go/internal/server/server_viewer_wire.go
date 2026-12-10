@@ -62,7 +62,7 @@ var metadataFields = [24]string{
 // `container_upgrade_supported`, `created_at`, `updated_at`, `has_error`,
 // `configuration_issue`, `launch_error`, `storage_problem`, `project_label`,
 // `display_location`, `lifecycle`, `transitioning`, `last_activity_at_ms`,
-// `last_message_at_ms`, `last_agent_message_at_ms`, `capacity_retry`, `retry_assessment_pending`,
+// `last_message_at_ms`, `last_agent_text_at_ms`, `capacity_retry`, `retry_assessment_pending`,
 // `quota_recovery`, `operation`, `move_recovery`, `chat_phase`, `is_idle`,
 // `active`, `activity_details`, `activity`, and `capabilities`. Prompt and
 // elicitation bodies become `queued_prompt_count`,
@@ -103,7 +103,7 @@ var summaryFields = []string{
 	"verdict",
 	"last_activity_at_ms",
 	"last_message_at_ms",
-	"last_agent_message_at_ms",
+	"last_agent_text_at_ms",
 	"capacity_retry",
 	"retry_assessment_pending",
 	"question_message",
