@@ -1815,6 +1815,10 @@ func TestThePrioritySidebarRowSaysWhatIsNewest(t *testing.T) {
 	dashboard.SetDecisionCards([]core.DecisionCard{
 		decisionAt("dec_a", "d1", now-4*60*1000), decisionAt("dec_b", "d1", now-9*60*1000), decisionAt("dec_c", "d2", now-60*60*1000),
 	})
+	dashboard.ShowSession()
+	if dashboard.ViewingPriority() {
+		t.Fatal("fixture must start in a session so the click verifies the transition")
+	}
 	if rows := dashboard.prioritySidebarHeight(); rows != 2 {
 		t.Fatalf("a waiting Priority takes %d rows", rows)
 	}
@@ -1835,6 +1839,12 @@ func TestThePrioritySidebarRowSaysWhatIsNewest(t *testing.T) {
 		t.Fatal("a click on the second row shows Priority")
 	}
 
+	// Count-only summary omits detail metadata while keeping the session count.
+	countOnly := dashboard.prioritySidebarSummary(false)
+	if countOnly.sessions != 2 || countOnly.open != 0 || countOnly.title != "" || countOnly.recencyMs != 0 {
+		t.Fatalf("count-only summary = %+v, want sessions=2 with empty detail", countOnly)
+	}
+
 	// One session wording.
 	one := priorityDashboard()
 	one.SetDecisionCards([]core.DecisionCard{decisionAt("dec_a", "d1", now-4*60*1000)})
@@ -1849,6 +1859,27 @@ func TestThePrioritySidebarRowSaysWhatIsNewest(t *testing.T) {
 	first, second = sidebarPriorityRows(t, updates, 140)
 	if !strings.Contains(first, "3 sessions") || !strings.Contains(second, "Newest question") || strings.Contains(second, "open") {
 		t.Fatalf("rows %q and %q", first, second)
+	}
+	// Published stacks order Entries oldest-first; the preview reads the tail
+	// timestamp and omits detail when asked for count only.
+	stacked := publishedDashboard()
+	cards := *stacked.notificationCards
+	i1 := *cards.GetShared("i1")
+	i1.Entries = append(slices.Clone(i1.Entries), core.NotificationStackEntry{
+		CompletedOrdinal: 9,
+		CompletedAtMs:    120,
+		Kind:             core.NotificationKindImportant,
+		Message:          core.EntryMessageNone{},
+	})
+	cards.Insert("i1", i1)
+	stacked.SetNotificationCards(&cards)
+	stackedSummary := stacked.prioritySidebarSummary(true)
+	if stackedSummary.sessions != 2 || stackedSummary.open != 0 || stackedSummary.recencyMs != 120 || stackedSummary.title != "Important update" {
+		t.Fatalf("stacked summary = %+v, want i1 at 120ms", stackedSummary)
+	}
+	stackedCountOnly := stacked.prioritySidebarSummary(false)
+	if stackedCountOnly.sessions != 2 || stackedCountOnly.title != "" || stackedCountOnly.recencyMs != 0 {
+		t.Fatalf("stacked count-only summary = %+v", stackedCountOnly)
 	}
 
 	// A pinned render clock keeps the sidebar detail age deterministic regardless

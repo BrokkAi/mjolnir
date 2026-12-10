@@ -247,40 +247,75 @@ type prioritySidebarSummary struct {
 	recencyMs int64
 }
 
-// prioritySidebarSummary summarizes what waits. Decision Cards come first:
-// they are what the person must answer.
-func (d *DashboardState) prioritySidebarSummary() prioritySidebarSummary {
-	var newest, newestDecision *NotificationEntry
-	withDecisions, waiting := map[string]int{}, map[string]struct{}{}
-	entries := d.displayableNotificationEntries()
-	newer := func(a, b *NotificationEntry) bool {
-		return b == nil || a.recency > b.recency || (a.recency == b.recency && a.sortID() < b.sortID())
-	}
-	for index := range entries {
-		entry := &entries[index]
-		waiting[entry.sessionID] = struct{}{}
-		if newer(entry, newest) {
-			newest = entry
+// prioritySidebarSummary summarizes what waits from lightweight candidates
+// without building full deck entries, scanning notification stacks, or
+// resolving project names. Decision Cards come first: they are what the person
+// must answer. When includeDetail is false (1-row or minimized sidebar), only
+// the session count is computed.
+func (d *DashboardState) prioritySidebarSummary(includeDetail bool) prioritySidebarSummary {
+	var (
+		withDecisions     map[string]int
+		waiting           map[string]struct{}
+		newestDecision    *core.DecisionCard
+		newestDecisionRec uint64
+		newestOther       *priorityCandidate
+		newestOtherRec    uint64
+	)
+	candidates := d.priorityCandidates()
+	for index := range candidates {
+		candidate := &candidates[index]
+		if candidate.decision != nil {
+			if withDecisions == nil {
+				withDecisions = map[string]int{}
+			}
+			withDecisions[candidate.id]++
+			if includeDetail {
+				rec := uint64(max(candidate.decision.CreatedAtMs, 0))
+				if newestDecision == nil || rec > newestDecisionRec ||
+					(rec == newestDecisionRec && candidate.decision.DecisionID < newestDecision.DecisionID) {
+					newestDecision = candidate.decision
+					newestDecisionRec = rec
+				}
+			}
+			continue
 		}
-		if entry.decision != nil {
-			withDecisions[entry.sessionID]++
-			if newer(entry, newestDecision) {
-				newestDecision = entry
+		// Decision Cards come first in priorityCandidates; once one exists,
+		// non-decision cards affect neither the session count nor the preview.
+		if withDecisions != nil {
+			break
+		}
+		if waiting == nil {
+			waiting = map[string]struct{}{}
+		}
+		waiting[candidate.id] = struct{}{}
+		if includeDetail {
+			rec := d.notificationRecency(candidate.id, nil, candidate.published)
+			if newestOther == nil || rec > newestOtherRec ||
+				(rec == newestOtherRec && candidate.id < newestOther.id) {
+				newestOther = candidate
+				newestOtherRec = rec
 			}
 		}
 	}
-	switch {
-	case newestDecision != nil:
-		return prioritySidebarSummary{
-			sessions:  len(withDecisions),
-			open:      withDecisions[newestDecision.sessionID],
-			title:     newestDecision.title,
-			recencyMs: int64(newestDecision.recency),
+	if len(withDecisions) > 0 {
+		summary := prioritySidebarSummary{sessions: len(withDecisions)}
+		if includeDetail && newestDecision != nil {
+			summary.open = withDecisions[newestDecision.SessionID]
+			summary.recencyMs = int64(newestDecisionRec)
+			if session := d.state.Get().Sessions.GetShared(newestDecision.SessionID); session != nil {
+				summary.title = session.ListedTitle()
+			}
 		}
-	case newest != nil:
-		return prioritySidebarSummary{sessions: len(waiting), title: newest.title, recencyMs: int64(newest.recency)}
+		return summary
 	}
-	return prioritySidebarSummary{}
+	summary := prioritySidebarSummary{sessions: len(waiting)}
+	if includeDetail && newestOther != nil {
+		summary.recencyMs = int64(newestOtherRec)
+		if session := d.state.Get().Sessions.GetShared(newestOther.id); session != nil {
+			summary.title = session.ListedTitle()
+		}
+	}
+	return summary
 }
 
 // prioritySidebarRows is the rows the Priority row takes in the Sessions

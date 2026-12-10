@@ -1643,7 +1643,7 @@ func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 	if selected {
 		caret = glyphs.Selected
 	}
-	summary := dashboard.prioritySidebarSummary()
+	summary := dashboard.prioritySidebarSummary(area.Dy() >= 2)
 	symbol, style := glyphs.Idle, chat.Style{}.Foreground(attentionColor(AttentionLevelIdle))
 	if summary.sessions > 0 {
 		symbol, style = glyphs.Waiting, chat.Style{}.Foreground(attentionColor(AttentionLevelWaiting)).Bold()
