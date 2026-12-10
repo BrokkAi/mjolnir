@@ -505,6 +505,7 @@ func (m gateModel) Key(s gateState) string { return modelKey(s) }
 func (m gateModel) ValueKey(s gateState) any { return s }
 
 func TestReviewAndHandbackQueueProperties(t *testing.T) {
+	t.Parallel()
 	model := gateModel{inspectStaleReview: false, local: false, mutant: gateMutantNone}
 	modelAssertAcyclic(t, model)
 	checker := modelCheck(model, 0)
@@ -543,41 +544,50 @@ func gateMutantModel(mutant gateMutant) gateModel {
 }
 
 func TestOpenReviewIsJudgedMutant(t *testing.T) {
+	t.Parallel()
 	gateAssertAllDiscovered(t, gateMutantModel(gateMutantIgnoreReview), "review_holds_plain_child")
 }
 
 func TestQueuedHandbackIsJudgedMutant(t *testing.T) {
+	t.Parallel()
 	gateAssertAllDiscovered(t, gateMutantModel(gateMutantIgnoreQueue), "queue_owns_handback")
 }
 
 func TestReviewerQueuedHandbackIsJudgedMutant(t *testing.T) {
+	t.Parallel()
 	gateAssertAllDiscovered(t, gateMutantModel(gateMutantReviewerIgnoresQueue), "queue_owns_handback")
 }
 
 func TestLocalHandbackIgnoresReviewMutant(t *testing.T) {
+	t.Parallel()
 	gateAssertAllDiscovered(t, gateMutantModel(gateMutantLocalIgnoresReview), "review_refuses_local_handback")
 }
 
 func TestLocalFinishIgnoresReviewMutant(t *testing.T) {
+	t.Parallel()
 	gateAssertAllDiscovered(t, gateMutantModel(gateMutantFinishIgnoresReview), "local_finish_defers_to_review")
 }
 
 func TestDaemonRestartForgetsQueuedHandbackMutant(t *testing.T) {
+	t.Parallel()
 	gateAssertAllDiscovered(t, gateMutantModel(gateMutantForgetQueuedOnCrash), "queue_owns_handback")
 }
 
 func TestJudgeStallsMutant(t *testing.T) {
+	t.Parallel()
 	gateAssertAllDiscovered(t, gateMutantModel(gateMutantJudgeStalls), "gate_settled")
 }
 
 // Conditional known defect (#1820): a person's StartReview can open a review
 // after the completion's and reconciliation's closed-review reads.
 func TestStaleReviewObservationAfterPersonOpensReview(t *testing.T) {
+	t.Parallel()
 	gateAssertAllDiscovered(t, gateModel{mutant: gateMutantNone, inspectStaleReview: true, local: false},
 		"review_holds_person_child")
 }
 
 func TestLocalReviewAdmissionProperties(t *testing.T) {
+	t.Parallel()
 	model := gateModel{mutant: gateMutantNone, inspectStaleReview: false, local: true}
 	modelAssertAcyclic(t, model)
 	checker := modelCheck(model, 0)
@@ -588,6 +598,7 @@ func TestLocalReviewAdmissionProperties(t *testing.T) {
 // Conditional known defect (#1820): a legacy child opens a review in its
 // successor turn while the noticed snapshot and projection still lag.
 func TestStaleReviewObservationAfterLegacySuccessorStarts(t *testing.T) {
+	t.Parallel()
 	gateAssertAllDiscovered(t, gateModel{mutant: gateMutantNone, inspectStaleReview: true, local: false},
 		"review_holds_legacy_child")
 }

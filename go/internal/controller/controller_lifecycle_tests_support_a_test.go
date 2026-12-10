@@ -30,11 +30,6 @@ func lifecycleAIgnoredOnWindows(t *testing.T, reason string) {
 	}
 }
 
-// lifecycleARequireUnix is `#[cfg(unix)]` on a test.
-func lifecycleARequireUnix(t *testing.T) {
-	t.Helper()
-}
-
 // lifecycleAScope is `worker_test_scope(id, || ...)` for a body that returns a
 // value and a failure.
 func lifecycleAScope[T any](t *testing.T, id string, work func(ctx context.Context) (T, error)) (T, error) {

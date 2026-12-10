@@ -26,8 +26,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-const worktreeLocalCheckoutWindowsSkip = "#1292: a local managed checkout runs mkdir and requires POSIX paths"
-
 // worktreeTestsCanonical is `Path::canonicalize().unwrap()`.
 func worktreeTestsCanonical(t *testing.T, path string) string {
 	t.Helper()
@@ -109,7 +107,6 @@ func (e *worktreeRecordingExecutor) ExecuteWithStdin(command *core.CommandSpec, 
 
 // Hard-won: 68ea3d747: cached refs must keep alternate-only objects and copy in one batch.
 func TestManagedCloneCopiesLargeOriginRefSetsInOneCommand(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, worktreeLocalCheckoutWindowsSkip)
 	objectSource := CommittedRepository(t)
 	base := store.TestGit(objectSource, []string{"rev-parse", "HEAD"})
 	tree := store.TestGit(objectSource, []string{"rev-parse", "HEAD^{tree}"})
@@ -256,7 +253,6 @@ type crossDeviceLinkedWorktree struct {
 // a single filesystem (Rust returns from the test without a verdict there).
 func newCrossDeviceLinkedWorktree(t *testing.T) crossDeviceLinkedWorktree {
 	t.Helper()
-	checkpointTestsRequireUnix(t)
 	mainRoot, linkedRoot, ok := crossDeviceTempdirs()
 	if !ok {
 		t.Skip("this host has only one writable filesystem")
@@ -439,7 +435,6 @@ func TestCrossDeviceLinkedWorktreeRestoresAnOriginlessLegacyClone(t *testing.T) 
 }
 
 func TestIndependentClonesShareAStartingBranchAndPushNormally(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, worktreeLocalCheckoutWindowsSkip)
 	source := CommittedRepository(t)
 	remote := t.TempDir()
 	store.TestGit(remote, []string{"init", "--bare", "--initial-branch=master"})
@@ -495,7 +490,7 @@ func TestIndependentClonesShareAStartingBranchAndPushNormally(t *testing.T) {
 }
 
 func TestWorktreeChoiceSurvivesReloadAndControlsCreation(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, worktreeLocalCheckoutWindowsSkip)
+	skipLocalBareOnWindows(t)
 	if !inRegistrationChild(t, "MJ_TEST_WORKTREE_CHOICE_CHILD") {
 		return
 	}
@@ -645,7 +640,7 @@ func TestExplicitWorktreeCreationRejectsPlainDirectories(t *testing.T) {
 }
 
 func TestALaunchBaseStartsTheWorktreeAtThatCommit(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, worktreeLocalCheckoutWindowsSkip)
+	skipLocalBareOnWindows(t)
 	if !inRegistrationChild(t, "MJ_TEST_WORKTREE_LAUNCH_BASE_CHILD") {
 		return
 	}
@@ -696,7 +691,7 @@ func TestALaunchBaseStartsTheWorktreeAtThatCommit(t *testing.T) {
 
 // Hard-won: 90fc17a2b: a new clone started from the host's stale cached origin ref.
 func TestANewCloneStartsAtTheRemoteTipTheHostHadNotFetched(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, worktreeLocalCheckoutWindowsSkip)
+	skipLocalBareOnWindows(t)
 	if !inRegistrationChild(t, "MJ_TEST_WORKTREE_FETCHES_ORIGIN_CHILD") {
 		return
 	}

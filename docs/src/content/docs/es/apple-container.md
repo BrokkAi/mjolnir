@@ -72,9 +72,9 @@ nunca detiene una sesión automáticamente para hacer sitio.
 Apple container participa en la descarga de imágenes en segundo plano del
 daemon, igual que Podman y Docker: una imagen configurada que el host no tiene
 se descarga unos segundos después de que arranque el daemon, y una etiqueta
-móvil elegible se actualiza cada hora, con `container image inspect` y
+móvil elegible se refresca cada hora, con `container image inspect` y
 `container image pull`. También evalúa `pull_policy` al aprovisionar cada
-sesión, de modo que una actualización elegible de la imagen sigue ocurriendo
+sesión, de modo que un refresco elegible de la imagen sigue ocurriendo
 como parte del inicio.
 
 ## Ejecutarlo en otro Mac
@@ -135,7 +135,7 @@ y clona el [bundle](/es/workspaces-bundles/) configurado en `/workspace`.
 Se aplican las mismas reglas de [punto de control verificado y reanudación en
 un destino nuevo](/es/durability/) que en los demás destinos aislados.
 
-Consulta [Destinos de contenedor](/es/containers/) para la actualización de
+Consulta [Destinos de contenedor](/es/containers/) para el refresco de
 imágenes, la caché de clones, los directorios adjuntos, las credenciales y el
 comportamiento de recuperación comunes a todos los entornos de ejecución de
 contenedores. Consulta [Imágenes personalizadas](/es/custom-images/) antes de

@@ -19,6 +19,7 @@ import (
 
 // Hard-won: #1562: a cancelled create stayed unfinished when cached eligibility omitted its durable record.
 func TestOnlyInteractiveCreateRemembersDefaultRecentAndSubagents(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
 		return
 	}
@@ -142,6 +143,7 @@ func TestOnlyInteractiveCreateRemembersDefaultRecentAndSubagents(t *testing.T) {
 }
 
 func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
 		return
 	}

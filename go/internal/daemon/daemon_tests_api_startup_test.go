@@ -440,6 +440,7 @@ func TestInitialWorkerReceiptsSettleAfterTheFirstTurnHasAlreadyParked(t *testing
 }
 
 func TestChildStartupFailureWaitsForConfirmedWorkerDeath(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	const (
 		parentID = "parent-startup"
 		cause    = "provider refused required seeded model"
@@ -824,6 +825,7 @@ func TestStartupConfigurationWithALostAcknowledgementSettlesFromTheWorkerResult(
 	const command = "api-test-model"
 	manager := newTestRemoteManager(t, "session-1")
 	state := testRuntimeStateWithManager(t, manager)
+	state.startupRetryBackoff = 50 * time.Millisecond
 	insertStartingSession(t, state, "")
 	var option acpschema.SessionConfigOption
 	if err := json.Unmarshal([]byte(`{"id":"model","name":"Model","category":"model","type":"select","currentValue":"model-a","options":[{"value":"model-a","name":"model-a"}]}`), &option); err != nil {

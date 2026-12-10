@@ -1172,7 +1172,11 @@ func (r *RuntimeState) startPersistedStartupDelivery(delivery store.StartupDeliv
 	// One owned task: cancelling and joining it also settles the producer
 	// before a cancellation releases its durable command receipts.
 	task := core.Spawn(func() struct{} {
-		backoff := time.Second
+		initialBackoff := r.startupRetryBackoff
+		if initialBackoff == 0 {
+			initialBackoff = time.Second
+		}
+		backoff := initialBackoff
 		failedRounds := uint32(0)
 		for {
 			r.drainStartupQueueRecovering(work, sessionID, cancelCtx)
@@ -1188,7 +1192,7 @@ func (r *RuntimeState) startPersistedStartupDelivery(delivery store.StartupDeliv
 			if failedRounds >= startupStepAttempts {
 				r.abandonStartupStep(work, sessionID)
 				failedRounds = 0
-				backoff = time.Second
+				backoff = initialBackoff
 			}
 			select {
 			case <-cancelCtx.Done():

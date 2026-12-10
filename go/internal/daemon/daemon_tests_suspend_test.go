@@ -39,11 +39,6 @@ import (
 // timeout under test.
 const suspendTestBound = 60 * time.Second
 
-// suspendSkipUnlessUnix is the `#[cfg(unix)]` of the Rust test.
-func suspendSkipUnlessUnix(t *testing.T) {
-	t.Helper()
-}
-
 // suspendRuntimeOverManager is `Arc::new(RuntimeState::new_with_controller_loader(
 // channels.control.clone(), Controller::load().unwrap(), gate,
 // upgrades.observer(), Vec::new(), Controller::load))` over a real session
@@ -80,7 +75,7 @@ func suspendProxyTarget(t *testing.T, id string, root string) sessiontypes.Relay
 
 // Hard-won: #1765: a worker starting a turn must not be interrupted by suspend.
 func TestCloseRefusesRealWorkerStartingWithoutHoldingBarrier(t *testing.T) {
-	suspendSkipUnlessUnix(t)
+	skipLocalBareOnWindows(t)
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -406,7 +401,6 @@ func TestSuspendPreflightRoutesWarnOnlyAboutUnfinishedBorrowedChildren(t *testin
 
 // A borrower that is not idle must block checkout edits, not be repaired under.
 func TestResolveSuspendBlockersRefusesNonIdleBorrower(t *testing.T) {
-	suspendSkipUnlessUnix(t)
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -445,7 +439,6 @@ func TestResolveSuspendBlockersRefusesNonIdleBorrower(t *testing.T) {
 }
 
 func TestParentInvokedSuspendLeavesOwnedGrandchildrenRunning(t *testing.T) {
-	suspendSkipUnlessUnix(t)
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -485,7 +478,6 @@ func TestParentInvokedSuspendLeavesOwnedGrandchildrenRunning(t *testing.T) {
 // test's name.
 func deadBorrowerSuspendCase(t *testing.T, name string, initial core.SessionState, recovery bool) {
 	t.Helper()
-	suspendSkipUnlessUnix(t)
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -604,41 +596,47 @@ func deadBorrowerSuspendCase(t *testing.T, name string, initial core.SessionStat
 
 // Hard-won: #1765: fresh disconnected suspend proceeds only when the worker is confirmed dead.
 func TestSuspendDisconnectedDeadBorrower(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	deadBorrowerSuspendCase(t, "suspend_disconnected_dead_borrower", core.SessionStateDisconnected, false)
 }
 
 // Hard-won: #1765: fresh disconnected suspend must not guess that an alive worker is dead.
 func TestSuspendDisconnectedAliveBorrower(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	deadBorrowerSuspendCase(t, "suspend_disconnected_alive_borrower", core.SessionStateDisconnected, false)
 }
 
 // Hard-won: #1765: interrupted borrower Closing must recover a dead worker.
 func TestSuspendDeadBorrowerRecovery(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	deadBorrowerSuspendCase(t, "suspend_dead_borrower_recovery", core.SessionStateClosing, true)
 }
 
 func TestSuspendRecoveryPreservesDurableSuspend(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	deadBorrowerSuspendCase(t, "suspend_recovery_preserves_durable_suspend", core.SessionStateDestroying, true)
 }
 
 // Hard-won: #1765: a standalone retry of Closing must recover a dead borrower.
 func TestSuspendDeadBorrowerStandalone(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	deadBorrowerSuspendCase(t, "suspend_dead_borrower_standalone", core.SessionStateClosing, false)
 }
 
 // Hard-won: #1765: an Error borrower with a dead worker must still suspend.
 func TestSuspendDeadErrorBorrower(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	deadBorrowerSuspendCase(t, "suspend_dead_error_borrower", core.SessionStateError, false)
 }
 
 // Hard-won: #1765: an Error owner with a confirmed-dead worker can suspend.
 func TestSuspendDeadErrorOwner(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	deadBorrowerSuspendCase(t, "suspend_dead_error_owner", core.SessionStateError, false)
 }
 
 // Hard-won: #1765: mail queued after the suspend cut must survive recovery.
 func TestCloseRecoveryWithPublishedGenerationPreservesPendingMail(t *testing.T) {
-	suspendSkipUnlessUnix(t)
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -695,7 +693,6 @@ func TestCloseRecoveryWithPublishedGenerationPreservesPendingMail(t *testing.T) 
 }
 
 func TestInterruptedParentSuspendRecoveryCascadesToOwnedChildrenAndKeepsResumeFlag(t *testing.T) {
-	suspendSkipUnlessUnix(t)
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -756,7 +753,6 @@ func TestInterruptedParentSuspendRecoveryCascadesToOwnedChildrenAndKeepsResumeFl
 }
 
 func TestSpawnOrchestratorChecksDestinationAndPersistsOnlyExplicitRepositoryBundles(t *testing.T) {
-	suspendSkipUnlessUnix(t)
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -851,7 +847,6 @@ func TestSpawnOrchestratorChecksDestinationAndPersistsOnlyExplicitRepositoryBund
 // below the minimum: a spawn sized from the baseline or the remembered row
 // instead would pass the minimum check and fail later at placement.
 func TestSpawnOrchestratorSizesTheChildFromTheParentBundleDefault(t *testing.T) {
-	suspendSkipUnlessUnix(t)
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -937,7 +932,6 @@ func TestSpawnOrchestratorSizesTheChildFromTheParentBundleDefault(t *testing.T) 
 }
 
 func TestSpawnOrchestratorCloseClearsResumeForAnAlreadyStoppedOwner(t *testing.T) {
-	suspendSkipUnlessUnix(t)
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -984,7 +978,7 @@ func TestSpawnOrchestratorCloseClearsResumeForAnAlreadyStoppedOwner(t *testing.T
 }
 
 func TestCloseOfParkedOwningChildRollsBackAfterCheckpointOnlyStartFails(t *testing.T) {
-	suspendSkipUnlessUnix(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -1057,7 +1051,7 @@ func TestCloseOfParkedOwningChildRollsBackAfterCheckpointOnlyStartFails(t *testi
 // reference the persisted public failure carries, so the caller can find
 // the daemon-log entry for the same operation.
 func TestCloseOrchestratorFailureCarriesTheLifecycleReference(t *testing.T) {
-	suspendSkipUnlessUnix(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -1110,5 +1104,6 @@ func TestCloseOrchestratorFailureCarriesTheLifecycleReference(t *testing.T) {
 
 // Hard-won: #1765: an owning Error session must reserve its live worker before suspension.
 func TestSuspendErrorOwnerRefusesLiveMonitor(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	atomicSuspendStandInCase(t, "error-monitor")
 }

@@ -14,15 +14,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -269,20 +265,13 @@ func TestContainerSettingsLateAdmissionRefusesBothHTTPPathsWithoutWriting(t *tes
 }
 
 func TestContainerSettingsMountProbeIsCancellableWithoutUpgradeAdmission(t *testing.T) {
-	suspendSkipUnlessUnix(t)
 	if !startupPromptTestStore(t) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*httpDrainBound)
 	defer cancel()
 	root := t.TempDir()
-	started := filepath.Join(root, "started")
-	script := filepath.Join(root, "proxy.sh")
-	if err := os.WriteFile(script, []byte(fmt.Sprintf(
-		"head -c 131072 /dev/zero >&2\nprintf '%%s' $$ > %s\nexec /bin/sleep 600\n",
-		core.PosixQuote(started))), 0o666); err != nil {
-		t.Fatal(err)
-	}
+	proxy := installBlockingStandIn(t, root, "ssh-proxy", root)
 	var container core.ContainerTemplate
 	if err := json.Unmarshal([]byte("{}"), &container); err != nil {
 		t.Fatal(err)
@@ -292,7 +281,7 @@ func TestContainerSettingsMountProbeIsCancellableWithoutUpgradeAdmission(t *test
 		SSH: core.SshConnection{
 			Host: "container-settings-cancellation.invalid",
 			ExtraArgs: []string{
-				"-o", "ProxyCommand=sh " + core.PosixQuote(script),
+				"-o", "ProxyCommand=" + proxyCommandProgram(t, proxy),
 				"-o", "ControlMaster=no",
 				"-o", "ControlPath=none",
 			},
@@ -325,13 +314,11 @@ func TestContainerSettingsMountProbeIsCancellableWithoutUpgradeAdmission(t *test
 		}}, []string{})
 		request <- err
 	}()
-	var pid uint32
-	for deadline := time.Now().Add(httpDrainBound); pid == 0; time.Sleep(10 * time.Millisecond) {
-		if text, err := os.ReadFile(started); err == nil {
-			if parsed, err := strconv.ParseUint(string(text), 10, 32); err == nil {
-				pid = uint32(parsed)
-				break
-			}
+	var processes []uint32
+	for deadline := time.Now().Add(httpDrainBound); ; time.Sleep(10 * time.Millisecond) {
+		var started bool
+		if processes, started = blockingStandInProcesses(t, root); started {
+			break
 		}
 		select {
 		case err := <-request:
@@ -342,8 +329,10 @@ func TestContainerSettingsMountProbeIsCancellableWithoutUpgradeAdmission(t *test
 			t.Fatal("OpenSSH proxy never started")
 		}
 	}
-	if !client.ProcessIsAlive(pid) {
-		t.Fatalf("the SSH proxy %d is not running", pid)
+	for _, pid := range processes {
+		if !client.ProcessIsAlive(pid) {
+			t.Fatalf("the SSH proxy's process %d is not running", pid)
+		}
 	}
 	gate := core.UpgradeGate()
 	if blockers := gate.Blockers(); len(blockers) != 0 {
@@ -366,10 +355,8 @@ func TestContainerSettingsMountProbeIsCancellableWithoutUpgradeAdmission(t *test
 	case <-time.After(httpDrainBound):
 		t.Fatal("the aborted request never returned")
 	}
-	for deadline := time.Now().Add(httpDrainBound); client.ProcessIsAlive(pid); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("disconnect left the mount probe's SSH proxy alive")
-		}
+	if survivor := blockingStandInSurvivor(processes, httpDrainBound); survivor != 0 {
+		t.Fatalf("disconnect left the mount probe's SSH proxy alive: process %d", survivor)
 	}
 	stored, err := store.LoadStateFrom(store.DatabasePath())
 	if err != nil {
@@ -497,7 +484,6 @@ func jsonDocumentsEqual(t *testing.T, left []byte, right []byte) bool {
 }
 
 func TestTerminalRecoveryDestroyHoldsBoundedAdmissionAfterDisconnect(t *testing.T) {
-	suspendSkipUnlessUnix(t)
 	if !startupPromptTestStore(t) {
 		return
 	}

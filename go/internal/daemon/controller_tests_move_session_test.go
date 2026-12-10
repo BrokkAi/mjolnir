@@ -42,11 +42,6 @@ import (
 // moveSessionModule is `module_path!()` of controller_tests/move_session.rs.
 const moveSessionModule = "mj_daemon::controller_tests::move_session"
 
-// moveSessionRequireUnix is `#[cfg(unix)]` on the module.
-func moveSessionRequireUnix(t *testing.T) {
-	t.Helper()
-}
-
 // moveSessionChild is `IsolatedTest::new(test_name(..))` for the calling test
 // with its own store and the fake worker dispatcher.
 func moveSessionChild(t *testing.T) *targets.IsolatedTest {
@@ -243,7 +238,6 @@ func moveSessionSeedQuotaAssessment(t *testing.T, relay *worker.DurableRelay, id
 
 // Hard-won: #1538: a retried Move stored the destination choice as the source settings
 func TestMoveOutcomePublishesSafeRecoveryAndClearsItAfterASuccessfulRetry(t *testing.T) {
-	moveSessionRequireUnix(t)
 	if !moveSessionIsolatedTestChild(t, "MJ_MOVE_OUTCOME_CHILD") {
 		return
 	}
@@ -407,7 +401,7 @@ func TestMoveOutcomePublishesSafeRecoveryAndClearsItAfterASuccessfulRetry(t *tes
 // with a new Move that the hold refuses and whose record would drop the
 // credential fence.
 func TestRetryingAnInterruptedInPlaceMoveResumesTheSameOperation(t *testing.T) {
-	moveSessionRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	const marker = "MJ_MOVE_RETRY_SAME_OPERATION_CHILD"
 	if _, isChild := os.LookupEnv(marker); !isChild {
 		for _, phase := range []string{"interrupted", "failed"} {
@@ -518,7 +512,7 @@ func TestRetryingAnInterruptedInPlaceMoveResumesTheSameOperation(t *testing.T) {
 //
 // Hard-won: #1673: the protocol-91 gate ran before the worker hold was consulted, so recovery refused to settle a restart an older worker had already done.
 func TestRecoverySettlesAStartedReloadOnAWorkerOlderThanStagedReload(t *testing.T) {
-	moveSessionRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	const marker = "MJ_OLD_WORKER_SETTLE_CHILD"
 	if _, isChild := os.LookupEnv(marker); !isChild {
 		runIsolatedChild(t, moveSessionChild(t).
@@ -576,15 +570,22 @@ func TestRecoverySettlesAStartedReloadOnAWorkerOlderThanStagedReload(t *testing.
 // leave the record naming the source with nothing left to settle it.
 //
 // Hard-won: #1673: the orphaned-hold sweep released a started reload's hold and left the worker on the destination while the record named the source.
-func TestReconnectReleasesAStartedHoldOnlyAfterItsMoveSettledTheRecord(t *testing.T) {
-	moveSessionRequireUnix(t)
+func TestReconnectReleasesAStartedHoldOnlyAfterItsMoveSettledTheRecord(t *testing.T) { //nolint:tparallel // the defer runs only in the serial child; the parent runs parallel subtests
+	skipLocalBareOnWindows(t)
 	const marker = "MJ_ORPHANED_HOLD_CHILD"
 	if _, isChild := os.LookupEnv(marker); !isChild {
+		t.Parallel()
+		testName := t.Name()
 		for _, reloadStarted := range []string{"no", "yes", "failed-unsettled", "failed-fence-absent", "failed-settled"} {
-			runIsolatedChild(t, moveSessionChild(t).
-				Env(marker, "1").
-				Env("MJ_ORPHANED_HOLD_RELOAD_STARTED", reloadStarted).
-				Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayProtocolVersion), 10)))
+			t.Run(reloadStarted, func(t *testing.T) {
+				t.Parallel()
+				runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(moveSessionModule, testName)).
+					Env("MJ_WORKER_BINARY", controller.FakeWorkerDispatcher()).
+					IsolatedStore(t.TempDir()).
+					Env(marker, "1").
+					Env("MJ_ORPHANED_HOLD_RELOAD_STARTED", reloadStarted).
+					Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayProtocolVersion), 10)))
+			})
 		}
 		return
 	}
@@ -643,7 +644,7 @@ func TestReconnectReleasesAStartedHoldOnlyAfterItsMoveSettledTheRecord(t *testin
 }
 
 func TestInPlaceMoveKeepsDispatchHoldWhenCleanupRestartStateDisagrees(t *testing.T) {
-	moveSessionRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !moveSessionIsolateDispatch(t) {
 		return
 	}
@@ -685,7 +686,7 @@ func TestInPlaceMoveKeepsDispatchHoldWhenCleanupRestartStateDisagrees(t *testing
 }
 
 func TestInPlaceMoveRecoveryAtDispatchReleasedOnlyReleases(t *testing.T) {
-	moveSessionRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !moveSessionIsolateDispatch(t) {
 		return
 	}
@@ -759,7 +760,7 @@ func TestInPlaceMoveRecoveryAtDispatchReleasedOnlyReleases(t *testing.T) {
 }
 
 func TestInPlaceMoveChecksActiveWorkBeforeStagingAndCancelsWhenAcknowledged(t *testing.T) {
-	moveSessionRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !moveSessionIsolateDispatch(t) {
 		return
 	}
@@ -833,7 +834,7 @@ func TestInPlaceMoveChecksActiveWorkBeforeStagingAndCancelsWhenAcknowledged(t *t
 }
 
 func TestInPlaceMovePreservesSourceProfileFilesWhenWorkerRefusesRestart(t *testing.T) {
-	moveSessionRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !moveSessionIsolateDispatch(t) {
 		return
 	}
@@ -906,7 +907,7 @@ func TestInPlaceMovePreservesSourceProfileFilesWhenWorkerRefusesRestart(t *testi
 }
 
 func TestInPlaceMovePreservesFresherCodexLoginWhenDestinationIsPromoted(t *testing.T) {
-	moveSessionRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !moveSessionIsolateDispatch(t) {
 		return
 	}
@@ -982,7 +983,7 @@ func slicesClone(mounts []core.AdditionalMount) []core.AdditionalMount {
 
 // Hard-won: #1498: idle active goals blocked quota Move at preparation and source lease.
 func TestQuotaMovePreservesIdleActiveGoalAtBothAdmissionGates(t *testing.T) {
-	moveSessionRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	const marker = "MJ_QUOTA_ACTIVE_ADMISSION_CHILD"
 	if _, isChild := os.LookupEnv(marker); !isChild {
 		for _, race := range []string{"idle", "running", "completed", "barrier", "old-worker"} {
@@ -1261,17 +1262,24 @@ func moveSessionNoDelegation(t *testing.T, requestID string) bool {
 // Hard-won: dd56c0341: foreground Move blocked the result delivery its mutation drain needed.
 // Hard-won: 05b7a7f89: review holds blocked replies and legacy wait retirement discarded delivery state.
 // Hard-won: #1562: a Move drain held handoff admission while waiting on paused delivery.
-func TestInPlaceMoveDrainsTheQueueOfANativeSource(t *testing.T) {
-	moveSessionRequireUnix(t)
+func TestInPlaceMoveDrainsTheQueueOfANativeSource(t *testing.T) { //nolint:tparallel // the defer runs only in the serial child; the parent runs parallel subtests
+	skipLocalBareOnWindows(t)
 	const marker = "MJ_MOVE_NATIVE_DRAIN_CHILD"
 	if _, isChild := os.LookupEnv(marker); !isChild {
+		t.Parallel()
+		testName := t.Name()
 		for _, mode := range []string{"complete", "cancel", "handoff"} {
-			runIsolatedChild(t, moveSessionChild(t).
-				Env("MJ_MOVE_NATIVE_DRAIN_MODE", mode).
-				Env(marker, "1").
-				Env(core.LatchRecordSubagentAdmission, "1").
-				Env(core.LatchRelayJournalsBeforeClose, core.LateHarnessNotification).
-				Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayRetiredLoginAndContinuityProtocol), 10)))
+			t.Run(mode, func(t *testing.T) {
+				t.Parallel()
+				runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(moveSessionModule, testName)).
+					Env("MJ_WORKER_BINARY", controller.FakeWorkerDispatcher()).
+					IsolatedStore(t.TempDir()).
+					Env("MJ_MOVE_NATIVE_DRAIN_MODE", mode).
+					Env(marker, "1").
+					Env(core.LatchRecordSubagentAdmission, "1").
+					Env(core.LatchRelayJournalsBeforeClose, core.LateHarnessNotification).
+					Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayRetiredLoginAndContinuityProtocol), 10)))
+			})
 		}
 		return
 	}

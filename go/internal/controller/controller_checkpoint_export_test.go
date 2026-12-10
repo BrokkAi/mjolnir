@@ -26,8 +26,6 @@ import (
 
 const exportSession = "0123456789abcdef0123456789abcdef"
 
-const exportWindowsIgnore = "#1292: a local managed checkout runs mkdir and requires POSIX paths"
-
 type exportFixture struct {
 	temp      string
 	originURL string
@@ -46,7 +44,7 @@ func exportWriteFile(t *testing.T, path string, data []byte) {
 
 // An origin with one commit, and a session checkout holding what an
 // agent leaves behind: one commit (when asked), and edits that are
-// staged, unstaged, binary and not UTF-8.
+// staged, unstaged, binary, not UTF-8, and of line endings alone.
 func newExportFixture(t *testing.T, commit bool) exportFixture {
 	t.Helper()
 	temp := t.TempDir()
@@ -61,6 +59,7 @@ func newExportFixture(t *testing.T, commit bool) exportFixture {
 	exportWriteFile(t, filepath.Join(source, "latin.txt"), []byte("caf\xe9\nkeep\n"))
 	exportWriteFile(t, filepath.Join(source, "both.txt"), []byte("one\ntwo\nthree\n"))
 	exportWriteFile(t, filepath.Join(source, "blob.bin"), []byte{0, 1, 2, 3, 255})
+	exportWriteFile(t, filepath.Join(source, "eol.txt"), []byte("one\ntwo\n"))
 	store.TestGit(source, []string{"add", "."})
 	store.TestGit(source, []string{"commit", "-m", "base"})
 	store.TestGit(source, []string{"push", "-u", "origin", "main"})
@@ -78,6 +77,7 @@ func newExportFixture(t *testing.T, commit bool) exportFixture {
 	}
 	exportWriteFile(t, filepath.Join(work, "latin.txt"), []byte("caf\xe9 \xff au lait\nkeep\n"))
 	exportWriteFile(t, filepath.Join(work, "blob.bin"), []byte{0, 9, 8, 7, 254, 253})
+	exportWriteFile(t, filepath.Join(work, "eol.txt"), []byte("one\r\ntwo\r\n"))
 	exportWriteFile(t, filepath.Join(work, "both.txt"), []byte("ONE\ntwo\nthree\n"))
 	store.TestGit(work, []string{"add", "both.txt"})
 	exportWriteFile(t, filepath.Join(work, "both.txt"), []byte("ONE\ntwo\nTHREE\n"))
@@ -166,8 +166,11 @@ func exportLivePatch(t *testing.T, fixture *exportFixture, base string) []byte {
 // session changed with the session's own.
 func assertPatchReproducesTheWork(t *testing.T, fixture *exportFixture, patch []byte, files []string) {
 	t.Helper()
+	// Cloned as the session's checkout was: the patch carries the session's
+	// bytes, and a checkout that converts line endings writes them its own
+	// way.
 	fresh := filepath.Join(fixture.temp, "fresh")
-	store.TestGit(fixture.temp, []string{"clone", fixture.originURL, fresh})
+	store.TestGit(fixture.temp, []string{"clone", "-c", "core.autocrlf=false", fixture.originURL, fresh})
 	store.TestGit(fresh, []string{"checkout", "-q", fixture.base})
 	patchFile := filepath.Join(fixture.temp, "export.patch")
 	requireNoError(t, os.WriteFile(patchFile, patch, 0o666))
@@ -197,7 +200,6 @@ func managedExportRecord(fixture *exportFixture, record *core.SessionRecord) {
 }
 
 func TestAStoppedSessionWithEditsAndNoCommitsExportsAPatchThatAppliesToItsBase(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	fixture := newExportFixture(t, false)
 	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
 	// The record names the launch base, as every managed checkout's does.
@@ -218,7 +220,7 @@ func TestAStoppedSessionWithEditsAndNoCommitsExportsAPatchThatAppliesToItsBase(t
 	if !strings.Contains(strings.ToValidUTF8(string(patch.Bytes), "�"), "GIT binary patch") {
 		t.Fatal("the patch holds no binary patch")
 	}
-	assertPatchReproducesTheWork(t, &fixture, patch.Bytes, []string{"latin.txt", "both.txt", "blob.bin"})
+	assertPatchReproducesTheWork(t, &fixture, patch.Bytes, []string{"latin.txt", "both.txt", "blob.bin", "eol.txt"})
 
 	// A source repository on another machine is not seeded from here; the
 	// origin seeds the checkout and the export is the same.
@@ -232,26 +234,45 @@ func TestAStoppedSessionWithEditsAndNoCommitsExportsAPatchThatAppliesToItsBase(t
 }
 
 func TestAStoppedSessionExportsItsCommitsAndEditsFromTheBaseTheCheckpointRecorded(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
-	fixture := newExportFixture(t, true)
-	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, fixture.base))
+	// The export rebuilds the session's checkout on this host, whose
+	// core.autocrlf must not change the bytes the patch carries: true is
+	// Git for Windows' default, and input reads CRLF as LF everywhere.
+	for _, autocrlf := range []string{"", "true", "input"} {
+		name := "core.autocrlf=" + autocrlf
+		if autocrlf == "" {
+			name = "core.autocrlf unset"
+		}
+		t.Run(name, func(t *testing.T) {
+			// Only this setting, whatever the host's Git configuration is.
+			global := filepath.Join(t.TempDir(), "gitconfig")
+			configuration := ""
+			if autocrlf != "" {
+				configuration = "[core]\n\tautocrlf = " + autocrlf + "\n"
+			}
+			requireNoError(t, os.WriteFile(global, []byte(configuration), 0o666))
+			t.Setenv("GIT_CONFIG_GLOBAL", global)
+			t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 
-	patch, err := ExportCheckpointPatch(&record, core.ProcessExecutor{})
-	requireNoError(t, err)
-	if patch.Notice != nil {
-		t.Fatalf("notice = %q", *patch.Notice)
+			fixture := newExportFixture(t, true)
+			record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, fixture.base))
+
+			patch, err := ExportCheckpointPatch(&record, core.ProcessExecutor{})
+			requireNoError(t, err)
+			if patch.Notice != nil {
+				t.Fatalf("notice = %q", *patch.Notice)
+			}
+			if !bytes.Equal(patch.Bytes, exportLivePatch(t, &fixture, fixture.base)) {
+				t.Fatal("the patch is not the live export's")
+			}
+			if !strings.Contains(string(patch.Bytes), "committed.txt") {
+				t.Fatal("the patch lacks the session's commit")
+			}
+			assertPatchReproducesTheWork(t, &fixture, patch.Bytes, []string{"committed.txt", "latin.txt", "both.txt", "blob.bin", "eol.txt"})
+		})
 	}
-	if !bytes.Equal(patch.Bytes, exportLivePatch(t, &fixture, fixture.base)) {
-		t.Fatal("the patch is not the live export's")
-	}
-	if !strings.Contains(string(patch.Bytes), "committed.txt") {
-		t.Fatal("the patch lacks the session's commit")
-	}
-	assertPatchReproducesTheWork(t, &fixture, patch.Bytes, []string{"committed.txt", "latin.txt", "both.txt", "blob.bin"})
 }
 
 func TestACheckpointWithNoRecordedBaseExportsEditsFromItsSavedHeadAndSaysSo(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	fixture := newExportFixture(t, true)
 	// An archive written before the base was recorded, for a session whose
 	// record names none either.
@@ -289,7 +310,6 @@ func TestACheckpointWithNoRecordedBaseExportsEditsFromItsSavedHeadAndSaysSo(t *t
 }
 
 func TestAStoppedSessionWithALegacyCheckpointExportsItsPatch(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	fixture := newExportFixture(t, true)
 	repository, err := checkpoint.CollectGitSnapshot(checkpoint.SystemGit{}, fixture.work, &checkpoint.GitCollectionSpec{
 		ID:                  "project",
@@ -309,7 +329,7 @@ func TestAStoppedSessionWithALegacyCheckpointExportsItsPatch(t *testing.T) {
 	if !bytes.Equal(patch.Bytes, exportLivePatch(t, &fixture, fixture.base)) {
 		t.Fatal("the patch is not the live export's")
 	}
-	assertPatchReproducesTheWork(t, &fixture, patch.Bytes, []string{"committed.txt", "latin.txt", "both.txt", "blob.bin"})
+	assertPatchReproducesTheWork(t, &fixture, patch.Bytes, []string{"committed.txt", "latin.txt", "both.txt", "blob.bin", "eol.txt"})
 }
 
 // Records every command and cancels the operation once a Git clone has
@@ -366,7 +386,6 @@ func (c cancelAfterClone) Execute(command *core.CommandSpec) (core.CommandOutput
 
 // Hard-won: d2a0f9806: only the clone ran through the cancellable executor, so archive verification, restore and diff ran on after a disconnect.
 func TestACancelledExportStopsBeforeItRestoresOrReadsTheWork(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	fixture := newExportFixture(t, true)
 	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, fixture.base))
 
@@ -414,7 +433,6 @@ func TestACancelledExportStopsBeforeItRestoresOrReadsTheWork(t *testing.T) {
 
 // Hard-won: d2a0f9806: the scratch restore appended `/.mj/clones/` to the user's own `.git/info/exclude`.
 func TestAnExportLeavesTheSourceRepositorysExcludeFileAlone(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	fixture := newExportFixture(t, false)
 	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
 	managedExportRecord(&fixture, &record)
@@ -437,7 +455,6 @@ func TestAnExportLeavesTheSourceRepositorysExcludeFileAlone(t *testing.T) {
 
 // Hard-won: d2a0f9806: export ran Git in the recorded checkout subdirectory, which a restore does not create when it holds nothing tracked.
 func TestAnExportWorksWhenTheSessionsSubdirectoryWasNotRestored(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	fixture := newExportFixture(t, true)
 	repository := exportOriginDeltaRepository(t, &fixture, fixture.base)
 	subdirectory := "ignored-or-empty"
@@ -626,7 +643,6 @@ func TestMirrorOnlyCheckpointExportsAFetchableGitBundle(t *testing.T) {
 }
 
 func TestAStoppedSessionExportsABundleOfItsCommitsWithoutItsStashOrEdits(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	fixture := newExportFixture(t, true)
 	// One commit is already on origin, a second is not, a stash holds one
 	// edit, and the rest stay as uncommitted edits.
@@ -667,7 +683,6 @@ func TestAStoppedSessionExportsABundleOfItsCommitsWithoutItsStashOrEdits(t *test
 }
 
 func TestAStoppedSessionWithOnlyEditsIsRefusedABundleAndPointedAtThePatch(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	// #1674: the commit-free session whose bundle export used to fail.
 	fixture := newExportFixture(t, false)
 	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
@@ -699,7 +714,6 @@ func TestAStoppedSessionWithOnlyEditsIsRefusedABundleAndPointedAtThePatch(t *tes
 }
 
 func TestAnOlderCheckpointWithNoBaseBundlesTheCommitsOriginLacks(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	fixture := newExportFixture(t, true)
 	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
 	head := store.TestGit(fixture.work, []string{"rev-parse", "HEAD"})
@@ -727,7 +741,6 @@ func exportLegacyRepository(t *testing.T, fixture *exportFixture, id string) che
 
 // Hard-won: b5c722d: a legacy checkpoint's bundle was rebuilt through a scratch checkout, which needs origin and refuses several repositories.
 func TestALegacyCheckpointExportsItsStoredBundleWithoutOriginOrACheckout(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	fixture := newExportFixture(t, true)
 	record := stoppedExportSessionOf(t, &fixture, []checkpoint.RepositorySnapshot{
 		exportLegacyRepository(t, &fixture, "project"),
@@ -778,7 +791,6 @@ func seedGainsACommitAndTag(t *testing.T, fixture *exportFixture) {
 // Bundling every branch and tag of the seeded scratch checkout would export
 // what origin gained after the session stopped.
 func TestABundleHoldsOnlyTheRefsTheSessionSavedNotWhatItsSeedGained(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	fixture := newExportFixture(t, true)
 	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, fixture.base))
 	head := store.TestGit(fixture.work, []string{"rev-parse", "HEAD"})
@@ -812,7 +824,6 @@ func TestABundleHoldsOnlyTheRefsTheSessionSavedNotWhatItsSeedGained(t *testing.T
 // A tag the seed gained after suspend must not make a session with no
 // commits of its own look like it has a bundle to export.
 func TestASessionWithNoCommitsIsRefusedABundleEvenWhenItsSeedGainedATag(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, exportWindowsIgnore)
 	fixture := newExportFixture(t, false)
 	record := stoppedExportSession(t, &fixture, exportOriginDeltaRepository(t, &fixture, ""))
 	managedExportRecord(&fixture, &record)

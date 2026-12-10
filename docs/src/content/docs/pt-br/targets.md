@@ -197,7 +197,7 @@ isolamento ou `yolo`.
 Um ambiente de execução bare seleciona um diretório de projeto absoluto
 existente em vez de um bundle. Um ambiente de execução bare local aceita uma
 pasta simples; um ambiente de execução bare via SSH exige um projeto Git. Os
-ambientes de execução bare não aceitam anexos de diretórios complementares nem
+ambientes de execução bare não aceitam diretórios complementares anexados nem
 dimensionamento de recursos de contêiner.
 
 Em `local`, esse diretório não precisa ser uma cópia de trabalho Git, o Git não
@@ -447,7 +447,7 @@ do projeto.
 ## Diretórios complementares
 
 Os fluxos de nova sessão e de retomada no terminal podem anexar diretórios que
-não fazem parte do bundle. Cada anexo tem uma origem absoluta, um destino
+não fazem parte do bundle. Cada diretório anexado tem uma origem absoluta, um destino
 absoluto seguro e único e uma escolha de somente leitura. O destino padrão é
 `/mnt/<source-name>`.
 
@@ -461,12 +461,12 @@ absoluto seguro e único e uma escolha de somente leitura. O destino padrão é
 
 No Podman e no Docker, os sistemas de arquivos NFS, SMB, FUSE, da família FAT e
 as overlays existentes não conseguem hospedar com segurança a overlay
-solicitada. O Mjolnir os detecta e força o anexo como somente leitura,
-informando o motivo. As origens precisam ser caminhos absolutos de diretórios, e
+solicitada. O Mjolnir os detecta e força o diretório anexado a ser somente
+leitura, informando o motivo. As origens precisam ser caminhos absolutos de diretórios, e
 os destinos precisam ser caminhos absolutos seguros e únicos, sem subir para o
 diretório pai.
 
-Os anexos são estado por sessão em `mj.sqlite3`, e não campos de destino no
+Os diretórios anexados são estado por sessão em `mj.sqlite3`, e não campos de destino no
 `config.toml`. Eles podem ser alterados para o próximo ambiente criado
 explicitamente pela paleta de comandos (**prefix+:**) → **Configurações do contêiner**, onde houver suporte. Consulte [Ciclo de vida das sessões](/pt-br/sessions/).
 

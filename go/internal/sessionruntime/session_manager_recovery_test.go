@@ -37,7 +37,7 @@ func recoverWorker(plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive boo
 // recoveryShell is the POSIX shell the recovery fixtures run their target
 // commands with: the commands stand for what runs on a session's POSIX
 // target, and a Windows controller has none of these programs itself.
-var recoveryShell = sync.OnceValues(POSIXShell)
+var recoveryShell = sync.OnceValues(core.POSIXShell)
 
 // recoveryPOSIXPath is value spelled with `/` when it is a path on this
 // machine, for the POSIX shell; any other value (a script, a format) is left

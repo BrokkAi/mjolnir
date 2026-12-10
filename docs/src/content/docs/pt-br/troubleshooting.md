@@ -33,7 +33,7 @@ Depois:
 Docker e do Apple container, nesta máquina ou via SSH: ele inicia um contêiner
 descartável, executa algo dentro dele e o remove. Ele não executa teste de
 fumaça de um ambiente de execução bare em nenhuma máquina. O teste do Docker
-também comprova o caminho de anexo OverlayFS gravável e a limpeza.
+também comprova o caminho de anexo de diretório gravável com OverlayFS e a limpeza.
 
 Para passar o problema a outro agente de código com tudo o que ele precisa,
 gere as instruções da plataforma e inclua o relatório JSON mais recente:
@@ -254,8 +254,8 @@ Depois, siga o resultado específico do destino:
   e se `host.idMappings.uidmap` cobre os IDs 0 e 1 do contêiner; depois, siga
   [Podman para o Mjolnir](/pt-br/podman/). Para sessões em contêiner no macOS,
   use o Docker ou o Apple container.
-- **Docker:** a CLI precisa alcançar um daemon Linux. Os anexos de cópia na gravação
-  precisam de suporte funcional a OverlayFS no host do sistema de arquivos do
+- **Docker:** a CLI precisa alcançar um daemon Linux. Os diretórios anexados com cópia
+  na gravação precisam de suporte funcional a OverlayFS no host do sistema de arquivos do
   daemon. Execute `docker info` e siga [Docker para o Mjolnir](/pt-br/docker/).
 - **Apple container:** o controlador precisa ser um Apple silicon com macOS 26
   ou mais recente. O Mjolnir inicia automaticamente um serviço parado ao
@@ -290,7 +290,7 @@ de inicialização indica o sistema de arquivos detectado.
 
 Mova a origem para um sistema de arquivos Linux local compatível se precisar de
 escrita, ou mantenha-a somente leitura e grave os resultados no espaço de
-trabalho da sessão. Um anexo de cópia na gravação gravável nunca grava de volta na
+trabalho da sessão. Um diretório anexado gravável com cópia na gravação nunca grava de volta na
 origem original. Consulte [Destinos de contêiner](/pt-br/containers/).
 
 ## O visualizador web está indisponível

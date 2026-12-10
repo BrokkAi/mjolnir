@@ -279,7 +279,7 @@ func waitForCheckpointBarrier(ctx context.Context, relay *sessionruntime.Standal
 				cancelSubmitted = true
 				started := time.Now()
 				cancelStartedAt = &started
-				limit := started.Add(checkpointCancelTimeout)
+				limit := started.Add(checkpointBarrierCancelTimeout)
 				cancelDeadline = &limit
 				slog.Info("requested active turn cancellation before checkpoint barrier",
 					"session_id", sessionID,

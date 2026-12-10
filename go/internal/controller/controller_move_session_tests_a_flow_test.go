@@ -26,7 +26,6 @@ import (
 )
 
 func TestBareDestinationExplicitSizingStillRefuses(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !taInChild(t, "MJ_BARE_EXPLICIT_SIZE_CHILD", core.TestWorkerExecutable()) {
 		return
 	}
@@ -77,7 +76,6 @@ func TestBareDestinationExplicitSizingStillRefuses(t *testing.T) {
 // minimum, preparation must refuse with the minimum-size error a new
 // launch gets, instead of sealing a size nobody can run.
 func TestMoveClearingSizeOntoBelowMinimumHostIsRefused(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !taInChild(t, "MJ_MOVE_MINIMUM_CHILD", core.TestWorkerExecutable()) {
 		return
 	}
@@ -128,7 +126,7 @@ func TestMoveClearingSizeOntoBelowMinimumHostIsRefused(t *testing.T) {
 }
 
 func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !taInChild(t, "MJ_MOVE_NO_UTILITY_CHILD", core.TestWorkerExecutable()) {
 		return
 	}
@@ -332,7 +330,6 @@ func taUpdateSubagentRecord(t *testing.T, childID string, record *core.SubagentR
 
 // Hard-won: #1631: retrying a partially started Move without --queue defaulted to Discard and was refused.
 func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !taInChild(t, "MJ_RETRY_LOCKED_QUEUE_CHILD", FakeWorkerDispatcher()) {
 		return
 	}
@@ -603,7 +600,6 @@ func (h *handoffObservingExecutor) StopBorrowedWorkersBeforeQuiesce(context.Cont
 
 // Hard-won: #1639: cross-target Move held daemon upgrade admission across resumable phases.
 func TestCrossTargetMoveYieldsHandoffAdmissionDuringSourceStopAndTransfer(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !taInChild(t, "MJ_MOVE_HANDOFF_YIELD_CHILD", core.TestWorkerExecutable()) {
 		return
 	}
@@ -731,7 +727,7 @@ func TestCrossTargetMoveYieldsHandoffAdmissionDuringSourceStopAndTransfer(t *tes
 }
 
 func TestRecoveringAReadyCrossTargetMoveRetiresClosedSourceTranscripts(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !taInChild(t, "MJ_MOVE_CLOSED_CHILD_RECOVERY", core.TestWorkerExecutable()) {
 		return
 	}

@@ -1987,3 +1987,14 @@ func TestLegacyImportOpensPastDamagedHistoricalSealedSegmentAndAttachRecovers(t 
 		t.Fatalf("ordinals = %v", ordinals)
 	}
 }
+
+// withoutRelayCommitVerify checks the final commit once after a bulk fill.
+func withoutRelayCommitVerify(db *relayDB, fn func()) {
+	previous := db.skipVerify
+	db.skipVerify = true
+	defer func() { db.skipVerify = previous }()
+	fn()
+	if relayDBVerifyCommits && !previous {
+		db.verifyCommittedSnapshot(db.committedSnapshot())
+	}
+}

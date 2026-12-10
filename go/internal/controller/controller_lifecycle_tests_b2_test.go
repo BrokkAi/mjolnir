@@ -95,24 +95,30 @@ func (e *closingChildClosingExecutor) NotifyNotice(message string) {
 }
 
 // Hard-won: #1565: a sub-agent whose turn never settled after cancellation could not be suspended and was left in error with its worker running
-func TestClosingAChildRecoversATurnThatNeverSettlesAfterCancellation(t *testing.T) {
-	lifecycleBRequireUnix(t)
+func TestClosingAChildRecoversATurnThatNeverSettlesAfterCancellation(t *testing.T) { //nolint:tparallel // the child runs serially with process-global state; only its parent runs subtests in parallel
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_UNSETTLED_CHILD_CLOSE"
 	caseName, inChild := os.LookupEnv(child)
 	if !inChild {
+		t.Parallel()
+		testName := t.Name()
 		for _, name := range []string{"reject", "commit"} {
-			directory := t.TempDir()
-			source := filepath.Join(directory, "worker-source")
-			requireNoError(t, os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0o666))
-			runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
-				Env(child, name).
-				Env("MJ_INSTANCE", "child-close-unsettled").
-				Env("MJ_WORKER_BINARY", source).
-				Env(core.LatchRelayJournalsBeforeClose, "notification").
-				IsolatedStore(directory))
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				directory := t.TempDir()
+				source := filepath.Join(directory, "worker-source")
+				requireNoError(t, os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0o666))
+				runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, testName)).
+					Env(child, name).
+					Env("MJ_INSTANCE", "child-close-unsettled").
+					Env("MJ_WORKER_BINARY", source).
+					Env(core.LatchRelayJournalsBeforeClose, "notification").
+					IsolatedStore(directory))
+			})
 		}
 		return
 	}
+	checkpointBarrierCancelTimeout = 250 * time.Millisecond
 	installIsolatedWriter(t)
 	ctx := context.Background()
 	data, set := os.LookupEnv("MJ_DATA_DIR")
@@ -501,7 +507,7 @@ func TestSuspendWithoutCheckpointRespectsCancellationWithoutSettlingStopped(t *t
 }
 
 func TestSuspendPreflightInventoriesOriginDeltaCutoffAndKeepDir(t *testing.T) {
-	lifecycleBIgnoreOnWindows(t, "#1291: local bare fixture; a Windows controller runs no local bare sessions")
+	skipLocalBareOnWindows(t)
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -616,7 +622,7 @@ func TestSuspendPreflightInventoriesOriginDeltaCutoffAndKeepDir(t *testing.T) {
 }
 
 func TestSuspendPreflightManagedWorktreeShownConsentMatchesCaptureRepositoryID(t *testing.T) {
-	lifecycleBIgnoreOnWindows(t, "#1292: a local managed checkout runs mkdir and requires POSIX paths")
+	skipLocalBareOnWindows(t)
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -910,7 +916,7 @@ func TestConfirmedSuspendKeepsVerifiedPartialArchive(t *testing.T) {
 }
 
 func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
-	lifecycleBRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	const child = "MJ_FINAL_SUSPEND_FAILURE_CHILD"
 	if _, inChild := os.LookupEnv(child); !inChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).

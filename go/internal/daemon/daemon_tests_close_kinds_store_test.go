@@ -238,6 +238,7 @@ func TestSuspendAndResumeOfAWindowsSessionAreRefusedBeforeAnyProbe(t *testing.T)
 }
 
 func TestParkedBorrowerCloseCommitsBeforeAcceptanceAndRespectsCancellation(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -309,6 +310,7 @@ func TestParkedBorrowerCloseCommitsBeforeAcceptanceAndRespectsCancellation(t *te
 }
 
 func TestParkedChildCloseRequestArbitratesCancellationBeforeDestroying(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -379,6 +381,7 @@ func TestParkedChildCloseRequestArbitratesCancellationBeforeDestroying(t *testin
 }
 
 func TestPermanentCloseReplayJoinsRecovery(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -531,6 +534,7 @@ func TestAttentionPruningRetriesWhenCloseHoldReleases(t *testing.T) {
 }
 
 func TestAttentionPersistentDurableFenceDoesNotSpin(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	if !inIsolatedLiveParentTest(t, "attention_persistent_durable_fence_does_not_spin") {
 		return
 	}

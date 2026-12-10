@@ -85,6 +85,10 @@ jobs:
       env:
         CGO_ENABLED: "0"
       run: go build ./...
+    - name: form and dialog core inlining canary
+      run: |
+        CGO_ENABLED=0 go test -count=1 -v -run '^TestFormAndDialogCoresStayInChat$' ./internal/chat | tee "$RUNNER_TEMP/form-canary.log"
+        grep -q '^--- PASS: TestFormAndDialogCoresStayInChat ' "$RUNNER_TEMP/form-canary.log"
     - name: go vet
       env:
         CGO_ENABLED: "0"
@@ -97,10 +101,18 @@ jobs:
       env:
         CGO_ENABLED: "0"
       run: |
+        (GOOS=darwin go vet ./... >"$RUNNER_TEMP/vet-darwin.log" 2>&1) &
+        darwin_pid=$!
+        (GOOS=windows go vet ./... >"$RUNNER_TEMP/vet-windows.log" 2>&1) &
+        windows_pid=$!
+        status=0
+        wait "$darwin_pid" || status=1
+        wait "$windows_pid" || status=1
         for os in darwin windows; do
           echo "vetting for $os"
-          GOOS="$os" go vet ./...
+          cat "$RUNNER_TEMP/vet-$os.log"
         done
+        exit "$status"
     # Rust's match is exhaustive at compile time; this checks the port's
     # switches the same way (see go/scripts/sumcheck/main.go).
     - name: exhaustiveness check
@@ -205,7 +217,7 @@ jobs:
         - { name: daemon 1/3, leg: daemon, packages: ./internal/daemon, shard: 0, shards: 3 }
         - { name: daemon 2/3, leg: daemon, packages: ./internal/daemon, shard: 1, shards: 3 }
         - { name: daemon 3/3, leg: daemon, packages: ./internal/daemon, shard: 2, shards: 3 }
-        - { name: tui, leg: tui, packages: ./internal/tui, shard: 0, shards: 1 }
+        - { name: tui, leg: tui, packages: './internal/tui ./internal/sessionruntime', shard: 0, shards: 1 }
         # Builds the real mj and mj-worker and runs daemons in isolated
         # instances (cmd/mj, cmd/mj-worker), plus the helper binaries. The
         # daemons it starts are built without -race, so only the test
@@ -235,14 +247,29 @@ jobs:
       with:
         go-version-file: go/go.mod
         cache-dependency-path: go/go.sum
+    - name: install gotestsum
+      run: |
+        archive="$RUNNER_TEMP/gotestsum.tar.gz"
+        curl -fsSL --retry 3 -o "$archive" https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_amd64.tar.gz
+        echo "11ccddeaf708ef228889f9fe2f68291a75b27013ddfc3b18156e094f5f40e8ee  $archive" | sha256sum -c -
+        mkdir -p "$RUNNER_TEMP/gotestsum"
+        tar -xzf "$archive" -C "$RUNNER_TEMP/gotestsum" gotestsum
     - name: go test -race
       run: |
         if [ "$LEG" = rest ]; then
-          PACKAGES="$(go list ./... | grep -v -E '/(cmd|scripts)(/|$)|/internal/(worker|store|tui|controller|daemon)$')"
+          PACKAGES="$(go list ./... | grep -v -E '/(cmd|scripts)(/|$)|/internal/(worker|store|tui|sessionruntime|controller|daemon)$')"
         fi
+        # Disabling modernc SQLite checkptr cut the two slow store tests from
+        # 85.9s to 42.5s under -race (50% of their test runtime).
         if [ "$SHARDS" -gt 1 ]; then
-          scripts/test-shard.sh "$SHARD" "$SHARDS" "$PACKAGES" -race -count=1 -timeout 60m
+          "$RUNNER_TEMP/gotestsum/gotestsum" --format pkgname-and-test-fails --jsonfile "$RUNNER_TEMP/test-events.json" --raw-command -- scripts/test-shard.sh "$SHARD" "$SHARDS" "$PACKAGES" -json -race -gcflags='modernc.org/...=-d=checkptr=0' -count=1 -timeout 60m
         else
           # shellcheck disable=SC2086 # PACKAGES is a list of package paths
-          go test -race -count=1 -timeout 60m $PACKAGES
+          "$RUNNER_TEMP/gotestsum/gotestsum" --format pkgname-and-test-fails --jsonfile "$RUNNER_TEMP/test-events.json" --raw-command -- go test -json -race -gcflags='modernc.org/...=-d=checkptr=0' -count=1 -timeout 60m $PACKAGES
+        fi
+    - name: Slowest tests
+      if: always()
+      run: |
+        if [ -s "$RUNNER_TEMP/test-events.json" ]; then
+          "$RUNNER_TEMP/gotestsum/gotestsum" tool slowest --jsonfile "$RUNNER_TEMP/test-events.json" --threshold 1s --num 30
         fi

@@ -11,6 +11,8 @@ import (
 	"math"
 	"reflect"
 	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 type RetryAssessment struct {
@@ -82,7 +84,7 @@ func (r CapacityRetry) remainingSeconds(nowMs int64) uint64 {
 
 func (r CapacityRetry) Status(nowMs int64) string {
 	seconds := r.remainingSeconds(nowMs)
-	return fmt.Sprintf("Provider unavailable · retrying in %dm%02ds", seconds/60, seconds%60)
+	return l10n.F("Provider unavailable · retrying in %dm%02ds", seconds/60, seconds%60)
 }
 
 // Notice is the conversation's lasting record of a scheduled retry, timed

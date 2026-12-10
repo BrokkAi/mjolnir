@@ -26,7 +26,7 @@ import (
 
 // Hard-won: 741163fe: removed cross-filesystem clone state remained in the shared mbx store
 func TestDestroyingAManagedCloneReleasesItsMbxBuildStateOnceTheCheckoutIsGone(t *testing.T) {
-	lifecycleBRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -77,7 +77,7 @@ func TestDestroyingAManagedCloneReleasesItsMbxBuildStateOnceTheCheckoutIsGone(t 
 }
 
 func TestAFailedMbxReleaseStillDestroysTheSessionAndIsReportedByDoctor(t *testing.T) {
-	lifecycleBRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -196,7 +196,6 @@ func TestDestroyingAnSshBareSessionReleasesEachRepositoryOnItsHost(t *testing.T)
 
 // Hard-won: 741163fe: container workspace state remained cached after the container was removed
 func TestRemovingACachedContainerReleasesItsWorkspacesFromTheSharedCache(t *testing.T) {
-	lifecycleBIgnoreOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -462,7 +461,7 @@ func TestForceDestroyWithoutATargetOrArchiveStillRemovesTheRecord(t *testing.T) 
 }
 
 func TestForceDestroyRemovesAFailedSubagent(t *testing.T) {
-	lifecycleBIgnoreOnWindows(t, "#1291: local bare fixture; a Windows controller runs no local bare sessions")
+	skipLocalBareOnWindows(t)
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -512,7 +511,7 @@ func TestForceDestroyRemovesAFailedSubagent(t *testing.T) {
 
 // Hard-won: #1331: stopped children have no target and left reports behind on destroy.
 func TestDestroyingAStoppedChildRetainsReportsUntilItsParentRetires(t *testing.T) {
-	lifecycleBRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -587,7 +586,7 @@ func (reportRemovalFailureExecutor) Execute(command *core.CommandSpec) (core.Com
 
 // Hard-won: #1331: report removal is best effort and must never prevent child destroy.
 func TestReportRemovalFailureDoesNotFailChildDestroy(t *testing.T) {
-	lifecycleBRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedStore(t) {
 		return
 	}

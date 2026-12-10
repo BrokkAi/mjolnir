@@ -168,7 +168,7 @@ func requireSameSessionRecord(t *testing.T, got *core.SessionRecord, want *core.
 // clear it on `CancelTurn`), the session stays live, and nothing is
 // recorded as a failure.
 func TestAnAutomaticRestartStandsDownInsteadOfCancellingARunningTurn(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
 		return
 	}
@@ -229,7 +229,7 @@ type busyEngine struct {
 
 // Hard-won: #1326: an image upgrade stopped accepted work and destroyed its environment.
 func TestAQueuedContainerUpgradeYieldsHandoffAndCancelsWithoutInterruptingWork(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
 		return
 	}
@@ -343,7 +343,7 @@ func TestAQueuedContainerUpgradeYieldsHandoffAndCancelsWithoutInterruptingWork(t
 
 // An unavailable replacement keeps its target, native files and queued mail.
 func TestRestartRetainsAnErrorSessionWhenWorkerIsUnavailable(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
 		return
 	}

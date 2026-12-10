@@ -64,7 +64,7 @@ func (p *WorkspacePopup) options() []chat.Line {
 	options := make([]chat.Line, 0, len(p.choices))
 	for index, choice := range p.choices {
 		if index == p.current {
-			options = append(options, chat.RawLine(l10n.F("%s (current)", choice[1])))
+			options = append(options, chat.RawLine(l10n.Fc("workspace", "%s (current)", choice[1])))
 		} else {
 			options = append(options, chat.RawLine(choice[1]))
 		}

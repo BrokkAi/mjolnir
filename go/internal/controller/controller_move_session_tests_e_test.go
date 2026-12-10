@@ -28,10 +28,6 @@ import (
 // The Rust module path of these tests, which names the exact child.
 const teModulePath = "controller::move_session::tests"
 
-func teRequireUnix(t *testing.T) {
-	t.Helper()
-}
-
 // teInChild runs the calling test alone in an exact child for each of values,
 // with its own store and the marker set to the value (Rust:
 // `IsolatedTest::new(test_name(module_path!(), name)).env(MARKER, value)
@@ -42,15 +38,19 @@ func teInChild(t *testing.T, marker string, values []string, configure func(test
 	if _, ok := os.LookupEnv(marker); ok {
 		return true
 	}
+	testName := t.Name()
 	for _, value := range values {
-		root := t.TempDir()
-		test := targets.NewIsolatedTest(targets.TestName(teModulePath, t.Name())).
-			Env(marker, value).
-			IsolatedStore(root)
-		if configure != nil {
-			configure(test, root, value)
-		}
-		runIsolatedChild(t, test)
+		t.Run(value, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			test := targets.NewIsolatedTest(targets.TestName(teModulePath, testName)).
+				Env(marker, value).
+				IsolatedStore(root)
+			if configure != nil {
+				configure(test, root, value)
+			}
+			runIsolatedChild(t, test)
+		})
 	}
 	return false
 }
@@ -118,7 +118,7 @@ func TestRecoveredParkedMoveSubmitsSavedQuotaContinuationBeforeCompletion(t *tes
 	teRecoveredParkedMoveCase(t, ParkedMoveCaseRecoveredQuota)
 }
 
-func TestMoveOutcomeMissingSessionReturnsError(t *testing.T) {
+func TestMoveOutcomeMissingSessionReturnsError(t *testing.T) { //nolint:tparallel // the child runs serially with process-global state; only its parent runs subtests in parallel
 	if !teInChild(t, "MJ_MOVE_MISSING_OUTCOME_CHILD", []string{"1"}, func(test *targets.IsolatedTest, root string, value string) {
 		// `isolated_test_child` gives the child the test worker binary.
 		test.Env("MJ_WORKER_BINARY", core.TestWorkerExecutable())
@@ -152,10 +152,12 @@ func TestMoveOutcomeMissingSessionReturnsError(t *testing.T) {
 }
 
 func TestRecoverMoveSourceStopRemoteProbeYieldsAdmission(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	teSourceStopRemoteProbeCase(t, false)
 }
 
 func TestRestartRetainedMoveSourceRemoteProbeYieldsAdmission(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	teSourceStopRemoteProbeCase(t, true)
 }
 
@@ -267,7 +269,6 @@ func (p *teRemoteProbe) PauseDeadline() *core.DeadlinePause { return core.Deadli
 
 func teSourceStopRemoteProbeCase(t *testing.T, restart bool) {
 	t.Helper()
-	teRequireUnix(t)
 	const child = "MJ_TEST_MOVE_REMOTE_PROBE_CHILD"
 	modes := []string{"origin", "non_origin"}
 	if restart {
@@ -377,8 +378,8 @@ func teSourceStopRemoteProbeCase(t *testing.T, restart bool) {
 	})
 }
 
-func TestLegacyCancelledSourceStopSettlesDeadAndLiveWorkers(t *testing.T) {
-	teRequireUnix(t)
+func TestLegacyCancelledSourceStopSettlesDeadAndLiveWorkers(t *testing.T) { //nolint:tparallel // the child runs serially with process-global state; only its parent runs subtests in parallel
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_LEGACY_CANCELLED_SOURCE"
 	if !teInChild(t, child, []string{"dead", "live"}, func(test *targets.IsolatedTest, root string, value string) {
 		test.Env("MJ_TEST_MOVE_RECOVERY_MODE", "legacy_disconnect").

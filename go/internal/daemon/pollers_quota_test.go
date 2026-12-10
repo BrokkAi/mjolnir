@@ -275,7 +275,11 @@ func hangingCodexProfile(t *testing.T, directory, profileID string) (accounts.Qu
 	request.CodexSource = core.CodexQuotaSourceChatGptLogin{}
 	request.SourceHome = directory
 	request.Cwd = directory
-	request.Environment = map[string]string{"PATH": directory + ":/usr/bin:/bin"}
+	// The stand-in's shell finds sleep in the system directories; on Windows
+	// Git's shell, which runs the stand-in there, puts its own tools on PATH.
+	request.Environment = map[string]string{
+		"PATH": strings.Join([]string{directory, "/usr/bin", "/bin"}, string(os.PathListSeparator)),
+	}
 	started := func() int {
 		text, err := os.ReadFile(starts)
 		if err != nil {
@@ -302,13 +306,8 @@ func waitForStarts(t *testing.T, started func() int, count int) {
 	}
 }
 
-func skipOnWindows(t *testing.T) {
-	t.Helper()
-}
-
 // Hard-won: #1595: one slow quota check held up every other profile's checks, including forced ones.
 func TestASlowQuotaCheckHoldsUpNoOtherProfile(t *testing.T) {
-	skipOnWindows(t)
 	directory := t.TempDir()
 	release := filepath.Join(directory, "release")
 	slow, started := hangingCodexProfile(t, directory, "slow")
@@ -379,7 +378,6 @@ func TestASlowQuotaCheckHoldsUpNoOtherProfile(t *testing.T) {
 // A refresh-all re-reads a one-shot extra, and one already being checked
 // may have started before the request: it is checked again once it ends.
 func TestARefreshAllRechecksAOneShotProbeThatWasRunning(t *testing.T) {
-	skipOnWindows(t)
 	directory := t.TempDir()
 	extra, started := hangingCodexProfile(t, directory, "extra")
 	profiles, updates := quotaPollerWithStore(t, nil)

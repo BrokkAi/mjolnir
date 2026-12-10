@@ -380,3 +380,15 @@ func operationalView(id string, live core.RelayOperationalState) wiretypes.Runti
 	view.Operational = &snapshot
 	return view
 }
+
+// skipLocalBareOnWindows skips a test whose fixture records a local bare
+// session, a worker on the controller's own machine. A Windows controller
+// runs none (core.HostRunsWorkers), so the store refuses the fixture's
+// worker root there. #1291: the test runs on Windows once it has a second
+// placement on the stand-in container, as the park and fenced Move tests do.
+func skipLocalBareOnWindows(t *testing.T) {
+	t.Helper()
+	if !core.HostRunsWorkers {
+		t.Skip("#1291: records a local bare session, which a Windows controller does not run; needs the stand-in container placement")
+	}
+}

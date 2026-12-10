@@ -21,7 +21,7 @@ import (
 )
 
 func TestBorrowedRootRemovalFailurePreservesCloseAndStartupCleanupForRetry(t *testing.T) {
-	lifecycleARequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -602,7 +602,7 @@ func TestForceDestroyKeepsTheBranchAndRemovesTheCheckoutByDefault(t *testing.T) 
 // Hard-won: 27c51a34c: an unreachable host made explicit Destroy impossible.
 // The managed clone fixture and its process executor require a POSIX host.
 func TestDestroyWarnsWhenCleanupFailsButAutomaticStoppingKeepsTheRecord(t *testing.T) {
-	lifecycleARequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedStore(t) {
 		return
 	}

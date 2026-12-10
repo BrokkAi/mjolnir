@@ -293,6 +293,9 @@ type ResumeRow struct {
 	// provider write.
 	nativelyArchived  bool
 	unavailableReason *string
+	// missingGitRepo is unavailableReason's cause when the session's directory
+	// is in no Git repository.
+	missingGitRepo bool
 	// moveRecovery is a retained failed/cancelled Move for this record, when
 	// recovery is possible. The dialog turns Enter into an explicit recovery
 	// choice.
@@ -1113,6 +1116,7 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 				status:            ResumeRowStatusImportable,
 				nativelyArchived:  native.NativelyArchived,
 				unavailableReason: native.UnavailableReason,
+				missingGitRepo:    native.MissingGitRepo,
 			})
 		}
 	}
@@ -1273,7 +1277,7 @@ func archiveOrigin(project string) string {
 func archiveDetails(hit *client.WikiRow) string {
 	// The English says "messages" whatever the count; a translation agrees
 	// with it.
-	details := l10n.Count(hit.Msgs, "archived · %d messages", "archived · %d messages", hit.Msgs)
+	details := l10n.Count(hit.Msgs, "archived · %d message", "archived · %d messages", hit.Msgs)
 	if snippet, ok := snippetText(hit); ok {
 		details += " · " + snippet
 	} else if hit.Preview != nil && strings.TrimSpace(*hit.Preview) != "" {
@@ -3146,18 +3150,18 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	}
 	buttons := []chat.ButtonSpec[ResumeFocus]{{ID: ResumeFocusCancel, Label: l10n.T("Cancel"), Enabled: true}}
 	var unavailableImport *string
+	missingGitRepo := false
 	if selected != nil && selected.key.Kind == ResumeRowKeyKindNative {
 		unavailableImport = selected.unavailableReason
+		missingGitRepo = selected.missingGitRepo
 	}
 	if unavailableImport != nil {
 		buttons = append(buttons, chat.ButtonSpec[ResumeFocus]{ID: ResumeFocusCopyID, Label: l10n.T("Copy session ID"), Enabled: true})
 	}
 	importLabel := l10n.T("Import")
-	// The import scan reports this reason in English (cli's
-	// import_dashboard.go); the button names it in the reader's language.
 	missingRepository := l10n.T("Cannot import: missing Git repo")
 	if unavailableImport != nil {
-		if *unavailableImport == "missing Git repo" {
+		if missingGitRepo {
 			importLabel = missingRepository
 		} else {
 			importLabel = l10n.T("Cannot import")
