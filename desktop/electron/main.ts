@@ -197,6 +197,8 @@ function buildMenu(): Menu {
         { label: 'New Session', accelerator: 'CmdOrCtrl+N', click: command('new-session') },
         { label: 'Resume Session…', click: command('resume-session') },
         { type: 'separator' },
+        { label: 'Go AFK', accelerator: 'CmdOrCtrl+L', click: command('go-afk') },
+        { type: 'separator' },
         // macOS keeps Settings in the application menu.
         ...(mac ? [] : [settings, { type: 'separator' } as MenuItemConstructorOptions]),
         mac ? { role: 'close' } : { role: 'quit' },

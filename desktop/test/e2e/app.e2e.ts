@@ -75,6 +75,30 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     await page.keyboard.press('ControlOrMeta+,');
     await settings.waitFor();
 
+    // AFK is one click from the title bar. While the person is away a screen
+    // covers the window, whoever turned AFK on, and one key brings them back.
+    const afk = page.getByRole('dialog', { name: 'AFK' });
+    const awayBecomes = async (state: 'on' | 'off') => {
+      const deadline = Date.now() + 30_000;
+      while ((await mj('daemon', 'afk', 'status')).trim() !== `Operator away: ${state}`) {
+        assert.ok(Date.now() < deadline, `the daemon never reported Operator away: ${state}`);
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+    };
+    await page.getByRole('button', { name: 'Go AFK', exact: true }).click();
+    await afk.waitFor();
+    await awayBecomes('on');
+    await page.keyboard.press('Escape');
+    await afk.waitFor({ state: 'detached' });
+    await awayBecomes('off');
+    // The settings page under the screen kept its place.
+    assert.equal(await settings.isVisible(), true);
+    await mj('daemon', 'afk', 'on');
+    await afk.waitFor();
+    await afk.getByRole('button', { name: "I'm back" }).click();
+    await afk.waitFor({ state: 'detached' });
+    await awayBecomes('off');
+
     const first = await daemonPid();
     assert.ok(first);
     await mj('daemon', 'stop');

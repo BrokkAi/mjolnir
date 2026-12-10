@@ -1,0 +1,68 @@
+// AFK requests against snapshots that arrive late, coalesced, or from a
+// presence change another client made.
+
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { SnapshotMetadata } from '../../../api/types';
+import { useSessionStore } from '../../../stores/useSessionStore';
+import { metadata, mockFetch } from '../../../test-utils';
+import { setOperatorAway, useOperatorAway } from '../operatorPresence';
+
+function signIn(overrides: Partial<SnapshotMetadata>) {
+  useSessionStore.getState().handleSignedOut();
+  useSessionStore.setState({ auth: 'signed_in', meta: metadata(overrides), sessionsById: {} });
+}
+
+/** What the stream does with a metadata delta. */
+function publish(patch: Partial<SnapshotMetadata>) {
+  act(() => useSessionStore.setState(state => ({ meta: { ...(state.meta as SnapshotMetadata), ...patch } })));
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe('operator presence', () => {
+  it('keeps a snapshot from before the return from reopening AFK, and opens the next period', async () => {
+    signIn({ operator_away: true, operator_away_revision: 4 });
+    mockFetch({ '/api/v1/actions': () => new Response(null, { status: 202 }) });
+    const { result } = renderHook(() => useOperatorAway());
+    expect(result.current.away).toBe(true);
+
+    await act(async () => {
+      expect(await setOperatorAway(false)).toBeNull();
+    });
+    expect(result.current.away).toBe(false);
+    // Published before the daemon applied the return.
+    publish({ operator_away: true, operator_away_revision: 4, revision: 9 });
+    expect(result.current.away).toBe(false);
+    publish({ operator_away: false, operator_away_revision: 5, revision: 10 });
+    expect(result.current.away).toBe(false);
+    // Auto-AFK or another client starts a new period.
+    publish({ operator_away: true, operator_away_revision: 6, revision: 11 });
+    expect(result.current.away).toBe(true);
+
+    // The return and the next period can reach this client as one delta.
+    await act(async () => {
+      await setOperatorAway(false);
+    });
+    publish({ operator_away: true, operator_away_revision: 8, revision: 14 });
+    expect(result.current.away).toBe(true);
+  });
+
+  it('shows AFK again, with the reason, when the daemon refuses the return', async () => {
+    signIn({ operator_away: true, operator_away_revision: 20 });
+    mockFetch({ '/api/v1/actions': () => new Response('presence store unavailable', { status: 500 }) });
+    const { result } = renderHook(() => useOperatorAway());
+
+    let failure: string | null = null;
+    await act(async () => {
+      failure = await setOperatorAway(false);
+    });
+    expect(failure).toBeTruthy();
+    expect(result.current.away).toBe(true);
+    expect(result.current.pending).toBeNull();
+    expect(result.current.error).toEqual({ away: false, message: failure });
+  });
+});
