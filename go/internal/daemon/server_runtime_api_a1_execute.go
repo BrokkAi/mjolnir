@@ -441,9 +441,16 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		activeChildren = liveDirectChildren(projectionPtr)
 	}
 	nowMs := uint64(max(core.EpochMillis(), 0))
-	pendingSpawns, err := pendingSpawnEntries(ctx, parentSessionID, snapshot, action.SpawnRequestID)
-	if err != nil {
-		return nil, err
+	// A child_session_id lookup can never match a pending spawn (a
+	// pending spawn has no child id yet), so its delegations are not
+	// loaded at all.
+	pendingSpawns := map[string]any{}
+	if action.ChildSessionID == nil {
+		loaded, err := pendingSpawnEntries(ctx, parentSessionID, snapshot, action.SpawnRequestID)
+		if err != nil {
+			return nil, err
+		}
+		pendingSpawns = loaded
 	}
 	listed, err := apiBlocking(ctx, "load children and their selections", func() ([]store.SubagentListingDetails, error) {
 		return store.ListSubagentDetails(parentSessionID)
@@ -570,11 +577,12 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 	}
 	inputs.addMailboxMessages(messages, deliveries)
 	type preparedChild struct {
-		detail   store.SubagentListingDetails
-		record   *core.SessionRecord
-		progress childProgress
-		state    string
-		output   *string
+		detail      store.SubagentListingDetails
+		record      *core.SessionRecord
+		observation childLifecycleObservation
+		progress    childProgress
+		state       string
+		output      *string
 	}
 	prepared := make([]preparedChild, 0, len(candidates))
 	for _, cand := range candidates {
@@ -600,7 +608,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 			omittedFiltered++
 			continue
 		}
-		prepared = append(prepared, preparedChild{detail: cand.detail, record: cand.observation.record, progress: *progress, state: state, output: output})
+		prepared = append(prepared, preparedChild{detail: cand.detail, record: cand.observation.record, observation: cand.observation, progress: *progress, state: state, output: output})
 	}
 	if stateFilter && action.Limit != nil && len(prepared) > *action.Limit {
 		omittedLimit += len(prepared) - *action.Limit
@@ -666,7 +674,7 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 				}
 			}
 		}
-		markParked(entry, record)
+		markParkedObserved(entry, item.observation)
 		markPromptable(entry, state, progress, record)
 		if held, ok := progress.Report.(core.ReportStateHeld); ok {
 			entry.Set("waiting_on", jsonvalue.Object{

@@ -3720,6 +3720,17 @@ func markParked(entry any, record *core.SessionRecord) {
 	}
 }
 
+// markParkedObserved is markParked for a `list_agents` entry, whose
+// facts come from the one lifecycle observation captured for the
+// child: the entry is parked only when that observation saw the
+// child parked or parking with no close requested, so a child whose
+// close is registered reads stopping without also carrying parked.
+func markParkedObserved(entry any, observation childLifecycleObservation) {
+	if observation.life != nil && observation.life.WantsWake() && !observation.closeRequested {
+		jsonObjectSet(entry, "parked", true)
+	}
+}
+
 // Say in a notification or `list_agents` entry that a child whose last turn
 // failed or was interrupted can still be given work: `send_message` runs it
 // again. [`SessionState::can_receive_child_work`] decides this for every

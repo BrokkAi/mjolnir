@@ -331,6 +331,13 @@ func TestListAgentsOmitsStoppedChildrenByDefault(t *testing.T) {
 	// only the stopped child is omitted and counted.
 	top, agents, omitted := run(core.SubagentToolActionListAgents{})
 	listingWantIDs(t, agents, "child-1", "parked-1", "parking-1")
+	// Both parked children carry the flag; the running one does not.
+	for index, wantParked := range []bool{false, true, true} {
+		got, found := agents[index].Get("parked")
+		if found != wantParked || (wantParked && got != true) {
+			t.Fatalf("agents[%d] parked = %#v (found %t), want %t", index, got, found, wantParked)
+		}
+	}
 	listingOmitted(t, omitted, "stopped", 1)
 	listingOmitted(t, omitted, "filtered", 0)
 	listingOmitted(t, omitted, "limit", 0)
@@ -626,6 +633,11 @@ func TestListAgentsUsesOneLifecycleObservationForVisibilityAndState(t *testing.T
 	listingWantIDs(t, agents, "child-1")
 	if got, _ := agents[0].Get("state"); got != "stopping" {
 		t.Fatalf("child-1 state = %#v, want stopping from the single observation", got)
+	}
+	// The same observation closes the child, so it is not parked:
+	// the entry must not pair stopping with parked true.
+	if got, found := agents[0].Get("parked"); found {
+		t.Fatalf("child-1 parked = %#v with a close requested, want absent", got)
 	}
 	// ...and the stopped filter misses it: the stopped record and
 	// cleared close intent a later read would see are not this
