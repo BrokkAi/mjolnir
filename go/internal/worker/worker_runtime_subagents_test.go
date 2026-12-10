@@ -2561,8 +2561,9 @@ func TestDaemonPresenceNeverWithdrawsAClaimedRequestAndRetiresItsReceipt(t *test
 }
 
 // A claimed list_agents call gets the retryable daemon-unavailable answer
-// once the grace expires: withdrawing it cannot lose a side effect. Its
-// late completion receipts and retires silently, the return wake says it
+// once the grace expires: withdrawing it cannot lose a side effect. No
+// queue entry remains for it (the claiming daemon may exit without
+// completing) and a late completion is dropped; the return wake says it
 // can be retried, and the next call is not blocked.
 func TestDaemonPresenceWithdrawsAClaimedListAgents(t *testing.T) {
 	directory := t.TempDir()
@@ -2602,9 +2603,23 @@ func TestDaemonPresenceWithdrawsAClaimedListAgents(t *testing.T) {
 	endpoint.state.mu.Lock()
 	_, claimed := endpoint.state.state.claimedRequests["claimed-list"]
 	_, answered := endpoint.state.state.answeredWithoutAck["claimed-list"]
+	_, completed := endpoint.state.state.completions["claimed-list"]
 	endpoint.state.mu.Unlock()
-	if claimed || !answered {
-		t.Fatalf("claimed %v, answered-tombstone %v", claimed, answered)
+	if claimed || answered || completed {
+		t.Fatalf("claimed %v, answered %v, completed %v", claimed, answered, completed)
+	}
+	// The withdrawal is durable: a restarted worker holds no entry for
+	// the request either, so nothing accumulates across restarts.
+	reopened, err := SubagentEndpointOpen(directory)
+	subagentsMust(t, err)
+	reopened.state.mu.Lock()
+	_, requested := reopened.state.state.requests["claimed-list"]
+	_, claimed = reopened.state.state.claimedRequests["claimed-list"]
+	_, answered = reopened.state.state.answeredWithoutAck["claimed-list"]
+	_, completed = reopened.state.state.completions["claimed-list"]
+	reopened.state.mu.Unlock()
+	if requested || claimed || answered || completed {
+		t.Fatalf("persisted requested %v, claimed %v, answered %v, completed %v", requested, claimed, answered, completed)
 	}
 	// Like any withdrawn call, it arms the return notice its answer
 	// promises.
@@ -2612,9 +2627,10 @@ func TestDaemonPresenceWithdrawsAClaimedListAgents(t *testing.T) {
 		t.Fatalf("blocked tools = %q", notice.BlockedTools)
 	}
 
-	// A daemon that collected the request before stopping posts its result
-	// late: no waiter receives it, and its receipt transfers so it retires
-	// on the daemon acknowledgement instead of holding an admission slot.
+	// A daemon that collected the request before stopping may still post
+	// its result late: the queue no longer knows the ID and no waiter
+	// remains, so the completion is dropped instead of stored — no reply
+	// body, no receipt, no admission slot.
 	delivered, err := endpoint.Complete(subagentsTestDone("claimed-list"))
 	subagentsMust(t, err)
 	if delivered {
@@ -2622,15 +2638,16 @@ func TestDaemonPresenceWithdrawsAClaimedListAgents(t *testing.T) {
 	}
 	subagentsMust(t, endpoint.acknowledgeReplies([]string{"claimed-list"}, false))
 	if _, err := os.Stat(endpoint.resultPath("claimed-list")); err == nil {
-		t.Fatal("the late reply retires once both acknowledgements are present")
+		t.Fatal("a dropped completion writes no reply body")
 	}
 	endpoint.state.mu.Lock()
 	_, acknowledged := endpoint.state.state.callerAcknowledged["claimed-list"]
 	_, stillAnswered := endpoint.state.state.answeredWithoutAck["claimed-list"]
 	_, stillClaimed := endpoint.state.state.claimedRequests["claimed-list"]
+	_, stillCompleted := endpoint.state.state.completions["claimed-list"]
 	endpoint.state.mu.Unlock()
-	if !acknowledged || stillAnswered || stillClaimed {
-		t.Fatalf("acknowledged %v, answered %v, claimed %v", acknowledged, stillAnswered, stillClaimed)
+	if acknowledged || stillAnswered || stillClaimed || stillCompleted {
+		t.Fatalf("acknowledged %v, answered %v, claimed %v, completed %v", acknowledged, stillAnswered, stillClaimed, stillCompleted)
 	}
 
 	wake := newDispatchWakeChannel()
@@ -2734,8 +2751,8 @@ func TestDaemonPresenceWithdrawsAClaimedListingFetch(t *testing.T) {
 	_, claimed := state.claimedRequests["claimed-listing-fetch"]
 	_, answered := state.answeredWithoutAck["claimed-listing-fetch"]
 	endpoint.state.mu.Unlock()
-	if requested || claimed || !answered {
-		t.Fatalf("requested %v, claimed %v, answered-tombstone %v", requested, claimed, answered)
+	if requested || claimed || answered {
+		t.Fatalf("requested %v, claimed %v, answered %v", requested, claimed, answered)
 	}
 	if notice := readDaemonReturnNotice(t, filepath.Join(directory, DaemonReturnNoticeFile)); !slices.Equal(notice.BlockedTools, []string{"fetch"}) {
 		t.Fatalf("blocked tools = %q", notice.BlockedTools)

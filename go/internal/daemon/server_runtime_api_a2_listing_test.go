@@ -504,14 +504,6 @@ func TestListAgentsReportsTitleWorktreeHeadActivityAndQueuedMessages(t *testing.
 	}
 	listingWorkerChild(t, *base, "rich-1", core.SessionStateRunning, "podman", func(record *core.SessionRecord) {
 		record.Title = "Audit the lockfile"
-		record.ManagedWorktree = &core.ManagedWorktree{
-			Kind:                   core.ManagedCheckoutKindWorktree,
-			SourceProjectDirectory: "/src/repo/sub",
-			SourceRepository:       "/src/repo",
-			WorktreeRoot:           "/src/repo/.mj/worktrees/rich-1",
-			Branch:                 "mj/rich-1",
-			Target:                 core.ManagedWorktreeTargetLocal{},
-		}
 	})
 	listingWorkerChild(t, *base, "plain-1", core.SessionStateRunning, "podman", nil)
 	listingWorkerChild(t, *base, "borrowed-1", core.SessionStateRunning, "podman", nil)
@@ -525,21 +517,20 @@ func TestListAgentsReportsTitleWorktreeHeadActivityAndQueuedMessages(t *testing.
 	if err := store.SaveMaterializedSession(&conversation); err != nil {
 		t.Fatal(err)
 	}
+	// The borrowed worker owns no checkout; its worker still observed
+	// the directory it worked in (its owner's checkout) at turn end.
+	borrowedConversation := core.MaterializedSessionEmpty("borrowed-1")
+	borrowedConversation.AppliedEventOrdinal = 9
+	borrowedConversation.AppliedEventDigest = fmt.Sprintf("%064x", 9)
+	borrowedTurn := finishedTurnOutcome("borrowed-task")
+	borrowedFacts := observedWorkFixture()
+	borrowedFacts.Worktree.Value.Directory = "/parent/owner/checkout/sub"
+	borrowedTurn.WorkFacts = &borrowedFacts
+	borrowedConversation.LastTurnOutcome = &borrowedTurn
+	if err := store.SaveMaterializedSession(&borrowedConversation); err != nil {
+		t.Fatal(err)
+	}
 	projection := listingProjection(t, 97)
-	parentRecord, found := projection.Records.Get("parent-1")
-	if !found {
-		t.Fatal("parent-1 record missing from projection")
-	}
-	parentRecord.ManagedWorktree = &core.ManagedWorktree{
-		Kind:                   core.ManagedCheckoutKindWorktree,
-		SourceProjectDirectory: "/src/repo/sub",
-		SourceRepository:       "/src/repo",
-		WorktreeRoot:           "/src/repo/.mj/worktrees/parent-1",
-		Branch:                 "mj/parent-1",
-		Target:                 core.ManagedWorktreeTargetLocal{},
-	}
-	projection.Records.Insert("parent-1", parentRecord)
-	projection.EnvironmentOwners.Insert("borrowed-1", "parent-1")
 	view := operationalView("rich-1", readyViewOperational(t, "model-x"))
 	view.Connected = true
 	activity := int64(424242)
@@ -561,25 +552,20 @@ func TestListAgentsReportsTitleWorktreeHeadActivityAndQueuedMessages(t *testing.
 	if !ok {
 		t.Fatalf("rich-1 worktree = %#v", worktree)
 	}
-	if got, _ := worktreeObject.Get("root"); got != "/src/repo/.mj/worktrees/rich-1/sub" {
-		t.Fatalf("rich-1 worktree.root = %#v", got)
+	if got, _ := worktreeObject.Get("directory"); got != "/work/task" {
+		t.Fatalf("rich-1 worktree.directory = %#v", got)
 	}
-	if got, _ := worktreeObject.Get("branch"); got != "mj/rich-1" {
+	if got, _ := worktreeObject.Get("head"); got != "1a2b3c4d5e6f" {
+		t.Fatalf("rich-1 worktree.head = %#v", got)
+	}
+	if got, _ := worktreeObject.Get("branch"); got != "task" {
 		t.Fatalf("rich-1 worktree.branch = %#v", got)
 	}
-	head, _ := rich.Get("head")
-	headObject, ok := head.(jsonvalue.Object)
-	if !ok {
-		t.Fatalf("rich-1 head = %#v", head)
+	if got, _ := worktreeObject.Get("observed_at_ms"); got != int64(facts.ObservedAtMs) {
+		t.Fatalf("rich-1 worktree.observed_at_ms = %#v, want %d", got, facts.ObservedAtMs)
 	}
-	if got, _ := headObject.Get("sha"); got != "1a2b3c4d5e6f" {
-		t.Fatalf("rich-1 head.sha = %#v", got)
-	}
-	if got, _ := headObject.Get("branch"); got != "task" {
-		t.Fatalf("rich-1 head.branch = %#v", got)
-	}
-	if got, _ := headObject.Get("observed_at_ms"); got != int64(facts.ObservedAtMs) {
-		t.Fatalf("rich-1 head.observed_at_ms = %#v, want %d", got, facts.ObservedAtMs)
+	if _, found := rich.Get("head"); found {
+		t.Fatalf("rich-1 still carries a separate head key: %#v", rich)
 	}
 	if got, _ := rich.Get("last_activity_at_ms"); got != int64(424242) {
 		t.Fatalf("rich-1 last_activity_at_ms = %#v, want the projection watermark", got)
@@ -588,8 +574,8 @@ func TestListAgentsReportsTitleWorktreeHeadActivityAndQueuedMessages(t *testing.
 		t.Fatalf("rich-1 queued_messages = %#v, want 2", got)
 	}
 	plain := agents[2]
-	if _, found := plain.Get("head"); found {
-		t.Fatalf("plain-1 head present without an observed finish: %#v", plain)
+	if _, found := plain.Get("worktree"); found {
+		t.Fatalf("plain-1 worktree present without an observed finish: %#v", plain)
 	}
 	if _, found := plain.Get("queued_messages"); found {
 		t.Fatalf("plain-1 queued_messages present without a live session: %#v", plain)
@@ -597,18 +583,21 @@ func TestListAgentsReportsTitleWorktreeHeadActivityAndQueuedMessages(t *testing.
 	if got, found := plain.Get("last_activity_at_ms"); !found || got != nil {
 		t.Fatalf("plain-1 last_activity_at_ms = %#v (found %t), want explicit null", got, found)
 	}
-	// A borrowed worker owns no checkout: it works in its environment
-	// owner's worktree, so that is what its entry must report.
+	// A borrowed worker owns no checkout: its entry's worktree comes
+	// from the facts its own worker recorded in its owner's checkout.
 	borrowedWorktree, _ := agents[3].Get("worktree")
 	borrowedObject, ok := borrowedWorktree.(jsonvalue.Object)
 	if !ok {
 		t.Fatalf("borrowed-1 worktree = %#v", borrowedWorktree)
 	}
-	if got, _ := borrowedObject.Get("root"); got != "/src/repo/.mj/worktrees/parent-1/sub" {
-		t.Fatalf("borrowed-1 worktree.root = %#v, want the parent's checkout directory", got)
+	if got, _ := borrowedObject.Get("directory"); got != "/parent/owner/checkout/sub" {
+		t.Fatalf("borrowed-1 worktree.directory = %#v, want the directory its worker observed", got)
 	}
-	if got, _ := borrowedObject.Get("branch"); got != "mj/parent-1" {
-		t.Fatalf("borrowed-1 worktree.branch = %#v, want the parent's branch", got)
+	if got, _ := borrowedObject.Get("head"); got != "1a2b3c4d5e6f" {
+		t.Fatalf("borrowed-1 worktree.head = %#v", got)
+	}
+	if got, _ := borrowedObject.Get("branch"); got != "task" {
+		t.Fatalf("borrowed-1 worktree.branch = %#v", got)
 	}
 	if got, _ := top.Get("projection_revision"); got != int64(97) {
 		t.Fatalf("projection_revision = %#v, want 97", got)

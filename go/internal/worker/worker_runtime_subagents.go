@@ -3140,8 +3140,8 @@ func subagentActionHasNoSideEffect(action core.SubagentToolAction) bool {
 // still execute it, so its later completion must be able to retire the
 // caller's receipt without another acknowledgement. A claimed
 // side-effect-free request is withdrawn instead: retrying it cannot repeat
-// a side effect, and answeredWithoutAck receipts its late completion if a
-// stopped daemon had collected it.
+// a side effect, and Complete drops its late completion because the queue
+// no longer knows the request.
 func (e *SubagentEndpoint) answerUnavailable(requestID, tool string, presence *DaemonPresence) (unavailableReply, error) {
 	e.state.mu.Lock()
 	defer e.state.mu.Unlock()
@@ -3181,10 +3181,10 @@ func (e *SubagentEndpoint) answerUnavailable(requestID, tool string, presence *D
 	_, answered := state.answeredWithoutAck[requestID]
 	_, deliveryUnconfirmed := state.peerDeliveryUnconfirmed[requestID]
 	// A claimed side-effect-free request has no outcome to lose: withdraw
-	// it like an unclaimed one instead of answering outcome-unknown. The
-	// tombstone below receipts a late completion from a daemon that
-	// collected it before stopping, so it neither leaks into the
-	// conversation nor holds an admission slot.
+	// it like an unclaimed one instead of answering outcome-unknown. No
+	// answeredWithoutAck tombstone is left behind: the claiming daemon may
+	// have exited without completing, and Complete drops a late completion
+	// for a request the queue no longer knows.
 	queuedRequest, queued := state.requests[requestID]
 	claimedSideEffectFree := queued && subagentActionHasNoSideEffect(queuedRequest.Action) &&
 		(claimed || answered || deliveryUnconfirmed)
@@ -3207,7 +3207,7 @@ func (e *SubagentEndpoint) answerUnavailable(requestID, tool string, presence *D
 	delete(next.requests, requestID)
 	if claimedSideEffectFree {
 		delete(next.claimedRequests, requestID)
-		next.answeredWithoutAck[requestID] = struct{}{}
+		delete(next.answeredWithoutAck, requestID)
 	}
 	removeUnconfirmedSend(&next, requestID)
 	_, removedRoute := next.peerMailboxRoutedRequests[requestID]
@@ -3915,6 +3915,23 @@ func (e *SubagentEndpoint) completeWith(result core.SubagentToolResult, daemonAc
 	if _, ok := e.state.state.completions[requestID]; ok {
 		e.state.mu.Unlock()
 		return true, nil
+	}
+	// A daemon completion for a request this queue no longer knows (never
+	// queued here, or withdrawn while side-effect-free) has no waiter to
+	// receive it and no receipt to retire: storing it would hold an
+	// admission slot forever. The daemon only executes claimed requests,
+	// and a claimed mutating request stays queued, so this cannot drop a
+	// live outcome. Worker-synthesized completions (a bounced handback)
+	// arrive with their waiter still registered and are stored.
+	if !daemonAcknowledged && e.state.state.liveWaiters[requestID] == 0 {
+		state := &e.state.state
+		_, queued := state.requests[requestID]
+		_, claimed := state.claimedRequests[requestID]
+		_, answered := state.answeredWithoutAck[requestID]
+		if !queued && !claimed && !answered {
+			e.state.mu.Unlock()
+			return false, nil
+		}
 	}
 	delivered := e.state.state.liveWaiters[requestID] > 0
 	if err := e.storeResultWith(&e.state.state, result, daemonAcknowledged); err != nil {

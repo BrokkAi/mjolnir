@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -163,13 +162,15 @@ func sessionsWithUndeliveredMailboxEventsWith(conn Queryer, sessionIDs []string)
 	if len(sessionIDs) == 0 {
 		return withUndelivered, nil
 	}
-	args := make([]any, len(sessionIDs))
-	for index, sessionID := range sessionIDs {
-		args[index] = sessionID
+	// The ID set binds as one JSON array, so a large parked set cannot
+	// hit SQLite's bind-variable limit.
+	ids, err := databaseMarshalJSON(nonNilSlice(sessionIDs))
+	if err != nil {
+		return nil, err
 	}
 	targets, err := valuesQueryMap(conn,
-		"SELECT DISTINCT o.target_session_id FROM mailbox_outbox o WHERE o.target_session_id IN ("+strings.Repeat("?,", len(sessionIDs)-1)+"?) AND "+undeliveredMailboxEventsPredicate,
-		args, func(rows *sql.Rows) (string, error) {
+		"SELECT DISTINCT o.target_session_id FROM mailbox_outbox o WHERE o.target_session_id IN (SELECT value FROM json_each(?1)) AND "+undeliveredMailboxEventsPredicate,
+		[]any{string(ids)}, func(rows *sql.Rows) (string, error) {
 			var sessionID string
 			err := rows.Scan(&sessionID)
 			return sessionID, err

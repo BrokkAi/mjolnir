@@ -397,11 +397,9 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 	}
 	var projectionPtr *wiretypes.RuntimeProjection
 	activeChildren := map[string]int{}
-	var checkoutState *core.StateState
 	if hasProjection {
 		projectionPtr = &projection
 		activeChildren = liveDirectChildren(projectionPtr)
-		checkoutState = &core.StateState{Sessions: projection.Records, EnvironmentOwners: projection.EnvironmentOwners}
 	}
 	nowMs := uint64(max(core.EpochMillis(), 0))
 	pendingSpawns, err := pendingSpawnEntries(ctx, parentSessionID, snapshot)
@@ -454,15 +452,27 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 	for index := range details {
 		detail := &details[index]
 		childID := detail.Relation.ChildSessionID
+		// One snapshot decides visibility and renders the entry: the
+		// record ChildParkSnapshot returns with the life was read under
+		// the owner lock, so the stopped check, the parked decision,
+		// and the rendered record cannot disagree. Only a child the
+		// park snapshot does not know falls back to the projection or
+		// controller record.
 		var record *core.SessionRecord
-		if hasProjection {
-			if held, found := projection.Records.Get(childID); found {
-				record = &held
+		var life core.ChildLife
+		parkRecord, parkLife, known := a.exports.ChildParkSnapshot(childID)
+		if known {
+			record, life = &parkRecord, parkLife
+		} else {
+			if hasProjection {
+				if held, found := projection.Records.Get(childID); found {
+					record = &held
+				}
 			}
-		}
-		if record == nil {
-			if held, found := a.exports.SessionRecord(childID); found {
-				record = &held
+			if record == nil {
+				if held, found := a.exports.SessionRecord(childID); found {
+					record = &held
+				}
 			}
 		}
 		if action.Target != nil && (record == nil || record.TargetTemplateID != *action.Target) {
@@ -475,7 +485,6 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 				continue
 			}
 			if !action.IncludeParked {
-				_, life, known := a.exports.ChildParkSnapshot(childID)
 				if !known {
 					_, life = childParkView(*record, false, a.exports.CloseIsRequested(childID))
 				}
@@ -604,7 +613,6 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		}
 		if record != nil {
 			entry.Set("title", record.ListedTitle())
-			entry.Set("worktree", listedWorktree(record, checkoutState))
 		}
 		if relation.Orchestrator && hasProjection && progress.ReportDir != nil {
 			if owner, found := projection.EnvironmentOwners.Get(relation.ChildSessionID); found && owner == relation.ChildSessionID {
@@ -648,8 +656,8 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 		if progress.Answer != nil && progress.Answer.WorkFacts != nil {
 			entry.Set("facts", workFactsEntry(progress.Answer.WorkFacts, nowMs))
 		}
-		if head, found := listedHead(progress); found {
-			entry.Set("head", head)
+		if worktree, found := listedWorktree(progress); found {
+			entry.Set("worktree", worktree)
 		}
 		var materialized *wiretypes.RuntimeMaterializedSession
 		if hasProjection {
@@ -708,70 +716,29 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 	return *listing, nil
 }
 
-// The `worktree` object of a list_agents entry: where the child's work
-// lives and, for a managed worktree, the branch it owns. A borrowed
-// worker works in its environment owner's checkout, so the owner's
-// record supplies both; only a session with no owner binding in the
-// projection falls back to its own record. Reading the projection
-// keeps listing from resolving a layout per child.
-func listedWorktree(record *core.SessionRecord, state *core.StateState) any {
-	entry := func(root string, branch *string) any {
-		return jsonvalue.Object{
-			{Key: "root", Value: root},
-			{Key: "branch", Value: optionalValue(branch)},
-		}
-	}
-	if state != nil {
-		if checkout, err := state.CheckoutForRecord(record.ID, record); err == nil {
-			effective := checkout.Effective()
-			if managed, ok := effective.(core.CheckoutManagedWorktree); ok && managed.Worktree != nil {
-				root := ""
-				if dir, found := effective.ProjectDirectory(); found {
-					root = dir
-				} else if dir, ok := managed.Worktree.CheckoutDirectory(); ok {
-					root = dir
-				} else {
-					root = managed.Worktree.WorktreeRoot
-				}
-				branch := managed.Worktree.Branch
-				return entry(root, &branch)
-			}
-			if dir, found := effective.ProjectDirectory(); found {
-				return entry(dir, nil)
-			}
-		}
-	}
-	if managed := record.ManagedWorktree; managed != nil {
-		root := ""
-		if dir, ok := managed.CheckoutDirectory(); ok {
-			root = dir
-		} else {
-			root = managed.WorktreeRoot
-		}
-		branch := managed.Branch
-		return entry(root, &branch)
-	}
-	if record.ProjectDirectory != nil {
-		return entry(*record.ProjectDirectory, nil)
-	}
-	return entry(core.ContainerWorkspaceRoot(record.ContainerWorkspace), nil)
-}
-
-// The `head` object of a list_agents entry: the commit and branch the
-// child's worker observed in the worktree when its last turn ended,
-// structured where `facts` renders the same observation as lines (and
-// only a short sha). Omitted when no observation was recorded.
-func listedHead(progress *childProgress) (any, bool) {
+// The `worktree` object of a list_agents entry: the directory the
+// child's worker observed it working in when its last turn ended, with
+// the commit and branch observed there, structured where `facts`
+// renders the same observation as lines (and only a short sha). The
+// worker owns this fact for every checkout kind, borrowed or owned, so
+// the listing never resolves a path per kind itself. Omitted when the
+// last finish recorded no worktree observation.
+func listedWorktree(progress *childProgress) (any, bool) {
 	if progress.Answer == nil || progress.Answer.WorkFacts == nil {
 		return nil, false
 	}
 	facts := progress.Answer.WorkFacts
 	worktree := facts.Worktree.Known()
-	if worktree == nil || worktree.Head == nil {
+	if worktree == nil {
 		return nil, false
 	}
+	var head any
+	if worktree.Head != nil {
+		head = worktree.Head.Sha
+	}
 	return jsonvalue.Object{
-		{Key: "sha", Value: worktree.Head.Sha},
+		{Key: "directory", Value: worktree.Directory},
+		{Key: "head", Value: head},
 		{Key: "branch", Value: optionalValue(worktree.Branch)},
 		{Key: "observed_at_ms", Value: facts.ObservedAtMs},
 	}, true
