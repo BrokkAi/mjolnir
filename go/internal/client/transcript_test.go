@@ -778,3 +778,43 @@ func TestDecisionResponseReceiptAcrossSurfaces(t *testing.T) {
 		t.Fatalf("history peer %#v", history[1])
 	}
 }
+
+func TestDecisionIDProjection(t *testing.T) {
+	cases := []struct {
+		name, title, status, output, content string
+		want                                 bool
+	}{
+		{"direct", "mcp__mj-agents__propose_decision", "completed", `{"decision_id":"dec_1"}`, "", true},
+		{"string", "Run mcp_mj-agents_propose_decision", "completed", `"{\"decision_id\":\"dec_1\"}"`, "", true},
+		{"envelope", "mcp  mj-agents  propose decision", "completed", `{"content":[{"type":"text","text":"{\"decision_id\":\"dec_1\"}"}]}`, "", true},
+		{"array", "mcp__mj-agents__propose_decision", "completed", `[{"type":"text","text":"{\"decision_id\":\"dec_1\"}"}]`, "", true},
+		{"output", "mcp__mj-agents__propose_decision", "completed", `{"output":{"decision_id":"dec_1"}}`, "", true},
+		{"structured", "mcp__mj-agents__propose_decision", "completed", `{"structuredContent":{"decision_id":" dec_1 "}}`, "", true},
+		{"content", "mcp__mj-agents__propose_decision", "completed", `null`, `[{"type":"content","content":{"type":"text","text":"{\"decision_id\":\"dec_1\"}"}}]`, true},
+		{"pending", "mcp__mj-agents__propose_decision", "pending", `{"decision_id":"dec_1"}`, "", false},
+		{"failed", "mcp__mj-agents__propose_decision", "failed", `{"decision_id":"dec_1"}`, "", false},
+		{"append", "mcp__mj-agents__append_decision_context", "completed", `{"decision_id":"dec_1"}`, "", false},
+		{"withdraw", "mcp__mj-agents__withdraw_decision", "completed", `{"decision_id":"dec_1"}`, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			call := fmt.Sprintf(`{"toolCallId":"call", "title":%q, "status":%q, "rawOutput":%s`, tc.title, tc.status, tc.output)
+			if tc.content != "" {
+				call += `,"content":` + tc.content
+			}
+			call += `}`
+			item := transcriptItem(1, core.TranscriptBodyTool{Call: transcriptCall(t, call)})
+			entry := MaterializedChatEntry(item, 1)
+			browser := BrowserEntry(&entry)
+			if (browser.DecisionID != nil) != tc.want {
+				t.Fatalf("decision ID = %v, content = %#v", browser.DecisionID, entry.ToolContent)
+			}
+			if tc.want && *browser.DecisionID != "dec_1" {
+				t.Fatalf("decision ID = %q", *browser.DecisionID)
+			}
+			if tc.want && browser.DecisionID == entry.DecisionID {
+				t.Fatal("browser projection retained entry pointer")
+			}
+		})
+	}
+}

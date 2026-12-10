@@ -173,6 +173,10 @@
       "one": "%d decisión",
       "other": "%d decisiones"
     },
+    "%d decision waiting · Jump": {
+      "one": "%d decisión esperando · Ir",
+      "other": "%d decisiones esperando · Ir"
+    },
     "%d file changed. Pick one above to read its diff.": {
       "one": "%d archivo modificado. Elige uno arriba para ver sus diferencias.",
       "other": "%d archivos modificados. Elige uno arriba para ver sus diferencias."

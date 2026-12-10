@@ -1055,6 +1055,8 @@ export type BrowserRole =
 export interface BrowserTranscriptEntry {
   command_id?: string;
   stable_id?: string;
+  /** Only on a completed `propose_decision` tool row: the Decision Card it created. */
+  decision_id?: string;
   tool_detail_trimmed?: boolean;
   id: number;
   updated_seq: number;

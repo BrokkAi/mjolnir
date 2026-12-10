@@ -1316,6 +1316,7 @@ const (
 )
 
 type ChatEntry struct {
+	DecisionID   *string  `json:"-"`
 	StartSeq     uint64   `json:"start_seq" serde:"default"`
 	Seq          uint64   `json:"seq"`
 	Role         ChatRole `json:"role"`

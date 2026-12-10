@@ -469,6 +469,12 @@
       ],
       "other": "%d decisions"
     },
+    "%d decision waiting · Jump": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
+      ],
+      "other": "%d decisions waiting · Jump"
+    },
     "%d file changed. Pick one above to read its diff.": {
       "in": [
         "desktop/src/app/SidePanel.tsx"

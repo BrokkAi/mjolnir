@@ -39,6 +39,7 @@ func (v WebBrowserTranscript) MarshalJSON() ([]byte, error) {
 }
 
 type BrowserTranscriptEntry struct {
+	DecisionID *string `json:"decision_id,omitempty"`
 	// CommandID is the submission identity for replacing a client-local
 	// pending row.
 	CommandID *string `json:"command_id,omitempty"`

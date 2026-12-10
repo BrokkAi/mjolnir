@@ -162,6 +162,28 @@ describe('useConversationScroll', () => {
     expect(apiRef.current?.showJumpPill).toBe(true);
   });
 
+  it('scrollToElement releases follow and positions the target 16px below the top without scrollIntoView', () => {
+    const apiRef: { current: ConversationScroll | null } = { current: null };
+    render(<Harness apiRef={apiRef} />);
+    const scroller = screen.getByTestId('conversation-scroll');
+    const row = screen.getByTestId('streaming-row');
+    installGeometry(scroller, { scrollHeight: 2000, clientHeight: 500 });
+    scroller.scrollTop = 1500;
+    runFrames();
+    expect(apiRef.current?.mode).toBe('following');
+    stubRect(scroller, 100);
+    stubRect(row, 600);
+    const scrollIntoView = vi.fn();
+    row.scrollIntoView = scrollIntoView;
+
+    act(() => apiRef.current?.scrollToElement(row));
+
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    expect(scroller.scrollTop).toBe(1500 + 600 - 100 - 16);
+    expect(apiRef.current?.mode).toBe('detached');
+    expect(apiRef.current?.showJumpPill).toBe(true);
+  });
+
   it('pauses follow for a streaming reply taller than the viewport, and the pill re-attaches it', () => {
     const apiRef: { current: ConversationScroll | null } = { current: null };
     const geometry = { scrollHeight: 1000, clientHeight: 500 };

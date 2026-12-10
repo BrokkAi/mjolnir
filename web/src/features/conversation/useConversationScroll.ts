@@ -57,6 +57,8 @@ export interface ConversationScroll {
   showJumpPill: boolean;
   releaseFollow: () => void;
   follow: () => void;
+  /** Detach from the end and place `target` near the top of the scroller. */
+  scrollToElement: (target: HTMLElement) => void;
   onScroll: () => void;
 }
 
@@ -216,6 +218,16 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
     if (current.mode === 'detached') update({ mode: 'following', paused: false, hasNew: false });
   }, [update]);
 
+  /** Never `scrollIntoView`: it would also scroll ancestors and fight the engine. */
+  const scrollToElement = useCallback((target: HTMLElement) => {
+    releaseFollow();
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    const delta = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 16;
+    scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
+    onScroll();
+  }, [releaseFollow, onScroll]);
+
   // A different reply means the old explicit choice no longer applies.
   useEffect(() => {
     if (tallPauseDismissedFor.current !== streaming) tallPauseDismissedFor.current = null;
@@ -342,6 +354,7 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
     showJumpPill: state.mode === 'detached' || state.paused,
     releaseFollow,
     follow,
+    scrollToElement,
     onScroll,
   };
 }

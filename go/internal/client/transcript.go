@@ -665,6 +665,18 @@ func MaterializedChatEntryWithOutputs(item *core.TranscriptItem, outputs *core.T
 				callStatus = *call.Status
 			}
 			entry.ToolContent = transcript.ToolContentDetails(call.Content, terminalOutputs, call.RawOutput, core.ToolStatusOf(callStatus))
+			if tool, _, ok := core.ParseMjolnirMCPToolTitle(call.Title); ok && tool.Tool == "propose_decision" && status == core.ToolStatusCompleted {
+				id := decisionIDFromJSON(call.RawOutput)
+				for _, content := range entry.ToolContent {
+					if id != "" {
+						break
+					}
+					id = decisionIDFromJSON([]byte(content))
+				}
+				if id != "" {
+					entry.DecisionID = &id
+				}
+			}
 			if exactDiffstats != nil {
 				entry.ToolDiffstats = slices.Clone(*exactDiffstats)
 			} else {
@@ -894,6 +906,7 @@ func BrowserEntry(entry *core.ChatEntry) BrowserTranscriptEntry {
 		}
 	}
 	return BrowserTranscriptEntry{
+		DecisionID:        cloneString(entry.DecisionID),
 		Disclosures:       disclosures,
 		CommandID:         commandID,
 		StableID:          stableID,
@@ -911,6 +924,40 @@ func BrowserEntry(entry *core.ChatEntry) BrowserTranscriptEntry {
 		ToolStatus:        toolStatus,
 		Diffstats:         diffstats,
 	}
+}
+
+// decisionIDFromJSON follows the output shapes used by MCP adapters.
+func decisionIDFromJSON(raw []byte) string {
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return ""
+	}
+	return decisionIDFromValue(value)
+}
+
+func decisionIDFromValue(value any) string {
+	switch v := value.(type) {
+	case string:
+		return decisionIDFromJSON([]byte(v))
+	case []any:
+		for _, item := range v {
+			if id := decisionIDFromValue(item); id != "" {
+				return id
+			}
+		}
+	case map[string]any:
+		if id, ok := v["decision_id"].(string); ok {
+			if trimmed := strings.TrimSpace(id); trimmed != "" {
+				return trimmed
+			}
+		}
+		for _, key := range []string{"structuredContent", "content", "output", "text"} {
+			if id := decisionIDFromValue(v[key]); id != "" {
+				return id
+			}
+		}
+	}
+	return ""
 }
 
 func cloneString(value *string) *string {
@@ -1584,7 +1631,8 @@ func (p *BrowserTranscriptProjector) Project(session *core.MaterializedSession) 
 // sameRendering is whether two published entries render the same, whatever
 // cursor they carry.
 func sameRendering(previous, next *BrowserTranscriptEntry) bool {
-	return optionalStringEqual(previous.StableID, next.StableID) &&
+	return optionalStringEqual(previous.DecisionID, next.DecisionID) &&
+		optionalStringEqual(previous.StableID, next.StableID) &&
 		optionalStringEqual(previous.CommandID, next.CommandID) &&
 		previous.ID == next.ID &&
 		previous.Role == next.Role &&

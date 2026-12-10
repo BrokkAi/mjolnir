@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { AlertTriangle, LoaderCircle, RefreshCw } from 'lucide-react';
 import { isSummaryRow } from '../../api/types';
-import type { ViewerSession } from '../../api/types';
+import type { DecisionCard, ViewerSession } from '../../api/types';
 import { ElicitationHost } from '../elicitation/ElicitationHost';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { isHistoryOnly, useTranscriptStore, visibleOlderItems } from '../../stores/useTranscriptStore';
@@ -137,13 +137,24 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
     if (queuedKey) useTranscriptStore.getState().retireQueuedPrompts(sessionId, queuedKey.split('\n'));
   }, [sessionId, queuedKey, cached?.pendingLocalPrompts.length]);
 
+  // Every open card of this session shows here, even when the session is muted:
+  // muting quiets Priority, not a conversation the person opened on purpose.
+  const decisionCards = useSessionStore(state => state.decisionCards);
+  const openDecisionCards = useMemo(
+    () => decisionCards
+      .filter((card: DecisionCard) => card.session_id === sessionId && card.status === 'open')
+      .sort((a, b) => a.created_at_ms - b.created_at_ms || a.decision_id.localeCompare(b.decision_id)),
+    [decisionCards, sessionId],
+  );
+  const decisionVersion = openDecisionCards.map(card => `${card.decision_id}:${card.updated_at_ms}`).join(',');
+
   const streamingKey = useMemo(() => selectStreamingEntryKey(session, cached), [session, cached]);
   const scroll = useConversationScroll({
     sessionId,
     // The transcript scroller only mounts once detail and the first page exist.
     enabled: Boolean(detail && cached?.hasLoaded),
     hasLoaded: Boolean(cached?.hasLoaded),
-    contentVersion: cached ? transcriptContentVersion(cached) : 'empty',
+    contentVersion: `${cached ? transcriptContentVersion(cached) : 'empty'}|${decisionVersion}`,
     olderCount: cached ? visibleOlderItems(cached).length : 0,
     latestSeq: cached?.latestSeq ?? 0,
     streaming: streamingKey,
@@ -208,6 +219,8 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
             cached={cached}
             scroll={scroll}
             streamingKey={streamingKey}
+            session={detail}
+            openDecisionCards={openDecisionCards}
             onLoadEarlier={() => void useTranscriptStore.getState().loadEarlierHistory(sessionId)}
           />
         ) : cached.error ? (

@@ -1,7 +1,8 @@
-import { useState } from 'react';
-import { ArrowDown, ChevronDown, Clock, LoaderCircle } from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ArrowDown, ChevronDown, Clock, LoaderCircle, MessageCircleQuestion } from 'lucide-react';
 import { MarkdownContent } from '../../components/MarkdownContent';
-import type { HistoryEntry } from '../../api/types';
+import type { DecisionCard, HistoryEntry, ViewerSession } from '../../api/types';
+import { DecisionCardItem } from '../notifications/DecisionCardItem';
 import {
   entryKey,
   visibleOlderItems,
@@ -13,7 +14,7 @@ import type { ConversationScroll } from './useConversationScroll';
 import { ToolDetailBody, useToolDetail } from './ToolCard';
 import { TranscriptRow } from './TranscriptRow';
 import { TranscriptDayProvider, TranscriptTimestamp } from './TranscriptTimestamp';
-import { t, tc, tf } from '../../l10n';
+import { t, tc, tf, tn } from '../../l10n';
 
 /**
  * The single transcript scroller. Nothing here positions itself with inline
@@ -29,7 +30,14 @@ export interface TranscriptFeedProps {
   /** Key of the assistant reply still being written, if any. */
   streamingKey: string | null;
   onLoadEarlier: () => void;
+  /** The viewed session's detail row; the inline Decision Cards need it. */
+  session?: ViewerSession;
+  /** Open Decision Cards of this session, oldest first. */
+  openDecisionCards?: readonly DecisionCard[];
 }
+
+const NO_CARDS: readonly DecisionCard[] = [];
+const CARD_CLOCK_MS = 30_000;
 
 const HISTORY_ROLE_LABEL: Record<string, () => string> = {
   User: () => t('You'),
@@ -178,13 +186,161 @@ export function TranscriptFeed(props: TranscriptFeedProps) {
   return <TranscriptDayProvider><TranscriptFeedContent {...props} /></TranscriptDayProvider>;
 }
 
-function TranscriptFeedContent({ sessionId, cached, scroll, streamingKey, onLoadEarlier }: TranscriptFeedProps) {
+/**
+ * Which open cards are inside the scroller's viewport. `key` names the card
+ * set the report is for, so nothing is claimed (and no jump pill flashes)
+ * until the observer has reported for the cards now on screen.
+ */
+interface CardVisibility {
+  key: string;
+  visible: ReadonlySet<string>;
+}
+
+function TranscriptFeedContent({
+  sessionId, cached, scroll, streamingKey, onLoadEarlier, session, openDecisionCards = NO_CARDS,
+}: TranscriptFeedProps) {
   const entries = cached.orderedIds
     .map(id => cached.entriesById[id])
     .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
   const older = visibleOlderItems(cached);
   const pending = pendingLocalPrompts(cached);
   const earlierSlot = cached.hasMoreHistory || cached.loadingOlder;
+
+  // Each open card renders exactly once: under the first row that names it, or
+  // at the bottom when no rendered row does (collapsed streak, older history,
+  // a legacy check-in). A repeated `decision_id` never duplicates a card.
+  const cards = session ? openDecisionCards : NO_CARDS;
+  const { cardsAfterRow, bottomCards } = useMemo(() => {
+    const byId = new Map(cards.map(card => [card.decision_id, card]));
+    const after = new Map<string, DecisionCard>();
+    const claimed = new Set<string>();
+    for (const entry of entries) {
+      const id = entry.decision_id;
+      const card = id ? byId.get(id) : undefined;
+      if (!id || !card || claimed.has(id)) continue;
+      claimed.add(id);
+      after.set(entryKey(entry), card);
+    }
+    return { cardsAfterRow: after, bottomCards: cards.filter(card => !claimed.has(card.decision_id)) };
+    // `entries` is rebuilt each render; `cached` is what changes it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cards, cached.orderedIds, cached.entriesById]);
+
+  const placementKey = useMemo(() => {
+    const anchored = [...cardsAfterRow].map(([key, card]) => `${card.decision_id}@${key}`);
+    return [sessionId, ...anchored, ...bottomCards.map(card => `${card.decision_id}@end`)].join('|');
+  }, [sessionId, cardsAfterRow, bottomCards]);
+
+  // Moving a live card from the bottom fallback to its newly arrived
+  // `propose_decision` anchor reorders its existing DOM node via `insertBefore`,
+  // which blurs focused descendants in real browsers. Capture the focused
+  // descendant before commit and restore focus synchronously before paint.
+  const prevPlacementRef = useRef({ sessionId, key: placementKey });
+  const restoreFocusRef = useRef<HTMLElement | null>(null);
+  if (
+    prevPlacementRef.current.sessionId === sessionId &&
+    prevPlacementRef.current.key !== placementKey &&
+    typeof document !== 'undefined'
+  ) {
+    const active = document.activeElement;
+    const wrapper = active instanceof HTMLElement
+      ? active.closest<HTMLElement>('[data-testid="inline-decision-card"]')
+      : null;
+    const focusedCardId = wrapper?.dataset.decisionId;
+    if (active instanceof HTMLElement && focusedCardId && cards.some(card => card.decision_id === focusedCardId)) {
+      restoreFocusRef.current = active;
+    }
+  }
+  useLayoutEffect(() => {
+    prevPlacementRef.current = { sessionId, key: placementKey };
+    const target = restoreFocusRef.current;
+    restoreFocusRef.current = null;
+    if (target && target.isConnected && document.activeElement !== target) {
+      target.focus({ preventScroll: true });
+    }
+  }, [sessionId, placementKey]);
+
+  // Relative ages stay fresh only while a card is on screen.
+  const [now, setNow] = useState(() => Date.now());
+  const hasCards = cards.length > 0;
+  useEffect(() => {
+    if (!hasCards) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), CARD_CLOCK_MS);
+    return () => clearInterval(timer);
+  }, [hasCards]);
+
+  const [visibility, setVisibility] = useState<CardVisibility>({ key: '', visible: new Set() });
+  useEffect(() => {
+    const scroller = scroll.scrollerRef.current;
+    if (!hasCards || !scroller || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(records => {
+      setVisibility(current => {
+        const visible = new Set(current.key === placementKey ? current.visible : []);
+        for (const record of records) {
+          const id = (record.target as HTMLElement).dataset.decisionId;
+          if (!id) continue;
+          if (record.isIntersecting) visible.add(id);
+          else visible.delete(id);
+        }
+        return { key: placementKey, visible };
+      });
+    }, { root: scroller });
+    for (const element of scroller.querySelectorAll('[data-testid="inline-decision-card"]')) observer.observe(element);
+    return () => observer.disconnect();
+  }, [hasCards, placementKey, scroll.scrollerRef]);
+
+  const hasObserved = visibility.key === placementKey;
+  const anyVisible = cards.some(card => visibility.visible.has(card.decision_id));
+  const showDecisionPill = hasCards && hasObserved && !anyVisible;
+
+  const jumpToDecision = () => {
+    const scroller = scroll.scrollerRef.current;
+    const first = cards[0];
+    if (!scroller || !first) return;
+    const wrapper = [...scroller.querySelectorAll<HTMLElement>('[data-testid="inline-decision-card"]')]
+      .find(element => element.dataset.decisionId === first.decision_id);
+    if (!wrapper) return;
+    scroll.scrollToElement(wrapper);
+    wrapper.querySelector('article')?.focus({ preventScroll: true });
+  };
+
+  const renderCard = (card: DecisionCard) => session && (
+    <div key={`decision:${card.decision_id}`} data-testid="inline-decision-card" data-decision-id={card.decision_id}>
+      <DecisionCardItem card={card} row={session} now={now} embedded onBeforeExpand={scroll.releaseFollow} />
+    </div>
+  );
+
+  // Build one flat sibling array so a card moving from the bottom fallback to
+  // its arriving `propose_decision` row reconciles by key instead of unmounting
+  // (keeping local Q&A disclosures and DOM focus intact).
+  const transcriptItems: ReactNode[] = [];
+  for (const entry of entries) {
+    const key = entryKey(entry);
+    const isStreaming = key === streamingKey;
+    transcriptItems.push(
+      <TranscriptRow
+        key={key}
+        entry={entry}
+        sessionId={sessionId}
+        isStreaming={isStreaming}
+        onBeforeExpand={scroll.releaseFollow}
+        streamingRef={isStreaming ? scroll.streamingRef : undefined}
+      />,
+    );
+    const anchored = cardsAfterRow.get(key);
+    if (anchored) {
+      const node = renderCard(anchored);
+      if (node) transcriptItems.push(node);
+    }
+  }
+  for (const card of bottomCards) {
+    const node = renderCard(card);
+    if (node) transcriptItems.push(node);
+  }
+  for (const prompt of pending) {
+    transcriptItems.push(<PendingPromptRow key={`pending:${prompt.commandId}`} prompt={prompt} />);
+  }
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -228,30 +384,25 @@ function TranscriptFeedContent({ sessionId, cached, scroll, streamingKey, onLoad
             </section>
           )}
           <div className="flex flex-col gap-2" data-testid="transcript-rows">
-            {entries.map(entry => {
-              const key = entryKey(entry);
-              const isStreaming = key === streamingKey;
-              return (
-                <TranscriptRow
-                  key={key}
-                  entry={entry}
-                  sessionId={sessionId}
-                  isStreaming={isStreaming}
-                  onBeforeExpand={scroll.releaseFollow}
-                  streamingRef={isStreaming ? scroll.streamingRef : undefined}
-                />
-              );
-            })}
-            {pending.map(prompt => (
-              <PendingPromptRow key={prompt.commandId} prompt={prompt} />
-            ))}
+            {transcriptItems}
           </div>
-          {entries.length === 0 && pending.length === 0 && older.length === 0 && !cached.loading && <EmptyFeed />}
+          {entries.length === 0 && pending.length === 0 && older.length === 0 && !hasCards && !cached.loading && <EmptyFeed />}
         </div>
       </div>
-      {scroll.showJumpPill && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center px-3">
-          <button
+      {(scroll.showJumpPill || showDecisionPill) && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex flex-wrap items-center justify-center gap-2 px-3">
+          {showDecisionPill && (
+            <button
+              type="button"
+              onClick={jumpToDecision}
+              className={`pointer-events-auto inline-flex min-h-9 items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold shadow-lg ${cards.some(card => card.kind === 'review_checkin') ? 'border-warn bg-warn text-bg' : 'border-accent bg-accent text-accent-fg'}`}
+              data-testid="jump-to-decision"
+            >
+              <MessageCircleQuestion className="size-3.5" aria-hidden />
+              <span>{tn(cards.length, '%d decision waiting · Jump', '%d decisions waiting · Jump', cards.length)}</span>
+            </button>
+          )}
+          {scroll.showJumpPill && <button
             type="button"
             onClick={scroll.follow}
             className="pointer-events-auto inline-flex min-h-9 items-center gap-2 rounded-full border border-line bg-raised/95 px-3 py-1.5 text-xs font-medium text-fg shadow-lg backdrop-blur"
@@ -270,7 +421,7 @@ function TranscriptFeedContent({ sessionId, cached, scroll, streamingKey, onLoad
             ) : scroll.paused ? (
               <span className="rounded-full bg-raised px-1.5 py-0.5 text-[10px] text-muted">{t('Reading')}</span>
             ) : null}
-          </button>
+          </button>}
         </div>
       )}
     </div>
