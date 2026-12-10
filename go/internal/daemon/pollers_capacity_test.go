@@ -19,7 +19,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -452,7 +451,7 @@ func TestACapacityProbeRefusedASharedSessionIsRetried(t *testing.T) {
 	directory := t.TempDir()
 	// The probe a deployment host runs is a POSIX script; this host runs it
 	// with its own POSIX shell (on Windows, Git's).
-	shell, err := sessionruntime.POSIXShell()
+	shell, err := core.POSIXShell()
 	requireNoError(t, err)
 	probe := func(name, refusal string, exit int) (core.CommandSpec, string) {
 		counter := filepath.Join(directory, name)
