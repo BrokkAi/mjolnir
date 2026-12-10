@@ -22,7 +22,7 @@ To see it working: install the build, and the three stuck sessions on the owner'
 - [x] (2026-12-10) Milestone 2 (parts A and B): typed verification error, new view state, upgrade observation and no-sync idle reservation for unverifiable workers, plus the swap's Status recheck and replacement of older Go workers that refuse their own history (#1935).
 - [x] (2026-12-10) Nine review rounds; declined findings: legacy saved-goal reservations on protocols 21-59 (#1936, won't fix), the swap window shared with the ordinary path (#1938), steering through a skipped event (stated cost of the skip).
 - [x] (2026-12-10 13:28Z) The three stuck sessions recovered on an installed 3.3.0 build carrying upstream 575d22a43 (see Surprises & Discoveries), before this work was pushed.
-- [ ] Merge origin/master, rebuild the unreadable-event test fixtures from genuinely damaged bytes, review, push, install.
+- [x] (2026-12-10 14:44Z) Merged origin/master, rebuilt the unreadable-event test fixtures from genuinely damaged bytes, reviewed clean (14 rounds), pushed as 0032afe26 and installed; the three sessions stay connected on the new daemon.
 
 
 ## Surprises & Discoveries
