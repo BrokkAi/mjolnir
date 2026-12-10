@@ -327,6 +327,36 @@ func startupNoticeInterval() time.Duration {
 	return 30 * time.Second
 }
 
+// startupTiming permits individual waits to use shorter clocks in tests.
+type startupTiming struct {
+	notice, refresh, prewarm, release time.Duration
+}
+
+func (t startupTiming) noticeDelay() time.Duration {
+	if t.notice != 0 {
+		return t.notice
+	}
+	return startNoticeDelay
+}
+func (t startupTiming) refreshInterval() time.Duration {
+	if t.refresh != 0 {
+		return t.refresh
+	}
+	return startupNoticeInterval()
+}
+func (t startupTiming) prewarmLead() time.Duration {
+	if t.prewarm != 0 {
+		return t.prewarm
+	}
+	return blockerPrewarmLead
+}
+func (t startupTiming) releaseTimeout() time.Duration {
+	if t.release != 0 {
+		return t.release
+	}
+	return client.StopTimeout
+}
+
 // daemonStartGuard is the daemon startup lock held exclusively: the only
 // hold under which a client may start, stop or replace the daemon.
 type daemonStartGuard struct {
@@ -469,10 +499,14 @@ func acquireSharedStartGuard(ctx context.Context, path string) (*sharedStartGuar
 	return &sharedStartGuard{lock: lock}, nil
 }
 
-func acquireStartLock(ctx context.Context, path string, shared bool) (*core.FileLock, error) {
+func acquireStartLock(ctx context.Context, path string, shared bool, timings ...startupTiming) (*core.FileLock, error) {
+	var timing startupTiming
+	if len(timings) > 0 {
+		timing = timings[0]
+	}
 	asked := time.Now()
-	prewarmAt := asked.Add(startNoticeDelay - blockerPrewarmLead)
-	noticeAt := asked.Add(startNoticeDelay)
+	prewarmAt := asked.Add(timing.noticeDelay() - timing.prewarmLead())
+	noticeAt := asked.Add(timing.noticeDelay())
 	blockers := &pendingBlockers{}
 	defer blockers.close()
 	for {
@@ -490,7 +524,7 @@ func acquireStartLock(ctx context.Context, path string, shared bool) (*core.File
 		now := time.Now()
 		if !now.Before(noticeAt) {
 			startupNotice(sharedHandoffNotice(blockers.refresh(ctx, runningDaemonBlockers)))
-			noticeAt = now.Add(startupNoticeInterval())
+			noticeAt = now.Add(timing.refreshInterval())
 		} else if !now.Before(prewarmAt) {
 			blockers.ensureStarted(ctx, runningDaemonBlockers)
 		}
@@ -3182,7 +3216,12 @@ func waitForReadyDaemon[T any](
 	isAlive func(ctx context.Context) bool,
 	probe func(ctx context.Context) (T, error),
 	notice func(waited time.Duration),
+	timings ...startupTiming,
 ) startupOutcome[T] {
+	var timing startupTiming
+	if len(timings) > 0 {
+		timing = timings[0]
+	}
 	started := time.Now()
 	waiting, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -3245,7 +3284,7 @@ func waitForReadyDaemon[T any](
 			}
 		}
 	}()
-	noticeTimer := time.NewTimer(startNoticeDelay)
+	noticeTimer := time.NewTimer(timing.noticeDelay())
 	defer noticeTimer.Stop()
 	timeout := time.NewTimer(startTimeout)
 	defer timeout.Stop()
@@ -3811,10 +3850,14 @@ func replaceDaemonWithResolver(ctx context.Context, startup startLockHeld, metad
 }
 
 // handOffDaemon asks the daemon to hand off and follows it until it exits.
-func handOffDaemon(ctx context.Context, metadata *client.DaemonMetadata) error {
+func handOffDaemon(ctx context.Context, metadata *client.DaemonMetadata, timings ...startupTiming) error {
+	var timing startupTiming
+	if len(timings) > 0 {
+		timing = timings[0]
+	}
 	asked := time.Now()
 	slog.Info("asking the daemon to hand off to this build", "pid", metadata.Pid, "build", metadata.BuildVersion)
-	outcome, err := askForHandoff(ctx, metadata)
+	outcome, err := askForHandoff(ctx, metadata, timing)
 	if err != nil {
 		return err
 	}
@@ -3822,7 +3865,7 @@ func handOffDaemon(ctx context.Context, metadata *client.DaemonMetadata) error {
 		"pid", metadata.Pid, "waited_ms", time.Since(asked).Milliseconds(), "outcome", outcome.String())
 	switch outcome {
 	case handoffAskAccepted:
-		if err := waitForDaemonRelease(ctx, metadata, client.StopTimeout); err != nil {
+		if err := waitForDaemonRelease(ctx, metadata, timing.releaseTimeout()); err != nil {
 			return fmt.Errorf("the daemon accepted the handoff but did not exit: %w", err)
 		}
 	case handoffAskGone:
@@ -3869,7 +3912,11 @@ func askPrepareUpgrade(ctx context.Context, metadata *client.DaemonMetadata) (cl
 	return daemon.RequestSingle(ctx, client.DaemonActionPrepareUpgrade{})
 }
 
-func askForHandoff(ctx context.Context, owner *client.DaemonMetadata) (handoffAskOutcome, error) {
+func askForHandoff(ctx context.Context, owner *client.DaemonMetadata, timings ...startupTiming) (handoffAskOutcome, error) {
+	var timing startupTiming
+	if len(timings) > 0 {
+		timing = timings[0]
+	}
 	// The askers below can still be running when this returns: they end at
 	// their next look at the cancelled context. They read a copy this call
 	// owns, never the caller's record, which the caller is free to change
@@ -3935,17 +3982,17 @@ func askForHandoff(ctx context.Context, owner *client.DaemonMetadata) (handoffAs
 		blockers := &pendingBlockers{}
 		defer blockers.close()
 		query := func(ctx context.Context) []string { return upgradeBlockers(ctx, metadata) }
-		prewarm := startNoticeDelay - blockerPrewarmLead
+		prewarm := timing.noticeDelay() - timing.prewarmLead()
 		if sleepContext(waiting, prewarm) != nil {
 			return
 		}
 		blockers.ensureStarted(waiting, query)
-		if sleepContext(waiting, startNoticeDelay-prewarm) != nil {
+		if sleepContext(waiting, timing.noticeDelay()-prewarm) != nil {
 			return
 		}
 		for {
 			startupNotice(upgradeWaitNotice(blockers.refresh(waiting, query)))
-			if sleepContext(waiting, startupNoticeInterval()) != nil {
+			if sleepContext(waiting, timing.refreshInterval()) != nil {
 				return
 			}
 		}
@@ -4422,7 +4469,9 @@ func stopDaemonInner(ctx context.Context, startup startLockHeld, metadata *clien
 				}
 			}
 		}
-		return management.Stop(ctx)
+		stopCtx, cancel := context.WithTimeout(ctx, testStopTimeout())
+		defer cancel()
+		return management.Stop(stopCtx)
 	}
 	err := attempt()
 	var aborted stopAborted
@@ -4562,7 +4611,7 @@ func signalDaemon(ctx context.Context, metadata *client.DaemonMetadata) error {
 	if err := signalHostDaemon(metadata.Pid); err != nil {
 		return err
 	}
-	return waitForDaemonRelease(ctx, metadata, client.StopTimeout)
+	return waitForDaemonRelease(ctx, metadata, testStopTimeout())
 }
 
 // hostPID is what runs at a daemon's recorded PID, judged by its command

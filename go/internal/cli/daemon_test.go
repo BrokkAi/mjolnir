@@ -180,6 +180,7 @@ func TestStoppingAnAbsentDaemonWaitsForALaunchInProgress(t *testing.T) {
 
 // Hard-won: #1568: readiness dropped a slow Ping before it could return Pong.
 func TestStartupAnnouncesWhileAPingIsStillPending(t *testing.T) {
+	timing := startupTiming{notice: 200 * time.Millisecond}
 	listener, metadata := fakeDaemon(t, uint32(os.Getpid()))
 	defer listener.Close()
 	var announced atomic.Int64
@@ -198,11 +199,11 @@ func TestStartupAnnouncesWhileAPingIsStillPending(t *testing.T) {
 		if _, isPing := ping.Action.(client.DaemonActionPing); !isPing {
 			t.Errorf("expected Ping, got %#v", ping.Action)
 		}
-		time.Sleep(startNoticeDelay + time.Second)
+		time.Sleep(timing.notice + 200*time.Millisecond)
 		announcedAt := time.Duration(announced.Load())
 		if announcedAt < 0 {
 			t.Errorf("no startup notice while Ping is pending")
-		} else if announcedAt < startNoticeDelay || announcedAt >= startNoticeDelay+client.RetryDelay {
+		} else if announcedAt < timing.notice || announcedAt >= timing.notice+client.RetryDelay {
 			t.Errorf("announced at %s", announcedAt)
 		}
 		answer(t, stream, ping, client.DaemonOk[client.DaemonReply](client.DaemonReplyPong{}))
@@ -218,6 +219,7 @@ func TestStartupAnnouncesWhileAPingIsStillPending(t *testing.T) {
 			return struct{}{}, pingDaemon(ctx, daemon)
 		},
 		func(waited time.Duration) { announced.Store(int64(waited)) },
+		timing,
 	)
 	wait(time.Minute)
 	if outcome.kind != startupOutcomeReady {
@@ -304,6 +306,7 @@ func TestStartupLockRetriesAndAbortsItsPendingBlockerQuery(t *testing.T) {
 	}
 	noticeTestLock.Lock()
 	defer noticeTestLock.Unlock()
+	timing := startupTiming{notice: 200 * time.Millisecond, prewarm: 50 * time.Millisecond}
 	ctx := context.Background()
 	path := core.CurrentDataLayout().DaemonStartLock()
 	held, err := acquireStartGuard(ctx, path)
@@ -319,7 +322,7 @@ func TestStartupLockRetriesAndAbortsItsPendingBlockerQuery(t *testing.T) {
 	}
 	waiting := make(chan acquired, 1)
 	go func() {
-		lock, err := acquireStartLock(ctx, path, false)
+		lock, err := acquireStartLock(ctx, path, false, timing)
 		waiting <- acquired{lock: lock, err: err}
 	}()
 	accepted := make(chan net.Conn, 1)
@@ -334,7 +337,7 @@ func TestStartupLockRetriesAndAbortsItsPendingBlockerQuery(t *testing.T) {
 	var stream net.Conn
 	select {
 	case stream = <-accepted:
-	case <-time.After(startNoticeDelay + time.Second):
+	case <-time.After(timing.notice + time.Second):
 		t.Fatal("the blocker query did not start")
 	}
 	defer stream.Close()
@@ -396,11 +399,11 @@ func TestHandoffReleaseTimeoutDoesNotAskForAdmissionAgain(t *testing.T) {
 		if err := os.WriteFile(client.MetadataPath(), []byte("{"), 0o600); err != nil {
 			t.Errorf("write the partial record: %v", err)
 		}
-		time.Sleep(6 * time.Second)
+		time.Sleep(100 * time.Millisecond)
 		answer(t, stream, request, client.DaemonOk[client.DaemonReply](client.DaemonReplyDone{}))
 	})
 	bounded, cancel := context.WithTimeout(context.Background(), client.StopTimeout+10*time.Second)
-	err = handOffDaemon(bounded, &metadata)
+	err = handOffDaemon(bounded, &metadata, startupTiming{release: 250 * time.Millisecond})
 	cancel()
 	if err == nil || !strings.Contains(err.Error(), "accepted the handoff") {
 		t.Fatalf("unexpected error: %v", err)
@@ -729,6 +732,7 @@ func TestSplashRefreshesBlockersEachSecondForReplacingAndQueuedClients(t *testin
 	if rerunInIsolatedChild(t, "MJ_TEST_LIVE_HANDOFF_NOTICES") {
 		return
 	}
+	timing := startupTiming{notice: 200 * time.Millisecond, refresh: 80 * time.Millisecond, prewarm: 50 * time.Millisecond}
 	noticeTestLock.Lock()
 	defer noticeTestLock.Unlock()
 	// A live daemon owns the store; the handoff treats a free store as a
@@ -810,14 +814,14 @@ func TestSplashRefreshesBlockersEachSecondForReplacingAndQueuedClients(t *testin
 		waiting := make(chan error, 1)
 		go func() {
 			if queued {
-				guard, err := acquireSharedStartGuard(waitingCtx, path)
+				lock, err := acquireStartLock(waitingCtx, path, true, timing)
 				if err == nil {
-					guard.release()
+					releaseStartLock(&lock)
 				}
 				waiting <- err
 				return
 			}
-			waiting <- handOffDaemon(waitingCtx, &metadata)
+			waiting <- handOffDaemon(waitingCtx, &metadata, timing)
 		}()
 		receive := func(limit time.Duration, missing string) string {
 			t.Helper()

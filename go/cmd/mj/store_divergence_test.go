@@ -58,6 +58,7 @@ image = "ubuntu:24.04"
 }
 
 func TestDaemonSurvivesCompatibleMigrationThenExitsOnAnIncompatibleOne(t *testing.T) {
+	t.Parallel()
 	_, configDirectory, dataDirectory := configuredStorage(t)
 
 	// No MJ_DAEMON_EXIT_WHEN_IDLE: an idle exit would end this process for a
@@ -195,6 +196,7 @@ func TestDaemonSurvivesCompatibleMigrationThenExitsOnAnIncompatibleOne(t *testin
 }
 
 func TestPostPublicationErrorRunsTheDaemonEpilogue(t *testing.T) {
+	t.Parallel()
 	root, configDirectory, dataDirectory := configuredStorage(t)
 	invalidHookDirectory := filepath.Join(root, "hook-path-is-a-file")
 	if err := os.WriteFile(invalidHookDirectory, []byte("not a directory"), 0o666); err != nil {
@@ -232,6 +234,7 @@ func TestPostPublicationErrorRunsTheDaemonEpilogue(t *testing.T) {
 // Discovery can already be gone while the previous writer is still exiting.
 // Concurrent clients must wait for ownership, then join one replacement.
 func TestConcurrentStartsWaitForControllerOwnershipBeforeLaunching(t *testing.T) {
+	t.Parallel()
 	root, configDirectory, dataDirectory := configuredStorage(t)
 	newDaemonStorage(t, root, configDirectory, dataDirectory)
 	if err := os.MkdirAll(dataDirectory, 0o777); err != nil {
@@ -307,6 +310,7 @@ func TestConcurrentStartsWaitForControllerOwnershipBeforeLaunching(t *testing.T)
 // a daemon started for a test must leave when the process it belongs to does.
 // Hard-won: fb3c355f7d: The commit body reports test-process death left daemons and store locks behind; this checks owner death takes normal shutdown and removes daemon metadata.
 func TestDaemonExitsWhenItsOwnerProcessExits(t *testing.T) {
+	t.Parallel()
 	_, configDirectory, dataDirectory := configuredStorage(t)
 
 	owner := spawn(t, newCommand("sleep", "300"))

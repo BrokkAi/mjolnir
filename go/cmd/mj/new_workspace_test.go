@@ -22,6 +22,7 @@ import (
 // workspaces to use. A binding file the client cannot read is the command's
 // error, not a silent choice of another workspace.
 func TestNewChoosesTheWorkspaceTheCurrentFolderIsBoundTo(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	data := filepath.Join(storage.path(), "data")
 	config := filepath.Join(storage.path(), "config")
