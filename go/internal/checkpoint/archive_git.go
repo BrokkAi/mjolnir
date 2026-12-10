@@ -3709,7 +3709,9 @@ func isNestedRepository(source string, metadata fs.FileInfo) (bool, error) {
 }
 
 func appendWorktreeEntry(builder *tar.Writer, repository string, relative string, metadata fs.FileInfo, kind worktreeTar) error {
-	source := gitJoin(repository, relative)
+	// Git spells the top level and the relative path with /; in the host's
+	// own separator the path the messages name has one kind on Windows.
+	source := filepath.FromSlash(gitJoin(repository, relative))
 	mode := metadata.Mode()
 	switch {
 	case mode&fs.ModeSymlink != 0:
