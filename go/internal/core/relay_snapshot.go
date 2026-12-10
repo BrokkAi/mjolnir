@@ -946,8 +946,8 @@ type RelayOperationalState struct {
 	// Delivered child finish report keys the worker pins until the daemon
 	// settles them; see RelaySnapshot.PinnedFinishedKeys. The daemon answers
 	// with RelayRequestRetireFinishedKeys.
-	PinnedFinishedKeys []FinishedKeyPin `json:"pinned_finished_keys,omitempty"`
-	AssessmentContext  *ContextHistory  `json:"assessment_context,omitempty"`
+	HasPinnedFinishedKeys bool            `json:"has_pinned_finished_keys,omitempty"`
+	AssessmentContext     *ContextHistory `json:"assessment_context,omitempty"`
 	// The latest prompt's completion identity; see TurnCompletion.
 	TurnCompletion *TurnCompletion   `json:"turn_completion,omitempty"`
 	Continuation   ContinuationState `json:"continuation"`
@@ -2468,7 +2468,7 @@ func (s *RelaySnapshot) OperationalState() RelayOperationalState {
 		PersonInputThrough:            s.PersonInputThrough,
 		WorkLiveness:                  s.WorkLiveness,
 		UndeliveredMailboxEventKeys:   undelivered,
-		PinnedFinishedKeys:            s.PinnedFinishedKeys(),
+		HasPinnedFinishedKeys:         s.HasPinnedFinishedKeys(),
 		AssessmentContext:             s.AssessmentContext,
 		TurnCompletion:                s.TurnCompletion,
 		Continuation:                  s.Continuation,

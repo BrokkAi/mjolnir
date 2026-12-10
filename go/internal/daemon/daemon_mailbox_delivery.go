@@ -1270,8 +1270,7 @@ func (r *finishedKeyRetirements) start(ctx context.Context, id string, work func
 // pending rows. Slow parents never hold up the mailbox owner.
 func retireSettledFinishedKeys(ctx context.Context, state *RuntimeState, sessions sessionruntime.SessionManagerControl, retirements *finishedKeyRetirements) {
 	type candidate struct {
-		id   string
-		keys []core.FinishedKeyPin
+		id string
 	}
 	candidates := withOwner(state, func(owner *runtimeStateOwner) []candidate {
 		var candidates []candidate
@@ -1281,10 +1280,10 @@ func retireSettledFinishedKeys(ctx context.Context, state *RuntimeState, session
 				continue
 			}
 			operational := view.Operational.Get()
-			if len(operational.PinnedFinishedKeys) == 0 || operational.RelayProtocolVersion == nil || *operational.RelayProtocolVersion < core.RelayRetireFinishedKeysProtocol {
+			if !operational.HasPinnedFinishedKeys || operational.RelayProtocolVersion == nil || *operational.RelayProtocolVersion < core.RelayRetireFinishedKeysProtocol {
 				continue
 			}
-			candidates = append(candidates, candidate{id: id, keys: slices.Clone(operational.PinnedFinishedKeys)})
+			candidates = append(candidates, candidate{id: id})
 		}
 		return candidates
 	})
@@ -1297,17 +1296,50 @@ func retireSettledFinishedKeys(ctx context.Context, state *RuntimeState, session
 			if handle == nil {
 				return nil
 			}
-			settled, workErr, taskErr := mailboxBlocking(ctx, func() ([]core.FinishedKeyPin, error) { return store.SettledFinishedKeys(candidate.id, candidate.keys) })
-			if taskErr != nil {
-				return fmt.Errorf("query task: %w", taskErr)
-			}
-			if workErr != nil {
-				return fmt.Errorf("query: %w", workErr)
-			}
-			if len(settled) == 0 {
-				return nil
-			}
-			return handle.RetireFinishedKeys(ctx, settled)
+			return retireFinishedPages(ctx, handle, func(pins []core.FinishedKeyPin) ([]core.FinishedKeyPin, error) {
+				settled, workErr, taskErr := mailboxBlocking(ctx, func() ([]core.FinishedKeyPin, error) { return store.SettledFinishedKeys(candidate.id, pins) })
+				if taskErr != nil {
+					return nil, fmt.Errorf("query task: %w", taskErr)
+				}
+				if workErr != nil {
+					return nil, fmt.Errorf("query: %w", workErr)
+				}
+				return settled, nil
+			})
+
 		})
+	}
+}
+
+// A page may contain only unsettled pins. Advance regardless so they cannot
+// starve settled pins later in key order.
+type finishedPinPager interface {
+	ListPinnedFinishedKeys(context.Context, string) (core.RelayResponsePayloadPinnedFinishedKeys, error)
+	RetireFinishedKeys(context.Context, []core.FinishedKeyPin) error
+}
+
+func retireFinishedPages(ctx context.Context, handle finishedPinPager, settle func([]core.FinishedKeyPin) ([]core.FinishedKeyPin, error)) error {
+	after := ""
+	for {
+		page, err := handle.ListPinnedFinishedKeys(ctx, after)
+		if err != nil {
+			return err
+		}
+		if len(page.Pins) == 0 {
+			return nil
+		}
+		if page.NextAfter <= after {
+			return errors.New("finished pin page did not advance")
+		}
+		settled, err := settle(page.Pins)
+		if err != nil {
+			return err
+		}
+		if len(settled) > 0 {
+			if err := handle.RetireFinishedKeys(ctx, settled); err != nil {
+				return err
+			}
+		}
+		after = page.NextAfter
 	}
 }

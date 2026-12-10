@@ -763,3 +763,36 @@ func TestFinishedKeyRetirementSingleFlightDoesNotBlockOtherParents(t *testing.T)
 		}
 	})
 }
+
+type finishedPinPageFake struct {
+	calls   []string
+	retired []core.FinishedKeyPin
+}
+
+func (f *finishedPinPageFake) ListPinnedFinishedKeys(_ context.Context, after string) (core.RelayResponsePayloadPinnedFinishedKeys, error) {
+	f.calls = append(f.calls, after)
+	switch after {
+	case "":
+		return core.RelayResponsePayloadPinnedFinishedKeys{Pins: []core.FinishedKeyPin{{EventKey: "a", PinID: "p1"}}, NextAfter: "a"}, nil
+	case "a":
+		return core.RelayResponsePayloadPinnedFinishedKeys{Pins: []core.FinishedKeyPin{{EventKey: "b", PinID: "p2"}}, NextAfter: "b"}, nil
+	default:
+		return core.RelayResponsePayloadPinnedFinishedKeys{}, nil
+	}
+}
+func (f *finishedPinPageFake) RetireFinishedKeys(_ context.Context, pins []core.FinishedKeyPin) error {
+	f.retired = append(f.retired, pins...)
+	return nil
+}
+func TestFinishedPinPagingPassesUnsettledFront(t *testing.T) {
+	pager := &finishedPinPageFake{}
+	err := retireFinishedPages(context.Background(), pager, func(pins []core.FinishedKeyPin) ([]core.FinishedKeyPin, error) {
+		if pins[0].EventKey == "a" {
+			return nil, nil
+		}
+		return pins, nil
+	})
+	if err != nil || !slices.Equal(pager.calls, []string{"", "a", "b"}) || !slices.Equal(pager.retired, []core.FinishedKeyPin{{EventKey: "b", PinID: "p2"}}) {
+		t.Fatalf("calls=%v retired=%v err=%v", pager.calls, pager.retired, err)
+	}
+}

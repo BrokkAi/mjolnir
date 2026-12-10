@@ -2848,7 +2848,7 @@ func installLiveSessionBaselineWith(tx *sql.Tx, materialized *core.MaterializedS
 	if err := writeMaterializedSession(tx, materialized, false, false); err != nil {
 		return false, err
 	}
-	for _, pin := range baseline.State.PinnedFinishedKeys {
+	for _, pin := range baseline.FinishedKeyPins {
 		if pin.PinID == "" || !core.IsSubagentFinishedKey(pin.EventKey) {
 			continue
 		}

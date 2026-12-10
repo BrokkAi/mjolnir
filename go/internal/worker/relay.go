@@ -933,6 +933,7 @@ func (r *DurableRelay) LiveSessionBaseline() (core.LiveSessionBaseline, error) {
 	return core.LiveSessionBaseline{
 		DeliveredInitialPrompts: delivered,
 		State:                   state,
+		FinishedKeyPins:         r.snapshot.PinnedFinishedKeys(),
 		Queue:                   queue,
 		Questions:               questions,
 		UnavailableQuestions:    unavailable,

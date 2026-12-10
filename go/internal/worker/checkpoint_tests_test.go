@@ -568,7 +568,7 @@ func TestAcceptedMailCrossesACheckpointIntoTheRestoredRelayExactlyOnce(t *testin
 	if restored.snapshot.FinishedKeyPins[pinnedFinish] != pinAtCut {
 		t.Fatal("restored worker lost pin identity")
 	}
-	if slices.ContainsFunc(restored.OperationalState().PinnedFinishedKeys, func(pin core.FinishedKeyPin) bool { return pin.EventKey == finishKey }) {
+	if slices.ContainsFunc(restored.snapshot.PinnedFinishedKeys(), func(pin core.FinishedKeyPin) bool { return pin.EventKey == finishKey }) {
 		t.Fatal("released finish was pinned after archive restore")
 	}
 	submitRelay(restored, "retry-finish", deliver(finish))
@@ -591,7 +591,7 @@ func TestAcceptedMailCrossesACheckpointIntoTheRestoredRelayExactlyOnce(t *testin
 	_, err = checkpoint.ExportCheckpoint(&spec)
 	checkpointTestsMust(t, err)
 	legacy := restore("legacy", checkpoint.QueueRestorePolicyRestore)
-	if !slices.ContainsFunc(legacy.OperationalState().PinnedFinishedKeys, func(pin core.FinishedKeyPin) bool { return pin.EventKey == finishKey }) {
+	if !slices.ContainsFunc(legacy.snapshot.PinnedFinishedKeys(), func(pin core.FinishedKeyPin) bool { return pin.EventKey == finishKey }) {
 		t.Fatal("legacy delivered finish was not pinned")
 	}
 	submitRelay(legacy, "legacy-retry-finish", deliver(finish))

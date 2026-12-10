@@ -76,29 +76,39 @@ func trimDeliveredMailboxEventKeys(snapshot *RelaySnapshot, released map[string]
 		_, isReleased := released[key]
 		return IsSubagentFinishedKey(key) && !isReleased
 	}
-	rolling := 0
-	for key := range delivered {
+	type candidate struct {
+		key     string
+		ordinal uint64
+	}
+	var rolling []candidate
+	for key, ordinal := range delivered {
 		if !pinned(key) {
-			rolling++
+			rolling = append(rolling, candidate{key, ordinal})
 		}
 	}
-	for ; rolling > RelayRetryIDRetention; rolling-- {
-		oldestKey, oldestOrdinal, first := "", uint64(0), true
-		for key, keyOrdinal := range delivered {
-			if pinned(key) {
-				continue
+	excess := len(rolling) - RelayRetryIDRetention
+	if excess > 0 {
+		slices.SortFunc(rolling, func(a, b candidate) int {
+			if a.ordinal < b.ordinal {
+				return -1
 			}
-			if first || keyOrdinal < oldestOrdinal || (keyOrdinal == oldestOrdinal && key < oldestKey) {
-				oldestKey, oldestOrdinal, first = key, keyOrdinal, false
+			if a.ordinal > b.ordinal {
+				return 1
 			}
+			return strings.Compare(a.key, b.key)
+		})
+		cloned := false
+		for _, item := range rolling[:excess] {
+			delete(delivered, item.key)
+			if _, ok := snapshot.FinishedKeyPins[item.key]; ok {
+				if !cloned {
+					snapshot.FinishedKeyPins = maps.Clone(snapshot.FinishedKeyPins)
+					cloned = true
+				}
+				delete(snapshot.FinishedKeyPins, item.key)
+			}
+			delete(released, item.key)
 		}
-		delete(delivered, oldestKey)
-		sPins := snapshot.FinishedKeyPins
-		if _, ok := sPins[oldestKey]; ok {
-			snapshot.FinishedKeyPins = maps.Clone(sPins)
-			delete(snapshot.FinishedKeyPins, oldestKey)
-		}
-		delete(released, oldestKey)
 	}
 	var kept []string
 	for key := range released {
@@ -124,22 +134,90 @@ func RollingDeliveredMailboxKeyCount(delivered map[string]uint64) int {
 	return count
 }
 
-// PinnedFinishedKeys lists, in sorted order, the delivered child finish
-// report keys this worker still pins outside the rolling window because the
-// daemon has not yet settled them.
+func (s *RelaySnapshot) isActiveFinishedPin(key, id string, released map[string]struct{}) bool {
+	if id == "" || !IsSubagentFinishedKey(key) {
+		return false
+	}
+	if _, ok := s.DeliveredMailboxEventKeys[key]; !ok {
+		return false
+	}
+	_, done := released[key]
+	return !done
+}
+
+// HasPinnedFinishedKeys reports whether any identified finish is still pinned.
+func (s *RelaySnapshot) HasPinnedFinishedKeys() bool {
+	released := releasedFinishedKeySet(s.ReleasedFinishedKeys)
+	for key, id := range s.FinishedKeyPins {
+		if s.isActiveFinishedPin(key, id, released) {
+			return true
+		}
+	}
+	return false
+}
+
+// FinishedKeyPage bounds both the response and a retirement of the whole page
+// by MaxFrameBytes, including the final cursor and relay envelope.
+func (s *RelaySnapshot) FinishedKeyPage(after string) ([]FinishedKeyPin, string, error) {
+	pins := s.PinnedFinishedKeys()
+	var page []FinishedKeyPin
+	size := 0
+	for _, pin := range pins {
+		if pin.EventKey <= after {
+			continue
+		}
+		encoded, err := json.Marshal(pin)
+		if err != nil {
+			return nil, "", err
+		}
+		cursor, err := json.Marshal(pin.EventKey)
+		if err != nil {
+			return nil, "", err
+		}
+		if size+len(encoded)+1+len(cursor)+RelayEventEnvelopeReserve > MaxFrameBytes {
+			if len(page) == 0 {
+				return nil, "", errors.New("finished pin cannot fit a relay frame")
+			}
+			break
+		}
+		size += len(encoded) + 1
+		page = append(page, pin)
+	}
+	if len(page) == 0 {
+		return nil, "", nil
+	}
+	return page, page[len(page)-1].EventKey, nil
+}
+
+// PinnedFinishedKeys returns identified active pins in key order.
 func (s *RelaySnapshot) PinnedFinishedKeys() []FinishedKeyPin {
 	released := releasedFinishedKeySet(s.ReleasedFinishedKeys)
 	var pins []FinishedKeyPin
 	for key, id := range s.FinishedKeyPins {
-		if _, delivered := s.DeliveredMailboxEventKeys[key]; !delivered || id == "" || !IsSubagentFinishedKey(key) {
-			continue
-		}
-		if _, isReleased := released[key]; !isReleased {
+		if s.isActiveFinishedPin(key, id, released) {
 			pins = append(pins, FinishedKeyPin{EventKey: key, PinID: id})
 		}
 	}
 	slices.SortFunc(pins, func(a, b FinishedKeyPin) int { return strings.Compare(a.EventKey, b.EventKey) })
 	return pins
+}
+
+// MatchingFinishedKeyPins selects the current pins named by a retirement.
+func (s *RelaySnapshot) MatchingFinishedKeyPins(pins []FinishedKeyPin) []string {
+	released := releasedFinishedKeySet(s.ReleasedFinishedKeys)
+	seen := make(map[string]struct{}, len(pins))
+	var keys []string
+	for _, pin := range pins {
+		if s.FinishedKeyPins[pin.EventKey] != pin.PinID || !s.isActiveFinishedPin(pin.EventKey, pin.PinID, released) {
+			continue
+		}
+		if _, duplicate := seen[pin.EventKey]; duplicate {
+			continue
+		}
+		seen[pin.EventKey] = struct{}{}
+		keys = append(keys, pin.EventKey)
+	}
+	return keys
 }
 
 func (s *RelaySnapshot) ApplyFinishedKeyPins(pins []FinishedKeyPin) {

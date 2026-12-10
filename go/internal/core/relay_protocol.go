@@ -1102,6 +1102,8 @@ func RelayRequestMethodName(request RelayRequest) string {
 		return "ack_retired_login"
 	case RelayRequestRetireFinishedKeys:
 		return "retire_finished_keys"
+	case RelayRequestListPinnedFinishedKeys:
+		return "list_pinned_finished_keys"
 	case RelayRequestInstallCredentials:
 		return "install_credentials"
 	case RelayRequestSkillsState:
@@ -1171,7 +1173,7 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 		return RelayCutCheckedQuiesceProtocol
 	case RelayRequestReadRetiredLogins, RelayRequestAckRetiredLogin:
 		return RelayRetiredLoginAndContinuityProtocol
-	case RelayRequestRetireFinishedKeys:
+	case RelayRequestRetireFinishedKeys, RelayRequestListPinnedFinishedKeys:
 		return RelayRetireFinishedKeysProtocol
 	case RelayRequestAntigravityStop:
 		return RelayAntigravityStopHookProtocol
@@ -3228,8 +3230,30 @@ func (v RelayRequestAckRetiredLogin) MarshalJSON() ([]byte, error) {
 // settled these child finish reports: it holds the parent's acceptance of
 // each exact key and will not deliver it again, so the worker can release
 // the pinned delivered keys into its rolling window. The worker releases only
-// keys it currently pins (RelayOperationalState.PinnedFinishedKeys); a repeat
+// keys it currently pins; a repeat
 // changes nothing.
+type RelayRequestListPinnedFinishedKeys struct {
+	AfterKey string `json:"after_key"`
+}
+
+func (RelayRequestListPinnedFinishedKeys) isRelayRequest() {}
+func (v *RelayRequestListPinnedFinishedKeys) UnmarshalJSON(data []byte) error {
+	members, err := serdeStructMembers(data, "ListPinnedFinishedKeys")
+	if err != nil {
+		return err
+	}
+	var request RelayRequestListPinnedFinishedKeys
+	if err := serdeStructMember(members, "after_key", &request.AfterKey, true); err != nil {
+		return err
+	}
+	*v = request
+	return nil
+}
+func (v RelayRequestListPinnedFinishedKeys) MarshalJSON() ([]byte, error) {
+	type plain RelayRequestListPinnedFinishedKeys
+	return relayAdjacentJSON("method", "params", "list_pinned_finished_keys", plain(v))
+}
+
 type RelayRequestRetireFinishedKeys struct {
 	Pins []FinishedKeyPin `json:"pins"`
 }
@@ -3689,6 +3713,7 @@ var relayRequestVariants = map[string]func(json.RawMessage) (RelayRequest, error
 	"read_retired_logins":             relayRequiredVariant[RelayRequestReadRetiredLogins, RelayRequest](),
 	"ack_retired_login":               relayRequiredVariant[RelayRequestAckRetiredLogin, RelayRequest](),
 	"retire_finished_keys":            relayRequiredVariant[RelayRequestRetireFinishedKeys, RelayRequest](),
+	"list_pinned_finished_keys":       relayRequiredVariant[RelayRequestListPinnedFinishedKeys, RelayRequest](),
 	"install_credentials":             relayRequiredVariant[RelayRequestInstallCredentials, RelayRequest](),
 	"skills_state":                    relayRequiredVariant[RelayRequestSkillsState, RelayRequest](),
 	"install_skills":                  relayRequiredVariant[RelayRequestInstallSkills, RelayRequest](),
@@ -4844,6 +4869,18 @@ func (v RelayResponsePayloadRetiredLoginAcknowledged) MarshalJSON() ([]byte, err
 	return relayAdjacentJSON("type", "data", "retired_login_acknowledged", nil)
 }
 
+type RelayResponsePayloadPinnedFinishedKeys struct {
+	Pins      []FinishedKeyPin `json:"pins"`
+	NextAfter string           `json:"next_after"`
+}
+
+func (RelayResponsePayloadPinnedFinishedKeys) isRelayResponsePayload() {}
+func (v RelayResponsePayloadPinnedFinishedKeys) MarshalJSON() ([]byte, error) {
+	type plain RelayResponsePayloadPinnedFinishedKeys
+	v.Pins = relayNonNil(v.Pins)
+	return relayAdjacentJSON("type", "data", "pinned_finished_keys", plain(v))
+}
+
 type RelayResponsePayloadFinishedKeysRetired struct{}
 
 func (RelayResponsePayloadFinishedKeysRetired) isRelayResponsePayload() {}
@@ -5151,6 +5188,7 @@ var relayResponsePayloadVariants = map[string]func(json.RawMessage) (RelayRespon
 	"retired_logins":                           relayVariant[RelayResponsePayloadRetiredLogins, RelayResponsePayload](false),
 	"retired_login_acknowledged":               relayVariant[RelayResponsePayloadRetiredLoginAcknowledged, RelayResponsePayload](false),
 	"finished_keys_retired":                    relayVariant[RelayResponsePayloadFinishedKeysRetired, RelayResponsePayload](false),
+	"pinned_finished_keys":                     relayRequiredVariant[RelayResponsePayloadPinnedFinishedKeys, RelayResponsePayload](),
 	"skills_state":                             relayVariant[RelayResponsePayloadSkillsState, RelayResponsePayload](false),
 	"github_token_state":                       relayVariant[RelayResponsePayloadGithubTokenState, RelayResponsePayload](false),
 	"elicitation_resolved":                     relayVariant[RelayResponsePayloadElicitationResolved, RelayResponsePayload](false),

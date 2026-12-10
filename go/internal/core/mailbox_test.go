@@ -522,3 +522,31 @@ func TestLegacyDeliveredFinishWithoutPinRemainsUnexposed(t *testing.T) {
 		t.Fatal("legacy delivery lost")
 	}
 }
+
+func TestFinishedPinBatchEvictionKeepsAliasesAndOldestOrder(t *testing.T) {
+	snapshot := NewRelaySnapshot("pin-eviction")
+	snapshot.DeliveredMailboxEventKeys = map[string]uint64{}
+	snapshot.FinishedKeyPins = map[string]string{}
+	var keys []string
+	for i := 0; i < RelayRetryIDRetention+1500; i++ {
+		key := fmt.Sprintf("subagent-finished-%05d", i)
+		snapshot.DeliveredMailboxEventKeys[key] = uint64(i/2 + 1)
+		snapshot.FinishedKeyPins[key] = "pin-" + key
+		keys = append(keys, key)
+	}
+	alias := snapshot.FinishedKeyPins
+	snapshot.ApplyFinishedKeysRetired(keys)
+	if len(snapshot.DeliveredMailboxEventKeys) != RelayRetryIDRetention {
+		t.Fatalf("retained %d", len(snapshot.DeliveredMailboxEventKeys))
+	}
+	for i, key := range keys {
+		_, got := snapshot.DeliveredMailboxEventKeys[key]
+		_, pin := snapshot.FinishedKeyPins[key]
+		if want := i >= 1500; got != want || pin != want {
+			t.Fatalf("index %d: receipt=%v pin=%v want=%v", i, got, pin, want)
+		}
+		if alias[key] != "pin-"+key {
+			t.Fatalf("alias mutated at %s", key)
+		}
+	}
+}
