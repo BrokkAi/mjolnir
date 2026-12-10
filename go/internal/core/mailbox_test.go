@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -429,3 +430,45 @@ func mailboxTestDeliveries(prefix string, count int, members string) string {
 }
 
 func mailboxTestPtr[T any](value T) *T { return &value }
+
+// A PostToolUse hook lease claims the non-steerable partition. Journals
+// written before decision responses became Codex-steerable claimed the
+// non-parent partition, decision response included; replay accepts both,
+// and rejects a lease that claims neither partition.
+func TestMailboxHookLeaseAcceptsSteerableAndLegacyPartitions(t *testing.T) {
+	card := DecisionCard{DecisionID: "dec_lease", Headline: "Lease?", Options: []DecisionOption{{ID: "yes", Label: "Yes", Consequence: "Ok"}}}
+	decision := DecisionResponseMailboxEvent(card, DecisionResponseKindOption, "yes", "", 1)
+	parent := MailboxEvent{Key: "parent-1", Source: "parent", Wake: true, Body: MailboxEventBodyParentMessage{Text: "parent text"}}
+	peer := MailboxEvent{Key: "peer-1", Source: "session_message", Wake: true, Body: MailboxEventBodySessionMessage{
+		From: Sender{Type: SenderSession, ID: "peer-id", Title: "Peer"}, Text: "peer text",
+	}}
+	pending := []MailboxEvent{parent, decision, peer}
+	for _, tc := range []struct {
+		name     string
+		events   []MailboxEvent
+		wantLeft []MailboxEvent
+	}{
+		{"new non-steerable partition", []MailboxEvent{peer}, []MailboxEvent{parent, decision}},
+		{"legacy non-parent partition", []MailboxEvent{decision, peer}, []MailboxEvent{parent}},
+		{"all pending", slices.Clone(pending), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := RelaySnapshot{PendingMailboxEvents: slices.Clone(pending)}
+			lease := &MailboxHookLease{LeaseID: "lease-1", HookEvent: "PostToolUse", Events: slices.Clone(tc.events), ExpiresAtMs: 1}
+			if err := snapshot.ApplyMailboxHookLeaseCreated(lease); err != nil {
+				t.Fatal(err)
+			}
+			if !mailboxEventsEqual(snapshot.PendingMailboxEvents, tc.wantLeft) {
+				t.Fatalf("pending %v, want %v", snapshot.PendingMailboxEvents, tc.wantLeft)
+			}
+			if snapshot.MailboxHookLease == nil || snapshot.MailboxHookLease.LeaseID != "lease-1" {
+				t.Fatalf("lease %#v", snapshot.MailboxHookLease)
+			}
+		})
+	}
+	snapshot := RelaySnapshot{PendingMailboxEvents: slices.Clone(pending)}
+	bad := &MailboxHookLease{LeaseID: "lease-2", HookEvent: "PostToolUse", Events: []MailboxEvent{parent, peer}, ExpiresAtMs: 1}
+	if err := snapshot.ApplyMailboxHookLeaseCreated(bad); err == nil {
+		t.Fatal("a lease claiming neither partition was accepted")
+	}
+}

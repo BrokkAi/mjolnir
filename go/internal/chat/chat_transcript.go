@@ -1077,7 +1077,8 @@ func (s *ChatState) TranscriptPosition() TranscriptPosition {
 			StartSeq: entry.StartSeq,
 			Row:      anchor.Row,
 		}
-		if entry.Role == core.ChatRoleMessage {
+		if entry.Role == core.ChatRoleMessage ||
+			(entry.IncomingMessage != nil && entry.IncomingMessage.IsDecisionResponse()) {
 			if entry.MessageID == nil {
 				panic("message identity")
 			}

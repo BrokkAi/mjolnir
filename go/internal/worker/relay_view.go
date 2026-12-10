@@ -23,9 +23,9 @@ type drainGateSnapshot struct {
 	quiesced               bool
 	hasActiveLease         bool
 	acpStealsWakePending   bool
-	reserveCodexParent     bool
+	reserveCodexSteerable  bool
 	hasPendingAny          bool
-	hasPendingNonParent    bool
+	hasPendingNonSteerable bool
 	hasPostToolBatchSteer  bool
 }
 
@@ -34,16 +34,16 @@ func (r *DurableRelay) drainGateSnapshot() drainGateSnapshot {
 	if drainGateAudit && r.ClosePending() && !r.SealedByClose() {
 		panic("an accepted Close must have sealed the relay")
 	}
-	hasPendingAny, hasPendingNonParent, hasWakingUnleased := false, false, false
+	hasPendingAny, hasPendingNonSteerable, hasWakingUnleased := false, false, false
 	for _, event := range r.unleasedPendingMailboxEvents() {
 		hasPendingAny = true
-		if !event.IsParentMessage() {
-			hasPendingNonParent = true
+		if !event.IsCodexSteerable() {
+			hasPendingNonSteerable = true
 		}
 		if event.Wake {
 			hasWakingUnleased = true
 		}
-		if hasPendingNonParent && hasWakingUnleased {
+		if hasPendingNonSteerable && hasWakingUnleased {
 			break
 		}
 	}
@@ -53,9 +53,9 @@ func (r *DurableRelay) drainGateSnapshot() drainGateSnapshot {
 		quiesced:               r.isQuiesced(),
 		hasActiveLease:         r.activeHookLease != nil || r.snapshot.MailboxHookLease != nil,
 		acpStealsWakePending:   hasWakingUnleased && r.acpCanSteerMailboxWake(),
-		reserveCodexParent:     r.codexParentSteering(),
+		reserveCodexSteerable:  r.codexSteerableSteering(),
 		hasPendingAny:          hasPendingAny,
-		hasPendingNonParent:    hasPendingNonParent,
+		hasPendingNonSteerable: hasPendingNonSteerable,
 	}
 	if r.snapshot.NativeSessionID != nil {
 		gate.nativeSessionID, gate.hasNativeSessionID = *r.snapshot.NativeSessionID, true
@@ -87,8 +87,8 @@ func drainNeedsLock(gate *drainGateSnapshot, hookEvent string, conversationID *s
 		return true
 	}
 	if hookEvent == "PostToolUse" {
-		if gate.reserveCodexParent {
-			return gate.hasPendingNonParent
+		if gate.reserveCodexSteerable {
+			return gate.hasPendingNonSteerable
 		}
 		return gate.hasPendingAny
 	}

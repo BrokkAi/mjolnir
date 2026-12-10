@@ -6340,6 +6340,186 @@ func TestCodexParentMailboxKeepsPeerTextOutOfSteersAndReturnedWakes(t *testing.T
 	}
 }
 
+// A user Decision Card answer steers a busy Codex turn mid-turn like a
+// parent message: the PostToolUse hook leases only the peer event, and the
+// decision rides the steer. It is never recorded as parent work.
+func TestCodexDecisionResponseSteersBusyTurnAndSkipsHookLease(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindCodex, nil))
+	setVerdictHarness(t, relay, core.HarnessKindCodex)
+	relay.SetMailboxDeliveryMode(core.MailboxDeliveryModeToolBoundary)
+	supported := true
+	relay.SetSteeringSupported(&supported)
+	relay.SetAutomaticSteering(true)
+	relay.setAcpReady(true)
+	queuePrompt(t, relay, "initial-prompt", "work")
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+
+	card := core.DecisionCard{DecisionID: "dec_steer", Headline: "Ship it?", Options: []core.DecisionOption{{ID: "ship", Label: "Ship now", Consequence: "Deploys today"}}}
+	decision := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindOption, "ship", "note", 1)
+	if !decision.IsDecisionResponse() || decision.IsParentMessage() || !decision.IsCodexSteerable() {
+		t.Fatalf("decision classification: response=%v parent=%v steerable=%v",
+			decision.IsDecisionResponse(), decision.IsParentMessage(), decision.IsCodexSteerable())
+	}
+	if _, _, ok := decision.HandbackAssignment(); ok {
+		t.Fatal("a decision response took a handback assignment")
+	}
+	peer := mailboxFixtureEvent("concurrent-peer", true)
+	peer.Body = core.MailboxEventBodySessionMessage{
+		From: core.Sender{Type: core.SenderSession, ID: "peer-id", Title: "Peer"},
+		Text: "untrusted peer text",
+	}
+	submitRelay(relay, "deliver-decision-steer", core.RelayCommandDeliverMailboxEvent{Event: decision})
+	submitRelay(relay, "deliver-peer-steer", core.RelayCommandDeliverMailboxEvent{Event: peer})
+
+	payload := rtMust(relay.DrainMailbox("PostToolUse", nil))
+	drained, ok := payload.(core.RelayResponsePayloadMailboxDrained)
+	if !ok {
+		t.Fatalf("expected PostToolUse response: %#v", payload)
+	}
+	keys := make([]string, 0, len(drained.Contexts))
+	for _, context := range drained.Contexts {
+		keys = append(keys, context.Key)
+	}
+	rtEqual(t, keys, []string{peer.Key})
+	if drained.LeaseID == nil {
+		t.Fatal("expected a lease for the peer event")
+	}
+	acknowledgeMailboxForTest(t, relay, "hook-ack", *drained.LeaseID)
+
+	claims := rtMust(relay.ClaimPendingCommands(true))
+	if len(claims) != 1 {
+		t.Fatalf("expected the exclusive decision steer: %#v", claims)
+	}
+	steer := claims[0]
+	if steer.SteeringPrompt == nil {
+		t.Fatalf("the decision carries no steer prompt: %#v", steer)
+	}
+	wantPrompt, _ := core.RelayCommandPromptBlocks(core.RelayCommandMailboxWake{Events: []core.MailboxEvent{decision}})
+	rtEqual(t, steer.SteeringPrompt.Prompt, wantPrompt)
+	if len(relay.snapshot.DelegatedParentInstructions) != 0 {
+		t.Fatalf("decision recorded as a parent instruction: %#v", relay.snapshot.DelegatedParentInstructions)
+	}
+	rtMust(relay.RecordCommandCompleted(steer.CommandID,
+		core.RelayCommandOutcomeSteered{QueuedCommandID: steer.SteeringPrompt.QueuedCommandID}))
+	if len(relay.snapshot.DelegatedParentInstructions) != 0 {
+		t.Fatalf("decision recorded as parent work after steering: %#v", relay.snapshot.DelegatedParentInstructions)
+	}
+	if relay.snapshot.HandbackChecks.AssignmentID != nil {
+		t.Fatalf("decision took handback assignment %q", *relay.snapshot.HandbackChecks.AssignmentID)
+	}
+	rtMust(relay.RecordCommandCompleted("initial-prompt", core.RelayCommandOutcomePrompt{StopReason: "EndTurn"}))
+}
+
+// A PostToolUse lease journaled before decision responses became
+// Codex-steerable claimed the decision with the non-parent partition.
+// Replaying it under the steerable partition rule still applies cleanly.
+func TestMailboxLegacyDecisionLeaseReplays(t *testing.T) {
+	temp := t.TempDir()
+	parent := mailboxFixtureEvent("verified-parent", true)
+	card := core.DecisionCard{DecisionID: "dec_legacy", Headline: "Ship it?", Options: []core.DecisionOption{{ID: "ship", Label: "Ship now", Consequence: "Deploys today"}}}
+	decision := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindOption, "ship", "", 1)
+	peer := mailboxFixtureEvent("concurrent-peer", true)
+	peer.Body = core.MailboxEventBodySessionMessage{
+		From: core.Sender{Type: core.SenderSession, ID: "peer-id", Title: "Peer"},
+		Text: "untrusted peer text",
+	}
+	{
+		relay := rtMust(DurableRelayOpen(temp, session, "test"))
+		submitRelay(relay, "deliver-legacy-parent", core.RelayCommandDeliverMailboxEvent{Event: parent})
+		submitRelay(relay, "deliver-legacy-decision", core.RelayCommandDeliverMailboxEvent{Event: decision})
+		submitRelay(relay, "deliver-legacy-peer", core.RelayCommandDeliverMailboxEvent{Event: peer})
+		rtMust(relay.appendRelayEvent(nil, core.RelayObservationMailboxHookLeaseCreated{
+			Lease: core.MailboxHookLease{
+				LeaseID:     "legacy-decision-lease",
+				Events:      []core.MailboxEvent{decision, peer},
+				HookEvent:   "PostToolUse",
+				ExpiresAtMs: math.MaxInt64,
+			},
+		}))
+		rtEqual(t, relay.snapshot.PendingMailboxEvents, []core.MailboxEvent{parent})
+		relay.Shutdown()
+	}
+	// Replay applies the legacy lease cleanly; startup then returns the
+	// unacknowledged lease to pending for redelivery, ahead of the event
+	// it never claimed.
+	replayed := rtMust(DurableRelayOpen(temp, session, "test"))
+	rtEqual(t, replayed.snapshot.PendingMailboxEvents, []core.MailboxEvent{decision, peer, parent})
+	if replayed.snapshot.MailboxHookLease != nil {
+		t.Fatalf("replayed lease %#v, want it returned at startup", replayed.snapshot.MailboxHookLease)
+	}
+}
+
+// Projection keeps FromParent false for a decision response (and true for
+// a parent message): steering eligibility never rewrites parent identity,
+// and the delivered row is not a user prompt or turn start.
+func TestDecisionResponseProjectionKeepsFromParentFalse(t *testing.T) {
+	session := core.MaterializedSessionEmpty("decision-from-parent")
+	accepted := map[string]bool{}
+	apply := func(observation core.RelayObservation) {
+		t.Helper()
+		event := core.RelayEvent{
+			Format:         core.RelayEventFormatV1,
+			Ordinal:        session.AppliedEventOrdinal + 1,
+			PreviousDigest: session.AppliedEventDigest,
+			Observation:    observation,
+		}
+		event.RecordedAtMs = int64(event.Ordinal) * 100
+		digest, err := core.RelayEventDigest(&event)
+		rtNoErr(err)
+		event.Digest = digest
+		projected, err := transcript.ProjectRelayEvent(&session, &event)
+		rtNoErr(err)
+		for _, delivery := range projected.Mutation.MailboxDeliveries {
+			if acc, ok := delivery.(core.MaterializedMailboxDeliveryEventAccepted); ok {
+				accepted[acc.EventKey] = acc.FromParent
+			}
+		}
+		rtNoErr(transcript.ApplyCommittedProjectionEvent(&session, &event, projected.Mutation))
+	}
+	card := core.DecisionCard{DecisionID: "dec_proj", Headline: "Ship it?", Options: []core.DecisionOption{{ID: "ship", Label: "Ship now", Consequence: "Deploys today"}}}
+	decision := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindOption, "ship", "", 1)
+	parent := mailboxFixtureEvent("verified-parent", true)
+	for _, wake := range []struct {
+		commandID string
+		event     core.MailboxEvent
+	}{
+		{"mailbox-wake-decision", decision},
+		{"mailbox-wake-parent", parent},
+	} {
+		apply(core.RelayObservationCommandQueued{
+			CommandID:   wake.commandID,
+			Command:     core.RelayCommandMailboxWake{Events: []core.MailboxEvent{wake.event}},
+			CreatedAtMs: 100,
+		})
+		apply(core.RelayObservationCommandStarted{CommandID: wake.commandID, StartedAtMs: 200})
+	}
+	fromParent := accepted
+	if fromParent[decision.Key] {
+		t.Fatal("a decision response projected FromParent=true")
+	}
+	if !fromParent[parent.Key] {
+		t.Fatal("a parent message no longer projects FromParent=true")
+	}
+	found := false
+	for _, item := range session.Transcript {
+		if item.StableID != core.MessageItemID(decision.Key) {
+			continue
+		}
+		found = true
+		message, ok := item.Body.(core.TranscriptBodyMessage)
+		if !ok || message.Event == nil || !message.Event.IsDecisionResponse() || message.Event.IsParentMessage() {
+			t.Fatalf("decision row body %#v", item.Body)
+		}
+		if item.IsUserPrompt() || item.IsTurnStart() {
+			t.Fatal("a decision row became a user prompt or turn start")
+		}
+	}
+	if !found {
+		t.Fatal("no decision transcript row projected")
+	}
+}
+
 func TestGuardianParentUpgradeSeedsPrunedDeliveriesBeforeReplayingTheSuffix(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(DurableRelayOpen(temp, session, "old"))

@@ -394,6 +394,201 @@ func DecisionResponseMailboxEvent(c DecisionCard, kind DecisionResponseKind, opt
 	return MailboxEvent{Key: "decision-response:" + c.DecisionID, Source: "decision", Wake: true, CreatedAtMs: uint64(max(resolvedAtMs, 0)), Body: MailboxEventBodySessionMessage{From: Sender{Type: SenderUser}, Text: FormatDecisionResponseMailboxText(c, kind, optionID, note)}}
 }
 
+// IsDecisionResponse reports whether this event is a user's answer to a
+// Decision Card, carried as trusted user mailbox mail. It is deliberately
+// not a parent message: the parent identity stays with
+// MailboxEventBodyParentMessage so handback and FromParent never claim a
+// decision response as parent work.
+func (e *MailboxEvent) IsDecisionResponse() bool {
+	if e == nil || e.Source != "decision" {
+		return false
+	}
+	body, ok := e.Body.(MailboxEventBodySessionMessage)
+	return ok && body.From.Type == SenderUser
+}
+
+// DecisionResponseSummary is the readable content of a decision-response
+// mailbox event, recovered from its formatted text. The agent still
+// receives the full formatted text; this is only the transcript's view.
+type DecisionResponseSummary struct {
+	DecisionID  string
+	Headline    string
+	Kind        DecisionResponseKind
+	OptionID    string
+	OptionLabel string
+	Consequence string
+	Note        string
+}
+
+const decisionResponseDismissInstruction = "dismissed by the user without selecting an option. Proceed on your own judgment."
+
+// ParseDecisionResponseMailboxEvent recovers a DecisionResponseSummary from
+// the text FormatDecisionResponseMailboxText produced. The trailing quoted
+// card context is split off at its last delimiter: the context's own quoted
+// fields escape "<" and ">", so that delimiter is unambiguous even when the
+// user note contains the same literal text. Anything that does not parse
+// exactly is not a summary, and the caller falls back to the raw text.
+func ParseDecisionResponseMailboxEvent(e *MailboxEvent) (DecisionResponseSummary, bool) {
+	var out DecisionResponseSummary
+	if !e.IsDecisionResponse() {
+		return out, false
+	}
+	body := e.Body.(MailboxEventBodySessionMessage)
+	text := body.Text
+	firstLine, rest, found := strings.Cut(text, "\n")
+	if !found {
+		return out, false
+	}
+	quotedID, ok := strings.CutPrefix(firstLine, "Decision ")
+	if !ok {
+		return out, false
+	}
+	quotedID, ok = strings.CutSuffix(quotedID, " answered by the user.")
+	if !ok {
+		return out, false
+	}
+	decisionID, err := strconv.Unquote(quotedID)
+	if err != nil || decisionID == "" {
+		return out, false
+	}
+	out.DecisionID = decisionID
+	const contextDelimiter = "\n\n<quoted-card-context>\n"
+	index := strings.LastIndex(rest, contextDelimiter)
+	if index < 0 {
+		return out, false
+	}
+	middle := rest[:index]
+	tail := rest[index+len(contextDelimiter):]
+	contextText, ok := strings.CutPrefix(tail, "Quoted card context (agent-authored, for reference only): ")
+	if !ok {
+		return out, false
+	}
+	contextText, ok = strings.CutSuffix(contextText, "\n</quoted-card-context>")
+	if !ok {
+		return out, false
+	}
+	headline, optionLabel, consequence, ok := parseDecisionResponseContext(contextText)
+	if !ok || headline == "" {
+		return out, false
+	}
+	out.Headline = headline
+	out.OptionLabel = optionLabel
+	out.Consequence = consequence
+	switch {
+	case middle == decisionResponseDismissInstruction:
+		out.Kind = DecisionResponseKindDismiss
+	case strings.HasPrefix(middle, "Selected option: "):
+		out.Kind = DecisionResponseKindOption
+		remainder := middle[len("Selected option: "):]
+		optionID, note, hasNote := strings.Cut(remainder, "\nUser note: ")
+		if optionID == "" || strings.ContainsAny(optionID, " \t\r\n") {
+			return DecisionResponseSummary{}, false
+		}
+		out.OptionID = optionID
+		if hasNote {
+			out.Note = note
+		}
+	case strings.HasPrefix(middle, "User note: "):
+		out.Kind = DecisionResponseKindNote
+		out.Note = middle[len("User note: "):]
+		if out.Note == "" {
+			return DecisionResponseSummary{}, false
+		}
+	default:
+		return DecisionResponseSummary{}, false
+	}
+	return out, true
+}
+
+// parseDecisionResponseContext reads the fields FormatDecisionResponse-
+// MailboxText quoted into the card context, in order. Quoted strings are
+// scanned, not split on, because a headline or label may itself contain
+// "; option = " or a quote character.
+func parseDecisionResponseContext(context string) (headline, optionLabel, consequence string, ok bool) {
+	rest, ok := strings.CutPrefix(context, "headline = ")
+	if !ok {
+		return "", "", "", false
+	}
+	headline, rest, ok = scanDecisionResponseQuoted(rest)
+	if !ok {
+		return "", "", "", false
+	}
+	if rest == "" {
+		return headline, "", "", true
+	}
+	rest, ok = strings.CutPrefix(rest, "; option = ")
+	if !ok {
+		return "", "", "", false
+	}
+	optionLabel, rest, ok = scanDecisionResponseQuoted(rest)
+	if !ok {
+		return "", "", "", false
+	}
+	rest, ok = strings.CutPrefix(rest, "; consequence = ")
+	if !ok {
+		return "", "", "", false
+	}
+	consequence, rest, ok = scanDecisionResponseQuoted(rest)
+	if !ok || rest != "" {
+		return "", "", "", false
+	}
+	return headline, optionLabel, consequence, true
+}
+
+// scanDecisionResponseQuoted reads one Go-quoted string at the start of s
+// and returns it unquoted with the remainder.
+func scanDecisionResponseQuoted(s string) (string, string, bool) {
+	if s == "" || s[0] != '"' {
+		return "", "", false
+	}
+	for i := 1; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '"':
+			value, err := strconv.Unquote(s[:i+1])
+			if err != nil {
+				return "", "", false
+			}
+			return value, s[i+1:], true
+		case '\n':
+			return "", "", false
+		}
+	}
+	return "", "", false
+}
+
+// FormatDecisionResponseTranscriptText is the readable transcript receipt
+// for a decision response: the card's headline, what the user chose, and
+// their note, without the agent-facing quoted card context. An event that
+// does not parse (a malformed or legacy text) keeps its raw message text,
+// so a receipt is never dropped.
+func FormatDecisionResponseTranscriptText(e *MailboxEvent) string {
+	if summary, ok := ParseDecisionResponseMailboxEvent(e); ok {
+		switch summary.Kind {
+		case DecisionResponseKindOption:
+			label := summary.OptionLabel
+			if label == "" {
+				label = summary.OptionID
+			}
+			text := "Decision: " + summary.Headline + "\nSelected: " + label
+			if summary.Note != "" {
+				text += "\n\n" + summary.Note
+			}
+			return text
+		case DecisionResponseKindNote:
+			return "Decision: " + summary.Headline + "\n" + summary.Note
+		case DecisionResponseKindDismiss:
+			return "Decision: " + summary.Headline + "\nDismissed"
+		}
+	}
+	if e == nil {
+		return ""
+	}
+	text, _ := e.MessageText()
+	return text
+}
+
 // ValidateDecisionResponseBudget refuses a response the worker could not
 // accept: the command that delivers it, the wake that follows, and the
 // pending mailbox they join must each fit their relay budget. A card must not

@@ -2420,6 +2420,53 @@ func debugString(text string) string {
 	return quoted.String()
 }
 
+// A decision response renders expanded in Rich mode under its own label:
+// the headline, the chosen option and the note, with no disclosure arrow
+// and no quoted card context. An ordinary incoming message still renders
+// as a collapsed disclosure.
+func TestDecisionResponseRendersExpandedInRich(t *testing.T) {
+	card := core.DecisionCard{
+		DecisionID: "dec_ship",
+		Headline:   "Ship it?",
+		Options:    []core.DecisionOption{{ID: "ship", Label: "Ship now", Consequence: "Deploys today"}},
+	}
+	event := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindOption, "ship", "note text", 900)
+	entry := core.ChatEntryDecisionResponse(2, &event)
+	if label := entryVisual(&entry).label; label != "You · Decision" {
+		t.Fatalf("visual label %q", label)
+	}
+	if _, _, disclosure := renderDisclosureEntry(&entry, 80, map[TranscriptDisclosureId]struct{}{}); disclosure {
+		t.Fatal("a decision response rendered as a collapsed disclosure")
+	}
+	lines := lineText(renderTranscriptEntry(&entry, 80, client.TranscriptRenderModeRich))
+	joined := strings.Join(lines, "\n")
+	for _, want := range []string{"You · Decision", "Decision: Ship it?", "Selected: Ship now", "note text"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("rendered lines %q missing %q", joined, want)
+		}
+	}
+	for _, unwanted := range []string{"▸", "<quoted-card-context>", "Quoted card context"} {
+		if strings.Contains(joined, unwanted) {
+			t.Fatalf("rendered lines %q contain %q", joined, unwanted)
+		}
+	}
+	if !entry.IsUserAuthored() {
+		t.Fatal("a decision response is not user-authored")
+	}
+
+	peer := core.MailboxEvent{
+		Key: "peer-1", Source: "session_message", Wake: true, CreatedAtMs: 950,
+		Body: core.MailboxEventBodySessionMessage{
+			From: core.Sender{Type: core.SenderSession, ID: "peer-id", Title: "Peer"},
+			Text: "peer text",
+		},
+	}
+	peerEntry := core.ChatEntryReceivedMessage(3, &peer)
+	if _, _, disclosure := renderDisclosureEntry(&peerEntry, 80, map[TranscriptDisclosureId]struct{}{}); !disclosure {
+		t.Fatal("an ordinary incoming message stopped being a disclosure")
+	}
+}
+
 // debugChatAction is Rust's Debug of the ChatAction values these tests see.
 func debugChatAction(action ChatAction) string {
 	switch action := action.(type) {
