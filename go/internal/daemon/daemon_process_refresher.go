@@ -224,6 +224,7 @@ func spawnManagerTargetRefresher(targetsArg *async.WatchSender[[]sessiontypes.Re
 				}
 				auth = refreshedCache
 				authProfiles = &profiles
+				state.mailboxWake.wakeUnchecked()
 			}
 			closing := withOwner(state, func(owner *runtimeStateOwner) closingSnapshot {
 				return owner.closingSessions()

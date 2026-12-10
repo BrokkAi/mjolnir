@@ -473,17 +473,30 @@ linter is wrong about a line, mark it `//nolint:<linter> // <why>`. Prefer clear
 
 ## Interface text
 
-Text the terminal shows a person is translated (`go/internal/l10n`; plan in
-`.agents/plans/interface-languages.md`). In a package that has been converted,
-write new interface text as `l10n.T("…")`, `l10n.F("… %s …", value)` or
-`l10n.Count(n, "%d file", "%d files", n)`, or as an `l10n.Text` field of a
-table, and translate it into every catalog in the same commit: run
-`go -C go/scripts/l10ncheck run . -update ../..`, then fill in the empty
-entries of `go/internal/l10n/catalogs/*.json` following
-`.agents/docs/translation-glossary.md`. Write a sentence as one format string,
-never as fragments joined in code, and measure a label's width instead of
-assuming the English one. Text for the agent (prompts, tool descriptions),
-logs, and anything a person types or a file stores stay English.
+Text a person reads in the terminal, the web viewer, the desktop app and the
+docs is translated (plan: `.agents/plans/interface-languages.md`; terms:
+`.agents/docs/translation-glossary.md`).
+
+In Go, write interface text as `l10n.T("…")`, `l10n.F("… %s …", value)`,
+`l10n.Count(n, "%d file", "%d files", n)`, or an `l10n.Text` field of a table
+translated where it is drawn (`label.T()`). When one English word needs two
+translations, give it a context: `l10n.Tc("file list", "None")`. Code that
+the daemon runs to draw for a client (the web settings page) takes an
+`l10n.Localizer` for that client's language instead of the package functions,
+which use this process's language.
+
+Translate new text into every catalog in the same commit: run
+`go -C go/scripts/l10ncheck run . -update ../..`, then fill in the empty entries of
+the catalogs following the glossary. CI fails while any entry is empty.
+Write a sentence as one format string, never as fragments joined in code,
+and measure a label's width instead of assuming the English one. Text for the
+agent (prompts, tool descriptions), logs, and anything a person types or a
+file stores stay English.
+
+Catalogs merge entry by entry once a clone defines the driver that
+`.gitattributes` names; define it before merging:
+
+    git config merge.l10n-catalog.driver "python3 go/scripts/l10ncheck/merge.py %O %A %B"
 
 ## Testing Guidelines
 

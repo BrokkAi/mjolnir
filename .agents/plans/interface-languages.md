@@ -13,7 +13,8 @@ The first milestone is visible on its own: set `language = "fr"` in `config.toml
 - [x] (2026-12-10) Surveyed where user-visible text lives and how it is composed (see Context and Orientation).
 - [x] (2026-12-10) Chose the mechanism (see Decision Log).
 - [x] (2026-12-10) Milestone 1: catalog package (`go/internal/l10n`), checker (`go/scripts/l10ncheck`, run in `go.yml`), `language` setting on Settings → Interface, activation in the dashboard, and the command registry and palette (279 messages) in French, Spanish and Brazilian Portuguese. Verified in a real `mj` in an isolated instance with `language = "fr"`.
-- [ ] Before Milestone 2 fans out: add message context (see Surprises & Discoveries), so the same English word can have two translations.
+- [x] (2026-12-10) Before Milestone 2 fans out: message contexts (`l10n.Tc`), per-language translators for daemon-drawn text (`l10n.Localizer`), the catalog merge driver (`go/scripts/l10ncheck/merge.py`), everyday words in the glossary, and the daemon pinned to English.
+- [ ] Milestone 8: the documentation site in French, Spanish and Brazilian Portuguese.
 - [ ] Milestone 2: the rest of the dashboard and conversation view (`go/internal/tui`, `go/internal/chat`) and the settings descriptors and formatters in `go/internal/client`.
 - [ ] Milestone 3: labels in `go/internal/core` and `go/internal/wiretypes` that the terminal renders, plus counts, durations, relative times and dates.
 - [ ] Milestone 4: the `mj` command line (help text and runtime messages).
@@ -73,6 +74,30 @@ The first milestone is visible on its own: set `language = "fr"` in `config.toml
 
 - Decision: text addressed to the AI agent stays English: the prompt assets in `go/internal/core/assets`, MCP tool descriptions, review prompts and mailbox wrappers. Command names, flags, slash-command names, configuration keys and key names (`Enter`, `Esc`) also stay as they are.
   Rationale: those are instructions to a model or identifiers people type, not interface copy. The agent already answers in the language the person writes in.
+  Date/Author: 2026-12-10, Claude.
+
+- Decision: a message that needs two translations takes a context (`l10n.Tc(context, message)`, `l10n.Fc`); the catalog files list such messages under `"contexts"`, by context and then message, and the lookup key is the context and message joined by `\x04` as gettext does.
+  Rationale: one English word in two grammatical roles ("None" for a policy and for a list) needs two translations; a context keeps the English source unchanged and the files readable for a person checking a translation.
+  Date/Author: 2026-12-10, Claude.
+
+- Decision: text the daemon draws for a client takes an `l10n.Localizer` for that client's language (`l10n.For(language)`); the package functions use the process's own language, and the daemon pins its own to English at startup (`RunDaemonProcess`).
+  Rationale: the daemon serves terminals and browsers in different languages at once, and a process-wide language changed per request would let one request's language leak into another's text. The web settings pages are the first such text: the browser sends its language with each settings request.
+  Date/Author: 2026-12-10, Claude.
+
+- Decision: catalogs merge entry by entry through a Git merge driver (`go/scripts/l10ncheck/merge.py`, named in `.gitattributes`, defined per clone with `git config`). Two different translations of one message keep ours and mark the file conflicted.
+  Rationale: several workers add messages at once, and sorted neighbours conflict as text though not as catalogs. Without the driver configured Git merges as text, which still works, only with more conflicts.
+  Date/Author: 2026-12-10, Claude.
+
+- Decision: the web viewer and desktop app have their own catalogs in the same format (`web/src/l10n/catalogs`), their own checker (`web/scripts/l10ncheck.mjs`, TypeScript compiler API), and functions `t`, `tf`, `tn`, `tc`. The snapshot carries the configured `language`; the browser resolves `auto` from `navigator.languages` against the languages that are complete, keeps the last resolved language in local storage to draw the first frame in it, and redraws the whole tree when the language changes.
+  Rationale: the Go checker cannot read TypeScript and the node one cannot read Go, so each side owns its source list; the shared format, glossary and merge driver keep them consistent. One configuration owner (`language` in `config.toml`) decides for every surface.
+  Date/Author: 2026-12-10, Claude.
+
+- Decision: the docs site uses Starlight's own locales (`fr`, `es`, `pt-br`, English at the root so no English URL changes). Each translated page records the hash of the English page it was translated from; a page whose English has changed since shows a banner saying the translation may be out of date, and `docs/scripts/translations.mjs` lists missing and stale pages. A stale page does not fail CI.
+  Rationale: the docs are about 105,000 English words and change often. Blocking every English edit on three translations would stall other contributors; a stale page that says so and links the English is not misleading. Interface text is held to completeness instead because each change is small and an untranslated label is visible on every screen.
+  Date/Author: 2026-12-10, Claude.
+
+- Decision: the daemon's own sentences are worded per client from the client's `Accept-Language` header, not by changing what the API sends.
+  Rationale: the response and feed shapes stay the same, an older client keeps reading English with no compatibility path, and the daemon already has per-client translators for the web settings pages. Only text stored for later needs a new stored form. An earlier draft of this plan proposed sending each message and its values over the wire for the client to word; that would have changed every response shape for no gain.
   Date/Author: 2026-12-10, Claude.
 
 - Decision: Portuguese ships as Brazilian Portuguese (`pt-BR`) first.
@@ -145,7 +170,11 @@ The browser needs the same catalogs shape in TypeScript and its own language cho
 
 ### Milestone 6: text the daemon writes
 
-Refusals, notices and setup checks reach clients as finished English, and some is stored. The likely design is for the wire and the store to carry the message and its arguments so each client renders its own language, with the English sentence kept for older clients. This changes the API and stored formats, so it needs its own design, recorded here, before work starts.
+Refusals, errors and notices reach clients as finished English sentences. The response shapes stay as they are: each client states its language on every request and on its feed connection with the standard `Accept-Language` header (a browser sends one already; the web viewer and the terminal set it to the language they resolved), and the daemon words the sentence with `l10n.For(that language)` instead of English. A client that sends no header, such as an older one, reads English as today. Request errors and refusals know their client when they are written. A notice the daemon broadcasts today is one English string sent to every connection, so it must instead keep its message and values until it is delivered and be worded for each connection. Text the daemon stores and shows later (transcript system lines such as "Context cleared", recorded notices, queued session notices, a session's last error) needs its message and values stored instead of the sentence, a stored-format change with its own migration; rows written before it keep the English they were written in.
+
+### Milestone 8: the documentation site
+
+Configure Starlight's locales in `docs/astro.config.mjs` (labels and sidebar translations), translate the site's own components (`docs/src/components`), add the staleness record and banner, and translate every page of `docs/src/content/docs` and the pages `docs/scripts/sync-podman.mjs` generates into `docs/src/content/docs/{fr,es,pt-br}/`. Internal links in a translated page point at the same language. `npm --prefix docs run build` must pass with the link checker.
 
 ### Milestone 7: detection on, more languages
 

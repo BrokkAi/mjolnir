@@ -29,6 +29,201 @@ const deliveryTimeout time.Duration = 15 * time.Second
 
 const workerSweep time.Duration = 5 * time.Second
 
+// mailboxReconcileWake coalesces durable and memory-owned report inputs.
+// Its mutex is a leaf: no other lock is taken and no callback runs under it.
+type mailboxReconcileWake struct {
+	mu                   sync.Mutex
+	ch                   chan struct{}
+	questions, unchecked bool
+	parents              map[string]struct{}
+	startupAt            time.Time
+	retryQuestionsAt     time.Time
+	retryUncheckedAt     time.Time
+	retryParents         map[string]time.Time
+}
+
+func normalizeDeadline(at time.Time) time.Time {
+	if at.IsZero() {
+		return time.Unix(0, 1)
+	}
+	return at
+}
+
+func earlierDeadline(current, candidate time.Time) time.Time {
+	if candidate.IsZero() {
+		return current
+	}
+	if current.IsZero() || candidate.Before(current) {
+		return candidate
+	}
+	return current
+}
+
+func (w *mailboxReconcileWake) nextDeadlineLocked() (time.Time, bool) {
+	earliest := earlierDeadline(earlierDeadline(w.startupAt, w.retryQuestionsAt), w.retryUncheckedAt)
+	for _, at := range w.retryParents {
+		earliest = earlierDeadline(earliest, at)
+	}
+	return earliest, !earliest.IsZero()
+}
+
+func (w *mailboxReconcileWake) channelLocked() chan struct{} {
+	if w.ch == nil {
+		w.ch = make(chan struct{}, 1)
+	}
+	return w.ch
+}
+func (w *mailboxReconcileWake) notifyChannel() <-chan struct{} {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.channelLocked()
+}
+func (w *mailboxReconcileWake) signalLocked() {
+	select {
+	case w.channelLocked() <- struct{}{}:
+	default:
+	}
+}
+func (w *mailboxReconcileWake) wakeQuestions() {
+	w.mu.Lock()
+	w.questions = true
+	w.signalLocked()
+	w.mu.Unlock()
+}
+func (w *mailboxReconcileWake) wakeUnchecked() {
+	w.mu.Lock()
+	w.unchecked = true
+	w.signalLocked()
+	w.mu.Unlock()
+}
+func (w *mailboxReconcileWake) wakeParents(ids ...string) {
+	if len(ids) == 0 {
+		return
+	}
+	w.mu.Lock()
+	if w.parents == nil {
+		w.parents = make(map[string]struct{})
+	}
+	for _, id := range ids {
+		if id != "" {
+			w.parents[id] = struct{}{}
+		}
+	}
+	w.signalLocked()
+	w.mu.Unlock()
+}
+func (w *mailboxReconcileWake) scheduleRetryAt(at time.Time, questions, unchecked bool, parents ...string) {
+	at = normalizeDeadline(at)
+	w.mu.Lock()
+	prev, hadPrev := w.nextDeadlineLocked()
+	if questions {
+		w.retryQuestionsAt = earlierDeadline(w.retryQuestionsAt, at)
+	}
+	if unchecked {
+		w.retryUncheckedAt = earlierDeadline(w.retryUncheckedAt, at)
+	}
+	for _, id := range parents {
+		if id == "" {
+			continue
+		}
+		if w.retryParents == nil {
+			w.retryParents = make(map[string]time.Time)
+		}
+		w.retryParents[id] = earlierDeadline(w.retryParents[id], at)
+	}
+	if next, hasNext := w.nextDeadlineLocked(); hasNext && (!hadPrev || next.Before(prev)) {
+		w.signalLocked()
+	}
+	w.mu.Unlock()
+}
+func (w *mailboxReconcileWake) scheduleRetry(after time.Duration, questions, unchecked bool, parents ...string) {
+	w.scheduleRetryAt(time.Now().Add(after), questions, unchecked, parents...)
+}
+func (w *mailboxReconcileWake) scheduleStartupRetry(after time.Duration) {
+	at := normalizeDeadline(time.Now().Add(after))
+	w.mu.Lock()
+	prev, hadPrev := w.nextDeadlineLocked()
+	w.startupAt = earlierDeadline(w.startupAt, at)
+	if next, hasNext := w.nextDeadlineLocked(); hasNext && (!hadPrev || next.Before(prev)) {
+		w.signalLocked()
+	}
+	w.mu.Unlock()
+}
+func (w *mailboxReconcileWake) nextDeadline() (time.Time, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.nextDeadlineLocked()
+}
+func (w *mailboxReconcileWake) drain(now time.Time) (bool, bool, []string, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	startup := !w.startupAt.IsZero() && !now.Before(w.startupAt)
+	if startup {
+		w.startupAt = time.Time{}
+	}
+	if !w.retryQuestionsAt.IsZero() && !now.Before(w.retryQuestionsAt) {
+		w.questions = true
+	}
+	if w.questions {
+		w.retryQuestionsAt = time.Time{}
+	}
+	if !w.retryUncheckedAt.IsZero() && !now.Before(w.retryUncheckedAt) {
+		w.unchecked = true
+	}
+	if w.unchecked {
+		w.retryUncheckedAt = time.Time{}
+	}
+	for id, at := range w.retryParents {
+		if !now.Before(at) {
+			if w.parents == nil {
+				w.parents = make(map[string]struct{})
+			}
+			w.parents[id] = struct{}{}
+			delete(w.retryParents, id)
+		}
+	}
+	for id := range w.parents {
+		delete(w.retryParents, id)
+	}
+	if len(w.retryParents) == 0 {
+		w.retryParents = nil
+	}
+	questions, unchecked := w.questions, w.unchecked
+	parents := make([]string, 0, len(w.parents))
+	for id := range w.parents {
+		parents = append(parents, id)
+	}
+	w.questions, w.unchecked, w.parents = false, false, nil
+	return questions, unchecked, parents, startup
+}
+
+func (r *RuntimeState) wakeMailboxSessionLocked(owner *runtimeStateOwner, id string) {
+	var result []string
+	if _, ok := owner.indexes.reportParents.Get(id); ok {
+		result = append(result, id)
+	}
+	if relation := owner.controller().State.Subagents.GetShared(id); relation != nil {
+		result = append(result, relation.ParentSessionID)
+	}
+	r.mailboxWake.wakeParents(result...)
+}
+
+func (r *RuntimeState) wakeMailboxChildParent(id string) {
+	if r == nil || r.ownerField == nil {
+		return
+	}
+	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+		r.wakeMailboxSessionLocked(owner, id)
+		return struct{}{}
+	})
+}
+
+func (r *RuntimeState) ScheduleMailboxRecheck(at time.Time, parent string) {
+	if r != nil {
+		r.mailboxWake.scheduleRetryAt(at, false, false, parent)
+	}
+}
+
 // What delivery asks of the daemon besides the session manager: a session's
 // durable record, and a parked child started again. Rust passes the whole
 // `ExportRuntime`; the two methods are all the delivery reads, so a test
@@ -116,13 +311,22 @@ func noteSettled(sessionID string, eventKey string, createdAtMs uint64, outcome 
 	)
 }
 
-// Drop notices for sessions with nothing left pending, such as after a
-// `/clear` discarded their events or the session was destroyed.
-func retainWaitingNotices(pendingSessions []string) {
+// Drop notices for sessions queried in this pass that have nothing left
+// pending, such as after a `/clear` discarded their events or destruction.
+// When queriedTargets is nil, all waiting notices outside pending are dropped.
+func retainWaitingNotices(queriedTargets []string, pending map[string][]store.MailboxOutboxEntry) {
 	notices := waitingNotices().Lock()
 	defer waitingNotices().Unlock()
-	for sessionID := range *notices {
-		if !slices.Contains(pendingSessions, sessionID) {
+	if queriedTargets == nil {
+		for sessionID := range *notices {
+			if _, ok := pending[sessionID]; !ok {
+				delete(*notices, sessionID)
+			}
+		}
+		return
+	}
+	for _, sessionID := range queriedTargets {
+		if _, ok := pending[sessionID]; !ok {
 			delete(*notices, sessionID)
 		}
 	}
@@ -155,46 +359,169 @@ func (s *sweepInterval) fired() {
 // attach. This service holds no upgrade admission: every accepted command has
 // a stable id and stays pending until the worker acknowledges it.
 func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessionruntime.SessionManagerControl, stop context.Context) error {
-	sweep := newSweepInterval(workerSweep)
 	retries := map[string]core.RecipientDelivery{}
+	sweep := newSweepInterval(workerSweep)
+	_ = store.DrainChangedMailboxTargets()
+	_, _ = store.DrainMailboxDeliveryWake()
+	_ = store.DrainSubagentQuestionsChanged()
+	startup := func() {
+		err := reconcileDurableState(ctx, state, stop)
+		if err != nil && ctx.Err() == nil && stop.Err() == nil {
+			slog.Warn("mailbox startup reconciliation failed; retrying", "error", errorChainText(err))
+			state.mailboxWake.scheduleStartupRetry(workerSweep)
+		}
+	}
+	startup()
+	lastProcessErr := processPending(ctx, state, sessions, stop, retries, nil, true)
+	if lastProcessErr != nil {
+		slog.Warn("mailbox outbox sweep failed; pending rows remain durable", "error", lastProcessErr)
+	}
+	deliveryArmed := false
 	for {
-		maintenance, ok := nextWake(ctx, store.OutboxNotify(), sweep, stop)
-		if !ok {
+		if stop.Err() != nil || ctx.Err() != nil {
 			return nil
 		}
-		if stop.Err() != nil {
+		needDelivery := len(retries) > 0 || lastProcessErr != nil
+		if needDelivery && !deliveryArmed {
+			sweep.deadline = time.Now().Add(workerSweep)
+		}
+		deliveryArmed = needDelivery
+		var deliveryTimer, reconcileTimer *time.Timer
+		var deliveryC, reconcileC <-chan time.Time
+		if deliveryArmed {
+			deliveryTimer = time.NewTimer(max(time.Until(sweep.deadline), 0))
+			deliveryC = deliveryTimer.C
+		}
+		if at, ok := state.mailboxWake.nextDeadline(); ok {
+			reconcileTimer = time.NewTimer(max(time.Until(at), 0))
+			reconcileC = reconcileTimer.C
+		}
+		delivery, outbox := false, false
+		select {
+		case <-stop.Done():
+		case <-ctx.Done():
+		case <-store.OutboxNotify():
+			outbox = true
+		case <-state.mailboxWake.notifyChannel():
+		case <-reconcileC:
+		case <-deliveryC:
+			delivery = true
+		}
+		if deliveryTimer != nil {
+			deliveryTimer.Stop()
+		}
+		if reconcileTimer != nil {
+			reconcileTimer.Stop()
+		}
+		if stop.Err() != nil || ctx.Err() != nil {
 			return nil
 		}
-		if maintenance {
-			if err := reconcileDurableState(ctx, state, stop); err != nil {
-				slog.Warn("mailbox reconciliation failed; the next sweep will retry", "error", errorChainText(err))
+
+		var deliveryTargets []string
+		fullDelivery := false
+		if outbox {
+			reconcileMailboxTargets(ctx, state, stop, store.DrainChangedMailboxTargets())
+			deliveryTargets, fullDelivery = store.DrainMailboxDeliveryWake()
+			if store.DrainSubagentQuestionsChanged() {
+				state.mailboxWake.wakeQuestions()
 			}
 		}
-		if err := processPending(ctx, state, sessions, stop, retries, maintenance); err != nil {
-			slog.Warn("mailbox outbox sweep failed; pending rows remain durable", "error", errorChainText(err))
+		questions, unchecked, parents, retryStartup := state.mailboxWake.drain(time.Now())
+		if retryStartup {
+			startup()
+		}
+		if questions {
+			if err := reconcileSubagentQuestions(ctx); err != nil && ctx.Err() == nil && stop.Err() == nil {
+				slog.Warn("child question reconciliation failed", "error", err)
+				state.mailboxWake.scheduleRetry(workerSweep, true, false)
+			}
+		}
+		if unchecked {
+			changed, workErr, taskErr := mailboxBlocking(ctx, store.UncheckedSubagentReportParents)
+			if err := errors.Join(workErr, taskErr); err != nil && ctx.Err() == nil && stop.Err() == nil {
+				slog.Warn("report reconciliation listing failed", "error", err)
+				state.mailboxWake.scheduleRetry(workerSweep, false, true)
+			} else {
+				parents = append(parents, changed...)
+			}
+		}
+		reconcileMailboxParents(ctx, state, stop, parents)
+		if delivery {
+			sweep.fired()
+		}
+		if queryTargets, runFull, shouldRun := nextDeliveryQuery(delivery, fullDelivery, lastProcessErr != nil, deliveryTargets, retries); shouldRun {
+			if err := processPending(ctx, state, sessions, stop, retries, queryTargets, delivery); err != nil {
+				lastProcessErr = err
+				slog.Warn("mailbox outbox sweep failed; pending rows remain durable", "error", err)
+			} else if runFull {
+				lastProcessErr = nil
+			}
 		}
 	}
 }
 
-// Session publications wake delivery immediately. Historical repair belongs
-// only to the periodic sweep; streaming output must not accelerate it.
-//
-// It answers whether the wake is the maintenance sweep, and false for the
-// second result when the owner is to stop.
-func nextWake(ctx context.Context, notify <-chan struct{}, sweep *sweepInterval, stop context.Context) (bool, bool) {
-	timer := time.NewTimer(max(time.Until(sweep.deadline), 0))
-	defer timer.Stop()
-	select {
-	case <-stop.Done():
-		return false, false
-	case <-ctx.Done():
-		return false, false
-	case <-notify:
-		return false, true
-	case <-timer.C:
-		sweep.fired()
-		return true, true
+// nextDeliveryQuery keeps routine retry timer ticks scoped to recipients with
+// retained retries, reserving the unscoped scan for global wakes and recovery
+// after a failed read.
+func nextDeliveryQuery(delivery, fullWake, hadErr bool, wakeTargets []string, retries map[string]core.RecipientDelivery) ([]string, bool, bool) {
+	if fullWake || (delivery && hadErr) {
+		return nil, true, true
 	}
+	targets := slices.Clone(wakeTargets)
+	if delivery {
+		for sessionID := range retries {
+			targets = append(targets, sessionID)
+		}
+	}
+	if len(targets) == 0 {
+		return nil, false, false
+	}
+	return slices.Compact(slices.Sorted(slices.Values(targets))), false, true
+}
+
+func reconcileMailboxParents(ctx context.Context, state *RuntimeState, stop context.Context, parents []string) {
+	parents = slices.Compact(slices.Sorted(slices.Values(parents)))
+	for _, parent := range parents {
+		if stop.Err() != nil {
+			return
+		}
+		if err := state.reconcileParentReports(ctx, parent); err != nil {
+			var connecting *delegationQueueConnecting
+			if !errors.As(err, &connecting) {
+				slog.Warn("parent report reconciliation failed; retrying", "parent_session_id", parent, "error", errorChainText(err))
+				state.mailboxWake.scheduleRetry(workerSweep, false, false, parent)
+			}
+		}
+	}
+}
+
+// Mailbox changes name their target, so unrelated sessions do not trigger
+// report reconciliation.
+func reconcileMailboxTargets(ctx context.Context, state *RuntimeState, stop context.Context, targets []string) {
+	if len(targets) == 0 || state == nil || state.ownerField == nil {
+		return
+	}
+	committed, _ := store.WriterCommittedState()
+	parents := withOwner(state, func(owner *runtimeStateOwner) []string {
+		var parents []string
+		subagents := owner.controller().State.Subagents
+		if committed != nil {
+			subagents = committed.State.Subagents
+		}
+		for _, id := range targets {
+			if _, ok := owner.indexes.reportParents.Get(id); ok {
+				parents = append(parents, id)
+			}
+			if relation := subagents.GetShared(id); relation != nil {
+				parents = append(parents, relation.ParentSessionID)
+				if grandparent := subagents.GetShared(relation.ParentSessionID); grandparent != nil {
+					parents = append(parents, grandparent.ParentSessionID)
+				}
+			}
+		}
+		return slices.Compact(slices.Sorted(slices.Values(parents)))
+	})
+	reconcileMailboxParents(ctx, state, stop, parents)
 }
 
 // mailboxBlocking runs work on a blocking task. The first error is the work's
@@ -212,35 +539,42 @@ func mailboxBlocking[T any](ctx context.Context, work func() (T, error)) (T, err
 	return result.value, result.err, joinErr
 }
 
-func reconcileDurableState(ctx context.Context, state *RuntimeState, stop context.Context) error {
-	if _, workErr, taskErr := mailboxBlocking(ctx, store.ReconcilePendingSubagentQuestions); taskErr != nil {
-		return fmt.Errorf("child question reconciliation task failed: %w", taskErr)
-	} else if workErr != nil {
-		return workErr
-	}
+func reconcileSubagentQuestions(ctx context.Context) error {
+	var errs []error
 	prunedStoppedChildren, workErr, taskErr := mailboxBlocking(ctx, store.PrunePendingMessagesForStoppedChildren)
 	if taskErr != nil {
-		return fmt.Errorf("stopped child message cleanup task failed: %w", taskErr)
-	}
-	if workErr != nil {
-		return workErr
-	}
-	if prunedStoppedChildren > 0 {
+		errs = append(errs, fmt.Errorf("stopped child message cleanup task failed: %w", taskErr))
+	} else if workErr != nil {
+		errs = append(errs, workErr)
+	} else if prunedStoppedChildren > 0 {
 		slog.Info("removed pending mailbox messages for stopped children", "count", prunedStoppedChildren)
 	}
 	prunedStaleQuestions, workErr, taskErr := mailboxBlocking(ctx, store.PruneStaleSubagentQuestions)
 	if taskErr != nil {
-		return fmt.Errorf("stale child question cleanup task failed: %w", taskErr)
-	}
-	if workErr != nil {
-		return workErr
-	}
-	if prunedStaleQuestions > 0 {
+		errs = append(errs, fmt.Errorf("stale child question cleanup task failed: %w", taskErr))
+	} else if workErr != nil {
+		errs = append(errs, workErr)
+	} else if prunedStaleQuestions > 0 {
 		slog.Info("removed pending questions whose child can no longer receive an answer", "count", prunedStaleQuestions)
 	}
-	// Lifecycle recovery can settle a finish after startup reconciliation.
-	// Rebuild missing events from durable state on the same bounded sweep
-	// that retries their delivery, including after a missed completion update.
+	if _, workErr, taskErr := mailboxBlocking(ctx, store.ReconcilePendingSubagentQuestions); taskErr != nil {
+		errs = append(errs, fmt.Errorf("child question reconciliation task failed: %w", taskErr))
+	} else if workErr != nil {
+		errs = append(errs, workErr)
+	}
+	return errors.Join(errs...)
+}
+
+func reconcileDurableState(ctx context.Context, state *RuntimeState, stop context.Context) error {
+	if _, workErr, taskErr := mailboxBlocking(ctx, store.PrunePendingGithubNoticesForArchivedPrimaries); taskErr != nil {
+		return fmt.Errorf("archived primary notice cleanup task failed: %w", taskErr)
+	} else if workErr != nil {
+		return workErr
+	}
+	if err := reconcileSubagentQuestions(ctx); err != nil {
+		return err
+	}
+	// Rebuild reports left by the previous daemon before processing wakes.
 	// A parent needs a look when a child's stored inputs changed since the
 	// child was last checked, or when its own worker may hold a queue the
 	// store does not show.
@@ -261,17 +595,21 @@ func reconcileDurableState(ctx context.Context, state *RuntimeState, stop contex
 			if errors.As(err, &connecting) {
 				slog.Debug("parent report reconciliation deferred while delegation queue connects", "parent_session_id", parent)
 			} else {
-				slog.Warn("parent report reconciliation failed; the next mailbox sweep will retry",
+				slog.Warn("parent report reconciliation failed; retrying",
 					"parent_session_id", parent, "error", errorChainText(err))
+				state.mailboxWake.scheduleRetry(workerSweep, false, false, parent)
 			}
 		}
 	}
 	return nil
 }
 
-func processPending(ctx context.Context, state *RuntimeState, sessions sessionruntime.SessionManagerControl, stop context.Context, retries map[string]core.RecipientDelivery, sweep bool) error {
+func processPending(ctx context.Context, state *RuntimeState, sessions sessionruntime.SessionManagerControl, stop context.Context, retries map[string]core.RecipientDelivery, targets []string, sweep bool) error {
 	entries, workErr, taskErr := mailboxBlocking(ctx, func() ([]store.MailboxOutboxEntry, error) {
-		return store.PendingMailboxEvents(pendingBatchPerSession)
+		if targets == nil {
+			return store.DeliverableMailboxEvents(pendingBatchPerSession)
+		}
+		return store.DeliverableMailboxEventsForTargets(targets, pendingBatchPerSession)
 	})
 	if taskErr != nil {
 		return fmt.Errorf("mailbox outbox read task failed: %w", taskErr)
@@ -289,10 +627,18 @@ func processPending(ctx context.Context, state *RuntimeState, sessions sessionru
 		sessionIDs = append(sessionIDs, sessionID)
 	}
 	slices.Sort(sessionIDs)
-	retainWaitingNotices(sessionIDs)
-	for sessionID := range retries {
-		if _, pending := bySession[sessionID]; !pending {
-			delete(retries, sessionID)
+	retainWaitingNotices(targets, bySession)
+	if targets == nil {
+		for sessionID := range retries {
+			if _, pending := bySession[sessionID]; !pending {
+				delete(retries, sessionID)
+			}
+		}
+	} else {
+		for _, sessionID := range targets {
+			if _, pending := bySession[sessionID]; !pending {
+				delete(retries, sessionID)
+			}
 		}
 	}
 
@@ -303,6 +649,7 @@ func processPending(ctx context.Context, state *RuntimeState, sessions sessionru
 	}
 	active := async.NewJoinSet[sessionDelivery]()
 	next := 0
+	var panicErr error
 	for {
 		for active.Len() < sessionConcurrency && next < len(sessionIDs) {
 			sessionID := sessionIDs[next]
@@ -334,7 +681,7 @@ func processPending(ctx context.Context, state *RuntimeState, sessions sessionru
 			})
 		}
 		if active.IsEmpty() {
-			return nil
+			return panicErr
 		}
 		result, ok := active.JoinNext(stop)
 		if !ok {
@@ -354,6 +701,7 @@ func processPending(ctx context.Context, state *RuntimeState, sessions sessionru
 		}
 		if result.Err != nil {
 			slog.Warn("mailbox delivery task panicked", "error", result.Err)
+			panicErr = errors.Join(panicErr, result.Err)
 			continue
 		}
 		if result.Value.pending != nil {
