@@ -76,8 +76,12 @@ func (g *collectionGit) Run(repository string, command *GitCommand) (GitOutput, 
 	// The collected directory is its checkout's top level.
 	case first == "rev-parse" && has("--show-toplevel"):
 		stdout = []byte(repository + "\n\n")
+	// One line for each directory asked for.
 	case first == "rev-parse" && has("--absolute-git-dir"):
 		stdout = []byte(repository + "\n")
+		if has("--git-common-dir") {
+			stdout = append(stdout, repository+"\n"...)
+		}
 	// The Git directory is the checkout, as --absolute-git-dir says.
 	case first == "rev-parse" && has("--git-path"):
 		stdout = []byte(filepath.Join(repository, arguments[len(arguments)-1]) + "\n")

@@ -918,20 +918,20 @@ func absoluteGitPath(repository string, output []byte) (string, error) {
 // repository's common one, which are the same directory in the main
 // worktree.
 func gitDirectories(runner GitCommandRunner, repository string) (gitDir string, commonDir string, err error) {
-	gitDirOutput, err := gitBytes(runner, repository, []string{"rev-parse", "--absolute-git-dir"}, nil,
-		"locate Git directory")
+	// One Git process prints a line for each.
+	output, err := gitBytes(runner, repository, []string{"rev-parse", "--absolute-git-dir", "--git-common-dir"}, nil,
+		"locate the Git directories")
 	if err != nil {
 		return "", "", err
 	}
-	commonOutput, err := gitBytes(runner, repository, []string{"rev-parse", "--git-common-dir"}, nil,
-		"locate common Git directory")
-	if err != nil {
+	lines := bytes.Split(bytes.TrimSuffix(output, []byte("\n")), []byte("\n"))
+	if len(lines) != 2 {
+		return "", "", fmt.Errorf("git rev-parse printed %d lines for 2 Git directories; a path holds a line break", len(lines))
+	}
+	if gitDir, err = absoluteGitPath(repository, lines[0]); err != nil {
 		return "", "", err
 	}
-	if gitDir, err = absoluteGitPath(repository, gitDirOutput); err != nil {
-		return "", "", err
-	}
-	if commonDir, err = absoluteGitPath(repository, commonOutput); err != nil {
+	if commonDir, err = absoluteGitPath(repository, lines[1]); err != nil {
 		return "", "", err
 	}
 	return gitDir, commonDir, nil

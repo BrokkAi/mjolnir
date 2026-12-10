@@ -1551,7 +1551,7 @@ func readHead(runner GitCommandRunner, checkout string) (SnapshotHead, error) {
 
 // operation reports the Git operation in progress in checkout, if any.
 func operation(runner GitCommandRunner, checkout string) (GitOperationKind, bool, error) {
-	for _, candidate := range []struct {
+	candidates := []struct {
 		name string
 		kind GitOperationKind
 	}{
@@ -1563,11 +1563,18 @@ func operation(runner GitCommandRunner, checkout string) (GitOperationKind, bool
 		{"sequencer", core.GitOperationKindCherryPick},
 		{"BISECT_LOG", core.GitOperationKindBisect},
 		{"BISECT_START", core.GitOperationKindBisect},
-	} {
-		path, err := gitPath(runner, checkout, candidate.name)
-		if err != nil {
-			return "", false, err
-		}
+	}
+	names := make([]string, len(candidates))
+	for index, candidate := range candidates {
+		names[index] = candidate.name
+	}
+	// One Git process locates every candidate.
+	located, err := gitPaths(runner, checkout, names)
+	if err != nil {
+		return "", false, err
+	}
+	for index, candidate := range candidates {
+		path := located[index][1]
 		exists, err := checkpointTryExists(path)
 		if err != nil {
 			return "", false, err
@@ -4909,35 +4916,29 @@ func localOriginObjectProviders(runner GitCommandRunner, context string, origin 
 		}
 		return output.Stdout, nil
 	}
-	var shallow *string
-	isShallow, err := query("rev-parse", "--is-shallow-repository")
+	// One Git process prints a line for each, in this order.
+	located, err := query("rev-parse", "--is-shallow-repository", "--git-common-dir",
+		"--git-path", "objects", "--git-path", "shallow")
 	if err != nil {
 		return localOriginProviders{}, err
 	}
-	if string(isShallow) == "true\n" {
-		location, err := query("rev-parse", "--git-path", "shallow")
-		if err != nil {
-			return localOriginProviders{}, err
-		}
-		path, err := absoluteGitPath(context, location)
+	lines := bytes.Split(bytes.TrimSuffix(located, []byte("\n")), []byte("\n"))
+	if len(lines) != 4 {
+		return localOriginProviders{}, fmt.Errorf("git rev-parse printed %d lines for 4 local origin locations; a path holds a line break", len(lines))
+	}
+	var shallow *string
+	if string(lines[0]) == "true" {
+		path, err := absoluteGitPath(context, lines[3])
 		if err != nil {
 			return localOriginProviders{}, err
 		}
 		shallow = &path
 	}
-	commonOutput, err := query("rev-parse", "--git-common-dir")
+	common, err := absoluteGitPath(context, lines[1])
 	if err != nil {
 		return localOriginProviders{}, err
 	}
-	common, err := absoluteGitPath(context, commonOutput)
-	if err != nil {
-		return localOriginProviders{}, err
-	}
-	objectsOutput, err := query("rev-parse", "--git-path", "objects")
-	if err != nil {
-		return localOriginProviders{}, err
-	}
-	objects, err := absoluteGitPath(context, objectsOutput)
+	objects, err := absoluteGitPath(context, lines[2])
 	if err != nil {
 		return localOriginProviders{}, err
 	}
