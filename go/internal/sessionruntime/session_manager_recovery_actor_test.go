@@ -188,10 +188,12 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 		}
 	}
 
-	// Reconnects go on, but nothing is restarted on the full disk.
+	// Reconnects go on, but nothing is restarted on the full disk. The actor
+	// evaluates each failed connection synchronously before starting the next,
+	// so the third subsequent dial proves two retries have finished.
 	beforeRetries := smFileLines(t, attempts)
 	smEventually(t, 10*time.Second, "the full disk was observed across two reconnects", func() bool {
-		return smFileLines(t, attempts) >= beforeRetries+2
+		return smFileLines(t, attempts) >= beforeRetries+3
 	})
 	if _, err := os.Stat(restarted); err == nil {
 		t.Fatal("the worker was restarted on a full disk")

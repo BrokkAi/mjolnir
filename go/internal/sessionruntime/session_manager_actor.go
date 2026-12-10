@@ -405,6 +405,7 @@ func (evAborted) isActorEvent()       {}
 // sessionActor is the state one session's actor owns. Only its goroutine
 // reads or writes any of it.
 type sessionActor struct {
+	onSyncCompleted   func()
 	reconnectInterval time.Duration
 	pollInterval      time.Duration
 	quietPollInterval time.Duration
@@ -1285,6 +1286,9 @@ func (a *sessionActor) handleTick() (stop bool) {
 	}
 	if tick.err == nil {
 		a.tickSucceeded(tick)
+		if a.onSyncCompleted != nil {
+			a.onSyncCompleted()
+		}
 		return false
 	}
 	return a.tickFailed(tick.err)
