@@ -25,7 +25,7 @@ Las opciones obligatorias `--cpus` y `--memory-gib` establecen el tamaño predet
 CPU de la instancia, instala Podman sin root y espera a las comprobaciones de
 estado de EC2 y a cloud-init. Agrega la máquina SSH y el destino Podman a tu
 configuración activa y luego precarga la imagen de desarrollo de mj mediante el
-mismo actualizador de imágenes que usa el daemon.
+mismo proceso de refresco de imágenes que usa el daemon.
 Una sesión lanzada mientras esa precarga está en curso espera en la barrera
 compartida de imágenes de mj en lugar de iniciar otra descarga. Si la precarga
 falla, la creación mantiene el host registrado e imprime una advertencia; el

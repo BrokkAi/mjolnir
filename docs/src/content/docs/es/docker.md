@@ -1,18 +1,18 @@
 ---
 title: "Docker para Mjolnir"
-description: "Configuración de Docker, adjuntos con OverlayFS, ciclo de vida y verificación para los destinos de contenedor de Mjolnir."
+description: "Configuración de Docker, directorios adjuntos con OverlayFS, ciclo de vida y verificación para los destinos de contenedor de Mjolnir."
 sourceHash: "37d4bbb18dd6"
 ---
 
 Este es el contrato operativo para los hosts que ejecutan destinos Docker de Mjolnir.
 Mjolnir maneja la CLI de Docker y necesita que esta llegue a un daemon de Docker para Linux.
 Para Docker en esta máquina, los directorios de origen adjuntos deben ser visibles dentro del
-sistema de archivos del daemon de Docker. En Linux con un daemon nativo, los adjuntos de copia en escritura
+sistema de archivos del daemon de Docker. En Linux con un daemon nativo, los directorios adjuntos de copia en escritura
 usan OverlayFS, y el almacenamiento con escritura vive en volúmenes gestionados por
 Docker. En macOS, todos los daemons de Docker (Docker Desktop, Colima, OrbStack) se ejecutan
 en una VM Linux que accede a los directorios del host mediante una carpeta compartida, como también hace Docker
 Desktop en Linux. Una carpeta compartida no puede servir de base a un overlay, así que en estos
-daemons los adjuntos de copia en escritura se montan en solo lectura, y Mjolnir informa de cada uno
+daemons los directorios adjuntos de copia en escritura se montan en solo lectura, y Mjolnir informa de cada uno
 cuando se inicia la sesión. El directorio debe seguir compartido con la VM. Para Docker en una máquina SSH, los orígenes adjuntos
 están en el host SSH configurado. El controlador usa la CLI de Docker y no
 instala Docker localmente para un destino SSH.
@@ -62,7 +62,7 @@ el modo 1777 para que los usuarios de la imagen que no son root puedan crear arc
 van directamente al sistema de archivos del host del daemon y no a la capa
 overlay con escritura del contenedor. Este volumen se excluye de los puntos de control y se elimina después
 del contenedor, así que su contenido se pierde cuando se destruye el entorno de la sesión. Un
-adjunto explícito en `/tmp` conserva el comportamiento configurado.
+directorio adjunto explícito en `/tmp` conserva el comportamiento configurado.
 
 Las actualizaciones del daemon se vuelven a conectar a los workers compatibles y dejan en su sitio los contenedores existentes,
 el almacenamiento de los espacios de trabajo, los archivos temporales y las cachés de compilación. **Reiniciar el agente**
@@ -112,12 +112,12 @@ Docker comprueba el digest del manifiesto en el registro y reutiliza las capas s
 ## Directorios adjuntos con escritura
 
 Mjolnir mantiene el mismo comportamiento de los directorios adjuntos en Docker y en Podman. Un
-adjunto con escritura lee el directorio del host seleccionado, pero escribe en
+directorio adjunto con escritura lee el directorio del host seleccionado, pero escribe en
 los directorios upper y work de OverlayFS que pertenecen a la sesión, sin cambiar el directorio original del host.
-Los adjuntos de solo lectura siguen siendo montajes bind de solo lectura
+Los directorios adjuntos de solo lectura siguen siendo montajes bind de solo lectura
 normales.
 
-Para cada adjunto con escritura, Mjolnir crea un volumen local de Docker etiquetado de
+Para cada directorio adjunto con escritura, Mjolnir crea un volumen local de Docker etiquetado de
 esta forma:
 
 ```console
@@ -138,7 +138,7 @@ sigue siendo el directorio compartido del host: Mjolnir no lo copia en el volume
 Mjolnir verifica las etiquetas de propiedad antes de reutilizar o eliminar recursos y
 rechaza los volúmenes o contenedores auxiliares ajenos que colisionan. La capa con escritura
 conserva la propiedad y los permisos del directorio de origen. Igual que con los montajes
-de Docker normales, los archivos adjuntos deben permitir el acceso al usuario configurado de la imagen;
+de Docker normales, los archivos de los directorios adjuntos deben permitir el acceso al usuario configurado de la imagen;
 Mjolnir no reescribe la propiedad de los archivos ni ejecuta la sesión como root.
 
 Si un inicio falla, Mjolnir elimina solo los recursos que llevan la identidad de sesión
@@ -149,7 +149,7 @@ montaje activo.
 
 OverlayFS requiere un daemon Linux con montajes overlay que funcionen. Sus directorios upper y
 work deben estar en el mismo sistema de archivos compatible. Mjolnir cambia automáticamente
-a solo lectura los orígenes de adjuntos que se sabe que son incompatibles, como NFS, SMB, FUSE, FAT
+a solo lectura los orígenes de directorios adjuntos que se sabe que son incompatibles, como NFS, SMB, FUSE, FAT
 u otro OverlayFS, e informa de ese cambio durante el inicio.
 
 ## Verificar Docker y la imagen

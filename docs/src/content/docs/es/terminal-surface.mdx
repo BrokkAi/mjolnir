@@ -156,7 +156,7 @@ upstream y el número de archivos modificados. Mjolnir lee la copia de trabajo d
 activa visible en su destino aproximadamente una vez por minuto, así que la rama es correcta
 incluso después de que el agente cambie de rama. `prefix+d` abre la lista completa de
 la sesión seleccionada: cada archivo con su tipo y sus líneas agregadas y eliminadas,
-`r` o **Actualizar** para volver a leer, y `Esc` para cerrar.
+`r` o **Refrescar** para volver a leer, y `Esc` para cerrar.
 
 Las barras de desplazamiento del terminal son deliberadamente estrechas. La transcripción, los paneles de lista y
 los cuadros de diálogo mantienen sus carriles de desplazamiento para desplazarse con el ratón y el teclado sin
@@ -180,7 +180,7 @@ Las acciones propias de cada panel son deliberadamente pocas:
 | Perfiles | `.` | Abrir el menú situado bajo el título Perfiles |
 
 Los títulos Destinos y Perfiles también son menús, marcados con `▾`. Haz clic en un título, o
-pulsa `.` mientras su panel tiene el foco, para abrir el menú que hay debajo. **Actualizar** vuelve a pedir
+pulsa `.` mientras su panel tiene el foco, para abrir el menú que hay debajo. **Refrescar** vuelve a pedir
 a cada destino su capacidad y disponibilidad y a cada perfil su cuota,
 igual que `prefix+shift+r`. En el menú Destinos, **Agregar una máquina…** pide
 la dirección SSH de otro equipo en el que ejecutar sesiones, **Entornos de ejecución…**
@@ -188,7 +188,7 @@ abre Configuración en la página Entornos de ejecución y **Máquinas…** la a
 Máquinas. El panel Destinos también tiene **Agregar una máquina** a la derecha de su fila de
 encabezado. Consulta [Ejecutar en otra máquina](/es/targets/#ejecutar-en-otra-máquina).
 En el menú Perfiles, **Configuración…** abre Configuración en la página Perfiles de agente.
-Las teclas numéricas eligen una entrada directamente: `1` es Actualizar, y así sucesivamente hacia abajo en el
+Las teclas numéricas eligen una entrada directamente: `1` es Refrescar, y así sucesivamente hacia abajo en el
 menú. `Esc` cierra el menú sin hacer nada.
 
 ## Tamaño de los paneles
@@ -241,7 +241,7 @@ Los comandos siguientes se ejecutan desde cualquier panel del tablero y desde el
 | `prefix+shift+tab` | Enfocar el panel anterior |
 | `prefix+shift+z` | Recorrer los tamaños del panel de apoyo enfocado |
 | `prefix+b` | Alternar el preajuste de paneles del tablero |
-| `prefix+shift+r` | Actualizar todos los datos de capacidad de los destinos y de cuota de los perfiles |
+| `prefix+shift+r` | Refrescar todos los datos de capacidad de los destinos y de cuota de los perfiles |
 | `prefix+shift+c` | Cancelar la operación de inicio, reanudación o suspensión en curso de la sesión seleccionada |
 | `prefix+a` | Marcar como leída la actividad no leída de las sesiones |
 | `prefix+o` / `prefix+shift+o` | Abrir la sesión siguiente o anterior que te necesita, en cualquier espacio de trabajo |

@@ -116,7 +116,7 @@ descarga con crane como root en el host. Para un registro privado, ejecuta
 host, el registro y las credenciales.
 
 `mj ec2 create` precarga la imagen base y las imágenes de bundle asignadas a la plataforma
-del nuevo host. El proceso de actualización periódica recupera las imágenes obsoletas en
+del nuevo host. El proceso de refresco periódico recupera las imágenes obsoletas en
 Nitro después de que todas las descargas para ese host tengan éxito. Las imágenes que usan
 los sandboxes conservados o los reemplazos de raíz preparados siguen disponibles.
 
