@@ -2062,6 +2062,7 @@ func (c *dashboardContext) applyChatOpened(update dashboardIoUpdateChatOpened) {
 			c.criticalOperations,
 		)
 	}
+	opened.ShareElicitationSubmissions(c.dashboard.ElicitationSubmissions())
 	c.chats[sessionID] = opened
 	// The context travelled with the attach, which is asynchronous; anything
 	// the surface learned while it was in flight is handed over now.

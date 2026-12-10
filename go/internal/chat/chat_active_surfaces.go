@@ -96,6 +96,7 @@ func (c *ActiveChat) ElicitationPointerSurface() (ElicitationSurface, bool) {
 // parent's review metadata (`role` + `<inner>`), and never reopens a request
 // whose answer is already in flight.
 func (c *ActiveChat) SelectElicitationRequest(requestID string) bool {
+	c.reconcileSubmittedElicitation()
 	if requestID == "" {
 		return c.elicitation != nil
 	}

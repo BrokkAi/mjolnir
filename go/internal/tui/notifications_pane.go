@@ -71,6 +71,9 @@ type NotificationsPane struct {
 	// keyed by session: one entry per session, replaced when its text or
 	// width changes and pruned when the session leaves the deck.
 	wrappedCache map[string]wrappedTextEntry
+	// submissions is the single shared tracker for in-flight and acknowledged
+	// elicitation/permission answers across all warm chats in this dashboard.
+	submissions *chat.ElicitationSubmissions
 }
 
 // wrappedTextEntry is one card text's wrapped rows, grouped by source
@@ -1228,6 +1231,79 @@ func (d *DashboardState) notificationFormContentSession() (string, bool) {
 		return "", false
 	}
 	return d.notificationFormDestination(&entries[0]), true
+}
+
+// ElicitationSubmissions is the dashboard-wide submission tracker shared by
+// all warm chats so reviewer permissions submitted through the reviewed parent
+// stay closed on the reviewer child's own raw projection (and vice versa).
+func (d *DashboardState) ElicitationSubmissions() *chat.ElicitationSubmissions {
+	if d.notifications.submissions == nil {
+		d.notifications.submissions = chat.NewSharedElicitationSubmissions()
+	}
+	return d.notifications.submissions
+}
+
+// syncSharedElicitationSubmissions binds every warm chat to the dashboard's
+// shared tracker and retires acknowledged markers only once every cached
+// session, review, notification card, and warm chat projection has dropped
+// the request.
+func (d *DashboardState) syncSharedElicitationSubmissions(chats map[string]*chat.ActiveChat) {
+	shared := d.ElicitationSubmissions()
+	liveOwners := make(map[*chat.ChatState]struct{}, len(chats))
+	for _, active := range chats {
+		if active != nil && active.ChatState != nil {
+			liveOwners[active.ChatState] = struct{}{}
+		}
+	}
+	shared.RetainPendingOwners(liveOwners)
+	for _, active := range chats {
+		if active != nil {
+			active.ShareElicitationSubmissions(shared)
+		}
+	}
+	if !shared.HasAnswered() {
+		return
+	}
+	live := map[string]struct{}{}
+	if d.notificationCards != nil {
+		for sessionID, card := range d.notificationCards.All() {
+			if card != nil && card.Form != nil &&
+				card.Form.Source == wiretypes.CardFormSourceElicitation &&
+				card.Form.RequestID != "" {
+				dest := card.ItemDestination(sessionID, len(card.Entries))
+				live[chat.CanonicalElicitationKey(dest, card.Form.RequestID)] = struct{}{}
+			}
+		}
+	}
+	for sessionID, detail := range *d.sessionDetails.Get() {
+		if detail == nil || detail.pendingElicitationsAppliedEventOrdinal == nil {
+			continue
+		}
+		for index := range detail.pendingElicitations {
+			live[chat.CanonicalElicitationKey(sessionID, detail.pendingElicitations[index].ID)] = struct{}{}
+		}
+	}
+	for _, reviews := range *d.sessionReviewsField.Get() {
+		for index := range reviews {
+			review := &reviews[index]
+			switch review.Phase.(type) {
+			case core.TurnReviewPhaseWritingBrief, core.TurnReviewPhaseRunning:
+			default:
+				continue
+			}
+			for _, question := range review.Questions {
+				if review.OwnsReviewer(question.Role) && !core.IsPlanReviewID(question.Request.ID) {
+					live[question.Role+":"+question.Request.ID] = struct{}{}
+				}
+			}
+		}
+	}
+	for _, active := range chats {
+		if active != nil {
+			active.AppendPendingElicitationCanonicalKeys(live)
+		}
+	}
+	shared.PruneAnswered(live)
 }
 
 // NotificationFormSession is the session whose form the Priority deck draws

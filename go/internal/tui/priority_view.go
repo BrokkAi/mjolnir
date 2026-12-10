@@ -362,6 +362,7 @@ func (d *DashboardState) settlePriorityView(
 // renderPriority draws the Priority stream into area. chats are the warm
 // conversations, which hold the forms an inline card answers.
 func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, chats map[string]*chat.ActiveChat) {
+	dashboard.syncSharedElicitationSubmissions(chats)
 	pane := &dashboard.notifications
 	pane.formArea = nil
 	pane.controls = nil

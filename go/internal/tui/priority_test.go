@@ -2955,3 +2955,97 @@ func TestLegacyElicitationSkipExpiresWhenRequestChanges(t *testing.T) {
 		t.Fatalf("expected q1 with new legacy-req-2 to return ahead of q2, got %v", afterNewReq)
 	}
 }
+
+func TestPriorityReviewerSubmissionStaysClosedAcrossProjectionSwitch(t *testing.T) {
+	dashboard := priorityDashboard()
+	reviewerID := "q2"
+	perm := booleanQuestion("rev-perm-shared", false)
+	perm.Message = "Allow reviewer command?"
+	prefixed := perm
+	prefixed.ID = "review." + reviewerID + "." + perm.ID
+	form := wiretypes.CardFormElicitation(&prefixed, 500)
+
+	var cards core.SnapshotMap[string, wiretypes.NotificationCard]
+	cards.Insert("q1", wiretypes.NotificationCard{
+		SinceMs: 100,
+		Badge:   core.NotificationKindNeedsInput,
+		Holder:  &reviewerID,
+		Form:    &form,
+	})
+	dashboard.SetNotificationCards(&cards)
+
+	reviewView := wiretypes.RuntimeReviewView{
+		ChildSessionID: &reviewerID,
+		SessionID:      "q1",
+		ReviewID:       "rev-shared",
+		Phase:          core.TurnReviewPhaseRunning{},
+		Roles:          []core.RoleStatus{{Role: "reviewer", ChildSessionID: &reviewerID}},
+		Questions:      []wiretypes.ReviewerQuestion{{Role: reviewerID, Request: perm}},
+	}
+	(*dashboard.sessionReviewsField.Mut())["q1"] = []wiretypes.RuntimeReviewView{reviewView}
+
+	parentChat, _ := formChat("q1", booleanQuestion("parent-other", false))
+	parentChat.ApplyReviewViews([]wiretypes.RuntimeReviewView{reviewView})
+	childChat, _ := formChat(reviewerID, perm)
+
+	dashboard.ShowPriority()
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.focus = FocusNotifications
+	terminal := newRatatuiTestTerminal(100, 32)
+	chats := map[string]*chat.ActiveChat{"q1": parentChat, reviewerID: childChat}
+
+	// Initially child detail hasn't reported pending elicitations in dashboard.state,
+	// so Priority renders the permission via parentChat.
+	lines := terminal.drawCombined(dashboard, chats)
+	if dashboard.notifications.formArea == nil || !anyLineContains(lines, "Allow reviewer command?") {
+		t.Fatalf("expected parent-projected reviewer permission inline:\n%s", strings.Join(lines, "\n"))
+	}
+
+	// Simulate submitting through parentChat (in-flight in shared submissions),
+	// then child's raw pending projection arrives so NotificationFormSession switches to reviewerID.
+	canonical := chat.CanonicalElicitationKey("q1", prefixed.ID)
+	dashboard.ElicitationSubmissions().MarkPending(canonical, parentChat.ChatState)
+	childSession := core.MaterializedSession{
+		SessionID:           reviewerID,
+		AppliedEventOrdinal: 1,
+		PendingElicitations: []core.ElicitationRequest{perm},
+	}
+	dashboard.ApplyPreparedMaterializedSession(PreparedMaterializedSessionDetailFromMaterialized(childSession, 0, MaterializedProjectionCache{}))
+	if session, ok := dashboard.NotificationFormSession(); !ok || session != reviewerID {
+		t.Fatalf("NotificationFormSession() = (%q, %v), want (%q, true)", session, ok, reviewerID)
+	}
+
+	lines = terminal.drawCombined(dashboard, chats)
+	if dashboard.notifications.formArea != nil {
+		t.Fatalf("in-flight parent submission must keep switched child form closed:\n%s", strings.Join(lines, "\n"))
+	}
+
+	// Now parent submission completes and parent review metadata clears, while child lags.
+	dashboard.ElicitationSubmissions().ClearPending(canonical, parentChat.ChatState)
+	dashboard.ElicitationSubmissions().MarkAnswered(canonical)
+	(*dashboard.sessionReviewsField.Mut())["q1"] = nil
+	parentChat.ApplyReviewViews(nil)
+
+	lines = terminal.drawCombined(dashboard, chats)
+	if dashboard.notifications.formArea != nil {
+		t.Fatalf("acknowledged parent submission must keep lagging child form closed:\n%s", strings.Join(lines, "\n"))
+	}
+	if !dashboard.ElicitationSubmissions().HasAnswered() {
+		t.Fatal("answered marker must remain while child projection still lists permission")
+	}
+
+	// Once child and notification card also clear, the shared answered marker is pruned.
+	emptyChild := core.MaterializedSession{
+		SessionID:           reviewerID,
+		AppliedEventOrdinal: 2,
+	}
+	dashboard.ApplyPreparedMaterializedSession(PreparedMaterializedSessionDetailFromMaterialized(emptyChild, 0, MaterializedProjectionCache{}))
+	var emptyCards core.SnapshotMap[string, wiretypes.NotificationCard]
+	dashboard.SetNotificationCards(&emptyCards)
+	childCleared, _ := formChatRequests(reviewerID)
+	chats[reviewerID] = childCleared
+	terminal.drawCombined(dashboard, chats)
+	if dashboard.ElicitationSubmissions().HasAnswered() {
+		t.Fatal("answered marker should be pruned once every projection clears")
+	}
+}

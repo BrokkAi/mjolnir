@@ -8,6 +8,7 @@
 // reopen in this tab. `sessionStorage` gets the draft without its secret
 // fields, so a typed secret never reaches browser storage.
 
+import { elicitationSubmissionKey } from '../../stores/useUiStore';
 import type { DraftValues } from './elicitationLogic';
 
 export interface StoredElicitationDraft {
@@ -20,7 +21,7 @@ export const DRAFT_KEY_PREFIX = 'mj-elicit:';
 const memory = new Map<string, StoredElicitationDraft>();
 
 export function elicitationDraftKey(sessionId: string, requestId: string): string {
-  return `${DRAFT_KEY_PREFIX}${sessionId}:${requestId}`;
+  return `${DRAFT_KEY_PREFIX}${elicitationSubmissionKey(sessionId, requestId)}`;
 }
 
 function storage(): Storage | null {
@@ -118,19 +119,30 @@ export function clearAllElicitationDrafts(): void {
   }
 }
 
-/** Drop drafts for requests this session no longer has pending. */
-export function pruneElicitationDrafts(sessionId: string, keepRequestIds: readonly string[]): void {
-  const keep = new Set(keepRequestIds);
-  const prefix = `${DRAFT_KEY_PREFIX}${sessionId}:`;
+export function hasElicitationDrafts(): boolean {
+  if (memory.size > 0) return true;
+  const store = storage();
+  if (!store) return false;
+  try {
+    for (let index = 0; index < store.length; index += 1) {
+      if (store.key(index)?.startsWith(DRAFT_KEY_PREFIX)) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+/** Drop drafts whose canonical `<holderSessionId>:<requestId>` key is no longer live. */
+export function pruneElicitationDrafts(isLive: (canonicalKey: string) => boolean): void {
   const store = storage();
   if (store) {
     try {
       const stale: string[] = [];
       for (let index = 0; index < store.length; index += 1) {
         const key = store.key(index);
-        if (!key?.startsWith(prefix)) continue;
-        const requestId = key.slice(prefix.length);
-        if (!keep.has(requestId)) stale.push(key);
+        if (!key?.startsWith(DRAFT_KEY_PREFIX)) continue;
+        if (!isLive(key.slice(DRAFT_KEY_PREFIX.length))) stale.push(key);
       }
       for (const key of stale) store.removeItem(key);
     } catch {
@@ -138,7 +150,7 @@ export function pruneElicitationDrafts(sessionId: string, keepRequestIds: readon
     }
   }
   for (const key of [...memory.keys()]) {
-    if (!key.startsWith(prefix)) continue;
-    if (!keep.has(key.slice(prefix.length))) memory.delete(key);
+    if (!key.startsWith(DRAFT_KEY_PREFIX)) continue;
+    if (!isLive(key.slice(DRAFT_KEY_PREFIX.length))) memory.delete(key);
   }
 }

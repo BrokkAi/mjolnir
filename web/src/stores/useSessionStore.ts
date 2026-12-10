@@ -44,7 +44,11 @@ import {
 import { elicitationSubmissionKey, parseRoute, useUiStore } from './useUiStore';
 import { useTranscriptStore } from './useTranscriptStore';
 import { clearAllDraftState } from '../features/conversation/draftQueue';
-import { clearAllElicitationDrafts } from '../features/elicitation/elicitationDrafts';
+import {
+  clearAllElicitationDrafts,
+  hasElicitationDrafts,
+  pruneElicitationDrafts,
+} from '../features/elicitation/elicitationDrafts';
 
 export type AuthState = 'checking' | 'signed_out' | 'signed_in';
 /** `upgrading` overrides the stream status while the daemon hands off. */
@@ -148,7 +152,9 @@ export function pruneElicitationSubmissionsForSessions(
   sessionsById: Record<string, SessionRow>,
   extraSession?: ViewerSession,
 ): void {
-  if (Object.keys(useUiStore.getState().elicitationSubmissions).length === 0) return;
+  const hasSubmissions = Object.keys(useUiStore.getState().elicitationSubmissions).length > 0;
+  const hasDrafts = hasElicitationDrafts();
+  if (!hasSubmissions && !hasDrafts) return;
   const rows: Record<string, SessionRow> = extraSession
     ? { ...sessionsById, [extraSession.id]: extraSession }
     : sessionsById;
@@ -176,11 +182,17 @@ export function pruneElicitationSubmissionsForSessions(
       liveKeys.add(elicitationSubmissionKey(card?.holder || row.id, form.request_id));
     }
   }
-  useUiStore.getState().pruneElicitationSubmissions(key => {
+  const isLive = (key: string): boolean => {
     if (liveKeys.has(key)) return true;
     const sep = key.indexOf(':');
     return sep > 0 && pendingSummaryIds.has(key.slice(0, sep));
-  });
+  };
+  if (hasSubmissions) {
+    useUiStore.getState().pruneElicitationSubmissions(isLive);
+  }
+  if (hasDrafts) {
+    pruneElicitationDrafts(isLive);
+  }
 }
 
 export const useSessionStore = create<SessionState>((set, get) => ({

@@ -444,6 +444,7 @@ type combinedPaneBand struct {
 }
 
 func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats map[string]*chat.ActiveChat, access ConversationAccess, transcriptSelected bool) []string {
+	dashboard.syncSharedElicitationSubmissions(chats)
 	dashboard.rebuildPaletteEntries()
 	dashboard.resetComponentGeometry()
 	dashboard.beginSurfaceFrame()

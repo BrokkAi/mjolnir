@@ -14,7 +14,6 @@ import { pruneElicitationSubmissionsForSessions, useSessionStore } from '../../s
 import { elicitationSubmissionKey, useUiStore } from '../../stores/useUiStore';
 import { ElicitationDock } from './ElicitationDock';
 import { ElicitationSheet } from './ElicitationSheet';
-import { pruneElicitationDrafts } from './elicitationDrafts';
 
 export interface ElicitationHostProps {
   session: ViewerSession;
@@ -83,7 +82,10 @@ export function ElicitationHost({
   }, [activeId, visible]);
 
   const active = visible.find(request => request.id === activeId) ?? visible[0];
-  const requestKey = active ? `${session.id}:${active.id}` : null;
+  // Canonicalize the sheet key so switching between a reviewed parent's
+  // `review.<child>.<inner>` projection and the reviewer child's raw `<inner>`
+  // keeps an open mobile sheet and in-progress draft mounted without reset.
+  const requestKey = active ? elicitationSubmissionKey(session.id, active.id) : null;
   const expanded = requestKey !== null && expandedKey === requestKey;
 
   useEffect(() => {
@@ -96,8 +98,8 @@ export function ElicitationHost({
   // (autoOpenPhone=false) keeps explicit-open behavior.
   useEffect(() => {
     if (!active || !requestKey) return;
-    if (seenIds.current.has(active.id)) return;
-    seenIds.current.add(active.id);
+    if (seenIds.current.has(requestKey)) return;
+    seenIds.current.add(requestKey);
     if (isPhone && autoOpenPhone) setExpandedKey(requestKey);
   }, [active, autoOpenPhone, isPhone, requestKey]);
 
@@ -106,7 +108,6 @@ export function ElicitationHost({
   // detail row still owns.
   useEffect(() => {
     if ((session as { detail?: boolean }).detail === false) return;
-    pruneElicitationDrafts(session.id, pendingIds);
     pruneElicitationSubmissionsForSessions(useSessionStore.getState().sessionsById, session);
   }, [pendingSignature, session.id]); // eslint-disable-line react-hooks/exhaustive-deps
 

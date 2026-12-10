@@ -1748,4 +1748,70 @@ describe('Decisions tab', () => {
     });
     expect(useUiStore.getState().elicitationSubmissions['reviewer-1:perm-3']).toBeUndefined();
   });
+
+  it('preserves an open mobile reviewer sheet and typed draft when holder detail arrives', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    const fields = [{ id: 'reason', title: 'Reason', kind: 'text' as const, required: false }];
+    const parent = liveRow('parent-1', {
+      title: 'Parent',
+      notification_card: {
+        since_ms: NOW - 1_000,
+        badge: 'needs_input',
+        entries: [],
+        dismissal: null,
+        holder: 'reviewer-1',
+        form: {
+          source: 'elicitation',
+          request_id: 'review.reviewer-1.perm-draft',
+          message: 'Allow reviewer command?',
+          raised_at_ms: NOW - 1_000,
+        },
+      },
+      pending_elicitations: [
+        { id: 'review.reviewer-1.perm-draft', message: 'Allow reviewer command?', fields },
+      ],
+      last_message_at_ms: NOW - 1_000,
+    });
+    const reviewerSummary = {
+      ...liveRow('reviewer-1', { title: 'Reviewer', subagent_parent_id: 'parent-1', notification_card: null }),
+      detail: false,
+      queued_prompt_count: 0,
+      pending_elicitation_count: 1,
+      pending_elicitation_ids: ['perm-draft'],
+    } as unknown as SessionRow;
+    const reviewerDetail = liveRow('reviewer-1', {
+      title: 'Reviewer',
+      subagent_parent_id: 'parent-1',
+      notification_card: null,
+      pending_elicitations: [{ id: 'perm-draft', message: 'Allow reviewer command?', fields }],
+    });
+
+    hydrate([parent, reviewerSummary], []);
+    let resolveChildDetail: ((res: Response) => void) | undefined;
+    mockFetch({
+      '/api/v1/sessions/reviewer-1/row': () =>
+        new Promise<Response>(resolve => {
+          resolveChildDetail = resolve;
+        }),
+      '/api/v1/actions': () => new Response(null, { status: 202 }),
+    });
+    render(<NotificationsView />);
+
+    // Open the mobile modal sheet while rendered via the reviewed parent and type a draft.
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    const dialog = await screen.findByRole('dialog');
+    const input = within(dialog).getByLabelText(/Reason/) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'keep this draft' } });
+    expect(input.value).toBe('keep this draft');
+
+    // Reviewer child detail arrives and InlineElicitationCard switches from parent to child:
+    // the open modal sheet and typed draft must stay mounted and intact.
+    await act(async () => {
+      resolveChildDetail?.(jsonResponse({ revision: 2, row: reviewerDetail }));
+    });
+    const stillOpen = screen.getByRole('dialog');
+    const stillInput = within(stillOpen).getByLabelText(/Reason/) as HTMLInputElement;
+    expect(stillInput).toBe(input);
+    expect(stillInput.value).toBe('keep this draft');
+  });
 });
