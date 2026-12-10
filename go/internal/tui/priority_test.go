@@ -28,6 +28,7 @@ import (
 // The Priority view is shown.
 func priorityDashboard() *DashboardState {
 	dashboard := notificationsPaneDashboard()
+	dashboard.nowFunc = nil
 	for _, id := range []string{"d1", "d2"} {
 		session := runningSession()
 		session.ID = id
@@ -499,7 +500,9 @@ func TestAShowSessionRequestWithAPlacementShowsTheSessionInTheOneViewport(t *tes
 func TestGoldenPriorityViewport(t *testing.T) {
 	var output strings.Builder
 	dashboard := priorityDashboard()
-	now := time.Now().UnixMilli()
+	nowTime := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	dashboard.nowFunc = func() time.Time { return nowTime }
+	now := nowTime.UnixMilli()
 	dashboard.SetDecisionCards([]core.DecisionCard{
 		decisionAt("dec_1", "d1", now-5*60*1000),
 		decisionAt("dec_2", "d2", now-4*60*1000),
@@ -1846,6 +1849,15 @@ func TestThePrioritySidebarRowSaysWhatIsNewest(t *testing.T) {
 	first, second = sidebarPriorityRows(t, updates, 140)
 	if !strings.Contains(first, "3 sessions") || !strings.Contains(second, "Newest question") || strings.Contains(second, "open") {
 		t.Fatalf("rows %q and %q", first, second)
+	}
+
+	// A pinned render clock keeps the sidebar detail age deterministic regardless
+	// of wall-clock drift.
+	pinned := dashboardWithSession(runningSession())
+	pinned.nowFunc = func() time.Time { return time.Date(2026, 8, 9, 1, 7, 0, 0, time.UTC) }
+	serveAttention(pinned, []string{"session-1"}, core.SessionAttentionNeedsInput)
+	if _, second := sidebarPriorityRows(t, pinned, 140); !strings.Contains(second, "7m ago  ACP pretty name") {
+		t.Fatalf("pinned clock detail %q, want 7m ago", second)
 	}
 
 	// A minimized Sessions pane keeps one row.

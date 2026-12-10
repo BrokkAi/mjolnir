@@ -53,6 +53,7 @@ func decisionFixtureCard(id, sessionID string) core.DecisionCard {
 // open Decision Cards, and a failed session "f1" that also has one.
 func decisionFixtureDashboard() *DashboardState {
 	dashboard := publishedDashboard()
+	dashboard.nowFunc = nil
 	for _, fixture := range []struct {
 		id, title string
 		attention core.SessionAttention
@@ -457,7 +458,8 @@ func TestDecisionContextKeysRemainIndependent(t *testing.T) {
 // session that keeps its `×`, and the suspended state.
 func TestGoldenDecisionCards(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
-	now := time.Now()
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	dashboard.nowFunc = func() time.Time { return now }
 	primary := decisionFixtureCard("dec_1", "d1")
 	primary.CreatedAtMs = now.Add(-5*time.Minute - 10*time.Second).UnixMilli()
 	suspended := decisionFixtureCard("dec_2", "d2")

@@ -1688,7 +1688,7 @@ func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 		if selected {
 			detail = chat.Style{}
 		}
-		frame.RenderWidget(chat.NewParagraph(chat.RawText(prioritySidebarDetail(summary, time.Now().UnixMilli(), area.Dx()))).WithStyle(detail), second)
+		frame.RenderWidget(chat.NewParagraph(chat.RawText(prioritySidebarDetail(summary, dashboard.now().UnixMilli(), area.Dx()))).WithStyle(detail), second)
 	}
 	return &area
 }
