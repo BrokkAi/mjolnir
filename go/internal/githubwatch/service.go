@@ -449,6 +449,7 @@ func isSubscriptionOwner(state *core.StateState, session *core.SessionRecord) bo
 // replacement daemon can resume from the same repo cursors and event keys.
 func Run(ctx context.Context, host GithubWatchHost) error {
 	failures := map[ownerRepo]feedFailure{}
+	scannedAboveCursor := map[string]*store.GithubToolScanSkip{}
 	for {
 		delay := configRecheckInterval
 		if snapshot := host.GithubWatchSnapshot(); snapshot.Enabled {
@@ -458,6 +459,7 @@ func Run(ctx context.Context, host GithubWatchHost) error {
 			delay = max(time.Duration(seconds)*time.Second, minInterval)
 		} else {
 			clear(failures)
+			clear(scannedAboveCursor)
 		}
 		timer := time.NewTimer(delay)
 		select {
@@ -472,9 +474,10 @@ func Run(ctx context.Context, host GithubWatchHost) error {
 		snapshot := host.GithubWatchSnapshot()
 		if !snapshot.Enabled {
 			clear(failures)
+			clear(scannedAboveCursor)
 			continue
 		}
-		err := pollCycleWithBackoff(ctx, host, snapshot, failures)
+		err := pollCycleWithBackoff(ctx, host, snapshot, failures, scannedAboveCursor)
 		// Ending ctx abandons the cycle, as dropping Rust's future does.
 		if ctx.Err() != nil {
 			return nil
@@ -542,7 +545,7 @@ type feedFailure struct {
 // about 15x relative to the default polling interval.
 const feedFailureCeiling = 15 * time.Minute
 
-func pollCycleWithBackoff(ctx context.Context, host GithubWatchHost, snapshot GithubWatchSnapshot, failures map[ownerRepo]feedFailure) error {
+func pollCycleWithBackoff(ctx context.Context, host GithubWatchHost, snapshot GithubWatchSnapshot, failures map[ownerRepo]feedFailure, scannedAboveCursor map[string]*store.GithubToolScanSkip) error {
 	config, state := snapshot.Config, &snapshot.State
 	repos := sessionsByGithubRepo(state)
 	activeWorkersByOwner := map[string][]string{}
@@ -632,6 +635,10 @@ func pollCycleWithBackoff(ctx context.Context, host GithubWatchHost, snapshot Gi
 				"error", result.err.Error(), "retry_seconds", uint64(delay/time.Second))
 		}
 	}
+	var visitedActors map[string]struct{}
+	if scannedAboveCursor != nil {
+		visitedActors = make(map[string]struct{}, state.Sessions.Len())
+	}
 	for actor := range state.Sessions.Values() {
 		if ctx.Err() != nil {
 			return nil
@@ -643,11 +650,32 @@ func pollCycleWithBackoff(ctx context.Context, host GithubWatchHost, snapshot Gi
 		if !ok {
 			continue
 		}
-		if err := scanActor(ctx, host, &config, control, actor, &owner); err != nil {
+		var scanned *store.GithubToolScanSkip
+		if scannedAboveCursor != nil {
+			visitedActors[actor.ID] = struct{}{}
+			scanned = scannedAboveCursor[actor.ID]
+			if scanned == nil {
+				scanned = &store.GithubToolScanSkip{}
+			}
+		}
+		err := scanActor(ctx, host, &config, control, actor, &owner, scanned)
+		if scannedAboveCursor != nil {
+			if len(scanned.Seen) > 0 {
+				scannedAboveCursor[actor.ID] = scanned
+			} else {
+				delete(scannedAboveCursor, actor.ID)
+			}
+		}
+		if err != nil {
 			if isGithubEventsDisabled(err) {
 				return err
 			}
 			slog.Warn("GitHub tool scan failed", "session", actor.ID, "error", err.Error())
+		}
+	}
+	for id := range scannedAboveCursor {
+		if _, ok := visitedActors[id]; !ok {
+			delete(scannedAboveCursor, id)
 		}
 	}
 	watched, err := blockingDB(store.LoadGithubWatchedRepositories)
@@ -824,7 +852,7 @@ func deferTool(deferred *int64, tool *store.GithubSettledTool) *int64 {
 	return &before
 }
 
-func scanActor(ctx context.Context, host GithubWatchHost, config *core.GithubWatchConfig, control pollControl, actor *core.SessionRecord, owner *core.SessionRecord) error {
+func scanActor(ctx context.Context, host GithubWatchHost, config *core.GithubWatchConfig, control pollControl, actor *core.SessionRecord, owner *core.SessionRecord, scanned *store.GithubToolScanSkip) error {
 	type clearState struct {
 		state store.SessionClearState
 		ok    bool
@@ -841,13 +869,43 @@ func scanActor(ctx context.Context, host GithubWatchHost, config *core.GithubWat
 		ok    bool
 	}
 	loaded, err := blockingDB(func() (toolBatch, error) {
-		batch, ok, err := store.LoadGithubSessionToolBatch(actor.ID)
+		batch, ok, err := store.LoadGithubSessionToolBatchSkipping(actor.ID, scanned)
 		return toolBatch{batch: batch, ok: ok}, err
 	})
 	if err != nil || !loaded.ok {
 		return err
 	}
 	batch := loaded.batch
+	type scannedTool struct {
+		id  string
+		ord int64
+	}
+	var completed []scannedTool
+	var advancedCursor *int64
+	if scanned != nil {
+		if scanned.ClearOrdinal != batch.ClearOrdinal {
+			scanned.ClearOrdinal = batch.ClearOrdinal
+			scanned.Seen = nil
+		}
+		defer func() {
+			for _, entry := range completed {
+				if advancedCursor != nil && entry.ord <= *advancedCursor {
+					continue
+				}
+				if scanned.Seen == nil {
+					scanned.Seen = map[string]int64{}
+				}
+				scanned.Seen[entry.id] = entry.ord
+			}
+			if advancedCursor != nil {
+				for id, ord := range scanned.Seen {
+					if ord <= *advancedCursor {
+						delete(scanned.Seen, id)
+					}
+				}
+			}
+		}()
+	}
 	actorRepos := sessionGithubRepositories(actor)
 	ownerRepos := sessionGithubRepositories(owner)
 	var defaultRepo *[2]string
@@ -873,8 +931,10 @@ func scanActor(ctx context.Context, host GithubWatchHost, config *core.GithubWat
 	for i := range batch.Tools {
 		tool := &batch.Tools[i]
 		if actor.ID != owner.ID && clear.state.ClearBoundaryMs != nil && tool.CreatedAtMs < *clear.state.ClearBoundaryMs {
+			completed = append(completed, scannedTool{id: tool.StableID, ord: tool.UpdateOrdinal})
 			continue
 		}
+		toolDeferred := false
 		extracted := transcript.ExtractGithubToolActions(&tool.Call, tool.TerminalOutputs, defaultRepo)
 		for _, action := range extracted.Actions {
 			number := int64(action.Number)
@@ -898,6 +958,7 @@ func scanActor(ctx context.Context, host GithubWatchHost, config *core.GithubWat
 					}
 					slog.Warn("GitHub item hydration deferred", "error", err.Error())
 					deferred = deferTool(deferred, tool)
+					toolDeferred = true
 					break
 				}
 				item = &hydrated
@@ -950,6 +1011,7 @@ func scanActor(ctx context.Context, host GithubWatchHost, config *core.GithubWat
 					}
 					slog.Warn("opaque GitHub item hydration deferred", "error", err.Error())
 					deferred = deferTool(deferred, tool)
+					toolDeferred = true
 					continue
 				}
 				item = hydrated
@@ -984,6 +1046,9 @@ func scanActor(ctx context.Context, host GithubWatchHost, config *core.GithubWat
 				return err
 			}
 		}
+		if !toolDeferred {
+			completed = append(completed, scannedTool{id: tool.StableID, ord: tool.UpdateOrdinal})
+		}
 	}
 	finalCursor := batch.NextCursorOrdinal
 	if deferred != nil {
@@ -992,6 +1057,9 @@ func scanActor(ctx context.Context, host GithubWatchHost, config *core.GithubWat
 	_, err = blockingDB(func() (struct{}, error) {
 		return struct{}{}, store.AdvanceGithubToolCursor(actor.ID, finalCursor, batch.ClearOrdinal)
 	})
+	if err == nil {
+		advancedCursor = &finalCursor
+	}
 	return err
 }
 

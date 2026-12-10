@@ -35,7 +35,7 @@ func pollRepositoryTimelines(ctx context.Context, owner, repo string, api *githu
 // pollCycle is Rust's test-only poll_cycle: one cycle that remembers no feed
 // failures.
 func pollCycle(ctx context.Context, host GithubWatchHost, snapshot GithubWatchSnapshot) error {
-	return pollCycleWithBackoff(ctx, host, snapshot, map[ownerRepo]feedFailure{})
+	return pollCycleWithBackoff(ctx, host, snapshot, map[ownerRepo]feedFailure{}, nil)
 }
 
 // alwaysEnabledPollControl is Rust's test-only PollControl::always_enabled.
@@ -567,7 +567,7 @@ func TestRedirectedFeedPreservesKeyRefusesOtherOriginAndBacksOff(t *testing.T) {
 	poll := func(config core.GithubWatchConfig) {
 		t.Helper()
 		mustNil(t, pollCycleWithBackoff(context.Background(), host,
-			GithubWatchSnapshot{Enabled: true, Config: config, State: state}, retries))
+			GithubWatchSnapshot{Enabled: true, Config: config, State: state}, retries, nil))
 	}
 	poll(config)
 	poll(config)
@@ -1183,7 +1183,7 @@ func seenGithubItem(t *testing.T, number uint64, title, createdAt string, pullRe
 }
 
 func scanTestActor(host GithubWatchHost, config core.GithubWatchConfig, control pollControl, actor, owner *core.SessionRecord) error {
-	return scanActor(context.Background(), host, &config, control, actor, owner)
+	return scanActor(context.Background(), host, &config, control, actor, owner, nil)
 }
 
 func githubSubscriptions(t *testing.T, number int64) []store.GithubWatchSubscription {
@@ -1322,29 +1322,77 @@ func TestToolBatchStopsAtUnscannedUnsettledTool(t *testing.T) {
 	mustNil(t, store.AdvanceGithubToolCursor(session.ID, 5, 0))
 	batch, ok, err := store.LoadGithubSessionToolBatch(session.ID)
 	mustNil(t, err)
-	assertTrue(t, ok, "expected settled tool before the barrier")
-	assertEqual(t, len(batch.Tools), 1)
+	assertTrue(t, ok, "expected settled tools on both sides of the unsettled barrier")
+	assertEqual(t, len(batch.Tools), 2)
 	assertEqual(t, batch.Tools[0].UpdateOrdinal, int64(6))
-	assertEqual(t, batch.NextCursorOrdinal, int64(6))
-	mustNil(t, store.AdvanceGithubToolCursor(session.ID, batch.NextCursorOrdinal, batch.ClearOrdinal))
-	batch, ok, err = store.LoadGithubSessionToolBatch(session.ID)
-	mustNil(t, err)
-	assertTrue(t, ok, "expected progress across the gap")
-	assertEqual(t, len(batch.Tools), 0)
+	assertEqual(t, batch.Tools[1].UpdateOrdinal, int64(10))
 	assertEqual(t, batch.NextCursorOrdinal, int64(7))
 	mustNil(t, store.AdvanceGithubToolCursor(session.ID, batch.NextCursorOrdinal, batch.ClearOrdinal))
-	_, ok, err = store.LoadGithubSessionToolBatch(session.ID)
+
+	skip := &store.GithubToolScanSkip{ClearOrdinal: batch.ClearOrdinal, Seen: map[string]int64{"tool:10": 10}}
+	_, ok, err = store.LoadGithubSessionToolBatchSkipping(session.ID, skip)
 	mustNil(t, err)
-	assertTrue(t, !ok, "tools past the barrier must not be returned repeatedly")
+	assertTrue(t, !ok, "already-scanned tools past the barrier must not be returned again")
+
+	staleSkip := &store.GithubToolScanSkip{ClearOrdinal: batch.ClearOrdinal + 1, Seen: map[string]int64{"tool:10": 10}}
+	batch, ok, err = store.LoadGithubSessionToolBatchSkipping(session.ID, staleSkip)
+	mustNil(t, err)
+	assertTrue(t, ok && len(batch.Tools) == 1 && batch.Tools[0].StableID == "tool:10", "clear ordinal mismatch must ignore skip entries")
 
 	call := must(json.Marshal(map[string]any{"toolCallId": "call-8", "title": "Run command", "kind": "execute", "status": "completed", "rawInput": map[string]any{"command": "true"}}))
 	items[2].Body = core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(call), TerminalOutputs: []core.TerminalOutputRecord{}, TerminalRefs: []string{}}
 	mustNil(t, store.SaveMaterializedSession(projection))
-	batch, ok, err = store.LoadGithubSessionToolBatch(session.ID)
+	batch, ok, err = store.LoadGithubSessionToolBatchSkipping(session.ID, skip)
 	mustNil(t, err)
-	assertTrue(t, ok, "settling the barrier must release both tools")
-	assertEqual(t, len(batch.Tools), 2)
+	assertTrue(t, ok, "settling the barrier must return the newly settled tool and advance past skipped tools")
+	assertEqual(t, len(batch.Tools), 1)
+	assertEqual(t, batch.Tools[0].StableID, "tool:8")
 	assertEqual(t, batch.NextCursorOrdinal, int64(10))
+}
+
+func TestScanActorDiscoversActionBehindUnsettledToolAndTracksSkip(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	session := saveTestSession(t, "behind-unsettled")
+	item := seenGithubItem(t, 42, "pr", "2025-12-01T00:00:00Z", true)
+	mustNil(t, store.UpsertGithubSeenItem("acme", "repo", item))
+	openCall := must(json.Marshal(map[string]any{
+		"toolCallId": "call-1", "title": "Run command", "kind": "execute", "status": "in_progress",
+		"rawInput": map[string]any{"command": "sleep 60"},
+	}))
+	doneCall := must(json.Marshal(map[string]any{
+		"toolCallId": "call-2", "title": "Run command", "kind": "execute", "status": "completed",
+		"rawInput": map[string]any{"command": "gh pr create -R acme/repo"},
+	}))
+	items := []*core.TranscriptItem{
+		{StableID: "tool:1", Position: 1, CreatedAtMs: 1000, LastChangedAtMs: 1000, Body: core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(openCall), TerminalOutputs: []core.TerminalOutputRecord{}, TerminalRefs: []string{}}},
+		{StableID: "tool:2", Position: 2, CreatedAtMs: 1000, LastChangedAtMs: 1000, Body: core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(doneCall), TerminalOutputs: []core.TerminalOutputRecord{{TerminalID: "call-2", Output: core.NewPackedText("https://github.com/acme/repo/pull/42\n"), ExitCode: ptr(uint32(0))}}, TerminalRefs: []string{}}},
+	}
+	projection := &core.MaterializedSession{
+		SessionID: session.ID, AppliedEventOrdinal: 2, AppliedEventDigest: strings.Repeat("2", 64),
+		Execution: core.MaterializedExecutionStateIdle{}, Transcript: items,
+		QueuedPrompts: []core.MaterializedQueuedPrompt{}, PendingElicitations: []core.ElicitationRequest{},
+	}
+	mustNil(t, store.SaveMaterializedSession(projection))
+	config := core.DefaultGithubWatchConfig()
+	skip := &store.GithubToolScanSkip{}
+	mustNil(t, scanActor(context.Background(), testHost{}, &config, alwaysEnabledPollControl(), &session, &session, skip))
+	assertEqual(t, len(githubSubscriptions(t, 42)), 1)
+	assertEqual(t, skip.Seen["tool:2"], int64(2))
+	_, ok, err := store.LoadGithubSessionToolBatchSkipping(session.ID, skip)
+	mustNil(t, err)
+	assertTrue(t, !ok, "second scan should skip already-processed tool past unsettled barrier")
+
+	settledCall := must(json.Marshal(map[string]any{
+		"toolCallId": "call-1", "title": "Run command", "kind": "execute", "status": "completed",
+		"rawInput": map[string]any{"command": "sleep 60"},
+	}))
+	items[0].Body = core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(settledCall), TerminalOutputs: []core.TerminalOutputRecord{}, TerminalRefs: []string{}}
+	mustNil(t, store.SaveMaterializedSession(projection))
+	mustNil(t, scanActor(context.Background(), testHost{}, &config, alwaysEnabledPollControl(), &session, &session, skip))
+	assertEqual(t, len(skip.Seen), 0)
 }
 
 // Hard-won: a worker's unsettled tool can post before its owner is notified.

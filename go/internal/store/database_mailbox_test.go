@@ -2295,7 +2295,7 @@ func TestDeliverableMailboxEventsSkipsHeldRecipients(t *testing.T) {
 	} {
 		mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES (?1,?1,?2,0,?3,'now')`, row.id, `{"body":{"type":"`+row.kind+`"}}`, row.unpark)
 	}
-	entries, err := deliverableMailboxEventsWith(conn, 10)
+	entries, err := deliverableMailboxEventsWith(conn, nil, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2416,7 +2416,7 @@ func TestDeliverableMailboxExcludesResumeWithParentAndArchivedPrimaryGithubEnque
 	msg := core.MailboxEvent{Key: "subagent-message-rwp", Source: "parent", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodyParentMessage{Text: "wait"}}
 	mailboxTestExec(t, conn, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES (?1,?2,?3,1,0,'now')",
 		msg.Key, child.ID, mailboxTestEventJSON(t, msg))
-	entries, err := deliverableMailboxEventsWith(conn, 10)
+	entries, err := deliverableMailboxEventsWith(conn, nil, 10)
 	mailboxTestMust(t, err)
 	if len(entries) != 0 {
 		t.Fatalf("stopped resume_with_parent child included: %+v", entries)
@@ -2427,5 +2427,70 @@ func TestDeliverableMailboxExcludesResumeWithParentAndArchivedPrimaryGithubEnque
 	mailboxTestMust(t, err)
 	if stored {
 		t.Fatal("enqueued GitHub notice for archived primary session")
+	}
+}
+
+func TestDeliverableMailboxHandlesMalformedJSONTargetFilterAndPerTargetLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	liveA := session("live-a", "project")
+	liveA.State = core.SessionStateRunning
+	liveB := session("live-b", "project")
+	liveB.State = core.SessionStateRunning
+	archived := session("archived-primary", "project")
+	archived.State = core.SessionStateStopped
+	archived.Archived = true
+	closedChild := session("closed-child", "project")
+	closedChild.State = core.SessionStateStopped
+	for _, record := range []*core.SessionRecord{&liveA, &liveB, &archived, &closedChild} {
+		mailboxTestMust(t, SaveSessionTo(path, record))
+	}
+	conn, err := open(path)
+	mailboxTestMust(t, err)
+	defer conn.Close()
+
+	relation, err := json.Marshal(testSubagent(liveA.ID, closedChild.ID))
+	mailboxTestMust(t, err)
+	// Malformed event_json rows must not abort reads or prunes.
+	mailboxTestExec(t, conn, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('closed-child','live-a','req',?1)", string(relation))
+	mailboxTestExec(t, conn, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('bad-closed','closed-child','{broken',0,0,'2026-01-01T00:00:00Z')")
+	mailboxTestExec(t, conn, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('subagent-question-bad','live-a','{broken',0,0,'2026-01-01T00:00:00Z')")
+	mailboxTestExec(t, conn, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('bad-archived','archived-primary','{broken',0,0,'2026-01-01T00:00:00Z')")
+	mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('gh-archived','archived-primary','{"body":{"type":"github_comment"}}',0,0,'2026-01-01T00:00:01Z')`)
+	// Three non-refusable rows ahead of one parent_message on closed-child must not crowd it out of limit=2.
+	for i := 1; i <= 3; i++ {
+		mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES (?1,'closed-child','{"body":{"type":"github_comment"}}',0,0,?2)`,
+			fmt.Sprintf("closed-note-%d", i), fmt.Sprintf("2026-01-01T00:00:0%dZ", i))
+	}
+	mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('closed-parent-msg','closed-child','{"body":{"type":"parent_message","text":"hi"}}',1,0,'2026-01-01T00:00:09Z')`)
+	for i := 1; i <= 3; i++ {
+		mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES (?1,'live-a','{"body":{"type":"plain_text","text":"a"}}',0,0,?2)`,
+			fmt.Sprintf("a-%d", i), fmt.Sprintf("2026-01-01T00:00:0%dZ", i))
+	}
+	mailboxTestExec(t, conn, `INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('b-1','live-b','{"body":{"type":"plain_text","text":"b"}}',0,0,'2026-01-01T00:00:01Z')`)
+
+	entries, err := deliverableMailboxEventsWith(conn, nil, 2)
+	mailboxTestMust(t, err)
+	var keys []string
+	for _, entry := range entries {
+		keys = append(keys, entry.EventKey)
+	}
+	wantAll := []string{"closed-parent-msg", "subagent-question-bad", "a-1", "b-1"}
+	if fmt.Sprint(keys) != fmt.Sprint(wantAll) {
+		t.Fatalf("full deliverable keys = %v, want %v", keys, wantAll)
+	}
+
+	scoped, err := deliverableMailboxEventsWith(conn, []string{"live-b"}, 2)
+	mailboxTestMust(t, err)
+	if len(scoped) != 1 || scoped[0].EventKey != "b-1" {
+		t.Fatalf("scoped deliverable entries = %+v, want [b-1]", scoped)
+	}
+
+	pruned, err := prunePendingGithubNoticesForArchivedPrimariesWith(conn, nil)
+	mailboxTestMust(t, err)
+	if pruned != 1 {
+		t.Fatalf("pruned archived github notices = %d, want 1", pruned)
+	}
+	if _, err := pruneStaleSubagentQuestionsForChildWith(conn, &closedChild.ID, &liveA.ID); err != nil {
+		t.Fatalf("prune stale subagent questions failed on malformed JSON: %v", err)
 	}
 }

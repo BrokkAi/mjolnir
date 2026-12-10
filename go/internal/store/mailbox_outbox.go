@@ -24,20 +24,40 @@ func OutboxNotify() <-chan struct{} {
 	return outboxNotifyChannel
 }
 
-// NotifyMailboxOutboxChanged wakes the delivery owner after a producer
-// commits new outbox rows.
-func NotifyMailboxOutboxChanged() {
+func signalOutboxNotify() {
 	select {
 	case outboxNotifyChannel <- struct{}{}:
 	default:
 	}
 }
 
-// changedMailboxTargets coalesces report inputs independently of delivery wakes.
+// NotifyMailboxOutboxChanged wakes the delivery owner for a full scan after a
+// producer commits changes without naming individual target sessions.
+func NotifyMailboxOutboxChanged() {
+	changedMailboxTargets.Lock()
+	changedMailboxTargets.deliveryAll = true
+	changedMailboxTargets.deliveryIDs = nil
+	changedMailboxTargets.Unlock()
+	signalOutboxNotify()
+}
+
+// changedMailboxTargets coalesces target-scoped delivery and report wakes.
 var changedMailboxTargets struct {
 	sync.Mutex
-	ids       map[string]struct{}
-	questions bool
+	ids         map[string]struct{}
+	deliveryIDs map[string]struct{}
+	deliveryAll bool
+	questions   bool
+}
+
+func recordDeliveryTargetLocked(id string) {
+	if changedMailboxTargets.deliveryAll {
+		return
+	}
+	if changedMailboxTargets.deliveryIDs == nil {
+		changedMailboxTargets.deliveryIDs = make(map[string]struct{})
+	}
+	changedMailboxTargets.deliveryIDs[id] = struct{}{}
 }
 
 // NotifyMailboxTargetChanged is called after committing a target's mailbox change.
@@ -47,8 +67,36 @@ func NotifyMailboxTargetChanged(id string) {
 		changedMailboxTargets.ids = make(map[string]struct{})
 	}
 	changedMailboxTargets.ids[id] = struct{}{}
+	recordDeliveryTargetLocked(id)
 	changedMailboxTargets.Unlock()
-	NotifyMailboxOutboxChanged()
+	signalOutboxNotify()
+}
+
+// NotifyMailboxDeliveryTargetChanged wakes outbox delivery for one session
+// whose runtime delivery readiness changed without altering report state.
+func NotifyMailboxDeliveryTargetChanged(id string) {
+	changedMailboxTargets.Lock()
+	recordDeliveryTargetLocked(id)
+	changedMailboxTargets.Unlock()
+	signalOutboxNotify()
+}
+
+// DrainMailboxDeliveryWake reports either a full scan request (full == true) or
+// the distinct target sessions queued since the previous drain.
+func DrainMailboxDeliveryWake() ([]string, bool) {
+	changedMailboxTargets.Lock()
+	full := changedMailboxTargets.deliveryAll
+	changedMailboxTargets.deliveryAll = false
+	var ids []string
+	if !full && len(changedMailboxTargets.deliveryIDs) > 0 {
+		ids = make([]string, 0, len(changedMailboxTargets.deliveryIDs))
+		for id := range changedMailboxTargets.deliveryIDs {
+			ids = append(ids, id)
+		}
+	}
+	changedMailboxTargets.deliveryIDs = nil
+	changedMailboxTargets.Unlock()
+	return ids, full
 }
 
 func DrainChangedMailboxTargets() []string {
@@ -66,7 +114,7 @@ func NotifySubagentQuestionsChanged() {
 	changedMailboxTargets.Lock()
 	changedMailboxTargets.questions = true
 	changedMailboxTargets.Unlock()
-	NotifyMailboxOutboxChanged()
+	signalOutboxNotify()
 }
 
 func DrainSubagentQuestionsChanged() bool {

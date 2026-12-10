@@ -620,49 +620,106 @@ func PendingMailboxEvents(limit int) ([]MailboxOutboxEntry, error) {
 		})
 }
 
-// DeliverableMailboxEvents omits held recipients while retaining rows that can
-// be delivered or settled by the recipient state machine.
+const (
+	safeOutboxBodyTypeSQL   = `CASE WHEN typeof(o.event_json)='text' AND json_valid(o.event_json) AND json_type(o.event_json, '$.body.type')='text' THEN json_extract(o.event_json, '$.body.type') END`
+	safeResumeWithParentSQL = `CASE WHEN typeof(a.record_json)='text' AND json_valid(a.record_json) AND json_type(a.record_json, '$.resume_with_parent') IN ('true', 'integer') THEN json_extract(a.record_json, '$.resume_with_parent') <> 0 ELSE 0 END`
+	// Only extract body.type for unpark=0 rows whose recipient can be closed for
+	// good; live and resumable rows ignore body.type, and CASE guards malformed JSON.
+	closedCandidateOutboxBodyTypeSQL = `CASE WHEN o.unpark=0 AND (
+		s.state IS NULL
+		OR s.close_kind='close'
+		OR s.state IN ('destroyed-with-data-loss', 'lost')
+		OR (s.state IN ('error', 'startup-cleanup') AND COALESCE(s.archived, 0) <> 0)
+		OR (s.state='stopped' AND s.close_kind IS NULL AND a.child_session_id IS NOT NULL AND ` + safeResumeWithParentSQL + `=0)
+		OR (s.state='destroying' AND COALESCE(s.close_kind, '') <> 'suspend')
+	) THEN ` + safeOutboxBodyTypeSQL + ` END`
+	safeSubagentFromIDSQL = `CASE WHEN typeof(mailbox_outbox.event_json)='text' AND json_valid(mailbox_outbox.event_json) THEN json_extract(mailbox_outbox.event_json, '$.body.from.id') END`
+)
+
+// DeliverableMailboxEvents omits held recipients while retaining up to limit
+// rows per target that can be delivered or settled by the recipient state machine.
 func DeliverableMailboxEvents(limit int) ([]MailboxOutboxEntry, error) {
+	return deliverableMailboxEvents(nil, limit)
+}
+
+// DeliverableMailboxEventsForTargets bounds DeliverableMailboxEvents to the
+// listed target sessions using mailbox_outbox_pending_target.
+func DeliverableMailboxEventsForTargets(targets []string, limit int) ([]MailboxOutboxEntry, error) {
+	if len(targets) == 0 || limit <= 0 {
+		return nil, nil
+	}
+	return deliverableMailboxEvents(targets, limit)
+}
+
+func deliverableMailboxEvents(targets []string, limit int) ([]MailboxOutboxEntry, error) {
+	if limit <= 0 || (targets != nil && len(targets) == 0) {
+		return nil, nil
+	}
 	connection, err := openReader(DatabasePath())
 	if err != nil {
 		return nil, err
 	}
 	defer connection.Close()
-	return deliverableMailboxEventsWith(connection, limit)
+	return deliverableMailboxEventsWith(connection, targets, limit)
 }
 
-func deliverableMailboxEventsWith(connection Queryer, limit int) ([]MailboxOutboxEntry, error) {
-	if limit <= 0 {
+func deliverableMailboxEventsWith(connection Queryer, targets []string, limit int) ([]MailboxOutboxEntry, error) {
+	if limit <= 0 || (targets != nil && len(targets) == 0) {
 		return nil, nil
 	}
-	// Pre-filter the large unconditionally-held buckets in SQL so event_json is
-	// not copied into Go for suspended primaries or parked unpark=0 rows, then
-	// apply core.RecipientDispositionOf and SessionState.HasLiveWorker as the
-	// single owner of actionability (including closing/destroying, where
-	// HasLiveWorker is true and DeliveryStep yields proceed).
-	rows, err := connection.Query(`SELECT o.event_key, o.target_session_id, o.event_json, o.unpark,
-            s.state, s.close_kind, COALESCE(s.archived, 0),
-            a.child_session_id IS NOT NULL,
-            COALESCE(json_extract(a.record_json, '$.resume_with_parent'), 0),
-            json_extract(o.event_json, '$.body.type')
-        FROM mailbox_outbox o
-        LEFT JOIN sessions s ON s.session_id=o.target_session_id
-        LEFT JOIN subagent_sessions a ON a.child_session_id=s.session_id
-        WHERE o.accepted_at IS NULL
-          AND (s.state IS NULL OR (
-            NOT (s.state='stopped' AND COALESCE(s.close_kind, '')='suspend')
-            AND NOT (s.state='parked' AND o.unpark=0)
-            AND NOT (s.state='error' AND s.archived=0 AND COALESCE(s.close_kind, '') <> 'close')
-            AND NOT (s.state='stopped' AND s.close_kind IS NULL AND a.child_session_id IS NOT NULL
-                     AND o.unpark=0 AND COALESCE(json_extract(o.event_json, '$.body.type'), '') NOT IN ('parent_message', 'session_message'))
-          ))
-        ORDER BY o.target_session_id, o.created_at, o.event_key`)
+	args := []any{int64(min(uint64(limit), math.MaxInt64))}
+	targetFilter := ""
+	if targets != nil {
+		encoded, err := json.Marshal(targets)
+		if err != nil {
+			return nil, err
+		}
+		targetFilter = "AND o.target_session_id IN (SELECT value FROM json_each(?2))"
+		args = append(args, string(encoded))
+	}
+	// Pre-filter non-actionable rows and enforce the per-target limit in SQL so
+	// held buckets and deep per-target backlogs stay out of Go and cannot crowd
+	// out refusable rows, then keep core.RecipientDispositionOf and
+	// SessionState.HasLiveWorker as the authoritative check in Go.
+	rows, err := connection.Query(`SELECT event_key, target_session_id, event_json, unpark,
+            state, close_kind, archived, is_subagent, resume_with_parent, body_type
+        FROM (
+            SELECT o.event_key, o.target_session_id, o.event_json, o.unpark, o.created_at,
+                s.state, s.close_kind, COALESCE(s.archived, 0) AS archived,
+                a.child_session_id IS NOT NULL AS is_subagent,
+                `+safeResumeWithParentSQL+` AS resume_with_parent,
+                `+closedCandidateOutboxBodyTypeSQL+` AS body_type,
+                ROW_NUMBER() OVER (PARTITION BY o.target_session_id ORDER BY o.created_at, o.event_key) AS position
+            FROM mailbox_outbox o
+            LEFT JOIN sessions s ON s.session_id=o.target_session_id
+            LEFT JOIN subagent_sessions a ON a.child_session_id=s.session_id
+            WHERE o.accepted_at IS NULL
+              `+targetFilter+`
+              AND (
+                ((o.unpark <> 0 OR `+closedCandidateOutboxBodyTypeSQL+` IN ('parent_message', 'session_message'))
+                 AND (s.state IS NULL OR NOT (
+                   (s.state='error' AND COALESCE(s.archived, 0)=0 AND (s.close_kind IS NULL OR s.close_kind='suspend'))
+                   OR (s.state='parked' AND o.unpark=0 AND (s.close_kind IS NULL OR s.close_kind='suspend'))
+                   OR (s.state='stopped' AND (s.close_kind IS NULL OR s.close_kind='suspend')
+                       AND NOT (s.close_kind IS NULL AND a.child_session_id IS NOT NULL AND `+safeResumeWithParentSQL+`=0))
+                 )))
+                OR (
+                  o.unpark = 0
+                  AND COALESCE(`+closedCandidateOutboxBodyTypeSQL+`, '') NOT IN ('parent_message', 'session_message')
+                  AND s.state IS NOT NULL
+                  AND COALESCE(s.close_kind, '') <> 'close'
+                  AND s.state NOT IN ('stopped', 'parked', 'error', 'destroyed-with-data-loss', 'lost')
+                  AND NOT (s.state='destroying' AND COALESCE(s.close_kind, '') <> 'suspend')
+                  AND NOT (s.state='startup-cleanup' AND COALESCE(s.archived, 0) <> 0)
+                )
+              )
+        ) WHERE position <= ?1
+        ORDER BY target_session_id, created_at, event_key`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var entries []MailboxOutboxEntry
-	perSession := map[string]int{}
 	for rows.Next() {
 		var entry MailboxOutboxEntry
 		var storedState, storedKind, bodyType *string
@@ -695,17 +752,16 @@ func deliverableMailboxEventsWith(connection Queryer, limit int) ([]MailboxOutbo
 		} else if statePtr != nil {
 			actionable = statePtr.HasLiveWorker() || (*statePtr == core.SessionStateParked && entry.Unpark)
 		}
-		if !actionable || perSession[entry.TargetSessionID] >= limit {
+		if !actionable {
 			continue
 		}
-		perSession[entry.TargetSessionID]++
 		entries = append(entries, entry)
 	}
 	return entries, rows.Err()
 }
 
 const archivedPrimaryGithubNoticePredicate = `accepted_at IS NULL
-    AND json_extract(event_json, '$.body.type') IN ('new_github_item','github_comment','github_review','github_review_comment','github_pull_request_lifecycle','github_query_match')
+    AND CASE WHEN typeof(event_json)='text' AND json_valid(event_json) THEN json_extract(event_json, '$.body.type') END IN ('new_github_item','github_comment','github_review','github_review_comment','github_pull_request_lifecycle','github_query_match')
     AND target_session_id IN (SELECT s.session_id FROM sessions s
         WHERE s.archived=1 AND NOT EXISTS (SELECT 1 FROM subagent_sessions a WHERE a.child_session_id=s.session_id))`
 
@@ -1440,7 +1496,7 @@ func pruneStaleSubagentQuestionsForChildWith(conn Queryer, child, parent *string
                  FROM mailbox_outbox
                  LEFT JOIN mailbox_delivery_attempts a ON a.event_key=mailbox_outbox.event_key
                  LEFT JOIN sessions
-                   ON sessions.session_id = json_extract(mailbox_outbox.event_json, '$.body.from.id')
+                   ON sessions.session_id = ` + safeSubagentFromIDSQL + `
                  WHERE mailbox_outbox.accepted_at IS NULL
                    AND mailbox_outbox.event_key LIKE 'subagent-question-%'
 `
@@ -1450,7 +1506,7 @@ func pruneStaleSubagentQuestionsForChildWith(conn Queryer, child, parent *string
 		args = append(args, *parent)
 	}
 	if child != nil {
-		query += fmt.Sprintf(" AND json_extract(mailbox_outbox.event_json, '$.body.from.id')=?%d", len(args)+1)
+		query += fmt.Sprintf(" AND %s=?%d", safeSubagentFromIDSQL, len(args)+1)
 		args = append(args, *child)
 	}
 	questions, err := valuesQueryMap(conn, query, args,

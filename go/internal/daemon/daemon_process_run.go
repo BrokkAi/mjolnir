@@ -111,8 +111,8 @@ func mailboxDigest(view client.ManagedSessionView) mailboxActorDigest {
 	for _, receipt := range op.LocallyReportedFinishes {
 		d.finishOrdinal = max(d.finishOrdinal, receipt.CompletedOrdinal)
 	}
-	if op.RelayProtocolVersion != nil {
-		d.protocolKnown, d.protocol = true, *op.RelayProtocolVersion
+	if protocol := store.PublishedWorkerRelayProtocol(snapshot); protocol != nil {
+		d.protocolKnown, d.protocol = true, *protocol
 	}
 	if op.WorkLiveness != nil {
 		d.live, d.liveOrdinal, d.alive = true, op.WorkLiveness.CompletedOrdinal, op.WorkLiveness.Alive
@@ -129,6 +129,10 @@ func mailboxDigest(view client.ManagedSessionView) mailboxActorDigest {
 		d.retryIntent = *op.AuthenticationRetryIntent
 	}
 	return d
+}
+
+func (d mailboxActorDigest) deliveryChanged(other mailboxActorDigest) bool {
+	return d.connected != other.connected || d.protocolKnown != other.protocolKnown || d.protocol != other.protocol
 }
 
 func (r *RuntimeState) wakeMailboxActorChange(id string, old, next mailboxActorDigest) {
@@ -1363,9 +1367,11 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 					}
 					state.wakeMailboxActorChange(update.SessionID, previousDigest, digest)
 				}
-				// State is published before waking the delivery owner, so
-				// its readiness check observes the same session update.
-				store.NotifyMailboxOutboxChanged()
+				if previousDigest.deliveryChanged(digest) {
+					// State is published before waking the delivery owner, so
+					// its readiness check observes the same session update.
+					store.NotifyMailboxDeliveryTargetChanged(update.SessionID)
+				}
 			}
 		}
 	}()}

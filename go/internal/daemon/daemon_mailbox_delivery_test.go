@@ -478,3 +478,55 @@ func TestMailboxDeliveryStartupMaintenanceDoesNotRepeatWhenIdle(t *testing.T) {
 		t.Fatal("idle delivery repeated startup cleanup")
 	}
 }
+
+func TestMailboxDeliveryWakeScopedToTargetsAndReadinessChanges(t *testing.T) {
+	_ = store.DrainChangedMailboxTargets()
+	_, _ = store.DrainMailboxDeliveryWake()
+	_ = store.DrainSubagentQuestionsChanged()
+
+	store.NotifySubagentQuestionsChanged()
+	if targets, full := store.DrainMailboxDeliveryWake(); full || len(targets) != 0 {
+		t.Fatalf("question wake unexpectedly requested delivery: targets=%v full=%v", targets, full)
+	}
+	if !store.DrainSubagentQuestionsChanged() {
+		t.Fatal("expected pending subagent question wake")
+	}
+
+	store.NotifyMailboxTargetChanged("a")
+	store.NotifyMailboxDeliveryTargetChanged("b")
+	targets, full := store.DrainMailboxDeliveryWake()
+	slices.Sort(targets)
+	if full || !slices.Equal(targets, []string{"a", "b"}) {
+		t.Fatalf("delivery wake = (%v, %v), want ([a b], false)", targets, full)
+	}
+	if reportTargets := store.DrainChangedMailboxTargets(); !slices.Equal(reportTargets, []string{"a"}) {
+		t.Fatalf("report targets = %v, want [a]", reportTargets)
+	}
+
+	store.NotifyMailboxTargetChanged("a")
+	store.NotifyMailboxOutboxChanged()
+	if targets, full := store.DrainMailboxDeliveryWake(); !full || len(targets) != 0 {
+		t.Fatalf("global wake = (%v, %v), want (nil, true)", targets, full)
+	}
+
+	var zero mailboxActorDigest
+	disconnected := mailboxDigest(client.ManagedSessionView{Connected: false})
+	if zero.deliveryChanged(disconnected) {
+		t.Fatal("initial disconnected view without protocol should not wake delivery")
+	}
+	proto := uint32(core.RelayStructuredMailboxProtocol)
+	connected := mailboxDigest(client.ManagedSessionView{
+		Connected: true,
+		Snapshot: &core.ManagedSessionSnapshot{
+			Operational: core.NewSharedSnapshot(core.RelayOperationalState{RelayProtocolVersion: &proto}),
+		},
+	})
+	if !disconnected.deliveryChanged(connected) {
+		t.Fatal("connecting with protocol should wake delivery")
+	}
+	turnDone := connected
+	turnDone.hasLast, turnDone.last = true, 42
+	if connected.deliveryChanged(turnDone) {
+		t.Fatal("non-readiness digest change should not wake delivery")
+	}
+}

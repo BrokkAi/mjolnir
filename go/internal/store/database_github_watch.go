@@ -1525,10 +1525,24 @@ func githubSettledTools(tx Queryer, path, sessionID string, rows []githubToolRow
 	return tools, nil
 }
 
+// GithubToolScanSkip identifies settled tool revisions above the durable cursor
+// that the caller already scanned under ClearOrdinal.
+type GithubToolScanSkip struct {
+	ClearOrdinal uint64
+	Seen         map[string]int64
+}
+
 // LoadGithubSessionToolBatch is the session's newly settled tools past its
 // scan cursor, and where the cursor may move; false when there is nothing
 // new or the projection is rebuilding.
 func LoadGithubSessionToolBatch(sessionID string) (GithubToolScanBatch, bool, error) {
+	return LoadGithubSessionToolBatchSkipping(sessionID, nil)
+}
+
+// LoadGithubSessionToolBatchSkipping omits settled rows whose (stable_id,
+// update_ordinal) match skip under the current clear frontier while keeping
+// cursor advancement aligned with all settled rows past the durable cursor.
+func LoadGithubSessionToolBatchSkipping(sessionID string, skip *GithubToolScanSkip) (GithubToolScanBatch, bool, error) {
 	path := DatabasePath()
 	c, err := openReader(path)
 	if err != nil {
@@ -1572,20 +1586,76 @@ func LoadGithubSessionToolBatch(sessionID string) (GithubToolScanBatch, bool, er
 		sessionID, scanned, after).Scan(&unsettled); err != nil {
 		return GithubToolScanBatch{}, false, err
 	}
-	rows, err := valuesQueryMap(tx, "SELECT stable_id,position,update_ordinal,created_at_ms,last_changed_at_ms,body_json,detail_offset,detail_len FROM materialized_transcript_items WHERE session_id=?1 AND item_kind='tool' AND settled=1 AND update_ordinal>?2 AND (?3 IS NULL OR position>?3) AND (?4 IS NULL OR update_ordinal<?4) ORDER BY update_ordinal,position,stable_id",
-		[]any{sessionID, scanned, after, unsettled}, scanGithubToolRow)
-	if err != nil {
-		return GithubToolScanBatch{}, false, err
+	var activeSkip map[string]int64
+	if skip != nil && skip.ClearOrdinal == *clearOrdinal && len(skip.Seen) > 0 {
+		activeSkip = skip.Seen
 	}
-	tools, err := githubSettledTools(tx, path, sessionID, rows, "cannot hydrate full GitHub terminal output")
-	if err != nil {
-		return GithubToolScanBatch{}, false, err
+	var rows []githubToolRow
+	hasSkipped := false
+	var maxSkipped int64
+	if activeSkip == nil {
+		rows, err = valuesQueryMap(tx, "SELECT stable_id,position,update_ordinal,created_at_ms,last_changed_at_ms,body_json,detail_offset,detail_len FROM materialized_transcript_items WHERE session_id=?1 AND item_kind='tool' AND settled=1 AND update_ordinal>?2 AND (?3 IS NULL OR position>?3) ORDER BY update_ordinal,position,stable_id",
+			[]any{sessionID, scanned, after}, scanGithubToolRow)
+		if err != nil {
+			return GithubToolScanBatch{}, false, err
+		}
+	} else {
+		metaRows, err := tx.Query("SELECT stable_id,update_ordinal FROM materialized_transcript_items WHERE session_id=?1 AND item_kind='tool' AND settled=1 AND update_ordinal>?2 AND (?3 IS NULL OR position>?3) ORDER BY update_ordinal,position,stable_id",
+			sessionID, scanned, after)
+		if err != nil {
+			return GithubToolScanBatch{}, false, err
+		}
+		var unskippedIDs []string
+		for metaRows.Next() {
+			var stableID string
+			var updateOrdinal int64
+			if err := metaRows.Scan(&stableID, &updateOrdinal); err != nil {
+				metaRows.Close()
+				return GithubToolScanBatch{}, false, err
+			}
+			if seenOrdinal, ok := activeSkip[stableID]; ok && seenOrdinal == updateOrdinal {
+				if !hasSkipped || updateOrdinal > maxSkipped {
+					maxSkipped = updateOrdinal
+					hasSkipped = true
+				}
+				continue
+			}
+			unskippedIDs = append(unskippedIDs, stableID)
+		}
+		if err := metaRows.Err(); err != nil {
+			metaRows.Close()
+			return GithubToolScanBatch{}, false, err
+		}
+		metaRows.Close()
+		if len(unskippedIDs) > 0 {
+			encodedIDs, err := json.Marshal(unskippedIDs)
+			if err != nil {
+				return GithubToolScanBatch{}, false, err
+			}
+			rows, err = valuesQueryMap(tx, "SELECT stable_id,position,update_ordinal,created_at_ms,last_changed_at_ms,body_json,detail_offset,detail_len FROM materialized_transcript_items WHERE session_id=?1 AND item_kind='tool' AND settled=1 AND update_ordinal>?2 AND (?3 IS NULL OR position>?3) AND stable_id IN (SELECT value FROM json_each(?4)) ORDER BY update_ordinal,position,stable_id",
+				[]any{sessionID, scanned, after, string(encodedIDs)}, scanGithubToolRow)
+			if err != nil {
+				return GithubToolScanBatch{}, false, err
+			}
+		}
+	}
+	var tools []GithubSettledTool
+	if len(rows) > 0 {
+		tools, err = githubSettledTools(tx, path, sessionID, rows, "cannot hydrate full GitHub terminal output")
+		if err != nil {
+			return GithubToolScanBatch{}, false, err
+		}
 	}
 	candidate := latest
-	if len(tools) > 0 {
-		candidate = tools[0].UpdateOrdinal
-		for _, tool := range tools {
-			candidate = max(candidate, tool.UpdateOrdinal)
+	hasCandidate := false
+	if hasSkipped {
+		candidate = maxSkipped
+		hasCandidate = true
+	}
+	for _, tool := range tools {
+		if !hasCandidate || tool.UpdateOrdinal > candidate {
+			candidate = tool.UpdateOrdinal
+			hasCandidate = true
 		}
 	}
 	next := candidate

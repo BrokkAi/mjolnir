@@ -260,13 +260,22 @@ func noteSettled(sessionID string, eventKey string, createdAtMs uint64, outcome 
 	)
 }
 
-// Drop notices for sessions with nothing left pending, such as after a
-// `/clear` discarded their events or the session was destroyed.
-func retainWaitingNotices(pendingSessions []string) {
+// Drop notices for sessions queried in this pass that have nothing left
+// pending, such as after a `/clear` discarded their events or destruction.
+// When queriedTargets is nil, all waiting notices outside pending are dropped.
+func retainWaitingNotices(queriedTargets []string, pending map[string][]store.MailboxOutboxEntry) {
 	notices := waitingNotices().Lock()
 	defer waitingNotices().Unlock()
-	for sessionID := range *notices {
-		if !slices.Contains(pendingSessions, sessionID) {
+	if queriedTargets == nil {
+		for sessionID := range *notices {
+			if _, ok := pending[sessionID]; !ok {
+				delete(*notices, sessionID)
+			}
+		}
+		return
+	}
+	for _, sessionID := range queriedTargets {
+		if _, ok := pending[sessionID]; !ok {
 			delete(*notices, sessionID)
 		}
 	}
@@ -302,6 +311,7 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 	retries := map[string]core.RecipientDelivery{}
 	sweep := newSweepInterval(workerSweep)
 	_ = store.DrainChangedMailboxTargets()
+	_, _ = store.DrainMailboxDeliveryWake()
 	_ = store.DrainSubagentQuestionsChanged()
 	startup := func() {
 		err := reconcileDurableState(ctx, state, stop)
@@ -311,7 +321,7 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 		}
 	}
 	startup()
-	lastProcessErr := processPending(ctx, state, sessions, stop, retries, true)
+	lastProcessErr := processPending(ctx, state, sessions, stop, retries, nil, true)
 	if lastProcessErr != nil {
 		slog.Warn("mailbox outbox sweep failed; pending rows remain durable", "error", lastProcessErr)
 	}
@@ -356,8 +366,11 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 			return nil
 		}
 
+		var deliveryTargets []string
+		fullDelivery := false
 		if outbox {
 			reconcileMailboxTargets(ctx, state, stop, store.DrainChangedMailboxTargets())
+			deliveryTargets, fullDelivery = store.DrainMailboxDeliveryWake()
 			if store.DrainSubagentQuestionsChanged() {
 				state.mailboxWake.wakeQuestions()
 			}
@@ -385,11 +398,18 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 		reconcileMailboxParents(ctx, state, stop, parents)
 		if delivery {
 			sweep.fired()
+			fullDelivery = true
 		}
-		if outbox || delivery {
-			lastProcessErr = processPending(ctx, state, sessions, stop, retries, delivery)
-			if lastProcessErr != nil {
-				slog.Warn("mailbox outbox sweep failed; pending rows remain durable", "error", lastProcessErr)
+		if fullDelivery || len(deliveryTargets) > 0 {
+			queryTargets := deliveryTargets
+			if fullDelivery {
+				queryTargets = nil
+			}
+			if err := processPending(ctx, state, sessions, stop, retries, queryTargets, delivery); err != nil {
+				lastProcessErr = err
+				slog.Warn("mailbox outbox sweep failed; pending rows remain durable", "error", err)
+			} else if fullDelivery {
+				lastProcessErr = nil
 			}
 		}
 	}
@@ -516,9 +536,12 @@ func reconcileDurableState(ctx context.Context, state *RuntimeState, stop contex
 	return nil
 }
 
-func processPending(ctx context.Context, state *RuntimeState, sessions sessionruntime.SessionManagerControl, stop context.Context, retries map[string]core.RecipientDelivery, sweep bool) error {
+func processPending(ctx context.Context, state *RuntimeState, sessions sessionruntime.SessionManagerControl, stop context.Context, retries map[string]core.RecipientDelivery, targets []string, sweep bool) error {
 	entries, workErr, taskErr := mailboxBlocking(ctx, func() ([]store.MailboxOutboxEntry, error) {
-		return store.DeliverableMailboxEvents(pendingBatchPerSession)
+		if targets == nil {
+			return store.DeliverableMailboxEvents(pendingBatchPerSession)
+		}
+		return store.DeliverableMailboxEventsForTargets(targets, pendingBatchPerSession)
 	})
 	if taskErr != nil {
 		return fmt.Errorf("mailbox outbox read task failed: %w", taskErr)
@@ -536,10 +559,18 @@ func processPending(ctx context.Context, state *RuntimeState, sessions sessionru
 		sessionIDs = append(sessionIDs, sessionID)
 	}
 	slices.Sort(sessionIDs)
-	retainWaitingNotices(sessionIDs)
-	for sessionID := range retries {
-		if _, pending := bySession[sessionID]; !pending {
-			delete(retries, sessionID)
+	retainWaitingNotices(targets, bySession)
+	if targets == nil {
+		for sessionID := range retries {
+			if _, pending := bySession[sessionID]; !pending {
+				delete(retries, sessionID)
+			}
+		}
+	} else {
+		for _, sessionID := range targets {
+			if _, pending := bySession[sessionID]; !pending {
+				delete(retries, sessionID)
+			}
 		}
 	}
 
