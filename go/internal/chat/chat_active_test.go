@@ -693,10 +693,10 @@ func TestTheDictationChordSaysWhyDictationIsUnavailable(t *testing.T) {
 	}
 
 	// Once the probe has answered, the chord gives its reason.
-	reason := dictationHasNoTranscriber
+	reason := dictationHasNoTranscriber.T()
 	chat.applyVoiceUpdate(VoiceUpdateAvailability{Unavailable: &reason})
 	chat.clearNotice()
-	if notice, ok := chat.ToggleDictation(); !ok || notice != dictationHasNoTranscriber {
+	if notice, ok := chat.ToggleDictation(); !ok || notice != dictationHasNoTranscriber.T() {
 		t.Fatalf("notice = %q, %v", notice, ok)
 	}
 	if chat.voiceActive {
@@ -2628,7 +2628,7 @@ func TestEmptyPasteWithoutImageSupportReportsItWithoutReadingTheClipboard(t *tes
 	if chat.composerRuntime.pasteInFlight {
 		t.Fatal("the clipboard must not be read")
 	}
-	if notice, _ := chat.Notice(); notice != imagePasteUnsupportedNotice {
+	if notice, _ := chat.Notice(); notice != imagePasteUnsupportedNotice.T() {
 		t.Fatalf("notice = %q", notice)
 	}
 	if chat.input != "draft" {

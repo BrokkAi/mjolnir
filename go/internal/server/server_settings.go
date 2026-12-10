@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -48,6 +49,7 @@ type settingsDocument struct {
 	Original json.RawMessage     `json:"original"`
 	Draft    json.RawMessage     `json:"draft"`
 	Page     client.SettingsPage `json:"page"`
+	Warnings []string            `json:"warnings,omitempty"`
 }
 
 // settingsPageRequest is the body of the page render. Rust:
@@ -561,10 +563,17 @@ func editSettings(ctx context.Context, state *serverState, r *http.Request) (*Re
 	gpus := guardianGPUs(ctx, state, request.Page)
 	capabilities := capabilities(state)
 	if action, ok := request.Edit.(client.SettingsEditAction); ok {
-		if action.ID != "review.autoconfigure" || !slices.Equal(request.Page, []string{"review"}) {
+		var response settingsEditResponse
+		switch {
+		case action.ID == "review.autoconfigure" && slices.Equal(request.Page, []string{"review"}):
+			response, err = autoconfigureSettings(ctx, state, incoming)
+		case action.ID == client.MachineTestAction:
+			response, err = testMachineSettings(ctx, state, incoming, request.Page, &capabilities)
+		case action.ID == client.DetectRuntimesAction && slices.Equal(request.Page, []string{"targets"}):
+			response, err = detectRuntimesSettings(ctx, state, incoming, &capabilities)
+		default:
 			return nil, apiErrorBadRequest("This action is unavailable here.")
 		}
-		response, err := autoconfigureSettings(ctx, state, incoming)
 		if err != nil {
 			return nil, err
 		}
@@ -614,6 +623,145 @@ func editSettings(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	text := refusal.Error()
 	return JSONResponse(http.StatusOK, settingsEditResponse{Draft: draftRaw, Page: page, Error: &text}), nil
+}
+
+// testMachineSettings asks the machine whose page is open what it can run,
+// as the terminal's Test does, and adds what it found to the draft. The
+// draft is the browser's, with its secrets hidden: only runtimes are added,
+// and they hold none. What the machine answered comes back as the notice,
+// or as the error when it did not answer or runs nothing, so the page shows
+// it beside the machine's settings.
+func testMachineSettings(ctx context.Context, state *serverState, incoming any, page []string, capabilities *core.ProfileCapabilitiesSnapshot) (settingsEditResponse, error) {
+	machineID, machine, ok := client.MachineOfPage(incoming, page)
+	if !ok {
+		return settingsEditResponse{}, apiErrorBadRequest("Enter the machine's SSH host before testing it.")
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return settingsEditResponse{}, err
+	}
+	detection, err := untilShutdown(ctx, state, shutdownFailure(state), func(ctx context.Context) (client.SetupDetection, error) {
+		return backend.MachineDiscoverSetup(ctx, client.DiscoverSetupRequest{
+			Scope:    client.DetectScopeRuntimes,
+			Machines: []wiretypes.DaemonPair[core.MachineID, core.Machine]{{First: machineID, Second: machine}},
+		})
+	})
+	if err != nil {
+		return settingsEditResponse{}, err
+	}
+	index := slices.IndexFunc(detection.Machines, func(probe wiretypes.MachineRuntimeProbe) bool {
+		return probe.MachineID == machineID
+	})
+	if index < 0 {
+		return settingsEditResponse{}, newApiError(http.StatusInternalServerError, "the machine check returned no answer for "+string(machineID))
+	}
+	probe := detection.Machines[index]
+	draft := cloneValue(incoming)
+	var added []string
+	if _, answered := probe.Finding.(wiretypes.MachineFindingAnswered); answered {
+		// The runtimes are decided against the whole configuration, whose
+		// hidden values the stored file supplies.
+		restored := cloneValue(incoming)
+		if stored, ok := storedConfigValue(); ok {
+			if _, err := client.Restore(&restored, stored); err != nil {
+				return settingsEditResponse{}, apiErrorBadRequest(err.Error())
+			}
+		}
+		current, err := client.ConfigFromDraft(restored)
+		if err != nil {
+			return settingsEditResponse{}, apiErrorBadRequest(err.Error())
+		}
+		if added, err = client.AddProbedRuntimes(&draft, &current, &probe); err != nil {
+			return settingsEditResponse{}, apiErrorBadRequest(err.Error())
+		}
+	}
+	answer := client.DescribeMachineAnswer(
+		client.MachineLabel(string(machineID), machine),
+		probe.Finding,
+		client.MachineRuntimeIDs(draft, string(machineID)),
+		len(added) > 0,
+	)
+	unreachable := discover(&draft, capabilities, nil)
+	rendered, err := renderSettingsDraft(draft, page, unreachable)
+	if err != nil {
+		return settingsEditResponse{}, settingsRenderError(err)
+	}
+	draftRaw, err := settingsRaw(draft)
+	if err != nil {
+		return settingsEditResponse{}, newApiError(http.StatusInternalServerError, err.Error())
+	}
+	text := answer.Text()
+	response := settingsEditResponse{Draft: draftRaw, Page: rendered}
+	if answer.Warning {
+		response.Error = &text
+	} else {
+		response.Notice = &text
+	}
+	return response, nil
+}
+
+// detectRuntimesSettings is the Runtimes page's Detect runtimes, as the
+// terminal's: it asks this computer and every machine in the draft what they
+// can run and adds what it found to the draft. The draft is the browser's,
+// with its secrets hidden: only runtimes are added, and they hold none. The
+// notice names what was added, then gives each runtime or machine left out a
+// line with why and the fix, since the browser has no separate report.
+func detectRuntimesSettings(ctx context.Context, state *serverState, incoming any, capabilities *core.ProfileCapabilitiesSnapshot) (settingsEditResponse, error) {
+	// The machines and the runtimes already listed are read from the whole
+	// configuration, whose hidden values the stored file supplies.
+	restored := cloneValue(incoming)
+	if stored, ok := storedConfigValue(); ok {
+		if _, err := client.Restore(&restored, stored); err != nil {
+			return settingsEditResponse{}, apiErrorBadRequest(err.Error())
+		}
+	}
+	current, err := client.ConfigFromDraft(restored)
+	if err != nil {
+		return settingsEditResponse{}, apiErrorBadRequest(fmt.Sprintf("Review the settings draft before detecting runtimes: %s", err))
+	}
+	machines := []wiretypes.DaemonPair[core.MachineID, core.Machine]{}
+	for _, id := range slices.Sorted(maps.Keys(current.Machines)) {
+		if _, local := current.Machines[id].(core.MachineLocal); !local {
+			machines = append(machines, wiretypes.DaemonPair[core.MachineID, core.Machine]{First: id, Second: current.Machines[id]})
+		}
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return settingsEditResponse{}, err
+	}
+	detection, err := untilShutdown(ctx, state, shutdownFailure(state), func(ctx context.Context) (client.SetupDetection, error) {
+		return backend.MachineDiscoverSetup(ctx, client.DiscoverSetupRequest{Scope: client.DetectScopeRuntimes, Machines: machines})
+	})
+	if err != nil {
+		return settingsEditResponse{}, err
+	}
+	draft := cloneValue(incoming)
+	merge, err := client.MergeDetection(&draft, current, detection, nil)
+	if err != nil {
+		return settingsEditResponse{}, apiErrorBadRequest(err.Error())
+	}
+	text := client.DetectionNotice(client.DetectScopeRuntimes, merge, nil, "")
+	if lines := client.RejectedRuntimeLines(merge.Rejected); len(lines) > 0 {
+		text += "\n\nLeft out:\n" + strings.Join(lines, "\n")
+	}
+	unreachable := discover(&draft, capabilities, nil)
+	rendered, err := renderSettingsDraft(draft, []string{"targets"}, unreachable)
+	if err != nil {
+		return settingsEditResponse{}, settingsRenderError(err)
+	}
+	draftRaw, err := settingsRaw(draft)
+	if err != nil {
+		return settingsEditResponse{}, newApiError(http.StatusInternalServerError, err.Error())
+	}
+	response := settingsEditResponse{Draft: draftRaw, Page: rendered}
+	// Nothing anywhere can run a session: that is the page's problem to
+	// show, not a confirmation.
+	if !merge.FoundAny {
+		response.Error = &text
+	} else {
+		response.Notice = &text
+	}
+	return response, nil
 }
 
 func autoconfigureSettings(ctx context.Context, state *serverState, incomingDraft any) (settingsEditResponse, error) {
@@ -889,6 +1037,9 @@ func saveDraftSettings(original, draft any, page []string, capabilities *core.Pr
 	document, err := settingsDocumentOf(&local, page, capabilities)
 	if err != nil {
 		return settingsDocument{}, unreadable(err)
+	}
+	if saved.ReviewWithoutOracle() {
+		document.Warnings = []string{client.ReviewWithoutOracleWarning}
 	}
 	return document, nil
 }

@@ -172,8 +172,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Sub-agents › Oracle                                                               │                     │
-│○ Priority           │ For read-only tricky questions that the primary agent isn't sure about.                      │                     │
-│                     │                                                                                              │                     │
+│○ Priority           │ Optional. Read-only advisor for hard questions, and consulted for a second opinion when      │                     │
+│                     │ before-push review pauses at a check-in.                                                     │                     │
 │hel ───────────────  │                                                                                              │                     │
 │› ■ ACP pretty name  │     Model                                   Effort                                     Add   │                     │
 │  Stopped  podman    │   1 smarter ▾                               high ▾                         Remove            │                     │

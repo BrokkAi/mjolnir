@@ -17,9 +17,10 @@ to run them.
 
 ## Run on another machine
 
-Choose **Add machine** and enter the machine's SSH destination: `user@host`, or
-a `Host` from your SSH configuration. **Add machine** is in each place that
-lists where a session can run:
+Choose **Add machine** and enter the machine's SSH destination, as you would
+after `ssh`: `user@host`, `host:port`, an `ssh://user@host:port` address, or a
+`Host` from your SSH configuration. **Add machine** is in each place that lists
+where a session can run:
 
 - on the dashboard's Targets pane, at the right of its heading row, and in
   the menu under its title (**Add machine…**);
@@ -32,10 +33,10 @@ lists where a session can run:
   of New session.
 
 The destination is all Mjolnir needs. It names the machine after the host
-(`builder` for `ubuntu@builder.example.com`) and fills in the host and the
-user. The connection is plain OpenSSH, so keys, ports and jump hosts come from
-your SSH configuration; the machine's page in **Settings → Machines** also has
-a key file and extra SSH arguments.
+(`builder` for `ubuntu@builder.example.com`) and fills in the host, the user
+and, when you give one, the port. The connection is plain OpenSSH, so keys and
+jump hosts come from your SSH configuration; the machine's page in
+**Settings → Machines** also has a key file and extra SSH arguments.
 
 Mjolnir asks the machine what it can run as soon as you enter the destination,
 with one SSH call, and the machine's page shows the answer under its settings.
@@ -46,24 +47,30 @@ installing your public key with `ssh-copy-id`; **Test** on its page asks again
 once you have fixed it.
 
 Save, and the new runtimes appear in the Targets pane and in the wizards. A
-wizard you left to add the machine opens again on its target step. A machine
-saved before it answered is asked again in the background, and a notice says
-what it runs or why it runs nothing.
+wizard you left to add the machine opens again on its target step; in the Web
+UI and desktop app, **Back to New session** or **Back to Targets** returns you
+once the machine is saved. Whenever the configuration gains a machine, from any
+of these or from an edit of `config.toml`, the daemon asks it what it runs in
+the background, and a notice says what it runs or why it runs nothing.
 
 ## Use another runtime on this computer
 
 Install Podman or Docker (or Apple container on Apple-silicon macOS 26).
 Mjolnir finds the engine at its next check and lists a runtime for it; nothing
-needs configuring. Until then the new-session wizard says that no container
-engine was found here and that installing one is all it takes. **prefix+s
+needs configuring. Until then the new-session wizard and the Targets page say
+that no container engine was found here and that installing one is all it
+takes. **Detect runtimes** asks this computer and every machine at once, adds
+what each now runs, and says why it left anything out. It is on **Settings →
+Runtimes** in the terminal and the Web UI, and in the Web UI and desktop app
+also on the Targets page and under New session's target list. **prefix+s
 Settings → Runtimes** changes a runtime's image, size and permissions, and
 turns one off.
 
 ## What Mjolnir checks
 
 Mjolnir checks what is there when the dashboard starts, each time you open
-the new-session or resume picker, and when Settings saves a new machine, in
-the background. It looks at this computer directly and at each SSH machine
+the new-session or resume picker, and when the configuration gains a machine,
+in the background. It looks at this computer directly and at each SSH machine
 with one SSH call, and adds what is
 new: a runtime for every engine a machine newly runs (Podman, Docker, Apple
 container, or a bare worker), on every machine. The pickers list only what the

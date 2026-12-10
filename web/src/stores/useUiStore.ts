@@ -280,8 +280,23 @@ interface UiState {
   drawerOpen: boolean;
   layers: BackLayer[];
   toasts: Toast[];
+  /**
+   * The screen Add machine or Detect runtimes was chosen from, which Settings
+   * offers to go back to once nothing there is unsaved. Leaving Settings by
+   * any route clears it.
+   */
+  settingsReturn: Route | null;
+  /**
+   * The settings action another screen asked for, which Settings runs as soon
+   * as the page offering it shows. Leaving Settings by any route clears it.
+   */
+  pendingSettingsAction: string | null;
 
   navigate: (route: Route) => void;
+  /** Open Settings on the prompt for a new machine, remembering `from`. */
+  addMachine: (from: Route) => void;
+  /** Open Settings on Runtimes and run Detect runtimes, remembering `from`. */
+  detectRuntimes: (from: Route) => void;
   /** Go to an app URL (from a notification) by its hash. */
   navigateToUrl: (url: string) => void;
   setTheme: (theme: Theme) => void;
@@ -382,6 +397,18 @@ export const useUiStore = create<UiState>((set, get) => ({
   drawerOpen: false,
   layers: [],
   toasts: [],
+  settingsReturn: null,
+  pendingSettingsAction: null,
+
+  addMachine: from => {
+    get().navigate({ name: 'settings', path: ['machines'] });
+    set({ settingsReturn: from });
+  },
+
+  detectRuntimes: from => {
+    get().navigate({ name: 'settings', path: ['targets'] });
+    set({ settingsReturn: from, pendingSettingsAction: 'targets.detect' });
+  },
 
   navigate: route => {
     const hash = routeHash(route);
@@ -392,7 +419,13 @@ export const useUiStore = create<UiState>((set, get) => ({
       // still look open and `history.back()` over the new route.
       for (const layer of get().layers) consumedLayers.add(layer.id);
     }
-    set({ route, implicitRoute: false, drawerOpen: false, ...(changesHash ? { layers: [] } : {}) });
+    set({
+      route,
+      implicitRoute: false,
+      drawerOpen: false,
+      ...(changesHash ? { layers: [] } : {}),
+      ...(route.name === 'settings' ? {} : { settingsReturn: null, pendingSettingsAction: null }),
+    });
     if (changesHash) {
       pendingNavigationHash = hash;
       location.hash = hash;
@@ -461,7 +494,12 @@ export function syncRouteFromLocation(): void {
   const implicit = isImplicitRoute(location.hash);
   const current = useUiStore.getState();
   if (routeHash(current.route) === routeHash(route) && current.implicitRoute === implicit) return;
-  useUiStore.setState({ route, implicitRoute: implicit, drawerOpen: false });
+  useUiStore.setState({
+    route,
+    implicitRoute: implicit,
+    drawerOpen: false,
+    ...(route.name === 'settings' ? {} : { settingsReturn: null, pendingSettingsAction: null }),
+  });
 }
 
 /**

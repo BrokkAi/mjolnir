@@ -115,7 +115,7 @@ func (d *DashboardState) MbxInstallStarted(generation uint64, key any, machineID
 	if offer.machineID != machineID || !setupValueEqual(offer.key, key) {
 		return false
 	}
-	host := machineHostLabel(machineID, offer.machine)
+	host := client.MachineLabel(machineID, offer.machine)
 	dialog.mbxInstall = &MbxInstallState{
 		key:       setupValueClone(key),
 		machineID: machineID,
@@ -272,11 +272,14 @@ func (d *DashboardState) SetupLoginFinished(generation uint64, profileID string,
 }
 
 // SetupSaved applies a Settings save: the saved configuration, or err.
-func (d *DashboardState) SetupSaved(generation uint64, config core.Config, err error) {
+func (d *DashboardState) SetupSaved(generation uint64, config core.Config, reviewWithoutOracle bool, err error) {
 	dialog := setupDialogMut(d.mode)
 	if dialog == nil || dialog.generation != generation {
 		if err == nil {
 			d.SetConfig(config)
+			if reviewWithoutOracle {
+				d.SetNotice("Saved — " + client.ReviewWithoutOracleWarning)
+			}
 		} else {
 			d.SetFailureNotice(fmt.Sprintf("Could not save Settings: %s", err.Error()))
 		}
@@ -289,17 +292,28 @@ func (d *DashboardState) SetupSaved(generation uint64, config core.Config, err e
 		added := d.awaitAddedMachines(dialog)
 		d.SetConfig(config)
 		d.CancelModal()
+		var detail string
 		switch {
 		// What the person just did is add a machine, so the notice is
 		// about that machine: what it runs, or that it is being asked,
 		// with the answer to follow (reportAwaitedMachines).
+		case added != "" && jevChanged:
+			detail = added + " Running sessions follow the new Jev setting after their next resume or restart."
 		case added != "":
-			d.SetNotice("Saved. " + added)
+			detail = added
 		case jevChanged:
-			d.SetNotice("Settings saved. New sessions use these defaults and the new Jev setting; running sessions follow it after their next resume or restart. Web listener changes apply on its next start.")
+			detail = "New sessions use these defaults and the new Jev setting; running sessions follow it after their next resume or restart. Web listener changes apply on its next start."
 		default:
-			d.SetNotice("Settings saved. New sessions use these defaults. Web listener changes apply on its next start.")
+			detail = "New sessions use these defaults. Web listener changes apply on its next start."
 		}
+		prefix := "Settings saved. "
+		if added != "" {
+			prefix = "Saved. "
+		}
+		if reviewWithoutOracle {
+			prefix = "Saved — " + client.ReviewWithoutOracleWarning + " "
+		}
+		d.SetNotice(prefix + detail)
 		// The feed can deliver the check's answer before this
 		// acknowledgement; an answer already here is reported now.
 		d.reportAwaitedMachines()
@@ -315,19 +329,22 @@ func (d *DashboardState) SetupSaved(generation uint64, config core.Config, err e
 	}
 }
 
-// awaitAddedMachines notes the machines dialog's save added, and asks for
-// the check that answers for them. A machine is only useful through its
+// awaitAddedMachines notes the machines dialog's save added, which the
+// daemon's next check answers for. A machine is only useful through its
 // runtimes. One whose page was checked before the save has them in the
-// draft already; one that was not gets them from that check, and without it
-// would sit unseen until a picker next opened. Returns what to say about
-// them, empty when the save added none.
+// saved draft already; one that was not gets them from that check. Returns
+// what to say about them, empty when the save added none.
 //
 // What was added is read from the draft that was saved. The configuration
 // the acknowledgement carries is the controller's, which the runtime feed
 // may not have brought up to the save yet.
 func (d *DashboardState) awaitAddedMachines(dialog *SetupDialog) string {
+	saved := dialog.savedDraft
+	if saved == nil {
+		saved = dialog.draft
+	}
 	var added []string
-	if machines, ok := setupValueObject(setupValueGet(dialog.draft, "machines")); ok {
+	if machines, ok := setupValueObject(setupValueGet(saved, "machines")); ok {
 		for _, member := range machines {
 			if _, known := dialog.openedMachines[core.MachineID(member.Key)]; known || member.Key == core.LocalMachineID {
 				continue
@@ -339,39 +356,24 @@ func (d *DashboardState) awaitAddedMachines(dialog *SetupDialog) string {
 		return ""
 	}
 	slices.Sort(added)
-	if d.awaitedMachines == nil {
-		d.awaitedMachines = map[string]bool{}
-	}
 	var sentences, waiting []string
 	for _, id := range added {
-		// Awaited either way: until the configuration has the machine, a
-		// picker must not decide there is nowhere else to run
-		// (savedMachinePending).
-		d.awaitedMachines[id] = false
-		if runtimes := dialog.machineRuntimeIDs(id); len(runtimes) > 0 {
+		if runtimes := client.MachineRuntimeIDs(saved, id); len(runtimes) > 0 {
 			sentences = append(sentences, fmt.Sprintf("%s runs %s.", id, strings.Join(runtimes, ", ")))
 			continue
 		}
 		waiting = append(waiting, id)
+		if d.awaitedMachines == nil {
+			d.awaitedMachines = map[string]bool{}
+		}
+		d.awaitedMachines[id] = false
 	}
+	// The daemon asks a machine it has just been given what it runs
+	// (ReloadController), so there is nothing to request here.
 	if len(waiting) > 0 {
 		sentences = append(sentences, fmt.Sprintf("Checking what %s can run…", strings.Join(waiting, ", ")))
 	}
-	d.wantAvailabilityCheck()
 	return strings.Join(sentences, " ")
-}
-
-// savedMachinePending is whether a machine a save added has yet to reach
-// this dashboard's configuration. The save is acknowledged before the
-// runtime feed delivers what it wrote, so for a moment the configuration
-// here is the one from before the save.
-func (d *DashboardState) savedMachinePending() bool {
-	for _, configured := range d.awaitedMachines {
-		if !configured {
-			return true
-		}
-	}
-	return false
 }
 
 // reportAwaitedMachines says why a machine the person just added runs
@@ -408,51 +410,6 @@ func (d *DashboardState) reportAwaitedMachines() {
 			d.SetFailureNotice(fmt.Sprintf("Machine %s has no runtime: %s", id, reason))
 		}
 	}
-}
-
-// addProbedRuntimes adds to the draft the runtimes probe found on its
-// machine that the machine does not run yet, and returns their ids. current
-// is the draft as a configuration, and gains them too, so the next machine
-// is decided against what this one added. A probe that did not answer adds
-// nothing.
-func (d *SetupDialog) addProbedRuntimes(current *core.Config, probe *wiretypes.MachineRuntimeProbe) []string {
-	answered, ok := probe.Finding.(wiretypes.MachineFindingAnswered)
-	if !ok {
-		return nil
-	}
-	runtimes := answered.Runtimes
-	machineAdditions := current.MachineRuntimeAdditions(probe.MachineID, probe.Machine,
-		func(yield func(string, core.TargetTemplate) bool) {
-			for _, runtime := range runtimes {
-				if !yield(runtime.First, runtime.Second) {
-					return
-				}
-			}
-		})
-	if len(machineAdditions) == 0 {
-		return nil
-	}
-	if current.Targets == nil {
-		current.Targets = map[string]core.TargetTemplate{}
-	}
-	maps.Copy(current.Targets, machineAdditions)
-	// Stored against the draft's own machines, so each runtime names
-	// the machine it was found on.
-	stored := core.DefaultConfig()
-	stored.Machines = maps.Clone(current.Machines)
-	stored.Targets = machineAdditions
-	storedValue, encodeErr := setupValueTo(stored)
-	if encodeErr != nil {
-		panic(fmt.Sprintf("config serializes: %v", encodeErr))
-	}
-	var added []string
-	if entries, ok := setupValueObject(setupValueGet(storedValue, "targets")); ok {
-		for _, member := range entries {
-			setupValueInsert(&d.draft, []string{"targets"}, member.Key, member.Value)
-			added = append(added, member.Key)
-		}
-	}
-	return added
 }
 
 // setupDialogUnder is the Settings dialog mode shows, or the one a question
@@ -505,8 +462,6 @@ func (d *DashboardState) SetupDiscovered(generation uint64, detection SetupDetec
 		return
 	}
 	scope := detection.Scope
-	config := detection.Config
-	rejectedRuntimes := slices.Clone(detection.RejectedRuntimes)
 	// Reconcile against the current draft, including edits made while
 	// discovery was running, rather than dropping collisions.
 	current, currentErr := client.ConfigFromDraft(dialog.draft)
@@ -516,83 +471,24 @@ func (d *DashboardState) SetupDiscovered(generation uint64, detection SetupDetec
 		dialog.prepare()
 		return
 	}
-	additions := current.SetupAdditions(config)
-	localTargets := maps.Clone(additions.Targets)
-	discovered, encodeErr := setupValueTo(additions)
-	if encodeErr != nil {
-		panic(fmt.Sprintf("config serializes: %v", encodeErr))
+	merge, err := client.MergeDetection(&dialog.draft, current, detection, dialog.noteMachineAnswer)
+	if err != nil {
+		panic(fmt.Sprintf("a parsed draft takes what was detected: %v", err))
 	}
-	// A detection only writes its own section, so a profile run cannot add
-	// machines and a runtime run cannot add projects.
-	section := "profiles"
-	if scope == DetectScopeRuntimes {
-		section = "targets"
-	}
-	var added []string
-	if entries, ok := setupValueObject(setupValueGet(discovered, section)); ok {
-		for _, member := range entries {
-			if setupValueHas(setupValueGet(dialog.draft, section), member.Key) {
-				continue
-			}
-			setupValueInsert(&dialog.draft, []string{section}, member.Key, setupValueClone(member.Value))
-			added = append(added, member.Key)
-			if section == "profiles" {
-				profileID := member.Key
-				dialog.invalidateReviewValidationFor(&profileID)
-			}
+	if scope == DetectScopeProfiles {
+		for _, profileID := range merge.Added {
+			dialog.invalidateReviewValidationFor(&profileID)
 		}
 	}
-	// Each machine's runtimes are decided against the draft as it is now,
-	// the same way a probe at startup decides against the file: a kind the
-	// machine already runs is not added twice, and a machine edited while it
-	// was probed gets nothing.
-	foundOnMachines := false
-	if section == "targets" {
-		if current.Targets == nil {
-			current.Targets = map[string]core.TargetTemplate{}
-		}
-		maps.Copy(current.Targets, localTargets)
-		for _, probe := range detection.Machines {
-			answered, isAnswered := probe.Finding.(wiretypes.MachineFindingAnswered)
-			if !isAnswered {
-				dialog.noteMachineAnswer(&probe, nil)
-				// The machine's own reason and fix stay separate fields
-				// here: `finding_reason` writes a sentence that follows a
-				// machine name and folds the fix back in, and the report
-				// shows each alone.
-				if unreachable, ok := probe.Finding.(wiretypes.MachineFindingUnreachable); ok {
-					remediation := unreachable.Remediation
-					rejectedRuntimes = append(rejectedRuntimes, wiretypes.RejectedRuntime{
-						Kind:        "",
-						Label:       probe.MachineID.String(),
-						Detail:      unreachable.Detail,
-						Remediation: &remediation,
-					})
-				}
-				continue
-			}
-			foundOnMachines = foundOnMachines || len(answered.Runtimes) > 0
-			for _, runtime := range answered.Rejected {
-				runtime.Label = fmt.Sprintf("%s on %s", runtime.Label, probe.MachineID)
-				rejectedRuntimes = append(rejectedRuntimes, runtime)
-			}
-			machineAdded := dialog.addProbedRuntimes(&current, &probe)
-			dialog.noteMachineAnswer(&probe, machineAdded)
-			added = append(added, machineAdded...)
-		}
+	rejectedRuntimes := merge.Rejected
+	// Each refusal is a block in the Detection results view, never a
+	// sentence here: a status band truncates, and the fix is the part that
+	// must survive.
+	leftOut := ""
+	if len(rejectedRuntimes) > 0 {
+		leftOut = fmt.Sprintf("%s left out; Detection results says why.", counted(len(rejectedRuntimes), "was", "were"))
 	}
-	root := []string{}
-	client.Expand(&dialog.draft, &root)
-	foundAny := len(config.Profiles) > 0
-	if scope == DetectScopeRuntimes {
-		foundAny = len(config.Targets) > 0 || foundOnMachines
-	}
-	notice := detectionNotice(scope, foundAny, added, rejectedRuntimes)
-	for _, id := range slices.Sorted(maps.Keys(detection.ProfileReadiness)) {
-		if missing := detection.ProfileReadiness[id]; missing != nil {
-			notice += fmt.Sprintf(" %s: %s", id, *missing)
-		}
-	}
+	notice := client.DetectionNotice(scope, merge, detection.ProfileReadiness, leftOut)
 	dialog.notice = &notice
 	// A runtimes run replaces the Detection results view's blocks; a
 	// profiles run says nothing about runtimes, so it leaves the last report
@@ -632,7 +528,7 @@ func machineWithoutRuntimeNote(dashboard *DashboardState, dialog *SetupDialog, i
 		// Asked from its page and it did not answer: saving would find
 		// the same.
 		if finding, unreachable := dialog.machineUnreachable(id); unreachable {
-			return unreachableSentence(id, finding), true
+			return client.UnreachableMachineSentence(id, finding), true
 		}
 		return "Save it to find what it can run, or open it and choose Test.", true
 	}
@@ -648,49 +544,6 @@ func setupMachineEqual(a, b core.Machine) bool {
 	left, errLeft := json.Marshal(a)
 	right, errRight := json.Marshal(b)
 	return errLeft == nil && errRight == nil && bytes.Equal(left, right)
-}
-
-// detectionNotice is what the Settings screen says after a detection run:
-// the entries it added by name, and for runtimes how many it turned down,
-// pointing at the Detection results view for each reason and fix. When it
-// added nothing, it says whether it found nothing at all or found only what
-// Settings already lists (launch finding R13-4).
-func detectionNotice(scope DetectScope, foundAny bool, added []string, rejected []wiretypes.RejectedRuntime) string {
-	var sentences []string
-	if len(added) == 0 {
-		switch {
-		case scope == DetectScopeProfiles && !foundAny:
-			sentences = append(sentences, fmt.Sprintf(
-				"No coding agent installation was found on this machine. Add a profile, choose "+
-					"Sign in, or install %s, sign in to it once, and choose Detect profiles again.",
-				core.HarnessKindEveryDisplayNameOr(),
-			))
-		case scope == DetectScopeProfiles:
-			sentences = append(sentences, "Every coding agent found on this machine already has a profile.")
-		case !foundAny:
-			sentences = append(sentences, "No usable runtime was found.")
-		default:
-			sentences = append(sentences, "Every usable runtime found is already listed.")
-		}
-	} else {
-		names := strings.Join(added, ", ")
-		if scope == DetectScopeProfiles {
-			sentences = append(sentences, fmt.Sprintf("Added agent profiles: %s.", names))
-		} else {
-			sentences = append(sentences, fmt.Sprintf("Added runtimes: %s.", names))
-		}
-	}
-	// Each refusal is a block in the Detection results view, never a
-	// sentence here: a status band truncates, and the fix is the part that
-	// must survive.
-	if len(rejected) > 0 {
-		sentences = append(sentences, fmt.Sprintf("%s left out; Detection results says why.",
-			counted(len(rejected), "was", "were")))
-	}
-	if len(added) > 0 {
-		sentences = append(sentences, "Review them, then Save.")
-	}
-	return strings.Join(sentences, " ")
 }
 
 // setupDialogMut is the open Settings dialog, or nil when mode is another

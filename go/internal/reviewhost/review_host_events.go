@@ -662,14 +662,15 @@ func (PersistenceRequestSave) isPersistenceRequest()                {}
 // DeliveryCommit is everything the lane needs to end a review's verdict
 // delivery. The host composed State; the lane writes it.
 type DeliveryCommit struct {
-	SessionID  string
-	Epoch      uint64
-	ReviewID   string
-	State      core.TurnReviewState
-	Events     []core.MailboxEvent
-	Verdict    core.ReviewVerdict
-	Resolution core.FinishedReviewResolution
-	Delivery   *Delivery
+	SessionID    string
+	Epoch        uint64
+	ReviewID     string
+	State        core.TurnReviewState
+	LoggedRounds map[string]int
+	Events       []core.MailboxEvent
+	Verdict      core.ReviewVerdict
+	Resolution   core.FinishedReviewResolution
+	Delivery     *Delivery
 	// Admission is held across the commit so a daemon handoff waits for it;
 	// the commit releases it when it ends.
 	Admission *core.UpgradeWork
@@ -694,9 +695,10 @@ type ReviewStepPushRecorded struct {
 
 // ReviewStepPushDelivered: the verdict was delivered.
 type ReviewStepPushDelivered struct {
-	Result async.Result[core.ReviewVerdict]
-	Chains map[string]core.ReviewChainState
-	State  core.TurnReviewState
+	Result       async.Result[core.ReviewVerdict]
+	Chains       map[string]core.ReviewChainState
+	LoggedRounds map[string]int
+	State        core.TurnReviewState
 }
 
 // ReviewStepPushRetry: delivery failed and the requesting session still
@@ -1365,7 +1367,7 @@ func PersistenceLoop(ctx context.Context, environment ReviewEnvironment, events 
 			_ = events.Send(HostEventStep{
 				SessionID: commit.SessionID,
 				Epoch:     commit.Epoch,
-				Step:      ReviewStepPushDelivered{Result: async.Result[core.ReviewVerdict]{Value: delivered.verdict, Err: err}, Chains: delivered.chains, State: delivered.state},
+				Step:      ReviewStepPushDelivered{Result: async.Result[core.ReviewVerdict]{Value: delivered.verdict, Err: err}, Chains: delivered.chains, State: delivered.state, LoggedRounds: commit.LoggedRounds},
 			})
 		case PersistenceRequestSweepInterrupted:
 			sweepInterrupted(ctx, environment, events)

@@ -351,4 +351,136 @@ describe('SettingsView', () => {
     expect(pageRequests).toEqual([{ draft: initialDraft, path: ['machines'], language: 'en' }]);
     expect(useUiStore.getState().route).toEqual({ name: 'settings', path: ['machines'] });
   });
+
+  // A machine added from a surface that lists where sessions run is asked at
+  // once what it can run, the way the terminal asks it. The add answers with
+  // the new machine's page and the route moves there; the question goes out
+  // only once that page is the one showing, so the answer is applied to it
+  // and not to the Machines list it came from. Saving then offers the way
+  // back to where Add machine was chosen.
+  it('asks a newly added machine what it can run, then offers the way back', async () => {
+    const machinesPage = (): SettingsPage => ({
+      ...childPage(),
+      add: { label: 'Add machine', named: true, prompt: 'SSH destination: user@host, or a Host from your SSH config' },
+    });
+    const builderPage = (): SettingsPage => ({
+      path: ['machines', 'builder'],
+      breadcrumb: ['Settings', 'Machines', 'builder'],
+      help: 'Enter opens or edits a setting.',
+      groups: [{ rows: [{ path: ['machines', 'builder', 'host'], label: 'SSH host', control: 'text', value: 'builder.example.test', placeholder: '', number: false }] }],
+      actions: [{ id: 'machine.test', label: 'Test' }],
+      removable: true,
+    });
+    const withBuilder = { ...(initialDraft as object), machines: { builder: { kind: 'ssh', host: 'builder.example.test' } } } as JsonValue;
+    const withRuntimes = { ...(withBuilder as object), targets: { builder: { kind: 'bare', machine: 'builder' } } } as JsonValue;
+    const edits: { page: string[]; edit: { kind: string; id?: string; name?: string } }[] = [];
+    let answerTest: () => void = () => {};
+    mockFetch({
+      '/api/v1/settings': () => jsonResponse(settingsDocument(machinesPage())),
+      '/api/v1/settings/page': (_url, init) => {
+        const { path } = JSON.parse(String(init?.body)) as { path: string[] };
+        return jsonResponse({ page: path.length === 2 ? builderPage() : machinesPage(), subagent_options: null, reviewer_options: null });
+      },
+      '/api/v1/settings/edit': (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as { page: string[]; edit: { kind: string; id?: string; name?: string } };
+        edits.push(body);
+        if (body.edit.kind === 'add') return jsonResponse({ draft: withBuilder, page: builderPage() });
+        // The machine takes as long as SSH does to answer.
+        return new Promise<Response>(resolve => {
+          answerTest = () => resolve(jsonResponse({
+            draft: withRuntimes,
+            page: builderPage(),
+            notice: 'builder.example.test answered. Added its runtimes: builder. Save to use them.',
+          }));
+        });
+      },
+      '/api/v1/settings/save': (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as { draft: JsonValue };
+        return jsonResponse({ original: body.draft, draft: body.draft, page: builderPage() });
+      },
+      '/api/v1/git-identity': () => jsonResponse(defaultGitIdentity()),
+    });
+    useUiStore.getState().addMachine({ name: 'new', workspaceId: 'w1' });
+
+    function Harness() {
+      const route = useUiStore(state => state.route);
+      return route.name === 'settings' ? <SettingsView path={route.path} /> : null;
+    }
+    render(<Harness />);
+    const destination = await screen.findByRole('textbox', { name: 'SSH destination: user@host, or a Host from your SSH config' });
+    expect(destination).toHaveFocus();
+    fireEvent.change(destination, { target: { value: 'builder.example.test' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add machine' }));
+
+    expect(await screen.findByText('Asking builder what it can run…')).toBeInTheDocument();
+    expect(edits.map(edit => [edit.page, edit.edit.kind, edit.edit.id ?? edit.edit.name])).toEqual([
+      [['machines'], 'add', 'builder.example.test'],
+      [['machines', 'builder'], 'action', 'machine.test'],
+    ]);
+    // Nothing to go back to while the machine is unsaved.
+    expect(screen.queryByRole('button', { name: 'Back to New session' })).not.toBeInTheDocument();
+    answerTest();
+    expect(await screen.findByText(/Added its runtimes: builder/)).toBeInTheDocument();
+    expect(screen.queryByText('Asking builder what it can run…')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Back to New session' }));
+    expect(useUiStore.getState().route).toEqual({ name: 'new', workspaceId: 'w1' });
+    expect(useUiStore.getState().settingsReturn).toBeNull();
+  });
+
+  // Detect runtimes chosen on Targets opens Runtimes and runs there, once
+  // that page is the one showing and only once. Its answer keeps a line for
+  // each runtime left out, and saving offers the way back to Targets.
+  it('runs Detect runtimes asked for from Targets once Runtimes shows, then offers the way back', async () => {
+    const runtimesPage = (): SettingsPage => ({
+      ...childPage(),
+      path: ['targets'],
+      breadcrumb: ['Settings', 'Runtimes'],
+      actions: [{ id: 'targets.detect', label: 'Detect runtimes' }],
+    });
+    const withPodman = { ...(initialDraft as object), targets: { podman: { kind: 'podman' } } } as JsonValue;
+    const edits: { page: string[]; edit: { kind: string; id?: string } }[] = [];
+    let answerDetect: () => void = () => {};
+    mockFetch({
+      '/api/v1/settings': () => jsonResponse(settingsDocument(runtimesPage())),
+      '/api/v1/settings/page': () => jsonResponse({ page: runtimesPage(), subagent_options: null, reviewer_options: null }),
+      '/api/v1/settings/edit': (_url, init) => {
+        edits.push(JSON.parse(String(init?.body)) as { page: string[]; edit: { kind: string; id?: string } });
+        return new Promise<Response>(resolve => {
+          answerDetect = () => resolve(jsonResponse({
+            draft: withPodman,
+            page: runtimesPage(),
+            notice: 'Added runtimes: podman. Review them, then Save.\n\nLeft out:\ndocker: Docker is not installed on this host.',
+          }));
+        });
+      },
+      '/api/v1/settings/save': (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as { draft: JsonValue };
+        return jsonResponse({ original: body.draft, draft: body.draft, page: runtimesPage() });
+      },
+      '/api/v1/git-identity': () => jsonResponse(defaultGitIdentity()),
+    });
+    useUiStore.getState().detectRuntimes({ name: 'targets' });
+
+    function Harness() {
+      const route = useUiStore(state => state.route);
+      return route.name === 'settings' ? <SettingsView path={route.path} /> : null;
+    }
+    render(<Harness />);
+    expect(await screen.findByText('Asking this computer and every machine what they can run…')).toBeInTheDocument();
+    expect(edits.map(edit => [edit.page, edit.edit.kind, edit.edit.id])).toEqual([[['targets'], 'action', 'targets.detect']]);
+    expect(useUiStore.getState().pendingSettingsAction).toBeNull();
+    answerDetect();
+    const notice = await screen.findByText(/Added runtimes: podman/);
+    expect(notice.textContent).toBe('Added runtimes: podman. Review them, then Save.\n\nLeft out:\ndocker: Docker is not installed on this host.');
+    expect(notice).toHaveClass('whitespace-pre-line');
+    expect(edits).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Back to Targets' }));
+    expect(useUiStore.getState().route).toEqual({ name: 'targets' });
+    expect(useUiStore.getState().settingsReturn).toBeNull();
+  });
 });
+

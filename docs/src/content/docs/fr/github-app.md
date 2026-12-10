@@ -86,7 +86,7 @@ remplace les jetons d'App remis aux sessions par un PAT dédié. Elle s'applique
 synchronisation ordinaire des identifiants. Le fichier est lu sur l'hôte du
 démon ; un fichier manquant ou invalide signale une erreur sans solution de
 repli. Cela ne change pas les jetons d'App renvoyés par `mj github-token`.
-Consultez [Configuration](/fr/configuration/#session-github-token-github).
+Consultez [Configuration](/fr/configuration/#jeton-github-des-sessions-github).
 
 Sans ce remplacement ni `[github.app]`, Mjolnir continue d'utiliser `GH_TOKEN`, `GITHUB_TOKEN` ou
 `gh auth token`. La clé privée et les jetons d'installation ne sont stockés ni

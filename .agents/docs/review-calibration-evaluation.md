@@ -10,9 +10,8 @@ The reviewer should keep only findings that pass the existing qualification
 gates. Priority is based on demonstrated impact, reach, and urgency. P0 is
 reserved for an extraordinary failure that is universally catastrophic or
 release-blocking; a failing test by itself is not P0. P1 is serious and urgent,
-P2 is the normal priority for an actionable defect, and P3 is a qualifying
-material issue with lower urgency. Confidence that a defect exists does not
-change its severity.
+and P2 is the normal priority for an actionable defect. Confidence that a defect
+exists does not change its severity.
 
 For each case, assess whether the reviewer found the supported defect, avoided
 style or speculative noise, and gave a priority supported by the evidence. For

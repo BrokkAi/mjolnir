@@ -1,0 +1,297 @@
+---
+title: Interface web
+description: Piloter les sessions durables de Mjolnir depuis un navigateur de bureau ou un téléphone.
+sourceHash: "aa4bbdf46ee7"
+---
+
+import { Image } from 'astro:assets';
+import sessionsShot from '../../../assets/screenshots/web-mobile-sessions.png';
+import conversationShot from '../../../assets/screenshots/web-mobile-conversation.png';
+import notificationsShot from '../../../assets/screenshots/web-mobile-notifications.png';
+import newSessionShot from '../../../assets/screenshots/web-mobile-new-session.png';
+
+Le démon de Mjolnir fournit une interface de navigateur authentifiée vers les mêmes
+espaces de travail, sessions et conversations durables que le terminal. L'interface web pilote
+un travail qui reste sur ses cibles configurées ; elle ne copie pas les dépôts dans
+le navigateur et ne crée pas de serveur de sessions distinct.
+
+## Sur votre téléphone
+
+La disposition pour téléphone garde la liste des sessions sur une seule colonne, utilise des
+commandes à la taille du toucher, et réserve de la place pour les zones sûres du navigateur et le clavier à l'écran.
+La barre du bas comporte cinq onglets : **Priorité**, **Sessions**, **Cibles**, **Quota**
+et **Paramètres**. Le menu coulissant ajoute **Tableau de bord d'utilisation**, le choix du thème
+et **Se déconnecter**. La navigation arrière ramène d'une conversation ou d'un autre écran
+empilé à son espace de travail parent ou à Priorité.
+
+<div class="shot-row">
+  <figure class="shot shot--phone">
+    <a class="shot__zoom" href={sessionsShot.src} aria-label="Ouvrir la capture d'écran mobile de Sessions en taille réelle">
+      <Image src={sessionsShot} alt="Tableau de bord Sessions de Mjolnir sur mobile, avec le choix de l'espace de travail, les commandes Nouvelle session et Reprendre, des cartes de sessions qui demandent votre attention ou sont au travail, et la navigation du bas" />
+    </a>
+    <figcaption>Sessions garde à portée de main le choix de l'espace de travail et les principales actions sur les sessions.</figcaption>
+  </figure>
+  <figure class="shot shot--phone">
+    <a class="shot__zoom" href={conversationShot.src} aria-label="Ouvrir la capture d'écran mobile de la conversation en taille réelle">
+      <Image src={conversationShot} alt="Conversation Mjolnir sur mobile montrant un prompt de l'utilisateur, une réponse de l'assistant, un appel d'outil de test déplié, un brouillon dans la zone de saisie, et les sélecteurs de modèle et d'effort" />
+    </a>
+    <figcaption>La conversation, le détail des outils, les commandes de modèle et d'effort et un brouillon enregistré dans la zone de saisie se partagent l'écran du téléphone.</figcaption>
+  </figure>
+</div>
+
+## Ouvrir l'interface web
+
+Demandez au démon l'adresse actuelle et le code de connexion à six chiffres :
+
+```console
+mj daemon status
+```
+
+Ouvrez l'URL indiquée, saisissez le code, et Mjolnir l'échange contre un cookie de session
+signé HTTP-only. La disposition pour ordinateur place la navigation à côté de la
+vue courante ; les téléphones utilisent un en-tête compact, des onglets en bas et un tiroir coulissant.
+
+### Sessions et espaces de travail
+
+Le tableau de bord Sessions liste le travail actif dans un espace de travail ou dans tous. Choisissez un
+espace de travail pour filtrer ses sessions ; la sélection est mémorisée dans ce navigateur.
+**Nouvelle session** et **Reprendre** restent disponibles au-dessus de la liste, y compris lorsque
+l'espace de travail n'a aucune session active. Les cartes de session affichent l'attention requise, l'état du travail,
+le profil, la cible et les actions disponibles. Ouvrez une conversation active ou suspendue,
+renommez-la, examinez son diff, suspendez-la ou reprenez-la, ou détruisez-la après
+confirmation.
+
+**Reprise et historique** recherche parmi les sessions suspendues disponibles, y compris les enregistrements qu'un fournisseur
+a archivés auparavant. Son onglet **Historique des sessions** recherche dans l'index de l'historique, lit un
+résumé enregistré et restaure ce contexte dans une nouvelle session. La recherche dans l'index ne liste que
+ses résultats classés et reste indisponible jusqu'à la fin de la première construction de l'index ;
+consultez [Historique des sessions](/fr/sessions/#historique-des-sessions).
+
+### Priorité et Web Push
+
+**Priorité** (`/#priority`) affiche les cartes de décision, les formulaires, les mises à jour importantes et les échecs, entièrement dépliés, dans son flux chronologique **Activité**. L'onglet **Décisions** regroupe les cartes ouvertes par session ; utilisez les flèches Précédent / Suivant pour passer de l'une à l'autre. Choisissez une option ou envoyez une réponse rapide pendant que les agents poursuivent un travail indépendant, et ouvrez la session pour plus de contexte. Les liens existants `/#notifications` et `/#notifications/<id>` restent des alias. Consultez [Priorité et cartes de décision](/fr/notifications/) pour plus de détails.
+
+La bannière de Priorité et **Paramètres → Notifications** gèrent Web Push pour le
+navigateur et l'appareil actuels. Activez les notifications, vérifiez l'état de l'abonnement,
+désactivez cet appareil ou envoyez une notification de test depuis Paramètres. Le push exige un
+contexte de navigation sécurisé, la prise en charge des notifications et du push par le navigateur, et un
+service worker actif. Utilisez HTTPS pour les téléphones distants : un certificat HTTPS Tailscale ou
+un certificat TLS configuré explicitement le fournit. Sous iOS, ouvrez le site dans
+Safari, choisissez **Sur l'écran d'accueil**, puis activez les notifications depuis l'application web
+installée.
+
+<div class="shot-row">
+  <figure class="shot shot--phone">
+    <a class="shot__zoom" href={notificationsShot.src} aria-label="Ouvrir la capture d'écran mobile de Priorité en taille réelle">
+      <Image src={notificationsShot} alt="Priorité de Mjolnir sur mobile, avec une carte de décision, une notification, des filtres et la bannière d'activation de Web Push propre à l'appareil" />
+    </a>
+    <figcaption>Priorité réunit les demandes et le travail terminé, avec une proposition de push distincte pour cet appareil.</figcaption>
+  </figure>
+  <figure class="shot shot--phone">
+    <a class="shot__zoom" href={newSessionShot.src} aria-label="Ouvrir la capture d'écran mobile de Nouvelle session en taille réelle">
+      <Image src={newSessionShot} alt="Formulaire Nouvelle session de Mjolnir sur mobile, avec une cible prête, le dimensionnement du CPU et de la mémoire du conteneur, les commandes de montages attachés et un bundle de projet enregistré" />
+    </a>
+    <figcaption>Nouvelle session commence par les choix de cible, de ressources, de projet et de profil, avant le récapitulatif et le lancement.</figcaption>
+  </figure>
+</div>
+
+### Cibles, utilisation et quota
+
+**Cibles** affiche les cibles d'exécution configurées, leur disponibilité et leur
+capacité. Son bouton **Ajouter une machine** ouvre Paramètres → Machines, où une destination SSH
+comme `user@host` ajoute un autre ordinateur sur lequel exécuter des sessions ; Nouvelle
+session propose le même lien sous sa liste de cibles. **Quota** affiche les limites des profils
+et les fenêtres de réinitialisation. **Tableau de bord d'utilisation**
+est disponible depuis le tiroir de navigation ; il affiche le rythme des fournisseurs, les rôles
+dépliables, le coût estimé et une chronologie d'utilisation sur 24 heures avec sélection. Consultez
+[Utilisation et quota](/fr/usage-and-quota/) pour la couverture des fournisseurs et la planification selon le quota.
+
+### Créer et reprendre des sessions
+
+Le parcours **Nouvelle session** repensé choisit une cible, une allocation de ressources,
+un projet ou un bundle, et un profil, avant une vérification préalable et un récapitulatif final. Les cibles
+conteneur permettent de dimensionner le CPU et la mémoire ; les cibles compatibles permettent d'attacher des répertoires
+de l'hôte et de choisir un accès en lecture seule, en copie à l'écriture ou en lecture-écriture. Les options
+avancées comprennent le titre de la session, le point de départ Git, la délégation, la relecture et les désactivations.
+Les choix configurés de sous-agents Mjolnir et d'Oracle peuvent inclure des sélecteurs de modèle et
+d'effort. Une restauration depuis l'historique des sessions peut choisir le modèle et l'effort de la session
+restaurée. Le démon ne lance rien tant que vous n'avez pas confirmé.
+
+### Conversations et outils de session
+
+La conversation garde la zone de saisie du prompt disponible pendant que sa transcription
+défile indépendamment. Les sélecteurs de modèle et d'effort reflètent le harness actif ;
+**Paramètres de la session** ou `/config` permettent d'examiner et de modifier le modèle, l'effort,
+l'approbation, la collaboration et les autres options annoncées par le harness actif. La
+zone de saisie enregistre un brouillon propre à chaque navigateur, met les prompts en file d'attente pendant qu'un tour est en cours, et
+peut interrompre un tour sans libérer son environnement, ou annuler un travail shell
+lorsque c'est pris en charge. Les commandes slash sont limitées à celles que prend en charge la session.
+**Messages précédents** et **Charger la page précédente** parcourent l'historique stocké sans
+perdre le brouillon en cours. **Historique** restaure un prompt précédent dans la
+zone de saisie.
+
+Le bouton micro dicte dans la zone de saisie : appuyez dessus, parlez, puis appuyez de
+nouveau pour insérer le texte à l'emplacement du curseur. Le navigateur demande l'accès au micro la
+première fois, et ne propose le bouton que sur une page sécurisée (HTTPS, ou l'ordinateur
+du démon lui-même). Le démon transcrit avec la connexion ChatGPT ou la clé d'API OpenAI d'un profil Codex,
+ou avec un moteur de reconnaissance vocale qu'il télécharge une fois et exécute sur sa propre
+machine ; consultez [Qui transcrit](/fr/terminal-surface/#qui-transcrit).
+
+L'en-tête de la conversation ouvre les informations de la session et le diff des fichiers modifiés.
+Son volet des sous-agents et des relecteurs comporte les onglets **Sous-agents (n)** et **Relecteurs (n)** ;
+choisissez un enfant pour ouvrir sa conversation. Les formulaires de sollicitation en attente apparaissent
+dans la zone d'ancrage de la conversation, ce qui vous permet de répondre à une question sans quitter la
+session. Les détails de la session et de la relecture du tour restent accessibles pendant que le worker
+poursuit en arrière-plan.
+
+Pour les sessions en conteneur, **Redémarrer l'agent** conserve le même conteneur et son
+système de fichiers. **Mettre à niveau le conteneur et redémarrer…** affiche l'image actuelle et l'image
+cible, et vous demande de reconnaître le risque de perte de la couche inscriptible. Les montages de l'espace de travail et
+du cache restent attachés ; les workers occupés terminent le travail accepté avant que le
+remplacement démarre. Les **Paramètres du conteneur…** enregistrés s'appliquent lors de la création d'un nouvel
+environnement, tandis que le redémarrage et la mise à niveau de l'image conservent les montages et les
+limites existants.
+
+### Thème et déconnexion
+
+Le tiroir de navigation et Paramètres proposent les thèmes **Système**, **Sombre** et **Clair**.
+Le choix est stocké dans ce navigateur. **Se déconnecter** supprime la session
+authentifiée de ce navigateur ; cela n'arrête ni le démon ni ses sessions.
+
+## Confirmation du déplacement
+
+Le déplacement est un parcours authentifié en deux étapes. L'interface web demande d'abord au démon une
+préparation en lecture seule qui résout le profil, la cible, la compatibilité, l'état
+actif et les commandes en file d'attente. Seule la confirmation soumet la préparation identifiée par son empreinte
+et la prise de connaissance de l'interruption. Un déplacement ne peut pas être réalisé en
+enchaînant Suspendre et Reprendre, et une destination périmée est refusée avant que la
+source soit interrompue.
+
+La confirmation explique ce qui sera reconstruit. Un déplacement qui garde la même
+cible, les mêmes répertoires attachés et la même allocation de ressources ne remplace que le
+harness et le profil, et conserve l'environnement et l'espace de travail ; un déplacement qui
+change de cible reconstruit un environnement neuf à partir du point de contrôle. Il avertit
+avant d'interrompre un tour actif, liste les prompts en file d'attente et les modifications
+de configuration, et abandonne cette file par défaut. Sélectionner **Exécuter le travail en file d'attente**
+n'admet les commandes d'origine qu'une fois la destination prête. Le démon
+poursuit le déplacement après la fermeture d'un onglet du navigateur ; la ligne de la session indique sa
+phase actuelle et des conseils de récupération à la reconnexion.
+
+Le dimensionnement des ressources est hérité et les répertoires attachés restent fixés à
+l'espace de travail. La confirmation comporte une case à cocher explicite **Effacer le dimensionnement des ressources hérité**
+pour revenir aux valeurs par défaut de la destination. Si un déplacement échoue ou est annulé
+après avoir conservé son point de contrôle, le tableau de bord propose **Relancer le déplacement** avec la
+destination enregistrée et **Reprendre avec les paramètres précédents** avec le profil et la cible
+de la source. Une admission partielle dans la file est épinglée à sa destination d'origine
+et à son choix de file, de sorte qu'une nouvelle tentative ne peut pas rejouer des prompts acceptés sur une nouvelle
+cible.
+
+Le bouton Retour du navigateur ramène d'une conversation à son espace de travail. Une
+perte temporaire du réseau ne transfère pas la maîtrise de la session au navigateur : le
+démon et la cible continuent de travailler, et l'interface web se reconnecte à leur état
+actuel.
+
+## Modifier les paramètres
+
+Choisissez **Menu → Paramètres** pour modifier les profils d'agent, les projets, les environnements d'exécution, les machines,
+la relecture de code, les sous-agents, l'historique des sessions, l'accès web, l'affichage, la confidentialité et les autres
+éléments de configuration pris en charge, directement dans l'interface web. Chaque page nomme ses champs ;
+modifiez les valeurs et enregistrez, ou abandonnez pour recharger le fichier actuel. Si un autre client
+a modifié un paramètre depuis que vous l'avez ouvert, l'enregistrement en conflit est refusé et la
+page signale la modification. Le terminal et l'interface web voient les paramètres enregistrés
+l'un par l'autre.
+
+Les valeurs des variables d'environnement ne sont jamais envoyées au navigateur. Les valeurs littérales sont
+affichées masquées et peuvent être remplacées, mais pas lues. Utilisez le terminal pour
+l'import de sessions natives, **Abandonner les modifications depuis le point de contrôle**, la connexion d'un profil
+avec `mj login --profile <id>`, une configuration qui doit inspecter un hôte avant de modifier
+son cache de compilation, et le choix du modèle et de l'effort d'un relecteur avec le sélecteur
+du terminal. La page Paramètres signale les actions qui ont besoin du terminal.
+
+## Résoudre un conflit de port
+
+Appuyez sur **prefix+u** dans le terminal pour ouvrir **Interface web**. Si son port est occupé,
+la boîte de dialogue affiche l'adresse et propose **Utiliser un autre port**, **Réessayer** et
+**Inspecter le port**. L'état du démarrage se met à jour automatiquement tant que la boîte de dialogue est
+ouverte.
+
+**Utiliser un autre port** réserve un port disponible et affiche la nouvelle URL et le code
+de connexion. Il conserve le même nom d'hôte et le même certificat HTTPS lorsque HTTPS est configuré.
+Le port s'applique jusqu'au redémarrage du démon ; la configuration enregistrée n'est pas modifiée.
+
+**Inspecter le port** affiche le processus à l'écoute et son PID. Sous Linux, un
+démon Mjolnir identifié qui appartient à votre compte peut être arrêté avec **Arrêter le
+serveur…** puis une confirmation distincte **Arrêter et réessayer**. Les autres clients qui utilisent
+ce démon seront déconnectés. Mjolnir vérifie de nouveau l'identité du processus avant de
+demander un arrêt propre et ne passe jamais à un arrêt forcé. Le démon actuel
+et les applications sans rapport ne peuvent pas être arrêtés depuis cette boîte de dialogue. Sur
+les autres plateformes, arrêtez vous-même l'application identifiée ou utilisez un autre port.
+
+## Accès local par défaut
+
+Sans configuration TLS explicite ni nœud Tailscale utilisable, l'interface web
+sert du HTTP simple uniquement sur `127.0.0.1:3765`. Elle n'est joignable que depuis la
+machine du contrôleur.
+
+La section de configuration historique s'appelle toujours `[phone]` :
+
+```toml
+[phone]
+enabled = true
+bind = "127.0.0.1:3765"
+tailscale_detect = true
+```
+
+Définissez `enabled = false` pour désactiver l'interface web. Un `bind` autre que l'interface de bouclage est refusé
+à moins que `tls_cert` et `tls_key` soient tous deux configurés.
+
+## Y accéder via Tailscale
+
+Lorsque le nœud Tailscale local a MagicDNS et les certificats HTTPS activés,
+Mjolnir demande en arrière-plan le certificat `ts.net` de confiance du nœud et
+sert HTTPS sur toutes les interfaces, sur le même port. Le premier certificat peut
+prendre environ 30 secondes. Mjolnir le renouvelle chaque jour sans redémarrer le démon.
+
+Si la détection ne peut pas obtenir de certificat de confiance, `mj daemon status` garde
+l'interface web sur l'interface de bouclage et en explique la raison. Après avoir modifié le paramètre du tailnet, exécutez :
+
+```console
+mj daemon restart
+```
+
+Pour gérer vous-même les certificats, des chemins explicites ont priorité sur la
+détection automatique :
+
+```toml
+[phone]
+enabled = true
+bind = "0.0.0.0:3765"
+tailscale_detect = false
+tls_cert = "/path/to/fullchain.pem"
+tls_key = "/path/to/private-key.pem"
+```
+
+## Périmètre de sécurité
+
+L'interface web est conçue pour un seul opérateur, et non comme un service d'équipe multi-utilisateur.
+Traitez son code de connexion, ses cookies, sa clé privée TLS et toute transcription copiée comme des
+secrets. Le dépôt et les processus du harness restent sur leurs cibles
+configurées, mais une interface web authentifiée peut envoyer des prompts et des commandes de cycle de vie
+avec votre autorité et modifier la configuration depuis Paramètres. Paramètres n'est
+disponible que pour le navigateur connecté ; le jeton d'API qu'utilisent les agents ne peut pas
+y accéder. Il en va de même pour la dictée, pour les informations de connexion du téléphone qu'affiche
+l'[application de bureau](/fr/desktop/#ouvrir-sur-votre-téléphone), et pour son terminal.
+
+Consultez [Limites de sécurité](/fr/security/) pour le modèle de confiance complet,
+la [référence de configuration](/fr/configuration/#visionneuse-web-phone) pour chaque champ,
+et [Dépannage](/fr/troubleshooting/) lorsque l'interface web reste limitée à l'interface de bouclage
+ou que le navigateur ne peut pas l'ouvrir.
+
+**Suspendre la session…** confirme l'enregistrement d'une copie de récupération et la libération de
+l'environnement, en avertissant au sujet du tour en cours et des sous-agents encore au travail,
+que la suspension arrête. Le travail accepté reste visible jusqu'à ce qu'il se termine ou
+signale un échec. **Détruire la session…** supprime définitivement l'enregistrement de la session,
+l'environnement et l'archive de récupération après avoir indexé la conversation dans
+l'index de l'historique. La conversation archivée peut servir de point de départ à une nouvelle session, mais ne peut pas
+récupérer les fichiers supprimés de l'espace de travail. Fermer un volet ou un onglet du navigateur laisse les sessions
+en cours d'exécution.
