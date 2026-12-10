@@ -177,7 +177,7 @@ relojes detallados no cambian cómo se ejecutan las sesiones: el estado normal
 
 La tabla opcional `[keys]` reasigna la tecla de prefijo y todos los comandos que
 activa. Mjolnir sigue el modelo de tmux, descrito en [Interfaz del
-terminal](/es/terminal-surface/#prefix-key): pulsa el prefijo, suéltalo y luego
+terminal](/es/terminal-surface/#tecla-de-prefijo): pulsa el prefijo, suéltalo y luego
 pulsa una segunda tecla. Un cambio aquí surte efecto la próxima vez que el
 daemon recarga el archivo, en un segundo aproximadamente. La pantalla
 Configuración del terminal muestra el prefijo en **Interfaz**; edita a mano los
@@ -304,7 +304,7 @@ es la forma normal de mover una tecla.
   prefijo, porque esa tecla ya activa el prefijo y nunca llegaría al comando.
 - Se rechaza un atajo de prefijo cuya tecla es igual al propio prefijo, porque
   esa combinación está reservada para enviar la tecla de prefijo literal
-  (consulta [Interfaz del terminal](/es/terminal-surface/#prefix-key)).
+  (consulta [Interfaz del terminal](/es/terminal-surface/#tecla-de-prefijo)).
 - Se rechazan dos atajos escritos por el usuario sobre la misma tecla, con un
   error que nombra ambos campos, por ejemplo
   `keys.pane_preset = "prefix+space": already bound
@@ -1245,7 +1245,7 @@ env:
   MBX_REMOTE_NAMESPACE: ${{ github.repository }}
 ```
 
-Consulta [Caché de compilación compartida en Nitro](/es/project-environments/#shared-build-cache-on-nitro)
+Consulta [Caché de compilación compartida en Nitro](/es/project-environments/#caché-de-compilación-compartida-en-nitro)
 para la configuración del trabajo y de la confianza de IAM.
 
 ## Entornos de ejecución `[targets.<id>]`
