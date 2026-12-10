@@ -30,7 +30,7 @@ func newClaudeRelayPeer(t *testing.T) *claudeRelayPeer {
 // bytes.
 func newClaudeRelayPeerOver(t *testing.T, capacity int) *claudeRelayPeer {
 	t.Helper()
-	durable, err := DurableRelayOpen(t.TempDir(), claudeSession, "test")
+	durable, err := openRelay(t, t.TempDir(), claudeSession, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -428,7 +428,7 @@ func TestANativeChildCanSendOutputAndRequestPermissionAfterThePromptResponse(t *
 // while Claude's prompt is still running. Only the prompt response lets the
 // worker claim the Move's checkpoint; the controller needs no idle guess.
 func TestAMoveCheckpointWaitsForTheCancelledClaudePromptResponse(t *testing.T) {
-	durable, err := DurableRelayOpen(t.TempDir(), claudeSession, "test")
+	durable, err := openRelay(t, t.TempDir(), claudeSession, "test")
 	if err != nil {
 		t.Fatal(err)
 	}

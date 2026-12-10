@@ -27,7 +27,7 @@ import (
 // with `prompt-first` running.
 func relaySteeringAutomatically(t *testing.T, root string) *DurableRelay {
 	t.Helper()
-	relay := rtMust(DurableRelayOpen(root, session, "test"))
+	relay := rtMust(openRelay(t, root, session, "test"))
 	relay.SetSteeringSupported(rtBool(true))
 	relay.SetAutomaticSteering(true)
 	submitRelay(relay, "prompt-first", prompt("first"))
@@ -37,7 +37,7 @@ func relaySteeringAutomatically(t *testing.T, root string) *DurableRelay {
 
 func runningClaudeTurn(t *testing.T, root string, hookAvailable bool) *DurableRelay {
 	t.Helper()
-	relay := rtMust(DurableRelayOpenForHarness(root, session, "test", core.HarnessKindClaude, nil))
+	relay := rtMust(openRelayForHarness(t, root, session, "test", core.HarnessKindClaude, nil))
 	setVerdictHarness(t, relay, core.HarnessKindClaude)
 	relay.SetHarnessTurnPolicy(HarnessTurnPolicyClaudeAdapter)
 	relay.SetSteeringDeliveryMode(core.HarnessKindClaude, hookAvailable)
@@ -118,7 +118,7 @@ func setVerdictHarness(t *testing.T, relay *DurableRelay, harness core.HarnessKi
 // relay/verdict.rs's settled_task_tests has its own claude_relay.
 func relayTestsClaudeRelay(t *testing.T, root string) *DurableRelay {
 	t.Helper()
-	relay := rtMust(DurableRelayOpen(root, session, "1.0.0"))
+	relay := rtMust(openRelay(t, root, session, "1.0.0"))
 	relay.SetHarnessTurnPolicy(HarnessTurnPolicyClaudeAdapter)
 	relay.SetBackgroundWorkPolicy(BackgroundWorkPolicyAirTasks)
 	relay.snapshot.NativeSessionID = rtString("root")
@@ -261,7 +261,7 @@ func kimiProcessTask(parentToolCallID string) KimiBackgroundTask {
 // turn-scoped terminal rule applies.
 func kimiRelayWithPromptInFlight(t *testing.T, root string) *DurableRelay {
 	t.Helper()
-	relay := rtMust(DurableRelayOpen(root, session, "1.0.0"))
+	relay := rtMust(openRelay(t, root, session, "1.0.0"))
 	relay.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
 	rtMust(relay.RecordObservation(rtSessionConfigured()))
 	submitRelay(relay, "parent-command", prompt("build it"))
@@ -315,7 +315,7 @@ func assertChunkOpenedAHarnessTurn(t *testing.T, relay *DurableRelay) {
 
 func clearableRelay(t *testing.T, root string) *DurableRelay {
 	t.Helper()
-	relay := rtMust(DurableRelayOpen(root, session, "test"))
+	relay := rtMust(openRelay(t, root, session, "test"))
 	setVerdictHarness(t, relay, core.HarnessKindCodex)
 	rtMust(relay.RecordObservation(rtOpenedSession("original")))
 	rtNoErr(relay.MarkNativeSessionUsed())
@@ -345,7 +345,7 @@ func mailboxFixtureEvent(key string, wake bool) core.MailboxEvent {
 
 func TestRelayTimingPersistenceCountersTrackMailboxChunksAndAcknowledgements(t *testing.T) {
 	root := t.TempDir()
-	relay := rtMust(DurableRelayOpen(root, session, "test"))
+	relay := rtMust(openRelay(t, root, session, "test"))
 	before := relay.timing
 	_, count, _ := requestMailboxDrainForTest(t, relay, "empty")
 	rtEqual(t, count, 0)
@@ -585,7 +585,7 @@ func legacyStartupWithPrunedReceipt(t *testing.T, clear, omitWatermark, removed 
 	if !removed {
 		startup = commands
 	}
-	relay := rtMust(DurableRelayOpenForHarness(temp, session, "old", core.HarnessKindCodex, startup))
+	relay := rtMust(openRelayForHarness(t, temp, session, "old", core.HarnessKindCodex, startup))
 	setVerdictHarness(t, relay, core.HarnessKindCodex)
 	rtMust(relay.RecordObservation(rtOpenedSession("old-thread")))
 	if removed {
@@ -645,7 +645,7 @@ func legacyStartupWithPrunedReceipt(t *testing.T, clear, omitWatermark, removed 
 		}
 	})
 	for range 2 {
-		relay := rtMust(DurableRelayOpenForHarness(temp, session, "new", core.HarnessKindCodex, commands))
+		relay := rtMust(openRelayForHarness(t, temp, session, "new", core.HarnessKindCodex, commands))
 		rtEqual(t, relay.LatestOrdinal(), frontier)
 		if !slices.Contains(relay.snapshot.InitialCommandIDs, "original-brief") {
 			t.Fatalf("startup owner is not registered: %v", relay.snapshot.InitialCommandIDs)
@@ -673,7 +673,7 @@ func TestStartupUpgradeCompletesOneOfTwoAcceptedCommandsExactlyOnce(t *testing.T
 		{CommandID: "initial-model", Command: setConfig("model", "chosen"), Optional: false},
 		{CommandID: "initial-brief", Command: prompt("owed task"), Optional: false},
 	}
-	relay := rtMust(DurableRelayOpen(temp, session, "old"))
+	relay := rtMust(openRelay(t, temp, session, "old"))
 	accepted := submitRelay(relay, "initial-model", commands[0].Command)
 	if relay.snapshot.LatestPromptAcceptedOrdinal != nil {
 		t.Fatal("no prompt was accepted")
@@ -685,14 +685,14 @@ func TestStartupUpgradeCompletesOneOfTwoAcceptedCommandsExactlyOnce(t *testing.T
 		delete(saved, "initial_command_ids")
 	})
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpenForHarness(temp, session, "new", core.HarnessKindCodex, commands))
+	relay = rtMust(openRelayForHarness(t, temp, session, "new", core.HarnessKindCodex, commands))
 	rtEqual(t, relay.snapshot.HandledCommands["initial-model"].AcceptedOrdinal, accepted)
 	if _, ok := relay.snapshot.HandledCommands["initial-brief"]; !ok {
 		t.Fatal("the owed brief was not accepted")
 	}
 	frontier := relay.LatestOrdinal()
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpenForHarness(temp, session, "new", core.HarnessKindCodex, commands))
+	relay = rtMust(openRelayForHarness(t, temp, session, "new", core.HarnessKindCodex, commands))
 	rtEqual(t, relay.LatestOrdinal(), frontier)
 	count := 0
 	for _, queued := range relay.snapshot.QueuedPrompts {
@@ -711,7 +711,7 @@ func TestInitialBriefIsNotReseededAfterClearAndAckPruning(t *testing.T) {
 		Command:   prompt("original assignment"),
 		Optional:  false,
 	}}
-	relay := rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindCodex, commands))
+	relay := rtMust(openRelayForHarness(t, temp, session, "test", core.HarnessKindCodex, commands))
 	setVerdictHarness(t, relay, core.HarnessKindCodex)
 	rtMust(relay.RecordObservation(rtOpenedSession("original-thread")))
 	rtMust(relay.ClaimPendingCommands(true))
@@ -739,14 +739,14 @@ func TestInitialBriefIsNotReseededAfterClearAndAckPruning(t *testing.T) {
 		t.Fatal("the oldest notice receipt was not pruned")
 	}
 	relay.Shutdown()
-	checkpointOnly := rtMust(DurableRelayOpenForCheckpoint(temp, session, "test"))
+	checkpointOnly := rtMust(openRelayForCheckpoint(t, temp, session, "test"))
 	acknowledgeRelay(checkpointOnly, "checkpoint-only-ack", latest)
 	if _, ok := checkpointOnly.snapshot.HandledCommands["original-brief"]; !ok {
 		t.Fatal("the startup receipt was pruned")
 	}
 	relay.Shutdown()
 	checkpointOnly.Shutdown()
-	relay = rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindCodex, commands))
+	relay = rtMust(openRelayForHarness(t, temp, session, "test", core.HarnessKindCodex, commands))
 	rtEqual(t, relay.LatestOrdinal(), latest)
 	if claimed := rtMust(relay.ClaimPendingCommands(true)); len(claimed) != 0 {
 		t.Fatalf("the brief was reseeded: %#v", claimed)
@@ -758,14 +758,14 @@ func TestInitialFifoCompletesACrashedPrefixAndKeepsMailAfterTheBrief(t *testing.
 	temp := t.TempDir()
 	commands := initialFifoCommands()
 	// Crash halfway through initialization, before any endpoint is published.
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	modelOrdinal := submitRelay(relay, commands[0].CommandID, commands[0].Command)
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindCodex, commands))
+	relay = rtMust(openRelayForHarness(t, temp, session, "test", core.HarnessKindCodex, commands))
 	rtEqual(t, relay.snapshot.HandledCommands["initial-model"].AcceptedOrdinal, modelOrdinal)
 	briefOrdinal := relay.snapshot.HandledCommands["initial-brief"].AcceptedOrdinal
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindCodex, commands))
+	relay = rtMust(openRelayForHarness(t, temp, session, "test", core.HarnessKindCodex, commands))
 	rtEqual(t, relay.snapshot.HandledCommands["initial-brief"].AcceptedOrdinal, briefOrdinal)
 	submitRelay(relay, "early-addendum", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("early-addendum", true)})
 	for _, expected := range []string{"initial-model", "initial-effort", "initial-fast-mode"} {
@@ -799,7 +799,7 @@ func TestInitialFifoCompletesACrashedPrefixAndKeepsMailAfterTheBrief(t *testing.
 	// initialization failure or cause it to be seeded again on recovery.
 	rtMust(relay.RecordCommandInterrupted("initial-brief", core.OutcomeReasonWorkerRestarted, "worker stopped during its first turn"))
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindCodex, commands))
+	relay = rtMust(openRelayForHarness(t, temp, session, "test", core.HarnessKindCodex, commands))
 	rtMust(relay.RecordObservation(rtSessionConfigured()))
 	recovery := rtMust(relay.ClaimPendingCommands(true))
 	if len(recovery) != 1 {
@@ -820,7 +820,7 @@ func TestInitialFifoCompletesACrashedPrefixAndKeepsMailAfterTheBrief(t *testing.
 func TestInitialFifoDoesNotReleaseTheBriefAfterRequiredConfigurationFails(t *testing.T) {
 	temp := t.TempDir()
 	commands := initialFifoCommands()
-	relay := rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindCodex, commands))
+	relay := rtMust(openRelayForHarness(t, temp, session, "test", core.HarnessKindCodex, commands))
 	claimed := rtMust(relay.ClaimPendingCommands(true))
 	rtEqual(t, claimed[0].CommandID, "initial-model")
 	_, err := relay.RecordCommandRejected("initial-model", core.OutcomeReasonCommandFailed, "provider refused the selected model")
@@ -829,7 +829,7 @@ func TestInitialFifoDoesNotReleaseTheBriefAfterRequiredConfigurationFails(t *tes
 	}
 	rtEqual(t, relay.snapshot.Dispatches["initial-brief"].State, core.RelayDispatchStateQueued)
 	relay.Shutdown()
-	_, err = DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindCodex, commands)
+	_, err = openRelayForHarness(t, temp, session, "test", core.HarnessKindCodex, commands)
 	if err == nil {
 		t.Fatal("failed startup must not run the brief after restart")
 	}
@@ -837,12 +837,12 @@ func TestInitialFifoDoesNotReleaseTheBriefAfterRequiredConfigurationFails(t *tes
 		t.Fatalf("unexpected startup error %v", err)
 	}
 	// Checkpoint recovery still owns and can preserve this failed worker's data.
-	rtMust(DurableRelayOpenForCheckpointWithInitialCommands(temp, session, "test", commands))
+	rtMust(openRelayForCheckpointWithInitialCommands(t, temp, session, "test", commands))
 }
 
 func TestIdleUpgradeReservationDefersWithoutDelayingSteering(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	setVerdictHarness(t, relay, core.HarnessKindClaude)
 	submitRelay(relay, "running-command", prompt("work"))
 	rtMust(relay.ClaimPendingCommands(true))
@@ -887,7 +887,7 @@ func rtPromptOutcome(stopReason string) core.RelayCommandOutcomePrompt {
 
 func TestIdleUpgradeReservationIsIdempotentAndDisconnectReleasesQueuedWork(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	setVerdictHarness(t, relay, core.HarnessKindClaude)
 	rtMust(relay.RecordObservation(rtSessionConfigured()))
 	reserve := core.RelayRequestReserveIdle{CommandID: "upgrade-command"}
@@ -917,7 +917,7 @@ func TestIdleUpgradeReservationIsIdempotentAndDisconnectReleasesQueuedWork(t *te
 
 func TestClassifierInputHandoffPreservesRunningChildrenAndStopControls(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	setVerdictHarness(t, relay, core.HarnessKindClaude)
 	relay.SetBackgroundWorkPolicy(BackgroundWorkPolicyAirTasks)
 	submitRelay(relay, "approval", prompt("Prepare deployment while analyzing the heap independently."))
@@ -973,7 +973,7 @@ func TestClassifierInputHandoffPreservesRunningChildrenAndStopControls(t *testin
 
 func TestInferredFinishedHandoffMarksTheTrackedTurnIdle(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	setVerdictHarness(t, relay, core.HarnessKindClaude)
 	submitRelay(relay, "finished-prompt", prompt("Finish the implementation."))
 	rtMust(relay.ClaimPendingCommands(true))
@@ -985,7 +985,7 @@ func TestInferredFinishedHandoffMarksTheTrackedTurnIdle(t *testing.T) {
 
 func TestRunningTurnContextTracksDurableAuthorizationUpdates(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	turnContext := relay.TurnContext()
 	submitRelay(relay, "authorization-prompt", prompt("Finish the report and include the test results."))
 	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
@@ -1010,7 +1010,7 @@ func TestRunningTurnContextTracksDurableAuthorizationUpdates(t *testing.T) {
 
 func TestNativeReplayDoesNotPublishProvisionalWorkOrLoseRetainedAgents(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	spawn := func(id string) core.NativeAgentEvent {
 		return core.NativeAgentEventSpawned{
 			SessionID:       id,
@@ -1067,7 +1067,7 @@ func assertSteeringProjectionMatches(t *testing.T, relay *DurableRelay) {
 
 func TestUncertainSteeringSurvivesRestartAndRequiresExplicitRetry(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	submitRelay(relay, "prompt-first", prompt("first"))
 	rtMust(relay.ClaimPendingCommands(true))
 	submitRelay(relay, "prompt-queued", prompt("next"))
@@ -1117,7 +1117,7 @@ func TestUncertainSteeringSurvivesRestartAndRequiresExplicitRetry(t *testing.T) 
 		t.Fatalf("%#v", claimed)
 	}
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "test"))
+	relay = rtMust(openRelay(t, temp, session, "test"))
 	rtEqual(t, relay.OperationalState().Steering.Status, core.SteeringStatusUnconfirmed)
 	if claimed := rtMust(relay.ClaimPendingCommands(true)); len(claimed) != 0 {
 		t.Fatalf("uncertain steering must hold the queue after restart: %#v", claimed)
@@ -1144,7 +1144,7 @@ func TestSteeringProjectionMatchesTheSnapshotWhenASteerIsAppliedOrReturned(t *te
 		{"returned", core.SteeringStatusResolved},
 	} {
 		temp := t.TempDir()
-		relay := rtMust(DurableRelayOpen(temp, session, "test"))
+		relay := rtMust(openRelay(t, temp, session, "test"))
 		submitRelay(relay, "prompt-first", prompt("first"))
 		rtMust(relay.ClaimPendingCommands(true))
 		submitRelay(relay, "prompt-queued", prompt("queued"))
@@ -1174,7 +1174,7 @@ func TestArchiveSeedKeepsUncertainSteeringUntilExplicitRetry(t *testing.T) {
 		"uncertain_steering": {"command_id":"steer-first", "active_prompt_id":"prompt-first", "queued_prompt_id":"prompt-queued", "message":"connection lost"}
 	}`, core.RelayEventGenesisDigest))
 	rtNoErr(os.WriteFile(core.RestoredRelaySeedPath(temp), seed, 0o600))
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	rtEqual(t, relay.OperationalState().Steering.Status, core.SteeringStatusUnconfirmed)
 	if claimed := rtMust(relay.ClaimPendingCommands(true)); len(claimed) != 0 {
 		t.Fatalf("%#v", claimed)
@@ -1184,7 +1184,7 @@ func TestArchiveSeedKeepsUncertainSteeringUntilExplicitRetry(t *testing.T) {
 	second := t.TempDir()
 	rtNoErr(os.WriteFile(core.RestoredRelaySeedPath(second), seed, 0o600))
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(second, session, "test"))
+	relay = rtMust(openRelay(t, second, session, "test"))
 	submitRelay(relay, "remove-queued", core.RelayCommandRemoveQueuedPrompt{QueuedCommandID: "prompt-queued"})
 	if queued := relay.OperationalState().QueuedPrompts; len(queued) != 0 {
 		t.Fatalf("%#v", queued)
@@ -1244,7 +1244,7 @@ func TestAntigravityAutomaticSteeringWaitsForElicitationResolution(t *testing.T)
 
 func TestAcpMailboxOwnsActivePromptButHookDrainsAutonomousTurn(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindDsh, nil))
+	relay := rtMust(openRelayForHarness(t, temp, session, "test", core.HarnessKindDsh, nil))
 	relay.SetSteeringSupported(rtBool(true))
 	relay.SetAutomaticSteering(true)
 	queuePrompt(t, relay, "prompt-first", "work")
@@ -1262,7 +1262,7 @@ func TestAcpMailboxOwnsActivePromptButHookDrainsAutonomousTurn(t *testing.T) {
 
 func TestAntigravityAutonomousMailboxLeaseBlocksWakingSteerUntilAck(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindAntigravity, nil))
+	relay := rtMust(openRelayForHarness(t, temp, session, "test", core.HarnessKindAntigravity, nil))
 	relay.SetSteeringSupported(rtBool(true))
 	relay.SetAutomaticSteering(true)
 	queuePrompt(t, relay, "prompt-first", "work")
@@ -1299,7 +1299,7 @@ func TestAntigravityMailboxUsesDurableSteeringAndKeepsReturnedInputQueued(t *tes
 func exerciseMailboxSteering(t *testing.T, harness core.HarnessKind) {
 	for _, returned := range []bool{false, true} {
 		temp := t.TempDir()
-		relay := rtMust(DurableRelayOpenForHarness(temp, session, "test", harness, nil))
+		relay := rtMust(openRelayForHarness(t, temp, session, "test", harness, nil))
 		relay.SetSteeringSupported(rtBool(true))
 		relay.SetAutomaticSteering(true)
 		queuePrompt(t, relay, "prompt-first", "work continues")
@@ -1397,7 +1397,7 @@ func TestClaudeAutomaticSteerIsDeliveredAndCompletedByPostToolBatch(t *testing.T
 	rtEqual(t, delivered, 1)
 
 	relay.Shutdown()
-	replayed := rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindClaude, nil))
+	replayed := rtMust(openRelayForHarness(t, temp, session, "test", core.HarnessKindClaude, nil))
 	rtEqual(t, replayed.OperationalState().Steering.Status, core.SteeringStatusApplied)
 	// Restart recovery waits for the replacement bridge; acknowledged steering
 	// remains compacted and must not become another queued request.
@@ -1555,7 +1555,7 @@ func TestClaudeAttachmentSteerIsLeftForTheNextNormalPrompt(t *testing.T) {
 
 func TestCodexSteerStillClaimsAnAcpSteeringPrompt(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindCodex, nil))
+	relay := rtMust(openRelayForHarness(t, temp, session, "test", core.HarnessKindCodex, nil))
 	setVerdictHarness(t, relay, core.HarnessKindCodex)
 	relay.SetSteeringDeliveryMode(core.HarnessKindCodex, false)
 	submitRelay(relay, "prompt-first", prompt("work"))
@@ -1601,7 +1601,7 @@ func TestBoundarySteerLeaseTimeoutThenAckReplayDoesNotDeliverTwice(t *testing.T)
 	rtEqual(t, rtSteeredDeliveries(relay), 1)
 
 	relay.Shutdown()
-	replayed := rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindClaude, nil))
+	replayed := rtMust(openRelayForHarness(t, temp, session, "test", core.HarnessKindClaude, nil))
 	rtEqual(t, replayed.OperationalState().Steering.Status, core.SteeringStatusApplied)
 	if _, count, _ := drainPostToolBatch(t, replayed); count != 0 {
 		t.Fatalf("the applied steer was delivered again (%d)", count)
@@ -1648,7 +1648,7 @@ func TestAPathIsAMessageAndACommandNameIsNot(t *testing.T) {
 
 func TestAReturnedSteerKeepsThePromptQueuedForTheNextTurn(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	submitRelay(relay, "prompt-first", prompt("first"))
 	rtMust(relay.ClaimPendingCommands(true))
 	submitRelay(relay, "prompt-queued", prompt("next"))
@@ -1684,7 +1684,7 @@ func rtRefused(t *testing.T, relay *DurableRelay, commandID string, command core
 
 func TestSteeringRejectsChangedQueueAndConsumesLateConfirmedInputOnce(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	submitRelay(relay, "prompt-first", prompt("first"))
 	rtMust(relay.ClaimPendingCommands(true))
 	submitRelay(relay, "prompt-queued", prompt("next"))
@@ -1706,7 +1706,7 @@ func TestSteeringRejectsChangedQueueAndConsumesLateConfirmedInputOnce(t *testing
 // Hard-won: 0cfac73c: resuming an unused Codex thread without a rollout caused an endless worker restart loop.
 func TestALocallyCreatedEmptyNativeSessionHasNoHistory(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	rtMust(relay.RecordObservation(rtOpenedSession("unused")))
 	if relay.NativeSessionMayHaveHistory() {
 		t.Fatal("a fresh session has no history")
@@ -1721,7 +1721,7 @@ func TestALocallyCreatedEmptyNativeSessionHasNoHistory(t *testing.T) {
 // Hard-won: #1701: a used prior native session made a fresh non-resumed open look like it had history.
 func TestFreshNonResumedOpenClearsNativeUseAfterAUsedSession(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	rtMust(relay.RecordObservation(rtOpenedSession("old-antigravity")))
 	if err := relay.MarkNativeSessionUsed(); err != nil {
 		t.Fatal(err)
@@ -1759,7 +1759,7 @@ func TestFreshNonResumedOpenClearsNativeUseAfterAUsedSession(t *testing.T) {
 
 func TestADispatchedPromptGivesTheNativeSessionHistory(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	rtMust(relay.RecordObservation(rtOpenedSession("used")))
 	submitRelay(relay, "dispatched-prompt", prompt("do work"))
 	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
@@ -1770,7 +1770,7 @@ func TestADispatchedPromptGivesTheNativeSessionHistory(t *testing.T) {
 
 func TestAReleasedRecoveryFloorDoesNotOverrideKnownUnusedNativeEvidence(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	rtMust(relay.RecordObservation(rtOpenedSession("unused")))
 	if relay.NativeSessionMayHaveHistory() {
 		t.Fatal("a fresh session has no history")
@@ -1790,7 +1790,7 @@ func TestANativeSessionOpenedAfterARestoreFloorHasNoHistory(t *testing.T) {
 	temp := t.TempDir()
 	rtNoErr(os.WriteFile(core.RestoredRelaySeedPath(temp), []byte(`{"event_frontier":227580,"event_frontier_digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`), 0o644))
 
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	rtEqual(t, relay.snapshot.RecoveryFloorOrdinal, uint64(227_580))
 	// Before any session is opened the answer is unknown, so conservative.
 	if !relay.NativeSessionMayHaveHistory() {
@@ -1803,7 +1803,7 @@ func TestANativeSessionOpenedAfterARestoreFloorHasNoHistory(t *testing.T) {
 
 	// The opening ordinal must survive a worker restart and journal replay.
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay = rtMust(openRelay(t, temp, session, "1.0.0"))
 	if relay.NativeSessionMayHaveHistory() {
 		t.Fatal("the opening ordinal was lost on restart")
 	}
@@ -1817,7 +1817,7 @@ func TestANativeSessionOpenedAfterARestoreFloorHasNoHistory(t *testing.T) {
 
 func TestAResumedNativeSessionHasHistoryAfterReopening(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	opened := rtOpenedSession("imported")
 	opened.Resumed = true
 	rtMust(relay.RecordObservation(opened))
@@ -1825,7 +1825,7 @@ func TestAResumedNativeSessionHasHistoryAfterReopening(t *testing.T) {
 		t.Fatal("a resumed session may have history")
 	}
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay = rtMust(openRelay(t, temp, session, "1.0.0"))
 	if !relay.NativeSessionMayHaveHistory() {
 		t.Fatal("a resumed session may have history after reopening")
 	}
@@ -1833,14 +1833,14 @@ func TestAResumedNativeSessionHasHistoryAfterReopening(t *testing.T) {
 
 func TestAUsedNativeSessionStaysUsedAcrossPersistAndReplay(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	rtMust(relay.RecordObservation(rtOpenedSession("used")))
 	rtNoErr(relay.MarkNativeSessionUsed())
 	// Transcript events after the mark are replayed on reopen, and replay
 	// must not undo it.
 	rtMust(relay.RecordObservation(core.RelayObservationWarning{Message: "after the mark"}))
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay = rtMust(openRelay(t, temp, session, "1.0.0"))
 	if !relay.NativeSessionMayHaveHistory() {
 		t.Fatal("a used session may have history")
 	}
@@ -1852,7 +1852,7 @@ func TestAUsedNativeSessionStaysUsedAcrossPersistAndReplay(t *testing.T) {
 // Hard-won: 0f070506: Zcode could not resume its native session and crash-looped after restart or restore.
 func TestLostNativeContinuitySurvivesReopenAndClearsOnANormalOpen(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	if relay.OperationalState().NativeContinuityLost {
 		t.Fatal("a fresh relay has continuity")
 	}
@@ -1865,7 +1865,7 @@ func TestLostNativeContinuitySurvivesReopenAndClearsOnANormalOpen(t *testing.T) 
 
 	// A controller that reconnects later still sees it.
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay = rtMust(openRelay(t, temp, session, "1.0.0"))
 	if !relay.OperationalState().NativeContinuityLost {
 		t.Fatal("lost continuity must survive a reopen")
 	}
@@ -1973,7 +1973,7 @@ func TestCodexWrappingOfHiddenContextIsRemovedFromHarnessVisibleText(t *testing.
 func TestAStoppedSubAgentsNoteReachesOnlyTheFirstPromptAfterAResume(t *testing.T) {
 	temp := t.TempDir()
 	note := stoppedSubagentsNote(t)
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	rtNoErr(relay.InstallPromptContext(note))
 
 	submitRelay(relay, "first-prompt", prompt("carry on"))
@@ -1983,7 +1983,7 @@ func TestAStoppedSubAgentsNoteReachesOnlyTheFirstPromptAfterAResume(t *testing.T
 	rtMust(relay.RecordCommandCompleted("first-prompt", rtPromptOutcome("end_turn")))
 
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay = rtMust(openRelay(t, temp, session, "1.0.0"))
 	submitRelay(relay, "second-prompt", prompt("and again"))
 	second := rtMust(relay.ClaimPendingCommands(true))
 	if second[0].HiddenPromptContext != nil {
@@ -2017,7 +2017,7 @@ func TestAStoppedSubAgentsNoteIsRemovedFromHarnessVisibleText(t *testing.T) {
 
 func TestAcpActivityClockIsSharedWithOperationalStatusButNotPersisted(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	if relay.OperationalState().LastACPActivityAtMs != nil {
 		t.Fatal("a fresh relay has no ACP activity")
 	}
@@ -2027,7 +2027,7 @@ func TestAcpActivityClockIsSharedWithOperationalStatusButNotPersisted(t *testing
 	}
 
 	relay.Shutdown()
-	reopened := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	reopened := rtMust(openRelay(t, temp, session, "1.0.0"))
 	if reopened.OperationalState().LastACPActivityAtMs != nil {
 		t.Fatal("ACP activity is not persisted")
 	}
@@ -2042,7 +2042,7 @@ func TestAcpActivityClockIsSharedWithOperationalStatusButNotPersisted(t *testing
 // Hard-won: 92f96a7f: the watchdog used a private tool map and disagreed with published worker activity.
 func TestWorkerFactsMatchThePublishedState(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	fresh := relay.OperationalState()
 	rtEqual(t, relay.ActivityFacts(), fresh.Facts())
 
@@ -2087,7 +2087,7 @@ func rtWriteRelayState(root string, value any) {
 
 func TestRestoredNativeIdentityWaitsForCurrentAcpConfiguration(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	rtMust(relay.RecordObservation(rtOpenedSession("native-session")))
 	if state := relay.OperationalState(); state.NativeSessionIsReady() {
 		t.Fatal("an unconfigured session is not ready")
@@ -2098,7 +2098,7 @@ func TestRestoredNativeIdentityWaitsForCurrentAcpConfiguration(t *testing.T) {
 	}
 
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay = rtMust(openRelay(t, temp, session, "1.0.0"))
 	rtEqual(t, relay.OperationalState().NativeSessionID, rtString("native-session"))
 	rtEqual(t, relay.OperationalState().ACPReady, rtBool(false))
 	if state := relay.OperationalState(); state.NativeSessionIsReady() {
@@ -2118,7 +2118,7 @@ func TestRestoredNativeIdentityWaitsForCurrentAcpConfiguration(t *testing.T) {
 
 func TestLegacySnapshotKeepsItsLiveTurnWhenActivityClocksAreUpgraded(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 12_000}))
 	legacy := rtJsonObject(relay.snapshot)
 	legacy["format_version"] = 4
@@ -2127,19 +2127,19 @@ func TestLegacySnapshotKeepsItsLiveTurnWhenActivityClocksAreUpgraded(t *testing.
 	rtWriteRelayState(temp, legacy)
 
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "test"))
+	relay = rtMust(openRelay(t, temp, session, "test"))
 	rtEqual(t, relay.snapshot.FormatVersion, core.RelayStateVersion)
 	rtEqual(t, relay.OperationalState().ActivityTurnStartedAtMs, rtInt64(12_000))
 	rtEqual(t, relay.OperationalState().HarnessTurn.StartedAtMs, int64(12_000))
 	rtNoErr(relay.persistSnapshot())
 	relay.Shutdown()
-	reopened := rtMust(DurableRelayOpen(temp, session, "test"))
+	reopened := rtMust(openRelay(t, temp, session, "test"))
 	rtEqual(t, reopened.OperationalState().ActivityTurnStartedAtMs, rtInt64(12_000))
 }
 
 func TestRevision15SnapshotReadsItsExistingJournalWhenUpgradedTo16(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	revision15 := rtJsonObject(relay.snapshot)
 	revision15["format_version"] = 15
 	delete(revision15, "pending_mailbox_events")
@@ -2154,7 +2154,7 @@ func TestRevision15SnapshotReadsItsExistingJournalWhenUpgradedTo16(t *testing.T)
 
 	rtWriteRelayState(temp, revision15)
 	relay.Shutdown()
-	upgraded := rtMust(DurableRelayOpen(temp, session, "test"))
+	upgraded := rtMust(openRelay(t, temp, session, "test"))
 	rtEqual(t, upgraded.snapshot.FormatVersion, core.RelayStateVersion)
 	rtEqual(t, upgraded.LatestOrdinal(), journalOrdinal)
 	rtEqual(t, upgraded.LatestDigest(), journalDigest)
@@ -2196,12 +2196,12 @@ func TestIdleClockStartsAtSettlementSurvivesReopenAndIgnoresMetadata(t *testing.
 func TestRelayStoreIdentitySurvivesRestartButDistinguishesAFreshDestination(t *testing.T) {
 	directory := t.TempDir()
 	first := filepath.Join(directory, "first")
-	relay := rtMust(DurableRelayOpen(first, "session-one", "test"))
+	relay := rtMust(openRelay(t, first, "session-one", "test"))
 	identity := *relay.OperationalState().StoreID
 	relay.Shutdown()
-	reopened := rtMust(DurableRelayOpen(first, "session-one", "test"))
+	reopened := rtMust(openRelay(t, first, "session-one", "test"))
 	rtEqual(t, reopened.OperationalState().StoreID, rtString(identity))
-	fresh := rtMust(DurableRelayOpen(filepath.Join(directory, "fresh"), "session-one", "test"))
+	fresh := rtMust(openRelay(t, filepath.Join(directory, "fresh"), "session-one", "test"))
 	if storeID := fresh.OperationalState().StoreID; storeID != nil && *storeID == identity {
 		t.Fatal("a fresh destination has its own store identity")
 	}
@@ -2289,7 +2289,7 @@ func TestRestoredPromptContextWaitsForAPromptAndSurvivesAnInterruption(t *testin
 	if err := os.WriteFile(core.RestoredRelaySeedPath(temp), encoded, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 
 	submitRelay(relay, "configure-first", core.RelayCommandSetConfig{Key: "model", Value: "default"})
 	config := rtMust(relay.ClaimPendingCommands(true))
@@ -2327,7 +2327,7 @@ func TestRestoredPromptContextWaitsForAPromptAndSurvivesAnInterruption(t *testin
 	// Reopening recovers the ownerless barrier and uses the live snapshot,
 	// even with the old seed still on disk.
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay = rtMust(openRelay(t, temp, session, "1.0.0"))
 
 	submitRelay(relay, "second-prompt", prompt("continue"))
 	second := rtMust(relay.ClaimPendingCommands(true))
@@ -2335,7 +2335,7 @@ func TestRestoredPromptContextWaitsForAPromptAndSurvivesAnInterruption(t *testin
 	rtMust(relay.RecordCommandCompleted("second-prompt", rtPromptOutcome("end_turn")))
 
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay = rtMust(openRelay(t, temp, session, "1.0.0"))
 
 	submitRelay(relay, "third-prompt", prompt("again"))
 	third := rtMust(relay.ClaimPendingCommands(true))
@@ -2350,7 +2350,7 @@ func TestRestoredPromptContextWaitsForAPromptAndSurvivesAnInterruption(t *testin
 // shows that equal states give equal digests.
 func TestAnAttachSkipsAStateTheControllerAlreadyHolds(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	attach := func(id string, known *string) core.RelayResponseBody {
 		latest := relay.LatestOrdinal()
 		return relay.Handle(relayRequest(id, core.RelayRequestAttach{
@@ -2391,7 +2391,7 @@ func TestAnAttachSkipsAStateTheControllerAlreadyHolds(t *testing.T) {
 
 func TestRelayRunsQueuedPromptsInOrderWithoutAController(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	submitRelay(relay, "command-one", prompt("one"))
 	submitRelay(relay, "command-two", prompt("two"))
 	submitRelay(relay, "command-three", prompt("three"))
@@ -2406,7 +2406,7 @@ func TestRelayRunsQueuedPromptsInOrderWithoutAController(t *testing.T) {
 
 	// Recovery resumes the interrupted turn before the durable offline queue.
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay = rtMust(openRelay(t, temp, session, "1.0.0"))
 	rtMust(relay.RecordObservation(rtSessionConfigured()))
 	continuation := rtMust(relay.ClaimPendingCommands(true))
 	rtEqual(t, len(continuation), 1)
@@ -2438,7 +2438,7 @@ func TestDuplicateImageCommandIsIdempotentAfterAttachmentLoss(t *testing.T) {
 	var block schema.ContentBlock
 	rtNoErr(json.Unmarshal(rtMust(json.Marshal(reference.ContentBlock())), &block))
 	command := core.RelayCommandPrompt{Prompt: []schema.ContentBlock{block}}
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	ordinal := submitRelay(relay, "image-command", command)
 	rtNoErr(os.Remove(filepath.Join(store.Root(), reference.Sha256)))
 	latestBeforeRetry := relay.LatestOrdinal()
@@ -2456,7 +2456,7 @@ func TestDuplicateImageCommandIsIdempotentAfterAttachmentLoss(t *testing.T) {
 
 func TestShellRunsDuringAnActiveTurnAndBarriersTheLaterPrompt(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	submitRelay(relay, "prompt-command-1", prompt("first"))
 	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "prompt-command-1")
 	submitRelay(relay, "shell-command-01", core.RelayCommandRunUserShell{Command: "printf ready"})
@@ -2480,7 +2480,7 @@ func TestShellRunsDuringAnActiveTurnAndBarriersTheLaterPrompt(t *testing.T) {
 
 func TestAPromptAcceptedBeforeAShellKeepsPriorityAndDoesNotConsumeIt(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	submitRelay(relay, "prompt-command-1", prompt("first"))
 	rtMust(relay.ClaimPendingCommands(true))
 	submitRelay(relay, "prompt-command-2", prompt("already queued"))
@@ -2497,7 +2497,7 @@ func TestAPromptAcceptedBeforeAShellKeepsPriorityAndDoesNotConsumeIt(t *testing.
 
 func TestAShellCancelledBeforeLaunchStillReachesTheNextPrompt(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	submitRelay(relay, "shell-command-01", core.RelayCommandRunUserShell{Command: "sleep 60"})
 	submitRelay(relay, "cancel-shell-01", core.RelayCommandCancelUserShell{ShellCommandID: "shell-command-01"})
 
@@ -2517,7 +2517,7 @@ func TestAShellCancelledBeforeLaunchStillReachesTheNextPrompt(t *testing.T) {
 
 func TestClaimsWaitForTheCurrentAcpSessionConfiguration(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	submitRelay(relay, "wait-for-config", prompt("later"))
 
 	if claimed := rtMust(relay.ClaimPendingCommands(false)); len(claimed) != 0 {
@@ -2530,7 +2530,7 @@ func TestClaimsWaitForTheCurrentAcpSessionConfiguration(t *testing.T) {
 
 func TestCheckpointBarrierPausesOfflinePromptPromotionUntilRelease(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	submitRelay(relay, "barrier-command", core.RelayCommandBeginCheckpoint{Reason: rtString("test")})
 	submitRelay(relay, "after-barrier", prompt("later"))
 	claimed := rtMust(relay.ClaimPendingCommands(true))
@@ -2550,7 +2550,7 @@ func TestCheckpointBarrierPausesOfflinePromptPromotionUntilRelease(t *testing.T)
 
 func TestControllerDisconnectCannotLeaveCheckpointBarrierPaused(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	submitRelay(relay, "barrier-disconnect", core.RelayCommandBeginCheckpoint{Reason: nil})
 	submitRelay(relay, "queued-offline", prompt("continue"))
 	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
@@ -2592,7 +2592,7 @@ func rtInvalidState(t *testing.T, response core.RelayResponseEnvelope) {
 // until an installed archive covers it.
 func TestReleasingACheckpointResumesDispatchWithoutMovingTheRecoveryFloor(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	ready := readyCheckpoint(relay, "released-barrier")
 	submitRelay(relay, "queued-during-release", prompt("later"))
 	attachRelay(relay, "attach-release", 0)
@@ -2623,7 +2623,7 @@ func TestReleasingACheckpointResumesDispatchWithoutMovingTheRecoveryFloor(t *tes
 
 func TestReleasingACheckpointRequiresThatExactReadyBarrier(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	rtInvalidState(t, submitRelease(relay, "release-without-barrier", "no-such-barrier"))
 
 	submitRelay(relay, "unready-barrier", core.RelayCommandBeginCheckpoint{Reason: nil})
@@ -2638,7 +2638,7 @@ func TestReleasingACheckpointRequiresThatExactReadyBarrier(t *testing.T) {
 // Legacy archive coverage remains validated, independently of journal retention.
 func TestLegacyRecoveryFloorAdvancesOnlyForwardWithoutControllingRetention(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	ready := readyCheckpoint(relay, "installed-barrier")
 	submitRelay(relay, "release-installed", core.RelayCommandReleaseCheckpoint{BarrierCommandID: "installed-barrier"})
 	rtInvalidState(t, submitFloor(relay, "floor-wrong-digest", core.RelayCursor{Ordinal: ready.Ordinal, Digest: strings.Repeat("b", 64)}))
@@ -2662,7 +2662,7 @@ func TestLegacyRecoveryFloorAdvancesOnlyForwardWithoutControllingRetention(t *te
 // and advances the recovery floor.
 func TestCompletingACheckpointStillResumesDispatchAndAdvancesTheFloor(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	ready := readyCheckpoint(relay, "completed-barrier")
 	submitRelay(relay, "queued-during-completion", prompt("later"))
 	attachRelay(relay, "attach-completion", 0)
@@ -2682,7 +2682,7 @@ func TestCompletingACheckpointStillResumesDispatchAndAdvancesTheFloor(t *testing
 
 func TestCheckpointBarriersAreSerializedAndOnlyExactCompletionReleasesThem(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	submitRelay(relay, "first-barrier", core.RelayCommandBeginCheckpoint{Reason: nil})
 	submitRelay(relay, "second-barrier", core.RelayCommandBeginCheckpoint{Reason: nil})
 
@@ -2706,7 +2706,7 @@ func TestCheckpointBarriersAreSerializedAndOnlyExactCompletionReleasesThem(t *te
 
 func TestCheckpointWaitsForEarlierQueuedControlAndFreezesLaterControl(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	submitRelay(relay, "config-before", core.RelayCommandSetConfig{Key: "model", Value: "before"})
 	submitRelay(relay, "control-barrier", core.RelayCommandBeginCheckpoint{Reason: nil})
 
@@ -2742,7 +2742,7 @@ func rtProjectSession(relay *DurableRelay) core.MaterializedSession {
 
 func TestARepeatedNoticeAppendStillLeavesOneConversationLine(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	text := "The working tree moved while this session was stopped."
 	submitRelay(relay, "resume-notice-1", core.RelayCommandRecordNotice{Text: text})
 	// Stand in for a retry that re-appended the notice after a transient
@@ -2774,7 +2774,7 @@ func TestCodexRepliesPreserveTheUserTurnAndOnlyAutonomousWorkAddsANotice(t *test
 		`{"objective":"finish","status":"active","createdAt":1}`,
 	} {
 		root := t.TempDir()
-		relay := rtMust(DurableRelayOpen(root, session, "test"))
+		relay := rtMust(openRelay(t, root, session, "test"))
 		relay.SetHarnessTurnPolicy(HarnessTurnPolicyCodexAdapter)
 		metadata := func(status, turnID string) schema.SessionUpdate {
 			return rtSessionInfoMeta(fmt.Sprintf(`{"goal":%s,"execution":{"version":1,"status":%q,"turnId":%q}}`, goal, status, turnID))
@@ -2840,7 +2840,7 @@ func TestCodexRepliesPreserveTheUserTurnAndOnlyAutonomousWorkAddsANotice(t *test
 // Hard-won: #1450 review: autonomous outcomes must preserve turn identity and queued work.
 func TestCodexGoalTurnsBlockReplacementAfterThePromptFinishes(t *testing.T) {
 	root := t.TempDir()
-	relay := rtMust(DurableRelayOpen(root, session, "test"))
+	relay := rtMust(openRelay(t, root, session, "test"))
 	relay.SetHarnessTurnPolicy(HarnessTurnPolicyCodexAdapter)
 	if state := relay.OperationalState(); state.SafeToReplace(core.HarnessKindCodex) {
 		t.Fatal("an unconfigured session is not safe to replace")
@@ -2893,7 +2893,7 @@ func TestCodexGoalTurnsBlockReplacementAfterThePromptFinishes(t *testing.T) {
 		t.Fatalf("unexpected last observation %#v", rtLastObservation(t, relay))
 	}
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(root, session, "test"))
+	relay = rtMust(openRelay(t, root, session, "test"))
 	rtMust(relay.RecordObservation(core.RelayObservationSessionRestarted{}))
 	resumed := rtOpenedSession("native")
 	resumed.Resumed = true
@@ -3458,7 +3458,7 @@ func TestUnansweredStopEndsAnAnnouncedClaudeTurnAndReleasesItsTask(t *testing.T)
 		t.Fatal("the ended turn stays ended")
 	}
 
-	codex := rtMust(DurableRelayOpen(t.TempDir(), session, "1.0.0"))
+	codex := rtMust(openRelay(t, t.TempDir(), session, "1.0.0"))
 	codex.SetHarnessTurnPolicy(HarnessTurnPolicyCodexAdapter)
 	rtMust(codex.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1}))
 	if codex.OperationalState().HarnessTurn == nil {
@@ -3778,7 +3778,7 @@ func TestARestartClearsAHarnessTurn(t *testing.T) {
 func TestKimiTaskQueriesReconcileByNativeIdentityInEitherEventOrder(t *testing.T) {
 	for _, nativeFirst := range []bool{false, true} {
 		temp := t.TempDir()
-		relay := rtMust(DurableRelayOpen(temp, "kimi-queries", "test"))
+		relay := rtMust(openRelay(t, temp, "kimi-queries", "test"))
 		relay.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
 		rtMust(relay.RecordObservation(rtSessionConfigured()))
 		query := func(callID, title string) schema.SessionUpdate {
@@ -3871,7 +3871,7 @@ func TestKimiAgentAcpEvidenceTracksEachBackgroundAlternativeIndependently(t *tes
 		kimiBackgroundAgentCardWithRunningTaskIDOnly(),
 	} {
 		temp := t.TempDir()
-		relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+		relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 		relay.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
 		rtMust(relay.RecordSessionUpdate(update))
 
@@ -3896,7 +3896,7 @@ func rtAgentDeadbeefTask() KimiBackgroundTask {
 
 func TestUnmatchedKimiProvisionalWorkSurvivesEmptyNativeScanUntilEvidenceOrTeardown(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	relay.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
 	rtMust(relay.RecordSessionUpdate(kimiBackgroundAgentCard()))
 
@@ -3915,7 +3915,7 @@ func TestUnmatchedKimiProvisionalWorkSurvivesEmptyNativeScanUntilEvidenceOrTeard
 	} {
 		temp := t.TempDir()
 		relay.Shutdown()
-		relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+		relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 		relay.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
 		rtMust(relay.RecordSessionUpdate(kimiBackgroundAgentCard()))
 		rtNoErr(relay.KimiBackgroundTasksChanged(nil, rtStringSet(), rtStringSet()))
@@ -3930,7 +3930,7 @@ func TestUnmatchedKimiProvisionalWorkSurvivesEmptyNativeScanUntilEvidenceOrTeard
 
 func TestKimiBackgroundAgentSurvivesItsParentPromptUntilNativeTermination(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	relay.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
 	rtMust(relay.RecordObservation(rtSessionConfigured()))
 	submitRelay(relay, "parent-command", prompt("delegate this"))
@@ -3967,7 +3967,7 @@ func TestKimiBackgroundAgentSurvivesItsParentPromptUntilNativeTermination(t *tes
 
 func TestKimiTrackerFailureRetainsWorkAndBlocksReplacement(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	relay.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
 	task := rtAgentDeadbeefTask()
 	task.ParentToolCallID = nil
@@ -4295,7 +4295,7 @@ func TestAirTasksAreProcessLocalAndClearOnTeardown(t *testing.T) {
 func TestAirTasksAreAuthoritativeAndReplayDoesNotAnticipateATurn(t *testing.T) {
 	for _, policy := range []HarnessTurnPolicy{HarnessTurnPolicyCodexAdapter, HarnessTurnPolicyClaudeAdapter} {
 		temp := t.TempDir()
-		relay := rtMust(DurableRelayOpen(temp, session, "test"))
+		relay := rtMust(openRelay(t, temp, session, "test"))
 		relay.SetBackgroundWorkPolicy(BackgroundWorkPolicyAirTasks)
 		rtMust(relay.RecordSessionUpdate(execCard("call-1", []string{"sleep", "600"}, nil)))
 		if commands := relay.OperationalState().BackgroundCommands; len(commands) != 0 {
@@ -4326,7 +4326,7 @@ func TestAirTasksAreAuthoritativeAndReplayDoesNotAnticipateATurn(t *testing.T) {
 func TestCompletedCodexMcpExecuteCallsDoNotLeaveBackgroundWork(t *testing.T) {
 	for _, partial := range []bool{false, true} {
 		temp := t.TempDir()
-		relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+		relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 		relay.SetBackgroundWorkPolicy(BackgroundWorkPolicyAirTasks)
 		rtMust(relay.RecordObservation(rtSessionConfigured()))
 		submitRelay(relay, "memory-prompt", prompt("remember the result"))
@@ -4366,7 +4366,7 @@ func TestCompletedCodexMcpExecuteCallsDoNotLeaveBackgroundWork(t *testing.T) {
 func TestPromptBoundariesClearStaleToolsButPreserveDetachedCommands(t *testing.T) {
 	for _, outcome := range []string{"completed", "rejected", "interrupted"} {
 		temp := t.TempDir()
-		relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+		relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 		relay.SetBackgroundWorkPolicy(BackgroundWorkPolicyAirTasks)
 		submitRelay(relay, "boundary-prompt", prompt("run work"))
 		rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
@@ -4403,7 +4403,7 @@ func TestPromptBoundariesClearStaleToolsButPreserveDetachedCommands(t *testing.T
 
 func TestAnUnsettledToolCallIsForegroundWorkEvenWithoutATurnMarker(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	rtMust(relay.RecordObservation(rtSessionConfigured()))
 
 	rtMust(relay.RecordSessionUpdate(toolCallUpdate()))
@@ -4465,7 +4465,7 @@ func TestSettledHarnessToolCannotReopenWhileAnOverlappingPromptRuns(t *testing.T
 
 func TestAntigravityAdoptsToolAnnouncedBeforeItsAutonomousTurn(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	relay.SetHarnessTurnPolicy(HarnessTurnPolicyAntigravity)
 	rtMust(relay.RecordObservation(core.RelayObservationSessionOpened{
 		NativeSessionID:               "agy",
@@ -4492,7 +4492,7 @@ func TestAntigravityAdoptsToolAnnouncedBeforeItsAutonomousTurn(t *testing.T) {
 
 func TestRollingBackAToolJournalAppendLeavesTheLiveTrackerUntouched(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	relay.injectCommitWriteFault()
 	if _, err := relay.RecordSessionUpdate(toolCallUpdate()); err == nil {
 		t.Fatal("the injected append fault fails the update")
@@ -4516,7 +4516,7 @@ func TestRollingBackAToolJournalAppendLeavesTheLiveTrackerUntouched(t *testing.T
 
 func TestCompletedSubagentToolUpdateKeepsAParentPromptBusy(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	rtMust(relay.RecordObservation(rtSessionConfigured()))
 	submitRelay(relay, "parent-prompt", prompt("keep working"))
 	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "parent-prompt")
@@ -4551,7 +4551,7 @@ func TestCompletedSubagentToolUpdateKeepsAParentPromptBusy(t *testing.T) {
 
 func TestARestartForgetsTheCommandsThePreviousHarnessLeftRunning(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	relay.SetBackgroundWorkPolicy(BackgroundWorkPolicyAirTasks)
 	rtNoErr(relay.setAirTasks([]AirTaskFixture{airTask("call-1", "sleep 600")}))
 	rtEqual(t, len(relay.OperationalState().BackgroundCommands), 1)
@@ -4565,7 +4565,7 @@ func TestARestartForgetsTheCommandsThePreviousHarnessLeftRunning(t *testing.T) {
 
 func TestAnInFlightPromptBlocksCheckpointBarrierAdmission(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	submitRelay(relay, "stuck-prompt", prompt("keep running"))
 	claimedPrompt := rtMust(relay.ClaimPendingCommands(true))
 	rtEqual(t, len(claimedPrompt), 1)
@@ -4584,7 +4584,7 @@ func TestAnInFlightPromptBlocksCheckpointBarrierAdmission(t *testing.T) {
 
 func TestCancelDispatchesWhileThePromptItTargetsIsInFlight(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	submitRelay(relay, "cancelled-prompt", prompt("keep running"))
 	claimedPrompt := rtMust(relay.ClaimPendingCommands(true))
 	rtEqual(t, len(claimedPrompt), 1)
@@ -4631,7 +4631,7 @@ func TestCancelDispatchesWhileThePromptItTargetsIsInFlight(t *testing.T) {
 
 func TestCancelTurnBypassesAPendingCheckpointWithoutSteeringTheQueue(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	submitRelay(relay, "active-prompt", prompt("keep running"))
 	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "active-prompt")
 	submitRelay(relay, "queued-prompt", prompt("leave queued"))
@@ -4717,7 +4717,7 @@ func TestCancelTurnBypassesAPendingCheckpointForAnAutonomousTurn(t *testing.T) {
 
 func TestCancelTurnNeverBypassesAnAdmittedCheckpoint(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	submitRelay(relay, "admitted-checkpoint", core.RelayCommandBeginCheckpoint{Reason: nil})
 	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "admitted-checkpoint")
 	rtMust(relay.RecordCheckpointReady("admitted-checkpoint"))
@@ -4737,7 +4737,7 @@ func TestCancelTurnNeverBypassesAnAdmittedCheckpoint(t *testing.T) {
 
 func TestConfigAcceptedDuringAPromptWaitsWhileCancelBypassesIt(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	submitRelay(relay, "active-prompt", prompt("keep running"))
 	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "active-prompt")
 
@@ -4764,7 +4764,7 @@ func TestConfigAcceptedDuringAPromptWaitsWhileCancelBypassesIt(t *testing.T) {
 
 func TestConfigAcceptedBeforeAPromptKeepsAcceptanceOrder(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	submitRelay(relay, "config-first", setConfig("model", "first"))
 	submitRelay(relay, "prompt-second", prompt("then run"))
 
@@ -4783,7 +4783,7 @@ func TestConfigAcceptedBeforeAPromptKeepsAcceptanceOrder(t *testing.T) {
 
 func TestConfigQueuedBehindAPromptAppliesInQueueOrder(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	submitRelay(relay, "prompt-one", prompt("one"))
 	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "prompt-one")
 
@@ -4818,7 +4818,7 @@ func TestConfigQueuedBehindAPromptAppliesInQueueOrder(t *testing.T) {
 
 func TestRemovingAQueuedConfigStopsItFromDispatching(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	submitRelay(relay, "active-prompt", prompt("running"))
 	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "active-prompt")
 	submitRelay(relay, "config-queued", setConfig("effort", "high"))
@@ -4843,7 +4843,7 @@ func TestRemovingAQueuedConfigStopsItFromDispatching(t *testing.T) {
 
 func TestClearingTheQueueDropsQueuedConfigurationChanges(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	submitRelay(relay, "active-prompt", prompt("running"))
 	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "active-prompt")
 	submitRelay(relay, "queued-prompt", prompt("later"))
@@ -4860,7 +4860,7 @@ func TestClearingTheQueueDropsQueuedConfigurationChanges(t *testing.T) {
 
 func TestCloseRequiresExactCheckpointCutAndSurvivesControllerDisconnect(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	staleCut := readyCheckpoint(relay, "stale-close-barrier")
 	// Output that changes no work waits behind the cut; drift comes from
 	// something that ended that hold, such as the agent starting work.
@@ -4898,7 +4898,7 @@ func TestCloseRequiresExactCheckpointCutAndSurvivesControllerDisconnect(t *testi
 
 func TestExactCloseAllowsCheckpointCompletionBeforeCloseDispatch(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	expected := readyCheckpoint(relay, "normal-close-barrier")
 	submitRelay(relay, "normal-close-command", core.RelayCommandClose{BarrierCommandID: "normal-close-barrier", Expected: expected})
 	submitRelay(relay, "normal-close-complete", core.RelayCommandCompleteCheckpoint{BarrierCommandID: "normal-close-barrier"})
@@ -4913,7 +4913,7 @@ func TestExactCloseAllowsCheckpointCompletionBeforeCloseDispatch(t *testing.T) {
 
 func TestCredentialRequestsCannotEnterDurableRelayState(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 
 	for _, request := range []struct {
 		id      string
@@ -4951,7 +4951,7 @@ func TestGoalControlsBypassWorkAndCheckpointsWithoutConsumingPrompts(t *testing.
 		if autonomous {
 			relay = relayTestsClaudeRelay(t, temp)
 		} else {
-			relay = rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+			relay = rtMust(openRelay(t, temp, session, "1.0.0"))
 		}
 		if autonomous {
 			rtMust(relay.RecordSessionUpdate(toolCallUpdate()))
@@ -4988,7 +4988,7 @@ func TestGoalControlsBypassWorkAndCheckpointsWithoutConsumingPrompts(t *testing.
 			rtNoErr(transcript.ApplyCommittedProjectionEvent(&projection, &events[index], projected.Mutation))
 		}
 		relay.Shutdown()
-		relay = rtMust(DurableRelayOpenForCheckpoint(temp, session, "1.0.0"))
+		relay = rtMust(openRelayForCheckpoint(t, temp, session, "1.0.0"))
 		expected := []string{"queued-work"}
 		if !autonomous {
 			expected = []string{core.RestartContinuationID("active-work"), "queued-work"}
@@ -5010,7 +5010,7 @@ func TestGoalControlsBypassWorkAndCheckpointsWithoutConsumingPrompts(t *testing.
 
 func TestContinuationExpectationIsProcessLocalAndClearsWhenAHarnessTurnOpens(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	generation := relay.TurnContext().Generation()
 	rtNoErr(relay.ExpectContinuation(1_234, "waiting for work", generation))
 	state := relay.OperationalState()
@@ -5020,7 +5020,7 @@ func TestContinuationExpectationIsProcessLocalAndClearsWhenAHarnessTurnOpens(t *
 	}
 	rtEqual(t, relay.ActivityFacts(), state.Facts())
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay = rtMust(openRelay(t, temp, session, "1.0.0"))
 	if relay.ActivityFacts().ExpectedContinuation != nil {
 		t.Fatal("the expectation is process-local")
 	}
@@ -5037,7 +5037,7 @@ func TestContinuationExpectationIsProcessLocalAndClearsWhenAHarnessTurnOpens(t *
 // Hard-won: d045ad87e: an older question was reused as an unanswered new turn's reply.
 func TestNewPromptInvalidatesACompletedTurnVerdictAndResetsItsEvidence(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	setVerdictHarness(t, relay, core.HarnessKindClaude)
 	submitRelay(relay, "prior-prompt", prompt("Explain the options"))
 	rtMust(relay.ClaimPendingCommands(true))
@@ -5075,7 +5075,7 @@ func TestNewPromptInvalidatesACompletedTurnVerdictAndResetsItsEvidence(t *testin
 	// A restart must retain the empty current reply rather than reconstructing
 	// it from the older question in authorization history.
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay = rtMust(openRelay(t, temp, session, "1.0.0"))
 	rtEqual(t, relay.OperationalState().Assessment.Evidence, &assessment)
 	rtNoErr(relay.ExpectContinuation(3_000, "", oldGeneration))
 	if relay.ActivityFacts().ExpectedContinuation != nil {
@@ -5085,7 +5085,7 @@ func TestNewPromptInvalidatesACompletedTurnVerdictAndResetsItsEvidence(t *testin
 
 func TestFinishedTurnQueuesOnlyOneRepliedClassification(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	setVerdictHarness(t, relay, core.HarnessKindClaude)
 	submitRelay(relay, "prompt-1", prompt("instructions"))
 	rtMust(relay.ClaimPendingCommands(true))
@@ -5107,7 +5107,7 @@ func TestFinishedTurnQueuesOnlyOneRepliedClassification(t *testing.T) {
 
 func TestConfigurationNoticeIsRecordedOnlyAfterConfirmedCompletion(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	submitRelay(relay, "change-model", core.RelayCommandSetConfig{Key: "model", Value: "new-model"})
 	rtMust(relay.ClaimPendingCommands(true))
 	if rtCountObservations[core.RelayObservationNotice](observations(t, relay)) != 0 {
@@ -5115,7 +5115,7 @@ func TestConfigurationNoticeIsRecordedOnlyAfterConfirmedCompletion(t *testing.T)
 	}
 	rtMust(relay.RecordCommandCompleted("change-model", core.RelayCommandOutcomeConfigured{}))
 	relay.Shutdown()
-	reopened := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	reopened := rtMust(openRelay(t, temp, session, "1.0.0"))
 	notices := 0
 	for _, event := range rtMust(reopened.EventsAfter(0, core.RelayEventGenesisDigest)) {
 		if notice, ok := event.Observation.(core.RelayObservationNotice); ok && notice.Message == "model set to new-model" {
@@ -5127,7 +5127,7 @@ func TestConfigurationNoticeIsRecordedOnlyAfterConfirmedCompletion(t *testing.T)
 
 func TestCompactPreservesLargePendingContextForTheNextPrompt(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	context := strings.Repeat("shell output\n", 8192)
 	rtNoErr(relay.InstallPromptContext(context))
 	submitRelay(relay, "compact-command", prompt("/compact"))
@@ -5159,7 +5159,7 @@ func TestClearAdmissionMatchesThePublishedCapabilityPerHarness(t *testing.T) {
 		{core.HarnessKindAntigravity, true},
 	} {
 		temp := t.TempDir()
-		relay := rtMust(DurableRelayOpen(temp, session, "test"))
+		relay := rtMust(openRelay(t, temp, session, "test"))
 		setVerdictHarness(t, relay, harness.kind)
 		rtMust(relay.RecordObservation(rtOpenedSession("original")))
 		rtNoErr(relay.MarkNativeSessionUsed())
@@ -5198,7 +5198,7 @@ func TestClearFencesAnOpenRequestAcrossReopen(t *testing.T) {
 		t.Fatal("/clear fences the open request")
 	}
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "test"))
+	relay = rtMust(openRelay(t, temp, session, "test"))
 	if relay.snapshot.OpenRequest() != nil {
 		t.Fatal("/clear fences the open request after a reopen")
 	}
@@ -5248,7 +5248,7 @@ func TestClearChangesOnlyNativeContextAndIsIdempotentAcrossReopen(t *testing.T) 
 		t.Fatalf("model is %q (%v)", model, ok)
 	}
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "test"))
+	relay = rtMust(openRelay(t, temp, session, "test"))
 	setVerdictHarness(t, relay, core.HarnessKindCodex)
 	_, refusal, err = relay.submitCommand("clear-request", clear)
 	rtNoErr(err)
@@ -5272,7 +5272,7 @@ func TestInterruptedClearKeepsTheOriginalNativeConversation(t *testing.T) {
 	}
 	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "test"))
+	relay = rtMust(openRelay(t, temp, session, "test"))
 	rtEqual(t, relay.OperationalState().NativeSessionID, rtString("original"))
 	if !relay.NativeSessionMayHaveHistory() {
 		t.Fatal("the original conversation is kept")
@@ -5306,7 +5306,7 @@ func TestClearDiscardsMailboxOnlyOnSuccessAndSurvivesJournalReplay(t *testing.T)
 			rtNoErr(os.Remove(filepath.Join(temp, core.RelayStateFile)))
 		}
 		relay.Shutdown()
-		relay = rtMust(DurableRelayOpen(temp, session, "test"))
+		relay = rtMust(openRelay(t, temp, session, "test"))
 		if outcome == "success" {
 			stale := rtMust(relay.ackMailbox(*leaseID))
 			if acknowledged, ok := stale.(core.RelayResponsePayloadMailboxAcknowledged); !ok || acknowledged.Acknowledged {
@@ -5374,7 +5374,7 @@ func rtHasAssistantMessage(history *core.ContextHistory, text string) bool {
 
 func TestJevMessagesSurviveReopenWithoutToolDetails(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	submitRelay(relay, "prompt-summary", prompt("Summarize this work"))
 	rtMust(relay.ClaimPendingCommands(true))
 	rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Preserved answer"}}`)))
@@ -5399,7 +5399,7 @@ func TestJevMessagesSurviveReopenWithoutToolDetails(t *testing.T) {
 	}
 	before := replied(relay)
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "test"))
+	relay = rtMust(openRelay(t, temp, session, "test"))
 	after := replied(relay)
 	rtEqual(t, before, after)
 	for _, hidden := range []string{"PRIVATE_0", "PRIVATE_8", "<tool"} {
@@ -5416,7 +5416,7 @@ func TestJevMessagesSurviveReopenWithoutToolDetails(t *testing.T) {
 
 func TestJevUserBoundaryMovesOnlyAfterConfirmedSteeringAndSurvivesReopen(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	submitRelay(relay, "active-prompt", prompt("ORIGINAL REQUEST"))
 	rtMust(relay.ClaimPendingCommands(true))
 	submitRelay(relay, "queued-prompt", prompt("DELIVERED CORRECTION"))
@@ -5441,7 +5441,7 @@ func TestJevUserBoundaryMovesOnlyAfterConfirmedSteeringAndSurvivesReopen(t *test
 		t.Fatalf("the boundary moved past the original request: %s", before.TranscriptSummary)
 	}
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "test"))
+	relay = rtMust(openRelay(t, temp, session, "test"))
 	after := rtRunningEvidence(relay)
 	rtEqual(t, after.UserPromptTail, before.UserPromptTail)
 	rtEqual(t, after.TranscriptSummary, before.TranscriptSummary)
@@ -5453,7 +5453,7 @@ func TestJevUserBoundaryMovesOnlyAfterConfirmedSteeringAndSurvivesReopen(t *test
 	acknowledgeRelay(relay, "collect-judgment-history", through)
 	rtNoErr(relay.flushForCleanShutdown())
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "after-ack"))
+	relay = rtMust(openRelay(t, temp, session, "after-ack"))
 	recovered := rtRunningEvidence(relay)
 	rtEqual(t, recovered.UserPromptTail, expected.UserPromptTail)
 	if recovered.AssistantTextTail != "" {
@@ -5481,7 +5481,7 @@ func TestJevUserBoundaryMovesOnlyAfterConfirmedSteeringAndSurvivesReopen(t *test
 	through = relay.LatestOrdinal()
 	acknowledgeRelay(relay, "collect-next-request", through)
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "next-request-after-ack"))
+	relay = rtMust(openRelay(t, temp, session, "next-request-after-ack"))
 	recovered = rtRunningEvidence(relay)
 	rtEqual(t, recovered.UserPromptTail, "NEXT REQUEST WITHOUT A REPLY")
 	if recovered.AssistantTextTail != "" {
@@ -5494,13 +5494,13 @@ func TestJevUserBoundaryMovesOnlyAfterConfirmedSteeringAndSurvivesReopen(t *test
 	submitRelay(relay, "auto-continue-no-human", prompt("Continue the authorized work"))
 	rtMust(relay.ClaimPendingCommands(true))
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "generated-with-retained-delivery"))
+	relay = rtMust(openRelay(t, temp, session, "generated-with-retained-delivery"))
 	rtEqual(t, rtRunningEvidence(relay).UserPromptTail, "NEXT REQUEST WITHOUT A REPLY")
 	rtEqual(t, rtRunningEvidence(relay).AssistantTextTail, "")
 	through = relay.LatestOrdinal()
 	acknowledgeRelay(relay, "collect-generated-delivery", through)
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "generated-with-pruned-delivery"))
+	relay = rtMust(openRelay(t, temp, session, "generated-with-pruned-delivery"))
 	rtEqual(t, rtRunningEvidence(relay).UserPromptTail, "NEXT REQUEST WITHOUT A REPLY")
 	rtEqual(t, rtRunningEvidence(relay).AssistantTextTail, "")
 	rtMust(relay.RecordObservation(rtSessionConfigured()))
@@ -5513,13 +5513,13 @@ func TestJevUserBoundaryMovesOnlyAfterConfirmedSteeringAndSurvivesReopen(t *test
 // Hard-won: ce467bc6f: a restarted mailbox wake inherited the prior turn's closed answer.
 func TestMailboxReopenKeepsLatestInstructionsWithoutThePreviousReply(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "human-turn"))
+	relay := rtMust(openRelay(t, temp, session, "human-turn"))
 	submitRelay(relay, "human-instructions", prompt("Keep working under these instructions"))
 	rtMust(relay.ClaimPendingCommands(true))
 	rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"agent_message_chunk","messageId":"human-answer","content":{"type":"text","text":"human turn complete"}}`)))
 	rtMust(relay.RecordCommandCompleted("human-instructions", rtPromptOutcome("end_turn")))
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "idle-after-human"))
+	relay = rtMust(openRelay(t, temp, session, "idle-after-human"))
 	rtEqual(t, rtRunningEvidence(relay).AssistantTextTail, "human turn complete")
 	rtMust(relay.RecordObservation(rtSessionConfigured()))
 	submitRelay(relay, "mailbox-event-assessment", core.RelayCommandDeliverMailboxEvent{Event: core.MailboxEvent{
@@ -5536,19 +5536,19 @@ func TestMailboxReopenKeepsLatestInstructionsWithoutThePreviousReply(t *testing.
 	}
 	rtEqual(t, rtRunningEvidence(relay).AssistantTextTail, "")
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "mailbox-before-output"))
+	relay = rtMust(openRelay(t, temp, session, "mailbox-before-output"))
 	rtEqual(t, rtRunningEvidence(relay).UserPromptTail, "Keep working under these instructions")
 	rtEqual(t, rtRunningEvidence(relay).AssistantTextTail, "")
 	// Hard-won: 32f7cb9: reopening with recovery still queued revived the old answer.
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "mailbox-recovery-queued"))
+	relay = rtMust(openRelay(t, temp, session, "mailbox-recovery-queued"))
 	rtEqual(t, rtRunningEvidence(relay).AssistantTextTail, "")
 	rtMust(relay.RecordObservation(rtSessionConfigured()))
 	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
 	rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"agent_message_chunk","messageId":"mailbox-answer","content":{"type":"text","text":"mailbox prefix"}}`)))
 	rtNoErr(relay.flushPendingTextChunk())
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "mailbox-with-output"))
+	relay = rtMust(openRelay(t, temp, session, "mailbox-with-output"))
 	rtEqual(t, rtRunningEvidence(relay).AssistantTextTail, "mailbox prefix")
 	rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"agent_message_chunk","messageId":"mailbox-answer","content":{"type":"text","text":" plus suffix"}}`)))
 	rtNoErr(relay.flushPendingTextChunk())
@@ -5558,7 +5558,7 @@ func TestMailboxReopenKeepsLatestInstructionsWithoutThePreviousReply(t *testing.
 	rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking"}}`)))
 	rtNoErr(relay.flushPendingTextChunk())
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "mailbox-after-thought"))
+	relay = rtMust(openRelay(t, temp, session, "mailbox-after-thought"))
 	rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"new reply"}}`)))
 	rtNoErr(relay.flushPendingTextChunk())
 	rtEqual(t, rtRunningEvidence(relay).AssistantTextTail, "new reply")
@@ -5567,7 +5567,7 @@ func TestMailboxReopenKeepsLatestInstructionsWithoutThePreviousReply(t *testing.
 // Hard-won: 31d6d4489: ACK and a second running restart lost the confirmed correction.
 func TestRestartContinuationPreservesConfirmedSteeringContext(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	submitRelay(relay, "active-prompt", prompt("ORIGINAL REQUEST"))
 	rtMust(relay.ClaimPendingCommands(true))
 	submitRelay(relay, "queued-prompt", prompt("DELIVERED CORRECTION"))
@@ -5591,7 +5591,7 @@ func TestRestartContinuationPreservesConfirmedSteeringContext(t *testing.T) {
 		t.Fatalf("unexpected summary %s", before.TranscriptSummary)
 	}
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "test"))
+	relay = rtMust(openRelay(t, temp, session, "test"))
 	after := rtRunningEvidence(relay)
 	rtEqual(t, after.UserPromptTail, before.UserPromptTail)
 	rtEqual(t, after.TranscriptSummary, before.TranscriptSummary)
@@ -5623,7 +5623,7 @@ func TestRestartContinuationPreservesConfirmedSteeringContext(t *testing.T) {
 			t.Fatal("the delivered correction must outlive its retry receipt")
 		}
 		relay.Shutdown()
-		relay = rtMust(DurableRelayOpen(temp, session, "repeated-after-ack"))
+		relay = rtMust(openRelay(t, temp, session, "repeated-after-ack"))
 		rtEqual(t, rtRunningEvidence(relay).UserPromptTail, "DELIVERED CORRECTION")
 		rtEqual(t, rtRunningEvidence(relay).AssistantTextTail, "")
 		if !rtHasAssistantMessage(relay.snapshot.AuthorizationContext(), "Work under the correction") {
@@ -5964,14 +5964,14 @@ func TestLegacyRuntimeReceiptReplaysWithoutConstrainingNewPrompts(t *testing.T) 
 	temp := t.TempDir()
 	var identity core.RuntimeIdentity
 	rtNoErr(json.Unmarshal([]byte(`{"id":"mj-runtime-v1:retired","harness":"codex","platform":"linux-x86_64","provenance":"managed_installation","components":[],"unavailable_reason":null}`), &identity))
-	relay := rtMust(DurableRelayOpen(temp, session, "old"))
+	relay := rtMust(openRelay(t, temp, session, "old"))
 	rtMust(relay.RecordObservation(rtAgentInitialized(&identity)))
 	receipt := relay.OperationalState().Runtime
 	if receipt == nil {
 		t.Fatal("the runtime identity is recorded")
 	}
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "new"))
+	relay = rtMust(openRelay(t, temp, session, "new"))
 	rtEqual(t, relay.OperationalState().Runtime, receipt)
 	// A fresh harness emits no identity; the old receipt is historical only.
 	rtMust(relay.RecordObservation(rtAgentInitialized(nil)))
@@ -5995,7 +5995,7 @@ func TestATurnVerdictKeepsTheCompletionIdentityAHandbackReminderNames(t *testing
 		{glideAnswer("await_input", nil), "user_input_required"},
 	} {
 		temp := t.TempDir()
-		relay := rtMust(DurableRelayOpen(temp, session, "test"))
+		relay := rtMust(openRelay(t, temp, session, "test"))
 		setVerdictHarness(t, relay, core.HarnessKindClaude)
 		submitRelay(relay, "first-command", prompt("work"))
 		rtMust(relay.ClaimPendingCommands(true))
@@ -6007,7 +6007,7 @@ func TestATurnVerdictKeepsTheCompletionIdentityAHandbackReminderNames(t *testing
 		}
 		rtEqual(t, rtMust(relay.applyGlideAssessment(pending.Generation, verdict.glide)), verdict.reason)
 		relay.Shutdown()
-		relay = rtMust(DurableRelayOpen(temp, session, "test"))
+		relay = rtMust(openRelay(t, temp, session, "test"))
 		rtMust(relay.RecordObservation(rtSessionConfigured()))
 		if relay.ActivityFacts().InferredIdleSinceMs != nil {
 			t.Fatal("the inference is process-local")
@@ -6036,7 +6036,7 @@ func TestATurnVerdictKeepsTheCompletionIdentityAHandbackReminderNames(t *testing
 
 func TestDurableArchiveContextRetryAfterConsumptionDoesNotReinstallIt(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	install := func() core.RelayRequest {
 		return core.RelayRequestSubmit{
 			CommandID: "archive-context",
@@ -6050,7 +6050,7 @@ func TestDurableArchiveContextRetryAfterConsumptionDoesNotReinstallIt(t *testing
 	rtEqual(t, claimed[0].HiddenPromptContext, rtString("archived context"))
 	rtMust(relay.RecordCommandCompleted("first-prompt", rtPromptOutcome("end_turn")))
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay = rtMust(openRelay(t, temp, session, "1.0.0"))
 	repeated := relay.Handle(relayRequest("retry-install", install()))
 	rtOkPayload(t, repeated)
 	submitRelay(relay, "second-prompt", prompt("continue"))
@@ -6065,7 +6065,7 @@ func TestDurableArchiveContextRetryAfterConsumptionDoesNotReinstallIt(t *testing
 // again on the reopened session. The fake adapter of the reliability lab does.
 func TestACodexSessionIsReplaceableAgainOnceTheRestartedAdapterReports(t *testing.T) {
 	root := t.TempDir()
-	relay := rtMust(DurableRelayOpen(root, session, "test"))
+	relay := rtMust(openRelay(t, root, session, "test"))
 	relay.SetHarnessTurnPolicy(HarnessTurnPolicyCodexAdapter)
 	report := func() {
 		rtMust(relay.RecordSessionUpdate(rtSessionInfoMeta(`{"goal":null,"execution":{"version":1,"status":"idle"}}`)))
@@ -6103,7 +6103,7 @@ func TestACodexSessionIsReplaceableAgainOnceTheRestartedAdapterReports(t *testin
 // Hard-won: #1302: delivered hook input must release an intentional parent wait.
 func TestMailboxDeliveryClaimsAreAtMostOnceAcrossHookPromptAndWake(t *testing.T) {
 	hookRoot := t.TempDir()
-	hookRelay := rtMust(DurableRelayOpen(hookRoot, session, "test"))
+	hookRelay := rtMust(openRelay(t, hookRoot, session, "test"))
 	rtMust(hookRelay.RecordObservation(rtSessionConfigured()))
 	submitRelay(hookRelay, "hook-parent-turn", prompt("Delegate and await"))
 	rtMust(hookRelay.ClaimPendingCommands(true))
@@ -6130,7 +6130,7 @@ func TestMailboxDeliveryClaimsAreAtMostOnceAcrossHookPromptAndWake(t *testing.T)
 	}
 
 	promptRoot := t.TempDir()
-	promptRelay := rtMust(DurableRelayOpen(promptRoot, session, "test"))
+	promptRelay := rtMust(openRelay(t, promptRoot, session, "test"))
 	promptEvent := mailboxFixtureEvent("prompt-event", false)
 	submitRelay(promptRelay, "prompt-event-command", core.RelayCommandDeliverMailboxEvent{Event: promptEvent})
 	submitRelay(promptRelay, "next-user-prompt", prompt("continue"))
@@ -6150,7 +6150,7 @@ func TestMailboxDeliveryClaimsAreAtMostOnceAcrossHookPromptAndWake(t *testing.T)
 
 	for _, waitingForChildren := range []bool{false, true} {
 		wakeRoot := t.TempDir()
-		wakeRelay := rtMust(DurableRelayOpen(wakeRoot, session, "test"))
+		wakeRelay := rtMust(openRelay(t, wakeRoot, session, "test"))
 		rtMust(wakeRelay.RecordObservation(rtSessionConfigured()))
 		if waitingForChildren {
 			submitRelay(wakeRelay, "waiting-parent", prompt("Delegate and await reports"))
@@ -6189,13 +6189,13 @@ func TestPendingMailboxEventsAndDedupKeysSurviveJournalReplay(t *testing.T) {
 	temp := t.TempDir()
 	event := mailboxFixtureEvent("restart-event", false)
 	{
-		relay := rtMust(DurableRelayOpen(temp, session, "test"))
+		relay := rtMust(openRelay(t, temp, session, "test"))
 		submitRelay(relay, "restart-event-command", core.RelayCommandDeliverMailboxEvent{Event: event})
 		relay.Shutdown()
 	}
 
 	rtNoErr(os.Remove(filepath.Join(temp, core.RelayStateFile)))
-	replayed := rtMust(DurableRelayOpen(temp, session, "test"))
+	replayed := rtMust(openRelay(t, temp, session, "test"))
 	rtEqual(t, replayed.snapshot.PendingMailboxEvents, []core.MailboxEvent{event})
 	if len(replayed.snapshot.DeliveredMailboxEventKeys) != 0 {
 		t.Fatalf("%#v", replayed.snapshot.DeliveredMailboxEventKeys)
@@ -6215,7 +6215,7 @@ func TestPendingMailboxEventsAndDedupKeysSurviveJournalReplay(t *testing.T) {
 	}
 	rtNoErr(os.Remove(filepath.Join(temp, core.RelayStateFile)))
 	replayed.Shutdown()
-	replayed = rtMust(DurableRelayOpen(temp, session, "test"))
+	replayed = rtMust(openRelay(t, temp, session, "test"))
 	if len(replayed.snapshot.PendingMailboxEvents) != 0 {
 		t.Fatalf("%#v", replayed.snapshot.PendingMailboxEvents)
 	}
@@ -6235,7 +6235,7 @@ func TestCodexParentMailboxKeepsPeerTextOutOfSteersAndReturnedWakes(t *testing.T
 		{core.MailboxDeliveryModeTurnBoundary, false},
 	} {
 		temp := t.TempDir()
-		relay := rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindCodex, nil))
+		relay := rtMust(openRelayForHarness(t, temp, session, "test", core.HarnessKindCodex, nil))
 		setVerdictHarness(t, relay, core.HarnessKindCodex)
 		relay.SetMailboxDeliveryMode(tc.mode)
 		supported := true
@@ -6354,7 +6354,7 @@ func TestCodexParentMailboxKeepsPeerTextOutOfSteersAndReturnedWakes(t *testing.T
 
 func TestGuardianParentUpgradeSeedsPrunedDeliveriesBeforeReplayingTheSuffix(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "old"))
+	relay := rtMust(openRelay(t, temp, session, "old"))
 	spawn := core.GeneratedPromptSubagentSpawnID("initial-assignment")
 	queuePrompt(t, relay, spawn, "Work on staging.")
 	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
@@ -6419,7 +6419,7 @@ func TestGuardianParentUpgradeSeedsPrunedDeliveriesBeforeReplayingTheSuffix(t *t
 	rtNoErr(persistRelaySnapshot(temp, &legacy))
 
 	relay.Shutdown()
-	restored := rtMust(DurableRelayOpen(temp, session, "new"))
+	restored := rtMust(openRelay(t, temp, session, "new"))
 	contents := restored.snapshot.DelegatedParentInstructions
 	firstText, ok := first.MessageText()
 	if !ok {
@@ -6463,7 +6463,7 @@ func TestGuardianParentUpgradeReportsMissingLegacyEvidence(t *testing.T) {
 		{&truncated, 1},
 	} {
 		temp := t.TempDir()
-		relay := rtMust(DurableRelayOpen(temp, session, "old"))
+		relay := rtMust(openRelay(t, temp, session, "old"))
 		rtNoErr(relay.setManagedSubagent(true))
 		queuePrompt(t, relay, "original-brief", "Work on staging.")
 		rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
@@ -6475,7 +6475,7 @@ func TestGuardianParentUpgradeReportsMissingLegacyEvidence(t *testing.T) {
 		rtNoErr(persistRelaySnapshot(temp, &legacy))
 
 		relay.Shutdown()
-		restored := rtMust(DurableRelayOpen(temp, session, "new"))
+		restored := rtMust(openRelay(t, temp, session, "new"))
 		contents, omitted := restored.TurnContext().DelegatedParentInstructions()
 		rtEqual(t, len(contents), tc.count)
 		if !omitted {
@@ -6489,7 +6489,7 @@ func TestGuardianParentUpgradeReportsMissingLegacyEvidence(t *testing.T) {
 
 func TestGuardianParentUpgradeRespectsARetainedClearReceipt(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "old"))
+	relay := rtMust(openRelay(t, temp, session, "old"))
 	setVerdictHarness(t, relay, core.HarnessKindCodex)
 	rtMust(relay.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "original-thread"}))
 	spawn := "subagent-spawn-original"
@@ -6521,7 +6521,7 @@ func TestGuardianParentUpgradeRespectsARetainedClearReceipt(t *testing.T) {
 	rtNoErr(persistRelaySnapshot(temp, &legacy))
 
 	relay.Shutdown()
-	restored := rtMust(DurableRelayOpen(temp, session, "new"))
+	restored := rtMust(openRelay(t, temp, session, "new"))
 	rtEqual(t, len(expected), 1)
 	instructions, omitted := restored.TurnContext().DelegatedParentInstructions()
 	rtEqual(t, instructions, expected)
@@ -6532,7 +6532,7 @@ func TestGuardianParentUpgradeRespectsARetainedClearReceipt(t *testing.T) {
 
 func TestGuardianParentMailboxProjectionSurvivesReplayAndKeepsPersonHistorySeparate(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	queuePrompt(t, relay, "person-prompt", "Keep this work on staging.")
 	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
 	spawn := core.GeneratedPromptSubagentSpawnID("parent-launch")
@@ -6587,7 +6587,7 @@ func TestGuardianParentMailboxProjectionSurvivesReplayAndKeepsPersonHistorySepar
 	rtEqual(t, history.Messages[0].Text, "Keep this work on staging.")
 
 	relay.Shutdown()
-	restored := rtMust(DurableRelayOpen(temp, session, "test"))
+	restored := rtMust(openRelay(t, temp, session, "test"))
 	instructions, omitted := restored.TurnContext().DelegatedParentInstructions()
 	rtEqual(t, instructions, expected)
 	if omitted {
@@ -6595,7 +6595,7 @@ func TestGuardianParentMailboxProjectionSurvivesReplayAndKeepsPersonHistorySepar
 	}
 	rtNoErr(os.Remove(filepath.Join(temp, core.RelayStateFile)))
 	restored.Shutdown()
-	replayed := rtMust(DurableRelayOpen(temp, session, "test"))
+	replayed := rtMust(openRelay(t, temp, session, "test"))
 	instructions, omitted = replayed.TurnContext().DelegatedParentInstructions()
 	rtEqual(t, instructions, expected)
 	if omitted {
@@ -6608,7 +6608,7 @@ func TestGuardianParentMailboxProjectionSurvivesReplayAndKeepsPersonHistorySepar
 // DeepSeek then rejected every later request, permanently killing the session.
 func TestMailboxPostToolUseDrainsFollowTheResolvedDeliveryMode(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	event := mailboxFixtureEvent("codex-mid-turn", false)
 	submitRelay(relay, "codex-event-command", core.RelayCommandDeliverMailboxEvent{Event: event})
 	postToolUseDrain := func() (*string, int, *string) {
@@ -6658,7 +6658,7 @@ func TestMailboxPostToolUseDrainsFollowTheResolvedDeliveryMode(t *testing.T) {
 
 func TestMailboxHookLeaseAcknowledgementIsTheDeliveryCommit(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	event := mailboxFixtureEvent("leased-event", false)
 	submitRelay(relay, "leased-event-command", core.RelayCommandDeliverMailboxEvent{Event: event})
 
@@ -6699,7 +6699,7 @@ func TestMailboxHookLeaseAcknowledgementIsTheDeliveryCommit(t *testing.T) {
 
 func TestMailboxHookLeaseTimeoutReturnsEventsBeforeNewerPendingEvents(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	leased := mailboxFixtureEvent("leased-first", false)
 	newer := mailboxFixtureEvent("pending-second", false)
 	submitRelay(relay, "leased-event-command", core.RelayCommandDeliverMailboxEvent{Event: leased})
@@ -6726,7 +6726,7 @@ func TestUnacknowledgedMailboxLeaseReturnsOnRestartAndReplayIsDeterministic(t *t
 	first := mailboxFixtureEvent("restart-lease-first", false)
 	second := mailboxFixtureEvent("restart-lease-second", false)
 	{
-		relay := rtMust(DurableRelayOpen(temp, session, "test"))
+		relay := rtMust(openRelay(t, temp, session, "test"))
 		submitRelay(relay, "restart-lease-first-command", core.RelayCommandDeliverMailboxEvent{Event: first})
 		_, count, leaseID := requestMailboxDrainForTest(t, relay, "restart-lease-drain")
 		rtEqual(t, count, 1)
@@ -6738,7 +6738,7 @@ func TestUnacknowledgedMailboxLeaseReturnsOnRestartAndReplayIsDeterministic(t *t
 	}
 
 	rtNoErr(os.Remove(filepath.Join(temp, core.RelayStateFile)))
-	replayed := rtMust(DurableRelayOpen(temp, session, "test"))
+	replayed := rtMust(openRelay(t, temp, session, "test"))
 	rtEqual(t, replayed.snapshot.PendingMailboxEvents, []core.MailboxEvent{first, second})
 	if replayed.snapshot.MailboxHookLease != nil {
 		t.Fatal("the lease returned on restart")
@@ -6747,14 +6747,14 @@ func TestUnacknowledgedMailboxLeaseReturnsOnRestartAndReplayIsDeterministic(t *t
 
 	rtNoErr(os.Remove(filepath.Join(temp, core.RelayStateFile)))
 	replayed.Shutdown()
-	replayedAgain := rtMust(DurableRelayOpen(temp, session, "test"))
+	replayedAgain := rtMust(openRelay(t, temp, session, "test"))
 	rtEqual(t, replayedAgain.snapshot.PendingMailboxEvents, []core.MailboxEvent{first, second})
 	rtEqual(t, replayedAgain.LatestDigest(), replayDigest)
 }
 
 func TestALiveMailboxLeaseIsNotClaimedByAPromptOrIdleWake(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	submitRelay(relay, "active-prompt", prompt("running"))
 	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
 	event := mailboxFixtureEvent("leased-waking-event", true)
@@ -6807,7 +6807,7 @@ func rtDispatchesMailboxWake(relay *DurableRelay) bool {
 
 func TestDeliveredMailboxKeysAreBoundedAndPrunedDeterministicallyOnReplay(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	for index := 0; index <= core.RelayRetryIDRetention; index++ {
 		event := mailboxFixtureEvent(fmt.Sprintf("retained-event-%04d", index), false)
 		submitRelay(relay, fmt.Sprintf("retained-command-%04d", index), core.RelayCommandDeliverMailboxEvent{Event: event})
@@ -6843,7 +6843,7 @@ func TestDeliveredMailboxKeysAreBoundedAndPrunedDeterministicallyOnReplay(t *tes
 
 	rtNoErr(os.Remove(filepath.Join(temp, core.RelayStateFile)))
 	relay.Shutdown()
-	replayed := rtMust(DurableRelayOpen(temp, session, "test"))
+	replayed := rtMust(openRelay(t, temp, session, "test"))
 	rtEqual(t, replayed.snapshot.DeliveredMailboxEventKeys, deliveredKeys)
 	rtEqual(t, replayed.snapshot.PendingMailboxEvents, []core.MailboxEvent{pending})
 }
@@ -6851,7 +6851,7 @@ func TestDeliveredMailboxKeysAreBoundedAndPrunedDeterministicallyOnReplay(t *tes
 func TestMailboxContextStaysPendingAcrossCompactionAndSlashPrompts(t *testing.T) {
 	for index, promptText := range []string{"/compact", "/review"} {
 		temp := t.TempDir()
-		relay := rtMust(DurableRelayOpen(temp, session, "test"))
+		relay := rtMust(openRelay(t, temp, session, "test"))
 		event := mailboxFixtureEvent(fmt.Sprintf("context-event-%d", index), false)
 		submitRelay(relay, "context-event-command", core.RelayCommandDeliverMailboxEvent{Event: event})
 		submitRelay(relay, "context-command", prompt(promptText))
@@ -6872,7 +6872,7 @@ func TestMailboxContextStaysPendingAcrossCompactionAndSlashPrompts(t *testing.T)
 
 func TestMailboxWakeWaitsForCheckpointCloseAndCancellation(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	submitRelay(relay, "wake-checkpoint", core.RelayCommandBeginCheckpoint{Reason: nil})
 	event := mailboxFixtureEvent("barrier-wake-event", true)
 	refused := relay.Handle(relayRequest("request-barrier-wake-event-command", core.RelayRequestSubmit{
@@ -6907,7 +6907,7 @@ func TestMailboxWakeWaitsForCheckpointCloseAndCancellation(t *testing.T) {
 	// Releasing the checkpoint barrier allows the durable outbox retry to land
 	// and wake.
 	retryRoot := t.TempDir()
-	retryRelay := rtMust(DurableRelayOpen(retryRoot, session, "test"))
+	retryRelay := rtMust(openRelay(t, retryRoot, session, "test"))
 	rtMust(retryRelay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{}}))
 	submitRelay(retryRelay, "retry-checkpoint", core.RelayCommandBeginCheckpoint{Reason: nil})
 	retryRefused := retryRelay.Handle(relayRequest("request-retry-wake-event-command", core.RelayRequestSubmit{
@@ -6931,7 +6931,7 @@ func TestMailboxWakeWaitsForCheckpointCloseAndCancellation(t *testing.T) {
 	rtEqual(t, wake.Events, []core.MailboxEvent{event})
 
 	cancelRoot := t.TempDir()
-	cancelRelay := rtMust(DurableRelayOpen(cancelRoot, session, "test"))
+	cancelRelay := rtMust(openRelay(t, cancelRoot, session, "test"))
 	submitRelay(cancelRelay, "running-prompt", prompt("work"))
 	rtMust(cancelRelay.ClaimPendingCommands(true))
 	submitRelay(cancelRelay, "cancel-running-prompt", core.RelayCommandCancelTurnFor{ActivePromptID: "running-prompt"})
@@ -6968,7 +6968,7 @@ func TestHeldClaudeInterruptRemainsValidAcrossThePromptBoundary(t *testing.T) {
 			panic("unreachable")
 		}
 		temp := t.TempDir()
-		relay := rtMust(DurableRelayOpen(temp, session, "test"))
+		relay := rtMust(openRelay(t, temp, session, "test"))
 		relay.SetHarnessTurnPolicy(HarnessTurnPolicyClaudeAdapter)
 		rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{}}))
 		submitRelay(relay, commandID, prompt("first task"))
@@ -7021,13 +7021,13 @@ func TestHeldClaudeInterruptRemainsValidAcrossThePromptBoundary(t *testing.T) {
 
 func TestInterruptQueuedRecoveryFollowsOnlyTheSamePromotedPrompt(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	submitRelay(relay, "original-turn", prompt("first task"))
 	rtMust(relay.ClaimPendingCommands(true))
 	submitRelay(relay, "later-prompt", prompt("second task"))
 
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "test"))
+	relay = rtMust(openRelay(t, temp, session, "test"))
 	interrupt := relay.OperationalState().TurnControls.Interrupt
 	if interrupt == nil {
 		t.Fatal("an interrupt is published")
@@ -7054,7 +7054,7 @@ func TestInterruptQueuedRecoveryFollowsOnlyTheSamePromotedPrompt(t *testing.T) {
 func TestCapacityRetryInterruptIsLocalUntilTheSameRetryPromotes(t *testing.T) {
 	for _, row := range []struct{ promoted, crashAfterAcceptance bool }{{false, false}, {false, true}, {true, false}} {
 		root := t.TempDir()
-		relay := rtMust(DurableRelayOpen(root, session, "test"))
+		relay := rtMust(openRelay(t, root, session, "test"))
 		retry := core.NewCapacityRetry(1, 7, 0)
 		retryID := retry.CommandID
 		relay.snapshot.CapacityRetry = &retry
@@ -7082,7 +7082,7 @@ func TestCapacityRetryInterruptIsLocalUntilTheSameRetryPromotes(t *testing.T) {
 				CreatedAtMs: 1,
 			}))
 			relay.Shutdown()
-			relay = rtMust(DurableRelayOpen(root, session, "test"))
+			relay = rtMust(openRelay(t, root, session, "test"))
 		} else {
 			submitRelay(relay, "interrupt-retry", control)
 		}
@@ -7114,7 +7114,7 @@ func TestAutonomousInterruptIsWithheldForCodexAndRevalidatedBeforeSend(t *testin
 		HarnessTurnPolicyCodexAdapter,
 	} {
 		temp := t.TempDir()
-		relay := rtMust(DurableRelayOpen(temp, session, "test"))
+		relay := rtMust(openRelay(t, temp, session, "test"))
 		relay.SetHarnessTurnPolicy(policy)
 		startOrdinal := rtMust(relay.RecordObservation(core.RelayObservationHarnessTurnStarted{StartedAtMs: 1}))
 		var command core.RelayCommand = core.RelayCommandCancelTurnTarget{
@@ -7186,7 +7186,7 @@ func TestPublishedApplyQueuedPreservesSettingsOrderAndSurvivesReconnect(t *testi
 	rtEqual(t, reconnected.ActivePrompt.CommandID, "user-question")
 	finishPrompt(relay, "user-question")
 	relay.Shutdown()
-	reopened := rtMust(DurableRelayOpen(temp, session, "test"))
+	reopened := rtMust(openRelay(t, temp, session, "test"))
 	rtEqual(t, reopened.snapshot.Config["model"], "fable")
 	rtEqual(t, reopened.snapshot.Config["effort"], "high")
 	if _, ok := reopened.snapshot.Dispatches["user-question"]; ok {
@@ -7248,7 +7248,7 @@ func TestApplyQueuedRechecksItsHeadBeforeDispatch(t *testing.T) {
 
 func TestHooklessMidTurnMailboxEventStartsAWakeTurnAfterCompletion(t *testing.T) {
 	root := t.TempDir()
-	relay := rtMust(DurableRelayOpen(root, session, "test"))
+	relay := rtMust(openRelay(t, root, session, "test"))
 	rtMust(relay.RecordObservation(rtSessionConfigured()))
 	submitRelay(relay, "parent-working", prompt("Do the independent work"))
 	rtMust(relay.ClaimPendingCommands(true))
@@ -7332,7 +7332,7 @@ func TestPushReviewRequestsRequireProtocol43AndOldTurnCapturesStillDecode(t *tes
 // Hard-won: #1450: a settled harness turn could not admit its handback reminder.
 func TestSettledHarnessTurnAdmitsOnlyItsCurrentReminder(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	rtMust(relay.RecordObservation(rtSessionConfigured()))
 	rtNoErr(relay.openHarnessTurnIfAllowed())
 	id, ok := relay.originatingCommandID()
@@ -7358,7 +7358,7 @@ func TestSettledHarnessTurnAdmitsOnlyItsCurrentReminder(t *testing.T) {
 // so the daemon can tell it from a worker that merely cannot take a prompt yet.
 func TestAHoldFollowUpForACompletionThatIsNoLongerCurrentIsRefusedForGood(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	rtMust(relay.RecordObservation(rtSessionConfigured()))
 	rtNoErr(relay.openHarnessTurnIfAllowed())
 	id, ok := relay.originatingCommandID()
@@ -7389,7 +7389,7 @@ func TestAHoldFollowUpForACompletionThatIsNoLongerCurrentIsRefusedForGood(t *tes
 
 func TestReadinessAndTheInstantTheScanReadsCannotDisagree(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "1.0.0"))
+	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	clock := relay.HarnessLaunchClock()
 	readyMs := func() int64 {
 		if record := clock.Load(); record != nil {
@@ -7425,7 +7425,7 @@ func TestLegacySnapshotOpenRequestUpgradeAndCheckpointRestore(t *testing.T) {
 		{false, false, true},
 	} {
 		root := t.TempDir()
-		relay := rtMust(DurableRelayOpen(root, session, "test"))
+		relay := rtMust(openRelay(t, root, session, "test"))
 		snapshot := relay.snapshot
 		stopReason := "EndTurn"
 		if legacyCase.inputRequired {
@@ -7456,7 +7456,7 @@ func TestLegacySnapshotOpenRequestUpgradeAndCheckpointRestore(t *testing.T) {
 		}
 		rtWriteRelayState(root, value)
 		relay.Shutdown()
-		upgraded := rtMust(DurableRelayOpen(root, session, "test"))
+		upgraded := rtMust(openRelay(t, root, session, "test"))
 		rtEqual(t, upgraded.snapshot.OpenRequest() != nil, !legacyCase.dismissed && !legacyCase.laterPrompt)
 		expectedThrough := uint64(0)
 		if legacyCase.laterPrompt {
@@ -7500,7 +7500,7 @@ func TestLegacySnapshotOpenRequestUpgradeAndCheckpointRestore(t *testing.T) {
 				seed["notification_stack"] = rtJsonObject(stack)
 			}
 			rtNoErr(os.WriteFile(core.RestoredRelaySeedPath(destination), rtMust(json.Marshal(seed)), 0o644))
-			restored := rtMust(DurableRelayOpen(destination, session, "test"))
+			restored := rtMust(openRelay(t, destination, session, "test"))
 			rtEqual(t, restored.snapshot.OpenRequest() != nil, !legacyCase.dismissed && (legacy || !legacyCase.laterPrompt))
 			if !legacy {
 				rtEqual(t, restored.snapshot.NotificationStack, stack)
@@ -7512,7 +7512,7 @@ func TestLegacySnapshotOpenRequestUpgradeAndCheckpointRestore(t *testing.T) {
 		current.Request = nil
 		rtWriteRelayState(root, current)
 		upgraded.Shutdown()
-		currentRelay := rtMust(DurableRelayOpen(root, session, "test"))
+		currentRelay := rtMust(openRelay(t, root, session, "test"))
 		if currentRelay.snapshot.OpenRequest() != nil {
 			t.Fatal("a current snapshot without a request has none")
 		}
@@ -7523,7 +7523,7 @@ func TestLegacySnapshotOpenRequestUpgradeAndCheckpointRestore(t *testing.T) {
 // Hard-won: 926625478 review: discard must apply to a seed left by an earlier recovery attempt.
 func TestOfflineQueueDiscardPrecedesReopenPromotionAndRequiresExclusiveRootOwnership(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	submitRelay(relay, "old-active", prompt("old active turn"))
 	rtMust(relay.ClaimPendingCommands(true))
 	submitRelay(relay, "explicitly-discarded", prompt("must never execute"))
@@ -7537,7 +7537,7 @@ func TestOfflineQueueDiscardPrecedesReopenPromotionAndRequiresExclusiveRootOwner
 	}
 	owner.Release()
 	rtNoErr(DiscardQueuedPromptsBeforeStart(temp, session, "resume-discard"))
-	reopened := rtMust(DurableRelayOpen(temp, session, "test"))
+	reopened := rtMust(openRelay(t, temp, session, "test"))
 	for _, command := range rtMust(reopened.ClaimPendingCommands(true)) {
 		if command.CommandID == "explicitly-discarded" {
 			t.Fatal("a discarded prompt ran")
@@ -7549,7 +7549,7 @@ func TestOfflineQueueDiscardPrecedesReopenPromotionAndRequiresExclusiveRootOwner
 	ordinal := reopened.snapshot.HandledCommands["resume-discard"].AcceptedOrdinal
 	reopened.Shutdown()
 	rtNoErr(DiscardQueuedPromptsBeforeStart(temp, session, "resume-discard"))
-	repeated := rtMust(DurableRelayOpen(temp, session, "test"))
+	repeated := rtMust(openRelay(t, temp, session, "test"))
 	rtEqual(t, repeated.snapshot.HandledCommands["resume-discard"].AcceptedOrdinal, ordinal)
 	repeated.Shutdown()
 	seedRoot := t.TempDir()
@@ -7571,7 +7571,7 @@ func TestOfflineQueueDiscardPrecedesReopenPromotionAndRequiresExclusiveRootOwner
 	}
 	rtNoErr(os.WriteFile(core.RestoredRelaySeedPath(seedRoot), rtMust(json.Marshal(seed)), 0o644))
 	rtNoErr(DiscardQueuedPromptsBeforeStart(seedRoot, session, "discard-retried-seed"))
-	recovered := rtMust(DurableRelayOpenForHarness(seedRoot, session, "test", core.HarnessKindCodex, nil))
+	recovered := rtMust(openRelayForHarness(t, seedRoot, session, "test", core.HarnessKindCodex, nil))
 	for _, command := range rtMust(recovered.ClaimPendingCommands(true)) {
 		if command.CommandID == "seed-queued" {
 			t.Fatal("a discarded seed prompt ran")
@@ -7651,7 +7651,7 @@ func rtCommandRetentionUpdated(t *testing.T, response core.RelayResponseEnvelope
 // Hard-won: f30ad64: completed pin release also dropped an unrelated legacy Move hold.
 func TestInterruptedMoveReceiptsSurviveAckPruningAndWorkerRestart(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "old"))
+	relay := rtMust(openRelay(t, temp, session, "old"))
 	command := setConfig("model", "retained-model")
 	accepted := submitRelay(relay, "move-queued-config", command)
 	rtMust(relay.ClaimPendingCommands(true))
@@ -7668,7 +7668,7 @@ func TestInterruptedMoveReceiptsSurviveAckPruningAndWorkerRestart(t *testing.T) 
 		old["format_version"] = 27
 	})
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "new"))
+	relay = rtMust(openRelay(t, temp, session, "new"))
 	if !relay.snapshot.LegacyCommandRetention {
 		t.Fatal("an old snapshot holds legacy retention")
 	}
@@ -7692,7 +7692,7 @@ func TestInterruptedMoveReceiptsSurviveAckPruningAndWorkerRestart(t *testing.T) 
 	}
 	rtNoErr(relay.garbageCollectRelayHistory())
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "still-unreconciled"))
+	relay = rtMust(openRelay(t, temp, session, "still-unreconciled"))
 	if !relay.snapshot.LegacyCommandRetention {
 		t.Fatal("the upgrade hold survives a restart")
 	}
@@ -7713,7 +7713,7 @@ func TestInterruptedMoveReceiptsSurviveAckPruningAndWorkerRestart(t *testing.T) 
 	rtEqual(t, relay.snapshot.RecoveryFloorOrdinal, uint64(0))
 	rtEqual(t, relay.snapshot.HandledCommands["move-queued-config"].Outcome, core.RelayCommandOutcome(core.RelayCommandOutcomeConfigured{}))
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "new-again"))
+	relay = rtMust(openRelay(t, temp, session, "new-again"))
 	// A retry after journal pruning returns the original acceptance, not a new dispatch.
 	rtEqual(t, submitRelay(relay, "move-queued-config", command), accepted)
 	if dispatch, ok := relay.snapshot.Dispatches["move-queued-config"]; ok && dispatch.State != core.RelayDispatchStateCompleted {
@@ -7738,7 +7738,7 @@ func TestInterruptedMoveReceiptsSurviveAckPruningAndWorkerRestart(t *testing.T) 
 
 func TestUnusedNativeEvidenceSurvivesAckPruningAndWorkerRestart(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "old"))
+	relay := rtMust(openRelay(t, temp, session, "old"))
 	rtMust(relay.RecordObservation(rtOpenedSession("empty-native")))
 	ordinal := relay.LatestOrdinal()
 	digest := relay.LatestDigest()
@@ -7749,7 +7749,7 @@ func TestUnusedNativeEvidenceSurvivesAckPruningAndWorkerRestart(t *testing.T) {
 		t.Fatal("the acknowledged history is collected")
 	}
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "new"))
+	relay = rtMust(openRelay(t, temp, session, "new"))
 	if relay.NativeSessionMayHaveHistory() {
 		t.Fatal("the unused evidence survives pruning")
 	}
@@ -7764,7 +7764,7 @@ func TestUnusedNativeEvidenceSurvivesAckPruningAndWorkerRestart(t *testing.T) {
 
 func TestUncertainNativeUseSurvivesTerminalReceiptPruning(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "old"))
+	relay := rtMust(openRelay(t, temp, session, "old"))
 	rtMust(relay.RecordObservation(rtOpenedSession("uncertain-native")))
 	submitRelay(relay, "uncertain-prompt", prompt("possibly transmitted"))
 	rtMust(relay.ClaimPendingCommands(true))
@@ -7779,7 +7779,7 @@ func TestUncertainNativeUseSurvivesTerminalReceiptPruning(t *testing.T) {
 		t.Fatal("the rejected prompt is collected")
 	}
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "new"))
+	relay = rtMust(openRelay(t, temp, session, "new"))
 	if !relay.NativeSessionMayHaveHistory() {
 		t.Fatal("uncertain use may have history")
 	}
@@ -7819,7 +7819,7 @@ func rtWaitMessage(t *testing.T, relay *DurableRelay, want string) {
 
 func TestAdoptionCutPrecedesQueuedWorkAndDoesNotHoldAnnouncedNativeWork(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	submitRelay(relay, "draining-prompt", prompt("first"))
 	rtMust(relay.ClaimPendingCommands(true))
 	submitRelay(relay, "queued-followup", prompt("next"))
@@ -7856,7 +7856,7 @@ func TestAdoptionCutPrecedesQueuedWorkAndDoesNotHoldAnnouncedNativeWork(t *testi
 func TestAdoptionCutHoldsQueuedShellsButAllowsCancellationAndReleasesOnDrop(t *testing.T) {
 	for _, disconnect := range []bool{false, true} {
 		temp := t.TempDir()
-		relay := rtMust(DurableRelayOpen(temp, session, "test"))
+		relay := rtMust(openRelay(t, temp, session, "test"))
 		submitRelay(relay, "running-shell", core.RelayCommandRunUserShell{Command: "tail -f log"})
 		rtMust(relay.ClaimPendingUserShellCommandsUpTo(1))
 		submitRelay(relay, "queued-shell", core.RelayCommandRunUserShell{Command: "printf next"})
@@ -7907,7 +7907,7 @@ func TestAdoptionCutWaitsForClearAndIgnoresDeadFormResponders(t *testing.T) {
 
 func TestAdoptionCutWaitsForAnUnownedForegroundTool(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"tool_call","toolCallId":"unowned-build","title":"cargo test","status":"in_progress","kind":"execute"}`)))
 	if relay.snapshot.ActivePrompt != nil || relay.snapshot.HarnessTurn != nil {
 		t.Fatal("the tool has no owner")
@@ -7921,7 +7921,7 @@ func TestAdoptionCutWaitsForAnUnownedForegroundTool(t *testing.T) {
 
 func TestAdoptionWaitKeepsAutomaticSteeringQueuedUntilAfterTheCut(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	relay.SetSteeringSupported(rtBool(true))
 	relay.SetAutomaticSteering(true)
 	submitRelay(relay, "running-prompt", prompt("first"))
@@ -7944,7 +7944,7 @@ func TestAdoptionWaitKeepsAutomaticSteeringQueuedUntilAfterTheCut(t *testing.T) 
 
 func TestAdoptionCutWaitsForPromotedConfiguration(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	submitRelay(relay, "config-before-cut", setConfig("model", "chosen"))
 	rtMust(relay.ClaimPendingCommands(true))
 	cut := relay.ReserveLiveBaseline()
@@ -7964,7 +7964,7 @@ func TestAdoptionCutWaitsForAModeDispatchToFinish(t *testing.T) {
 		{"policy-before-cut", core.RelayCommandRestoreExecutionMode{}, core.RelayCommandOutcomeConfigured{}},
 	} {
 		temp := t.TempDir()
-		relay := rtMust(DurableRelayOpen(temp, session, "test"))
+		relay := rtMust(openRelay(t, temp, session, "test"))
 		submitRelay(relay, mode.id, mode.command)
 		rtMust(relay.ClaimPendingCommands(true))
 		cut := relay.ReserveLiveBaseline()
@@ -7977,7 +7977,7 @@ func TestAdoptionCutWaitsForAModeDispatchToFinish(t *testing.T) {
 
 func TestAdoptionCutWaitsForLiveTerminalsAndKeepsTheFollowupQueued(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	rtNoErr(relay.AgentTerminalStarted(core.ActiveAgentTerminal{TerminalID: "live-terminal", Command: "tail -f work.log", StartedAtMs: 1}))
 	cut := relay.ReserveLiveBaseline()
 	submitRelay(relay, "after-terminal", prompt("continue"))
@@ -7998,7 +7998,7 @@ func TestAdoptionCutWaitsForLiveTerminalsAndKeepsTheFollowupQueued(t *testing.T)
 
 func TestAdoptionCutWaitsForAGoalResumeBeforeItsTurnOpens(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	submitRelay(relay, "resume-without-turn", core.RelayCommandGoalControl{Action: core.GoalControlActionResume})
 	rtMust(relay.ClaimPendingCommands(true))
 	if relay.snapshot.HarnessTurn != nil || relay.snapshot.ActivePrompt != nil {
@@ -8040,7 +8040,7 @@ func rtGoalSnapshotJSON(text string) *core.GoalSnapshot {
 // Hard-won: d5c0c25: an unrelated shell cancellation released the native resume reservation.
 func TestAdoptionCutWaitsForUnledgeredNativeResumeUntilItsTurnEnds(t *testing.T) {
 	temp := t.TempDir()
-	cell := NewRelayCell(rtMust(DurableRelayOpen(temp, session, "test")))
+	cell := NewRelayCell(rtMust(openRelay(t, temp, session, "test")))
 	pendingResumes := func() int {
 		count := 0
 		rtWithRelayObserve(cell, func(relay *DurableRelay) { count = len(relay.pendingNativeResumes) })
@@ -8159,7 +8159,7 @@ func TestAdoptionCutWaitsForUnledgeredNativeResumeUntilItsTurnEnds(t *testing.T)
 // Hard-won: 64493cb: a durable ACK with an uncleared full active file prevented the first restart append.
 func TestStartupCollectsAnAcknowledgedFullActiveSegmentBeforeAppending(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "old"))
+	relay := rtMust(openRelay(t, temp, session, "old"))
 	rtMust(relay.RecordObservation(core.RelayObservationWarning{Message: "before acknowledgement"}))
 	frontier := relay.LatestOrdinal()
 	digest := relay.LatestDigest()
@@ -8170,11 +8170,11 @@ func TestStartupCollectsAnAcknowledgedFullActiveSegmentBeforeAppending(t *testin
 	relay.Shutdown()
 
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "new"))
+	relay = rtMust(openRelay(t, temp, session, "new"))
 	rtMust(relay.RecordObservation(core.RelayObservationSessionRestarted{}))
 	rtEqual(t, relay.LatestOrdinal(), frontier+1)
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "newer"))
+	relay = rtMust(openRelay(t, temp, session, "newer"))
 	events := rtMust(relay.EventsAfter(frontier, digest))
 	rtEqual(t, len(events), 1)
 	if _, ok := events[0].Observation.(core.RelayObservationSessionRestarted); !ok {
@@ -8197,7 +8197,7 @@ func rtFormQuestion(id, message string) core.ElicitationRequest {
 func TestFormsOpenedDuringBridgeStartupSurviveSessionOpenAndAckPruning(t *testing.T) {
 	for _, resumed := range []bool{false, true} {
 		temp := t.TempDir()
-		relay := rtMust(DurableRelayOpen(temp, session, "test"))
+		relay := rtMust(openRelay(t, temp, session, "test"))
 		rtMust(relay.RecordObservation(core.RelayObservationElicitationRequested{Request: rtFormQuestion("old-runtime", "Approve?")}))
 		rtMust(relay.RecordObservation(core.RelayObservationSessionRestarted{}))
 		live := rtFormQuestion("new-opening-runtime", "Approve?")
@@ -8215,7 +8215,7 @@ func TestFormsOpenedDuringBridgeStartupSurviveSessionOpenAndAckPruning(t *testin
 		frontier := relay.LatestOrdinal()
 		acknowledgeRelay(relay, "collect-startup", frontier)
 		relay.Shutdown()
-		relay = rtMust(DurableRelayOpen(temp, session, "reopened"))
+		relay = rtMust(openRelay(t, temp, session, "reopened"))
 		pending, ok = relay.snapshot.PendingElicitations[live.ID]
 		if !ok || pending == nil {
 			t.Fatalf("the live form survives pruning: %#v", relay.snapshot.PendingElicitations)
@@ -8241,7 +8241,7 @@ func TestReplayedDeliveryWithoutQueueEventResetsThePreviousReply(t *testing.T) {
 		{false, true, true},
 	} {
 		temp := t.TempDir()
-		relay := rtMust(DurableRelayOpen(temp, session, "first-turn"))
+		relay := rtMust(openRelay(t, temp, session, "first-turn"))
 		submitRelay(relay, "first-prompt", prompt("first request"))
 		rtMust(relay.ClaimPendingCommands(true))
 		submitRelay(relay, "second-prompt", prompt("second request"))
@@ -8271,7 +8271,7 @@ func TestReplayedDeliveryWithoutQueueEventResetsThePreviousReply(t *testing.T) {
 			}
 		}
 		relay.Shutdown()
-		relay = rtMust(DurableRelayOpen(temp, session, "second-turn"))
+		relay = rtMust(openRelay(t, temp, session, "second-turn"))
 		expectedTail := ""
 		if replay.replied {
 			expectedTail = "second answer"
@@ -8299,13 +8299,13 @@ func rtFindMessage(t *testing.T, history *core.ContextHistory, id string) core.E
 // Hard-won: bd33e3913: a recovery question inherited the interrupted reply's explicit ID.
 func TestRestartContinuationStartsANewAuthorizationMessageForAnUnlabelledQuestion(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "interrupted"))
+	relay := rtMust(openRelay(t, temp, session, "interrupted"))
 	submitRelay(relay, "original", prompt("do the work"))
 	rtMust(relay.ClaimPendingCommands(true))
 	rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"agent_message_chunk","messageId":"interrupted-reply","content":{"type":"text","text":"working"}}`)))
 	rtNoErr(relay.flushForCleanShutdown())
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "recovery"))
+	relay = rtMust(openRelay(t, temp, session, "recovery"))
 	rtMust(relay.RecordObservation(rtSessionConfigured()))
 	recovery := rtMust(relay.ClaimPendingCommands(true))
 	if !core.IsRestartContinuation(recovery[0].CommandID) {
@@ -8325,14 +8325,14 @@ func TestRestartContinuationStartsANewAuthorizationMessageForAnUnlabelledQuestio
 	// Hard-won: c624e4aba: a completed continuation has no queue event or dispatch to replay.
 	finishPrompt(relay, recovery[0].CommandID)
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "completed-recovery"))
+	relay = rtMust(openRelay(t, temp, session, "completed-recovery"))
 	rtEqual(t, rtJudgeEvidence(relay, core.HarnessKindCodex, core.TurnPhaseReplied).AssistantTextTail, "Which option?")
 }
 
 // Hard-won: 7211dfd7b: an autonomous unlabelled reply inherited a completed prompt's explicit ID.
 func TestAutonomousReplyAfterCompletedPromptHasItsOwnJudgmentTail(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "human-reply"))
+	relay := rtMust(openRelay(t, temp, session, "human-reply"))
 	relay.SetHarnessTurnPolicy(HarnessTurnPolicyClaudeAdapter)
 	setVerdictHarness(t, relay, core.HarnessKindClaude)
 	submitRelay(relay, "human-prompt", prompt("do the work"))
@@ -8350,14 +8350,14 @@ func TestAutonomousReplyAfterCompletedPromptHasItsOwnJudgmentTail(t *testing.T) 
 	}
 	check(relay)
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "autonomous-reopen"))
+	relay = rtMust(openRelay(t, temp, session, "autonomous-reopen"))
 	check(relay)
 }
 
 // Hard-won: c82699f02: Codex native markers split the reply of a still-running ACP prompt.
 func TestPromptedReplySurvivesNativeStartAndSettleMarkers(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "prompted-native"))
+	relay := rtMust(openRelay(t, temp, session, "prompted-native"))
 	relay.SetHarnessTurnPolicy(HarnessTurnPolicyCodexAdapter)
 	submitRelay(relay, "prompt-native-turn", prompt("answer this"))
 	rtMust(relay.ClaimPendingCommands(true))
@@ -8376,14 +8376,14 @@ func TestPromptedReplySurvivesNativeStartAndSettleMarkers(t *testing.T) {
 	}
 	check(relay)
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "prompted-native-reopen"))
+	relay = rtMust(openRelay(t, temp, session, "prompted-native-reopen"))
 	check(relay)
 }
 
 // Hard-won: e06c07a69: restarted autonomous turns lost their start proofs and merged on replay.
 func TestBridgeRestartsKeepInterruptedAutonomousRepliesSeparateOnReopen(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "autonomous-restarts"))
+	relay := rtMust(openRelay(t, temp, session, "autonomous-restarts"))
 	relay.SetHarnessTurnPolicy(HarnessTurnPolicyClaudeAdapter)
 	rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"agent_message_chunk","messageId":"first-autonomous-reply","content":{"type":"text","text":"first reply"}}`)))
 	rtMust(relay.RecordObservation(core.RelayObservationSessionRestarted{}))
@@ -8404,14 +8404,14 @@ func TestBridgeRestartsKeepInterruptedAutonomousRepliesSeparateOnReopen(t *testi
 	rtEqual(t, history.Messages[len(history.Messages)-1].Text, "second reply")
 	rtEqual(t, rtFindMessage(t, history, "first-autonomous-reply").Text, "first reply")
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "autonomous-restarts-reopen"))
+	relay = rtMust(openRelay(t, temp, session, "autonomous-restarts-reopen"))
 	check(relay)
 }
 
 func TestNativeGoalKeepsPromptToolsLiveUntilItsOwnSettlement(t *testing.T) {
 	for _, policy := range []HarnessTurnPolicy{HarnessTurnPolicyCodexAdapter, HarnessTurnPolicyDisabled} {
 		temp := t.TempDir()
-		relay := rtMust(DurableRelayOpen(temp, session, "test"))
+		relay := rtMust(openRelay(t, temp, session, "test"))
 		relay.SetHarnessTurnPolicy(policy)
 		submitRelay(relay, "native-goal-prompt", prompt("keep working"))
 		rtMust(relay.ClaimPendingCommands(true))
@@ -8485,7 +8485,7 @@ func TestNativeGoalKeepsPromptToolsLiveUntilItsOwnSettlement(t *testing.T) {
 // Hard-won: a72c7b7fd: ACP completion split a reply whose native goal was still running.
 func TestNativeGoalReplySpansAcpCompletionAndReopen(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "native-acp-completion"))
+	relay := rtMust(openRelay(t, temp, session, "native-acp-completion"))
 	relay.SetHarnessTurnPolicy(HarnessTurnPolicyCodexAdapter)
 	submitRelay(relay, "native-goal-prompt", prompt("keep working"))
 	rtMust(relay.ClaimPendingCommands(true))
@@ -8508,14 +8508,14 @@ func TestNativeGoalReplySpansAcpCompletionAndReopen(t *testing.T) {
 	}
 	check(relay)
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "native-acp-completion-reopen"))
+	relay = rtMust(openRelay(t, temp, session, "native-acp-completion-reopen"))
 	check(relay)
 }
 
 // Hard-won: ddbed432e: an unlabelled response appended to the elicitation's answered question.
 func TestAnsweredElicitationStartsANewAuxiliaryReplyBeforeUnlabelledChunks(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "elicitation-answer"))
+	relay := rtMust(openRelay(t, temp, session, "elicitation-answer"))
 	submitRelay(relay, "elicitation-prompt", prompt("continue the task"))
 	rtMust(relay.ClaimPendingCommands(true))
 	rtMust(relay.RecordSessionUpdate(rtSessionUpdateJSON(`{"sessionUpdate":"agent_message_chunk","messageId":"question-message","content":{"type":"text","text":"Which option?"}}`)))
@@ -8533,7 +8533,7 @@ func TestAnsweredElicitationStartsANewAuxiliaryReplyBeforeUnlabelledChunks(t *te
 	}
 	check(relay)
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(temp, session, "elicitation-answer-reopen"))
+	relay = rtMust(openRelay(t, temp, session, "elicitation-answer-reopen"))
 	check(relay)
 }
 
@@ -8549,7 +8549,7 @@ func rtCloneTurnCompletion(completion *core.TurnCompletion) *core.TurnCompletion
 
 func TestCheckpointNativeUseReturnsWorkerEvidenceAtCutAndRefusesOffCut(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "native-use-cut"))
+	relay := rtMust(openRelay(t, temp, session, "native-use-cut"))
 	rtMust(relay.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "native-cut-1"}))
 	context := strings.Repeat("escaped \"hidden\" notes\n", 4096)
 	if len(context) <= 64*1024 {
@@ -8615,14 +8615,14 @@ func TestCheckpointNativeUseReturnsWorkerEvidenceAtCutAndRefusesOffCut(t *testin
 	// A checkpoint-only worker first recovers an interrupted in-flight
 	// prompt, detaching its context before it can make a fresh cut.
 	recoveredRoot := t.TempDir()
-	source := rtMust(DurableRelayOpen(recoveredRoot, session, "source"))
+	source := rtMust(openRelay(t, recoveredRoot, session, "source"))
 	if err := source.InstallPromptContext("interrupted handoff"); err != nil {
 		t.Fatal(err)
 	}
 	submitRelay(source, "interrupted-prompt", prompt("start"))
 	rtEqual(t, rtMust(source.ClaimPendingCommands(true))[0].HiddenPromptContext, rtString("interrupted handoff"))
 	source.Shutdown()
-	recovered := rtMust(DurableRelayOpenForCheckpoint(recoveredRoot, session, "checkpoint-only"))
+	recovered := rtMust(openRelayForCheckpoint(t, recoveredRoot, session, "checkpoint-only"))
 	if pending := recovered.snapshot.PendingPromptContext; pending != nil {
 		t.Fatalf("recovered context %#v", pending)
 	}
@@ -8697,7 +8697,7 @@ func TestRestoredSchema15SeedPreservesLoadBeforeReplaceAndUsedOrUnknownEvidence(
 			Usage:           core.NativeSessionUseUnused,
 		},
 	})
-	relay := rtMust(DurableRelayOpen(temp, session, "restore-unused-evidence"))
+	relay := rtMust(openRelay(t, temp, session, "restore-unused-evidence"))
 	if id := relay.OperationalState().NativeSessionID; id != nil {
 		t.Fatalf("native session id = %q, want none", *id)
 	}
@@ -8729,7 +8729,7 @@ func TestRestoredSchema15SeedPreservesLoadBeforeReplaceAndUsedOrUnknownEvidence(
 				Usage:           usage,
 			},
 		})
-		relay := rtMust(DurableRelayOpen(dir, session, "restore-used-evidence"))
+		relay := rtMust(openRelay(t, dir, session, "restore-used-evidence"))
 		rtEqual(t, relay.NativeSessionHistory(), NativeSessionHistoryMayHaveHistory)
 		rtMust(relay.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "archived-id"}))
 		evidence := relay.snapshot.NativeUseEvidence
@@ -8741,7 +8741,7 @@ func TestRestoredSchema15SeedPreservesLoadBeforeReplaceAndUsedOrUnknownEvidence(
 
 func TestAntigravityReturnedSteerAllowsWakingMailboxAtToolBoundary(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	setVerdictHarness(t, relay, core.HarnessKindAntigravity)
 	relay.SetSteeringDeliveryMode(core.HarnessKindAntigravity, true)
 	relay.SetMailboxDeliveryMode(core.MailboxDeliveryModeToolBoundary)
@@ -8773,7 +8773,7 @@ func TestAntigravityReturnedSteerAllowsWakingMailboxAtToolBoundary(t *testing.T)
 
 func TestAntigravityAcpSteeringAndConversationIDFiltering(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	setVerdictHarness(t, relay, core.HarnessKindAntigravity)
 	relay.SetSteeringDeliveryMode(core.HarnessKindAntigravity, true)
 	relay.SetMailboxDeliveryMode(core.MailboxDeliveryModeToolBoundary)
@@ -8845,7 +8845,7 @@ func TestAntigravityAcpSteeringAndConversationIDFiltering(t *testing.T) {
 
 func TestSubmitPeerMailboxAdmissionOrderingAndDeduplication(t *testing.T) {
 	root := t.TempDir()
-	relay := rtMust(DurableRelayOpen(root, session, "test"))
+	relay := rtMust(openRelay(t, root, session, "test"))
 	relay.SetMailboxDeliveryMode(core.MailboxDeliveryModeTurnBoundary)
 	first := mailboxFixtureEvent("peer-first", false)
 	firstID := core.MailboxCommandID(first.Key)
@@ -8917,12 +8917,12 @@ func TestSubmitPeerMailboxAdmissionOrderingAndDeduplication(t *testing.T) {
 
 func TestSubmitPeerMailboxSnapshotMigrationAndLocalRecordsReplay(t *testing.T) {
 	root := t.TempDir()
-	relay := rtMust(DurableRelayOpen(root, session, "test"))
+	relay := rtMust(openRelay(t, root, session, "test"))
 	old := relay.snapshot.Clone()
 	old.FormatVersion = core.RelayStateVersion - 1
 	rtNoErr(persistRelaySnapshot(root, &old))
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(root, session, "new"))
+	relay = rtMust(openRelay(t, root, session, "new"))
 	if relay.snapshot.ReviewOpen || len(relay.snapshot.RecordedHandbacks) != 0 || len(relay.snapshot.LocallyReportedFinishes) != 0 {
 		t.Fatalf("%#v", relay.snapshot)
 	}
@@ -8957,13 +8957,13 @@ func TestSubmitPeerMailboxSnapshotMigrationAndLocalRecordsReplay(t *testing.T) {
 	rtEqual(t, relay.snapshot.LocallyReportedFinishes[0].CompletedOrdinal, uint64(1))
 	expected := relay.snapshot.OperationalState()
 	relay.Shutdown()
-	reloaded := rtMust(DurableRelayOpen(root, session, "reload"))
+	reloaded := rtMust(openRelay(t, root, session, "reload"))
 	if actual := reloaded.snapshot.OperationalState(); !reflect.DeepEqual(actual, expected) {
 		t.Fatalf("reloaded state differs:\n%#v\n%#v", actual, expected)
 	}
 	rtNoErr(os.Remove(filepath.Join(root, core.RelayStateFile)))
 	reloaded.Shutdown()
-	replayed := rtMust(DurableRelayOpen(root, session, "replay"))
+	replayed := rtMust(openRelay(t, root, session, "replay"))
 	actual := replayed.snapshot.OperationalState()
 	rtEqual(t, actual.ReviewOpen, expected.ReviewOpen)
 	if !reflect.DeepEqual(actual.RecordedHandbacks, expected.RecordedHandbacks) {
@@ -8975,7 +8975,7 @@ func TestSubmitPeerMailboxSnapshotMigrationAndLocalRecordsReplay(t *testing.T) {
 	future := replayed.snapshot.Clone()
 	future.FormatVersion = core.RelayStateVersion + 1
 	rtNoErr(persistRelaySnapshot(root, &future))
-	_, err := DurableRelayOpen(root, session, "older")
+	_, err := openRelay(t, root, session, "older")
 	if err == nil || !strings.Contains(err.Error(), "newer than supported") {
 		t.Fatalf("err = %v", err)
 	}
@@ -8988,7 +8988,7 @@ func TestSubmitPeerMailboxSnapshotMigrationAndLocalRecordsReplay(t *testing.T) {
 // double-deliver on the next daemon pass.
 func TestSubmitPeerMailboxLostAckRetryIsAcceptedAcrossBarriers(t *testing.T) {
 	root := t.TempDir()
-	relay := rtMust(DurableRelayOpen(root, session, "test"))
+	relay := rtMust(openRelay(t, root, session, "test"))
 	event := mailboxFixtureEvent("lost-ack", true)
 	commandID := core.MailboxCommandID(event.Key)
 	payload, refusal, err := relay.submitPeerMailbox(commandID, event, nil)
@@ -9024,7 +9024,7 @@ func TestSubmitPeerMailboxLostAckRetryIsAcceptedAcrossBarriers(t *testing.T) {
 
 func TestSubmitPeerMailboxConcurrentRetriesWakeIdleWorkerOnce(t *testing.T) {
 	root := t.TempDir()
-	relay := rtMust(DurableRelayOpen(root, session, "test"))
+	relay := rtMust(openRelay(t, root, session, "test"))
 	rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{}}))
 	var mu sync.Mutex
 	event := mailboxFixtureEvent("concurrent-peer", true)
@@ -9083,7 +9083,7 @@ func TestSubmitPeerMailboxRejectsPendingContextClear(t *testing.T) {
 func TestClaudeAndCodexDrainMailboxPerformsZeroDiskWrites(t *testing.T) {
 	for _, hook := range []string{"PostToolBatch", "PostToolUse"} {
 		temp := t.TempDir()
-		relay := rtMust(DurableRelayOpen(temp, session, "test"))
+		relay := rtMust(openRelay(t, temp, session, "test"))
 		relay.SetMailboxDeliveryMode(core.MailboxDeliveryModeToolBoundary)
 		for _, populated := range []bool{false, true} {
 			if populated {
@@ -9111,7 +9111,7 @@ func TestClaudeAndCodexDrainMailboxPerformsZeroDiskWrites(t *testing.T) {
 
 func TestMailboxLeaseRejectsConflictingJournalConsumers(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	event := mailboxFixtureEvent("conflicting-lease", false)
 	submitRelay(relay, "conflicting-event", core.RelayCommandDeliverMailboxEvent{Event: event})
 	_, _, leaseID := requestMailboxDrainForTest(t, relay, "conflicting-drain")
@@ -9148,7 +9148,7 @@ func TestMailboxLegacyV35LeaseDeliveryReplays(t *testing.T) {
 	temp := t.TempDir()
 	event := mailboxFixtureEvent("legacy-lease", false)
 	{
-		relay := rtMust(DurableRelayOpen(temp, session, "test"))
+		relay := rtMust(openRelay(t, temp, session, "test"))
 		submitRelay(relay, "legacy-lease-event", core.RelayCommandDeliverMailboxEvent{Event: event})
 		rtMust(relay.appendRelayEvent(nil, core.RelayObservationMailboxHookLeaseCreated{
 			Lease: core.MailboxHookLease{
@@ -9173,7 +9173,7 @@ func TestMailboxLegacyV35LeaseDeliveryReplays(t *testing.T) {
 		relay.Shutdown()
 	}
 	rtNoErr(os.Remove(filepath.Join(temp, core.RelayStateFile)))
-	replayed := rtMust(DurableRelayOpen(temp, session, "test"))
+	replayed := rtMust(openRelay(t, temp, session, "test"))
 	rtEqual(t, len(replayed.snapshot.PendingMailboxEvents), 0)
 	if _, ok := replayed.snapshot.DeliveredMailboxEventKeys[event.Key]; !ok {
 		t.Fatal("the legacy delivery is not replayed")
@@ -9182,7 +9182,7 @@ func TestMailboxLegacyV35LeaseDeliveryReplays(t *testing.T) {
 
 func TestMailboxLiveLeaseTimeoutPromotesIdleWake(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{}}))
 	submitRelay(relay, "lease-active", prompt("running"))
 	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
@@ -9206,7 +9206,7 @@ func TestMailboxLiveLeaseTimeoutPromotesIdleWake(t *testing.T) {
 
 func TestCheckpointHoldMailboxReadKeepsLiveLeaseOnceInFifoOrder(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	first := mailboxFixtureEvent("checkpoint-leased", false)
 	second := mailboxFixtureEvent("checkpoint-pending", false)
 	submitRelay(relay, "checkpoint-first", core.RelayCommandDeliverMailboxEvent{Event: first})
@@ -9229,7 +9229,7 @@ func TestCheckpointHoldMailboxReadKeepsLiveLeaseOnceInFifoOrder(t *testing.T) {
 
 func TestMailboxDrainStaysEmptyWhileCheckpointCutIsReadyOrClosing(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	event := mailboxFixtureEvent("checkpoint-cut-drain", false)
 	submitRelay(relay, "checkpoint-cut-mail", core.RelayCommandDeliverMailboxEvent{Event: event})
 	cut := readyCheckpoint(relay, "drain-cut")
@@ -9266,7 +9266,7 @@ func TestMailboxDrainStaysEmptyWhileCheckpointCutIsReadyOrClosing(t *testing.T) 
 
 	// Releasing a barrier restores normal hook draining without losing events.
 	tempRelease := t.TempDir()
-	releaseRelay := rtMust(DurableRelayOpen(tempRelease, session, "test"))
+	releaseRelay := rtMust(openRelay(t, tempRelease, session, "test"))
 	submitRelay(releaseRelay, "release-cut-mail", core.RelayCommandDeliverMailboxEvent{Event: event})
 	readyCheckpoint(releaseRelay, "release-cut")
 	_, beforeRelease, _ := requestMailboxDrainForTest(t, releaseRelay, "drain-before-release")
@@ -9282,7 +9282,7 @@ func TestMailboxDrainStaysEmptyWhileCheckpointCutIsReadyOrClosing(t *testing.T) 
 	// PreInvocation opening an autonomous turn, or by spoiling the cut), a
 	// remaining checkpoint_ready_through must not suppress mailbox delivery.
 	tempAgy := t.TempDir()
-	agyRelay := rtMust(DurableRelayOpen(tempAgy, session, "test"))
+	agyRelay := rtMust(openRelay(t, tempAgy, session, "test"))
 	agyRelay.SetHarnessTurnPolicy(HarnessTurnPolicyAntigravity)
 	rtMust(agyRelay.RecordObservation(core.RelayObservationSessionOpened{
 		NativeSessionID:               "agy-cut-conv",
@@ -9307,7 +9307,7 @@ func TestMailboxDrainStaysEmptyWhileCheckpointCutIsReadyOrClosing(t *testing.T) 
 
 func TestAckMailboxReleasesActiveLeaseOnlyAfterJournalCommit(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	relay := rtMust(openRelay(t, temp, session, "test"))
 	first := mailboxFixtureEvent("ack-commit-first", false)
 	submitRelay(relay, "ack-commit-mail-1", core.RelayCommandDeliverMailboxEvent{Event: first})
 	_, count, leaseID := requestMailboxDrainForTest(t, relay, "ack-commit-drain-1")
@@ -9346,8 +9346,8 @@ func TestAckMailboxReleasesActiveLeaseOnlyAfterJournalCommit(t *testing.T) {
 	}
 }
 
-func readySuspendRelay(path string) *DurableRelay {
-	relay := rtMust(DurableRelayOpen(path, session, "test"))
+func readySuspendRelay(t testing.TB, path string) *DurableRelay {
+	relay := rtMust(openRelay(t, path, session, "test"))
 	relay.SetTurnVerdictHarness(core.HarnessKindClaude)
 	rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{}}))
 	if ready := relay.OperationalState().ACPReady; ready == nil || !*ready {
@@ -9359,7 +9359,7 @@ func readySuspendRelay(path string) *DurableRelay {
 // Hard-won: #1765: a monitor exit must not leave a gap before its wake is durable.
 func TestReserveSuspendMonitorExitHasNoUnprotectedGap(t *testing.T) {
 	temp := t.TempDir()
-	relay := readySuspendRelay(temp)
+	relay := readySuspendRelay(t, temp)
 	defer relay.Shutdown()
 	rtMust(relay.registerMonitor("monitor", "watching"))
 	if reason, ok := relay.suspendBusyReason(nil).(core.SuspendBusyReasonLiveMonitor); !ok || reason.Count != 1 {
@@ -9400,7 +9400,7 @@ func TestReserveSuspendMonitorExitHasNoUnprotectedGap(t *testing.T) {
 
 func TestReserveSuspendCancelledMonitorSuppressesRetriedWake(t *testing.T) {
 	temp := t.TempDir()
-	relay := readySuspendRelay(temp)
+	relay := readySuspendRelay(t, temp)
 	defer relay.Shutdown()
 	if !rtMust(relay.registerMonitor("monitor", "watching")) {
 		t.Fatal("the monitor was not registered")
@@ -9433,7 +9433,7 @@ func TestReserveSuspendCheckpointOnlyAcceptsIdleAndRefusesQueuedWork(t *testing.
 	for _, kimi := range []bool{false, true} {
 		for _, queued := range []bool{false, true} {
 			temp := t.TempDir()
-			relay := readySuspendRelay(temp)
+			relay := readySuspendRelay(t, temp)
 			if kimi {
 				relay.SetHarnessTurnPolicy(HarnessTurnPolicyKimiNative)
 				relay.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
@@ -9468,7 +9468,7 @@ func TestReserveSuspendCheckpointOnlyAcceptsIdleAndRefusesQueuedWork(t *testing.
 // Hard-won: #1765: an idle suspend reservation must be idempotent and hold the barrier.
 func TestReserveSuspendIdleIsIdempotent(t *testing.T) {
 	temp := t.TempDir()
-	relay := readySuspendRelay(temp)
+	relay := readySuspendRelay(t, temp)
 	defer relay.Shutdown()
 	if !relay.OperationalState().ClearContext {
 		t.Fatal("the harness does not clear context")
@@ -9508,7 +9508,7 @@ func TestReserveSuspendIdleIsIdempotent(t *testing.T) {
 func TestReserveSuspendRecheckRejectsSpoiledOrCancelledCut(t *testing.T) {
 	for _, row := range []int{0, 1, 2} {
 		temp := t.TempDir()
-		relay := readySuspendRelay(temp)
+		relay := readySuspendRelay(t, temp)
 		request := core.RelayRequestReserveSuspendIdle{CommandID: "reservation"}
 		relay.Handle(relayRequest("first", request))
 		rtMust(relay.ClaimPendingCommands(true))
@@ -9553,7 +9553,7 @@ func TestReserveSuspendRecheckRejectsSpoiledOrCancelledCut(t *testing.T) {
 
 func TestReserveSuspendRecheckRefusesBufferedTurnBeforeBarrierReady(t *testing.T) {
 	temp := t.TempDir()
-	relay := readySuspendRelay(temp)
+	relay := readySuspendRelay(t, temp)
 	defer relay.Shutdown()
 	request := core.RelayRequestReserveSuspendIdle{CommandID: "suspend-command"}
 	first := relay.Handle(relayRequest("first", request))
@@ -9581,7 +9581,7 @@ func TestReserveSuspendRecheckRefusesBufferedTurnBeforeBarrierReady(t *testing.T
 func TestReserveSuspendAcceptsAnIdleSessionWithAnUnclassifiedAssessment(t *testing.T) {
 	for _, failed := range []bool{false, true} {
 		temp := t.TempDir()
-		relay := readySuspendRelay(temp)
+		relay := readySuspendRelay(t, temp)
 		submitRelay(relay, "user-turn", prompt("Do the work."))
 		rtMust(relay.ClaimPendingCommands(true))
 		finishPrompt(relay, "user-turn")
@@ -9618,7 +9618,7 @@ func TestReserveSuspendAcceptsAnIdleSessionWithAnUnclassifiedAssessment(t *testi
 			t.Fatalf("failed=%v: status %v", failed, relay.snapshot.Assessment.Status)
 		}
 		relay.Shutdown()
-		reopened := rtMust(DurableRelayOpen(temp, session, "test"))
+		reopened := rtMust(openRelay(t, temp, session, "test"))
 		if reopened.snapshot.Assessment.Status != expected {
 			t.Fatalf("failed=%v: reopened status %v", failed, reopened.snapshot.Assessment.Status)
 		}
@@ -9630,7 +9630,7 @@ func TestReserveSuspendAcceptsAnIdleSessionWithAnUnclassifiedAssessment(t *testi
 func TestReserveSuspendRefusesEachBusyStateWithoutMutation(t *testing.T) {
 	for row := 0; row < 11; row++ {
 		temp := t.TempDir()
-		relay := readySuspendRelay(temp)
+		relay := readySuspendRelay(t, temp)
 		switch row {
 		case 0:
 			relay.snapshot.Execution = core.RelayExecutionStateRunning

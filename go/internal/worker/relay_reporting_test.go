@@ -135,7 +135,7 @@ func reportingAssertMessage(t *testing.T, got *string, want string, message ...a
 
 func reportingOpen(t *testing.T) *DurableRelay {
 	t.Helper()
-	return rtMust(DurableRelayOpen(t.TempDir(), session, "test"))
+	return rtMust(openRelay(t, t.TempDir(), session, "test"))
 }
 
 func TestANormalTurnReportsTheLastInterleavedAssistantSegment(t *testing.T) {
@@ -489,7 +489,7 @@ func (r *DurableRelay) locallyReportedFinishes() []core.LocalFinishReceipt {
 
 func TestReportingBlocksSteeringOnlyMailboxHookLease(t *testing.T) {
 	temp := t.TempDir()
-	relay := rtMust(DurableRelayOpen(temp, "reporting-lease", "test"))
+	relay := rtMust(openRelay(t, temp, "reporting-lease", "test"))
 	reportable := func(relay *DurableRelay) bool {
 		return relay.reportableLocalFinish(1, 2, "prompt", nil, "end_turn", nil, nil) != nil
 	}

@@ -139,7 +139,7 @@ func (d *relayDB) readOutboxPage(afterOrdinal uint64, afterDigest string, byteBu
 
 func TestLiveRelayRollsBackWriteFailureAndFencesSyncFailure(t *testing.T) {
 	root := t.TempDir()
-	relay := dbMust(DurableRelayOpen(root, "fault-test", "test"))
+	relay := dbMust(openRelay(t, root, "fault-test", "test"))
 	defer relay.Shutdown()
 	before := relay.LatestOrdinal()
 	relay.injectCommitWriteFault()
@@ -168,7 +168,7 @@ func TestLiveRelayRollsBackWriteFailureAndFencesSyncFailure(t *testing.T) {
 
 func TestAcknowledgementStaysInMemoryUntilADurableCommit(t *testing.T) {
 	root := t.TempDir()
-	relay := dbMust(DurableRelayOpen(root, "ack-test", "test"))
+	relay := dbMust(openRelay(t, root, "ack-test", "test"))
 	defer relay.Shutdown()
 	ordinal := dbMust(relay.RecordObservation(core.RelayObservationWarning{Message: "event"}))
 	before := relay.db.committedSnapshot()
@@ -187,7 +187,7 @@ func TestAcknowledgementStaysInMemoryUntilADurableCommit(t *testing.T) {
 
 func TestRolledBackWritePreservesAcceptedNonSyncingAcknowledgement(t *testing.T) {
 	root := t.TempDir()
-	relay := dbMust(DurableRelayOpen(root, "ack-rollback-test", "test"))
+	relay := dbMust(openRelay(t, root, "ack-rollback-test", "test"))
 	ordinal := dbMust(relay.RecordObservation(core.RelayObservationWarning{Message: "first"}))
 	digest := relay.LatestDigest()
 	acknowledgeRelay(relay, "ack", ordinal)
@@ -231,7 +231,7 @@ func TestRolledBackWritePreservesAcceptedNonSyncingAcknowledgement(t *testing.T)
 	}
 	relay.Shutdown()
 
-	reopened := dbMust(DurableRelayOpen(root, "ack-rollback-test", "test"))
+	reopened := dbMust(openRelay(t, root, "ack-rollback-test", "test"))
 	defer reopened.Shutdown()
 	if reopened.snapshot.AcknowledgedThrough != ordinal {
 		t.Fatalf("reopened acknowledgement = %d, want %d", reopened.snapshot.AcknowledgedThrough, ordinal)
@@ -641,7 +641,7 @@ func TestCommittedOutboxPagesAndPruningSurviveReopen(t *testing.T) {
 
 func TestLegacyImportReplaysCrashTailAndIgnoresTornRecord(t *testing.T) {
 	root := t.TempDir()
-	relay := dbMust(DurableRelayOpen(root, "test-session", "test"))
+	relay := dbMust(openRelay(t, root, "test-session", "test"))
 	path := filepath.Join(root, "relay-state.json")
 	before := dbMust(core.SerdeJSON(&relay.snapshot))
 	dbMust(relay.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "native"}))
@@ -1501,7 +1501,7 @@ func TestUnreadableExistingDatabaseIsNotOverwrittenOnOpenError(t *testing.T) {
 func TestDualEngineDifferentialSessionLifecycleMatchesExactDigestsAndState(t *testing.T) {
 	// 1. Drive a multi-turn lifecycle through live DurableRelay (SQLite RelayDb).
 	liveRoot := t.TempDir()
-	live := dbMust(DurableRelayOpen(liveRoot, "diff-session", "1.0.0"))
+	live := dbMust(openRelay(t, liveRoot, "diff-session", "1.0.0"))
 	live.setAcpReady(true)
 	if live.snapshot.StoreID == nil {
 		t.Fatal("store_id assigned")
@@ -1622,7 +1622,7 @@ func TestDualEngineDifferentialSessionLifecycleMatchesExactDigestsAndState(t *te
 	expectedLiveSnapshot := live.snapshot.Clone()
 	live.Shutdown()
 
-	reopenedImported := dbMust(DurableRelayOpen(legacyRoot, "diff-session", "1.0.0"))
+	reopenedImported := dbMust(openRelay(t, legacyRoot, "diff-session", "1.0.0"))
 	reopenedImported.setAcpReady(true)
 	// Pure genesis replay has no pre-reopen live idle_since_ms timestamp; every
 	// event-derived field and digest must match bit-for-bit.
@@ -1645,7 +1645,7 @@ func TestDualEngineDifferentialSessionLifecycleMatchesExactDigestsAndState(t *te
 	dbNoErr(reopenedImported.flushForCleanShutdown())
 	reopenedImported.Shutdown()
 
-	reopenedLive := dbMust(DurableRelayOpen(liveRoot, "diff-session", "1.0.0"))
+	reopenedLive := dbMust(openRelay(t, liveRoot, "diff-session", "1.0.0"))
 	defer reopenedLive.Shutdown()
 	if reopenedLive.snapshot.LatestOrdinal != expectedLiveSnapshot.LatestOrdinal {
 		t.Fatalf("reopened ordinal = %d, want %d", reopenedLive.snapshot.LatestOrdinal, expectedLiveSnapshot.LatestOrdinal)
@@ -1659,7 +1659,7 @@ func TestDualEngineDifferentialSessionLifecycleMatchesExactDigestsAndState(t *te
 	if !relayDBOptionalStringEqual(reopenedLive.snapshot.StoreID, expectedLiveSnapshot.StoreID) {
 		t.Fatalf("store id = %v, want %v", reopenedLive.snapshot.StoreID, expectedLiveSnapshot.StoreID)
 	}
-	reopenedImported = dbMust(DurableRelayOpen(legacyRoot, "diff-session", "1.0.0"))
+	reopenedImported = dbMust(openRelay(t, legacyRoot, "diff-session", "1.0.0"))
 	defer reopenedImported.Shutdown()
 	liveReopenedState := reopenedLive.OperationalState()
 	importedReopenedState := reopenedImported.OperationalState()
@@ -1683,7 +1683,7 @@ func TestDualEngineDifferentialSessionLifecycleMatchesExactDigestsAndState(t *te
 func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
 	for _, corruption := range []string{"json", "payload", "metadata", "gap", "link", "latest", "missing_frontier"} {
 		root := t.TempDir()
-		relay := dbMust(DurableRelayOpen(root, "corrupt-test", "test"))
+		relay := dbMust(openRelay(t, root, "corrupt-test", "test"))
 		for index := 1; index <= 4; index++ {
 			dbMust(relay.RecordObservation(core.RelayObservationWarning{Message: fmt.Sprintf("event %d", index)}))
 		}
@@ -1783,7 +1783,7 @@ func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
 		// Startup validates outbox rows without letting a damaged warm-cache
 		// row strand an intact committed snapshot: reopen succeeds with an
 		// empty hot-event cache and Attach still reports the recovery cursor.
-		reopened := dbMust(DurableRelayOpen(root, "corrupt-test", "test"))
+		reopened := dbMust(openRelay(t, root, "corrupt-test", "test"))
 		if len(reopened.hotEvents) != 0 {
 			t.Fatalf("corrupt outbox rows must never warm turn context: %s", corruption)
 		}
@@ -1840,7 +1840,7 @@ func TestLegacyImportOpensPastDamagedHistoricalSealedSegmentAndAttachRecovers(t 
 	dbNoErr(os.WriteFile(filepath.Join(root, core.RelayStateFile), dbMust(core.SerdeJSON(&persisted)), 0o666))
 
 	// Opening must migrate cleanly, replay crash tail 6, and serve operational state.
-	relay := dbMust(DurableRelayOpen(root, "damaged-sealed", "1.0.0"))
+	relay := dbMust(openRelay(t, root, "damaged-sealed", "1.0.0"))
 	defer relay.Shutdown()
 	if relay.LatestOrdinal() != 6 {
 		t.Fatalf("latest ordinal = %d", relay.LatestOrdinal())
