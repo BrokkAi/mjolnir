@@ -1,5 +1,5 @@
 === dashboard footer (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+╭ Espaces de travail  ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
@@ -44,7 +44,7 @@
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b then c créer · : / ? palette
 === palette (120x44) ===
-╭ Workspaces ──                                                                                          ──────────────╮
+╭ Espaces de tr                                                                                          ──────────────╮
 │ default                                                                                                              │
 ╰──────────────  ╭ × ✦ Commandes ─────────────────────────────────────────────────────── 50 commandes ╮                │
 ╭ Sessions ────  │Rechercher des commandes…                                                           │                │
@@ -89,7 +89,7 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 ╰──────────────                                                                                          ──────────────╯
 Enter ouvrir ·                                                                                           tte
 === French name (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+╭ Espaces de travail  ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
@@ -134,7 +134,7 @@ Enter ouvrir ·                                                                 
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b then c créer · : / ? palette
 === English name (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+╭ Espaces de travail  ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
@@ -179,7 +179,7 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b then c créer · : / ? palette
 === word of a French description (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+╭ Espaces de travail  ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
@@ -224,7 +224,7 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ctrl+b then c créer · : / ? palette
 === no match (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
+╭ Espaces de travail  ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ default                            ≡ ││                                                                              │
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │

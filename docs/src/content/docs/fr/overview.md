@@ -122,7 +122,7 @@ limitée, tirée de la transcription canonique. Consultez
 Antigravity utilise son propre gardien et son propre relecteur sur les cibles
 sans isolation. Kimi Code, OpenCode et DSH n'ont pas de relecteur propre et exécutent
 les commandes sur l'hôte sans bac à sable. Sur une cible sans isolation qui conserve les
-approbations configurées, le [gardien de Mjolnir](/fr/security/#the-mjolnir-guardian)
+approbations configurées, le [gardien de Mjolnir](/fr/security/#le-gardien-de-mjolnir)
 examine chaque action pour laquelle ils demandent une approbation, avec le même
 harness et le même modèle. L'adaptateur `muse` n'accepte actuellement qu'une
 seule racine d'espace de travail : utilisez donc soit un bundle à un seul dépôt,
@@ -174,4 +174,4 @@ pas pris en charge ; exécutez plutôt Mjolnir sous WSL2.
   contrainte ou distante.
 - Lisez [Durabilité et récupération](/fr/durability/) avant de confier un
   travail sans surveillance à une session.
-- Découvrez les [notifications](/fr/notifications/), le [tableau de bord d'utilisation et le quota](/fr/usage-and-quota/), la [délégation](/fr/sessions/#how-mjolnir-sub-agents-work) et [GitHub Watch](/fr/github-watch/).
+- Découvrez les [notifications](/fr/notifications/), le [tableau de bord d'utilisation et le quota](/fr/usage-and-quota/), la [délégation](/fr/sessions/#fonctionnement-des-sous-agents-mjolnir) et [GitHub Watch](/fr/github-watch/).

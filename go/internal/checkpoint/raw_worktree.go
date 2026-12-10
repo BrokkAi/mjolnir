@@ -42,18 +42,54 @@ type rawWorktreeEntry struct {
 	path []byte
 }
 
+// objectQuarantine is a temporary object directory in the Git directory.
+// Git started with its env writes new objects there and still reads the
+// repository's own as an alternate, as receive-pack's quarantine does, so
+// the trees and blobs a capture or restore computes only to read them again
+// leave nothing behind in the repository.
+type objectQuarantine struct {
+	directory string
+	env       [][2]string
+}
+
+func objectQuarantineCreate(runner GitCommandRunner, repository string) (*objectQuarantine, error) {
+	gitDir, err := gitText(runner, repository, []string{"rev-parse", "--absolute-git-dir"})
+	if err != nil {
+		return nil, err
+	}
+	objects, err := gitPath(runner, repository, "objects")
+	if err != nil {
+		return nil, err
+	}
+	directory, err := os.MkdirTemp(gitDir, "mj-objects-*")
+	if err != nil {
+		return nil, fmt.Errorf("create a scratch object directory in %s: %w", gitDir, err)
+	}
+	return &objectQuarantine{directory: directory, env: [][2]string{
+		{"GIT_OBJECT_DIRECTORY", directory},
+		{"GIT_ALTERNATE_OBJECT_DIRECTORIES", objects},
+	}}, nil
+}
+
+// close removes the directory and every object written to it.
+func (q *objectQuarantine) close() {
+	_ = os.RemoveAll(q.directory)
+}
+
 // rawWorktreeEntries lists the regular files work holds differently from
 // index or from head: the tracked files Git reports as changed, staged or
 // not. A staged file whose working copy matches HEAD again is found only by
 // the first comparison, and a file staged as it is on disk only by the
 // second. Capture and restore both ask this function, so they agree on
-// which files carry their own bytes.
-func rawWorktreeEntries(runner GitCommandRunner, checkout string, head string, index string, work string) ([]rawWorktreeEntry, error) {
+// which files carry their own bytes. env names where the trees' objects
+// are, as for every Git command of this file.
+func rawWorktreeEntries(runner GitCommandRunner, checkout string, env [][2]string, head string, index string, work string) ([]rawWorktreeEntry, error) {
 	var entries []rawWorktreeEntry
 	seen := map[string]bool{}
 	for _, from := range []string{index, head} {
-		output, err := gitBytes(runner, checkout, []string{"diff-tree", "-r", "-z", "--no-renames", from, work}, nil,
-			"list the changed tracked files")
+		output, err := gitSuccess(runner, checkout, &GitCommand{
+			Arguments: []string{"diff-tree", "-r", "-z", "--no-renames", from, work}, Env: env,
+		}, "list the changed tracked files")
 		if err != nil {
 			return nil, err
 		}
@@ -82,8 +118,8 @@ func rawWorktreeEntries(runner GitCommandRunner, checkout string, head string, i
 // rawWorktreeTree is work with the blob of every file rawWorktreeEntries
 // lists replaced by that file's bytes in checkout, stored without Git's
 // conversion. It is work itself when no file's bytes differ.
-func rawWorktreeTree(runner GitCommandRunner, checkout string, head string, index string, work string) (string, error) {
-	entries, err := rawWorktreeEntries(runner, checkout, head, index, work)
+func rawWorktreeTree(runner GitCommandRunner, checkout string, env [][2]string, head string, index string, work string) (string, error) {
+	entries, err := rawWorktreeEntries(runner, checkout, env, head, index, work)
 	if err != nil || len(entries) == 0 {
 		return work, err
 	}
@@ -92,8 +128,9 @@ func rawWorktreeTree(runner GitCommandRunner, checkout string, head string, inde
 		paths = append(paths, gitQuoteCStyle(entry.path)...)
 		paths = append(paths, '\n')
 	}
-	output, err := gitBytes(runner, checkout, []string{"hash-object", "-w", "--no-filters", "--stdin-paths"}, paths,
-		"store the changed tracked files as they are on disk")
+	output, err := gitSuccess(runner, checkout, &GitCommand{
+		Arguments: []string{"hash-object", "-w", "--no-filters", "--stdin-paths"}, Stdin: paths, Env: env,
+	}, "store the changed tracked files as they are on disk")
 	if err != nil {
 		return "", err
 	}
@@ -118,21 +155,30 @@ func rawWorktreeTree(runner GitCommandRunner, checkout string, head string, inde
 		return "", err
 	}
 	defer scratch.close()
-	if _, err := scratch.run(runner, checkout, []string{"read-tree", work}, nil, "read the working state into a scratch index"); err != nil {
+	run := func(arguments []string, stdin []byte, action string) ([]byte, error) {
+		return gitSuccess(runner, checkout, &GitCommand{
+			Arguments: arguments, Stdin: stdin, Env: append(scratch.env(), env...),
+		}, action)
+	}
+	if _, err := run([]string{"read-tree", work}, nil, "read the working state into a scratch index"); err != nil {
 		return "", err
 	}
-	if _, err := scratch.run(runner, checkout, []string{"update-index", "-z", "--index-info"}, replaced,
+	if _, err := run([]string{"update-index", "-z", "--index-info"}, replaced,
 		"record the changed tracked files as they are on disk"); err != nil {
 		return "", err
 	}
-	return scratch.writeTree(runner, checkout)
+	output, err = run([]string{"write-tree"}, nil, "write the working state tree")
+	if err != nil {
+		return "", err
+	}
+	return trimOutput(output, "decode the working state tree id")
 }
 
 // writeRawWorktreeFiles writes the bytes work holds for each file
 // rawWorktreeEntries lists over the file Git checked out at that path,
 // after Git has restored the index and placed every path.
-func writeRawWorktreeFiles(runner GitCommandRunner, checkout string, head string, index string, work string) error {
-	entries, err := rawWorktreeEntries(runner, checkout, head, index, work)
+func writeRawWorktreeFiles(runner GitCommandRunner, checkout string, env [][2]string, head string, index string, work string) error {
+	entries, err := rawWorktreeEntries(runner, checkout, env, head, index, work)
 	if err != nil || len(entries) == 0 {
 		return err
 	}
@@ -153,7 +199,9 @@ func writeRawWorktreeFiles(runner GitCommandRunner, checkout string, head string
 	for _, entry := range entries {
 		request.WriteString(entry.oid + "\n")
 	}
-	output, err := runToFile(runner, checkout, &GitCommand{Arguments: []string{"cat-file", "--batch"}, Stdin: []byte(request.String())}, blobs)
+	output, err := runToFile(runner, checkout, &GitCommand{
+		Arguments: []string{"cat-file", "--batch"}, Stdin: []byte(request.String()), Env: env,
+	}, blobs)
 	if err != nil {
 		return err
 	}
