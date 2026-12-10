@@ -86,7 +86,8 @@ func TestABusyTurnIsNeverUpgradedNoMatterHowLongItRuns(t *testing.T) {
 }
 
 // A session that is closing, checkpointing or already stopped is not a
-// session whose worker may be replaced underneath it.
+// session whose worker may be replaced underneath it. Only an unverified
+// worker may also be replaced under a Disconnected record.
 func TestOnlyARunningSessionIsDue(t *testing.T) {
 	now := time.Now()
 	policy := policyState{}
@@ -106,6 +107,19 @@ func TestOnlyARunningSessionIsDue(t *testing.T) {
 		if policy.due(&observation, now) {
 			t.Fatalf("%v", state)
 		}
+	}
+	// A worker whose events failed verification keeps the session from
+	// reaching Running, so its Disconnected record does not stop the swap;
+	// every other state still does.
+	unverified := upgradeObservation(buildOf("build-a"), true)
+	unverified.Unverified = true
+	unverified.Session.State = core.SessionStateDisconnected
+	if !policy.due(&unverified, now) {
+		t.Fatal("an unverified worker under a Disconnected record must be due")
+	}
+	unverified.Session.State = core.SessionStateClosing
+	if policy.due(&unverified, now) {
+		t.Fatal("an unverified worker of a closing session must not be due")
 	}
 }
 

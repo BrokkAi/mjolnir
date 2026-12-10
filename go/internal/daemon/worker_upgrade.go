@@ -469,8 +469,14 @@ type policyState struct {
 // Whether an upgrade attempt should start for this observation.
 func (p *policyState) due(observation *WorkerUpgradeObservation, now time.Time) bool {
 	// Killing a worker mid-turn destroys the turn, and a session that is
-	// shutting down or already stopped has no worker worth replacing.
-	if !observation.Quiet || observation.Session.State != core.SessionStateRunning {
+	// shutting down or already stopped has no worker worth replacing. A
+	// worker whose events failed verification can sit under a Disconnected
+	// record: that failed attachment is what keeps the session from
+	// reaching Running, and the swap's own idle reservation on the worker
+	// still decides.
+	live := observation.Session.State == core.SessionStateRunning ||
+		(observation.Unverified && observation.Session.State == core.SessionStateDisconnected)
+	if !observation.Quiet || !live {
 		return false
 	}
 	if p.workerIsKnownCurrent(observation.WorkerBuild) {
