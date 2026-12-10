@@ -5,10 +5,12 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"os"
 	"os/exec"
@@ -540,6 +542,26 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 		wantCache := filepath.Join(env["MJ_TOOL_CACHE_DIR"], "go")
 		if env["GOCACHE"] != wantCache || env["GOFLAGS"] != "-trimpath" {
 			t.Fatalf("got GOCACHE=%q GOFLAGS=%q", env["GOCACHE"], env["GOFLAGS"])
+		}
+	})
+
+	t.Run("nested_nx_mismatched_mount_warns_without_failing", func(t *testing.T) {
+		root := t.TempDir()
+		checkout := filepath.Join(root, "checkout")
+		sub := filepath.Join(checkout, "web")
+		toolCacheMust(t, os.MkdirAll(sub, 0o777))
+		toolCacheMust(t, os.WriteFile(filepath.Join(sub, "nx.json"), nil, 0o666))
+		env := newEnv(root, checkout)
+		env["MJ_NX_HOME_DIR"] = filepath.Join(root, "other-home/.nx")
+		var logs bytes.Buffer
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+		t.Cleanup(func() {
+			slog.SetDefault(previous)
+		})
+		toolCacheMust(t, toolCachePrepare(checkout, env))
+		if !strings.Contains(logs.String(), "nested Nx cache mount does not match HOME") {
+			t.Fatalf("expected warning for unused nested Nx cache mount, got %q", logs.String())
 		}
 	})
 }

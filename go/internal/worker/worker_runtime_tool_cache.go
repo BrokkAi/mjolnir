@@ -104,7 +104,7 @@ func toolCachePrepare(cwd string, environment map[string]string) error {
 			return err
 		}
 	}
-	if toolCacheHasAny(roots, []string{"nx.json"}) {
+	if toolCacheIsFile(core.Join(cwd, "nx.json")) {
 		// Nx 23.2+ shares artifacts and the cache DB under ~/.nx, while its
 		// checkout-specific graph state stays private. The controller mounts
 		// the host's directory there. Overriding either NX_* directory opts
@@ -112,6 +112,10 @@ func toolCachePrepare(cwd string, environment map[string]string) error {
 		// choice.
 		if mounted, ok := environment["MJ_NX_HOME_DIR"]; ok && !workerRuntimePathEqual(core.Join(home, ".nx"), mounted) {
 			return errors.New("Nx cache mount does not match HOME; set the container HOME in its target environment")
+		}
+	} else if toolCacheHasAny(roots[1:], []string{"nx.json"}) {
+		if mounted, ok := environment["MJ_NX_HOME_DIR"]; ok && !workerRuntimePathEqual(core.Join(home, ".nx"), mounted) {
+			slog.Warn("nested Nx cache mount does not match HOME; continuing with Nx's default cache location", "home", home, "mounted", mounted)
 		}
 	}
 
