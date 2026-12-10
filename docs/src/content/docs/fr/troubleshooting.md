@@ -88,7 +88,7 @@ Pour un clone adossé au réseau, commitez le travail, faites-en un push et
 choisissez la branche qui le contient ; par défaut, c'est la branche par défaut
 du dépôt distant. Pour travailler directement dans le répertoire choisi avec
 ses modifications actuelles, décochez **Créer une copie de travail isolée** au
-récapitulatif final. Consultez [Cibles](/fr/targets/#bare-runtimes)
+récapitulatif final. Consultez [Cibles](/fr/targets/#environnements-dexécution-bare)
 et [Espaces de travail et bundles](/fr/workspaces-bundles/).
 
 ## Un profil de harness n'est pas authentifié
