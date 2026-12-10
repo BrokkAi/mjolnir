@@ -51,8 +51,9 @@ describe('operator presence', () => {
     expect(result.current.away).toBe(true);
   });
 
-  it('sends a return pressed while going AFK is still in flight once that settles', async () => {
-    signIn({ operator_away: false, operator_away_revision: 30 });
+  // An older daemon publishes no presence revision.
+  it.each([30, undefined])('sends a return pressed while going AFK is still in flight once that settles (revision %s)', async revision => {
+    signIn({ operator_away: false, operator_away_revision: revision });
     const answers: (() => void)[] = [];
     const fetchMock = mockFetch({
       '/api/v1/actions': () => new Promise<Response>(resolve => answers.push(() => resolve(new Response(null, { status: 202 })))),
@@ -72,6 +73,7 @@ describe('operator presence', () => {
       answers.shift()!();
       await going;
     });
+    // The snapshot showing the AFK period has not arrived yet.
     await vi.waitFor(() => expect(sent().map(action => action.away)).toEqual([true, false]));
     await act(async () => {
       answers.shift()!();

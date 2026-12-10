@@ -55,20 +55,36 @@ let inFlight: Promise<unknown> | null = null;
  * Ask the daemon to set presence. Resolves with what went wrong, or null.
  * A request that would not change what is shown does nothing; one that
  * contradicts a request still in flight, such as "I'm back" pressed while
- * going AFK, waits for that one to settle and then decides again.
+ * going AFK, waits for that one to settle (see `afterInFlight`).
  */
 export async function setOperatorAway(away: boolean): Promise<string | null> {
   const { request } = usePresenceRequest.getState();
-  if (request && !request.accepted) {
-    if (request.away === away) return null;
-    await inFlight?.catch(() => undefined);
-    return setOperatorAway(away);
-  }
-  const meta = useSessionStore.getState().meta;
-  if (shownAway(meta, request) === away) return null;
+  if (request && !request.accepted) return request.away === away ? null : afterInFlight(away);
+  if (shownAway(useSessionStore.getState().meta, request) === away) return null;
+  return send(away);
+}
+
+/**
+ * Once the request in flight is accepted the daemon holds what it asked for,
+ * whatever a snapshot that has not caught up says, so the contrary request
+ * goes out; if it was refused, the request is decided again from what is
+ * shown.
+ */
+async function afterInFlight(away: boolean): Promise<string | null> {
+  const accepted = await (inFlight ?? Promise.resolve()).then(
+    () => true,
+    () => false,
+  );
+  const { request } = usePresenceRequest.getState();
+  // Another press already queued the same request.
+  if (request && !request.accepted) return request.away === away ? null : afterInFlight(away);
+  return accepted ? send(away) : setOperatorAway(away);
+}
+
+async function send(away: boolean): Promise<string | null> {
   // An older daemon publishes no revision: the request then shows only
   // until the daemon answers, as before revisions existed.
-  const revision = meta?.operator_away_revision;
+  const revision = useSessionStore.getState().meta?.operator_away_revision;
   const sent: PresenceRequest = { away, from: revision ?? 0, accepted: false };
   usePresenceRequest.setState({ request: sent, error: null });
   const dispatched = useSessionStore.getState().dispatchAction({ action: 'set-operator-away', away });
