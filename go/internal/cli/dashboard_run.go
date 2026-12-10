@@ -539,7 +539,14 @@ loop:
 		case wokeInput:
 			c.loopStalls.woke("input")
 			input = true
-			pacer.markUrgent()
+			// Pure pointer motion earns an urgent frame only when it
+			// changes the screen (a drag, a hover transition, an armed
+			// control): deciding that needs the batch's outcome, below.
+			// Every other input is drawn at once, as before.
+			pureMotion := isPureMouseMotion(event.msg)
+			if !pureMotion {
+				pacer.markUrgent()
+			}
 			if !eventOK {
 				if err := settleArms(); err != nil {
 					return nil, err
@@ -567,8 +574,21 @@ loop:
 				}
 				continue loop
 			}
-			if err := c.handleInputBatch(event.msg, &action, &chatOutcome); err != nil {
+			needsFrame, err := c.handleInputBatch(event.msg, &action, &chatOutcome)
+			if err != nil {
 				return nil, err
+			}
+			if pureMotion {
+				_, actionNone := action.(tui.DashboardActionNone)
+				_, outcomeNone := chatOutcome.(chat.ChatEventOutcomeNone)
+				if needsFrame || !actionNone || !outcomeNone {
+					pacer.markUrgent()
+				} else {
+					// Nothing changed and nothing was consumed: the
+					// frame on screen is current, and queued feeds
+					// need not wait behind a redraw that never comes.
+					input = false
+				}
 			}
 		case wokeAutoscroll:
 			// A drag held past a scrollable surface's edge keeps scrolling
@@ -768,8 +788,18 @@ func goStartupRecord(ctx context.Context, dashboard *tui.DashboardState, workspa
 	return &record, nil
 }
 
+// isPureMouseMotion is pointer motion holding no button: not a drag, so
+// an unconsumed one changes no hover, drag, selection or armed-control
+// state worth an urgent frame.
+func isPureMouseMotion(event tea.Msg) bool {
+	motion, ok := event.(tea.MouseMotionMsg)
+	return ok && motion.Button == tea.MouseNone
+}
+
 // handleInputBatch dispatches one input event and the ones already queued
-// behind it.
+// behind it. It reports whether any event in the batch was consumed or was
+// not a pure pointer motion, which is how the caller tells a motion that
+// changed the screen from one that did not.
 //
 // Key repeats and pastes arrive as several ready events, and they coalesce
 // into one frame; the first event that asks for work ends the batch so that
@@ -779,7 +809,7 @@ func goStartupRecord(ctx context.Context, dashboard *tui.DashboardState, workspa
 // opened by the previous key registers its controls on the frame after it
 // opens. An event that changed nothing leaves the frame current, so it
 // needs no rebuild.
-func (c *dashboardContext) handleInputBatch(event tea.Msg, action *tui.DashboardAction, chatOutcome *chat.ChatEventOutcome) error {
+func (c *dashboardContext) handleInputBatch(event tea.Msg, action *tui.DashboardAction, chatOutcome *chat.ChatEventOutcome) (bool, error) {
 	// The user acting is the strongest signal there is about which
 	// conversation they want, so it takes the choice away from the startup
 	// pick before that pick can override their input.
@@ -788,12 +818,13 @@ func (c *dashboardContext) handleInputBatch(event tea.Msg, action *tui.Dashboard
 		c.cancelStartupSession()
 	}
 	previousConsumed := false
+	needsFrame := false
 	for {
 		_, isMouse := event.(tea.MouseMsg)
 		if (previousConsumed && (isMouse || c.dashboard.ModalOpen())) || c.dashboard.NotificationInputNeedsFrame() {
 			c.loopStalls.phase(loopStallsPhaseDraw)
 			if err := c.draw(); err != nil {
-				return err
+				return false, err
 			}
 			c.loopStalls.phase(loopStallsPhaseArm)
 		}
@@ -801,7 +832,7 @@ func (c *dashboardContext) handleInputBatch(event tea.Msg, action *tui.Dashboard
 			c.cancelChatOpen()
 			c.dashboard.FocusSessions()
 			c.dashboard.SetNotice("Session opening cancelled. Press Enter in Sessions to retry.")
-			return nil
+			return true, nil
 		}
 		// The prefix router runs here and nowhere else: this loop forwards
 		// the literal doubled prefix into the panes and the composer, and a
@@ -842,7 +873,7 @@ func (c *dashboardContext) handleInputBatch(event tea.Msg, action *tui.Dashboard
 				consumed, batched = true, true
 			case selectionRoutingCopy:
 				if err := c.copySelection(selection.surface, selection.selectionRange); err != nil {
-					return err
+					return false, err
 				}
 				consumed, batched = true, true
 			case selectionRoutingForward:
@@ -850,24 +881,27 @@ func (c *dashboardContext) handleInputBatch(event tea.Msg, action *tui.Dashboard
 			}
 		}
 		previousConsumed = consumed
+		if consumed || !isPureMouseMotion(event) {
+			needsFrame = true
+		}
 		if !batched {
-			return nil
+			return needsFrame, nil
 		}
 		// A zero timeout: only events already queued join the batch.
 		select {
 		case next, ok := <-c.events:
 			if !ok {
-				return nil
+				return needsFrame, nil
 			}
 			if next.err != nil {
-				return next.err
+				return false, next.err
 			}
 			event = next.msg
 			if isOperatorInput(event) {
 				c.autoAfk.input()
 			}
 		default:
-			return nil
+			return needsFrame, nil
 		}
 	}
 }

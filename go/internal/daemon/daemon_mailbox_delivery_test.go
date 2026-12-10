@@ -12,7 +12,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // retry is the tests' `Retry`: a blocked event waits for the existing
@@ -30,6 +32,23 @@ func wake(notify chan struct{}) {
 	select {
 	case notify <- struct{}{}:
 	default:
+	}
+}
+
+// The retry clock is independent of ordinary delivery wakes.
+func nextWake(ctx context.Context, notify <-chan struct{}, sweep *sweepInterval, stop context.Context) (bool, bool) {
+	timer := time.NewTimer(max(time.Until(sweep.deadline), 0))
+	defer timer.Stop()
+	select {
+	case <-stop.Done():
+		return false, false
+	case <-ctx.Done():
+		return false, false
+	case <-notify:
+		return false, true
+	case <-timer.C:
+		sweep.fired()
+		return true, true
 	}
 }
 
@@ -114,7 +133,7 @@ func TestPublicationBurstPacesBlockedDeliveryWithoutDelayingOtherTargets(t *test
 }
 
 // Hard-won: f499e3945: every streamed view reran global mailbox reconciliation.
-func TestDeliveryWakesDoNotRunOrPostponePeriodicReconciliation(t *testing.T) {
+func TestDeliveryWakesDoNotRunOrPostponeRetryTick(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		notify := make(chan struct{}, 1)
 		stop, cancelStop := context.WithCancel(context.Background())
@@ -128,7 +147,7 @@ func TestDeliveryWakesDoNotRunOrPostponePeriodicReconciliation(t *testing.T) {
 			time.Sleep(40 * time.Millisecond)
 			wake(notify)
 			if got := awaitNextWake(notify, sweep, stop); got != (nextWakeOf{maintenance: false, ok: true}) {
-				t.Fatalf("a publication ran or postponed maintenance: %+v", got)
+				t.Fatalf("a publication ran or postponed a retry: %+v", got)
 			}
 		}
 		// A delivery at the deadline must neither reset nor starve maintenance.
@@ -141,7 +160,7 @@ func TestDeliveryWakesDoNotRunOrPostponePeriodicReconciliation(t *testing.T) {
 			t.Fatalf("the delivery and the sweep both fire: %+v then %+v", first, second)
 		}
 
-		// Slow maintenance coalesces missed sweeps instead of replaying them.
+		// A slow retry coalesces missed ticks instead of replaying them.
 		time.Sleep(workerSweep * 4)
 		if got := awaitNextWake(notify, sweep, stop); got != (nextWakeOf{maintenance: true, ok: true}) {
 			t.Fatalf("a late sweep fires once: %+v", got)
@@ -345,5 +364,263 @@ func TestAReportWithObservedFactsReachesOlderWorkersAsTextWithTheSameFacts(t *te
 		} else if !reflect.DeepEqual(delivered, event) {
 			t.Fatalf("protocol %d: the event changed: %#v", protocol, delivered)
 		}
+	}
+}
+
+func TestMailboxDeliveryReconcileWakeCoalescesAndSchedules(t *testing.T) {
+	var wake mailboxReconcileWake
+	now := time.Now()
+	wake.wakeParents("one", "one")
+	wake.wakeQuestions()
+	wake.scheduleRetryAt(now.Add(time.Second), false, false, "later")
+	questions, unchecked, parents, startup := wake.drain(now)
+	if !questions || unchecked || startup || !reflect.DeepEqual(parents, []string{"one"}) {
+		t.Fatalf("immediate = %v %v %v", questions, unchecked, parents)
+	}
+	if deadline, ok := wake.nextDeadline(); !ok || !deadline.Equal(now.Add(time.Second)) {
+		t.Fatalf("deadline = %v %v", deadline, ok)
+	}
+	questions, unchecked, parents, startup = wake.drain(now.Add(time.Second))
+	if questions || unchecked || startup || !reflect.DeepEqual(parents, []string{"later"}) {
+		t.Fatalf("due = %v %v %v", questions, unchecked, parents)
+	}
+	if _, ok := wake.nextDeadline(); ok {
+		t.Fatal("deadline survived consumption")
+	}
+	wake.scheduleStartupRetry(time.Second)
+	deadline, _ := wake.nextDeadline()
+	_, _, _, startup = wake.drain(deadline)
+	if !startup {
+		t.Fatal("startup failure was not retried at its deadline")
+	}
+	if _, ok := wake.nextDeadline(); ok {
+		t.Fatal("startup retry was not consumed")
+	}
+	wake.scheduleRetry(time.Second, true, true, "failed-parent")
+	deadline, _ = wake.nextDeadline()
+	questions, unchecked, parents, startup = wake.drain(deadline.Add(-time.Nanosecond))
+	if questions || unchecked || startup || len(parents) != 0 {
+		t.Fatal("retry ran before its deadline")
+	}
+	questions, unchecked, parents, startup = wake.drain(deadline)
+	if !questions || !unchecked || startup || !reflect.DeepEqual(parents, []string{"failed-parent"}) {
+		t.Fatalf("retry = %v %v %v %v", questions, unchecked, parents, startup)
+	}
+
+	// Staggered deadlines must release only the entry that expired.
+	wake.scheduleRetryAt(now.Add(10*time.Second), false, false, "soon")
+	wake.scheduleRetryAt(now.Add(20*time.Second), true, false, "later-parent")
+	wake.scheduleRetryAt(now.Add(30*time.Second), false, true)
+	questions, unchecked, parents, startup = wake.drain(now.Add(10 * time.Second))
+	if questions || unchecked || startup || !slices.Equal(parents, []string{"soon"}) {
+		t.Fatalf("at 10s = %v %v %v %v, want soon only", questions, unchecked, parents, startup)
+	}
+	if next, ok := wake.nextDeadline(); !ok || !next.Equal(now.Add(20*time.Second)) {
+		t.Fatalf("next deadline after 10s = %v %v, want +20s", next, ok)
+	}
+	questions, unchecked, parents, startup = wake.drain(now.Add(20 * time.Second))
+	if !questions || unchecked || startup || !slices.Equal(parents, []string{"later-parent"}) {
+		t.Fatalf("at 20s = %v %v %v %v, want questions + later-parent", questions, unchecked, parents, startup)
+	}
+	if next, ok := wake.nextDeadline(); !ok || !next.Equal(now.Add(30*time.Second)) {
+		t.Fatalf("next deadline after 20s = %v %v, want +30s", next, ok)
+	}
+	questions, unchecked, parents, startup = wake.drain(now.Add(30 * time.Second))
+	if questions || !unchecked || startup || len(parents) != 0 {
+		t.Fatalf("at 30s = %v %v %v %v, want unchecked only", questions, unchecked, parents, startup)
+	}
+	if _, ok := wake.nextDeadline(); ok {
+		t.Fatal("expected all staggered deadlines cleared")
+	}
+
+	// RejectedLogins.OnChange notifies on verdict/delivery mutations but stays
+	// silent when observedThrough advances for a healthy streaming worker.
+	changes := 0
+	logins := core.RejectedLogins{OnChange: func() { changes++ }}
+	token := "tok-1"
+	pub := core.NewWorkerPublication(&token, nil, 1)
+	logins.ObserveWorker("prof", "healthy", &pub)
+	if changes != 1 {
+		t.Fatalf("initial ObserveWorker changes = %d, want 1", changes)
+	}
+	pub.ObservedThrough = 2
+	logins.ObserveWorker("prof", "healthy", &pub)
+	if changes != 1 {
+		t.Fatalf("streaming ObserveWorker without failure bumped changes to %d", changes)
+	}
+	cause := &core.CredentialSyncCause{SessionID: "healthy", Ordinal: 3, Reason: core.CredentialSyncReasonAuthenticationFailure, LoginFingerprint: &token}
+	logins.Accept("prof", cause)
+	if changes != 2 {
+		t.Fatalf("Accept changes = %d, want 2", changes)
+	}
+	pub.ObservedThrough = 3
+	logins.ObserveWorker("prof", "healthy", &pub)
+	if changes != 3 {
+		t.Fatalf("ObserveWorker with active failure changes = %d, want 3", changes)
+	}
+	logins.Conclude(&core.CredentialSyncResult{ProfileID: "prof", Trigger: cause}, nil)
+	if changes != 4 {
+		t.Fatalf("Conclude changes = %d, want 4", changes)
+	}
+}
+
+func TestMailboxDeliveryDigestIgnoresTranscriptChunks(t *testing.T) {
+	view := client.ManagedSessionView{Connected: true, Snapshot: &core.ManagedSessionSnapshot{}}
+	before := mailboxDigest(view)
+	view.Snapshot.Materialized.AppliedEventOrdinal = 42
+	view.Snapshot.Materialized.AppliedEventDigest = "stream"
+	if got := mailboxDigest(view); got != before {
+		t.Fatalf("streaming changed mailbox digest: %+v", got)
+	}
+	view.Snapshot.Materialized.LastTurnOutcome = &core.MaterializedTurnOutcome{CompletedOrdinal: 43}
+	if got := mailboxDigest(view); got == before {
+		t.Fatal("turn completion did not change digest")
+	}
+}
+
+func TestMailboxDeliveryStartupMaintenanceDoesNotRepeatWhenIdle(t *testing.T) {
+	if !isolatedTestStore(t, "daemon::mailbox_delivery") {
+		return
+	}
+	workspace, err := store.CreateWorkspace("mailbox startup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := runtimeTestSession("archived-primary", workspace.ID, core.SessionStateStopped)
+	record.Archived = true
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := store.OpenConnection(store.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Exec("PRAGMA busy_timeout = 5000"); err != nil {
+		t.Fatal(err)
+	}
+	insert := func(key string) {
+		t.Helper()
+		if _, err := conn.Exec(`INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES (?1,'archived-primary','{"body":{"type":"github_comment"}}',0,0,'now')`, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func(key string) int {
+		t.Helper()
+		var n int
+		if err := conn.QueryRow("SELECT count(*) FROM mailbox_outbox WHERE event_key=?1 AND accepted_at IS NULL", key).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	insert("legacy")
+	state := testRuntimeStateLoadingTheStore(t)
+	stop, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- mailboxDeliveryRun(t.Context(), state, state.sessionManager, stop) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for count("legacy") != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("startup cleanup did not run")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	insert("after-startup")
+	time.Sleep(workerSweep + 250*time.Millisecond)
+	if count("after-startup") != 1 {
+		t.Fatal("idle delivery repeated startup cleanup")
+	}
+}
+
+func TestMailboxDeliveryWakeScopedToTargetsAndReadinessChanges(t *testing.T) {
+	_ = store.DrainChangedMailboxTargets()
+	_, _ = store.DrainMailboxDeliveryWake()
+	_ = store.DrainSubagentQuestionsChanged()
+
+	store.NotifySubagentQuestionsChanged()
+	if targets, full := store.DrainMailboxDeliveryWake(); full || len(targets) != 0 {
+		t.Fatalf("question wake unexpectedly requested delivery: targets=%v full=%v", targets, full)
+	}
+	if !store.DrainSubagentQuestionsChanged() {
+		t.Fatal("expected pending subagent question wake")
+	}
+
+	store.NotifyMailboxTargetChanged("a")
+	store.NotifyMailboxDeliveryTargetChanged("b")
+	targets, full := store.DrainMailboxDeliveryWake()
+	slices.Sort(targets)
+	if full || !slices.Equal(targets, []string{"a", "b"}) {
+		t.Fatalf("delivery wake = (%v, %v), want ([a b], false)", targets, full)
+	}
+	if reportTargets := store.DrainChangedMailboxTargets(); !slices.Equal(reportTargets, []string{"a"}) {
+		t.Fatalf("report targets = %v, want [a]", reportTargets)
+	}
+
+	store.NotifyMailboxTargetChanged("a")
+	store.NotifyMailboxOutboxChanged()
+	if targets, full := store.DrainMailboxDeliveryWake(); !full || len(targets) != 0 {
+		t.Fatalf("global wake = (%v, %v), want (nil, true)", targets, full)
+	}
+
+	var zero mailboxActorDigest
+	disconnected := mailboxDigest(client.ManagedSessionView{Connected: false})
+	if zero.deliveryChanged(disconnected) {
+		t.Fatal("initial disconnected view without protocol should not wake delivery")
+	}
+	proto := uint32(core.RelayStructuredMailboxProtocol)
+	connected := mailboxDigest(client.ManagedSessionView{
+		Connected: true,
+		Snapshot: &core.ManagedSessionSnapshot{
+			Operational: core.NewSharedSnapshot(core.RelayOperationalState{RelayProtocolVersion: &proto}),
+		},
+	})
+	if !disconnected.deliveryChanged(connected) {
+		t.Fatal("connecting with protocol should wake delivery")
+	}
+	turnDone := connected
+	turnDone.hasLast, turnDone.last = true, 42
+	if connected.deliveryChanged(turnDone) {
+		t.Fatal("non-readiness digest change should not wake delivery")
+	}
+
+	retries := map[string]core.RecipientDelivery{"stuck-b": {}, "stuck-a": {}}
+	if got, full, run := nextDeliveryQuery(true, false, false, nil, retries); !run || full || !slices.Equal(got, []string{"stuck-a", "stuck-b"}) {
+		t.Fatalf("retry timer query = (%v, %v, %v), want ([stuck-a stuck-b], false, true)", got, full, run)
+	}
+	if got, full, run := nextDeliveryQuery(true, false, true, nil, retries); !run || !full || got != nil {
+		t.Fatalf("retry timer after error = (%v, %v, %v), want (nil, true, true)", got, full, run)
+	}
+	if got, full, run := nextDeliveryQuery(false, true, false, []string{"a"}, retries); !run || !full || got != nil {
+		t.Fatalf("global wake query = (%v, %v, %v), want (nil, true, true)", got, full, run)
+	}
+	if got, full, run := nextDeliveryQuery(false, false, true, []string{"b", "a", "b"}, retries); !run || full || !slices.Equal(got, []string{"a", "b"}) {
+		t.Fatalf("targeted wake query = (%v, %v, %v), want ([a b], false, true)", got, full, run)
+	}
+	if got, full, run := nextDeliveryQuery(false, false, false, nil, retries); run || full || got != nil {
+		t.Fatalf("idle query = (%v, %v, %v), want (nil, false, false)", got, full, run)
+	}
+
+	state := testRuntimeState(t)
+	parent := runtimeTestSession("parent", "ws", core.SessionStateRunning)
+	child := runtimeTestSession("child", "ws", core.SessionStateRunning)
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		relation := core.SubagentRecord{ParentSessionID: parent.ID, ChildSessionID: child.ID}
+		owner.controller().State.Sessions.Insert(parent.ID, parent)
+		owner.controller().State.Sessions.Insert(child.ID, child)
+		owner.controller().State.Subagents.Insert(child.ID, core.SubagentMetadataFrom(&relation))
+		return struct{}{}
+	})
+	withHandback := mailboxActorDigest{connected: true, hasSnapshot: true, requests: core.NewSharedSnapshot([]core.SubagentToolRequest{{RequestID: "hb-1"}})}
+	clearedHandback := mailboxActorDigest{connected: true, hasSnapshot: true}
+	state.wakeMailboxActorChange(child.ID, withHandback, clearedHandback)
+	_, _, parents, _ := state.mailboxWake.drain(time.Now())
+	if !slices.Equal(parents, []string{parent.ID}) {
+		t.Fatalf("clearing child handback queue woke parents %v, want [%s]", parents, parent.ID)
 	}
 }

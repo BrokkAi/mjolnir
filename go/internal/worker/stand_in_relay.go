@@ -13,6 +13,11 @@
 // sets the stand-in environment reaches it. JSON fixtures are jsonvalue
 // values, so a rewritten fixture keeps the member order serde_json (with
 // preserve_order) keeps.
+//
+// Rust compiles the running prompt, the answered prompts, the journal write
+// before a Close and the turn cancellation for Unix only, because only Unix
+// tests used them. They are plain relay journal steps, so here a Windows
+// test's relay does them as well (#1291).
 
 package worker
 
@@ -25,7 +30,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,9 +40,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
-
-// standInUnix is Rust's #[cfg(unix)] for the stand-ins' Unix-only steps.
-const standInUnix = runtime.GOOS != "windows"
 
 // standInJournalOwner is the leased relay's journal owner lock, held from
 // the first session request to this process's exit. A package variable
@@ -294,7 +295,7 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 	// The harness keeps talking while a checkpoint barrier holds: this
 	// lands one write of its own after the daemon's last look and before
 	// its Close, through the same relay calls the worker runtime uses.
-	if standInUnix && journalsBeforeClose && standInSubmits[core.RelayCommandClose](request.Request) {
+	if journalsBeforeClose && standInSubmits[core.RelayCommandClose](request.Request) {
 		switch lateWrite {
 		case core.LateHarnessNotification:
 			_, err := relay.RecordSessionUpdate(standInSessionUpdate(
@@ -529,7 +530,7 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 			_, err := relay.RecordCheckpointReady(command.CommandID)
 			standInMust(err, "report the checkpoint barrier ready")
 		case core.RelayCommandPrompt:
-			if !standInUnix || !answerPrompts {
+			if !answerPrompts {
 				continue
 			}
 			_, err := relay.RecordSessionUpdate(standInSessionUpdate(fmt.Sprintf(
@@ -538,15 +539,12 @@ func (s *latchRelayState) handleRelayRequest(request *core.RelayRequestEnvelope,
 			_, err = relay.RecordCommandCompleted(command.CommandID, core.RelayCommandOutcomePrompt{StopReason: "end_turn"})
 			standInMust(err, "complete the answered prompt")
 		case core.RelayCommandClose:
-			if !standInUnix || !journalsBeforeClose {
+			if !journalsBeforeClose {
 				continue
 			}
 			_, err := relay.RecordCommandCompleted(command.CommandID, core.RelayCommandOutcomeClosed{})
 			standInMust(err, "close the relay")
 		case core.RelayCommandCancelTurn:
-			if !standInUnix {
-				continue
-			}
 			active := relay.OperationalState().ActivePrompt
 			if active == nil {
 				panic("a prompt to cancel")
@@ -748,7 +746,7 @@ func openLatchRelay(root string, checkpointOnly, running bool, fresh, replacedUn
 			`{"sessionUpdate":"session_info_update","_meta":{"goal":null,"execution":{"version":1,"status":"idle"}}}`))
 		standInMust(err, "record the goal")
 	}
-	if standInUnix && running && relay.OperationalState().ActivePrompt == nil &&
+	if running && relay.OperationalState().ActivePrompt == nil &&
 		!standInExists(filepath.Join(root, "cancellation-accepted")) {
 		response := relay.Handle(core.RelayRequestEnvelope{
 			RequestID:       "seed-running-request",

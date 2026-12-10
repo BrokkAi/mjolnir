@@ -9,6 +9,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 
+	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
@@ -533,5 +535,221 @@ func TestRememberedOracleChoiceReachesTheNewSessionDraftFromStartupAndUpdates(t 
 	}
 	if !draftOracle(&state) {
 		t.Fatal("the cleared choice must default to enabled")
+	}
+}
+
+func TestHandleInputBatchPureMotionAndNonMotionCoalescing(t *testing.T) {
+	dashboard := populatedDashboard()
+	dashboard.ShowPriority()
+	buffer := uv.NewBuffer(120, 30)
+	tui.RenderCombined(chat.NewFrame(buffer), dashboard, map[string]*chat.ActiveChat{}, map[tui.PaneId]string{}, false)
+
+	events := make(chan terminalEvent, 8)
+	ctx := &dashboardContext{
+		dashboard: dashboard,
+		chats:     map[string]*chat.ActiveChat{},
+		events:    events,
+		selection: chat.NewSelectionState(),
+		autoAfk:   &autoAfkReporter{},
+	}
+
+	// Unconsumed pure pointer motions coalesce and report needsFrame=false.
+	events <- terminalEvent{msg: tea.MouseMotionMsg{X: 10, Y: 10, Button: tea.MouseNone}}
+	events <- terminalEvent{msg: tea.MouseMotionMsg{X: 11, Y: 10, Button: tea.MouseNone}}
+	var action tui.DashboardAction = tui.DashboardActionNone{}
+	var chatOutcome chat.ChatEventOutcome = chat.ChatEventOutcomeNone{}
+	needsFrame, err := ctx.handleInputBatch(tea.MouseMotionMsg{X: 9, Y: 10, Button: tea.MouseNone}, &action, &chatOutcome)
+	if err != nil {
+		t.Fatalf("handleInputBatch(pure motion): %v", err)
+	}
+	if needsFrame {
+		t.Fatal("unconsumed pure pointer motion must not request an urgent frame")
+	}
+
+	// A non-motion event queued behind a pure pointer motion must report needsFrame=true.
+	events <- terminalEvent{msg: tea.KeyPressMsg{Code: tea.KeyTab}}
+	action = tui.DashboardActionNone{}
+	chatOutcome = chat.ChatEventOutcomeNone{}
+	needsFrame, err = ctx.handleInputBatch(tea.MouseMotionMsg{X: 12, Y: 10, Button: tea.MouseNone}, &action, &chatOutcome)
+	if err != nil {
+		t.Fatalf("handleInputBatch(motion + key): %v", err)
+	}
+	if !needsFrame {
+		t.Fatal("non-motion event coalesced behind pure motion must request an urgent frame")
+	}
+}
+
+type stubBatchConsole struct {
+	uv.Console
+	cols, rows int
+}
+
+func (c stubBatchConsole) GetSize() (int, int, error) { return c.cols, c.rows, nil }
+func (c stubBatchConsole) Writer() io.Writer          { return io.Discard }
+
+func TestHandleInputBatchPreservesMotionCancellingArmedControl(t *testing.T) {
+	dashboard := populatedDashboard()
+	dashboard.ShowPriority()
+	dashboard.SetPriorityTab(tui.PriorityTabActivity)
+	guard := &terminalGuard{console: stubBatchConsole{cols: 120, rows: 30}}
+	guard.renderer = uv.NewTerminalRenderer(&guard.pending, nil)
+	guard.resize(120, 30)
+	if err := guard.draw(func(frame *chat.Frame) {
+		tui.RenderCombined(frame, dashboard, map[string]*chat.ActiveChat{}, map[tui.PaneId]string{}, false)
+	}); err != nil {
+		t.Fatalf("initial draw: %v", err)
+	}
+	buffer := guard.frame
+
+	// Locate the "Decisions" tab chip cell column on the rendered Priority border.
+	var tabX, tabY int
+	found := false
+	const target = "Decisions"
+	for y := range buffer.Height() {
+		for x := 0; x+len(target) <= buffer.Width(); x++ {
+			match := true
+			for offset := range len(target) {
+				cell := buffer.CellAt(x+offset, y)
+				if cell == nil || cell.Content != string(target[offset]) {
+					match = false
+					break
+				}
+			}
+			if match {
+				tabX, tabY = x+1, y
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+	}
+	if !found {
+		t.Fatal("could not locate Decisions tab chip in rendered buffer")
+	}
+
+	events := make(chan terminalEvent, 8)
+	ctx := &dashboardContext{
+		dashboard: dashboard,
+		chats:     map[string]*chat.ActiveChat{},
+		events:    events,
+		selection: chat.NewSelectionState(),
+		autoAfk:   &autoAfkReporter{},
+		notices:   chat.NewNotices(),
+		terminal:  guard,
+	}
+
+	// Press the Decisions tab chip to arm it, then queue off-target MouseNone
+	// motion followed by a release back on the chip inside one batch: the
+	// off-target motion enters the batching pull loop while the pointer is
+	// captured and must NOT be coalesced away.
+	var action tui.DashboardAction = tui.DashboardActionNone{}
+	var chatOutcome chat.ChatEventOutcome = chat.ChatEventOutcomeNone{}
+	if _, err := ctx.handleInputBatch(tea.MouseClickMsg{X: tabX, Y: tabY, Button: tea.MouseLeft}, &action, &chatOutcome); err != nil {
+		t.Fatalf("arm click: %v", err)
+	}
+	if !dashboard.ComponentPointerCaptured() {
+		t.Fatal("expected press on Decisions chip to capture dashboard pointer")
+	}
+	events <- terminalEvent{msg: tea.MouseMotionMsg{X: 0, Y: 0, Button: tea.MouseNone}}
+	events <- terminalEvent{msg: tea.MouseReleaseMsg{X: tabX, Y: tabY, Button: tea.MouseLeft}}
+	action = tui.DashboardActionNone{}
+	chatOutcome = chat.ChatEventOutcomeNone{}
+	if _, err := ctx.handleInputBatch(tea.MouseMotionMsg{X: tabX, Y: tabY, Button: tea.MouseNone}, &action, &chatOutcome); err != nil {
+		t.Fatalf("on-target motion + off-target motion + release: %v", err)
+	}
+	if dashboard.PriorityTab() != tui.PriorityTabActivity {
+		t.Fatalf("Priority tab switched to %v despite off-target MouseNone motion cancelling the press", dashboard.PriorityTab())
+	}
+}
+
+func TestHandleInputBatchClampsPriorityWheelAcrossDirectionReversal(t *testing.T) {
+	dashboard := populatedDashboard()
+	// Populate enough multi-line Decision Cards so Priority overflows a 30-row terminal.
+	var cards []core.DecisionCard
+	for index := range 12 {
+		id := "dec_" + string(rune('a'+index))
+		cards = append(cards, core.DecisionCard{
+			DecisionID:  id,
+			SessionID:   "session-1",
+			Status:      core.DecisionCardStatusOpen,
+			CreatedAtMs: int64(1000 + index),
+			Headline:    "Decision headline " + id,
+			Summary:     "Line 1\nLine 2\nLine 3\nLine 4",
+			Options: []core.DecisionOption{
+				{ID: "opt1", Label: "Option 1", Consequence: "First path"},
+				{ID: "opt2", Label: "Option 2", Consequence: "Second path"},
+			},
+		})
+	}
+	dashboard.SetDecisionCards(cards)
+	dashboard.ShowPriority()
+	dashboard.SetPriorityTab(tui.PriorityTabDecisions)
+
+	guard := &terminalGuard{console: stubBatchConsole{cols: 120, rows: 30}}
+	guard.renderer = uv.NewTerminalRenderer(&guard.pending, nil)
+	guard.resize(120, 30)
+	events := make(chan terminalEvent, 8)
+	ctx := &dashboardContext{
+		dashboard: dashboard,
+		chats:     map[string]*chat.ActiveChat{},
+		events:    events,
+		selection: chat.NewSelectionState(),
+		autoAfk:   &autoAfkReporter{},
+		notices:   chat.NewNotices(),
+		terminal:  guard,
+	}
+	if err := ctx.draw(); err != nil {
+		t.Fatalf("initial draw: %v", err)
+	}
+
+	// Scroll to the bottom of Priority by issuing a large burst of downward wheel notches.
+	wheelX, wheelY := 90, 15
+	for range 200 {
+		dashboard.HandleMouse(tea.MouseWheelMsg{X: wheelX, Y: wheelY, Button: tea.MouseWheelDown})
+	}
+	if err := ctx.draw(); err != nil {
+		t.Fatalf("bottom draw: %v", err)
+	}
+	bottomLines := make([]string, guard.frame.Height())
+	for y := range guard.frame.Height() {
+		var row strings.Builder
+		for x := range guard.frame.Width() {
+			if cell := guard.frame.CellAt(x, y); cell != nil && cell.Content != "" {
+				row.WriteString(cell.Content)
+			} else {
+				row.WriteByte(' ')
+			}
+		}
+		bottomLines[y] = row.String()
+	}
+
+	// At the bottom, queue one downward notch followed by one upward notch in the
+	// same batch: the downward notch must settle/clamp at the bottom rather than
+	// overshooting and cancelling the upward notch.
+	events <- terminalEvent{msg: tea.MouseWheelMsg{X: wheelX, Y: wheelY, Button: tea.MouseWheelUp}}
+	var action tui.DashboardAction = tui.DashboardActionNone{}
+	var chatOutcome chat.ChatEventOutcome = chat.ChatEventOutcomeNone{}
+	if _, err := ctx.handleInputBatch(tea.MouseWheelMsg{X: wheelX, Y: wheelY, Button: tea.MouseWheelDown}, &action, &chatOutcome); err != nil {
+		t.Fatalf("handleInputBatch(down + up at bottom): %v", err)
+	}
+	if err := ctx.draw(); err != nil {
+		t.Fatalf("final draw: %v", err)
+	}
+	afterLines := make([]string, guard.frame.Height())
+	for y := range guard.frame.Height() {
+		var row strings.Builder
+		for x := range guard.frame.Width() {
+			if cell := guard.frame.CellAt(x, y); cell != nil && cell.Content != "" {
+				row.WriteString(cell.Content)
+			} else {
+				row.WriteByte(' ')
+			}
+		}
+		afterLines[y] = row.String()
+	}
+	if slices.Equal(bottomLines, afterLines) {
+		t.Fatal("queued MouseWheelDown + MouseWheelUp at bottom left Priority pinned at the bottom instead of moving up")
 	}
 }

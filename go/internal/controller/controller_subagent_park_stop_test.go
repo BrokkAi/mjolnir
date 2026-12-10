@@ -32,14 +32,16 @@ import (
 // actor, the way a parent's `send_message` can race a park.
 type racingStop struct {
 	core.CommandExecutorDefaults
-	purposes async.Mutex[[]string]
-	racer    async.Mutex[*sessionruntime.ManagedSessionHandle]
+	// container carries out the commands of the parkInContainer placement.
+	container *parkContainer
+	purposes  async.Mutex[[]string]
+	racer     async.Mutex[*sessionruntime.ManagedSessionHandle]
 	// The outcome of the racing prompt, delivered once.
 	raced chan error
 }
 
-func newRacingStop() *racingStop {
-	return &racingStop{raced: make(chan error, 1)}
+func newRacingStop(t *testing.T) *racingStop {
+	return &racingStop{container: newParkContainer(t), raced: make(chan error, 1)}
 }
 
 // Rust: `CommandExecutor::pause_deadline`.
@@ -85,6 +87,11 @@ func (r *racingStop) Execute(command *core.CommandSpec) (core.CommandOutput, err
 			_, err := handle.Submit(context.Background(), "raced-prompt", core.RelayCommandPrompt{Prompt: textPrompt("one more thing")})
 			r.raced <- err
 		}()
+	}
+	if r.container != nil {
+		if output, answered := r.container.answer(command); answered {
+			return output, nil
+		}
 	}
 	return core.CommandOutput{Status: 0, Stdout: []byte{}, Stderr: []byte{}}, nil
 }
@@ -155,7 +162,7 @@ func TestParkingStopsAnIdleChildKeepsItsRecordAndTurnsAwayARacingPrompt(t *testi
 		channels := spawnLatchSessionManager(ctx, t)
 		sendLatchTargets(t, channels, LatchRelayTarget(root, nil, ReleaseSupportSupported, false))
 		handle := waitForLatchSession(ctx, t, channels)
-		executor := newRacingStop()
+		executor := newRacingStop(t)
 		executor.racer.With(func(racer **sessionruntime.ManagedSessionHandle) { *racer = handle })
 		stopRefresher := startTargetRefresher(t, channels, core.SessionStateParked)
 		defer stopRefresher()
@@ -248,7 +255,7 @@ func TestAChildWhoseStartFailedIsStoppedAndRecordedAsFailed(t *testing.T) {
 		waitForLatchSession(ctx, t, channels)
 		stopRefresher := startTargetRefresher(t, channels, core.SessionStateError)
 		defer stopRefresher()
-		executor := newRacingStop()
+		executor := newRacingStop(t)
 		cause := "this agent does not offer high as a effort"
 
 		controller := loadedParkController(t)
@@ -297,7 +304,7 @@ func TestAChildWithWorkInFlightIsNotParked(t *testing.T) {
 		channels := spawnLatchSessionManager(ctx, t)
 		sendLatchTargets(t, channels, LatchRelayTarget(root, nil, ReleaseSupportSupported, true))
 		waitForLatchSession(ctx, t, channels)
-		executor := newRacingStop()
+		executor := newRacingStop(t)
 
 		controller := loadedParkController(t)
 		admission := store.SessionAdmission(core.LatchRelaySession)
@@ -394,7 +401,6 @@ func TestOnlyAFullTargetIsRewrittenAndABareOneReadsNoContainerCounts(t *testing.
 
 // Hard-won: #1633: parking a Codex sub-agent discarded a refreshed login in its staged home before the next unpark overwrote it.
 func TestParkingCodexSubagentPullsRefreshedLoginKeyedByStagedProfile(t *testing.T) {
-	skipWithoutLocalBareFixture(t, "#1291: local bare fixture; a Windows controller runs no local bare sessions")
 	if !subagentParkInChild(t) {
 		return
 	}
@@ -430,19 +436,22 @@ func TestParkingCodexSubagentPullsRefreshedLoginKeyedByStagedProfile(t *testing.
 		config := ResumeCompatibilityConfig()
 		config.Profiles["codex-a"] = core.NewHarnessProfile(core.HarnessKindCodex, canonicalA)
 		config.Profiles["codex-b"] = core.NewHarnessProfile(core.HarnessKindCodex, canonicalB)
+		if currentParkPlacement(t) == parkInContainer {
+			config.Targets[parkContainerTemplateID] = parkContainerTemplate()
+		}
 
-		parent := store.CheckpointTestSession("parent-1")
+		parent := store.CheckpointTestSession(parkParentID)
 		parent.LastProfile = "codex-a"
 		parent.ProjectDirectory = &root
 		parent.TargetTemplateID = "local-bare"
-		parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, "parent-1")}
+		placeParkSession(t, &parent, root)
 		requireNoError(t, store.SaveSession(&parent))
 		child := store.CheckpointTestSession(core.LatchRelaySession)
 		child.HarnessKind = core.HarnessKindCodex
 		child.LastProfile = "codex-a"
 		child.ProjectDirectory = &root
 		child.TargetTemplateID = "local-bare"
-		child.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, core.LatchRelaySession)}
+		placeParkSession(t, &child, root)
 		relation := core.SubagentRecord{
 			TaskType:         nil,
 			SpawnWorktree:    nil,
@@ -450,7 +459,7 @@ func TestParkingCodexSubagentPullsRefreshedLoginKeyedByStagedProfile(t *testing.
 			Kind:             core.SubagentKindWorker,
 			ReviewerLaunch:   nil,
 			ChildSessionID:   core.LatchRelaySession,
-			ParentSessionID:  "parent-1",
+			ParentSessionID:  parkParentID,
 			TaskName:         "refresh test",
 			ProfileID:        "codex-b",
 			Model:            nil,
@@ -473,8 +482,11 @@ func TestParkingCodexSubagentPullsRefreshedLoginKeyedByStagedProfile(t *testing.
 		requireNoError(t, err)
 		launch, err := controller.currentWorkerLaunchConfig(core.LatchRelaySession, &backend)
 		requireNoError(t, err)
-		requireNoError(t, os.MkdirAll(launch.HarnessHome, 0o755))
-		requireNoError(t, os.WriteFile(filepath.Join(launch.HarnessHome, "auth.json"), refreshedA, 0o644))
+		// The staged home on this machine: itself on the local bare
+		// placement, the container's copy of it in the other.
+		stagedHome := parkHostPath(t, launch.HarnessHome)
+		requireNoError(t, os.MkdirAll(stagedHome, 0o755))
+		requireNoError(t, os.WriteFile(filepath.Join(stagedHome, "auth.json"), refreshedA, 0o644))
 
 		channels := spawnLatchSessionManager(ctx, t)
 		sendLatchTargets(t, channels, LatchRelayTarget(root, nil, ReleaseSupportSupported, false))
@@ -482,7 +494,7 @@ func TestParkingCodexSubagentPullsRefreshedLoginKeyedByStagedProfile(t *testing.
 		stopRefresher := startTargetRefresher(t, channels, core.SessionStateParked)
 		defer stopRefresher()
 
-		executor := newRacingStop()
+		executor := newRacingStop(t)
 		admission := store.SessionAdmission(core.LatchRelaySession)
 		outcome, err := controller.ParkSubagentWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, nil)
 		requireNoError(t, err)
@@ -507,7 +519,7 @@ func TestParkingCodexSubagentPullsRefreshedLoginKeyedByStagedProfile(t *testing.
 		stopped.HarnessKind = core.HarnessKindKimi
 		controller.State.Sessions.GetMut(core.LatchRelaySession).HarnessKind = core.HarnessKindKimi
 		canonicalKimi := filepath.Join(canonicalA, "credentials/kimi-code.json")
-		stagedKimi := filepath.Join(launch.HarnessHome, "credentials/kimi-code.json")
+		stagedKimi := filepath.Join(stagedHome, "credentials/kimi-code.json")
 		requireNoError(t, os.MkdirAll(filepath.Dir(canonicalKimi), 0o755))
 		requireNoError(t, os.MkdirAll(filepath.Dir(stagedKimi), 0o755))
 		requireNoError(t, os.WriteFile(canonicalKimi, []byte(`{"expires_at":100,"refresh_token":"old"}`), 0o644))
@@ -528,6 +540,8 @@ func TestParkingCodexSubagentPullsRefreshedLoginKeyedByStagedProfile(t *testing.
 		// is not one this profile's harness could parse.
 		workerRoot, err := core.WorkerRoot(&backend, core.LatchRelaySession)
 		requireNoError(t, err)
+		workerRoot = parkHostPath(t, workerRoot)
+		requireNoError(t, os.MkdirAll(workerRoot, 0o755))
 		requireNoError(t, os.WriteFile(filepath.Join(workerRoot, "ownership.json"), []byte(`{"profile_id":"codex-b"}`), 0o644))
 		requireNoError(t, os.WriteFile(stagedKimi, []byte("not a login"), 0o644))
 		log := core.NewCapturedLog()

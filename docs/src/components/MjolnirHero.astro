@@ -2,8 +2,14 @@
 import { LinkButton } from '@astrojs/starlight/components';
 import type { StarlightRouteData } from '@astrojs/starlight/route-data';
 
-const { data } = (Astro.locals as { starlightRoute: StarlightRouteData }).starlightRoute.entry;
+// Every visible string is a `mjolnir.hero.*` key in src/content/i18n/<lang>.json.
+const { starlightRoute, t } = Astro.locals as {
+  starlightRoute: StarlightRouteData;
+  t: (key: string, options?: Record<string, unknown>) => string;
+};
+const { data } = starlightRoute.entry;
 const { actions = [] } = data.hero || {};
+const brokkLink = '<a href="https://brokk.ai" rel="external">Brokk</a>';
 
 const hammerWidth = 52;
 const hammerMask = ` ################################################## 
@@ -53,10 +59,10 @@ const hammerArt = [...hammerMask]
       <pre class="hammer-art" data-hammer-art data-mask={hammerMask}><code>{hammerArt}</code></pre>
     </div>
     <p class="hero-kicker">
-      <span aria-hidden="true"></span> Mjolnir by <a href="https://brokk.ai" rel="external">Brokk</a>
+      <span aria-hidden="true"></span> <Fragment set:html={t('mjolnir.hero.kicker', { brokk: brokkLink, interpolation: { escapeValue: false } })} />
     </p>
-    <h1 id="_top">The session<br /><em>control plane</em> for coding agents.</h1>
-    <p class="hero-tagline">Run long-lived agent sessions across local checkouts or clones, containers, SSH hosts, and EC2 instances. Prompts queue durably, sessions checkpoint and resume, and one dashboard tracks sessions, quotas, and credentials.</p>
+    <h1 id="_top" set:html={t('mjolnir.hero.title')} />
+    <p class="hero-tagline">{t('mjolnir.hero.tagline')}</p>
     {
       actions.length > 0 && (
         <div class="hero-actions">
@@ -69,84 +75,91 @@ const hammerArt = [...hammerMask]
         </div>
       )
     }
-    <section class="hero-install" aria-labelledby="install-mjolnir">
+    <section
+      class="hero-install"
+      aria-labelledby="install-mjolnir"
+      data-copy-label={t('mjolnir.hero.install.copy')}
+      data-copied-label={t('mjolnir.hero.install.copied')}
+      data-copied-status={t('mjolnir.hero.install.commandCopied')}
+      data-copy-failed-status={t('mjolnir.hero.install.copyFailed')}
+    >
       <div class="hero-install-heading">
-        <p id="install-mjolnir">Install Mjolnir</p>
-        <div class="hero-install-tabs" role="tablist" aria-label="Installation methods">
+        <p id="install-mjolnir">{t('mjolnir.hero.install.heading')}</p>
+        <div class="hero-install-tabs" role="tablist" aria-label={t('mjolnir.hero.install.methods')}>
           <button id="install-curl-tab" type="button" role="tab" aria-selected="true" aria-controls="install-curl-panel" tabindex="0">curl</button>
           <button id="install-npm-tab" type="button" role="tab" aria-selected="false" aria-controls="install-npm-panel" tabindex="-1">npm</button>
           <button id="install-npx-tab" type="button" role="tab" aria-selected="false" aria-controls="install-npx-panel" tabindex="-1">npx</button>
-          <button id="install-archive-tab" type="button" role="tab" aria-selected="false" aria-controls="install-archive-panel" tabindex="-1">Archive</button>
+          <button id="install-archive-tab" type="button" role="tab" aria-selected="false" aria-controls="install-archive-panel" tabindex="-1">{t('mjolnir.hero.install.archiveTab')}</button>
         </div>
       </div>
       <div id="install-curl-panel" class="hero-install-command" role="tabpanel" aria-labelledby="install-curl-tab">
         <span aria-hidden="true">❯</span>
         <code title="curl -fsSL https://raw.githubusercontent.com/BrokkAi/mjolnir/master/install.sh | bash">curl -fsSL https://raw.githubusercontent.com/BrokkAi/mjolnir/master/install.sh | bash</code>
-        <button type="button" class="hero-install-copy" data-install-copy aria-label="Copy install command">Copy</button>
+        <button type="button" class="hero-install-copy" data-install-copy aria-label={t('mjolnir.hero.install.copyInstallCommand')}>{t('mjolnir.hero.install.copy')}</button>
       </div>
       <div id="install-npm-panel" class="hero-install-command" role="tabpanel" aria-labelledby="install-npm-tab" hidden>
         <span aria-hidden="true">❯</span>
         <code title="npm install -g @brokkai/mjolnir">npm install -g @brokkai/mjolnir</code>
-        <button type="button" class="hero-install-copy" data-install-copy aria-label="Copy install command">Copy</button>
+        <button type="button" class="hero-install-copy" data-install-copy aria-label={t('mjolnir.hero.install.copyInstallCommand')}>{t('mjolnir.hero.install.copy')}</button>
       </div>
       <div id="install-npx-panel" class="hero-install-command" role="tabpanel" aria-labelledby="install-npx-tab" hidden>
         <span aria-hidden="true">❯</span>
         <code title="npx -y @brokkai/mjolnir">npx -y @brokkai/mjolnir</code>
-        <button type="button" class="hero-install-copy" data-install-copy aria-label="Copy run command">Copy</button>
+        <button type="button" class="hero-install-copy" data-install-copy aria-label={t('mjolnir.hero.install.copyRunCommand')}>{t('mjolnir.hero.install.copy')}</button>
       </div>
       <div id="install-archive-panel" class="hero-install-command" role="tabpanel" aria-labelledby="install-archive-tab" hidden>
         <span aria-hidden="true">→</span>
-        <span class="hero-install-description">Download a release archive for your platform</span>
-        <a class="hero-install-link" href="https://github.com/BrokkAi/mjolnir/releases" rel="external">Releases</a>
+        <span class="hero-install-description">{t('mjolnir.hero.install.archive')}</span>
+        <a class="hero-install-link" href="https://github.com/BrokkAi/mjolnir/releases" rel="external">{t('mjolnir.hero.install.releases')}</a>
       </div>
       <p class="hero-install-status" data-install-status aria-live="polite"></p>
     </section>
-    <ul class="hero-facts" aria-label="What Mjolnir gives your coding agents">
-      <li><span>01 / SESSIONS</span><strong>Durable, resumable sessions</strong></li>
-      <li><span>02 / TARGETS</span><strong>Flexible local and remote execution</strong></li>
-      <li><span>03 / SURFACES</span><strong>Terminal dashboard and Web UI</strong></li>
+    <ul class="hero-facts" aria-label={t('mjolnir.hero.facts.label')}>
+      <li><span>{t('mjolnir.hero.facts.sessions')}</span><strong>{t('mjolnir.hero.facts.sessionsText')}</strong></li>
+      <li><span>{t('mjolnir.hero.facts.targets')}</span><strong>{t('mjolnir.hero.facts.targetsText')}</strong></li>
+      <li><span>{t('mjolnir.hero.facts.surfaces')}</span><strong>{t('mjolnir.hero.facts.surfacesText')}</strong></li>
     </ul>
   </div>
 
-  <div class="storm-console mj-panel" aria-label="How a Mjolnir session runs on its selected target">
+  <div class="storm-console mj-panel" aria-label={t('mjolnir.hero.console.label')}>
     <div class="console-bar">
-      <span><i></i> SESSION</span>
+      <span><i></i> {t('mjolnir.hero.console.bar')}</span>
     </div>
     <div class="topology-stage">
       <div
         class="turn-flow"
         role="img"
-        aria-label="Your prompt goes to the session — any of the eight supported harnesses — which owns the turn. The session runs on a selected local checkout or clone, container, SSH host, or EC2 instance, and the answer streams back to your dashboard. Managed targets are rebuilt per session; bare local and SSH targets use existing directories or independent clones. Configured reviewers check committed work before push across supported harnesses."
+        aria-label={t('mjolnir.hero.flow.label')}
       >
         <div class="flow-node flow-node--you">
-          <div><strong>YOU</strong><span>/ ONE DASHBOARD</span></div>
+          <div><strong>{t('mjolnir.hero.flow.you')}</strong><span>{t('mjolnir.hero.flow.youDetail')}</span></div>
         </div>
 
         <div class="flow-link" aria-hidden="true">
-          <i class="flow-lane flow-lane--down"><em>prompt</em></i>
-          <i class="flow-lane flow-lane--up"><em>answer</em></i>
+          <i class="flow-lane flow-lane--down"><em>{t('mjolnir.hero.flow.prompt')}</em></i>
+          <i class="flow-lane flow-lane--up"><em>{t('mjolnir.hero.flow.answer')}</em></i>
         </div>
 
         <div class="flow-node flow-node--primary">
-          <div><strong>SESSION</strong><span>/ OWNS THE TURN</span></div>
-          <small>any of eight harnesses · durable prompt queue · verified checkpoints</small>
+          <div><strong>{t('mjolnir.hero.flow.session')}</strong><span>{t('mjolnir.hero.flow.sessionDetail')}</span></div>
+          <small>{t('mjolnir.hero.flow.sessionNote')}</small>
         </div>
 
         <div class="flow-link" aria-hidden="true">
-          <i class="flow-lane flow-lane--down"><em>runs on</em></i>
-          <i class="flow-lane flow-lane--up"><em>reports</em></i>
+          <i class="flow-lane flow-lane--down"><em>{t('mjolnir.hero.flow.runsOn')}</em></i>
+          <i class="flow-lane flow-lane--up"><em>{t('mjolnir.hero.flow.reports')}</em></i>
         </div>
 
         <div class="flow-node flow-node--target">
-          <div><strong>TARGET</strong><span>/ SELECTED</span></div>
-          <small>local checkout or clone · container · SSH host · EC2 instance</small>
+          <div><strong>{t('mjolnir.hero.flow.target')}</strong><span>{t('mjolnir.hero.flow.targetDetail')}</span></div>
+          <small>{t('mjolnir.hero.flow.targetNote')}</small>
         </div>
 
         <aside class="flow-observer">
-          <div><strong>CODE REVIEW</strong><span>/ OPT-IN</span></div>
-          <small>independent reviewers check committed work</small>
-          <small>armed by the [review] config section</small>
-          <b>REVIEWS BEFORE PUSH</b>
+          <div><strong>{t('mjolnir.hero.flow.review')}</strong><span>{t('mjolnir.hero.flow.reviewDetail')}</span></div>
+          <small>{t('mjolnir.hero.flow.reviewNote')}</small>
+          <small>{t('mjolnir.hero.flow.reviewConfig')}</small>
+          <b>{t('mjolnir.hero.flow.reviewGate')}</b>
           <i class="flow-tap flow-tap--in" aria-hidden="true"></i>
           <i class="flow-tap flow-tap--out" aria-hidden="true"></i>
           <i class="flow-tap flow-tap--forge" aria-hidden="true"></i>
@@ -155,18 +168,18 @@ const hammerArt = [...hammerMask]
     </div>
     <div class="seat-board">
       <div class="seat-head">
-        <span>HARNESSES / PICK ONE PER SESSION</span>
-        <small>EIGHT SUPPORTED</small>
+        <span>{t('mjolnir.hero.harnesses.heading')}</span>
+        <small>{t('mjolnir.hero.harnesses.count')}</small>
       </div>
       <ul class="seat-list">
         <li>
-          <b>HARNESS</b>
-          <span>the coding agent that owns the session's turns</span>
+          <b>{t('mjolnir.hero.harnesses.label')}</b>
+          <span>{t('mjolnir.hero.harnesses.description')}</span>
           <em class="seat-route" data-seat-rotator data-agents="Codex|Claude Code|Kimi Code|Grok Build|Muse Code|OpenCode|DSH|Antigravity" aria-hidden="true">Codex</em>
         </li>
       </ul>
       <p class="seat-note">
-        Every target runs any of the eight. The dashboard and session workflow stay consistent; isolation, approvals, resources, and credentials follow the selected target and profile.
+        {t('mjolnir.hero.harnesses.note')}
       </p>
     </div>
   </div>
@@ -250,7 +263,11 @@ const hammerArt = [...hammerMask]
 
     tablist.dataset.ready = 'true';
     const tabs = Array.from(tablist.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
-    const status = tablist.closest('.hero-install')?.querySelector<HTMLElement>('[data-install-status]');
+    const install = tablist.closest<HTMLElement>('.hero-install');
+    if (!install) return;
+    const status = install.querySelector<HTMLElement>('[data-install-status]');
+    // The page renders these in its own language; see the data-* attributes on .hero-install.
+    const messages = install.dataset;
     const selectTab = (selectedTab: HTMLButtonElement) => {
       for (const tab of tabs) {
         const selected = tab === selectedTab;
@@ -275,19 +292,19 @@ const hammerArt = [...hammerMask]
       });
     });
 
-    tablist.closest('.hero-install')?.querySelectorAll<HTMLButtonElement>('[data-install-copy]').forEach((button) => {
+    install.querySelectorAll<HTMLButtonElement>('[data-install-copy]').forEach((button) => {
       button.addEventListener('click', async () => {
         const command = button.previousElementSibling?.textContent?.trim();
         if (!command) return;
         try {
           await navigator.clipboard.writeText(command);
-          button.textContent = 'Copied';
-          if (status) status.textContent = 'Install command copied.';
+          button.textContent = messages.copiedLabel ?? '';
+          if (status) status.textContent = messages.copiedStatus ?? '';
           window.setTimeout(() => {
-            button.textContent = 'Copy';
+            button.textContent = messages.copyLabel ?? '';
           }, 1800);
         } catch {
-          if (status) status.textContent = 'Copy the command above to install Mjolnir.';
+          if (status) status.textContent = messages.copyFailedStatus ?? '';
         }
       });
     });
