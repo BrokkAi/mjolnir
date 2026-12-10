@@ -507,7 +507,7 @@ func (r *RuntimeState) containerHostLimits(targetID string) *core.HostContainerS
 // (the same sample containerCapacityInput takes), so a default resolved
 // before admission still clamps to real totals. Nil when neither source
 // can read the host. Used where sizing must be decided before admission
-// (Move preparation sealing, wiki restore) rather than inside it.
+// (wiki restore) rather than inside it.
 func (r *RuntimeState) containerHostLimitsSampled(ctx context.Context, targetID string) *core.HostContainerSize {
 	if limits := r.containerHostLimits(targetID); limits != nil {
 		return limits
