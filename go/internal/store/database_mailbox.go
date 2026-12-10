@@ -632,30 +632,76 @@ func DeliverableMailboxEvents(limit int) ([]MailboxOutboxEntry, error) {
 }
 
 func deliverableMailboxEventsWith(connection Queryer, limit int) ([]MailboxOutboxEntry, error) {
-	return valuesQueryMap(connection, `SELECT event_key, target_session_id, event_json, unpark
-        FROM (
-            SELECT o.event_key, o.target_session_id, o.event_json, o.unpark, o.created_at,
-                   ROW_NUMBER() OVER (PARTITION BY o.target_session_id ORDER BY o.created_at, o.event_key) AS position
-            FROM mailbox_outbox o
-            LEFT JOIN sessions s ON s.session_id=o.target_session_id
-            LEFT JOIN subagent_sessions a ON a.child_session_id=s.session_id
-            WHERE o.accepted_at IS NULL AND (
-                s.state IS NULL OR
-                s.state IN ('provisioning','startup-cleanup','running','disconnected','checkpointing','closing','destroying') OR
-                (s.state='parked' AND o.unpark=1) OR
-                ((s.state IN ('lost','destroyed-with-data-loss') OR s.close_kind='close' OR
-                  (s.archived=1 AND s.state IN ('error','startup-cleanup')) OR
-                  (s.state='stopped' AND s.close_kind IS NULL AND a.child_session_id IS NOT NULL) OR
-                  (s.state='destroying' AND COALESCE(s.close_kind,'') <> 'suspend')) AND
-                 (o.unpark=1 OR json_extract(o.event_json,'$.body.type') IN ('parent_message','session_message')))
-            )
-        ) WHERE position <= ?1
-        ORDER BY target_session_id, created_at, event_key`, []any{int64(min(uint64(limit), math.MaxInt64))},
-		func(rows *sql.Rows) (MailboxOutboxEntry, error) {
-			var entry MailboxOutboxEntry
-			err := rows.Scan(&entry.EventKey, &entry.TargetSessionID, &entry.EventJSON, &entry.Unpark)
-			return entry, err
-		})
+	if limit <= 0 {
+		return nil, nil
+	}
+	// Pre-filter the large unconditionally-held buckets in SQL so event_json is
+	// not copied into Go for suspended primaries or parked unpark=0 rows, then
+	// apply core.RecipientDispositionOf and SessionState.HasLiveWorker as the
+	// single owner of actionability (including closing/destroying, where
+	// HasLiveWorker is true and DeliveryStep yields proceed).
+	rows, err := connection.Query(`SELECT o.event_key, o.target_session_id, o.event_json, o.unpark,
+            s.state, s.close_kind, COALESCE(s.archived, 0),
+            a.child_session_id IS NOT NULL,
+            COALESCE(json_extract(a.record_json, '$.resume_with_parent'), 0),
+            json_extract(o.event_json, '$.body.type')
+        FROM mailbox_outbox o
+        LEFT JOIN sessions s ON s.session_id=o.target_session_id
+        LEFT JOIN subagent_sessions a ON a.child_session_id=s.session_id
+        WHERE o.accepted_at IS NULL
+          AND (s.state IS NULL OR (
+            NOT (s.state='stopped' AND COALESCE(s.close_kind, '')='suspend')
+            AND NOT (s.state='parked' AND o.unpark=0)
+            AND NOT (s.state='error' AND s.archived=0 AND COALESCE(s.close_kind, '') <> 'close')
+            AND NOT (s.state='stopped' AND s.close_kind IS NULL AND a.child_session_id IS NOT NULL
+                     AND o.unpark=0 AND COALESCE(json_extract(o.event_json, '$.body.type'), '') NOT IN ('parent_message', 'session_message'))
+          ))
+        ORDER BY o.target_session_id, o.created_at, o.event_key`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var entries []MailboxOutboxEntry
+	perSession := map[string]int{}
+	for rows.Next() {
+		var entry MailboxOutboxEntry
+		var storedState, storedKind, bodyType *string
+		var archived, isSubagent, resumeWithParent bool
+		if err := rows.Scan(&entry.EventKey, &entry.TargetSessionID, &entry.EventJSON, &entry.Unpark,
+			&storedState, &storedKind, &archived, &isSubagent, &resumeWithParent, &bodyType); err != nil {
+			return nil, err
+		}
+		var statePtr *core.SessionState
+		if storedState != nil {
+			parsed, ok := core.SessionStateFromStored(*storedState)
+			if !ok {
+				return nil, errors.New("invalid session state")
+			}
+			statePtr = &parsed
+		}
+		var kindPtr *core.CloseKind
+		if storedKind != nil {
+			parsed, ok := core.CloseKindFromStored(*storedKind)
+			if !ok {
+				return nil, errors.New("invalid close kind")
+			}
+			kindPtr = &parsed
+		}
+		disposition := core.RecipientDispositionOf(statePtr, kindPtr, nil, archived, isSubagent, resumeWithParent)
+		refuseClosed := entry.Unpark || (bodyType != nil && (*bodyType == "parent_message" || *bodyType == "session_message"))
+		actionable := false
+		if disposition == core.RecipientDispositionClosedForGood {
+			actionable = refuseClosed
+		} else if statePtr != nil {
+			actionable = statePtr.HasLiveWorker() || (*statePtr == core.SessionStateParked && entry.Unpark)
+		}
+		if !actionable || perSession[entry.TargetSessionID] >= limit {
+			continue
+		}
+		perSession[entry.TargetSessionID]++
+		entries = append(entries, entry)
+	}
+	return entries, rows.Err()
 }
 
 const archivedPrimaryGithubNoticePredicate = `accepted_at IS NULL

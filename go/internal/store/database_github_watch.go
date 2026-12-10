@@ -613,11 +613,17 @@ func LoadGithubSeenItems(owner string, repo string) ([]GithubSeenItem, error) {
 	return items, rows.Err()
 }
 
-// enqueueGithubEvent is whether a row was stored. A key already present, and
-// a target that is gone, store nothing.
+// enqueueGithubEvent is whether a row was stored. A key already present, an
+// archived primary session, and a target that is gone store nothing.
 func enqueueGithubEvent(tx Queryer, key string, target string, json string, wake bool) (bool, error) {
 	result, err := tx.Exec(`INSERT INTO mailbox_outbox(event_key, target_session_id, event_json, wake, unpark, created_at)
-         VALUES (?1, ?2, ?3, ?4, 0, ?5) ON CONFLICT(event_key) DO NOTHING`,
+         SELECT ?1, ?2, ?3, ?4, 0, ?5
+         WHERE NOT EXISTS (
+             SELECT 1 FROM sessions s
+             WHERE s.session_id = ?2 AND s.archived = 1
+               AND NOT EXISTS (SELECT 1 FROM subagent_sessions a WHERE a.child_session_id = s.session_id)
+         )
+         ON CONFLICT(event_key) DO NOTHING`,
 		key, target, json, wake, core.FormatChronoRFC3339(time.Now()))
 	if err != nil {
 		return false, err

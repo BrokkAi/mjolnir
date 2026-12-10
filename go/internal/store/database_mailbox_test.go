@@ -2394,3 +2394,38 @@ func TestMailboxLifecycleTransitionNotifiesTarget(t *testing.T) {
 		t.Fatal("live parent did not wake question reconciliation")
 	}
 }
+
+func TestDeliverableMailboxExcludesResumeWithParentAndArchivedPrimaryGithubEnqueue(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	parent := session("parent", "project")
+	parent.State = core.SessionStateStopped
+	parent.Archived = true
+	child := session("child", "project")
+	child.State = core.SessionStateStopped
+	mailboxTestMust(t, SaveSessionTo(path, &parent))
+	mailboxTestMust(t, SaveSessionTo(path, &child))
+	conn, err := open(path)
+	mailboxTestMust(t, err)
+	defer conn.Close()
+
+	relation := testSubagent(parent.ID, child.ID)
+	relation.ResumeWithParent = true
+	encoded, err := json.Marshal(relation)
+	mailboxTestMust(t, err)
+	mailboxTestExec(t, conn, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('child','parent','key',?1)", string(encoded))
+	msg := core.MailboxEvent{Key: "subagent-message-rwp", Source: "parent", Wake: true, CreatedAtMs: 1, Body: core.MailboxEventBodyParentMessage{Text: "wait"}}
+	mailboxTestExec(t, conn, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES (?1,?2,?3,1,0,'now')",
+		msg.Key, child.ID, mailboxTestEventJSON(t, msg))
+	entries, err := deliverableMailboxEventsWith(conn, 10)
+	mailboxTestMust(t, err)
+	if len(entries) != 0 {
+		t.Fatalf("stopped resume_with_parent child included: %+v", entries)
+	}
+
+	ghJSON := `{"key":"gh-archived","source":"github","wake":false,"created_at_ms":2,"body":{"type":"github_comment","owner":"o","repo":"r","number":1,"title":"t","url":"u","author":"a","body":"b"}}`
+	stored, err := enqueueGithubEvent(conn, "gh-archived", parent.ID, ghJSON, false)
+	mailboxTestMust(t, err)
+	if stored {
+		t.Fatal("enqueued GitHub notice for archived primary session")
+	}
+}

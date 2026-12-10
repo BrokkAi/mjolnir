@@ -2422,19 +2422,12 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 		var disposition childDisposition
 		// A report still owed waits on the clock (the reminder's grace
 		// period) and on the worker's liveness, which no counter records.
-		switch report := child.progress.Report.(type) {
-		case core.ReportStatePending:
+		switch child.progress.Report.(type) {
+		case core.ReportStatePending, core.ReportStateHeld:
 			reconciledChildren.memory[id] = struct{}{}
-			if child.progress.recheckAtMs > core.EpochMillis() {
+			if child.progress.recheckAtMs > 0 {
 				if scheduler, ok := a.exports.(interface{ ScheduleMailboxRecheck(time.Time, string) }); ok {
 					scheduler.ScheduleMailboxRecheck(time.UnixMilli(child.progress.recheckAtMs), parentID)
-				}
-			}
-		case core.ReportStateHeld:
-			reconciledChildren.memory[id] = struct{}{}
-			if report.GiveUpAtMs > core.EpochMillis() {
-				if scheduler, ok := a.exports.(interface{ ScheduleMailboxRecheck(time.Time, string) }); ok {
-					scheduler.ScheduleMailboxRecheck(time.UnixMilli(report.GiveUpAtMs), parentID)
 				}
 			}
 		case core.ReportStateDelivered, core.ReportStateFallback:
@@ -3578,9 +3571,20 @@ func assembleChildProgress(facts childProgressFacts, liveness *core.Liveness) ch
 		held := *facts.last
 		answer = &held
 	}
+	evaluatedAtMs := core.EpochMillis()
+	report := core.ReportStateOf(facts.handbackTool, facts.report, facts.last, liveness, inFlight, evaluatedAtMs)
 	var recheckAtMs int64
-	if facts.report.Reminder != nil {
-		recheckAtMs = core.SaturatingAddInt64(facts.report.Reminder.SentAtMs, core.HandbackReminderGraceMs)
+	switch state := report.(type) {
+	case core.ReportStatePending:
+		if !state.Remind && facts.report.Reminder != nil && !slices.Contains(inFlight, facts.report.Reminder.CommandID) {
+			if deadline := core.SaturatingAddInt64(facts.report.Reminder.SentAtMs, core.HandbackReminderGraceMs); deadline > evaluatedAtMs {
+				recheckAtMs = deadline
+			}
+		}
+	case core.ReportStateHeld:
+		if state.GiveUpAtMs > evaluatedAtMs {
+			recheckAtMs = state.GiveUpAtMs
+		}
 	}
 	return childProgress{
 		recheckAtMs:          recheckAtMs,
@@ -3588,7 +3592,7 @@ func assembleChildProgress(facts childProgressFacts, liveness *core.Liveness) ch
 		unansweredEventKeys:  nil,
 		FinishedSpan:         finishedSpan,
 		LastCompletedOrdinal: lastCompleted,
-		Report:               core.ReportStateOf(facts.handbackTool, facts.report, facts.last, liveness, inFlight, core.EpochMillis()),
+		Report:               report,
 		AwaitedOrdinal:       facts.report.AwaitedOrdinal,
 		Answer:               answer,
 		state:                childStateNoFailure{},
