@@ -66,6 +66,7 @@ type pipeDaemon struct {
 	incoming chan net.Conn
 	closed   chan struct{}
 	once     sync.Once
+	dials    atomic.Int64
 }
 
 func fakePipeDaemon(pid uint32) (*pipeDaemon, client.DaemonMetadata) {
@@ -85,6 +86,7 @@ func (l *pipeDaemon) Accept() (net.Conn, error) {
 }
 func (l *pipeDaemon) Close() error { l.once.Do(func() { close(l.closed) }); return nil }
 func (l *pipeDaemon) dial(ctx context.Context, metadata client.DaemonMetadata) (*client.DaemonClient, error) {
+	l.dials.Add(1)
 	c, server := net.Pipe()
 	select {
 	case l.incoming <- server:
@@ -483,6 +485,9 @@ func TestHandoffReleaseTimeoutDoesNotAskForAdmissionAgain(t *testing.T) {
 			stream.Close()
 			t.Fatal("a connection arrived")
 		case <-time.After(100 * time.Millisecond):
+		}
+		if got := listener.dials.Load(); got != 1 {
+			t.Fatalf("expected 1 daemon dial, got %d", got)
 		}
 	})
 }
