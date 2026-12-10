@@ -1,4 +1,18 @@
 {
+  "contexts": {
+    "sub-agent policy": {
+      "Native": {
+        "in": [
+          "internal/tui/palette.go"
+        ]
+      },
+      "None": {
+        "in": [
+          "internal/tui/palette.go"
+        ]
+      }
+    }
+  },
   "messages": {
     " · %d of %d working": {
       "in": [
@@ -464,11 +478,6 @@
         "internal/tui/palette.go"
       ]
     },
-    "Native": {
-      "in": [
-        "internal/tui/palette.go"
-      ]
-    },
     "Native agents are owned by their parent session": {
       "in": [
         "internal/tui/actions.go"
@@ -515,11 +524,6 @@
       ]
     },
     "No matching command": {
-      "in": [
-        "internal/tui/palette.go"
-      ]
-    },
-    "None": {
       "in": [
         "internal/tui/palette.go"
       ]

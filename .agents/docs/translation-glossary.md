@@ -81,6 +81,76 @@ A counted message has one form per plural category of the language. French uses 
 | unread | non lu | no leído | não lido |
 | straightforward / subtle (sub-agent task kinds) | simple / délicat | sencillo / sutil | simples / sutil |
 
+## Everyday interface words
+
+Buttons, footer words and states recur in every file. Use these, so two workers never translate the same English two ways (a catalog holds one translation per English message, and the catalog merge reports a clash).
+
+| English | Français | Español | Português (Brasil) |
+|---|---|---|---|
+| Cancel | Annuler | Cancelar | Cancelar |
+| Close | Fermer | Cerrar | Fechar |
+| Back | Retour | Atrás | Voltar |
+| Save | Enregistrer | Guardar | Salvar |
+| Save and Close | Enregistrer et fermer | Guardar y cerrar | Salvar e fechar |
+| Saving… | Enregistrement… | Guardando… | Salvando… |
+| Apply | Appliquer | Aplicar | Aplicar |
+| OK | OK | Aceptar | OK |
+| Yes / No | Oui / Non | Sí / No | Sim / Não |
+| Continue | Continuer | Continuar | Continuar |
+| Retry | Réessayer | Reintentar | Tentar novamente |
+| Done (finished action) | Terminé | Listo | Concluído |
+| Edit | Modifier | Editar | Editar |
+| Add | Ajouter | Agregar | Adicionar |
+| Remove | Retirer | Quitar | Remover |
+| Delete | Supprimer | Eliminar | Excluir |
+| Rename | Renommer | Renombrar | Renomear |
+| Search | Rechercher | Buscar | Pesquisar |
+| Filter | Filtrer | Filtrar | Filtrar |
+| Refresh | Actualiser | Actualizar | Atualizar |
+| Copy | Copier | Copiar | Copiar |
+| Copied | Copié | Copiado | Copiado |
+| Open | Ouvrir | Abrir | Abrir |
+| Select | Sélectionner | Seleccionar | Selecionar |
+| Choose | Choisir | Elegir | Escolher |
+| Confirm | Confirmer | Confirmar | Confirmar |
+| Enabled / Disabled | Activé / Désactivé | Activado / Desactivado | Ativado / Desativado |
+| On / Off | Activé / Désactivé | Activado / Desactivado | Ligado / Desligado |
+| Loading… | Chargement… | Cargando… | Carregando… |
+| Unknown | Inconnu | Desconocido | Desconhecido |
+| unavailable | indisponible | no disponible | indisponível |
+| Default | Par défaut | Predeterminado | Padrão |
+| Help | Aide | Ayuda | Ajuda |
+| Details | Détails | Detalles | Detalhes |
+| Error | Erreur | Error | Erro |
+| Warning | Avertissement | Advertencia | Aviso |
+| failed | a échoué | falló | falhou |
+| Idle | Inactive | Inactiva | Ociosa |
+| Working | Au travail | Trabajando | Trabalhando |
+| Running | En cours d'exécution | En ejecución | Em execução |
+| Stopped | Arrêtée | Detenida | Parada |
+| Suspended | Suspendue | Suspendida | Suspensa |
+| Blocked | Bloquée | Bloqueada | Bloqueada |
+| Starting… | Démarrage… | Iniciando… | Iniciando… |
+| just now | à l'instant | justo ahora | agora mesmo |
+| %d minutes ago | il y a %d minutes | hace %d minutos | há %d minutos |
+| model | modèle | modelo | modelo |
+| effort (reasoning effort) | effort | esfuerzo | esforço |
+| review / reviewer | relecture / relecteur | revisión / revisor | revisão / revisor |
+| question | question | pregunta | pergunta |
+| permission request | demande d'autorisation | solicitud de permiso | solicitação de permissão |
+| approve / deny | approuver / refuser | aprobar / denegar | aprovar / negar |
+| draft | brouillon | borrador | rascunho |
+| message | message | mensaje | mensagem |
+| tool call | appel d'outil | llamada a herramienta | chamada de ferramenta |
+| goal | objectif | objetivo | objetivo |
+| login / sign in | connexion / se connecter | inicio de sesión / iniciar sesión | login / entrar |
+
+Session states (Idle, Working, Stopped…) describe a session, which is feminine in French, Spanish and Portuguese; the forms above agree with it. When the same English names something of another gender or number, translate it under a context (`l10n.Tc("<what it describes>", "Idle")`, see below) instead of bending the shared entry.
+
+## Contexts
+
+A catalog holds one translation per English message. When one English word needs two translations, the code passes a context: `l10n.Tc("sub-agent policy", "None")` in Go, `tc("sub-agent policy", "None")` in the web viewer. The catalog then lists it under `"contexts"`. Name the context by what the text describes, in plain English, and reuse an existing context name where it fits.
+
 ## French
 
 Labels and descriptions are infinitives (`Ouvrir la session`, `Renommer l'espace de travail actif.`). Address the person as `vous`. Put a space before `:`, `;`, `?` and `!`, and write quotations in `« »` with inner spaces. Use the typographic apostrophe only if the English message does; otherwise `'`.

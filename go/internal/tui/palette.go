@@ -251,9 +251,9 @@ func paletteSessionFacts(dashboard *DashboardState, session *core.SessionRecord)
 			delegation = "Mjolnir (" + strings.Join(overrides, "; ") + ")"
 		}
 	case core.SubagentPolicyNone:
-		delegation = l10n.T("None")
+		delegation = l10n.Tc("sub-agent policy", "None")
 	default:
-		delegation = l10n.T("Native")
+		delegation = l10n.Tc("sub-agent policy", "Native")
 	}
 	if total := dashboard.SubagentCountFor(session.ID); total > 0 {
 		// `total` counts direct children, so pair it with direct working branches.

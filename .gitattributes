@@ -2,3 +2,8 @@
 # and fixtures are compared byte for byte, and Git on Windows would otherwise
 # convert them to CRLF.
 * text=auto eol=lf
+
+# Translation catalogs merge entry by entry (go/scripts/l10ncheck/merge.py),
+# once a clone defines the driver; without it Git merges them as text.
+go/internal/l10n/catalogs/*.json merge=l10n-catalog
+web/src/l10n/catalogs/*.json merge=l10n-catalog

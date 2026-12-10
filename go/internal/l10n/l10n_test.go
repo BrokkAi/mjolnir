@@ -53,13 +53,20 @@ func TestEveryCatalogTranslatesEveryMessageOfTheSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	type described struct {
+		Other string `json:"other"`
+	}
 	var source struct {
-		Messages map[string]struct {
-			Other string `json:"other"`
-		} `json:"messages"`
+		Messages map[string]described            `json:"messages"`
+		Contexts map[string]map[string]described `json:"contexts"`
 	}
 	if err := json.Unmarshal(data, &source); err != nil {
 		t.Fatal(err)
+	}
+	for context, messages := range source.Contexts {
+		for message, entry := range messages {
+			source.Messages[context+contextSeparator+message] = entry
+		}
 	}
 	if len(catalogs()) == 0 {
 		t.Fatal("no catalog is embedded")
@@ -101,7 +108,11 @@ func TestEveryCatalogTranslatesEveryMessageOfTheSource(t *testing.T) {
 					t.Errorf("%s: lacks %q", catalog.language, key)
 					continue
 				}
-				check(key, key, translated)
+				english := key
+				if _, message, found := strings.Cut(key, contextSeparator); found {
+					english = message
+				}
+				check(key, english, translated)
 				continue
 			}
 			forms, ok := catalog.forms[Text(key)]
@@ -230,5 +241,29 @@ func TestTheConfigurationDecidesTheLanguageAndAutoFollowsTheEnvironment(t *testi
 		if got := Active(); got != test.want {
 			t.Errorf("environment %v: auto chose %s, want %s", test.environment, got, test.want)
 		}
+	}
+}
+
+// The same English can need two translations, and the daemon must render a
+// browser's page in that browser's language without changing the process's.
+func TestContextsAndLocalizersTranslateIndependently(t *testing.T) {
+	useCatalog(t, `{"language": "fr", "name": "Français",
+		"messages": {"None": "Aucun"},
+		"contexts": {"file list": {"None": "Aucune"}}}`)
+	if got := T("None"); got != "Aucun" {
+		t.Errorf("T(None) = %q", got)
+	}
+	if got := Tc("file list", "None"); got != "Aucune" {
+		t.Errorf("Tc(file list, None) = %q", got)
+	}
+	if got := Tc("unknown context", "None"); got != "None" {
+		t.Errorf("a context the catalog lacks reads %q, want the English", got)
+	}
+	english := For(English)
+	if got := english.T("None"); got != "None" {
+		t.Errorf("For(English).T(None) = %q while the process is French", got)
+	}
+	if got := For("fr").Count(2, "%d file", "%d files", 2); got != "2 files" {
+		t.Errorf("an untranslated count reads %q", got)
 	}
 }
