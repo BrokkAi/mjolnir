@@ -1,8 +1,6 @@
 // Port of the tests in mj-worker-mcp/src/subagent_mcp.rs that serve a fake
 // worker on a Unix socket (Rust's #[cfg(unix)] tests).
 
-//go:build unix
-
 package workermcp
 
 import (
@@ -37,12 +35,9 @@ func subagentSocket(t *testing.T) string {
 	return filepath.Join(directory, "subagents.sock")
 }
 
-func subagentListen(t *testing.T, socket string) net.Listener {
+func subagentListen(t *testing.T, socket string) *testLocalListener {
 	t.Helper()
-	listener, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := listenLocal(t, socket)
 	t.Cleanup(func() { _ = listener.Close() })
 	return listener
 }
@@ -617,7 +612,7 @@ func TestSendMessageAllFailedBatchAndSingleRecipientShape(t *testing.T) {
 
 func TestSendMessageToEachRespectsWorkerControlSlots(t *testing.T) {
 	socket := subagentSocket(t)
-	listener := subagentListen(t, socket).(*net.UnixListener)
+	listener := subagentListen(t, socket)
 	type openedRequest struct {
 		conn    net.Conn
 		request core.SubagentToolRequest

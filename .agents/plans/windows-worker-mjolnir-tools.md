@@ -14,14 +14,16 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/9f349803de056c639c9da6c792711633/recon.md`, not checked in); plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/dba2eb3b72e9353b7820ed909f8a6de9/windows-tools-review.md` of that session's clone).
-- [ ] Milestone 1: one local transport on every platform for the MCP stdio client, the history client, the mailbox hook and the root-owner probe; `supportsWorkerIntegrations()` removed; endpoint and mailbox test fixtures ported so they run natively on Windows.
-- [ ] Milestone 2: target-aware staging of MCP registrations and hooks for Windows (root `hel.exe` path, Windows paths, no POSIX shell); the launch gates removed. Live check waits for the managed-harness track's Milestone 2 on `master`.
+- [ ] Milestone 1: transport clients and native path helpers updated; Linux and Windows MCP, mailbox and path tests pass. Remaining: port applicable worker endpoint fixtures and finish milestone validation. One local transport on every platform for the MCP stdio client, the history client, the mailbox hook and the root-owner probe; `supportsWorkerIntegrations()` removed; endpoint and mailbox test fixtures ported so they run natively on Windows.
+- [ ] Milestone 2: live check pending managed-harness Milestone 2 on master; target-aware staging of MCP registrations and hooks for Windows (root `hel.exe` path, Windows paths, no POSIX shell); the launch gates removed. Live check waits for the managed-harness track's Milestone 2 on `master`.
 - [ ] Milestone 3: children (create, park, wake, close and clean up), session messages, `mj-util` including its monitor, and mailbox delivery, end to end on `minastirith`.
 - [ ] Milestone 4: reviewer capture, pre-push review gate, and our own Windows path matching for the Git sandbox and `gh` rules; enforcement checked against the pinned harnesses; hook tests ported to Windows.
 - [ ] Milestone 5: project memory for new Windows sessions (the initial seed over Windows commands).
 
 
 ## Surprises & Discoveries
+
+- Observation: root ownership locks protect current Windows workers, but the control endpoint probe also protects legacy workers without the lock; use the authenticated local transport on both platforms.
 
 - Observation: the Windows local transport already exists and is tested; what is missing is its use by the clients.
   Evidence: `go/internal/core/local_sockets_windows.go:129-164,175-260` implements a loopback TCP listener on an ephemeral port with a descriptor file (port, 256-bit token, PID, birth time) and a mutual HMAC-SHA256 handshake; `go/internal/core/local_sockets_windows_test.go` covers wrong and reflected proofs, a rogue server, pipelining and half-close. The clients `go/internal/workermcp/mcp_stdio.go:410-420`, `go/internal/workermcp/memory_mcp_history.go:121` and `go/internal/worker/mailbox_hook.go:400-413` dial Unix sockets directly.
@@ -33,6 +35,9 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision: move the worker path-helper fix and its native Windows test into Milestone 1. Use filepath rules on the worker, with Windows-only case folding; retain backslash as a normal Unix filename character. The managed-harness track also depends on these helpers.
+  Date/Author: 2026-12-10, parent session after advisor review.
 
 - Decision: every helper connection uses `core.LocalListener` and `core.ConnectLocalStream` (Unix sockets on POSIX, authenticated loopback TCP on Windows). Convert the direct Unix dialers to that API; add no unauthenticated or second transport.
   Rationale: one transport with platform implementations is one mechanism; the Windows implementation is already tested against impersonation.

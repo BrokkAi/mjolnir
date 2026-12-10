@@ -490,7 +490,7 @@ func (s *sharedSubagents) ensureEndpoint(runtime *core.Runtime, root string, rel
 			s.endpoint = opened
 			endpoint = opened
 		}
-		if serveSocket && supportsWorkerIntegrations() && s.guard == nil {
+		if serveSocket && s.guard == nil {
 			guard, err := subagentsServe(runtime, root, endpoint)
 			if err != nil {
 				return nil, err
@@ -863,10 +863,8 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		return nil, err
 	}
 	unpublished = nil
-	if supportsWorkerIntegrations() {
-		if err := publishGitSetup(root, setup.gitSetup); err != nil {
-			return nil, err
-		}
+	if err := publishGitSetup(root, setup.gitSetup); err != nil {
+		return nil, err
 	}
 	workerExecutable, err := os.Executable()
 	if err != nil {
@@ -891,7 +889,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		}
 	}()
 	var subagents *SubagentEndpoint
-	if supportsWorkerIntegrations() && (setup.subagentRole != nil || config.GithubSubscribe) {
+	if setup.subagentRole != nil || config.GithubSubscribe {
 		subagents, err = setup.sharedSubagents.ensureEndpoint(setup.runtime, root, relay, config.SubagentKind, config.HandbackTool, setup.subagentRole != nil, nil)
 		if err != nil {
 			return nil, err
@@ -900,11 +898,9 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		return nil, err
 	}
 	utilMCPActive := false
-	if supportsWorkerIntegrations() {
-		utilMCPActive, err = controller.reconcile(config.Harness, setup.sessionEnvironment, config.GithubSubscribe, subagents)
-		if err != nil {
-			return nil, err
-		}
+	utilMCPActive, err = controller.reconcile(config.Harness, setup.sessionEnvironment, config.GithubSubscribe, subagents)
+	if err != nil {
+		return nil, err
 	}
 
 	var acpActivity core.AcpActivityClock
@@ -1817,11 +1813,6 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	// The daemon owns its launch config, as Rust's takes it by value; the
 	// caller's maps stay untouched.
 	config.TargetEnvironment = maps.Clone(config.TargetEnvironment)
-	if !supportsWorkerIntegrations() && config.ProjectMemory != nil {
-		memory := *config.ProjectMemory
-		memory.HistorySocket = nil
-		config.ProjectMemory = &memory
-	}
 	delete(config.TargetEnvironment, core.SessionNitroMbxEnv)
 	if key, ok := config.TargetEnvironment[core.FastinoKeyEnvironment]; ok {
 		delete(config.TargetEnvironment, core.FastinoKeyEnvironment)
@@ -1857,15 +1848,11 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	exists := statErr == nil
 	if exists {
 		core.LogSocketOperation(socket, "startup: exists", nil)
-		// Rust probes the socket only on Unix; the lock on the root already
-		// excludes a second worker.
-		if runtime.GOOS != "windows" {
-			connection, connectErr := core.ConnectUnixStream(socket)
-			core.LogSocketOperation(socket, "startup: connect", connectErr)
-			if connectErr == nil {
-				_ = connection.Close()
-				return fmt.Errorf("a worker is already running at %s", socket)
-			}
+		connection, connectErr := core.ConnectLocalStream(socket)
+		core.LogSocketOperation(socket, "startup: connect", connectErr)
+		if connectErr == nil {
+			_ = connection.Close()
+			return fmt.Errorf("a worker is already running at %s", socket)
 		}
 	} else {
 		core.LogSocketOperation(socket, "startup: absent", nil)

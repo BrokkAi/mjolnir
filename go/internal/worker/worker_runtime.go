@@ -28,12 +28,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// supportsWorkerIntegrations is whether the worker serves its utility,
-// sub-agent and project-history integrations: Unix workers only.
-func supportsWorkerIntegrations() bool {
-	return runtime.GOOS != "windows"
-}
-
 // supportsToolCache is whether the worker points build tools at its shared
 // caches (toolCachePrepare) and links the build cache configuration: Unix
 // workers only, because both assume POSIX launchers and symlinks (#1293).
@@ -596,66 +590,86 @@ func workerRuntimeDecodeStrict(data []byte, v any, required ...string) error {
 	return nil
 }
 
-// workerRuntimePathComponents is Rust's `Path::components` on Unix, as
-// text: the root, then each component, with repeated separators and interior
-// `.` dropped and a leading `.` kept.
+// workerRuntimePathComponents returns components using this worker's path rules.
 func workerRuntimePathComponents(path string) []string {
-	var components []string
-	if strings.HasPrefix(path, "/") {
-		components = append(components, "/")
+	if path == "" {
+		return nil
 	}
-	for index, part := range strings.Split(path, "/") {
-		if part == "" || (part == "." && index > 0) {
-			continue
+	path = filepath.Clean(path)
+	if runtime.GOOS == "windows" {
+		path = strings.ToLower(path)
+	}
+	volume := filepath.VolumeName(path)
+	rest := strings.TrimPrefix(path, volume)
+	var components []string
+	if volume != "" {
+		components = append(components, volume)
+	}
+	if filepath.IsAbs(path) {
+		components = append(components, string(filepath.Separator))
+	}
+	for _, part := range strings.Split(rest, string(filepath.Separator)) {
+		if part != "" {
+			components = append(components, part)
 		}
-		components = append(components, part)
 	}
 	return components
 }
 
-// workerRuntimePathParent is Rust's `Path::parent`: the path without its
-// last component, absent for a root or an empty path.
+// workerRuntimePathParent returns the containing directory, absent for a root or empty path.
 func workerRuntimePathParent(path string) (string, bool) {
-	components := workerRuntimePathComponents(path)
-	if len(components) == 0 || (len(components) == 1 && components[0] == "/") {
+	if path == "" {
 		return "", false
 	}
-	components = components[:len(components)-1]
-	if len(components) > 0 && components[0] == "/" {
-		return "/" + strings.Join(components[1:], "/"), true
+	clean := filepath.Clean(path)
+	parent := filepath.Dir(clean)
+	if parent == clean {
+		return "", false
 	}
-	return strings.Join(components, "/"), true
+	if parent == "." {
+		return "", true
+	}
+	return parent, true
 }
 
-// workerRuntimeFileName is Rust's `Path::file_name`: the last component
-// when it is a name, absent for a root, `.` or `..`.
 func workerRuntimeFileName(path string) (string, bool) {
-	components := workerRuntimePathComponents(path)
-	if len(components) == 0 {
+	if path == "" {
 		return "", false
 	}
-	last := components[len(components)-1]
-	if last == "/" || last == "." || last == ".." {
+	name := filepath.Base(filepath.Clean(path))
+	if name == "." || name == ".." || name == string(filepath.Separator) {
 		return "", false
 	}
-	return last, true
+	return name, true
 }
 
-// workerRuntimeStripPrefix is Rust's `Path::strip_prefix`: path relative to
-// base when base's components lead path's, compared by component.
+// workerRuntimeStripPrefix returns the path below base, if it is contained by base.
 func workerRuntimeStripPrefix(path, base string) (string, bool) {
-	components := workerRuntimePathComponents(path)
-	prefix := workerRuntimePathComponents(base)
-	if len(prefix) > len(components) || !slices.Equal(components[:len(prefix)], prefix) {
+	if base == "" {
+		return path, true
+	}
+	if path == "" {
 		return "", false
 	}
-	return strings.Join(components[len(prefix):], "/"), true
+	rel, err := filepath.Rel(base, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	if rel == "." {
+		return "", true
+	}
+	return rel, true
 }
 
-// workerRuntimePathEqual is Rust's `Path` equality, which compares
-// components: `/a/b/` equals `/a//b`, and `a/./b` equals `a/b`.
 func workerRuntimePathEqual(a, b string) bool {
-	return slices.Equal(workerRuntimePathComponents(a), workerRuntimePathComponents(b))
+	if a == "" || b == "" {
+		return a == b
+	}
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }
 
 // preparationGate admits one harness preparation at a time and names the

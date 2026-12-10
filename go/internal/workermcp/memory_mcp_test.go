@@ -1,7 +1,5 @@
 // Port of the tests of mj-worker-mcp/src/memory_mcp.rs (`cfg(all(test, unix))`).
 
-//go:build unix
-
 package workermcp
 
 import (
@@ -9,11 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -22,26 +18,30 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// unixStreamPair is UnixStream::pair: two connected Unix stream sockets.
-func unixStreamPair(t *testing.T) (*net.UnixConn, *net.UnixConn) {
+type halfCloseConn interface {
+	net.Conn
+	CloseWrite() error
+}
+
+func unixStreamPair(t *testing.T) (net.Conn, halfCloseConn) {
 	t.Helper()
-	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	listener := listenLocal(t, filepath.Join(core.ShortTempDir(t), "pair.sock"))
+	defer listener.Close()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err == nil {
+			accepted <- conn
+		}
+	}()
+	client, err := core.ConnectLocalStream(listener.guard.Path())
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := func(fd int, name string) *net.UnixConn {
-		file := os.NewFile(uintptr(fd), name)
-		defer file.Close()
-		connection, err := net.FileConn(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return connection.(*net.UnixConn)
-	}
-	return conn(fds[0], "server"), conn(fds[1], "client")
+	return <-accepted, client.(halfCloseConn)
 }
 
-func memoryMCPSend(t *testing.T, stream *net.UnixConn, id uint64, method string) {
+func memoryMCPSend(t *testing.T, stream net.Conn, id uint64, method string) {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": map[string]any{}})
 	if err != nil {
@@ -149,10 +149,7 @@ func TestMcpRegistersHistoryToolsWithoutProjectDocumentTools(t *testing.T) {
 func forwardedQuery(t *testing.T, arguments jsonvalue.Object, name string) core.HistoryQuery {
 	t.Helper()
 	socket := filepath.Join(core.ShortTempDir(t), "history.sock")
-	listener, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := listenLocal(t, socket)
 	defer listener.Close()
 	type received struct {
 		query core.HistoryQuery
