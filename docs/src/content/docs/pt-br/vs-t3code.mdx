@@ -1,7 +1,7 @@
 ---
 title: Mjolnir comparado ao T3 Code
 description: Seis motivos concretos para trocar o T3 Code pelo Mjolnir — sincronização entre vários hosts e EC2, isolamento real em contêineres, balanceamento de carga entre várias assinaturas e subagentes, revisão de código BYOK, Prioridade e cartões de decisão que não bloqueiam e uma API REST e ACP programável por scripts.
-sourceHash: "f98b72828876"
+sourceHash: "408a8fd3ffc2"
 ---
 
 import { Image } from 'astro:assets';
@@ -17,8 +17,7 @@ importam.
 ## O que o T3 Code faz melhor que o Mjolnir
 
 **O T3 Code tem aplicativos nativos para iOS e Android e um aplicativo para desktop mais maduro.**
-O [aplicativo para desktop](/pt-br/desktop/) do Mjolnir é novo e ainda não tem
-terminal integrado, e, nos celulares, o Mjolnir é um aplicativo de navegador, não um
+O [aplicativo para desktop](/pt-br/desktop/) do Mjolnir é novo e, nos celulares, o Mjolnir é um aplicativo de navegador, não um
 aplicativo de loja. Se um aplicativo de celular distribuído por loja é a sua maior
 prioridade, o T3 Code ganha.
 
@@ -133,7 +132,7 @@ O Mjolnir trata as suas assinaturas como um único pool e aproveita cada centavo
 delas ([Uso e cota](/pt-br/usage-and-quota/)):
 
 - **Balanceamento de carga que considera a cota e sondagens motivadas por falhas:** o
-  Mjolnir acompanha as janelas de 5 h e semanais e o ritmo da taxa de consumo de
+  Mjolnir acompanha as janelas de 5 h e semanais e o ritmo da taxa de consumo em
   todas as suas contas. O novo trabalho usa a demanda recente para escolher automaticamente o melhor pool em boa situação por
   papel, em vez de um round-robin cego, trata as respostas `429`/de sobrecarga e controla rigorosamente o uso excedente de
   créditos pagos.

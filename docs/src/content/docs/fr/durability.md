@@ -1,7 +1,7 @@
 ---
 title: Durabilité et récupération
 description: Comprendre comment les journaux, les points de contrôle, l'arrêt et la reprise, la survie des workers, l'adoption des orphelins et les mises à niveau protègent une session Mjolnir.
-sourceHash: "c4179a48cf06"
+sourceHash: "02fb8beef6b7"
 ---
 
 Mjolnir sépare une session logique de la cible qui l'exécute actuellement. Le
@@ -247,7 +247,7 @@ mj recover adopt --session <session-id> --target <target-id>
 ```
 
 Si le stockage du démon a été perdu et que le worker ne conserve plus son journal
-depuis le début, l'adoption attend un moment de calme et récupère l'état opérationnel
+depuis le début, l'adoption attend un moment de repos et récupère l'état opérationnel
 actuel du worker à ce moment-là. Toute la transcription jusqu'à cette coupure de récupération
 est omise, y compris les événements sans accusé de réception encore lisibles sur le worker.
 La transcription récupérée affiche « Historique antérieur à la récupération indisponible. » L'adoption
@@ -255,7 +255,6 @@ fait avancer l'accusé de réception du worker jusqu'à la coupure, de sorte que
 ensuite être abandonnés. La conversation native de l'agent, la configuration actuelle,
 les questions en attente et le travail en file d'attente sont préservés. Les workers dont le journal remonte encore
 jusqu'à son début restaurent à la place la transcription complète.
-
 
 Les ressources plus anciennes sans métadonnées de propriété actuelles peuvent en plus nécessiter
 `--profile` et `--bundle`. L'adoption est préférable à la destruction lorsque la
@@ -271,7 +270,7 @@ le démon pour adopter les builds de worker nouvellement installés.
 
 Le démon compare chaque worker connecté avec son build capturé. Un worker
 obsolète est remplacé sur place
-uniquement à un moment calme : aucun prompt actif, aucun tour autonome du harness, aucun prompt
+uniquement à un moment de repos : aucun prompt actif, aucun tour autonome du harness, aucun prompt
 en file d'attente, aucun outil au premier plan, aucun shell de l'utilisateur, aucun terminal de l'agent, aucune commande en arrière-plan ni
 aucune barrière de point de contrôle.
 

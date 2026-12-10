@@ -426,7 +426,7 @@ What a session receives depends on the profile:
   worker records beside the secret which role, session, policy and
   `SourceIdentity` Mjolnir issued credentials for, authenticated with a key
   derived from the controller's private signing key that a session cannot
-  compute, so a record a session wrote itself counts for nothing; so after a daemon restart Mjolnir still keeps what it issued
+  compute, so a record a session wrote itself counts for nothing. After a daemon restart Mjolnir therefore still keeps what it issued
   and withdraws everything else. A session on a worker too old to withdraw is
   moved to a current worker automatically when it is idle, and withdrawn then.
   Mjolnir never falls back to the host's credentials, and the session's other
@@ -435,7 +435,7 @@ What a session receives depends on the profile:
 This applies only to sessions that receive synced credentials. A raw local
 session reads the host's AWS files directly, an EC2 session uses its instance
 role (Mjolnir requires IMDSv2 on every instance it launches; see
-[AWS EC2 machines](https://github.com/BrokkAi/mjolnir/blob/master/docs/AWS.md)),
+[AWS EC2 machines](/aws/)),
 explicit AWS keys in a profile or target environment stay as configured, and a
 Bedrock API key (`AWS_BEARER_TOKEN_BEDROCK`) is not covered. Scoped
 credentials bound what stolen credentials can do and for how long; they do not

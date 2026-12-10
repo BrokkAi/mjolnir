@@ -116,13 +116,13 @@ máquina…**, y la paleta de comandos tiene ambas opciones.
 
 **Bandeja de entrada.** La barra lateral lista todas las sesiones, en el orden **Te necesitan**,
 **No leídas**, **Trabajando**, **Tranquilas** y **Suspendidas**. También puede agruparlas por proyecto
-o por destino. Los subagentes y los revisores se colocan bajo su sesión padre y permanecen
+o por destino. Los subagentes y los revisores se colocan bajo su sesión principal y permanecen
 plegados hasta que uno de ellos te necesita. El cuadro de filtro busca en los títulos,
 los proyectos y la última línea.
 
 **Conversación.** La transcripción, las llamadas a herramientas, las preguntas y el cuadro de redacción son
-los mismos que en la interfaz web, incluidos los adjuntos, el modo de planificación, el modelo y el esfuerzo,
-los prompts en cola y la reorientación. Empieza una línea con `!` para ejecutar un comando de shell en
+los mismos que en la interfaz web, incluidos los adjuntos, el modo plan, el modelo y el esfuerzo,
+los prompts en cola y la redirección. Empieza una línea con `!` para ejecutar un comando de shell en
 el espacio de trabajo de la sesión.
 
 **Dictado.** El botón del micrófono del cuadro de redacción graba lo que dices;
@@ -141,7 +141,7 @@ el cuadro de redacción lo indica mientras espera. Consulta
   de línea. Se vuelve a cargar cuando termina un turno.
 - **Revisión**: el estado y el veredicto de la [revisión de código](/es/turn-review/) de la sesión,
   sus revisores y un botón para iniciar una.
-- **Agentes**: la sesión padre con sus subagentes y revisores.
+- **Agentes**: la sesión principal con sus subagentes y revisores.
 - **Información**: dónde se ejecuta la sesión, su rama, su base y su punto de control.
 
 <figure class="shot">
@@ -168,9 +168,9 @@ con su salida reciente en la pantalla. Una segunda ventana en la misma sesión
 muestra el mismo shell. Mjolnir no actualiza por sí solo el worker de una sesión mientras su shell
 está abierto, así que una actualización tampoco lo termina.
 
-El shell termina cuando lo terminas tú y cuando la sesión se detiene: una suspensión, un movimiento
+El shell termina cuando lo terminas tú y cuando la sesión se detiene: una suspensión, un traslado
 a otro destino o a otra cuenta, una destrucción o un reinicio del worker que solicites.
-Mientras se ejecuta un comando en el terminal, una suspensión o un movimiento lo indica y
+Mientras se ejecuta un comando en el terminal, una suspensión o un traslado lo indica y
 espera, igual que con un comando `!`; un shell que está en su prompt no los
 retiene. Un trabajo iniciado con `nohup` sobrevive al shell, como sobreviviría a una
 ventana de terminal cerrada, hasta que la sesión se detiene.

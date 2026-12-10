@@ -33,7 +33,7 @@ El shell de inicio de sesión de root de Claude puede resolver `HOME=/root` a pa
 El aprovisionamiento guarda la configuración de Git heredada en `/home/hel/.gitconfig`. El
 archivo `GIT_CONFIG_GLOBAL` global de la sesión del worker incluye esa ruta de forma absoluta,
 así que Git ve la configuración en ambos contextos de shell, sea cual sea HOME. Mjolnir
-guarda la ruta incluida con la configuración de lanzamiento del worker, de modo que se vuelve a aplicar
+guarda la ruta incluida con la configuración de inicio del worker, de modo que se vuelve a aplicar
 cuando un worker se reinicia, se reanuda o se actualiza.
 
 Los contenedores detenidos creados por versiones anteriores conservan su espacio de nombres de usuario
@@ -160,13 +160,13 @@ ningún cambio en el asistente.
 
 El valor predeterminado `pull_policy = "auto"` inicia una sesión a partir de la imagen que el host
 ya tiene, y solo descarga cuando el host no tiene ninguna copia. En lugar de descargar
-durante un lanzamiento, el daemon ejecuta `podman pull` para cada imagen remota `:latest`
+durante un inicio, el daemon ejecuta `podman pull` para cada imagen remota `:latest`
 una vez por hora y luego `podman image prune -f`, lo que mantiene al día las etiquetas móviles en caché
-y elimina las capas huérfanas. El primer lanzamiento sigue esperando si la imagen no se ha
+y elimina las capas huérfanas. El primer inicio sigue esperando si la imagen no se ha
 descargado. Las etiquetas con versión y las
 locales se quedan en caché, y una imagen fijada por digest nunca se sustituye. Establece `pull_policy`
 en `always`, `newer`, `missing` o `never` para sustituir esa deducción; `always`
-y `newer` también descargan durante el lanzamiento. La política `newer` de Podman conserva una
+y `newer` también descargan durante el inicio. La política `newer` de Podman conserva una
 imagen en caché cuando su registro no está disponible temporalmente.
 `mj doctor --smoke` además crea un contenedor desechable a partir de la imagen configurada,
 ejecuta `true` en él y lo elimina. Las comprobaciones rápidas del entorno de ejecución en sí nunca
@@ -177,7 +177,7 @@ aprovisionamiento cuando el host no tiene ninguna copia de la imagen o el destin
 ### Caché de clones de Git
 
 Para los bundles respaldados por GitHub, Mjolnir mantiene espejos de objetos bare en
-`~/.cache/mjolnir/git/mirrors` en el host de Podman. Un lanzamiento actualiza el espejo,
+`~/.cache/mjolnir/git/mirrors` en el host de Podman. Un inicio actualiza el espejo,
 crea una instantánea local específica de la sesión en `~/.cache/mjolnir/git/sessions`
 y monta solo esa instantánea, en solo lectura, en el contenedor. El clon normal
 la usa entonces como referencia de objetos de Git, lo que evita descargar repetidamente los objetos
@@ -185,20 +185,20 @@ y conserva el comportamiento de la imagen al crear la copia de trabajo. Los arch
 inmutables, así que las instantáneas locales pueden compartirlos con enlaces duros; no se requieren
 permisos de reflink del sistema de archivos ni de ZFS.
 
-Los lanzamientos concurrentes comparten una misma actualización del espejo cuando se solapan. Cada lanzamiento fija su
+Los inicios concurrentes comparten una misma actualización del espejo cuando se solapan. Cada inicio fija su
 propia instantánea local antes de liberar el bloqueo del espejo y luego compila cualquier
 bundle con historial limitado y establece los permisos de la instantánea de forma independiente. Un bundle
-lento no bloquea otros lanzamientos, y el desalojo de la caché no puede eliminar objetos
+lento no bloquea otros inicios, y el desalojo de la caché no puede eliminar objetos
 de una instantánea que ya se está preparando.
 
 La caché es oportunista. La falta de Git en el host, los problemas de autenticación o un
-fallo al preparar la caché producen un aviso de lanzamiento y se recurre al
+fallo al preparar la caché producen un aviso de inicio y se recurre al
 clon normal dentro del contenedor. Un primer fallo de caché sigue descargando el espejo
-completo; los lanzamientos posteriores solo obtienen las actualizaciones. Mjolnir elimina las instantáneas de sesión después
+completo; los inicios posteriores solo obtienen las actualizaciones. Mjolnir elimina las instantáneas de sesión después
 del contenedor al que pertenecen y poda los espejos que llevan 30 días sin usarse, y luego aplica un
 límite flexible de 20 GiB por uso menos reciente. Los directorios de la caché son privados del
 usuario de Podman, porque pueden conservar objetos de repositorios privados. Puedes
-eliminar `~/.cache/mjolnir/git/mirrors` mientras ningún lanzamiento lo esté actualizando; no elimines
+eliminar `~/.cache/mjolnir/git/mirrors` mientras ningún inicio lo esté actualizando; no elimines
 el directorio `sessions` mientras haya contenedores gestionados en ejecución.
 
 `mj doctor --json` ejecuta esas dos comprobaciones solo cuando existe un entorno de ejecución Podman

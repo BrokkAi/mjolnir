@@ -1,7 +1,7 @@
 ---
 title: Ciclo de vida das sessões
 description: Criar, enfileirar, desconectar, salvar pontos de controle, parar, retomar, importar e recuperar sessões do Mjolnir.
-sourceHash: "9b5fa07cd0c2"
+sourceHash: "0bef08746170"
 ---
 
 Uma sessão do Mjolnir é uma conversa durável mais o destino em que o harness de código dela é executado. O dashboard pode ir e vir: o worker do lado do destino é dono da fila durável de prompts e do diário de eventos, enquanto o daemon de cada usuário é dono da conexão, da orquestração do ciclo de vida e dos pontos de controle, além de uma projeção local desse estado.
@@ -575,7 +575,7 @@ da CLI do DSH e as sessões do Antigravity IDE não podem ser importados. As
 importações do Muse mantêm os IDs de sessão nativos e permitem realocar o espaço
 de trabalho. O Muse aceita uma única raiz de espaço de trabalho.
 
-A visualização Importação e o `mj import` leem o diretório home de cada perfil ativado. Uma sessão executada pelo Mjolnir grava o histórico nativo no próprio diretório home preparado, nesta máquina como em qualquer outro destino, por isso ela nunca aparece na visualização Importação, e o comando de retomada do próprio harness, como `codex resume` ou `claude --resume`, também não a lista. Encontre-a na aba **Mjolnir** ou **Arquivadas**. Consulte [Histórico de sessões nativas](/pt-br/profiles/#histórico-de-sessões-nativas).
+A visualização Importação e o `mj import` leem o diretório home de cada perfil ativado. Uma sessão executada pelo Mjolnir grava o histórico nativo no próprio diretório home preparado, nesta máquina como em qualquer outro destino, por isso ela nunca aparece na visualização Importação, e o comando de retomada do próprio harness, como `codex resume` ou `claude --resume`, também não a lista. Encontre-a na aba **Ativas**, **Suspensas** ou **Arquivadas**. Consulte [Histórico de sessões nativas](/pt-br/profiles/#histórico-de-sessões-nativas).
 
 Para scripts, selecione um UUID nativo específico ou a sessão mais recente:
 
@@ -743,7 +743,7 @@ sempre.
 
 ### Usar a mesma versão do `sessionwiki`
 
-O Mjolnir inclui o SessionWiki como biblioteca e grava no seu índice normal do
+O Mjolnir traz o próprio port do SessionWiki e grava no seu índice normal do
 SessionWiki. A ferramenta de linha de comando `sessionwiki` que você instala
 precisa ser da mesma versão.
 O SessionWiki reconstrói o cache de pesquisa quando a versão do esquema do
@@ -759,8 +759,8 @@ upgrade do comando. Quando um SessionWiki mais recente gravou o índice, o
 Mjolnir o deixa como está, e a pesquisa continua fechada até que você faça
 upgrade do Mjolnir.
 
-Este build inclui o crate `brokk-sessionwiki`, versão 0.34.30. Instale a
-ferramenta correspondente com:
+O port deste build segue o crate `brokk-sessionwiki`, versão 0.34.30. Instale
+a ferramenta correspondente com:
 
 ```sh
 cargo install --locked brokk-sessionwiki@0.34.30

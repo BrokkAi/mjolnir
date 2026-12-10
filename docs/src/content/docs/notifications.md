@@ -31,7 +31,7 @@ title = true
 
 `mode = "terminal"` is the default and uses the terminal bell. It works through SSH and terminal multiplexers that pass the bell through. `mode = "system"` uses the local operating system's notification helper: `osascript` on macOS, `notify-send` on Linux, or a PowerShell toast on Windows. `mode = "off"` disables these terminal-client alerts. `bell` controls the bell independently, including whether it accompanies a system notification. `delay_seconds` is the number of seconds a session must remain in need of attention before an alert is emitted; the default delay filters out requests the agent answers itself. `title` independently controls the terminal window title's waiting and unread counts, including when `mode` is off.
 
-These alerts belong to the attached terminal client. They do not change the [Priority](#priority-in-the-terminal-and-web-ui), daemon attention, or browser push subscriptions.
+These alerts belong to the attached terminal client. They do not change [Priority](#priority-in-the-terminal-and-web-ui), daemon attention, or browser push subscriptions.
 
 ## Going AFK
 
@@ -47,7 +47,7 @@ Web Push sends a browser or device notification when a session needs attention, 
 
 Web Push requires a secure browser context, the browser Notifications and Push APIs, and an active service worker. Use HTTPS; plain HTTP on loopback may be considered secure by the browser only on that same device, so it will not make a remote phone connection secure. A Tailscale HTTPS certificate or an explicitly configured TLS certificate provides HTTPS for remote devices. On iOS, open the site in Safari, use **Add to Home Screen**, and enable notifications from the installed Web App.
 
-A push notification opens the matching session in the Web UI. If the Priority is already open, the click focuses it and navigates within the app so an unsent draft is preserved.
+A push notification opens the matching session in the Web UI. If the Web UI is already open, the click focuses it and navigates within the app so an unsent draft is preserved.
 
 ## Suppression, privacy, and troubleshooting
 

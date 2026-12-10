@@ -1,7 +1,7 @@
 ---
 title: Relecture de code
 description: Configurer les relecteurs et faire relire le travail commité avant le push.
-sourceHash: "24ec97a5f60c"
+sourceHash: "37148dfb2846"
 ---
 
 Mjolnir fait relire le travail commité avant le push dès que des relecteurs sont configurés. Un relecteur s'exécute comme une session enfant masquée et utilise le modèle et l'effort choisis pour son emplacement de relecteur. Ouvrez **Relecteurs** sur la bordure inférieure du prompt pour lire sa conversation.
@@ -32,7 +32,7 @@ brief_writer = { enabled = true, model = "gpt-6.1-sol", effort = "high" }
 
 Lorsque le rédacteur est activé, une session de rédaction masquée lit la modification et le reste du dépôt, puis rend une courte liste de relations entre le code modifié et son environnement : qui l'appelle, quoi d'autre lit ou écrit le même état, et quels autres chemins l'atteignent. Chaque élément porte des ancres `file:line`. Le prompt de chaque relecteur inclut ensuite la liste sous « Relations computed from the repository », présentée comme des relations et non comme des constats. `model` est obligatoire tant que le rédacteur est activé, et il est résolu vers un profil activé comme un modèle de relecteur.
 
-Le rédacteur ne bloque jamais une relecture. S'il ne peut pas démarrer, s'il se termine sans rien rendre, ou s'il est annulé avec la relecture, les relecteurs démarrent sans note et le demandeur voit un avis qui le signale. L'utilisation du rédacteur est imputée à la session demandeuse comme celle d'un relecteur, et la session est fermée lorsque le rédacteur a terminé. Le choix `--reviewer` propre à une session ne change pas le rédacteur.
+Le rédacteur ne bloque jamais une relecture. S'il ne peut pas démarrer, s'il se termine sans rendre son compte rendu, ou s'il est annulé avec la relecture, les relecteurs démarrent sans note et le demandeur voit un avis qui le signale. L'utilisation du rédacteur est imputée à la session demandeuse comme celle d'un relecteur, et la session est fermée lorsque le rédacteur a terminé. Le choix `--reviewer` propre à une session ne change pas le rédacteur.
 
 Le rédacteur est désactivé par défaut, car son effet dépend de la base de code. Sur les propres bogues de Mjolnir dont la cause se trouve hors du code modifié, un rédacteur GPT-6.1 Sol/high a fait passer le taux de détection de relecteurs GPT-6.1 Terra/high d'environ 20 % à environ 56 %. Sur une autre grande base de code Rust, il a fait baisser ce taux, de 17,6 % à 7,8 %, car ses notes manquaient généralement la relation qui comptait. Sur les modifications ordinaires de cette base, il n'a pas réduit les constats confirmés par les relecteurs. Une note rédigée par Terra apportait une part bien moindre de ce gain qu'une note rédigée par Sol : utilisez donc un modèle de la classe Sol pour le rédacteur. Une note Sol/high coûte environ 0,20 $ aux tarifs de l'API et ajoute le temps d'exécution du rédacteur avant le démarrage des relecteurs. Les mesures se trouvent dans les notes d'évaluation de la relecture du dépôt.
 
@@ -44,7 +44,7 @@ La relecture exige une copie de travail Git commitée. Les modifications suivies
 
 ## Point d'étape au cycle 3
 
-Après trois cycles consécutifs de relecture avant push avec constats sur la racine d'arbre de travail d'une session de premier niveau, reviewhost arme atomiquement l'état de relecture, renvoie STOP et crée une carte de décision **Point d'étape de relecture · Cycle 3** qui ne peut être ni fermée ni retirée. Elle comprend une synthèse et les options **Continuer**, **Repenser la conception** et **Faire un push d'un sous-ensemble propre**. L'agent gèle les modifications de cette racine, enrichit la carte avec `append_decision_context` et poursuit le travail indépendant sur d'autres racines ou tâches. Votre réponse déverrouille atomiquement exactement cette racine et ce cycle, et transmet la réponse par la boîte aux lettres durable. Les sous-agents dotés de `handback` font le point avec leur parent ; les autres sous-agents passent par le point d'étape avec réponse de l'utilisateur.
+Après trois cycles consécutifs de relecture avant push avec constats sur une racine d'arbre de travail, reviewhost met en pause les relectures suivantes de cette racine. L'agent gèle les modifications, examine les constats récurrents et propose une carte de décision de point d'étape de relecture avec des options concrètes, leurs compromis, des éléments probants et une recommandation. Il peut poursuivre le travail indépendant pendant que vous décidez. Votre réponse déverrouille cette racine et ce cycle, et parvient à l'agent par la boîte aux lettres durable. Si les options changent, l'agent peut retirer la carte et en proposer une autre ; le verrou reste en pause. Les sessions de premier niveau se déverrouillent par la carte de point d'étape. Les sous-agents dotés de `handback` font le point avec leur parent ; les autres sous-agents attendent une réponse directe de l'utilisateur.
 
 ## Demander une relecture
 

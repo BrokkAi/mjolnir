@@ -1,7 +1,7 @@
 ---
 title: Référence de l'API HTTP
 description: Piloter des sessions Mjolnir depuis un autre programme avec les routes /api/v1 documentées, l'authentification par jeton bearer et les sous-commandes mj qui s'appuient sur elles.
-sourceHash: "a1c18876723d"
+sourceHash: "df25fca49d10"
 ---
 
 Le démon de Mjolnir sert une API HTTP documentée à côté de la visionneuse web.
@@ -777,7 +777,7 @@ peut pas dépasser 3600. Les deux formes répondent à des questions différente
   sur ce prompt : l'attente se poursuit tant que le worker s'apprête à renvoyer
   la même requête (une nouvelle tentative par le serveur, qui répond pour le
   tour lorsqu'elle se termine), tant que Jev lit encore la réponse, et tant
-  qu'un sous-agent enfant doit encore rendre son rapport. Elle n'attend rien de
+  qu'un sous-agent enfant doit encore rendre son compte rendu. Elle n'attend rien de
   ce qui démarre un nouveau travail : un tour que l'agent démarre de lui-même,
   un travail en arrière-plan, une poursuite attendue, un prompt ultérieur ou un objectif. Pour savoir quand le tour de votre prompt s'est terminé, passez son
   `turn_id`, ou utilisez `mj prompt`.
@@ -969,7 +969,7 @@ l'environnement. Une fois cette copie vérifiée, elle arrête les sous-agents
 Mjolnir actifs de la session, sans copie de récupération qui leur soit propre,
 et suspend la session seule. Une suspension qui échoue avant ce stade laisse
 les sous-agents en cours d'exécution. Un sous-agent qui n'a pas rendu
-son rapport perd le travail qu'il n'a pas rapporté. La réponse indique combien
+son compte rendu perd le travail qu'il n'y a pas consigné. La réponse indique combien
 de sous-agents la suspension arrête et avertit au sujet de ceux-là :
 
 ```json
@@ -981,7 +981,7 @@ de sous-agents la suspension arrête et avertit au sujet de ceux-là :
 }
 ```
 
-`warning` est omis lorsque chaque sous-agent arrêté avait rendu son rapport.
+`warning` est omis lorsque chaque sous-agent arrêté avait rendu son compte rendu.
 Le champ `acknowledge_active_subagents` qu'envoient les clients plus anciens
 est accepté et ignoré. Pour un clone indépendant dont la publication n'est pas
 vérifiée, fournissez `{"acknowledge_unpublished_work": true}` après avoir
@@ -1041,8 +1041,8 @@ nomme le rôle, son libellé, son id de commande, l'id de la session enfant du
 relecteur, le profil, le modèle et l'effort du relecteur, le verdict du rôle,
 et le tour du relecteur avec son utilisation de jetons. `handback` transporte
 le texte à partir duquel le résultat du rôle a été établi : il n'est donc
-présent que lorsque ce relecteur a rendu son rapport et que la relecture a
-utilisé ce rapport ; un rôle en échec, en attente ou annulé n'en a pas. La
+présent que lorsque ce relecteur a rendu son compte rendu et que la relecture a
+utilisé ce compte rendu ; un rôle en échec, en attente ou annulé n'en a pas. La
 session enfant peut ne plus exister ; le tour est lu depuis la comptabilité
 conservée.
 
@@ -1351,13 +1351,14 @@ que le tableau de bord et la visionneuse ne listent pas. Le `mj new` de la CLI
 nomme toujours son espace de travail. `GET /api/v1/workspaces` et
 `POST /api/v1/workspaces` sont les routes permettant de choisir délibérément.
 
-`close` est accepté pendant le provisionnement ou pendant qu'une autre
-opération du cycle de vie est en cours. Il annule le travail annulable, empêche
-le prompt initial, attend que l'ancienne opération libère la propriété, puis
-effectue le nettoyage. Les fermetures répétées rejoignent la même opération.
+La suspension (`POST /api/v1/sessions/{session_id}/suspend`) est acceptée pendant
+le provisionnement ou pendant qu'une autre opération du cycle de vie est en
+cours. Elle annule le travail annulable, empêche le prompt initial, attend que
+l'ancienne opération libère la propriété, puis effectue le nettoyage. Les
+suspensions répétées rejoignent la même opération.
 Le `wait` d'une session en cours de suspension renvoie `stopped`, y compris
 lorsqu'une initialisation antérieure a échoué. Les erreurs de nettoyage restent
-visibles dans l'état de la session. Une fermeture dont le redémarrage du worker
+visibles dans l'état de la session. Une suspension dont le redémarrage du worker
 échoue laisse la session en `error`, avec l'échec enregistré dans son état.
 Réessayez la suspension après avoir résolu l'erreur. N'utilisez `mj destroy`
 que si vous avez l'intention d'abandonner l'environnement et la copie de
@@ -1678,7 +1679,7 @@ demande en attente avant de construire la réponse. Ces demandes explicites
 émettent `input_required`, et leur résolution émet `input_resolved` dans le
 flux d'événements. Une question de l'assistant écrite uniquement dans le texte
 de la discussion n'est pas une élicitation ACP. Lorsque Jev identifie avec
-assurance une telle question pendant un tour silencieux, un événement
+assurance une telle question pendant un tour au repos, un événement
 `input_required` sans `request` précède `turn_ended` ; répondez par un nouveau
 prompt plutôt que par le point de terminaison de réponse aux élicitations.
 

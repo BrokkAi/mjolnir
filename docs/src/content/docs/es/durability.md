@@ -1,7 +1,7 @@
 ---
 title: Durabilidad y recuperación
 description: Conocer cómo los diarios, los puntos de control, la detención y la reanudación, la supervivencia de los workers, la adopción de huérfanos y las actualizaciones protegen una sesión de Mjolnir.
-sourceHash: "c4179a48cf06"
+sourceHash: "02fb8beef6b7"
 ---
 
 Mjolnir separa una sesión lógica del destino que la ejecuta en ese momento. El
@@ -35,7 +35,7 @@ hashes.
 
 El controlador materializa los eventos del diario en su base de datos local de sesiones y
 confirma una frontera verificada. Los workers actuales pueden entonces descartar el
-historial del diario hasta esa confirmación. Los recibos de reintento de Mover y las
+historial del diario hasta esa confirmación. Los recibos de reintento de traslado y las
 pruebas de uso de la sesión nativa tienen su propia retención duradera y no requieren
 conservar todo el diario. Los workers más antiguos mantienen su política de retención
 condicionada a los puntos de control hasta que se actualizan.
@@ -117,7 +117,7 @@ Las sesiones en ejecución no reciben copias de recuperación automáticas, y el
 explícito de punto de control se ha eliminado. Para guardar un punto de recuperación, suspende la
 sesión y reanúdala cuando quieras continuar.
 
-Mover, el reinicio del agente y la exportación de una sesión activa como bundle siguen usando sus
+El traslado, el reinicio del agente y la exportación de una sesión activa como bundle siguen usando sus
 rutas de punto de control existentes. Si el disco de un destino se pierde de forma permanente, el trabajo realizado desde
 el último punto de control guardado se pierde con él; los reinicios del daemon y los fallos del worker
 siguen recuperándose a partir del diario duradero del worker mientras el disco sobreviva.
@@ -170,7 +170,7 @@ daemon espera a que el destino esté listo y verificado antes de admitir en orde
 comandos conservados. Un prompt activo interrumpido nunca se vuelve a reproducir.
 
 El tamaño de los recursos se hereda del origen salvo que quien hace la llamada lo borre
-explícitamente; los directorios adjuntos permanecen fijados al espacio de trabajo. Un Mover cancelado o
+explícitamente; los directorios adjuntos permanecen fijados al espacio de trabajo. Un traslado cancelado o
 fallido que conserva un punto de control se muestra con Reintentar el traslado y Reanudar con la
 configuración anterior. Si la admisión en la cola ya había comenzado, la recuperación conserva el mismo
 destino duradero y la misma elección de cola, y se niega a volver a reproducir en una retransmisión
@@ -196,7 +196,7 @@ necesita otro perfil compatible antes de que pueda funcionar el traspaso entre h
 
 La conversación visible y el estado declarado del repositorio sobreviven a un cambio de harness;
 el estado privado del harness no se traduce al historial nativo de otro harness.
-Mover restaura el harness desde el punto de control en lugar de transferir procesos
+El traslado restaura el harness desde el punto de control en lugar de transferir procesos
 activos, conserve o no el entorno.
 
 **Destruir la sesión…** elimina de forma permanente el registro de la sesión, el entorno y el
@@ -258,7 +258,6 @@ hace avanzar la confirmación del worker hasta el corte, de modo que esos evento
 descartar después. Se conservan la conversación nativa del agente, la configuración actual,
 las preguntas pendientes y el trabajo en cola. Los workers cuyo diario todavía
 llega hasta su principio restauran en su lugar la transcripción completa.
-
 
 Los recursos más antiguos sin metadatos de propiedad actuales pueden requerir además
 `--profile` y `--bundle`. La adopción es preferible a la destrucción cuando el

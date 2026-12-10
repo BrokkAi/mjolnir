@@ -1,7 +1,7 @@
 ---
 title: Interfaz web
 description: Controlar las sesiones duraderas de Mjolnir desde un navegador de escritorio o un teléfono.
-sourceHash: "842e21cacdb9"
+sourceHash: "eb7dea75f0ab"
 ---
 
 import { Image } from 'astro:assets';
@@ -91,7 +91,7 @@ aplicación web instalada.
     <a class="shot__zoom" href={newSessionShot.src} aria-label="Abrir a tamaño completo la captura de pantalla de Nueva sesión en el móvil">
       <Image src={newSessionShot} alt="Formulario Nueva sesión de Mjolnir en el móvil con un destino listo, el ajuste de CPU y memoria del contenedor, los controles de montajes adjuntos y un bundle de proyecto guardado" />
     </a>
-    <figcaption>Nueva sesión empieza por la elección del destino, los recursos, el proyecto y el perfil antes de la revisión y el lanzamiento.</figcaption>
+    <figcaption>Nueva sesión empieza por la elección del destino, los recursos, el proyecto y el perfil antes de la revisión y el inicio.</figcaption>
   </figure>
 </div>
 
@@ -164,36 +164,36 @@ El panel de navegación y Configuración ofrecen los temas **Sistema**, **Oscuro
 La elección se guarda en este navegador. **Cerrar sesión** elimina la
 sesión autenticada de este navegador; no detiene el daemon ni sus sesiones.
 
-## Confirmación de Mover
+## Confirmación del traslado
 
-Mover es un flujo autenticado en dos pasos. Primero, la interfaz web pide al daemon una
+El traslado es un flujo autenticado en dos pasos. Primero, la interfaz web pide al daemon una
 preparación de solo lectura que resuelve el perfil, el destino, la compatibilidad, el estado
 activo y los comandos en cola. Solo la confirmación envía la preparación con su huella
-y la aceptación de la interrupción. Un movimiento no se puede implementar
+y la aceptación de la interrupción. Un traslado no se puede implementar
 combinando Suspender y Reanudar, y un destino obsoleto se rechaza antes de interrumpir
 el origen.
 
-La confirmación explica qué se va a reconstruir. Un movimiento que conserva el mismo
+La confirmación explica qué se va a reconstruir. Un traslado que conserva el mismo
 destino, los directorios adjuntos y la asignación de recursos sustituye solo el
-harness y el perfil, y conserva el entorno y el espacio de trabajo; un movimiento que
+harness y el perfil, y conserva el entorno y el espacio de trabajo; un traslado que
 cambia el destino reconstruye un entorno nuevo a partir del punto de control. Advierte
 antes de interrumpir un turno activo, lista los prompts en cola y los cambios de
 configuración, y de forma predeterminada descarta esa cola. Seleccionar **Ejecutar el trabajo en cola**
 admite los comandos originales solo cuando el destino está listo. El daemon
-sigue con el movimiento aunque se cierre una pestaña del navegador; la fila de la sesión indica su fase
+sigue con el traslado aunque se cierre una pestaña del navegador; la fila de la sesión indica su fase
 actual y las indicaciones de recuperación al volver a conectarse.
 
 El tamaño de los recursos se hereda y los directorios adjuntos siguen vinculados al
 espacio de trabajo. La confirmación tiene una casilla explícita **Borrar el tamaño de recursos heredado**
-para volver a los valores predeterminados del destino. Si un movimiento falla o se cancela
-después de conservar su punto de control, el tablero ofrece **Reintentar el movimiento** con el
+para volver a los valores predeterminados del destino. Si un traslado falla o se cancela
+después de conservar su punto de control, el tablero ofrece **Reintentar el traslado** con el
 destino registrado y **Reanudar con la configuración anterior** con el perfil y el destino
 de origen. La admisión parcial de la cola queda fijada a su destino original
 y a la opción de cola elegida, de modo que un reintento no pueda reproducir prompts ya aceptados en un destino
 nuevo.
 
 El botón Atrás del navegador vuelve de una conversación a su espacio de trabajo. Una
-pérdida temporal de la red no traslada al navegador la propiedad de la sesión: el
+pérdida temporal de la red no mueve al navegador la propiedad de la sesión: el
 daemon y el destino siguen trabajando, y la interfaz web se vuelve a conectar a su estado
 actual.
 

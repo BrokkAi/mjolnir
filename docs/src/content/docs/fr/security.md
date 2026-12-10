@@ -1,7 +1,7 @@
 ---
 title: Limites de sécurité
 description: Comprendre les politiques d'exécution, les identifiants et données copiés, les clones Git réseau, les répertoires attachés et l'authentification de la visionneuse web.
-sourceHash: "dc5785868e0e"
+sourceHash: "01a3219b1c7c"
 ---
 
 Mjolnir donne aux agents de code la capacité d'exécuter des commandes. Son
@@ -22,7 +22,7 @@ défaut envoie ce qui suit.
 
 | Fonctionnalité | Ce qui est envoyé | Où cela va | Comment la désactiver |
 | --- | --- | --- | --- |
-| Classifieur Jev (GLiDE de Fastino) | Le verdict de fin de tour envoie la conversation récente entre l'utilisateur et l'assistant ainsi que des faits sur l'activité en cours ; la vérification de remise (handback) envoie les éléments de preuve de la remise ; la vérification des questions répétées en mode absent envoie la question actuelle et les questions précédemment refusées ; le localisateur de questions envoie le dernier message de l'utilisateur et les réponses candidates de l'assistant. | Le proxy hébergé `https://mj-jev-proxy.eng-admin-a63.workers.dev`, un proxy exploité par Brokk qui transmet les requêtes au classifieur GLiDE de Fastino. | `[jev] enabled = false`, ou **Paramètres → Confidentialité → Jev (service hébergé)**. |
+| Classifieur Jev (GLiDE de Fastino) | Le verdict de fin de tour envoie la conversation récente entre l'utilisateur et l'assistant ainsi que des faits sur l'activité en cours ; la vérification du compte rendu envoie les éléments de preuve du compte rendu ; la vérification des questions répétées en mode absent envoie la question actuelle et les questions précédemment refusées ; le localisateur de questions envoie le dernier message de l'utilisateur et les réponses candidates de l'assistant. | Le proxy hébergé `https://mj-jev-proxy.eng-admin-a63.workers.dev`, un proxy exploité par Brokk qui transmet les requêtes au classifieur GLiDE de Fastino. | `[jev] enabled = false`, ou **Paramètres → Confidentialité → Jev (service hébergé)**. |
 | Vérification des mises à jour | Le canal de la version installée est interrogé pour connaître la dernière version publiée. Aucun contenu de session n'est envoyé. | GitHub Releases, le registre npm ou le tap Homebrew sur GitHub. | Définissez `MJOLNIR_NO_UPDATE_CHECK`. |
 
 Un seul interrupteur arrête toutes les requêtes Jev : définissez
@@ -33,7 +33,7 @@ de bord ni depuis les sessions démarrées ensuite. Les workers lisent
 l'interrupteur à leur démarrage : une session qui était déjà en cours
 d'exécution continue donc d'envoyer le texte des tours jusqu'à ce que vous la
 repreniez ou la redémarriez. Ce à quoi vous renoncez : un tour ne se termine que
-lorsque le harness le termine, de sorte qu'un tour qui devient silencieux
+lorsque le harness le termine, de sorte qu'un tour qui passe au repos
 pendant que l'agent vous attend reste **Au travail** jusqu'à ce que le harness
 signale la fin du tour ; la récupération de quota ne s'exécute pas. Consultez
 [Configuration](/fr/configuration/#service-jev-hébergé-jev).
@@ -487,7 +487,7 @@ conteneur et SSH. Ce que reçoit une session dépend du profil :
   worker enregistre à côté du secret le rôle, la session, la politique et la
   `SourceIdentity` pour lesquels Mjolnir a émis des identifiants, authentifiés
   par une clé dérivée de la clé de signature privée du contrôleur qu'une session
-  ne peut pas calculer, de sorte qu'un enregistrement écrit par une session elle-même ne compte pas ; ainsi, après un redémarrage du démon, Mjolnir conserve toujours ce qu'il a émis
+  ne peut pas calculer, de sorte qu'un enregistrement écrit par une session elle-même ne compte pas. Après un redémarrage du démon, Mjolnir conserve donc toujours ce qu'il a émis
   et retire tout le reste. Une session sur un worker trop ancien pour effectuer
   ce retrait est déplacée automatiquement vers un worker actuel lorsqu'elle est
   inactive, et ses identifiants sont alors retirés.
@@ -498,7 +498,7 @@ Cela ne s'applique qu'aux sessions qui reçoivent des identifiants synchronisés
 Une session locale sans isolation lit directement les fichiers AWS de l'hôte,
 une session EC2 utilise le rôle de son instance (Mjolnir exige IMDSv2 sur chaque
 instance qu'il lance ; consultez
-[Machines AWS EC2](https://github.com/BrokkAi/mjolnir/blob/master/docs/AWS.md)),
+[Machines AWS EC2](/fr/aws/)),
 les clés AWS explicites dans l'environnement d'un profil ou d'une cible restent
 telles que configurées, et une clé d'API Bedrock (`AWS_BEARER_TOKEN_BEDROCK`)
 n'est pas couverte. Les identifiants restreints limitent ce que des identifiants

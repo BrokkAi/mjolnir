@@ -1,14 +1,14 @@
 ---
 title: Priorité et cartes de décision
 description: Trier les cartes de décision et les notifications dans Priorité, avec Web Push et la prise en charge de l'absence.
-sourceHash: "5344cb290eeb"
+sourceHash: "01f06d609a98"
 ---
 
 Mjolnir réunit les décisions et les sessions qui demandent votre attention dans **Priorité**, dans le tableau de bord du terminal et dans l'[interface web](/fr/web-viewer/). **Activité** est un flux chronologique défilant, du plus récent au plus ancien, de cartes de décision, de notifications, de formulaires, de mises à jour importantes et d'échecs, tous entièrement dépliés ; à égalité, les cartes de décision passent avant les notifications. **Décisions** affiche les cartes de décision ouvertes, entièrement dépliées et regroupées par session, avec des flèches Précédent et Suivant pour passer de l'une à l'autre. Les questions en prose sans rapport restent visibles à côté des cartes ouvertes.
 
 ## Cartes de décision
 
-Les agents de premier niveau utilisent `propose_decision` pour présenter un titre immuable et d'une à neuf options assorties de leurs conséquences, une recommandation affirmée, du Markdown structuré et des tableaux comparatifs, ainsi que des questions de contexte préchargées avec leurs réponses et leurs sources. `append_decision_context` ajoute des éléments ou des questions-réponses sans modifier les options ; `withdraw_decision` retire une carte. Les sous-agents gérés et les orchestrateurs ne reçoivent pas ces outils : ils font le point avec leur agent principal.
+Les agents de premier niveau utilisent `propose_decision` pour présenter un titre immuable et d'une à neuf options assorties de leurs conséquences, une recommandation affirmée, du Markdown structuré et des tableaux comparatifs, ainsi que des questions de contexte préchargées avec leurs réponses et leurs sources. `append_decision_context` ajoute des éléments ou des questions-réponses sans modifier les options ; `withdraw_decision` retire une carte. Pour un point d'étape de relecture en pause, l'agent propose une carte dont les options sont adaptées aux constats ; la retirer laisse la relecture en pause jusqu'à ce qu'une carte de remplacement reçoive une réponse. Les sous-agents gérés et les orchestrateurs ne reçoivent pas ces outils : ils font le point avec leur agent principal.
 
 Choisissez une option, envoyez une réponse rapide en ligne ou fermez une carte qui le permet. La réponse entre dans la boîte aux lettres durable de la session comme une saisie utilisateur de confiance : elle atteint un agent en cours d'exécution à sa prochaine limite d'outil lorsque des hooks sont configurés, ou réveille immédiatement une session inactive. Les agents peuvent poursuivre un travail indépendant pendant que vous décidez. Les cartes de décision fonctionnent indépendamment du classifieur de tours GLiDE.
 
@@ -48,7 +48,7 @@ Web Push envoie une notification au navigateur ou à l'appareil lorsqu'une sessi
 
 Web Push exige un contexte de navigation sécurisé, les API Notifications et Push du navigateur, et un service worker actif. Utilisez HTTPS ; le navigateur peut considérer comme sécurisé le HTTP simple sur l'interface de bouclage uniquement sur ce même appareil, ce qui ne rend donc pas sécurisée la connexion d'un téléphone distant. Un certificat HTTPS Tailscale ou un certificat TLS configuré explicitement fournit HTTPS aux appareils distants. Sous iOS, ouvrez le site dans Safari, utilisez **Sur l'écran d'accueil** et activez les notifications depuis l'application web installée.
 
-Une notification push ouvre la session correspondante dans l'interface web. Si Priorité est déjà ouverte, le clic lui donne le focus et navigue à l'intérieur de l'application, ce qui préserve un brouillon non envoyé.
+Une notification push ouvre la session correspondante dans l'interface web. Si l'interface web est déjà ouverte, le clic lui donne le focus et navigue à l'intérieur de l'application, ce qui préserve un brouillon non envoyé.
 
 ## Suppression, confidentialité et dépannage
 

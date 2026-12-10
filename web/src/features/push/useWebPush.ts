@@ -7,6 +7,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { dispatchAction, getPushStatus } from '../../api/client';
+import { t, tf } from '../../l10n';
 
 interface MjPushState {
   enabled: boolean;
@@ -52,7 +53,7 @@ function loadMjPush(): Promise<MjPushApi> {
   if (scriptRequest) return scriptRequest;
   const request = new Promise<MjPushApi>((resolve, reject) => {
     if (typeof document === 'undefined') {
-      reject(new Error('Notifications are unavailable in this browser.'));
+      reject(new Error(t('Notifications are unavailable in this browser.')));
       return;
     }
     const script = document.createElement('script');
@@ -61,9 +62,9 @@ function loadMjPush(): Promise<MjPushApi> {
     script.onload = () => {
       const api = currentMjPush();
       if (api) resolve(api);
-      else reject(new Error('Notification support did not initialize. Reload and try again.'));
+      else reject(new Error(t('Notification support did not initialize. Reload and try again.')));
     };
-    script.onerror = () => reject(new Error('Could not load notification support. Reload and try again.'));
+    script.onerror = () => reject(new Error(t('Could not load notification support. Reload and try again.')));
     document.head.append(script);
   }).catch(error => {
     scriptRequest = null;
@@ -95,7 +96,7 @@ function messageOf(error: unknown): string {
 async function activeRegistration(): Promise<ServiceWorkerRegistration> {
   const registration = await navigator.serviceWorker.getRegistration();
   if (!registration?.active) {
-    throw new Error('The app is still preparing notifications. Reload and try again.');
+    throw new Error(t('The app is still preparing notifications. Reload and try again.'));
   }
   return registration;
 }
@@ -145,8 +146,10 @@ export function useWebPush(): WebPushController {
   const [subscribed, setSubscribed] = useState(false);
   const [bannerDismissed, setBannerDismissed] = useState(readBannerDismissed);
   const [permission, setPermission] = useState<PermissionState>(() => permissionState());
-  const [statusText, setStatusText] = useState(
-    supported ? 'Checking notifications…' : 'Notifications need a supported browser and HTTPS. On iOS, add Mjolnir to the Home Screen.',
+  const [statusText, setStatusText] = useState(() =>
+    supported
+      ? t('Checking notifications…')
+      : t('Notifications need a supported browser and HTTPS. On iOS, add Mjolnir to the Home Screen.'),
   );
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(true);
@@ -162,9 +165,7 @@ export function useWebPush(): WebPushController {
     if (!pushSupported()) {
       setLoading(false);
       setPermission(permissionState());
-      setStatusText(
-        'Notifications need a supported browser and HTTPS. On iOS, add Mjolnir to the Home Screen.',
-      );
+      setStatusText(t('Notifications need a supported browser and HTTPS. On iOS, add Mjolnir to the Home Screen.'));
       return;
     }
     setPermission(permissionState());
@@ -184,17 +185,17 @@ export function useWebPush(): WebPushController {
       setSubscribed(status?.subscribed === true);
       setPermission(permissionState());
       setError(status?.error ?? null);
-      if (status?.error) setStatusText(`Notification delivery: ${status.error}`);
-      else if (status?.subscribed) setStatusText('Enabled on this device');
+      if (status?.error) setStatusText(tf('Notification delivery: %s', status.error));
+      else if (status?.subscribed) setStatusText(t('Enabled on this device'));
       else if (permissionState() === 'denied') {
-        setStatusText('Notifications are blocked in this browser’s site settings.');
+        setStatusText(t('Notifications are blocked in this browser’s site settings.'));
       } else {
-        setStatusText(`Not enabled (permission: ${permissionState()})`);
+        setStatusText(tf('Not enabled (permission: %s)', permissionState()));
       }
     } catch (failure) {
       if (mounted.current) {
         setError(messageOf(failure));
-        setStatusText('Notifications are unavailable on this device.');
+        setStatusText(t('Notifications are unavailable on this device.'));
       }
     } finally {
       if (mounted.current) setLoading(false);
@@ -216,7 +217,7 @@ export function useWebPush(): WebPushController {
       setPermission(permissionResult);
       if (permissionResult !== 'granted') {
         throw new Error(
-          'Notification permission was not granted. Allow it in this browser’s site settings to enable notifications.',
+          t('Notification permission was not granted. Allow it in this browser’s site settings to enable notifications.'),
         );
       }
       const api = await loadMjPush();
@@ -253,9 +254,9 @@ export function useWebPush(): WebPushController {
     try {
       const registration = await activeRegistration();
       const subscription = await registration.pushManager.getSubscription();
-      if (!subscription) throw new Error('Enable notifications first.');
+      if (!subscription) throw new Error(t('Enable notifications first.'));
       await dispatchAction({ action: 'push-test', endpoint: subscription.endpoint });
-      if (mounted.current) setStatusText('Test notification requested.');
+      if (mounted.current) setStatusText(t('Test notification requested.'));
     } catch (failure) {
       if (mounted.current) setError(messageOf(failure));
     } finally {

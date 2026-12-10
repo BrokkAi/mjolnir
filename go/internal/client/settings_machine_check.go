@@ -9,7 +9,6 @@
 package client
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -145,24 +144,29 @@ func (a MachineAnswer) Text() string {
 // name. runtimes are the runtimes the draft now has on it, and added whether
 // this answer added them.
 func DescribeMachineAnswer(name string, finding wiretypes.MachineFinding, runtimes []string, added bool) MachineAnswer {
+	return settingsHere().DescribeMachineAnswer(name, finding, runtimes, added)
+}
+
+// DescribeMachineAnswer is DescribeMachineAnswer in s's language.
+func (s SettingsText) DescribeMachineAnswer(name string, finding wiretypes.MachineFinding, runtimes []string, added bool) MachineAnswer {
 	switch finding := finding.(type) {
 	case wiretypes.MachineFindingUnreachable:
-		return MachineAnswer{Headline: UnreachableMachineSentence(name, finding), Warning: true}
+		return MachineAnswer{Headline: s.UnreachableMachineSentence(name, finding), Warning: true}
 	case wiretypes.MachineFindingAnswered:
 		var answer MachineAnswer
 		list := strings.Join(runtimes, ", ")
 		switch {
 		case list == "":
-			answer = MachineAnswer{Headline: fmt.Sprintf("%s answered, but nothing on it can run a session.", name), Warning: true}
+			answer = MachineAnswer{Headline: s.loc.F("%s answered, but nothing on it can run a session.", name), Warning: true}
 		case added:
-			answer.Headline = fmt.Sprintf("%s answered. Added its runtimes: %s. Save to use them.", name, list)
+			answer.Headline = s.loc.F("%s answered. Added its runtimes: %s. Save to use them.", name, list)
 		default:
-			answer.Headline = fmt.Sprintf("%s answered. Its runtimes: %s.", name, list)
+			answer.Headline = s.loc.F("%s answered. Its runtimes: %s.", name, list)
 		}
-		answer.Details = rejectedRuntimeDetails(finding.Rejected, list != "")
+		answer.Details = s.rejectedRuntimeDetails(finding.Rejected, list != "")
 		return answer
 	default:
-		return MachineAnswer{Headline: fmt.Sprintf("Asking %s what it can run…", name)}
+		return MachineAnswer{Headline: s.loc.F("Asking %s what it can run…", name)}
 	}
 }
 
@@ -173,7 +177,7 @@ func DescribeMachineAnswer(name string, finding wiretypes.MachineFinding, runtim
 // its platform cannot run at all, such as Apple container on Linux: that is
 // no fault, and a full preflight failure would bury the line that says what
 // was found. Detect runtimes keeps every reason.
-func rejectedRuntimeDetails(rejected []wiretypes.RejectedRuntime, runsSomething bool) []string {
+func (s SettingsText) rejectedRuntimeDetails(rejected []wiretypes.RejectedRuntime, runsSomething bool) []string {
 	if runsSomething {
 		var labels []string
 		for _, runtime := range rejected {
@@ -184,7 +188,7 @@ func rejectedRuntimeDetails(rejected []wiretypes.RejectedRuntime, runsSomething 
 		if len(labels) == 0 {
 			return nil
 		}
-		return []string{fmt.Sprintf("Not available there: %s. Detect runtimes on the Runtimes page says why.", strings.Join(labels, ", "))}
+		return []string{s.loc.F("Not available there: %s. Detect runtimes on the Runtimes page says why.", strings.Join(labels, ", "))}
 	}
 	var lines []string
 	for _, runtime := range rejected {
@@ -195,7 +199,7 @@ func rejectedRuntimeDetails(rejected []wiretypes.RejectedRuntime, runsSomething 
 		// A detail that names its runtime needs no label before it.
 		detail := strings.TrimSpace(runtime.Detail)
 		if !strings.HasPrefix(detail, runtime.Label) {
-			detail = fmt.Sprintf("%s: %s", runtime.Label, detail)
+			detail = s.loc.F("%s: %s", runtime.Label, detail)
 		}
 		lines = append(lines, settingsSentence(detail, remediation))
 	}
@@ -205,19 +209,30 @@ func rejectedRuntimeDetails(rejected []wiretypes.RejectedRuntime, runsSomething 
 // UnreachableMachineSentence is why a machine called name did not answer
 // and what to do about it.
 func UnreachableMachineSentence(name string, finding wiretypes.MachineFindingUnreachable) string {
-	failure := "SSH to " + name + " failed"
+	return settingsHere().UnreachableMachineSentence(name, finding)
+}
+
+// UnreachableMachineSentence is UnreachableMachineSentence in s's language.
+// What the machine reported is quoted as it came.
+func (s SettingsText) UnreachableMachineSentence(name string, finding wiretypes.MachineFindingUnreachable) string {
+	failure := s.loc.F("SSH to %s failed", name)
 	if finding.AnsweredNothing {
-		failure = name + " did not answer"
+		failure = s.loc.F("%s did not answer", name)
 	}
-	return settingsSentence(fmt.Sprintf("%s. %s", failure, strings.TrimSpace(finding.Detail)), finding.Remediation)
+	return settingsSentence(failure+". "+strings.TrimSpace(finding.Detail), finding.Remediation)
 }
 
 // MachineLabel is how Settings names a machine to the person: for an SSH
 // machine the destination ssh is given, which is what they typed.
 func MachineLabel(id string, machine core.Machine) string {
+	return settingsHere().MachineLabel(id, machine)
+}
+
+// MachineLabel is MachineLabel in s's language.
+func (s SettingsText) MachineLabel(id string, machine core.Machine) string {
 	switch machine := machine.(type) {
 	case core.MachineLocal:
-		return "the local machine"
+		return s.loc.T("the local machine")
 	case core.MachineSsh:
 		if machine.SSH.User != nil {
 			return *machine.SSH.User + "@" + machine.SSH.Host

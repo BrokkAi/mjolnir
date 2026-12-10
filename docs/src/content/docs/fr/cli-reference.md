@@ -1,7 +1,7 @@
 ---
 title: Référence de la CLI
 description: Commandes mj publiques pour le tableau de bord, la configuration, le diagnostic, la connexion, l'import, les points de contrôle, le contrôle du démon et la récupération.
-sourceHash: "5abad645894a"
+sourceHash: "43d1ee3e725d"
 ---
 
 Exécuter `mj` sans sous-commande démarre si nécessaire le démon propre à l'utilisateur et ouvre le tableau de bord du terminal. S'il n'existe aucun espace de travail, `mj` en crée un qui porte le nom du répertoire courant et le laisse prêt pour une nouvelle session explicite. Sinon, il ouvre l'espace de travail demandé ou le dernier espace de travail ouvert. L'interface du terminal a besoin d'au moins 60 colonnes, et de 80 pour que la barre latérale Sessions se place à côté de la conversation.
@@ -789,7 +789,7 @@ de contrôle. `mj suspend` signale l'acceptation ; enchaînez avec
 `mj wait --session <id>` pour observer la fin de l'opération ou un échec
 signalé. Les sous-agents Mjolnir actifs d'une session sont arrêtés sans copie
 de récupération propre, et seule la session est suspendue. Lorsque certains
-d'entre eux n'ont pas rendu leur rapport, `mj suspend` affiche un
+d'entre eux n'ont pas rendu leur compte rendu, `mj suspend` affiche un
 avertissement sur la sortie d'erreur standard, comme
 `warning: 2 sub-agents have not handed back; suspending stops them`. Avec
 `--json`, la réponse transporte `stopped_subagents`,
@@ -948,4 +948,4 @@ La plupart des comportements relèvent de la [configuration](/fr/configuration/)
 
 Définir `MJ_WORKER_URL` nécessite `MJ_WORKER_SHA256` ; un worker téléchargé non vérifié n'est pas accepté. Une empreinte définie sans URL est ignorée.
 
-Exécutez `mj <command> --help` pour l'orthographe de Clap correspondant à la version installée et le résumé des options. Poursuivez avec le [dépannage](/fr/troubleshooting/) pour les journaux, le diagnostic des cibles et les échecs de commande courants.
+Exécutez `mj <command> --help` pour l'orthographe exacte de la version installée et le résumé des options. Poursuivez avec le [dépannage](/fr/troubleshooting/) pour les journaux, le diagnostic des cibles et les échecs de commande courants.
