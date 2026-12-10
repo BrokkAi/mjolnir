@@ -1562,12 +1562,12 @@ func LoadGithubSessionToolBatch(sessionID string) (GithubToolScanBatch, bool, er
 		return GithubToolScanBatch{}, false, err
 	}
 	var unsettled *int64
-	if err := tx.QueryRow("SELECT MIN(update_ordinal) FROM materialized_transcript_items WHERE session_id=?1 AND item_kind='tool' AND settled=0 AND (?2 IS NULL OR position>?2)",
-		sessionID, after).Scan(&unsettled); err != nil {
+	if err := tx.QueryRow("SELECT MIN(update_ordinal) FROM materialized_transcript_items WHERE session_id=?1 AND update_ordinal>?2 AND item_kind='tool' AND settled=0 AND (?3 IS NULL OR position>?3)",
+		sessionID, scanned, after).Scan(&unsettled); err != nil {
 		return GithubToolScanBatch{}, false, err
 	}
-	rows, err := valuesQueryMap(tx, "SELECT stable_id,position,update_ordinal,created_at_ms,last_changed_at_ms,body_json,detail_offset,detail_len FROM materialized_transcript_items WHERE session_id=?1 AND item_kind='tool' AND settled=1 AND update_ordinal>?2 AND (?3 IS NULL OR position>?3) ORDER BY update_ordinal,position,stable_id",
-		[]any{sessionID, scanned, after}, scanGithubToolRow)
+	rows, err := valuesQueryMap(tx, "SELECT stable_id,position,update_ordinal,created_at_ms,last_changed_at_ms,body_json,detail_offset,detail_len FROM materialized_transcript_items WHERE session_id=?1 AND item_kind='tool' AND settled=1 AND update_ordinal>?2 AND (?3 IS NULL OR position>?3) AND (?4 IS NULL OR update_ordinal<?4) ORDER BY update_ordinal,position,stable_id",
+		[]any{sessionID, scanned, after, unsettled}, scanGithubToolRow)
 	if err != nil {
 		return GithubToolScanBatch{}, false, err
 	}

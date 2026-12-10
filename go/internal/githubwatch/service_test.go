@@ -1292,6 +1292,61 @@ func TestUnsettledToolIsRetriedAfterItSettles(t *testing.T) {
 	assertEqual(t, len(githubSubscriptions(t, 10)), 1)
 }
 
+func TestToolBatchStopsAtUnscannedUnsettledTool(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	session := saveTestSession(t, "tool-barrier")
+	var items []*core.TranscriptItem
+	for _, entry := range []struct {
+		ordinal uint64
+		status  string
+	}{{1, "in_progress"}, {6, "completed"}, {8, "in_progress"}, {10, "completed"}} {
+		call := must(json.Marshal(map[string]any{
+			"toolCallId": fmt.Sprintf("call-%d", entry.ordinal), "title": "Run command", "kind": "execute", "status": entry.status,
+			"rawInput": map[string]any{"command": "true"},
+		}))
+		items = append(items, &core.TranscriptItem{
+			StableID: fmt.Sprintf("tool:%d", entry.ordinal), Position: entry.ordinal,
+			CreatedAtMs: 1000, LastChangedAtMs: 1000,
+			Body: core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(call), TerminalOutputs: []core.TerminalOutputRecord{}, TerminalRefs: []string{}},
+		})
+	}
+	projection := &core.MaterializedSession{
+		SessionID: session.ID, AppliedEventOrdinal: 10, AppliedEventDigest: strings.Repeat("1", 64),
+		Execution: core.MaterializedExecutionStateIdle{}, Transcript: items,
+		QueuedPrompts: []core.MaterializedQueuedPrompt{}, PendingElicitations: []core.ElicitationRequest{},
+	}
+	mustNil(t, store.SaveMaterializedSession(projection))
+	mustNil(t, store.AdvanceGithubToolCursor(session.ID, 5, 0))
+	batch, ok, err := store.LoadGithubSessionToolBatch(session.ID)
+	mustNil(t, err)
+	assertTrue(t, ok, "expected settled tool before the barrier")
+	assertEqual(t, len(batch.Tools), 1)
+	assertEqual(t, batch.Tools[0].UpdateOrdinal, int64(6))
+	assertEqual(t, batch.NextCursorOrdinal, int64(6))
+	mustNil(t, store.AdvanceGithubToolCursor(session.ID, batch.NextCursorOrdinal, batch.ClearOrdinal))
+	batch, ok, err = store.LoadGithubSessionToolBatch(session.ID)
+	mustNil(t, err)
+	assertTrue(t, ok, "expected progress across the gap")
+	assertEqual(t, len(batch.Tools), 0)
+	assertEqual(t, batch.NextCursorOrdinal, int64(7))
+	mustNil(t, store.AdvanceGithubToolCursor(session.ID, batch.NextCursorOrdinal, batch.ClearOrdinal))
+	_, ok, err = store.LoadGithubSessionToolBatch(session.ID)
+	mustNil(t, err)
+	assertTrue(t, !ok, "tools past the barrier must not be returned repeatedly")
+
+	call := must(json.Marshal(map[string]any{"toolCallId": "call-8", "title": "Run command", "kind": "execute", "status": "completed", "rawInput": map[string]any{"command": "true"}}))
+	items[2].Body = core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(call), TerminalOutputs: []core.TerminalOutputRecord{}, TerminalRefs: []string{}}
+	mustNil(t, store.SaveMaterializedSession(projection))
+	batch, ok, err = store.LoadGithubSessionToolBatch(session.ID)
+	mustNil(t, err)
+	assertTrue(t, ok, "settling the barrier must release both tools")
+	assertEqual(t, len(batch.Tools), 2)
+	assertEqual(t, batch.NextCursorOrdinal, int64(10))
+}
+
 // Hard-won: a worker's unsettled tool can post before its owner is notified.
 func TestUnsettledWorkerDefersOnlyPossibleEchoUntilNextPoll(t *testing.T) {
 	if !runIsolatedChild(t) {
