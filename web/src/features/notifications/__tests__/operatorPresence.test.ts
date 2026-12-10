@@ -51,6 +51,35 @@ describe('operator presence', () => {
     expect(result.current.away).toBe(true);
   });
 
+  it('sends a return pressed while going AFK is still in flight once that settles', async () => {
+    signIn({ operator_away: false, operator_away_revision: 30 });
+    const answers: (() => void)[] = [];
+    const fetchMock = mockFetch({
+      '/api/v1/actions': () => new Promise<Response>(resolve => answers.push(() => resolve(new Response(null, { status: 202 })))),
+    });
+    const { result } = renderHook(() => useOperatorAway());
+    const sent = () => fetchMock.calls.map(call => JSON.parse(String(call.init?.body)) as { away: boolean });
+
+    let going!: Promise<string | null>;
+    let back!: Promise<string | null>;
+    act(() => {
+      going = setOperatorAway(true);
+      back = setOperatorAway(false);
+    });
+    expect(result.current.away).toBe(true);
+    expect(sent().map(action => action.away)).toEqual([true]);
+    await act(async () => {
+      answers.shift()!();
+      await going;
+    });
+    await vi.waitFor(() => expect(sent().map(action => action.away)).toEqual([true, false]));
+    await act(async () => {
+      answers.shift()!();
+      expect(await back).toBeNull();
+    });
+    expect(result.current.away).toBe(false);
+  });
+
   it('shows AFK again, with the reason, when the daemon refuses the return', async () => {
     signIn({ operator_away: true, operator_away_revision: 20 });
     mockFetch({ '/api/v1/actions': () => new Response('presence store unavailable', { status: 500 }) });

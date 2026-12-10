@@ -48,22 +48,33 @@ export function shownAway(meta: Presence, request: PresenceRequest | null): bool
   return meta?.operator_away === true;
 }
 
+/** The request in flight, so a contrary one can wait for it to settle. */
+let inFlight: Promise<unknown> | null = null;
+
 /**
  * Ask the daemon to set presence. Resolves with what went wrong, or null.
- * A request already in flight, or one that would not change what is shown,
- * does nothing.
+ * A request that would not change what is shown does nothing; one that
+ * contradicts a request still in flight, such as "I'm back" pressed while
+ * going AFK, waits for that one to settle and then decides again.
  */
 export async function setOperatorAway(away: boolean): Promise<string | null> {
   const { request } = usePresenceRequest.getState();
+  if (request && !request.accepted) {
+    if (request.away === away) return null;
+    await inFlight?.catch(() => undefined);
+    return setOperatorAway(away);
+  }
   const meta = useSessionStore.getState().meta;
-  if ((request && !request.accepted) || shownAway(meta, request) === away) return null;
+  if (shownAway(meta, request) === away) return null;
   // An older daemon publishes no revision: the request then shows only
   // until the daemon answers, as before revisions existed.
   const revision = meta?.operator_away_revision;
   const sent: PresenceRequest = { away, from: revision ?? 0, accepted: false };
   usePresenceRequest.setState({ request: sent, error: null });
+  const dispatched = useSessionStore.getState().dispatchAction({ action: 'set-operator-away', away });
+  inFlight = dispatched;
   try {
-    await useSessionStore.getState().dispatchAction({ action: 'set-operator-away', away });
+    await dispatched;
     if (usePresenceRequest.getState().request === sent) {
       usePresenceRequest.setState({ request: revision === undefined ? null : { ...sent, accepted: true } });
     }
@@ -97,10 +108,21 @@ export function useOperatorAway(): OperatorAway {
   };
 }
 
+const frameActivity = new Set<() => void>();
+
+/**
+ * Trusted input in a frame whose events never reach this document, such as
+ * the desktop app's terminal. The frame checks the input is trusted.
+ */
+export function noteFrameActivity(): void {
+  for (const note of frameActivity) note();
+}
+
 /**
  * Report trusted input as operator activity, throttled, while auto-AFK is on
  * and the person is not away. Mounted once by the app's shell, so any input
- * anywhere in the app resets the daemon's inactivity timer.
+ * anywhere in the app, framed shells included, resets the daemon's
+ * inactivity timer.
  */
 export function useOperatorActivity(): void {
   const autoAfk = useSessionStore(state => (state.meta?.auto_afk_minutes ?? 0) > 0);
@@ -142,20 +164,25 @@ export function useOperatorActivity(): void {
         });
     }
 
-    const observe = (event: Event) => {
-      if (!event.isTrusted || failed) return;
+    const note = () => {
+      if (failed) return;
       dirty = true;
       schedule();
+    };
+    const observe = (event: Event) => {
+      if (event.isTrusted) note();
     };
 
     const types = ['pointerdown', 'keydown', 'paste', 'input'] as const;
     for (const type of types) {
       document.addEventListener(type, observe, { capture: true, passive: true });
     }
+    frameActivity.add(note);
     return () => {
       for (const type of types) {
         document.removeEventListener(type, observe, { capture: true });
       }
+      frameActivity.delete(note);
       if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [enabled]);
