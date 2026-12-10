@@ -171,7 +171,7 @@ func (prepared *preparedSync) stage(root string, known []core.KnownFile, reposit
 			prefix = "git/" + id
 		}
 		var capture core.GitCapture
-		if launch.IsManagedSubagent() {
+		if repository.Borrowed {
 			capture = core.GitCaptureBorrowed{}
 		} else {
 			base := filepath.Join(prepared.directory, fmt.Sprintf("capture-%d", len(git)))

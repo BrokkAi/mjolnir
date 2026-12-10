@@ -273,22 +273,38 @@ func historyChildNotIndexed(input string, pointer *childPointer) sessionLookup {
 	}
 }
 
-// historyFillEnded: sessionwiki's index resolve does not select
-// files.ended, leaving SessionRow.LastActive nil. Fill it by primary key when
-// absent so session headers and ambiguous-prefix diagnostics show real end
-// times.
-func historyFillEnded(conn store.Queryer, row *brokksessionwiki.SessionRow) error {
-	if row.LastActive == nil {
-		var ended sql.NullString
-		err := conn.QueryRow("SELECT ended FROM files WHERE path = ?1", row.Path).Scan(&ended)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			row.LastActive = nil
-		case err != nil:
-			return fmt.Errorf("read session end time: %w", err)
-		case ended.Valid:
-			row.LastActive = &ended.String
-		}
+// historyFillTimes: sessionwiki's index resolve does not select
+// files.ended, leaving SessionRow.LastActive nil. Fill it by primary key
+// when absent so session headers and ambiguous-prefix diagnostics show real
+// end times, and fill IndexedAt the same way. An index no writer of this
+// build has opened has no indexed_at column yet: IndexedAt then stays
+// unknown instead of failing the query.
+func historyFillTimes(conn store.Queryer, row *brokksessionwiki.SessionRow) error {
+	if row.LastActive != nil && row.IndexedAt != nil {
+		return nil
+	}
+	supported, err := brokksessionwiki.FilesHasIndexedAt(conn)
+	if err != nil {
+		return fmt.Errorf("read session index times: %w", err)
+	}
+	var ended, indexedAt sql.NullString
+	var scanErr error
+	if supported {
+		scanErr = conn.QueryRow("SELECT ended, indexed_at FROM files WHERE path = ?1", row.Path).Scan(&ended, &indexedAt)
+	} else {
+		scanErr = conn.QueryRow("SELECT ended FROM files WHERE path = ?1", row.Path).Scan(&ended)
+	}
+	switch {
+	case errors.Is(scanErr, sql.ErrNoRows):
+		return nil
+	case scanErr != nil:
+		return fmt.Errorf("read session index times: %w", scanErr)
+	}
+	if ended.Valid && row.LastActive == nil {
+		row.LastActive = &ended.String
+	}
+	if indexedAt.Valid && row.IndexedAt == nil {
+		row.IndexedAt = &indexedAt.String
 	}
 	return nil
 }
@@ -335,7 +351,7 @@ func historyResolveLookup(conn store.Queryer, id string, visibility *queryVisibi
 	}
 	resolved := func(index int) (sessionLookup, error) {
 		row := visible[index]
-		if err := historyFillEnded(conn, &row); err != nil {
+		if err := historyFillTimes(conn, &row); err != nil {
 			return nil, err
 		}
 		return sessionLookupResolved{row: row}, nil
@@ -373,7 +389,7 @@ func historyResolveLookup(conn store.Queryer, id string, visibility *queryVisibi
 	default:
 		candidates := make([]ambiguousSession, 0, len(visible))
 		for i := range visible {
-			if err := historyFillEnded(conn, &visible[i]); err != nil {
+			if err := historyFillTimes(conn, &visible[i]); err != nil {
 				return nil, err
 			}
 		}
@@ -646,7 +662,7 @@ func historyRunQuery(conn store.Queryer, request *core.HistoryRequest, visibilit
 			perMessage := historyBudget(historyInt(*query.MaxMessageChars))
 			page.perMessage = &perMessage
 		}
-		return historyReadPage(row, messages, &page), nil
+		return historyReadPage(visibility.ownershipSnapshot(), row, messages, &page), nil
 	case core.HistoryQuerySearchSession:
 		return historySearchSession(conn, &query, visibility)
 	}
@@ -783,9 +799,20 @@ func historyTakeMessage(message *indexedMessage, skip int, take int) (any, messa
 	return value, part
 }
 
+// historyResponseActive is the header's active flag: answered only for a
+// Mjolnir row of a session this daemon holds, where the ownership snapshot
+// knows whether it is active (see topLevelSnapshot.sessionActive). Every
+// other row omits it.
+func historyResponseActive(ownership *topLevelSnapshot, row *brokksessionwiki.SessionRow) (bool, bool) {
+	if ownership == nil || row.Tool != mjolnirTool {
+		return false, false
+	}
+	return ownership.sessionActive(row.SessionID)
+}
+
 // historySessionResponse is the page envelope: a redacted session header
 // plus the page and its cursors.
-func historySessionResponse(row *brokksessionwiki.SessionRow, totalMessages int, messages []any, next any, earlier any) any {
+func historySessionResponse(ownership *topLevelSnapshot, row *brokksessionwiki.SessionRow, totalMessages int, messages []any, next any, earlier any) any {
 	value := jsonvalue.Object{
 		{Key: "session_id", Value: row.SessionID},
 		{Key: "title", Value: brokksessionwiki.Redact(row.Title)},
@@ -800,6 +827,12 @@ func historySessionResponse(row *brokksessionwiki.SessionRow, totalMessages int,
 	if row.LastActive != nil {
 		value = append(value, jsonvalue.Member{Key: "ended", Value: *row.LastActive})
 	}
+	if row.IndexedAt != nil {
+		value = append(value, jsonvalue.Member{Key: "indexed_at", Value: *row.IndexedAt})
+	}
+	if active, known := historyResponseActive(ownership, row); known {
+		value = append(value, jsonvalue.Member{Key: "active", Value: active})
+	}
 	if messages == nil {
 		messages = []any{}
 	}
@@ -812,7 +845,7 @@ func historySessionResponse(row *brokksessionwiki.SessionRow, totalMessages int,
 }
 
 // historyReadPage is Rust's `read_page`: one page of a session's messages.
-func historyReadPage(row *brokksessionwiki.SessionRow, messages []indexedMessage, request *historyPageRequest) any {
+func historyReadPage(ownership *topLevelSnapshot, row *brokksessionwiki.SessionRow, messages []indexedMessage, request *historyPageRequest) any {
 	var matching []*indexedMessage
 	for i := range messages {
 		if historyMatchesRole(request.role, messages[i].role) {
@@ -831,7 +864,7 @@ func historyReadPage(row *brokksessionwiki.SessionRow, messages []indexedMessage
 	} else {
 		parts = historyForwardPage(matching, request, cap)
 	}
-	return historySessionResponse(row, len(messages), parts.page, parts.next, parts.earlier)
+	return historySessionResponse(ownership, row, len(messages), parts.page, parts.next, parts.earlier)
 }
 
 // historyPageParts is a page, its forward cursor and its earlier cursor

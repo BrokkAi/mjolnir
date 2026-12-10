@@ -785,3 +785,91 @@ func TestFullTextSearchesWaitForTheMigrationWithoutHoldingHistoryPermits(t *test
 		t.Errorf("%d permits taken at the end, want 0", taken)
 	}
 }
+
+// The read_session and search_history headers carry indexed_at (when the
+// row knows it) and active (only for Mjolnir sessions this daemon holds:
+// a running session has a live worker, a stopped one does not). Other
+// tools, and Mjolnir rows this daemon does not hold, omit active.
+func TestHistoryHeadersCarryIndexedAtAndActive(t *testing.T) {
+	defer SkipWhileBrokkSessionwikiUnported(t)
+	TagsTestingLock(t)
+	connection := TagsTestingIsolatedIndex(t)
+
+	runningID, stoppedID := "running-session", "stopped-session"
+	otherID, ghostID := "other-session", "ghost-session"
+	var state core.StateState
+	state.Sessions.Insert(runningID, core.SessionRecord{ID: runningID, State: core.SessionStateRunning})
+	state.Sessions.Insert(stoppedID, core.SessionRecord{ID: stoppedID, State: core.SessionStateStopped})
+	snapshot := topLevelSnapshotFromState(&state, store.NativeConversations{})
+
+	for _, row := range []struct{ id, tool string }{
+		{runningID, "mjolnir"}, {stoppedID, "mjolnir"}, {otherID, "claude-code"}, {ghostID, "mjolnir"},
+	} {
+		TagsTestingIndexRow(t, connection, row.id, row.tool)
+		historyExec(t, connection,
+			"UPDATE files SET started = '2026-12-03T01:18:16+00:00', ended = '2026-12-09T00:00:00+00:00', indexed_at = '2026-12-09T01:00:00+00:00' WHERE session_id = ?1",
+			row.id)
+		historyAddMessages(t, connection, row.id, "zebraword prompt")
+	}
+	historyExec(t, connection, "INSERT INTO msgs(msgs) VALUES ('rebuild')")
+
+	read := func(id string) any {
+		t.Helper()
+		value, err := historyQueryInWith(connection, historyReadRequest(id), &snapshot, mjimport.NewNativeScanCache())
+		if err != nil {
+			t.Fatalf("read %s: %v", id, err)
+		}
+		return testJSONOf(t, value)
+	}
+
+	page := read(runningID)
+	testJSONExpect(t, `running["ended"]`, testJSONAt(page, "ended"), `"2026-12-09T00:00:00+00:00"`)
+	testJSONExpect(t, `running["indexed_at"]`, testJSONAt(page, "indexed_at"), `"2026-12-09T01:00:00+00:00"`)
+	testJSONExpect(t, `running["active"]`, testJSONAt(page, "active"), `true`)
+
+	page = read(stoppedID)
+	testJSONExpect(t, `stopped["active"]`, testJSONAt(page, "active"), `false`)
+	testJSONExpect(t, `stopped["indexed_at"]`, testJSONAt(page, "indexed_at"), `"2026-12-09T01:00:00+00:00"`)
+
+	page = read(otherID)
+	if testJSONHas(page, "active") {
+		t.Errorf("an other-tool page carries active")
+	}
+	testJSONExpect(t, `other["indexed_at"]`, testJSONAt(page, "indexed_at"), `"2026-12-09T01:00:00+00:00"`)
+
+	page = read(ghostID)
+	if testJSONHas(page, "active") {
+		t.Errorf("a session this daemon does not hold carries active")
+	}
+
+	value, err := historyQueryInWith(connection, historyTestRequest(core.HistoryQuerySearchHistory{
+		Query: "zebraword", Limit: 20, MaxChars: 16000,
+	}), &snapshot, mjimport.NewNativeScanCache())
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	found := testJSONOf(t, value)
+	byID := map[string]any{}
+	for _, entry := range testJSONArray(t, testJSONAt(found, "sessions")) {
+		id, _ := testJSONAt(entry, "session_id").(string)
+		byID[id] = entry
+	}
+	running, ok := byID[runningID]
+	if !ok {
+		t.Fatalf("search sessions %v lack the running session", byID)
+	}
+	testJSONExpect(t, `search running["active"]`, testJSONAt(running, "active"), `true`)
+	testJSONExpect(t, `search running["indexed_at"]`, testJSONAt(running, "indexed_at"), `"2026-12-09T01:00:00+00:00"`)
+	stopped, ok := byID[stoppedID]
+	if !ok {
+		t.Fatalf("search sessions %v lack the stopped session", byID)
+	}
+	testJSONExpect(t, `search stopped["active"]`, testJSONAt(stopped, "active"), `false`)
+	other, ok := byID[otherID]
+	if !ok {
+		t.Fatalf("search sessions %v lack the other-tool session", byID)
+	}
+	if testJSONHas(other, "active") {
+		t.Errorf("an other-tool search session carries active")
+	}
+}

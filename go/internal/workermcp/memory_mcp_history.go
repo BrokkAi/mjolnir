@@ -324,7 +324,7 @@ func historyToolDefinitions() []any {
 		searchHistory,
 		tool(
 			"read_session",
-			"Read a bounded page of an indexed session transcript. The reply names the session (title, tool, project, started, ended, total_messages) and each message carries i, role, text, offset, text_chars, and next_offset when cut. "+
+			"Read a bounded page of an indexed session transcript. The reply names the session (title, tool, project, started, ended, indexed_at when known, active for Mjolnir sessions this daemon holds, total_messages) and each message carries i, role, text, offset, text_chars, and next_offset when cut. "+
 				"session_id accepts a session ID, a unique prefix, a native session UUID, or \"self\" for the calling session (a sub-agent gets its parent session ID and report_dir instead). "+
 				"Forward: start=max(0, i-2), limit=6 expands a search_history hit; follow next (start, offset) to continue inside a long message. "+
 				"Backward: tail=true reads the last page in chronological order; before=i reads the page ending before message i, and earlier.before gives the next such cursor. "+

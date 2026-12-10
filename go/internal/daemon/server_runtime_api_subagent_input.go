@@ -118,7 +118,10 @@ func parentUnsealedMoveGuidance(ctx context.Context, child string, errorArg erro
 		return errorArg
 	}
 	if unsealed {
-		return fmt.Errorf("The child is already in Error and no longer blocks parent handback once any pending finish settles. A human must run `mj resume` with its current profile and target, or `mj destroy --session %s`, instead of retrying close.", child)
+		// Keep the original error — for a close it carries the lifecycle
+		// reference — and add the guidance after it, instead of
+		// replacing the reference-bearing text outright.
+		return fmt.Errorf("%w. The child is already in Error and no longer blocks parent handback once any pending finish settles. A human must run `mj resume` with its current profile and target, or `mj destroy --session %s`, instead of retrying close", errorArg, child)
 	}
 	return errorArg
 }
