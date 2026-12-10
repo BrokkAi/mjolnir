@@ -467,7 +467,7 @@ func TestInlineFormControlsPrecedeSelectionAndHiddenFramesReleaseInput(t *testin
 		// Hard-won: 45223194f: a visible one-row answer control rejected every event without a message row.
 		active, compactAnswers := formChat("session-1", question("session-1"))
 		chats["session-1"] = active
-		compact := newRatatuiTestTerminal(120, 7)
+		compact := newRatatuiTestTerminal(120, 9)
 		compact.drawPriority(dashboard, chats)
 		area := *dashboard.notifications.formArea
 		if area.Dy() != 3 {
