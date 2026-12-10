@@ -1019,7 +1019,10 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, ids []struct
 				V1 string
 			}{entry[0], entry[1]})
 		}
-		return accounts.SubagentCandidates{}, fmt.Errorf("no %s profile is available: %s", candidateKind, formatUnavailableReasons(reasons))
+		return accounts.SubagentCandidates{}, &server.NoAvailableProfilesError{
+			Unavailable: candidates.Unavailable,
+			Message:     fmt.Sprintf("no %s profile is available: %s", candidateKind, formatUnavailableReasons(reasons)),
+		}
 	}
 	return candidates, nil
 }

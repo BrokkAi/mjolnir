@@ -1859,6 +1859,10 @@ func spawnDashboardCreateSession(
 			if create.Provider != nil {
 				provider = *create.Provider
 			}
+			var providerOfProfile *string
+			if create.ProviderOfProfile != "" {
+				providerOfProfile = &create.ProviderOfProfile
+			}
 			registered, err := blockOnResult(func(ctx context.Context) (client.RegisteredSession, error) {
 				return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (client.RegisteredSession, error) {
 					return daemonClient.StartCreateSession(ctx, client.CreateSessionRequest{
@@ -1880,6 +1884,7 @@ func spawnDashboardCreateSession(
 						InitialPrompt:         nil,
 						WorkspaceID:           create.WorkspaceID,
 						ProfileID:             create.ProfileID,
+						ProviderOfProfile:     providerOfProfile,
 						Provider:              provider,
 						BundleID:              create.BundleID,
 						ProjectDirectory:      create.ProjectDirectory,

@@ -360,9 +360,46 @@ func ResolveProviderSessionSelection(ctx context.Context, backend SubagentBacken
 		return ProviderSessionSelection{}, ApiFailureBadRequest(fmt.Sprintf(
 			"no enabled profile belongs to provider %s", provider.DisplayName()))
 	}
+	selected, err := drawSessionProfilePool(ctx, backend, matching, provider.DisplayName(), subagents, nil)
+	if refusal, ok := err.(poolRefusal); ok {
+		return ProviderSessionSelection{}, refusal.failure
+	}
+	return selected, err
+}
+
+// NoAvailableProfilesError is a candidate source's answer that every profile
+// it considered is unavailable (a refused or missing login, a failed
+// discovery). That is an answer about the pool, not a failure to decide, so
+// a session placement reads it as a pool with no offered profile.
+type NoAvailableProfilesError struct {
+	// Unavailable is each profile and why it is unavailable.
+	Unavailable [][2]string
+	Message     string
+}
+
+func (e *NoAvailableProfilesError) Error() string { return e.Message }
+
+// enabledPoolName is drawSessionProfilePool's name for every enabled profile.
+const enabledPoolName = "enabled"
+
+type poolRefusal struct{ failure *ApiFailure }
+
+func (r poolRefusal) Error() string { return r.failure.Message }
+
+// drawSessionProfilePool distinguishes an exhausted pool from backend failures.
+// poolName names the pool's profiles in refusals: a provider's display name,
+// or "enabled" for every enabled profile.
+//
+// target, when set, is the destination runtime: a profile whose harness
+// cannot launch there is ineligible.
+func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, matching map[string]struct{}, poolName string, subagents *core.SubagentPolicy, target core.TargetTemplate) (ProviderSessionSelection, error) {
 	candidates, err := backend.SessionProfileCandidates(ctx)
 	if err != nil {
-		return ProviderSessionSelection{}, ApiFailureFromError(ctx, err)
+		var none *NoAvailableProfilesError
+		if !errors.As(err, &none) {
+			return ProviderSessionSelection{}, ApiFailureFromError(ctx, err)
+		}
+		candidates = accounts.SubagentCandidates{Unavailable: none.Unavailable}
 	}
 	offered, unavailable := candidates.Offered, candidates.Unavailable
 	now := nowEpochSeconds()
@@ -380,6 +417,12 @@ func ResolveProviderSessionSelection(ctx context.Context, backend SubagentBacken
 			continue
 		}
 		matchedAny = true
+		if target != nil {
+			if refusal, refused := core.TargetLaunchRefusal(candidate.Harness, target); refused {
+				excluded = append(excluded, fmt.Sprintf("profile %s: %s", candidate.ProfileID, strings.TrimRight(refusal, ".")))
+				continue
+			}
+		}
 		if subagents != nil && subagents.UsesMjolnir() && !candidate.Harness.SupportsDelegationTools() {
 			excluded = append(excluded, fmt.Sprintf(
 				"profile %s (%s) does not support Mjolnir sub-agent delegation",
@@ -414,12 +457,15 @@ func ResolveProviderSessionSelection(ctx context.Context, backend SubagentBacken
 		if len(reasons) > 0 {
 			detail = fmt.Sprintf(" (%s)", strings.Join(reasons, "; "))
 		}
-		return ProviderSessionSelection{}, ApiFailureConflict(fmt.Sprintf(
-			"no profile in provider %s is currently available%s", provider.DisplayName(), detail))
+		none := fmt.Sprintf("no profile in provider %s is currently available", poolName)
+		if poolName == enabledPoolName {
+			none = "no enabled profile is currently available"
+		}
+		return ProviderSessionSelection{}, poolRefusal{ApiFailureConflict(none + detail)}
 	}
 	if len(eligible) == 0 {
-		return ProviderSessionSelection{}, ApiFailureConflict(fmt.Sprintf(
-			"every %s profile is ineligible: %s", provider.DisplayName(), strings.Join(excluded, "; ")))
+		return ProviderSessionSelection{}, poolRefusal{ApiFailureConflict(fmt.Sprintf(
+			"every %s profile is ineligible: %s", poolName, strings.Join(excluded, "; ")))}
 	}
 	var unhealthy []string
 	eligible = slices.DeleteFunc(eligible, func(entry eligibleProfile) bool {
@@ -430,8 +476,8 @@ func ResolveProviderSessionSelection(ctx context.Context, backend SubagentBacken
 		return false
 	})
 	if len(eligible) == 0 {
-		return ProviderSessionSelection{}, ApiFailureConflict(fmt.Sprintf(
-			"every eligible %s profile is marked unhealthy: %s", provider.DisplayName(), strings.Join(unhealthy, "; ")))
+		return ProviderSessionSelection{}, poolRefusal{ApiFailureConflict(fmt.Sprintf(
+			"every eligible %s profile is marked unhealthy: %s", poolName, strings.Join(unhealthy, "; ")))}
 	}
 	// When Native delegation is requested on a mixed-harness provider, prefer
 	// profiles with native sub-agents; if none in the provider have them (e.g.
@@ -456,10 +502,99 @@ func ResolveProviderSessionSelection(ctx context.Context, backend SubagentBacken
 	}
 	if len(drawPool) == 0 {
 		reservation.Release()
-		return ProviderSessionSelection{}, ApiFailureConflict(fmt.Sprintf(
-			"no eligible %s profile has available quota", provider.DisplayName()))
+		return ProviderSessionSelection{}, poolRefusal{ApiFailureConflict(fmt.Sprintf(
+			"no eligible %s profile has available quota", poolName))}
 	}
 	return ProviderSessionSelection{ProfileID: drawPool[0].ProfileID, Reservation: reservation}, nil
+}
+
+// ResolveCopiedSessionPlacement resolves the source's current provider at admission.
+//
+// targetID is the destination runtime; profiles that cannot launch there are
+// left out of every draw.
+func ResolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend, config *core.Config, sourceProfile string, subagents *core.SubagentPolicy, targetID string) (ProviderSessionSelection, *string, error) {
+	target := config.Targets[targetID]
+	type pools struct {
+		provider      core.QuotaProvider
+		configured    bool
+		matching, all map[string]struct{}
+	}
+	resolved, err := core.SpawnBlockingIn(ctx, func() pools {
+		p := pools{matching: map[string]struct{}{}, all: map[string]struct{}{}}
+		if source, ok := config.Profiles[sourceProfile]; ok {
+			p.configured = true
+			p.provider = source.QuotaProvider()
+		}
+		for id, profile := range config.EnabledProfiles() {
+			p.all[id] = struct{}{}
+			if p.configured && profile.QuotaProvider() == p.provider {
+				p.matching[id] = struct{}{}
+			}
+		}
+		return p
+	}).Join(ctx)
+	if err != nil {
+		return ProviderSessionSelection{}, nil, ApiFailureFromError(ctx, fmt.Errorf("resolve copied session profiles: %w", err))
+	}
+	// A pool refuses the copied delegation only when no profile in it can
+	// start at all: Mjolnir narrows the draw to delegating harnesses and
+	// Native prefers native sub-agents, so each refusal widens the draw a
+	// step (Mjolnir, then Native, then no preference). Creation then
+	// downgrades the policy to what the drawn profile supports, with a
+	// notice.
+	attempts := []*core.SubagentPolicy{subagents}
+	if subagents != nil && subagents.UsesMjolnir() {
+		attempts = append(attempts, &core.SubagentPolicy{Mode: core.SubagentPolicyNative})
+	}
+	if subagents != nil && (subagents.UsesMjolnir() || subagents.IsNative()) {
+		attempts = append(attempts, nil)
+	}
+	draw := func(pool map[string]struct{}, name string) (ProviderSessionSelection, error) {
+		var selected ProviderSessionSelection
+		var err error
+		for _, policy := range attempts {
+			selected, err = drawSessionProfilePool(ctx, backend, pool, name, policy, target)
+			if _, refused := err.(poolRefusal); !refused {
+				break
+			}
+		}
+		return selected, err
+	}
+	// A provider whose configuration cannot be read (or is still resolving)
+	// names no pool: every unreadable profile would share its placeholder.
+	resolvable := false
+	if resolved.configured {
+		_, resolvable = resolved.provider.LaunchPreferenceKey()
+	}
+	var reason string
+	if resolvable {
+		selected, err := draw(resolved.matching, resolved.provider.DisplayName())
+		if err == nil {
+			return selected, nil, nil
+		}
+		refusal, ok := err.(poolRefusal)
+		if !ok {
+			return ProviderSessionSelection{}, nil, err
+		}
+		reason = refusal.failure.Message
+	}
+	selected, err := draw(resolved.all, enabledPoolName)
+	if err != nil {
+		if refusal, ok := err.(poolRefusal); ok {
+			return ProviderSessionSelection{}, nil, ApiFailureConflict(fmt.Sprintf("No profile can start the session now (%s). Enable a profile, log in, or wait for quota.", refusal.failure.Message))
+		}
+		return ProviderSessionSelection{}, nil, err
+	}
+	var notice string
+	switch {
+	case !resolved.configured:
+		notice = fmt.Sprintf("Profile %s is no longer configured, so this session uses profile %s.", sourceProfile, selected.ProfileID)
+	case !resolvable:
+		notice = fmt.Sprintf("The provider of profile %s could not be determined (%s), so this session uses profile %s.", sourceProfile, resolved.provider.DisplayName(), selected.ProfileID)
+	default:
+		notice = fmt.Sprintf("Profile %s's provider %s cannot start a session now (%s), so this session uses profile %s.", sourceProfile, resolved.provider.DisplayName(), reason, selected.ProfileID)
+	}
+	return selected, &notice, nil
 }
 
 type choiceKey struct {

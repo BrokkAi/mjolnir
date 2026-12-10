@@ -38,6 +38,7 @@
 package tui
 
 import (
+	"fmt"
 	"maps"
 	"reflect"
 	"runtime"
@@ -251,6 +252,9 @@ func (c CarriedLaunchSettings) Annotate(notice string) string {
 // what a copied launch changed. Any other action leaves it as it is.
 func DashboardActionAnnotateLaunchNotice(action DashboardAction, notice string) string {
 	if create, ok := action.(DashboardActionCreateSession); ok {
+		if create.ProviderOfProfile != "" {
+			notice += fmt.Sprintf(" Choosing a profile from %s's provider.", create.ProviderOfProfile)
+		}
 		return create.Carried.Annotate(notice)
 	}
 	return notice
@@ -390,6 +394,8 @@ type DashboardActionCreateSession struct {
 	// its origin.
 	WorkspaceID string
 	ProfileID   string
+	// ProviderOfProfile asks the daemon to resolve placement from this profile.
+	ProviderOfProfile string
 	// Provider is the provider placement; a nonempty ProfileID pins its
 	// selected profile.
 	Provider         *core.QuotaProvider

@@ -196,7 +196,7 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		fallback, reason string
 		remembered       *core.SubagentPolicy
 	}{
-		{"codex", "", nil, native, "native", "[subagents.straightforward]", nil}, {"dsh", "", nil, native, "native", "[subagents.straightforward]", nil}, {"kimi", "available-model", nil, native, "native", "Kimi", nil},
+		{"codex", "", nil, native, "native", "[subagents.straightforward]", nil}, {"dsh", "", nil, native, "native", "[subagents.straightforward]", nil}, {"kimi", "available-model", nil, native, "native", "Kimi", nil}, {"kimi", "available-model", &mjolnir, native, "native", "Kimi", nil},
 		{"codex", "available-model", nil, mjolnir, "", "", &mjolnir}, {"codex", "unavailable-model", nil, mjolnir, "", "", &mjolnir}, {"codex", "available-model", &none, none, "", "", &none}, {"codex-second", "available-model", nil, none, "", "", &none}, {"codex-proxy", "available-model", nil, mjolnir, "", "", &mjolnir},
 	}
 	for _, c := range cases {
@@ -210,6 +210,9 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 		control := NewLifecycleControl()
 		launch := request(c.profile, c.supplied, true)
+		if c.profile == "kimi" && c.supplied != nil {
+			launch.ProviderOfProfile = &c.profile
+		}
 		explicitEnable := c.profile == "codex" && c.supplied != nil && c.supplied.Mode == core.SubagentPolicyNone
 		if c.profile == "codex-second" || c.profile == "codex-proxy" {
 			launch.Oracle = nil
@@ -319,5 +322,168 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		t.Fatal("missing outcome")
 	} else if _, ok := outcome.(createWaitFailed); !ok {
 		t.Fatalf("outcome: %#v", outcome)
+	}
+}
+
+func TestCopiedPlacementRegistersDowngradedPoliciesAndNotices(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
+		return
+	}
+	project := t.TempDir()
+	config := core.DefaultConfig()
+	config.Profiles["antigravity"] = core.NewHarnessProfile(core.HarnessKindAntigravity, filepath.Join(core.CurrentDataLayout().Root(), "antigravity"))
+	config.Profiles["kimi"] = core.NewHarnessProfile(core.HarnessKindKimi, filepath.Join(core.CurrentDataLayout().Root(), "kimi"))
+	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("copied placement")
+	if err != nil {
+		t.Fatal(err)
+	}
+	googleKey, ok := config.Profiles["antigravity"].QuotaProvider().LaunchPreferenceKey()
+	if !ok {
+		t.Fatal("missing Google preference key")
+	}
+	remembered := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+	seed := runtimeTestSession("remembered-google-policy", workspace.ID, core.SessionStateStopped)
+	seed.HarnessKind = core.HarnessKindCodex
+	seed.Subagents = &remembered
+	if err := store.SaveNewSession(&seed, nil, &googleKey, false); err != nil {
+		t.Fatal(err)
+	}
+	before, err := store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		profile, source     string
+		requested, expected core.SubagentPolicyMode
+		notice, extraNotice string
+		// removedByEdit is a profile deleted from the saved configuration
+		// after the runtime loaded it and adopted by the profile catalog:
+		// placement follows the catalog's configuration, not the runtime's
+		// older copy.
+		removedByEdit string
+		// disabledOnDisk is a profile disabled in the saved configuration
+		// only, after the catalog adopted it: admission must refuse the
+		// profile placement drew instead of registering a disabled one.
+		disabledOnDisk, refusal string
+		// pinned is the copied policy's straightforward model override.
+		pinned string
+	}{
+		{"kimi", "kimi", core.SubagentPolicyMjolnir, core.SubagentPolicyNative, "does not support Mjolnir delegation", "", "", "", "", ""},
+		{"antigravity", "antigravity", core.SubagentPolicyNative, core.SubagentPolicyNone, "Disabled native sub-agents", "", "", "", "", ""},
+		// The fixture configures no straightforward choice, so admission's
+		// check rules Mjolnir out and the copy draws again as Native.
+		{"kimi", "missing", core.SubagentPolicyMjolnir, core.SubagentPolicyNative, "no longer configured", "does not support Mjolnir delegation", "", "", "", ""},
+		// A pinned straightforward model satisfies configuration but is not
+		// offered: admission's check still rules Mjolnir out, so the copy
+		// prefers the native-capable profile over Antigravity (None).
+		{"kimi", "missing", core.SubagentPolicyMjolnir, core.SubagentPolicyNative, "no longer configured", "does not support Mjolnir delegation", "", "", "", "gone-model"},
+		// The remaining cases edit the saved configuration.
+		{"antigravity", "kimi", core.SubagentPolicyNative, core.SubagentPolicyNone, "Profile kimi is no longer configured", "Disabled native sub-agents", "kimi", "", "", ""},
+		{"antigravity", "antigravity", core.SubagentPolicyNative, core.SubagentPolicyNone, "", "", "", "antigravity", "was disabled or removed while this session was being placed", ""},
+	} {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := parityRuntimeState(t, loaded)
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := state.cancelAndWaitLifecycles(ctx); err != nil {
+				t.Errorf("stop lifecycles: %v", err)
+			}
+		})
+		catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				model := "available-model"
+				return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, ObservedAt: time.Now().Unix()}, nil
+			}
+		})
+		catalog.SyncNow(t.Context(), &config)
+		if !state.profileCatalog.Set(catalog) {
+			t.Fatal("catalog already set")
+		}
+		backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+		backend = backend.WithProfileCatalog(catalog)
+		state.installReportBackend(&backend)
+		if tc.removedByEdit != "" {
+			edited, err := controller.ControllerLoad()
+			if err != nil {
+				t.Fatal(err)
+			}
+			delete(edited.Config.Profiles, tc.removedByEdit)
+			if err := edited.Config.Save(); err != nil {
+				t.Fatal(err)
+			}
+			catalog.Sync(&edited.Config)
+		}
+		if tc.disabledOnDisk != "" {
+			edited, err := controller.ControllerLoad()
+			if err != nil {
+				t.Fatal(err)
+			}
+			profile := edited.Config.Profiles[tc.disabledOnDisk]
+			profile.Enabled = false
+			edited.Config.Profiles[tc.disabledOnDisk] = profile
+			if err := edited.Config.Save(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		no := false
+		policy := core.SubagentPolicy{Mode: tc.requested}
+		if tc.pinned != "" {
+			policy.Straightforward = &core.SubagentChoice{Model: tc.pinned}
+		}
+		registered, err := state.startCreateSession(t.Context(), client.CreateSessionRequest{
+			ProviderOfProfile: &tc.source, Subagents: &policy, Oracle: &no, RememberLaunchChoices: true,
+			CreateManagedWorktree: &no, WorkspaceID: workspace.ID, BundleID: core.RawProjectContextID(project), ProjectDirectory: &project,
+			TargetTemplateID: "localhost", AdditionalMounts: []core.AdditionalMount{}, Title: "copied placement",
+		})
+		if tc.refusal != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.refusal) {
+				t.Fatalf("%s: registered %+v, err %v; expected a refusal with %q", tc.profile, registered.Session.ID, err, tc.refusal)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", tc.profile, err)
+		}
+		var pushed []string
+		state.notices.With(func(notices *[]surfaceNotice) {
+			for _, entry := range *notices {
+				if entry.notice.SessionID == registered.Session.ID {
+					pushed = append(pushed, entry.notice.Text)
+				}
+			}
+		})
+		if registered.Session.LastProfile != tc.profile || registered.Session.Subagents == nil || registered.Session.Subagents.Mode != tc.expected {
+			t.Fatalf("%s: profile=%s policy=%+v notices=%q", tc.profile, registered.Session.LastProfile, registered.Session.Subagents, pushed)
+		}
+		if len(pushed) != 1 || !strings.Contains(pushed[0], tc.notice) || (tc.extraNotice != "" && !strings.Contains(pushed[0], tc.extraNotice)) {
+			t.Fatalf("%s: notices = %q, expected one with %q and %q", tc.source, pushed, tc.notice, tc.extraNotice)
+		}
+		if tc.profile == "kimi" || tc.source == "antigravity" {
+			after, err := store.LoadState()
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, ok := config.Profiles[tc.profile].QuotaProvider().LaunchPreferenceKey()
+			if !ok {
+				t.Fatal("missing key")
+			}
+			old, oldOK := before.LastSubagentPolicies[key]
+			current, currentOK := after.LastSubagentPolicies[key]
+			if tc.source == "antigravity" && (!oldOK || !reflect.DeepEqual(old, remembered)) {
+				t.Fatalf("Google preference was not seeded: %+v %v", old, oldOK)
+			}
+			if oldOK != currentOK || !reflect.DeepEqual(old, current) {
+				t.Fatalf("remembered policy changed: %+v -> %+v", old, current)
+			}
+		}
 	}
 }

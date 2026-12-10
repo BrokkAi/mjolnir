@@ -51,7 +51,10 @@ type primarySelection struct {
 func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, request client.CreateSessionRequest, defaults createDefaults) (client.RegisteredSession, error) {
 	var primary *primarySelection
 	var providerReservation server.ReservationSlot
-	var delegationNotice *string
+	var placementNotices []string
+	if request.ProviderOfProfile != nil && (request.ProfileID != "" || request.Provider != nil) {
+		return client.RegisteredSession{}, errors.New("provider_of_profile cannot be combined with profile_id or provider")
+	}
 	// A reservation not committed to a session on the way out goes back, as
 	// dropping the slot does in Rust.
 	defer func() {
@@ -60,7 +63,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 			primary.selected.Reservation.Release()
 		}
 	}()
-	if request.ProfileID == "" || request.Provider != nil {
+	if request.ProfileID == "" || request.Provider != nil || request.ProviderOfProfile != nil {
 		config := withOwner(r, func(owner *runtimeStateOwner) core.Config { return owner.controller().Config })
 		apiBackend := r.quotaReportBackend()
 		if apiBackend == nil {
@@ -71,13 +74,66 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 			return client.RegisteredSession{}, err
 		}
 		defaultEmptyTitle := core.DefaultSessionTitle(request.ProjectDirectory, request.BundleID, "")
+		// A drawn placement may land on a harness without native sub-agents,
+		// where a requested Native policy can only mean None.
+		normalizeNative := func(request *client.CreateSessionRequest) {
+			if request.Subagents != nil && request.Subagents.Mode == core.SubagentPolicyNative {
+				if profile, enabled := config.EnabledProfile(request.ProfileID); enabled && !profile.Kind.HasNativeSubagents() {
+					request.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyNone}
+					placementNotices = append(placementNotices, fmt.Sprintf(
+						"Disabled native sub-agents for this session: selected profile %s (%s) does not support native sub-agents.",
+						request.ProfileID, profile.Kind.DisplayName()))
+				}
+			}
+		}
 		applyChosenProfile := func(request *client.CreateSessionRequest, profileID string) {
 			if strings.TrimSpace(request.Title) == "" || strings.HasSuffix(request.Title, " ()") || request.Title == defaultEmptyTitle {
 				request.Title = core.DefaultSessionTitle(request.ProjectDirectory, request.BundleID, profileID)
 			}
 			request.ProfileID = profileID
 		}
-		if request.Provider != nil {
+		if request.ProviderOfProfile != nil {
+			// Placement reads the configuration the profile catalog has
+			// adopted, the one candidate discovery enumerates, so the pool,
+			// the source's provider and the delegation filter agree with the
+			// offers. Admission validates the drawn profile again against
+			// the saved configuration and refuses if an edit landed between.
+			catalog, installed := r.profileCatalog.Get()
+			if !installed {
+				return client.RegisteredSession{}, errors.New("the profile catalogue is not installed")
+			}
+			current, err := catalog.Live()
+			if err != nil {
+				return client.RegisteredSession{}, err
+			}
+			config = current
+			selected, notice, err := server.ResolveCopiedSessionPlacement(ctx, backend, &config, *request.ProviderOfProfile, request.Subagents, request.TargetTemplateID)
+			// The draw keeps Mjolnir on any harness with delegation tools,
+			// but admission can still rule the copied policy out (no
+			// straightforward choice, a pinned model no longer offered).
+			// Ask admission's own check now, and if it refuses, draw again
+			// as Native so the downgrade can still prefer native
+			// sub-agents; admission then downgrades with its notice.
+			if err == nil && request.Subagents != nil && request.Subagents.UsesMjolnir() {
+				validation := profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, &config, selected.ProfileID, request.Subagents, request.TargetTemplateID)
+				if refusal, refused := core.RefusalOf(validation); refused {
+					if code, coded := refusal.Code(); coded && code == core.ChoiceUnavailableCode {
+						selected.Reservation.Release()
+						native := core.SubagentPolicy{Mode: core.SubagentPolicyNative}
+						selected, notice, err = server.ResolveCopiedSessionPlacement(ctx, backend, &config, *request.ProviderOfProfile, &native, request.TargetTemplateID)
+					}
+				}
+			}
+			if err != nil {
+				return client.RegisteredSession{}, errors.New(apiFailureMessage(err))
+			}
+			providerReservation = selected.Reservation
+			if notice != nil {
+				placementNotices = append(placementNotices, *notice)
+			}
+			applyChosenProfile(&request, selected.ProfileID)
+			normalizeNative(&request)
+		} else if request.Provider != nil {
 			// The wizard resolves a provider before editing profile-specific
 			// settings. Admission validates and reserves that exact placement
 			// against the final target and current quota without reselecting it.
@@ -96,15 +152,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 			}
 			providerReservation = selected.Reservation
 			applyChosenProfile(&request, selected.ProfileID)
-			if request.Subagents != nil && request.Subagents.Mode == core.SubagentPolicyNative {
-				if profile, enabled := config.EnabledProfile(selected.ProfileID); enabled && !profile.Kind.HasNativeSubagents() {
-					request.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyNone}
-					notice := fmt.Sprintf(
-						"Disabled native sub-agents for this session: selected profile %s (%s) does not support native sub-agents.",
-						selected.ProfileID, profile.Kind.DisplayName())
-					delegationNotice = &notice
-				}
-			}
+			normalizeNative(&request)
 		} else {
 			if !config.Subagents.PrimaryConfigured() {
 				return client.RegisteredSession{}, errors.New("Auto (Primary) requires at least one entry in [[subagents.primary]]")
@@ -123,9 +171,6 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 	}
 	sessionID := registered.Session.ID
 	providerReservation.CommitSession(&sessionID)
-	if delegationNotice != nil {
-		r.pushNotice(sessionID, *delegationNotice)
-	}
 	if primary != nil {
 		primary.selected.Reservation.CommitSession(&sessionID)
 		followup := store.StartFollowup{Model: &primary.selected.Model, Effort: primary.selected.Effort}
@@ -137,8 +182,13 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 				registered.Session.LastProfile, primary.selected.Model, errorChainText(err)))
 		}
 	}
+	// What creation changed is one notice: the dashboard shows the latest
+	// notice in one slot, so separate ones would hide all but the last.
 	if warning != nil {
-		r.pushNotice(sessionID, *warning)
+		placementNotices = append(placementNotices, *warning)
+	}
+	if len(placementNotices) > 0 {
+		r.pushNotice(sessionID, strings.Join(placementNotices, " "))
 	}
 	return registered, nil
 }
@@ -698,7 +748,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	if validation != nil {
 		refusal, refused := core.RefusalOf(validation)
 		code, coded := refusal.Code()
-		if explicitPolicy || !policy.UsesMjolnir() || !refused || !coded || code != core.ChoiceUnavailableCode {
+		if (explicitPolicy && request.ProviderOfProfile == nil) || !policy.UsesMjolnir() || !refused || !coded || code != core.ChoiceUnavailableCode {
 			return client.RegisteredSession{}, nil, nil, validation
 		}
 		policy = core.SubagentPolicyDefaultFor(kind)
@@ -707,6 +757,9 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 			mode = "native"
 		}
 		notice := fmt.Sprintf("Mjolnir delegation is unavailable. Using sub-agent mode %s for this session. %s", mode, refusal.Message())
+		if !kind.SupportsDelegationTools() {
+			notice = fmt.Sprintf("Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.", request.ProfileID, kind.DisplayName(), mode)
+		}
 		delegationNotice = &notice
 	}
 	if request.ResourceAllocation != nil {
@@ -737,7 +790,9 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	defer upgradeWork.Release()
 	var subagentPreference store.SubagentPreferenceWrite
 	switch {
-	case delegationNotice != nil || (remembered != nil && !reflect.DeepEqual(*remembered, policy)):
+	// A copied launch carries its source's policy (possibly downgraded for
+	// the drawn profile), which is nobody's choice for this provider.
+	case delegationNotice != nil || request.ProviderOfProfile != nil || (remembered != nil && !reflect.DeepEqual(*remembered, policy)):
 		subagentPreference = store.SubagentPreferenceWriteSkip
 	case explicitPolicy:
 		subagentPreference = store.SubagentPreferenceWriteReplace
@@ -748,6 +803,16 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
 			return createRegistration{}, err
+		}
+		// A copy was placed from the profile catalog's configuration; an
+		// edit saved since then that disabled or removed the drawn profile is
+		// refused here, against the configuration this registration uses.
+		if request.ProviderOfProfile != nil {
+			if _, enabled := loaded.Config.EnabledProfile(request.ProfileID); !enabled {
+				return createRegistration{}, core.RefusalPrecondition(fmt.Sprintf(
+					"Profile %s was disabled or removed while this session was being placed. Start the copy again to choose another profile.",
+					request.ProfileID))
+			}
 		}
 		pathExecutor := control.executor().WithDeadline(30 * time.Second)
 		var projectDirectory *string

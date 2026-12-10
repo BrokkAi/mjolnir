@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
@@ -415,7 +416,16 @@ func (c *HttpDaemonClient) RestartSessionWithAck(ctx context.Context, sessionID 
 }
 
 func (c *HttpDaemonClient) StartCreateSession(ctx context.Context, request CreateSessionRequest) (RegisteredSession, error) {
-	return HttpPostJSON[RegisteredSession](ctx, c, "/api/v1/sessions/create", request)
+	result, err := HttpPostJSON[RegisteredSession](ctx, c, "/api/v1/sessions/create", request)
+	var apiErr *HttpApiError
+	if request.ProviderOfProfile != nil && errors.As(err, &apiErr) && apiErr.Status == http.StatusUnprocessableEntity && strings.Contains(apiErr.Message, "unknown field `provider_of_profile`") {
+		// Deserialization rejected the request before acceptance, so retrying the
+		// older pinned-profile shape cannot create a duplicate session.
+		request.ProfileID = *request.ProviderOfProfile
+		request.ProviderOfProfile = nil
+		return HttpPostJSON[RegisteredSession](ctx, c, "/api/v1/sessions/create", request)
+	}
+	return result, err
 }
 
 func (c *HttpDaemonClient) WaitCreateSession(ctx context.Context, sessionID string) error {

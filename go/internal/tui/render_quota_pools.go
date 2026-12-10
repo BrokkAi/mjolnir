@@ -1126,17 +1126,6 @@ func totalCmp(a, b float64) int {
 	return cmp.Compare(x, y)
 }
 
-// launchProvider is the provider a launch can name for this profile: nil
-// while discovery is still reading it or after discovery failed, when only a
-// placeholder that matches no real provider is known.
-func launchProvider(id string, profile *core.HarnessProfile, providers *ProviderDiscovery) core.QuotaProvider {
-	provider, ok := providers.provider(id, profile)
-	if !ok || provider == providerUnavailable(profile) {
-		return nil
-	}
-	return provider
-}
-
 // profileProvider is the provider a profile's quota is grouped under; a
 // file-backed profile whose provider is still being read is grouped as
 // resolving.

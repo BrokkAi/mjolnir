@@ -6720,15 +6720,14 @@ func TestNewSessionLikeAChildInAManagedWorktreeIsTopLevelWithItsOwnWorktree(t *t
 	if create.CreateManagedWorktree == nil || !*create.CreateManagedWorktree {
 		t.Fatal("the copy asks for a worktree of its own")
 	}
-	if create.Subagents == nil || !wzEqual(*create.Subagents, wzPolicyNative) {
-		t.Fatalf("subagents %v, want Native", create.Subagents)
+	if create.Subagents == nil || !wzEqual(*create.Subagents, wzPolicyMjolnir) {
+		t.Fatalf("subagents %v, want Mjolnir", create.Subagents)
 	}
 	if create.Review == nil || !wzEqual(*create.Review, core.SessionReview(core.SessionReviewOff{})) {
 		t.Fatalf("review %v, want Off", create.Review)
 	}
-	// The profile the wizard itself would open on.
-	if profile, ok := dashboard.defaultOfferedProfileID(); !ok || profile != create.ProfileID {
-		t.Fatalf("profile %q, want the wizard's default %q (%t)", create.ProfileID, profile, ok)
+	if create.ProfileID != "" || create.Provider != nil || create.ProviderOfProfile != child.LastProfile {
+		t.Fatalf("copy placement: %+v", create)
 	}
 	if !create.Carried.NoGithubCredentials {
 		t.Fatal("the copy keeps no-GitHub-credentials")
@@ -6737,12 +6736,6 @@ func TestNewSessionLikeAChildInAManagedWorktreeIsTopLevelWithItsOwnWorktree(t *t
 		t.Fatal("the replaced profile is reported")
 	}
 	note := *create.Carried.Note
-	if !strings.Contains(note, "retired-profile") || !strings.Contains(note, create.ProfileID) {
-		t.Fatalf("note %q", note)
-	}
-	if !strings.Contains(note, "Sub-agents: Mjolnir is not available") || !strings.Contains(note, "so this session uses Native.") {
-		t.Fatalf("note %q", note)
-	}
 	if !strings.Contains(note, "Oracle is not available") || !strings.Contains(note, "starts without it.") {
 		t.Fatalf("note %q", note)
 	}
@@ -6758,9 +6751,8 @@ func TestNewSessionLikeAChildInAManagedWorktreeIsTopLevelWithItsOwnWorktree(t *t
 		if create.ProfileID != "" {
 			t.Fatalf("profile %q", create.ProfileID)
 		}
-		parentProfile := dashboard.config.Get().Profiles[parent.LastProfile]
-		if create.Provider == nil || !wzEqual(*create.Provider, parentProfile.QuotaProvider()) {
-			t.Fatalf("provider %v, want %v", create.Provider, parentProfile.QuotaProvider())
+		if create.Provider != nil || create.ProviderOfProfile != parent.LastProfile {
+			t.Fatalf("copy placement: %+v", create)
 		}
 		note := ""
 		if create.Carried.Note != nil {
@@ -6913,6 +6905,60 @@ func TestBorrowedSubagentMoveKeepsTargetAndSkipsTargetEdits(t *testing.T) {
 		pressBack(t, dashboard)
 		if step := resumeWizard(dashboard).step; step != WizardStepProfile {
 			t.Fatalf("step after back %v", step)
+		}
+	}
+}
+
+func TestNewSessionLikeIgnoresProviderDiscovery(t *testing.T) {
+	for _, state := range []string{"empty", "in flight", "stale", "failed", "disabled"} {
+		t.Run(state, func(t *testing.T) {
+			source := runningSession()
+			dashboard := dashboardWithSession(source)
+			profile := dashboard.config.Get().Profiles[source.LastProfile]
+			switch state {
+			case "empty":
+				dashboard.quotaProviders = ProviderDiscovery{}
+			case "in flight":
+				dashboard.quotaProviders = ProviderDiscovery{tasks: map[string]*ProviderTask{source.LastProfile: {profile: profile}}}
+			case "stale":
+				dashboard.quotaProviders = ProviderDiscovery{resolved: Providers{source.LastProfile: {Profile: profile, Provider: core.QuotaProviderOther{Value: "previous provider"}}}}
+			case "failed":
+				dashboard.quotaProviders = ProviderDiscovery{spawnFailures: []string{source.LastProfile}}
+			case "disabled":
+				profile.Enabled = false
+				dashboard.config.Mut().Profiles[source.LastProfile] = profile
+			}
+			action, err := dashboard.newSessionLikeRequest(&source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			create := action.(DashboardActionCreateSession)
+			if create.ProfileID != "" || create.Provider != nil || create.ProviderOfProfile != source.LastProfile {
+				t.Fatalf("placement: %+v", create)
+			}
+		})
+	}
+}
+
+// A source's own Oracle model keeps its Oracle toggle without a global
+// Oracle model: omitting the toggle would let registration read the model
+// override as an implicit enable.
+func TestNewSessionLikeKeepsTheOracleToggleOfAPinnedOracleModel(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		source := runningSession()
+		source.Oracle = enabled
+		source.OracleChoice = &core.SubagentChoice{Model: "oracle-model"}
+		dashboard := dashboardWithSession(source)
+		if dashboard.config.Get().Subagents.OracleConfigured() {
+			t.Fatal("fixture configures a global Oracle model")
+		}
+		action, err := dashboard.newSessionLikeRequest(&source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		create := action.(DashboardActionCreateSession)
+		if create.Oracle == nil || *create.Oracle != enabled || create.OracleChoice == nil || create.Carried.Note != nil {
+			t.Fatalf("enabled=%t: oracle=%v choice=%v note=%v", enabled, create.Oracle, create.OracleChoice, create.Carried.Note)
 		}
 	}
 }

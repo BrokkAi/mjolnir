@@ -6232,8 +6232,7 @@
     },
     "No profile is available here.": {
       "in": [
-        "internal/tui/availability.go",
-        "internal/tui/wizards_dashboard_new_session.go"
+        "internal/tui/availability.go"
       ]
     },
     "No profile is available here. %s": {
@@ -7008,11 +7007,6 @@
     "Profile": {
       "in": [
         "internal/tui/session_usage_report.go"
-      ]
-    },
-    "Profile %s is not available (%s), so this session uses %s.": {
-      "in": [
-        "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
     "Profile capability hydration failed: %s": {
@@ -8984,16 +8978,6 @@
         "internal/tui/session_usage_report.go"
       ]
     },
-    "Sub-agents: %s is not available (%s), so this session uses %s.": {
-      "in": [
-        "internal/tui/wizards_dashboard_new_session.go"
-      ]
-    },
-    "Sub-agents: %s is not available, so this session uses %s.": {
-      "in": [
-        "internal/tui/wizards_dashboard_new_session.go"
-      ]
-    },
     "Subagents": {
       "in": [
         "internal/chat/chat_active_render.go"
@@ -10956,16 +10940,6 @@
     "isolated checkout": {
       "in": [
         "internal/tui/go.go"
-      ]
-    },
-    "it is disabled or no longer configured": {
-      "in": [
-        "internal/tui/wizards_dashboard_new_session.go"
-      ]
-    },
-    "it is not available": {
-      "in": [
-        "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
     "just now": {

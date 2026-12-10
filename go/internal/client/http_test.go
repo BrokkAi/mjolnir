@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/http/httptrace"
 	"net/textproto"
 	"net/url"
@@ -1223,5 +1224,96 @@ func TestUploadFileAttachmentEncodesFilenameAndDecodesReference(t *testing.T) {
 	}
 	if uploaded != expected {
 		t.Fatalf("uploaded %+v, want %+v", uploaded, expected)
+	}
+}
+
+// The older daemon rejects the new field before it accepts the create request.
+func TestCreateSessionProviderCompatibility(t *testing.T) {
+	profile := "source"
+	for _, tc := range []struct {
+		name      string
+		field     *string
+		rejection string
+		retries   bool
+	}{
+		{"old daemon", &profile, "unknown field `provider_of_profile`, expected profile_id", true},
+		{"other rejection", &profile, "unknown field `other`", false},
+		{"field absent", nil, "unknown field `provider_of_profile`", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var bodies []map[string]json.RawMessage
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]json.RawMessage
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				bodies = append(bodies, body)
+				if len(bodies) == 1 {
+					http.Error(w, tc.rejection, http.StatusUnprocessableEntity)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"session":{}}`))
+			}))
+			defer server.Close()
+			c, err := NewHttpDaemonClient(server.URL, "secret")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.StartCreateSession(context.Background(), CreateSessionRequest{ProviderOfProfile: tc.field})
+			if tc.retries && err != nil {
+				t.Fatalf("accepted retry: %v", err)
+			}
+			if !tc.retries && err == nil {
+				t.Fatal("expected rejection")
+			}
+			want := 1
+			if tc.retries {
+				want = 2
+			}
+			if len(bodies) != want {
+				t.Fatalf("requests %d, want %d", len(bodies), want)
+			}
+			if tc.retries {
+				if _, ok := bodies[1]["provider_of_profile"]; ok {
+					t.Fatal("retry retained new field")
+				}
+				var pinned string
+				if err := json.Unmarshal(bodies[1]["profile_id"], &pinned); err != nil || pinned != profile {
+					t.Fatalf("pinned %q: %v", pinned, err)
+				}
+			}
+		})
+	}
+}
+
+func TestCreateSessionProviderJSONCompatibility(t *testing.T) {
+	profile := "source"
+	for _, field := range []*string{nil, &profile} {
+		data, err := json.Marshal(CreateSessionRequest{ProviderOfProfile: field})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded CreateSessionRequest
+		if err := json.Unmarshal(data, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(decoded.ProviderOfProfile, field) {
+			t.Fatalf("round trip: %v", decoded.ProviderOfProfile)
+		}
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(data, &object); err != nil {
+			t.Fatal(err)
+		}
+		delete(object, "provider_of_profile")
+		old, _ := json.Marshal(object)
+		if err := json.Unmarshal(old, &decoded); err != nil || decoded.ProviderOfProfile != nil {
+			t.Fatalf("old request: %v", err)
+		}
+		object["unrelated"] = json.RawMessage("true")
+		unknown, _ := json.Marshal(object)
+		if err := json.Unmarshal(unknown, &decoded); err == nil {
+			t.Fatal("unknown field accepted")
+		}
 	}
 }
