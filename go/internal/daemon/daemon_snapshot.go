@@ -568,6 +568,7 @@ func (r *RuntimeState) persistOperatorAway(ctx context.Context, away bool) ([]st
 			owner.installController(loaded)
 			return struct{}{}
 		})
+		store.Wake()
 	}
 	r.publishRevision()
 	return withOwner(r, func(owner *runtimeStateOwner) []string {
