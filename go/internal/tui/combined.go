@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 const (
@@ -387,6 +388,10 @@ func RenderCombinedWithTheme(frame *chat.Frame, dashboard *DashboardState, chats
 }
 
 func renderCombinedWithThemeAndSymbols(frame *chat.Frame, dashboard *DashboardState, chats map[string]*chat.ActiveChat, access ConversationAccess, transcriptSelected bool, selectedTheme core.UiTheme, symbols core.SymbolSet) []string {
+	// The language follows the configuration as the theme does. It is set
+	// for the process, not for this draw, because key handling between
+	// draws words notices and matches command names in it too.
+	l10n.Configure(string(dashboard.config.Get().Language))
 	if failure, ok := dashboard.quotaProviders.poll(dashboard.config.Get()); ok {
 		dashboard.notices.Set(failure)
 	}
@@ -444,6 +449,7 @@ type combinedPaneBand struct {
 }
 
 func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats map[string]*chat.ActiveChat, access ConversationAccess, transcriptSelected bool) []string {
+	dashboard.syncSharedElicitationSubmissions(chats)
 	dashboard.rebuildPaletteEntries()
 	dashboard.resetComponentGeometry()
 	dashboard.beginSurfaceFrame()
@@ -591,7 +597,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	dimensions := [3]supportPaneDimensions{
 		{pane: SupportPaneSessions, dimensions: PaneDimensions{
 			minimized: minimizedSessionRows(area.Dy(), sessionsLayout.minimizedContentHeight()) +
-				sessionActionsHeight + priorityRowHeight + combinedFlag(syncing) + 2,
+				sessionActionsHeight + dashboard.prioritySidebarRows(true) + combinedFlag(syncing) + 2,
 			full:        sessionsLayout.contentHeight(dashboard.prioritySidebarRows(false)) + 2 + combinedFlag(syncing),
 			standardCap: area.Dy() / 3,
 		}},

@@ -2785,6 +2785,8 @@ func installLiveSessionBaselineTo(path string, materialized *core.MaterializedSe
 		return false, err
 	}
 	defer tx.Rollback()
+	committed := false
+	defer trackTxMailboxTargets(tx)(&committed)
 	installed, err := installLiveSessionBaselineWith(tx, materialized, baseline, expectedGeneration)
 	if err != nil {
 		return false, err
@@ -2792,9 +2794,7 @@ func installLiveSessionBaselineTo(path string, materialized *core.MaterializedSe
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
-	if installed && len(materialized.PendingElicitations) != 0 {
-		NotifyMailboxOutboxChanged()
-	}
+	committed = true
 	return installed, nil
 }
 
@@ -2897,6 +2897,8 @@ type ProjectionPage struct {
 	inputRequiredEventFrontier uint64
 	operatorAwayEventFrontier  uint64
 	dirty                      bool
+	mailboxChanged             bool
+	reportChanged              bool
 	pending                    core.MaterializedSessionMutation
 	// pendingTranscript is keyed by stable id; Flush writes it in key order,
 	// as Rust's BTreeMap iterates.
@@ -2975,6 +2977,9 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 			sessionID, eventOrdinal, p.appliedDigest, previousEventDigest)
 	}
 
+	if len(mutation.MailboxDeliveries) > 0 || mutation.ClearMailbox {
+		p.mailboxChanged = true
+	}
 	for _, delivery := range mutation.MailboxDeliveries {
 		now := int64(0)
 		if mutation.LastActivityAtMs != nil {
@@ -3233,6 +3238,7 @@ func (p *ProjectionPage) Flush() error {
 		}
 	}
 	if p.pending.QueuedPrompts != nil {
+		p.reportChanged = true
 		if err := replaceMaterializedQueue(tx, sessionID, *p.pending.QueuedPrompts); err != nil {
 			return err
 		}
@@ -3251,6 +3257,9 @@ func (p *ProjectionPage) Flush() error {
 		if err := insertAPIEvent(tx, sessionID, pending.recordedAtMs, pending.event); err != nil {
 			return err
 		}
+	}
+	if len(p.pendingTurns) > 0 {
+		p.reportChanged = true
 	}
 	for i := range p.pendingTurns {
 		turn := &p.pendingTurns[i]
@@ -3372,6 +3381,8 @@ func applyProjectionPageWith[T any](connection *Connection, sessionID string, ex
 	// Rolling back on failure leaves the projection at the frontier the relay
 	// last saw acknowledged.
 	defer transaction.Rollback()
+	committed := false
+	defer trackTxMailboxTargets(transaction)(&committed)
 	page, err := loadProjectionPage(transaction, sessionID, expectedGeneration)
 	if err != nil {
 		return zero, err
@@ -3386,26 +3397,18 @@ func applyProjectionPageWith[T any](connection *Connection, sessionID string, ex
 	if err := commitProjectionPage(page); err != nil {
 		return zero, err
 	}
+	committed = true
+	if page.reportChanged && !page.mailboxChanged {
+		NotifyReportTargetChanged(page.sessionID)
+	}
 	return filled, nil
 }
 
 func commitProjectionPage(page *ProjectionPage) error {
-	questions := false
-	for _, pending := range page.pendingEvents {
-		switch event := pending.event.(type) {
-		case core.ApiEventDataInputRequired:
-			questions = questions || event.Request != nil
-		case core.ApiEventDataInputResolved:
-			questions = true
-		}
+	if page.mailboxChanged {
+		recordTxMailboxTarget(page.transaction, page.sessionID)
 	}
-	if err := page.transaction.Commit(); err != nil {
-		return err
-	}
-	if questions {
-		NotifyMailboxOutboxChanged()
-	}
-	return nil
+	return page.transaction.Commit()
 }
 
 func loadProjectionPage(transaction *sql.Tx, sessionID string, expectedGeneration uint64) (*ProjectionPage, error) {

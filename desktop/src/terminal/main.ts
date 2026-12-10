@@ -1,27 +1,49 @@
 // A shell in one session's working directory, drawn by xterm.js.
 //
 // This page is loaded in a frame by the desktop window, once per session whose
-// terminal was opened, with the session id in the URL fragment. The daemon
-// owns the shell: opening `POST /api/v1/viewer/sessions/{id}/terminal` starts
-// it on a pseudo-terminal at the session's target and streams its output as
-// one JSON line per chunk, and closing that response ends it. Keystrokes and
-// resizes go to `POST /api/v1/viewer/terminals/{terminal}/input`, one request
-// at a time so they arrive in the order they were typed.
+// terminal was opened, with the session id in the URL fragment. The session's
+// worker owns the shell and the tail of what it printed, so neither depends
+// on this page or on the daemon: `POST /api/v1/viewer/sessions/{id}/terminal`
+// attaches to the shell (starting one when the session has none) and streams
+// its output as one JSON line per chunk, each with the offset of its first
+// byte. When the stream is cut, because the daemon restarted or the network
+// dropped, the page attaches again and names the shell and the offset it had
+// reached, so the screen simply continues. Keystrokes and resizes go to
+// `.../terminal/{terminal}/input`, one request at a time so they arrive in the
+// order they were typed, and wait there while the page is reattaching. (The
+// window reloads when it finds a daemon that was started anew; what was typed
+// and not yet sent is lost then, and the screen is drawn again from the
+// worker's copy.)
 
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import { ApiError, rawFetch } from '@/api/client';
 import './terminal.css';
 
-/** One line of the daemon's output stream (`client.TerminalOutput`). */
-type Output = { Bytes: number[] } | { Exited: { code: number } } | { Failed: string };
+/** One line of the stream (`server.SessionTerminalFrame`). */
+interface Frame {
+  /** Where `data` begins in everything the shell has printed. */
+  offset: number;
+  /** Base64 of the output. */
+  data: string;
+  /** Output before `offset` was not kept: clear the screen first. */
+  reset?: boolean;
+  /** The shell's exit status; the last frame. */
+  exited?: number;
+  /** The shell named in the request no longer exists; the last frame. */
+  gone?: boolean;
+  /** On the first frame: how much the shell had printed when this page attached. Output before it is history. */
+  live_from?: number;
+}
 
 /** What the frame tells the window around it. `input` is trusted input, which counts as presence for auto-AFK. */
-export type TerminalFrameEvent = 'focus' | 'blur' | 'toggle' | 'input';
+export type TerminalFrameEvent = 'focus' | 'blur' | 'toggle' | 'input' | 'ended';
 
 const TERMINAL_ID_HEADER = 'x-mjolnir-terminal-id';
 /** Bytes of input per request: a paste is sent as several in-order requests, not one large body. */
 const INPUT_CHUNK = 16 * 1024;
+/** Waits between attempts to attach again, in milliseconds; the last one repeats. */
+const REATTACH_DELAYS = [250, 500, 1000, 2000, 5000];
 
 const sessionId = decodeURIComponent(location.hash.slice(1));
 const host = document.getElementById('terminal');
@@ -73,50 +95,69 @@ function tell(event: TerminalFrameEvent): void {
   window.parent.postMessage({ source: 'mj-terminal', sessionId, event }, location.origin);
 }
 
-/** The shell this frame is attached to, or why it has none. */
-type State = { kind: 'connecting' } | { kind: 'open'; id: string } | { kind: 'ended' };
-let state: State = { kind: 'ended' };
-let connection: AbortController | null = null;
+/** The shell this page shows: its id, and the offset of the first output byte the page lacks. */
+let shell: { id: string; next: number } | null = null;
+/**
+ * attached: the stream is open. attaching: it is being opened, again after a
+ * cut. ended: there is no shell to show until the person asks for one.
+ */
+let phase: 'attaching' | 'attached' | 'ended' = 'ended';
+/** The attempt in flight; aborting it is how this page lets go of the stream. */
+let attempt: AbortController | null = null;
+/** Consecutive attempts that did not attach, for the wait before the next. */
+let failures = 0;
+
+/**
+ * History being drawn. A program that ran earlier asked the terminal
+ * questions (its size, its colours, where the cursor is), and xterm answers
+ * each one it is shown. Those programs stopped waiting long ago: an answer
+ * sent now would arrive at the shell's prompt as typed text. So while history
+ * is being drawn, nothing the terminal says is sent.
+ */
+let replaying = 0;
 
 const encoder = new TextEncoder();
 let typed: number[] = [];
 let resized = false;
 let sending = false;
 
-async function post(id: string, input: unknown): Promise<boolean> {
-  const response = await rawFetch(`/api/v1/viewer/terminals/${encodeURIComponent(id)}/input`, { method: 'POST', json: input });
-  await response.arrayBuffer().catch(() => undefined);
-  // 404: the shell ended while this was on its way; the output stream says so.
-  return response.ok;
+function decode(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
 }
 
-/** Send what was typed and the newest size, in order, one request at a time. */
+/** Send what was typed and the newest size, in order, one request at a time. What cannot be sent now stays queued. */
 async function pump(): Promise<void> {
   if (sending) return;
   sending = true;
   try {
-    while (state.kind === 'open' && (resized || typed.length > 0)) {
-      const id = state.id;
-      if (resized) {
-        resized = false;
-        if (!(await post(id, { Resize: { cols: terminal.cols, rows: terminal.rows } }))) break;
-        continue;
-      }
-      const chunk = typed.slice(0, INPUT_CHUNK);
-      typed = typed.slice(chunk.length);
-      if (!(await post(id, { Bytes: chunk }))) break;
+    while (phase === 'attached' && shell && (resized || typed.length > 0)) {
+      const sizing = resized;
+      const chunk = sizing ? [] : typed.slice(0, INPUT_CHUNK);
+      const input = sizing ? { Resize: { cols: terminal.cols, rows: terminal.rows } } : { Bytes: chunk };
+      const response = await rawFetch(`/api/v1/viewer/sessions/${encodeURIComponent(sessionId)}/terminal/${encodeURIComponent(shell.id)}/input`, { method: 'POST', json: input });
+      await response.arrayBuffer().catch(() => undefined);
+      // 410: the shell ended while this was on its way; the stream says so.
+      // Anything else that is not success is the daemon or the worker being
+      // away: the input stays queued for the next attachment.
+      if (response.status === 410) typed = [];
+      if (!response.ok) break;
+      if (sizing) resized = false;
+      else typed = typed.slice(chunk.length);
     }
   } catch {
-    // A request that could not be sent means the daemon went away; the
-    // output stream ends for the same reason and reports it.
+    // The request was not sent; what was typed is still queued.
   } finally {
     sending = false;
   }
 }
 
 function ended(message: string): void {
-  state = { kind: 'ended' };
-  connection = null;
+  phase = 'ended';
+  shell = null;
+  attempt = null;
   typed = [];
   terminal.write(`\r\n${DIM}${message} Press Enter to start a new shell.${RESET}\r\n`);
 }
@@ -133,30 +174,56 @@ async function describe(response: Response): Promise<string> {
   return text.slice(0, 300) || `HTTP ${response.status}`;
 }
 
-async function connect(): Promise<void> {
-  state = { kind: 'connecting' };
+/** Try again after a cut or a daemon that did not answer. Each wait is longer than the last, up to five seconds. */
+function reattachLater(controller: AbortController): void {
+  if (failures === 1) terminal.write(`\r\n${DIM}Reconnecting to the daemon…${RESET}\r\n`);
+  const delay = REATTACH_DELAYS[Math.min(failures, REATTACH_DELAYS.length) - 1] ?? 5000;
+  window.setTimeout(() => {
+    if (attempt === controller) void attach();
+  }, delay);
+}
+
+/** Attach to the session's shell: the one this page already shows, from where it stopped, or the session's own. */
+async function attach(): Promise<void> {
+  phase = 'attaching';
   const controller = new AbortController();
-  connection = controller;
+  attempt = controller;
   fit.fit();
   let response: Response;
   try {
     response = await rawFetch(`/api/v1/viewer/sessions/${encodeURIComponent(sessionId)}/terminal`, {
       method: 'POST',
-      json: { cols: terminal.cols, rows: terminal.rows },
+      json: { cols: terminal.cols, rows: terminal.rows, ...(shell ? { terminal_id: shell.id, after: shell.next } : {}) },
       signal: controller.signal,
     });
   } catch (error) {
     if (controller.signal.aborted) return;
-    ended(error instanceof ApiError && error.status === 401 ? 'You are signed out of this daemon.' : `Could not reach the daemon: ${error instanceof Error ? error.message : String(error)}.`);
+    if (error instanceof ApiError && error.status === 401) {
+      ended('You are signed out of this daemon.');
+      return;
+    }
+    failures += 1;
+    reattachLater(controller);
     return;
   }
   const id = response.headers.get(TERMINAL_ID_HEADER);
   if (!response.ok || !id || !response.body) {
+    // 502 and 503 are the daemon or the worker being away for a moment.
+    if (response.status === 502 || response.status === 503) {
+      await response.arrayBuffer().catch(() => undefined);
+      failures += 1;
+      reattachLater(controller);
+      return;
+    }
     ended(`Could not open a terminal: ${await describe(response)}`);
     return;
   }
-  state = { kind: 'open', id };
-  // The size may have changed while the shell was starting.
+  if (shell?.id !== id) shell = { id, next: 0 };
+  const attached = shell;
+  if (failures > 0) terminal.write(`${DIM}Reconnected.${RESET}\r\n`);
+  failures = 0;
+  phase = 'attached';
+  // The size may have changed while this was attaching.
   resized = true;
   void pump();
 
@@ -164,6 +231,8 @@ async function connect(): Promise<void> {
   const decoder = new TextDecoder();
   let buffered = '';
   let outcome: string | null = null;
+  /** Where history ends for this attachment; everything is history until the first frame says. */
+  let liveFrom = Number.POSITIVE_INFINITY;
   try {
     for (;;) {
       const { done, value } = await reader.read();
@@ -173,29 +242,68 @@ async function connect(): Promise<void> {
         const line = buffered.slice(0, end);
         buffered = buffered.slice(end + 1);
         if (!line) continue;
-        const output = JSON.parse(line) as Output;
-        if ('Bytes' in output) terminal.write(Uint8Array.from(output.Bytes));
-        else if ('Exited' in output) outcome = `The shell exited${output.Exited.code ? ` with status ${output.Exited.code}` : ''}.`;
-        else outcome = `The terminal failed: ${output.Failed}.`;
+        const frame = JSON.parse(line) as Frame;
+        if (frame.live_from !== undefined) liveFrom = frame.live_from;
+        if (frame.reset) terminal.reset();
+        const bytes = decode(frame.data ?? '');
+        if (bytes.length > 0) {
+          if (frame.offset < liveFrom) {
+            replaying += 1;
+            terminal.write(bytes, () => {
+              replaying -= 1;
+            });
+          } else {
+            terminal.write(bytes);
+          }
+        }
+        attached.next = frame.offset + bytes.length;
+        if (frame.exited !== undefined) outcome = `The shell exited${frame.exited ? ` with status ${frame.exited}` : ''}.`;
+        else if (frame.gone) outcome = 'That shell has ended.';
       }
     }
   } catch {
     // The stream was cut: the daemon stopped or restarted, or the network did.
   }
   if (controller.signal.aborted) return;
-  ended(outcome ?? 'The connection to the daemon was lost, which ended this shell.');
+  if (outcome !== null) {
+    ended(outcome);
+    return;
+  }
+  // Cut without an ending: the shell is still there. Attach again.
+  phase = 'attaching';
+  failures += 1;
+  reattachLater(controller);
+}
+
+/** End the shell for good, then tell the window, which removes this frame. */
+async function end(): Promise<void> {
+  const ending = shell;
+  attempt?.abort();
+  attempt = null;
+  phase = 'ended';
+  shell = null;
+  if (ending) {
+    try {
+      const response = await rawFetch(`/api/v1/viewer/sessions/${encodeURIComponent(sessionId)}/terminal/${encodeURIComponent(ending.id)}`, { method: 'DELETE' });
+      await response.arrayBuffer().catch(() => undefined);
+    } catch {
+      // The daemon is away; the shell goes when the session's worker stops.
+    }
+  }
+  tell('ended');
 }
 
 terminal.onData(data => {
-  if (state.kind === 'ended') {
-    if (data === '\r') void connect();
+  if (replaying > 0) return;
+  if (phase === 'ended') {
+    if (data === '\r') void attach();
     return;
   }
   for (const byte of encoder.encode(data)) typed.push(byte);
   void pump();
 });
 terminal.onBinary(data => {
-  if (state.kind === 'ended') return;
+  if (phase === 'ended' || replaying > 0) return;
   for (let index = 0; index < data.length; index += 1) typed.push(data.charCodeAt(index) & 0xff);
   void pump();
 });
@@ -214,12 +322,16 @@ terminal.attachCustomKeyEventHandler(event => {
   // Ctrl+C and Ctrl+V are the shell's; copy and paste take Shift, as in other
   // terminals. macOS uses Command, which the browser handles itself.
   if (!isMac && event.ctrlKey && event.shiftKey && !event.altKey) {
+    // The browser has actions of its own on these keys (Ctrl+Shift+V pastes
+    // as plain text, which xterm would then paste a second time).
     if (event.code === 'KeyC') {
+      event.preventDefault();
       const selection = terminal.getSelection();
       if (selection) void navigator.clipboard.writeText(selection);
       return false;
     }
     if (event.code === 'KeyV') {
+      event.preventDefault();
       void navigator.clipboard.readText().then(text => terminal.paste(text));
       return false;
     }
@@ -242,7 +354,9 @@ terminal.textarea?.addEventListener('blur', () => tell('blur'));
 window.addEventListener('message', event => {
   if (event.origin !== location.origin) return;
   const data = event.data as { source?: unknown; command?: unknown } | null;
-  if (data?.source === 'mj-desktop' && data.command === 'focus') terminal.focus();
+  if (data?.source !== 'mj-desktop') return;
+  if (data.command === 'focus') terminal.focus();
+  else if (data.command === 'end') void end();
 });
 
 // Follow the window's theme: a chosen one sets `data-theme` on its root, and
@@ -253,6 +367,7 @@ const retheme = () => {
 new MutationObserver(retheme).observe(window.parent.document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', retheme);
 
-window.addEventListener('pagehide', () => connection?.abort());
-void connect();
+// Leaving the page only detaches: the shell stays with its session.
+window.addEventListener('pagehide', () => attempt?.abort());
+void attach();
 terminal.focus();

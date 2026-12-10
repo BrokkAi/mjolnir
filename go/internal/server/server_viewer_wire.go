@@ -28,7 +28,7 @@ var internedFields = [5]string{
 }
 
 // metadataFields are the snapshot members that are not sessions.
-var metadataFields = [23]string{
+var metadataFields = [24]string{
 	"profile_capabilities",
 	"last_subagent_policies",
 	"last_oracle_choices",
@@ -37,6 +37,7 @@ var metadataFields = [23]string{
 	"operator_away",
 	"operator_away_revision",
 	"auto_afk_minutes",
+	"language",
 	"subagents_configured",
 	"revision",
 	"generated_at",
@@ -131,6 +132,7 @@ type snapshotMetadata struct {
 	OperatorAway            bool                              `json:"operator_away"`
 	OperatorAwayRevision    uint64                            `json:"operator_away_revision"`
 	AutoAfkMinutes          uint32                            `json:"auto_afk_minutes"`
+	Language                core.LanguageChoice               `json:"language"`
 	ProfileCapabilities     *core.ProfileCapabilitiesSnapshot `json:"profile_capabilities"`
 	LastSubagentPolicies    map[string]core.SubagentPolicy    `json:"last_subagent_policies"`
 	LastOracleChoices       map[string]bool                   `json:"last_oracle_choices"`
@@ -209,6 +211,7 @@ func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64) (jsonvalue.Objec
 		OperatorAway:            snapshot.OperatorAway,
 		OperatorAwayRevision:    snapshot.OperatorAwayRevision,
 		AutoAfkMinutes:          snapshot.AutoAfkMinutes,
+		Language:                snapshot.Language,
 		ProfileCapabilities:     snapshot.ProfileCapabilities.Get(),
 		LastSubagentPolicies:    snapshot.LastSubagentPolicies,
 		LastOracleChoices:       snapshot.LastOracleChoices,

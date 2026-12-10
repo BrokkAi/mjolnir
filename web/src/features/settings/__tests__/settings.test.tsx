@@ -249,6 +249,7 @@ describe('SettingsView', () => {
       original: initialDraft,
       draft,
       page: [],
+      language: 'en',
     });
     await waitFor(() => expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument());
     expect(fetchMock.calls.some(call => call.url.includes('/api/v1/settings/save'))).toBe(true);
@@ -347,7 +348,7 @@ describe('SettingsView', () => {
 
     expect(await screen.findByText('Machine kind')).toBeInTheDocument();
     expect(screen.getByText('Local')).toBeInTheDocument();
-    expect(pageRequests).toEqual([{ draft: initialDraft, path: ['machines'] }]);
+    expect(pageRequests).toEqual([{ draft: initialDraft, path: ['machines'], language: 'en' }]);
     expect(useUiStore.getState().route).toEqual({ name: 'settings', path: ['machines'] });
   });
 

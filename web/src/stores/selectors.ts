@@ -8,10 +8,11 @@ import type { Route } from './useUiStore';
 export const isSubagentSession = (row: SessionRow): boolean => Boolean(row.subagent_parent_id);
 
 /**
- * Sessions that need the person: a published notification card, or a failed
- * or unreachable session that needs a person. Sessions the person muted are
- * excluded. This is what decides the default screen; the Priority view
- * owns the richer ordering and dismissal handling.
+ * Sessions that need the person: a published notification card (a live
+ * vanilla elicitation always publishes one), or a failed or unreachable
+ * session that needs a person. Sessions the person muted are excluded.
+ * This is what decides the default screen; the Priority view owns the
+ * richer ordering.
  */
 export function attentionSessions(rows: Iterable<SessionRow>): SessionRow[] {
   const result: SessionRow[] = [];

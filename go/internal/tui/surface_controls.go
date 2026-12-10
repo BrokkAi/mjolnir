@@ -162,9 +162,13 @@ func (d *DashboardState) beginSurfaceFrame() {
 		}
 	}
 	d.surfaceForm.BeginFrame()
+	// One frame, one Priority snapshot: every reader this frame shares the
+	// candidates, decks and counts built from the state it opened with.
+	d.frameSnapshot = &prioritySnapshot{}
 }
 
 func (d *DashboardState) endSurfaceFrame() {
+	d.frameSnapshot = nil
 	d.surfaceForm.EndFrame(SurfaceControlCommand(CommandIdPalette))
 }
 

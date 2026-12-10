@@ -429,8 +429,12 @@ Check the device's push status and test delivery in the Web UI; see
 If dictation is unavailable, install `mj-voice-worker` beside `mj` or set
 `MJ_VOICE_WORKER` to its executable. Allow microphone access and check the
 selected input device; WSL may need a reachable WSLg Pulse server. For
-transcription failures, check the reported error and ensure a daemon Codex
-profile is signed in with a ChatGPT account, then retry. See
+transcription failures, check the reported error, which names what the daemon
+transcribed with. Without a Codex profile signed in with ChatGPT or holding an
+OpenAI API key, the daemon's own speech engine transcribes, and the first
+dictation waits while about 250 MB downloads from GitHub: a failed download is
+reported and the next dictation tries again. That engine needs the C++
+standard library (`libstdc++`) on a Linux daemon host. See
 [Voice dictation](/terminal-surface/#voice-dictation).
 
 ## Which build is running

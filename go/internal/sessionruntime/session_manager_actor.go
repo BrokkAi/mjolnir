@@ -2169,7 +2169,9 @@ func (a *sessionActor) leaseUnverified(command ActorCommandLease, mode LeaseMode
 		client.Close()
 		return fail(err)
 	}
-	reserved, err := client.ReserveIdle(reqCtx, commandID)
+	// The worker refuses a replacement nobody asked for while a session
+	// terminal's shell is live; the mode says which kind this is.
+	reserved, err := client.ReserveIdle(reqCtx, commandID, mode.Replacement.Unrequested())
 	if err != nil || !reserved {
 		slog.Debug("unverified worker idle reservation refused; upgrade deferred", "session_id", id, "error", err)
 		client.Close()

@@ -28,6 +28,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -204,15 +205,23 @@ func TestTerminalImportStreamsCleansUpAndRefusesRegistrationDuringDrain(t *testi
 	if count := existingDirectoryEntryCount(t, core.CurrentDataLayout().SessionsDir()); count != 0 {
 		t.Fatalf("a refused import left %d entries in the sessions directory", count)
 	}
+	// Without a profile the local speech engine transcribes, where it has a
+	// build. "Available" and the refusal come from one decision, and audio
+	// the engine cannot read is refused before anything is downloaded for it.
+	_, noLocalEngine := harnessinstall.SpeechRuntimeDownloadBytes()
+	refused := "16-bit mono PCM WAV"
+	if noLocalEngine != nil {
+		refused = "nothing to transcribe with"
+	}
 	available, err := api.HTTP.TranscriptionAvailable(ctx, "missing")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if available {
-		t.Fatal("transcription is available without a profile")
+	if available != (noLocalEngine == nil) {
+		t.Fatalf("transcription available = %v without a profile; the local engine: %v", available, noLocalEngine)
 	}
 	_, err = api.HTTP.TranscribeAudio(ctx, "missing", make([]byte, 196608))
-	if err == nil || !strings.Contains(err.Error(), "requires a signed-in ChatGPT Codex profile") {
+	if err == nil || !strings.Contains(err.Error(), refused) {
 		t.Fatalf("transcription without a profile ended with %v", err)
 	}
 	if labels := core.UpgradeActiveLabels(); len(labels) != 0 {

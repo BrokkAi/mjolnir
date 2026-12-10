@@ -240,18 +240,13 @@ func TestCloseGuidanceForUnsealedMoveKeepsTheLifecycleReference(t *testing.T) {
 		return
 	}
 	const child = core.LatchRelaySession
-	fixture := fencedInPlaceFixture(t)
-	defer fixture.Drop()
-	source := fixture.Controller.State.Sessions.GetShared(child)
-	if source == nil {
-		t.Fatalf("the fixture has no session %s", child)
-	}
-	record := *source
+	loaded := fencedRecordedSource(t)
+	record := *loaded.State.Sessions.GetShared(child)
 	record.State = core.SessionStateError
 	if err := store.SaveSession(&record); err != nil {
 		t.Fatal(err)
 	}
-	operation := controller.InPlaceOperation(&fixture.Controller, controller.InPlaceDestinationProfile)
+	operation := controller.InPlaceOperation(&loaded, controller.InPlaceDestinationProfile)
 	operation.Phase = core.MovePhaseCancelled
 	operation.QueueAdmissionStarted = false
 	operation.QueueAdmissionFinished = false

@@ -51,6 +51,7 @@ import type {
   SuspendPreflight,
   SuspendPreflightQuery,
   ToolCallDetailResponse,
+  TranscriptionStatus,
   UploadedAttachment,
   ViewerClientState,
   ViewerSnapshotWire,
@@ -64,6 +65,7 @@ import type {
   WikiSyncStatus,
   JsonValue,
 } from './types';
+import { activeLanguage } from '../l10n';
 
 export class ApiError extends Error {
   readonly status: number;
@@ -357,9 +359,9 @@ export function uploadAttachment(
 export const getWebAccess = (signal?: AbortSignal) =>
   apiFetch<WebViewerAccess>('/api/v1/viewer/web-access', { signal });
 
-/** Whether the daemon has a login it can transcribe speech with; `profile` is tried first. */
-export const getTranscriptionAvailable = (profile: string, signal?: AbortSignal) =>
-  apiFetch<boolean>('/api/v1/viewer/audio/transcription-available', {
+/** What the daemon would transcribe speech with; `profile`'s own login is tried first. */
+export const getTranscriptionStatus = (profile: string, signal?: AbortSignal) =>
+  apiFetch<TranscriptionStatus>('/api/v1/viewer/audio/transcription-status', {
     query: { preferred_profile: profile },
     signal,
   });
@@ -524,23 +526,26 @@ export const getGuardianStats = (signal?: AbortSignal) =>
 export const getSettings = (signal?: AbortSignal) =>
   apiFetch<SettingsDocument>('/api/v1/settings', { signal });
 
+// The daemon draws the settings pages, so each request names the language
+// this page shows; the daemon's own is English.
+
 export const getSettingsPage = (draft: JsonValue, path: string[], signal?: AbortSignal) =>
   apiFetch<SettingsPageResponse>('/api/v1/settings/page', {
     method: 'POST',
-    json: { draft, path },
+    json: { draft, path, language: activeLanguage() },
     signal,
   });
 
 export const editSettings = (draft: JsonValue, page: string[], edit: SettingsEdit) =>
   apiFetch<SettingsEditResponse>('/api/v1/settings/edit', {
     method: 'POST',
-    json: { draft, page, edit },
+    json: { draft, page, edit, language: activeLanguage() },
   });
 
 export const saveSettings = (original: JsonValue, draft: JsonValue, page: string[] = []) =>
   apiFetch<SettingsDocument>('/api/v1/settings/save', {
     method: 'POST',
-    json: { original, draft, page },
+    json: { original, draft, page, language: activeLanguage() },
   });
 
 export const getGitIdentity = (signal?: AbortSignal) =>

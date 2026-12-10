@@ -198,3 +198,24 @@ jobs:
           path: tests/e2e/web/test-results/
           if-no-files-found: ignore
           retention-days: 7
+
+  web-translations:
+    name: Web viewer and desktop translation catalogs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CI_COMMIT }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # The check reads web/src and desktop/ with the TypeScript compiler and
+      # builds nothing, so no install scripts run.
+      - name: Install the web viewer's locked packages
+        run: npm ci --prefix web --ignore-scripts --no-audit --no-fund
+      - name: Check that every message is in every catalog and translated
+        run: npm --prefix web run l10n

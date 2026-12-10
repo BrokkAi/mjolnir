@@ -79,6 +79,7 @@ also accepted when reading and is saved under `[github.watch] enabled`.
 | --- | --- | --- | --- | --- |
 | `version` | integer | yes | none | Configuration schema version; use `25`. |
 | `sidebar_size` | string enum | no | `"standard"` | Shared Sessions sidebar size: `minimized`, `standard`, or `maximized`. |
+| `language` | string enum | no | `"auto"` | Language of the terminal interface: `auto`, `en`, `fr`, `es`, or `pt-BR`. Translation is in progress: text not yet translated stays English, and `auto` shows English until a language is complete, so name a language to use it now. |
 | `sessions_side` | string enum | no | `"left"` | Place the Sessions sidebar on the `left` or `right`. |
 | `show_stopped_sessions` | boolean | no | ignored | Retired. It is accepted when reading configuration files but has no effect and is omitted on the next save. Suspended sessions are listed in the resume dialog. A stopped session whose failure needs you also stays in Sessions until dismissed, resumed, or destroyed. |
 | `spinner` | string enum | no | `"scan"` | Activity animation: `scan`, `pulse`, `wave`, `bars`, `shimmer`, or `globe`. |
@@ -102,10 +103,10 @@ also accepted when reading and is saved under `[github.watch] enabled`.
 | `subagents` | table | no | default `[subagents]` values | Global task choices and limits for Mjolnir-owned child agents. |
 | `build_cache` | table | no | none | Legacy compatibility input. A global opt-out is migrated to the existing machines and omitted on save. |
 
-The terminal Settings screen groups the prefix key, `sessions_side`, `spinner`,
-and `theme` under **Interface**. This is a presentation grouping: the prefix
-remains at `keys.prefix`, while the other three fields remain at the top level
-in `config.toml`.
+The terminal Settings screen groups the prefix key, `language`,
+`sessions_side`, `spinner`, and `theme` under **Interface**. This is a
+presentation grouping: the prefix remains at `keys.prefix`, while the other
+four fields remain at the top level in `config.toml`.
 
 A missing or empty file is treated as the default configuration at version 25. Older
 versions acquire defaults in memory and upgrade on the next ordinary save. Unknown

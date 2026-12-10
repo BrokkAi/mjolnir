@@ -1,0 +1,54 @@
+{
+  "engine_version": "2.0.4",
+  "model_name": "whisper-base",
+  "model": {
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.tar.bz2",
+    "sha256": "911b2083efd7c0dca2ac3b358b75222660dc09fb716d64fbfc417ba6c99ff3de",
+    "bytes": 207557382,
+    "encoder": "sherpa-onnx-whisper-base/base-encoder.int8.onnx",
+    "decoder": "sherpa-onnx-whisper-base/base-decoder.int8.onnx",
+    "tokens": "sherpa-onnx-whisper-base/base-tokens.txt"
+  },
+  "vad": {
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
+    "sha256": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
+    "bytes": 643854
+  },
+  "platforms": {
+    "linux-x86_64": {
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-linux-x64-shared-no-tts.tar.bz2",
+      "sha256": "cfcec5d93bf52bd3d4653fe766a6cf6018ca2986563a4245617b9353c1eb1327",
+      "bytes": 41877951,
+      "program": "bin/sherpa-onnx-vad-with-offline-asr",
+      "libraries": ["lib/libonnxruntime.so"]
+    },
+    "linux-aarch64": {
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-linux-aarch64-shared-cpu.tar.bz2",
+      "sha256": "e17a7c8a8871863f7d6ea5521d33b1ac9700dbf5ee131772834fbe17a1eced4e",
+      "bytes": 43867763,
+      "program": "bin/sherpa-onnx-vad-with-offline-asr",
+      "libraries": ["lib/libonnxruntime.so"]
+    },
+    "macos-aarch64": {
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-osx-arm64-shared-no-tts.tar.bz2",
+      "sha256": "3cc8adbcccd438e6246c830ad27dff1bae7606fe83353a0af513b4c920dda824",
+      "bytes": 30081908,
+      "program": "bin/sherpa-onnx-vad-with-offline-asr",
+      "libraries": ["lib/libonnxruntime.dylib"]
+    },
+    "macos-x86_64": {
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-osx-x64-shared-no-tts.tar.bz2",
+      "sha256": "d91a4de138514c454adc7f5c684358e1a8d32b6478ea0ac53529b3ff0e72598c",
+      "bytes": 33829674,
+      "program": "bin/sherpa-onnx-vad-with-offline-asr",
+      "libraries": ["lib/libonnxruntime.dylib"]
+    },
+    "windows-x86_64": {
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-no-tts.tar.bz2",
+      "sha256": "156c0bc9d11c2e487988af145b1884e52b407930e4fbe5f0ff16fb65c7a639a8",
+      "bytes": 32427158,
+      "program": "bin/sherpa-onnx-vad-with-offline-asr.exe",
+      "libraries": ["bin/onnxruntime.dll", "bin/onnxruntime_providers_shared.dll"]
+    }
+  }
+}

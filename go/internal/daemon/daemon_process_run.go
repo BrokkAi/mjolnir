@@ -28,6 +28,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/githubrelevance"
 	"github.com/BrokkAi/mjolnir/go/internal/githubwatch"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionwiki"
@@ -37,10 +38,132 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
+// mailboxActorDigest contains only facts report reconciliation reads; transcript
+// chunks and relay cursors deliberately do not enter it.
+type mailboxActorDigest struct {
+	connected, hasSnapshot, hasLast, live, retry, protocolKnown                                  bool
+	last, liveOrdinal, finishOrdinal                                                             uint64
+	alive                                                                                        uint32
+	protocol                                                                                     uint32
+	execution                                                                                    core.RelayExecutionState
+	handbacks, finishes                                                                          int
+	queueError, loginFingerprint, retryIntent, recoveryCommand, recoveryNotice                   string
+	materializedExecution                                                                        uint8
+	recoverySubmitted                                                                            bool
+	activeTurn                                                                                   bool
+	activeCommand, steeredInto, queuedCommands, assessmentStatus, assessmentAction, retryCommand string
+	assessmentRevision                                                                           uint64
+	retrySubmitted                                                                               bool
+	requests                                                                                     core.SharedSnapshot[[]core.SubagentToolRequest]
+	completions                                                                                  core.SharedSnapshot[[]core.SubagentCompletion]
+}
+
+func mailboxDigest(view client.ManagedSessionView) mailboxActorDigest {
+	d := mailboxActorDigest{connected: view.Connected}
+	snapshot := view.Snapshot
+	if snapshot == nil {
+		return d
+	}
+	d.hasSnapshot = true
+	switch snapshot.Materialized.Execution.(type) {
+	case core.MaterializedExecutionStateIdle:
+		d.materializedExecution = 1
+	case core.MaterializedExecutionStateRunning:
+		d.materializedExecution = 2
+	case core.MaterializedExecutionStateClosing:
+		d.materializedExecution = 3
+	case core.MaterializedExecutionStateClosed:
+		d.materializedExecution = 4
+	}
+	d.activeTurn = snapshot.Materialized.ActiveTurn != nil
+	if active := snapshot.Materialized.ActiveTurn; active != nil {
+		d.activeCommand = active.CommandID
+		if active.SteeredInto != nil {
+			d.steeredInto = *active.SteeredInto
+		}
+	}
+	if len(snapshot.Materialized.QueuedPrompts) > 0 {
+		var ids strings.Builder
+		for _, prompt := range snapshot.Materialized.QueuedPrompts {
+			ids.WriteString(prompt.CommandID)
+			ids.WriteByte(0)
+		}
+		d.queuedCommands = ids.String()
+	}
+	d.requests, d.completions = snapshot.SubagentRequests, snapshot.SubagentCompletions
+	if snapshot.SubagentQueueError != nil {
+		d.queueError = *snapshot.SubagentQueueError
+	}
+	if last := snapshot.Materialized.LastTurnOutcome; last != nil {
+		d.hasLast, d.last = true, last.CompletedOrdinal
+	}
+	op := snapshot.Operational.Get()
+	if assessment := op.Assessment; assessment != nil {
+		d.assessmentRevision, d.assessmentStatus = assessment.Revision, string(assessment.Status)
+		if assessment.Action != nil {
+			d.assessmentAction = string(*assessment.Action)
+		}
+	}
+	if retry := op.CapacityRetry; retry != nil {
+		d.retryCommand, d.retrySubmitted = retry.CommandID, retry.Submitted
+	}
+	d.execution = op.Execution
+	d.handbacks, d.finishes = len(op.RecordedHandbacks), len(op.LocallyReportedFinishes)
+	for _, receipt := range op.LocallyReportedFinishes {
+		d.finishOrdinal = max(d.finishOrdinal, receipt.CompletedOrdinal)
+	}
+	if protocol := store.PublishedWorkerRelayProtocol(snapshot); protocol != nil {
+		d.protocolKnown, d.protocol = true, *protocol
+	}
+	if op.WorkLiveness != nil {
+		d.live, d.liveOrdinal, d.alive = true, op.WorkLiveness.CompletedOrdinal, op.WorkLiveness.Alive
+	}
+	d.retry = op.CapacityRetry != nil || op.RetryAssessmentPending || op.AuthenticationRetryIntent != nil || op.AuthenticationRetryWaiting != nil || op.JevRateLimit != nil
+	if recovery := op.Continuation.QuotaRecovery; recovery != nil {
+		d.retry = true
+		d.recoveryCommand, d.recoveryNotice, d.recoverySubmitted = recovery.CompletedCommandID, recovery.Notice, recovery.Submitted
+	}
+	if op.HeldLoginFingerprint != nil {
+		d.loginFingerprint = *op.HeldLoginFingerprint
+	}
+	if op.AuthenticationRetryIntent != nil {
+		d.retryIntent = *op.AuthenticationRetryIntent
+	}
+	return d
+}
+
+func (d mailboxActorDigest) deliveryChanged(other mailboxActorDigest) bool {
+	return d.connected != other.connected || d.protocolKnown != other.protocolKnown || d.protocol != other.protocol
+}
+
+func (r *RuntimeState) wakeMailboxActorChange(id string, old, next mailboxActorDigest) {
+	if old == next || r.ownerField == nil {
+		return
+	}
+	parents := withOwner(r, func(owner *runtimeStateOwner) []string {
+		var ids []string
+		if _, ok := owner.indexes.reportParents.Get(id); ok &&
+			(old.connected != next.connected || old.hasSnapshot != next.hasSnapshot || old.requests != next.requests || old.completions != next.completions || old.queueError != next.queueError) {
+			ids = append(ids, id)
+		}
+		// Keep requests, completions, and queueError in the child comparison
+		// because childHandbackPending reads the child's delegation queue.
+		if relation := owner.controller().State.Subagents.GetShared(id); relation != nil {
+			ids = append(ids, relation.ParentSessionID)
+		}
+		return ids
+	})
+	r.mailboxWake.wakeParents(parents...)
+}
+
 // RunDaemonProcess runs the daemon until it is asked to stop. ctx is the
 // process's runtime: it bounds the startup waits, and never the shutdown ones,
 // which always finish (the writer commits what it accepted before it stops).
 func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) error {
+	// The daemon serves clients in different languages, so its own text is
+	// English whatever its environment says; what it draws for a client takes
+	// that client's l10n.Localizer.
+	l10n.Configure(string(l10n.English))
 	if worker, found := core.FindWorkerAncestor(uint32(os.Getpid())); found {
 		slog.Warn(core.DaemonAncestryWarning(&worker), "worker_root", worker.Root)
 	}
@@ -431,6 +554,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 	if !state.reviewerRuntime.Set(state) {
 		panic("reviewer runtime installed once")
 	}
+	state.mailboxWake.wakeUnchecked()
 	// Fires once the startup start of Apple's container service has finished,
 	// however it ended, so the image refresher's first look sees the service
 	// as startup left it instead of mid-start.
@@ -1039,6 +1163,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 		}
 		feedUpdates := make(chan feedUpdate, 1)
 		feedPending := false
+		mailboxDigests := make(map[string]mailboxActorDigest)
 		defer func() {
 			// Stop both waits before the epilogue touches what they use. The
 			// listener stays open until the function returns, as Rust's does:
@@ -1180,6 +1305,9 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 					return nil
 				}
 				update := delivered.update
+				digest := mailboxDigest(update.View)
+				previousDigest, seenDigest := mailboxDigests[update.SessionID]
+				changedDigest := !seenDigest || digest != previousDigest
 				if raw := update.RawObservation; raw != nil && raw.Get().NativeSessionIsReady() &&
 					update.View.Snapshot != nil && update.View.Snapshot.WorkerBuild != nil {
 					build := *update.View.Snapshot.WorkerBuild
@@ -1212,6 +1340,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 							case changed:
 								if backend := state.quotaReportBackend(); backend != nil {
 									backend.profileCatalogField.RereadFailed(profile)
+									state.mailboxWake.wakeUnchecked()
 								}
 							}
 							return struct{}{}
@@ -1234,9 +1363,19 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 				if err := state.publishSession(ctx, update.SessionID, update.View); err != nil {
 					return err
 				}
-				// State is published before waking the delivery owner, so
-				// its readiness check observes the same session update.
-				store.NotifyMailboxOutboxChanged()
+				if changedDigest {
+					if !digest.connected && !digest.hasSnapshot {
+						delete(mailboxDigests, update.SessionID)
+					} else {
+						mailboxDigests[update.SessionID] = digest
+					}
+					state.wakeMailboxActorChange(update.SessionID, previousDigest, digest)
+				}
+				if previousDigest.deliveryChanged(digest) {
+					// State is published before waking the delivery owner, so
+					// its readiness check observes the same session update.
+					store.NotifyMailboxDeliveryTargetChanged(update.SessionID)
+				}
 			}
 		}
 	}()}

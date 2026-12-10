@@ -73,10 +73,7 @@ func (p *loginProcess) release() {
 
 // loginPty is the master side of the login terminal: its output, its input
 // and its size.
-type loginPty interface {
-	io.ReadWriteCloser
-	Resize(width, height int) error
-}
+type loginPty = core.PTY
 
 // loginMaster holds the PTY master until it is closed. On Windows closing
 // it is moved off the caller (Rust's Drop): ConPTY close can wait for the
@@ -158,7 +155,7 @@ func LoginTerminalServeChannels(
 	pty, process, err := startLoginTerminal(command, cols, rows)
 	if err != nil {
 		select {
-		case output <- client.TerminalOutputFailed{Message: fmt.Sprintf("Start the terminal: %v", err)}:
+		case output <- client.TerminalOutputFailed{Message: fmt.Sprintf("Start login terminal: %v", err)}:
 		case <-outputClosed:
 		}
 		return nil

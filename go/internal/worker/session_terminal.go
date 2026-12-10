@@ -1,0 +1,481 @@
+// The session terminal: a shell a person holds open in the session's working
+// directory, shown by a viewer such as the desktop app's terminal drawer.
+//
+// The worker owns the shell and the tail of what it printed, so both outlive
+// the daemon: a viewer that reconnects through the next daemon reads on from
+// the byte it had reached. A daemon only relays RelayRequestSessionTerminal.
+// Nothing here is journaled or enters the transcript.
+//
+// A session has at most one live shell, and this registry decides that, so
+// two viewers that open the terminal at once are given the same one. A live
+// shell holds an admission on the relay writer: an automatic worker upgrade
+// is refused until it has exited, and none starts while the worker is
+// reserved for a checkpoint or a replacement.
+
+package worker
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os/exec"
+	"sync"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// SessionTerminalType is the terminal a viewer emulates (xterm.js), given to
+// the shell as TERM.
+const SessionTerminalType = "xterm-256color"
+
+// sessionTerminalScrollbackBytes is the output kept for a viewer that
+// attaches later or reconnects. A megabyte is the 10,000 lines of scrollback
+// the desktop's terminal keeps, at about a hundred bytes a line; more would
+// be replayed into a viewer that drops it.
+const sessionTerminalScrollbackBytes = 1 << 20
+
+// sessionTerminalSlackBytes is how far the kept output may grow past its
+// limit before the front is dropped, so a busy shell does not move the whole
+// tail on every read (as terminalBufferSlackBytes for an agent's terminal).
+const sessionTerminalSlackBytes = 64 * 1024
+
+// sessionTerminalReplyBytes is the most output one read answers. Base64 of it
+// is a small fraction of core.MaxFrameBytes, and a viewer that is behind
+// reads again at once.
+const sessionTerminalReplyBytes = 256 * 1024
+
+// sessionTerminalAdmit takes the admission a live shell holds and returns
+// what releases it, or the reason no shell may start now.
+type sessionTerminalAdmit func() (release func(), err error)
+
+// SessionTerminals is the session's terminal registry. It lives as long as
+// the worker serves connections, across harness restarts, and is safe for
+// concurrent use: every connection's handler calls it directly.
+type SessionTerminals struct {
+	cwd   string
+	admit sessionTerminalAdmit
+
+	// starting admits one ensure at a time, for its whole decision. It is
+	// apart from mu because starting a shell asks the relay writer for an
+	// admission, and the relay writer asks this registry about its shells
+	// (ForegroundJobs): a lock held across the first would stop the second.
+	starting sync.Mutex
+
+	mu        sync.Mutex
+	terminals map[string]*sessionTerminal
+	closed    bool
+	// lifetimes counts every shell until its process is reaped and its
+	// admission returned.
+	lifetimes sync.WaitGroup
+}
+
+// NewSessionTerminals is the registry of a worker whose session works in cwd.
+func NewSessionTerminals(cwd string, admit sessionTerminalAdmit) *SessionTerminals {
+	return &SessionTerminals{cwd: cwd, admit: admit, terminals: map[string]*sessionTerminal{}}
+}
+
+// sessionTerminalAdmission is the admission of a worker's relay: refused
+// while the worker is quiesced or reserved, and counted by the idle
+// reservation that precedes an automatic upgrade.
+func sessionTerminalAdmission(relay *RelayCell) sessionTerminalAdmit {
+	return func() (func(), error) {
+		// Counted on the relay writer, in the same step that checks the
+		// reservation, so a shell never starts under a barrier that was
+		// granted because there was none.
+		_, err := RelayWriteResult(relay, func(owner *DurableRelay) (struct{}, error) {
+			if owner.isQuiesced() ||
+				owner.checkpointOnly ||
+				owner.snapshot.Execution == core.RelayExecutionStateClosed ||
+				owner.snapshot.CheckpointBarrier != nil ||
+				owner.pendingCheckpointBarrier() {
+				return struct{}{}, errors.New("the session is being checkpointed or its worker replaced; open the terminal again in a moment")
+			}
+			owner.sessionTerminals++
+			return struct{}{}, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		return func() {
+			relay.WriteDetached(func(owner *DurableRelay) { owner.sessionTerminals-- })
+		}, nil
+	}
+}
+
+// sessionTerminal is one shell on its pseudo-terminal.
+type sessionTerminal struct {
+	id      string
+	pty     core.PTY
+	process *exec.Cmd
+	// writing serializes what viewers type, apart from mu: a write blocks
+	// while the shell is not reading, and must not hold up readers.
+	writing sync.Mutex
+
+	mu sync.Mutex
+	// output is the kept tail; start is the offset of its first byte in
+	// everything the shell has printed.
+	output []byte
+	start  uint64
+	exited bool
+	code   uint32
+	// reaping is set, under mu, before the shell is reaped. After that its
+	// process id may name another process, and nothing signals it.
+	reaping bool
+	// changed is closed, and replaced, whenever output or exited changes.
+	changed chan struct{}
+	// ending is closed once the shell has been told to end; killRest, set
+	// before that, kills what the shell and its jobs have not left by then.
+	ending   chan struct{}
+	killRest func()
+	endOnce  sync.Once
+}
+
+func (t *sessionTerminal) notify() {
+	close(t.changed)
+	t.changed = make(chan struct{})
+}
+
+func (t *sessionTerminal) append(chunk []byte) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.exited {
+		// A job that outlived the shell may still print. The exit was
+		// reported with the last output; nothing is added after it.
+		return
+	}
+	t.output = append(t.output, chunk...)
+	if excess := len(t.output) - sessionTerminalScrollbackBytes; excess > sessionTerminalSlackBytes {
+		t.output = append([]byte(nil), t.output[excess:]...)
+		t.start += uint64(excess)
+	}
+	t.notify()
+}
+
+// printed is how much the shell has printed so far.
+func (t *sessionTerminal) printed() uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.start + uint64(len(t.output))
+}
+
+func (t *sessionTerminal) hasExited() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.exited
+}
+
+// end tells the shell to go: a hangup, as a closed terminal window sends,
+// then the kill run does of whatever does not leave.
+func (t *sessionTerminal) end() {
+	t.endOnce.Do(func() {
+		t.mu.Lock()
+		if t.reaping {
+			t.killRest = func() {}
+		} else {
+			t.killRest = sessionTerminalHangUp(t.process)
+		}
+		t.mu.Unlock()
+		close(t.ending)
+	})
+}
+
+// run reads the shell's output into the kept tail until the shell and its
+// terminal are done, then records the exit and returns the admission.
+func (t *sessionTerminal) run(release func(), done func()) {
+	defer done()
+	defer release()
+	read := make(chan struct{})
+	go func() {
+		defer close(read)
+		buffer := make([]byte, 16*1024)
+		for {
+			count, err := t.pty.Read(buffer)
+			if count > 0 {
+				t.append(buffer[:count])
+			}
+			if err != nil {
+				if !errors.Is(err, io.EOF) && !core.PTYReadEnded(err) {
+					slog.Debug("session terminal output ended", "terminal", t.id, "error", err)
+				}
+				return
+			}
+		}
+	}()
+	exit := make(chan *sessionTerminalExit, 1)
+	go func() { exit <- awaitSessionTerminalExit(t.process) }()
+
+	var observed *sessionTerminalExit
+	select {
+	case observed = <-exit:
+	case <-t.ending:
+		// The shell and its jobs get the wait a `!` command's leftovers get
+		// to leave on the hangup. Whatever is left then is killed: a job
+		// that ignores the hangup would hold the terminal open.
+		select {
+		case observed = <-exit:
+		case <-time.After(userShellDrainTimeout):
+		}
+		t.killRest()
+		if observed == nil {
+			observed = <-exit
+		}
+	}
+	// What the shell printed last is still in the terminal, so the output
+	// is given a moment to end before the terminal is closed. The shell is
+	// reaped last: until then its process id still names its group, so the
+	// kill cannot reach a stranger.
+	sessionTerminalFinishOutput(t.pty, read)
+	sessionTerminalKill(t.process)
+	t.mu.Lock()
+	t.reaping = true
+	t.mu.Unlock()
+	code := observed.reap()
+
+	t.mu.Lock()
+	t.exited, t.code = true, code
+	t.notify()
+	t.mu.Unlock()
+}
+
+// Serve answers one session terminal request. ctx ends a read that is
+// waiting for output: the connection that asked has gone.
+func (s *SessionTerminals) Serve(ctx context.Context, request core.RelayRequestSessionTerminal) (core.RelayResponsePayloadSessionTerminal, error) {
+	switch request.Operation {
+	case core.RelaySessionTerminalEnsure:
+		terminal, err := s.ensure(request.Cols, request.Rows)
+		if err != nil {
+			return core.RelayResponsePayloadSessionTerminal{}, err
+		}
+		return core.RelayResponsePayloadSessionTerminal{TerminalID: terminal.id, End: terminal.printed()}, nil
+	case core.RelaySessionTerminalRead:
+		terminal, err := s.find(request.TerminalID)
+		if err != nil {
+			return core.RelayResponsePayloadSessionTerminal{}, err
+		}
+		return terminal.read(ctx, request.After), nil
+	case core.RelaySessionTerminalWrite:
+		terminal, err := s.find(request.TerminalID)
+		if err != nil {
+			return core.RelayResponsePayloadSessionTerminal{}, err
+		}
+		data, err := base64.StdEncoding.DecodeString(request.Data)
+		if err != nil {
+			return core.RelayResponsePayloadSessionTerminal{}, fmt.Errorf("decode terminal input: %w", err)
+		}
+		terminal.writing.Lock()
+		defer terminal.writing.Unlock()
+		if terminal.hasExited() {
+			return core.RelayResponsePayloadSessionTerminal{}, errSessionTerminalGone
+		}
+		if _, err := terminal.pty.Write(data); err != nil {
+			return core.RelayResponsePayloadSessionTerminal{}, fmt.Errorf("write to the terminal: %w", err)
+		}
+		return core.RelayResponsePayloadSessionTerminal{TerminalID: terminal.id}, nil
+	case core.RelaySessionTerminalResize:
+		terminal, err := s.find(request.TerminalID)
+		if err != nil {
+			return core.RelayResponsePayloadSessionTerminal{}, err
+		}
+		if terminal.hasExited() {
+			return core.RelayResponsePayloadSessionTerminal{}, errSessionTerminalGone
+		}
+		if err := terminal.pty.Resize(int(request.Cols), int(request.Rows)); err != nil {
+			return core.RelayResponsePayloadSessionTerminal{}, fmt.Errorf("resize the terminal: %w", err)
+		}
+		return core.RelayResponsePayloadSessionTerminal{TerminalID: terminal.id, End: terminal.printed()}, nil
+	case core.RelaySessionTerminalClose:
+		s.mu.Lock()
+		terminal := s.terminals[request.TerminalID]
+		delete(s.terminals, request.TerminalID)
+		s.mu.Unlock()
+		// Ending a shell that is already gone is what was asked for.
+		if terminal != nil {
+			terminal.end()
+		}
+		return core.RelayResponsePayloadSessionTerminal{TerminalID: request.TerminalID}, nil
+	}
+	return core.RelayResponsePayloadSessionTerminal{}, fmt.Errorf("unknown session terminal operation %q", request.Operation)
+}
+
+// errSessionTerminalGone answers an operation on a shell that has ended or
+// that this worker never had (a worker that was replaced has none).
+var errSessionTerminalGone = errors.New("that terminal has ended")
+
+func (s *SessionTerminals) find(id string) (*sessionTerminal, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	terminal := s.terminals[id]
+	if terminal == nil {
+		return nil, errSessionTerminalGone
+	}
+	return terminal, nil
+}
+
+// ensure answers the session's live shell, starting one when there is none.
+// One ensure decides at a time, so concurrent callers agree.
+func (s *SessionTerminals) ensure(cols, rows uint16) (*sessionTerminal, error) {
+	s.starting.Lock()
+	defer s.starting.Unlock()
+	if live, err := s.live(); live != nil || err != nil {
+		return live, err
+	}
+	if cols == 0 || rows == 0 {
+		return nil, errors.New("a terminal needs a size")
+	}
+	release, err := s.admit()
+	if err != nil {
+		return nil, err
+	}
+	random := make([]byte, 16)
+	if _, err := rand.Read(random); err != nil {
+		release()
+		return nil, fmt.Errorf("name the terminal: %w", err)
+	}
+	command, err := sessionTerminalCommand(s.cwd)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	pty, err := core.StartOnPTY(command, cols, rows)
+	if err != nil {
+		release()
+		return nil, fmt.Errorf("start the terminal's shell: %w", err)
+	}
+	terminal := &sessionTerminal{
+		id:      hex.EncodeToString(random),
+		pty:     pty,
+		process: command,
+		changed: make(chan struct{}),
+		ending:  make(chan struct{}),
+	}
+	s.mu.Lock()
+	if s.closed {
+		// Close ran while this shell was starting; it is ended at once.
+		s.mu.Unlock()
+		s.lifetimes.Add(1)
+		go terminal.run(release, s.lifetimes.Done)
+		terminal.end()
+		return nil, errors.New("the session's worker is stopping")
+	}
+	s.terminals[terminal.id] = terminal
+	s.lifetimes.Add(1)
+	s.mu.Unlock()
+	go terminal.run(release, s.lifetimes.Done)
+	return terminal, nil
+}
+
+// live is the shell that has not exited, when there is one. Shells that
+// ended are forgotten: nothing reads them again.
+func (s *SessionTerminals) live() (*sessionTerminal, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, errors.New("the session's worker is stopping")
+	}
+	for id, terminal := range s.terminals {
+		if !terminal.hasExited() {
+			return terminal, nil
+		}
+		delete(s.terminals, id)
+	}
+	return nil, nil
+}
+
+// ForegroundJobs is how many shells have a command in the foreground: the
+// terminal's input goes to a process group other than the shell's own. A
+// terminal that cannot say (a ConPTY) counts as none.
+func (s *SessionTerminals) ForegroundJobs() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	jobs := 0
+	for _, terminal := range s.terminals {
+		foreground, ok := terminal.pty.(core.PTYForeground)
+		if !ok || terminal.hasExited() {
+			continue
+		}
+		if group, err := foreground.ForegroundProcessGroup(); err == nil && group != terminal.process.Process.Pid {
+			jobs++
+		}
+	}
+	return jobs
+}
+
+// read answers output from after on, waiting up to core.RelayChangeWaitBound
+// for some when the reader is up to date. An empty answer says where to read
+// next; the reader asks again.
+func (t *sessionTerminal) read(ctx context.Context, after uint64) core.RelayResponsePayloadSessionTerminal {
+	deadline := time.NewTimer(core.RelayChangeWaitBound)
+	defer deadline.Stop()
+	for {
+		t.mu.Lock()
+		end := t.start + uint64(len(t.output))
+		// A reader behind the kept tail, or ahead of everything printed (it
+		// read another shell), starts again from what is kept.
+		reset := after < t.start || after > end
+		if reset {
+			after = t.start
+		}
+		if after < end || t.exited || reset {
+			chunk := t.output[after-t.start:]
+			if len(chunk) > sessionTerminalReplyBytes {
+				chunk = chunk[:sessionTerminalReplyBytes]
+			}
+			answer := core.RelayResponsePayloadSessionTerminal{
+				TerminalID: t.id,
+				Offset:     after,
+				End:        end,
+				Data:       base64.StdEncoding.EncodeToString(chunk),
+				Reset:      reset,
+			}
+			// The exit is reported with the last of the output, never
+			// before it.
+			if t.exited && after+uint64(len(chunk)) == end {
+				answer.Exited, answer.ExitCode = true, t.code
+			}
+			t.mu.Unlock()
+			return answer
+		}
+		changed := t.changed
+		t.mu.Unlock()
+		select {
+		case <-changed:
+		case <-deadline.C:
+			return core.RelayResponsePayloadSessionTerminal{TerminalID: t.id, Offset: after}
+		case <-ctx.Done():
+			return core.RelayResponsePayloadSessionTerminal{TerminalID: t.id, Offset: after}
+		}
+	}
+}
+
+// Live is how many shells have not exited.
+func (s *SessionTerminals) Live() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	live := 0
+	for _, terminal := range s.terminals {
+		if !terminal.hasExited() {
+			live++
+		}
+	}
+	return live
+}
+
+// Close ends every shell and waits until each is reaped: the worker is
+// stopping, or its session is suspended. No shell starts afterwards.
+func (s *SessionTerminals) Close() {
+	s.mu.Lock()
+	s.closed = true
+	terminals := s.terminals
+	s.terminals = map[string]*sessionTerminal{}
+	s.mu.Unlock()
+	for _, terminal := range terminals {
+		terminal.end()
+	}
+	s.lifetimes.Wait()
+}

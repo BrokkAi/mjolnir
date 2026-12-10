@@ -48,6 +48,20 @@ jobs:
         run: npm ci
         working-directory: docs
 
+      # Lists translated pages whose English page has changed, and pages not yet translated.
+      # A stale page shows a banner on the site and does not fail the build
+      # (.agents/plans/interface-languages.md, Decision Log).
+      - name: Report translation status
+        working-directory: docs
+        run: |
+          node scripts/translations.mjs | tee "$RUNNER_TEMP/translation-status.txt"
+          {
+            echo '### Docs translation status'
+            echo '```'
+            cat "$RUNNER_TEMP/translation-status.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Render social card
         run: npm run social-card
         working-directory: docs

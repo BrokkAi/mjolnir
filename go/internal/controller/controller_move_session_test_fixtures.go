@@ -614,8 +614,13 @@ func TestFixturesInPlaceFixture(destinationKind core.HarnessKind, sourceKind cor
 	}
 }
 
-// Rust: #[cfg(unix)]
+// The Move stays on the source's target template, as an in-place Move does;
+// Rust names `local-bare`, the template of `in_place_fixture`'s source.
 func InPlaceOperation(controller *Controller, destinationProfile string) core.MoveOperation {
+	source := controller.State.Sessions.GetShared(core.LatchRelaySession)
+	if source == nil {
+		panic(fmt.Sprintf("session %s is not in the fixture state", core.LatchRelaySession))
+	}
 	additionalMounts := []core.AdditionalMount{}
 	selection := core.MoveSelection{
 		Oracle:                  nil,
@@ -626,13 +631,9 @@ func InPlaceOperation(controller *Controller, destinationProfile string) core.Mo
 		ClearResourceAllocation: false,
 		SessionID:               core.LatchRelaySession,
 		ProfileID:               fixtureStr(destinationProfile),
-		TargetTemplateID:        fixtureStr("local-bare"),
+		TargetTemplateID:        fixtureStr(source.TargetTemplateID),
 		AdditionalMounts:        &additionalMounts,
 		ResourceAllocation:      nil,
-	}
-	source := controller.State.Sessions.GetShared(core.LatchRelaySession)
-	if source == nil {
-		panic(fmt.Sprintf("session %s is not in the fixture state", core.LatchRelaySession))
 	}
 	fingerprint, err := controller.moveConfigurationFingerprint(&selection)
 	fixturePanic(err)

@@ -289,7 +289,7 @@ func TestDshStartWritesTheHomePatchForAnUnstagedSessionAndFollowsThePolicy(t *te
 		t.Helper()
 		if _, _, _, err := applyProfileConfiguration(context.Background(), root, config,
 			profileCapabilities{managedSubagent: false, reviewTools: false, subagentRole: nil},
-			map[string]string{}, nil); err != nil {
+			map[string]string{}, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

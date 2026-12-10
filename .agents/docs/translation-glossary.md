@@ -1,0 +1,199 @@
+# Translating Mjolnir's interface
+
+Read this before adding or changing an entry in `go/internal/l10n/catalogs/` or `web/src/l10n/catalogs/`. The mechanism is described in `.agents/plans/interface-languages.md`. A message both catalogs hold (a view's name, `Usage Dashboard`) reads the same in both. The documentation site follows the same terms and rules; how to translate one of its pages is in `.agents/docs/docs-translation.md`.
+
+## Rules for every language
+
+Translate meaning, not words. A label names an action the way a native speaker's own software would; a description says what happens. Prefer the short, plain word. Footer words (the lowercase one-word entries such as `send`, `palette`, `refresh`) print after a key in a crowded footer, so keep each to one short lowercase word.
+
+Keep these exactly as the English has them:
+
+- Formatting directives (`%s`, `%d`). When the translation must reorder them, number them: `%[2]s de %[1]s`.
+- Leading and trailing spaces and the mark that ends the message (`…`, `.`, none). ` · %d of %d working` starts with a space and a middle dot in every language.
+- Key names and key letters: `Esc`, `Enter`, `Tab`, `Shift-Tab`, `Space` as a key, `Ctrl`, `Alt`, and single letters a person presses (`a/b/w/i/d`).
+- Things a person types or that name something in a file: command names, flags, slash commands, configuration keys in backquotes such as `[keys]`, identifiers.
+- Product and proper names: Mjolnir, Codex, Claude Code, GitHub, SSH, EC2, CPU, GiB, API, Markdown.
+- The glyphs `·`, `—`, `⋯`, `&`.
+
+Sentence fragments that begin with a lowercase letter (`an operation is in progress`, `this session has no sub-agents`) are reasons the interface places after a colon or capitalises itself. Translate them as fragments that also begin lowercase and take no final period.
+
+Labels use sentence case in every language here: only the first word and proper nouns are capitalised, whatever the English does (`Go to Session` is `Aller à la session`). Names of Mjolnir's own views are capitalised as names: Priority, Sessions, Targets, Profiles, Settings, Decisions, Activity.
+
+A counted message has one form per plural category of the language. French uses `one` for 0 and 1; Spanish and Portuguese use `one` for 1. All three take `other` for the rest.
+
+## Terms
+
+| English | Français | Español | Português (Brasil) |
+|---|---|---|---|
+| session | session | sesión | sessão |
+| workspace | espace de travail | espacio de trabajo | espaço de trabalho |
+| pane | volet | panel | painel |
+| target (where a session runs) | cible | destino | destino |
+| runtime (the engine or directory a target runs in) | environnement d'exécution | entorno de ejecución | ambiente de execução |
+| machine | machine | máquina | máquina |
+| profile (an agent account) | profil | perfil | perfil |
+| sub-agent | sous-agent | subagente | subagente |
+| agent | agent | agente | agente |
+| harness | harness | harness | harness |
+| daemon | démon | daemon | daemon |
+| container | conteneur | contenedor | contêiner |
+| image (container image) | image | imagen | imagem |
+| mount | montage | montaje | montagem |
+| build cache | cache de compilation | caché de compilación | cache de compilação |
+| checkout (the session's copy of the code) | copie de travail | copia de trabajo | cópia de trabalho |
+| worktree (Git) | arbre de travail | árbol de trabajo | árvore de trabalho |
+| clone | clone | clon | clone |
+| branch | branche | rama | branch |
+| upstream | amont | upstream | upstream |
+| turn (one exchange with the agent) | tour | turno | turno |
+| conversation | conversation | conversación | conversa |
+| composer (where a person types) | zone de saisie | cuadro de redacción | caixa de mensagem |
+| transcript | transcription | transcripción | transcrição |
+| command palette | palette de commandes | paleta de comandos | paleta de comandos |
+| notification | notification | notificación | notificação |
+| card (a notification card) | carte | tarjeta | cartão |
+| Decision Card | carte de décision | tarjeta de decisión | cartão de decisão |
+| Priority (the view) | Priorité | Prioridad | Prioridade |
+| quota | quota | cuota | cota |
+| quota pool | pool de quota | grupo de cuota | pool de cota |
+| recovery copy | copie de récupération | copia de recuperación | cópia de recuperação |
+| settings | paramètres | configuración | configurações |
+| spinner (activity animation) | indicateur d'activité | indicador de actividad | indicador de atividade |
+| dictation | dictée | dictado | ditado |
+| web viewer | visionneuse web | visor web | visualizador web |
+| operator (the person) | opérateur | operador | operador |
+| AFK / away | absent | ausente | ausente |
+| to suspend | suspendre | suspender | suspender |
+| to resume | reprendre | reanudar | retomar |
+| to destroy | détruire | destruir | destruir |
+| to detach | détacher | desconectar | desconectar |
+| to dismiss (a notification) | fermer | descartar | dispensar |
+| to ignore | ignorer | ignorar | ignorar |
+| to interrupt | interrompre | interrumpir | interromper |
+| to restart | redémarrer | reiniciar | reiniciar |
+| to rename | renommer | renombrar | renomear |
+| to fold / expand | replier / déplier | plegar / desplegar | recolher / expandir |
+| to split (a pane) | diviser | dividir | dividir |
+| to zoom (a pane) | agrandir | ampliar | ampliar |
+| to swap | échanger | intercambiar | trocar |
+| to pin | épingler | fijar | fixar |
+| to refresh | actualiser | actualizar | atualizar |
+| unread | non lu | no leído | não lido |
+| straightforward / subtle (sub-agent task kinds) | simple / délicat | sencillo / sutil | simples / sutil |
+| control plane | plan de contrôle | plano de control | plano de controle |
+| coding agent | agent de code | agente de código | agente de código |
+| dashboard | tableau de bord | tablero | dashboard |
+| terminal | terminal (le) | terminal (el) | terminal (o) |
+| wizard | assistant | asistente | assistente |
+| prompt (what a person sends the agent) | prompt | prompt | prompt |
+| Web UI | interface web | interfaz web | interface web |
+| project | projet | proyecto | projeto |
+| bundle (a named set of repositories) | bundle | bundle | bundle |
+| repository | dépôt | repositorio | repositório |
+| host | hôte | host | host |
+| bare (the runtime) | bare | bare | bare |
+| checkpoint | point de contrôle | punto de control | ponto de controle |
+| recovery archive | archive de récupération | archivo de recuperación | arquivo de recuperação |
+| credentials | identifiants | credenciales | credenciais |
+| guardian (the Mjolnir guardian) | gardien | guardián | guardião |
+| commit / push (Git) | commit / push | commit / push | commit / push |
+| uncommitted / unpushed | non commité / sans push | sin commit / sin push | sem commit / sem push |
+| remote (Git) | dépôt distant | remoto | remoto |
+| raw target (runs on the host, without a container) | cible sans isolation | destino sin aislamiento | destino sem isolamento |
+| unconstrained / configured approvals (execution policies) | sans contrainte / approbations configurées | sin restricciones / aprobaciones configuradas | sem restrições / aprovações configuradas |
+| managed (target, agent, setup) | géré | gestionado | gerenciado |
+| disposable | jetable | desechable | descartável |
+| to provision | provisionner | aprovisionar | provisionar |
+| worker (session worker, `mj-worker`) | worker | worker | worker |
+| handoff (summary given to the next harness) | note de passation | traspaso | resumo de transição |
+| boundary (execution, session) | périmètre | límite | limite |
+| surface (terminal, web) | interface | interfaz | interface |
+| home directory (an agent's home) | répertoire personnel | directorio personal | diretório home |
+| smoke test | test de fumée | prueba de humo | teste de fumaça |
+| flag (command line) | option | opción | flag |
+| SSH destination (`user@host`) | destination SSH | dirección SSH | endereço SSH |
+
+## Everyday interface words
+
+Buttons, footer words and states recur in every file. Use these, so two workers never translate the same English two ways (a catalog holds one translation per English message, and the catalog merge reports a clash).
+
+| English | Français | Español | Português (Brasil) |
+|---|---|---|---|
+| Cancel | Annuler | Cancelar | Cancelar |
+| Close | Fermer | Cerrar | Fechar |
+| Back | Retour | Atrás | Voltar |
+| Save | Enregistrer | Guardar | Salvar |
+| Save and Close | Enregistrer et fermer | Guardar y cerrar | Salvar e fechar |
+| Saving… | Enregistrement… | Guardando… | Salvando… |
+| Apply | Appliquer | Aplicar | Aplicar |
+| OK | OK | Aceptar | OK |
+| Yes / No | Oui / Non | Sí / No | Sim / Não |
+| Continue | Continuer | Continuar | Continuar |
+| Retry | Réessayer | Reintentar | Tentar novamente |
+| Done (finished action) | Terminé | Listo | Concluído |
+| Edit | Modifier | Editar | Editar |
+| Add | Ajouter | Agregar | Adicionar |
+| Remove | Retirer | Quitar | Remover |
+| Delete | Supprimer | Eliminar | Excluir |
+| Rename | Renommer | Renombrar | Renomear |
+| Search | Rechercher | Buscar | Pesquisar |
+| Filter | Filtrer | Filtrar | Filtrar |
+| Refresh | Actualiser | Actualizar | Atualizar |
+| Copy | Copier | Copiar | Copiar |
+| Copied | Copié | Copiado | Copiado |
+| Open | Ouvrir | Abrir | Abrir |
+| Select | Sélectionner | Seleccionar | Selecionar |
+| Choose | Choisir | Elegir | Escolher |
+| Confirm | Confirmer | Confirmar | Confirmar |
+| Enabled / Disabled | Activé / Désactivé | Activado / Desactivado | Ativado / Desativado |
+| On / Off | Activé / Désactivé | Activado / Desactivado | Ligado / Desligado |
+| Loading… | Chargement… | Cargando… | Carregando… |
+| Unknown | Inconnu | Desconocido | Desconhecido |
+| unavailable | indisponible | no disponible | indisponível |
+| Default | Par défaut | Predeterminado | Padrão |
+| Help | Aide | Ayuda | Ajuda |
+| Details | Détails | Detalles | Detalhes |
+| Error | Erreur | Error | Erro |
+| Warning | Avertissement | Advertencia | Aviso |
+| failed | a échoué | falló | falhou |
+| Idle | Inactive | Inactiva | Ociosa |
+| Working | Au travail | Trabajando | Trabalhando |
+| Running | En cours d'exécution | En ejecución | Em execução |
+| Stopped | Arrêtée | Detenida | Parada |
+| Suspended | Suspendue | Suspendida | Suspensa |
+| Blocked | Bloquée | Bloqueada | Bloqueada |
+| Starting… | Démarrage… | Iniciando… | Iniciando… |
+| just now | à l'instant | justo ahora | agora mesmo |
+| %d minutes ago | il y a %d minutes | hace %d minutos | há %d minutos |
+| model | modèle | modelo | modelo |
+| effort (reasoning effort) | effort | esfuerzo | esforço |
+| review / reviewer | relecture / relecteur | revisión / revisor | revisão / revisor |
+| question | question | pregunta | pergunta |
+| permission request | demande d'autorisation | solicitud de permiso | solicitação de permissão |
+| approve / deny | approuver / refuser | aprobar / denegar | aprovar / negar |
+| draft | brouillon | borrador | rascunho |
+| message | message | mensaje | mensagem |
+| tool call | appel d'outil | llamada a herramienta | chamada de ferramenta |
+| goal | objectif | objetivo | objetivo |
+| login / sign in | connexion / se connecter | inicio de sesión / iniciar sesión | login / entrar |
+| Sign out | Se déconnecter | Cerrar sesión | Sair |
+| upgrade (a new version of Mjolnir or a container) | mise à niveau / mettre à niveau | actualización / actualizar | upgrade / fazer upgrade |
+| Offline | Hors ligne | Sin conexión | Sem conexão |
+
+Session states (Idle, Working, Stopped…) describe a session, which is feminine in French, Spanish and Portuguese; the forms above agree with it. When the same English names something of another gender or number, translate it under a context (`l10n.Tc("<what it describes>", "Idle")`, see below) instead of bending the shared entry.
+
+## Contexts
+
+A catalog holds one translation per English message. When one English word needs two translations, the code passes a context: `l10n.Tc("sub-agent policy", "None")` in Go, `tc("sub-agent policy", "None")` in the web viewer. The catalog then lists it under `"contexts"`. Name the context by what the text describes, in plain English, and reuse an existing context name where it fits.
+
+## French
+
+Labels and descriptions are infinitives (`Ouvrir la session`, `Renommer l'espace de travail actif.`). Address the person as `vous`. Put a space before `:`, `;`, `?` and `!`, and write quotations in `« »` with inner spaces. Use the typographic apostrophe only if the English message does; otherwise `'`.
+
+## Spanish
+
+Labels and descriptions are infinitives (`Abrir la sesión`). Address the person as `tú` where a sentence must address someone. Use neutral international Spanish. Questions and exclamations open with `¿` and `¡`.
+
+## Portuguese (Brazil)
+
+Labels and descriptions are infinitives (`Abrir a sessão`). Address the person as `você`. Use Brazilian spelling and vocabulary (`contêiner`, `arquivo`, `tela`).

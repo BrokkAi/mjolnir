@@ -47,9 +47,9 @@ interface DesktopState extends Saved {
   filter: string;
   /** Explicit fold choices; absent means "use the default for this row". */
   collapsed: Record<string, boolean>;
-  /** The terminal drawer is showing. Closing it hides the shells; it does not end them. */
+  /** The terminal drawer is showing. Closing it hides the terminals; their shells run on. */
   terminalOpen: boolean;
-  /** Sessions with a shell open, each in its own terminal frame. */
+  /** Sessions whose terminal was opened in this window, each in its own frame. */
   terminals: string[];
   paletteOpen: boolean;
   phoneOpen: boolean;
@@ -66,7 +66,7 @@ interface DesktopState extends Saved {
   setCollapsed: (key: string, value: boolean) => void;
   /** Start a shell for the session unless it has one. */
   openTerminal: (id: string) => void;
-  /** End the session's shell: removing its frame closes the stream that owns it. */
+  /** Remove the session's terminal frame, once its shell has been ended or its session has stopped. */
   endTerminal: (id: string) => void;
 }
 

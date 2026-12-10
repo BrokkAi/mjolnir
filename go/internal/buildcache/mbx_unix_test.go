@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -286,5 +287,20 @@ func TestAHostWithoutMbxStillHandsOverItsConfigurationForALegacyContainer(t *tes
 	}
 	if got := len(host.purposes()); got != 1 {
 		t.Fatal(got)
+	}
+}
+
+func TestReadLocalStorageConfigRejectsFIFOAndSymlinkToFIFO(t *testing.T) {
+	root := t.TempDir()
+	fifo := filepath.Join(root, "config.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "config.toml")
+	symlink(t, fifo, link)
+	for _, path := range []string{fifo, link} {
+		if _, err := readLocalStorageConfig(path); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Fatalf("readLocalStorageConfig(%s) = %v, want not a regular file", path, err)
+		}
 	}
 }

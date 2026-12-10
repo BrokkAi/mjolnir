@@ -594,6 +594,12 @@ export function Composer({ session, onFollowBottom }: ComposerProps) {
           </div>
         )}
 
+        {dictation.notice && (
+          <p className="mb-2 text-[11.5px] text-muted" role="status">
+            {dictation.notice}
+          </p>
+        )}
+
         {draftSaveFailed && (
           <p className="mb-2 text-[11.5px] text-muted" role="status">
             Draft not saved — will retry when online

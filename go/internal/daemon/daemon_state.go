@@ -153,7 +153,12 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 			}
 			return review
 		},
-		revisions.notifier(),
+		func() {
+			revisions.publish()
+			if runtime, ok := reviewerRuntime.Get(); ok && runtime != nil {
+				runtime.mailboxWake.wakeUnchecked()
+			}
+		},
 		sessionGate,
 		reviewerRuntime,
 	)
@@ -195,6 +200,7 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 		quotaReserveRefresh:   quotaReserveRefresh,
 		machineGained:         machineGained,
 	}
+	state.rejectedLogins.Logins.OnChange = state.mailboxWake.wakeUnchecked
 	state.nextNoticeID.Store(1)
 	*state.configMutation.Lock() = clock
 	state.configMutation.Unlock()
@@ -206,6 +212,7 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 	initLocked(&state.sourceStopRecovery, map[string]sourceStopRecoveryState{})
 	initLocked(&state.workspaceCloses, map[string]*atomic.Bool{})
 	initLocked(&state.loginTerminals, map[string]loginInput{})
+	initLocked(&state.sessionTerminals, map[string]*sessionTerminalLink{})
 	initLocked(&state.workspaceResumeAdmission, map[string]*async.RwLock[struct{}]{})
 	initLocked(&state.startupPrompts, map[string]startupQueue{})
 	initLocked(&state.startupDeliveryGates, map[string]weak.Pointer[async.Mutex[struct{}]]{})
