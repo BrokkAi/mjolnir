@@ -2602,9 +2602,7 @@ func TestVanillaElicitationInDecisionsTabAndRequestScopedSkip(t *testing.T) {
 	}
 	cards.Insert("q1", q1Card)
 	dashboard.publishedCards = &cards
-	dashboard.notifications.prunePublishedSkips(func(id string) *wiretypes.NotificationCard {
-		return cards.GetShared(id)
-	})
+	dashboard.pruneSkippedCards()
 	dashboard.SetNotificationCards(&cards)
 	afterNewReq := dashboard.priorityEntries(PriorityTabDecisions)
 	if len(afterNewReq) != 2 || afterNewReq[0].sessionID != "q1" {
@@ -2801,5 +2799,94 @@ func TestDecisionsInlineFormBindsToPublishedRequestID(t *testing.T) {
 	}
 	if !anyLineContains(lines, "Allow reviewer command?") {
 		t.Fatalf("expected reviewer permission form inline:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+func TestPriorityCanBatchWheelDisabledWhenTabHasInlineForm(t *testing.T) {
+	dashboard := priorityDashboard()
+	dashboard.SetDecisionCards([]core.DecisionCard{{
+		DecisionID:  "dec_1",
+		SessionID:   "q1",
+		Status:      core.DecisionCardStatusOpen,
+		CreatedAtMs: 500,
+		Headline:    "Prose decision",
+		Options:     []core.DecisionOption{{ID: "a", Label: "Option A"}},
+	}})
+	dashboard.ShowPriority()
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	terminal := newRatatuiTestTerminal(120, 30)
+	terminal.drawCombined(dashboard, map[string]*chat.ActiveChat{})
+	area := *dashboard.notificationsArea
+	inX, inY := area.Min.X+2, area.Min.Y+2
+	if !dashboard.PriorityCanBatchWheel(inX, inY) {
+		t.Fatal("Priority tab without any inline form should allow same-direction wheel batching inside the pane")
+	}
+	if dashboard.PriorityCanBatchWheel(0, 0) {
+		t.Fatal("wheel outside notificationsArea must not use Priority wheel batching")
+	}
+
+	// Adding an elicitation/permission card to the same tab disables wheel
+	// batching even while the prose Decision Card above it is still active.
+	req := booleanQuestion("perm-below", false)
+	form := wiretypes.CardFormElicitation(&req, 200)
+	var cards core.SnapshotMap[string, wiretypes.NotificationCard]
+	cards.Insert("q2", wiretypes.NotificationCard{
+		SinceMs: 200,
+		Badge:   core.NotificationKindNeedsInput,
+		Form:    &form,
+	})
+	dashboard.SetNotificationCards(&cards)
+	terminal.drawCombined(dashboard, map[string]*chat.ActiveChat{})
+	if dashboard.PriorityCanBatchWheel(inX, inY) {
+		t.Fatal("Priority tab containing an inline permission/elicitation form must settle each wheel notch")
+	}
+}
+
+func TestLegacyElicitationSkipExpiresWhenRequestChanges(t *testing.T) {
+	dashboard := priorityDashboard()
+	// Legacy feed: no published cards, driven by served attention + pending elicitations.
+	serveAttention(dashboard, []string{"q1", "q2"}, core.SessionAttentionNeedsInput)
+
+	rec1 := uint64(200)
+	rec2 := uint64(100)
+	mutableSessionDetail(dashboard, "q1").lastActivityAtMs = &rec1
+	mutableSessionDetail(dashboard, "q2").lastActivityAtMs = &rec2
+
+	applyPending := func(sessionID string, ordinal uint64, req core.ElicitationRequest) {
+		session := core.MaterializedSession{
+			SessionID:           sessionID,
+			AppliedEventOrdinal: ordinal,
+			PendingElicitations: []core.ElicitationRequest{req},
+		}
+		prepared := PreparedMaterializedSessionDetailFromMaterialized(session, 0, MaterializedProjectionCache{})
+		dashboard.ApplyPreparedMaterializedSession(prepared)
+	}
+	applyPending("q1", 1, booleanQuestion("legacy-req-1", false))
+	applyPending("q2", 1, booleanQuestion("legacy-req-q2", false))
+
+	dashboard.ShowPriority()
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	dashboard.focus = FocusNotifications
+	before := dashboard.priorityEntries(PriorityTabDecisions)
+	if len(before) != 2 || before[0].sessionID != "q1" || before[1].sessionID != "q2" {
+		t.Fatalf("expected q1 before q2 initially, got %v", before)
+	}
+
+	// Skip q1's legacy-req-1 -> q1 sorts behind q2.
+	dashboard.runAvailableCommand(CommandIdNotificationSkip)
+	afterSkip := dashboard.priorityEntries(PriorityTabDecisions)
+	if len(afterSkip) != 2 || afterSkip[0].sessionID != "q2" || afterSkip[1].sessionID != "q1" {
+		t.Fatalf("expected q1 skipped behind q2, got %v", afterSkip)
+	}
+
+	// A new permission arrives on q1 -> old skip for legacy-req-1 expires and
+	// q1 returns ahead of q2.
+	applyPending("q1", 2, booleanQuestion("legacy-req-2", false))
+	if len(dashboard.notifications.skipped) != 0 {
+		t.Fatalf("expected stale legacy elicitation skip to be pruned, remaining=%#v", dashboard.notifications.skipped)
+	}
+	afterNewReq := dashboard.priorityEntries(PriorityTabDecisions)
+	if len(afterNewReq) != 2 || afterNewReq[0].sessionID != "q1" {
+		t.Fatalf("expected q1 with new legacy-req-2 to return ahead of q2, got %v", afterNewReq)
 	}
 }

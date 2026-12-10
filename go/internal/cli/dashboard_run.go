@@ -848,15 +848,16 @@ func (c *dashboardContext) handleInputBatch(event tea.Msg, action *tui.Dashboard
 		wheel, isWheel := event.(tea.MouseWheelMsg)
 		drawFirst := c.dashboard.NotificationInputNeedsFrame()
 		if !drawFirst && previousConsumed {
-			// Consecutive same-direction wheel notches in Priority (with no
-			// modal open) need no rebuilt frame between notches: hit-testing
-			// is the pane's, scrolling is by count, and clamping at the final
-			// frame matches clamping per notch. A direction reversal settles
-			// first so a notch past the bottom boundary cannot cancel a
-			// following upward notch.
+			// Consecutive same-direction wheel notches in Priority (when no
+			// modal is open and no card in the active tab holds a live inline
+			// form) need no rebuilt frame between notches: hit-testing is the
+			// pane's, scrolling is by count, and clamping at the final frame
+			// matches clamping per notch. A direction reversal or a tab with
+			// an inline form settles first so boundary clamping and form
+			// promotion stay exact.
 			if isMouse || c.dashboard.ModalOpen() {
 				sameWheelDir := isWheel && wheel.Button != tea.MouseNone && previousWheel == wheel.Button
-				drawFirst = !(sameWheelDir && c.dashboard.ViewingPriority() && !c.dashboard.ModalOpen())
+				drawFirst = !(sameWheelDir && c.dashboard.PriorityCanBatchWheel(wheel.X, wheel.Y))
 			}
 		}
 		if drawFirst {

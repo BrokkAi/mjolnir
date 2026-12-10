@@ -124,6 +124,10 @@ type notificationPresentation struct {
 	// new card's form.
 	sessionID  string
 	decisionID string
+	// hasInlineForm is true when any card in the rendered Priority tab has a
+	// live elicitation/permission form that scrolling could promote under the
+	// pointer.
+	hasInlineForm bool
 }
 
 // notificationFormText is NotificationsPane.formText's `(text, width)`
@@ -296,27 +300,32 @@ func skippedCardEqual(a, b SkippedCard) bool {
 	return reflect.DeepEqual(a, b)
 }
 
-func (c *CardIdentity) skipIdentity() SkippedCard {
+func (d *DashboardState) skipIdentity(c *CardIdentity) SkippedCard {
 	if c.decisionID != "" {
 		return SkippedCardDecision{Value: c.decisionID}
 	}
+	if reqID, ok := d.elicitationRequestID(c.action.SessionID, AttentionLevelWaiting, c.published); ok {
+		return SkippedCardElicitation{SessionID: c.action.SessionID, RequestID: reqID}
+	}
 	if c.published != nil {
-		if form := c.published.Form; form != nil && form.RequiresElicitation() {
-			return SkippedCardElicitation{SessionID: c.action.SessionID, RequestID: form.RequestID}
-		}
 		return SkippedCardPublished{Value: c.action.SessionID}
 	}
 	return SkippedCardLegacy{Value: c.action}
 }
 
-func (p *NotificationsPane) prunePublishedSkips(cardOf func(string) *wiretypes.NotificationCard) {
-	p.skipped = slices.DeleteFunc(p.skipped, func(card SkippedCard) bool {
+func (d *DashboardState) pruneSkippedCards() {
+	published := d.publishedCards
+	d.notifications.skipped = slices.DeleteFunc(d.notifications.skipped, func(card SkippedCard) bool {
 		switch skipped := card.(type) {
 		case SkippedCardPublished:
-			return cardOf(skipped.Value) == nil
+			return published == nil || published.GetShared(skipped.Value) == nil
 		case SkippedCardElicitation:
-			live := cardOf(skipped.SessionID)
-			return live == nil || live.Form == nil || !live.Form.RequiresElicitation() || live.Form.RequestID != skipped.RequestID
+			if published != nil {
+				live := published.GetShared(skipped.SessionID)
+				return live == nil || live.Form == nil || !live.Form.RequiresElicitation() || live.Form.RequestID != skipped.RequestID
+			}
+			reqID, ok := d.elicitationRequestID(skipped.SessionID, AttentionLevelWaiting, nil)
+			return !ok || reqID != skipped.RequestID
 		default:
 			return false
 		}
@@ -387,12 +396,35 @@ func (d *DashboardState) entryMatchesSkip(entry *NotificationEntry, skipped Skip
 	case SkippedCardDecision:
 		return entry.decision != nil && entry.decision.DecisionID == skipped.Value
 	case SkippedCardElicitation:
-		return entry.sessionID == skipped.SessionID &&
-			entry.published != nil && entry.published.Form != nil &&
-			entry.published.Form.RequiresElicitation() &&
-			entry.published.Form.RequestID == skipped.RequestID
+		if entry.sessionID != skipped.SessionID || entry.decision != nil {
+			return false
+		}
+		reqID, ok := d.elicitationRequestID(entry.sessionID, entry.level, entry.published)
+		return ok && reqID == skipped.RequestID
 	}
 	return false
+}
+
+// elicitationRequestID returns the request ID driving an elicitation entry:
+// the published form's ID when present, or the active pending request ID from
+// served attention when no published cards exist.
+func (d *DashboardState) elicitationRequestID(sessionID string, level AttentionLevel, published *wiretypes.NotificationCard) (string, bool) {
+	if published != nil {
+		if form := published.Form; form != nil && form.RequiresElicitation() {
+			return form.RequestID, true
+		}
+		return "", false
+	}
+	if _, pending, ok := d.PendingElicitations(sessionID); ok && len(pending) > 0 {
+		return pending[0].ID, true
+	}
+	destination := d.notificationContentSession(sessionID, level)
+	if destination != sessionID {
+		if _, pending, ok := d.PendingElicitations(destination); ok && len(pending) > 0 {
+			return pending[0].ID, true
+		}
+	}
+	return "", false
 }
 
 // hasPendingElicitations is whether the latest accepted full projection of
@@ -1767,7 +1799,7 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 		d.notifications.decisions.qaArmed = false
 		if command == CommandIdNotificationSkip {
 			// Skipping again sends the card to the back again.
-			skipped := identity.skipIdentity()
+			skipped := d.skipIdentity(&identity)
 			d.notifications.skipped = slices.DeleteFunc(d.notifications.skipped, func(previous SkippedCard) bool {
 				return skippedCardEqual(previous, skipped)
 			})
