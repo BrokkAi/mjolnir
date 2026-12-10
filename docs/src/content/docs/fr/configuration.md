@@ -1,7 +1,7 @@
 ---
 title: "Référence de configuration"
 description: "Référence complète du fichier config.toml de Mjolnir, y compris les profils, les secrets, les bundles, les machines, les environnements d'exécution, la relecture, la visionneuse, les chemins et les surcharges d'environnement."
-sourceHash: "ca027714f5e9"
+sourceHash: "cde0532b59e5"
 ---
 
 Mjolnir conserve la configuration propre à chaque utilisateur dans `config.toml`.
@@ -28,7 +28,7 @@ Les cibles locales standard sont fournies automatiquement : localhost, Podman,
 Docker et Apple container sous macOS. Les entrées enregistrées remplacent leurs
 valeurs par défaut. Les sélecteurs de cible de création, de reprise et de
 déplacement vérifient chaque cible en arrière-plan, y compris la connectivité
-SSH ainsi que les identifiants et modèles de lancement AWS. Les vérifications en
+SSH. Les vérifications en
 attente ou en échec bloquent Suivant et en indiquent la raison ; appuyez sur **prefix+shift+r** pour revérifier après la correction.
 Les vérifications ne démarrent pas les services arrêtés, et le lancement
 effectue une ultime vérification préalable.
@@ -241,20 +241,6 @@ Les raccourcis par défaut :
 | `open_subagents` | `prefix+shift+a` | Afficher les sous-agents de la session sélectionnée |
 | `session_actions` | `prefix+.` | Ouvrir le menu d'actions de la session sélectionnée (également `.` dans le volet Sessions) |
 | `interrupt_turn` | `prefix+i` | Interrompre le tour en cours de la session sélectionnée (Esc dans la zone de saisie fait de même) |
-| `split_vertical` | `prefix+v` | Ouvrir la session sélectionnée dans un volet à côté de celui-ci |
-| `split_horizontal` | `prefix+-` | Ouvrir la session sélectionnée dans un volet sous celui-ci |
-| `close_pane` | `prefix+x` | Fermer le volet de conversation dans lequel vous vous trouvez |
-| `focus_pane_left` | `prefix+h` | Placer le clavier sur le volet de gauche |
-| `focus_pane_down` | `prefix+j` | Placer le clavier sur le volet du dessous |
-| `focus_pane_up` | `prefix+k` | Placer le clavier sur le volet du dessus |
-| `focus_pane_right` | `prefix+l` | Placer le clavier sur le volet de droite |
-| `zoom` | `prefix+z` | Remplir la zone de conversation avec le volet dans lequel vous vous trouvez, ou remettre les autres en place |
-| `last_pane` | `prefix+;` | Ramener le clavier sur le volet où il se trouvait auparavant |
-| `resize_mode` | `prefix+r` | Passer en mode redimensionnement : les touches fléchées ou `h`/`j`/`k`/`l` déplacent la bordure du volet jusqu'à Esc |
-| `swap_pane_left` | `prefix+shift+h` | Échanger le volet dans lequel vous vous trouvez avec le volet de gauche |
-| `swap_pane_down` | `prefix+shift+j` | Échanger le volet dans lequel vous vous trouvez avec le volet du dessous |
-| `swap_pane_up` | `prefix+shift+k` | Échanger le volet dans lequel vous vous trouvez avec le volet du dessus |
-| `swap_pane_right` | `prefix+shift+l` | Échanger le volet dans lequel vous vous trouvez avec le volet de droite |
 | `rename_workspace` | `prefix+shift+w` | Renommer l'espace de travail actuel dans la boîte de dialogue des espaces de travail |
 | `close_workspace` | `prefix+shift+d` | Fermer l'espace de travail actuel depuis la boîte de dialogue des espaces de travail |
 | `suspend_session` | `prefix+shift+x` | Suspendre la session sélectionnée (après confirmation) |
@@ -269,22 +255,24 @@ Les raccourcis par défaut :
 | `notice_log` | non affecté | Afficher les derniers avis signalés dans le pied de page |
 | `change_go_setup` | non affecté | Modifier la configuration de démarrage rapide de `mj go` |
 | `cycle_spinner` | non affecté | Passer au style d'indicateur d'activité suivant |
-| `resize_pane_left` | non affecté | Déplacer la bordure du volet de conversation vers la gauche |
-| `resize_pane_down` | non affecté | Déplacer la bordure du volet de conversation vers le bas |
-| `resize_pane_up` | non affecté | Déplacer la bordure du volet de conversation vers le haut |
-| `resize_pane_right` | non affecté | Déplacer la bordure du volet de conversation vers la droite |
 
 Les actions indiquées comme non affectées n'ont pas de touche par défaut, car
-elles sont destructrices, peu fréquentes ou constituent des ajustements fins
-qu'une touche pressée par erreur ne devrait pas déclencher ; utilisez plutôt la
-palette de commandes (`prefix+:`), ou associez-leur une touche ici.
+elles sont destructrices ou peu fréquentes : une touche pressée par erreur ne
+devrait donc pas les déclencher. Utilisez plutôt la palette de commandes
+(`prefix+:`), ou associez-leur une touche ici.
 
-Les touches des volets de conversation suivent herdr et tmux ; consultez
-[Volets de conversation](/fr/terminal-surface/). `prefix+-` peut aussi s'écrire
-`prefix+minus`.
+La zone principale affiche une seule vue à la fois (consultez [Priorité et la
+vue de session](/fr/terminal-surface/#priorité-et-la-vue-de-session)) : les
+commandes de volet de conversation de l'ancienne grille divisée sont donc
+retirées. Leurs champs (`split_vertical`, `split_horizontal`, `close_pane`,
+`focus_pane_left`, `focus_pane_down`, `focus_pane_up`, `focus_pane_right`,
+`zoom`, `last_pane`, `resize_mode`, les quatre champs `swap_pane_*` et les
+quatre champs `resize_pane_*`) sont toujours acceptés pour que les fichiers
+existants se chargent ; leurs touches affichent seulement un avis indiquant que
+la commande est retirée.
 
-`Config::validate` rejette une table `[keys]` invalide comme une erreur fatale,
-comme toute autre erreur de configuration, à une exception près : un raccourci
+Le chargement de la configuration rejette une table `[keys]` invalide, comme
+toute autre erreur de configuration, à une exception près : un raccourci
 que vous écrivez remplace silencieusement un raccourci par défaut sur la même
 touche, car réaffecter une commande à une touche qu'une autre commande utilise
 par défaut est la façon normale de déplacer une touche.
@@ -617,8 +605,9 @@ Lorsque `[[subagents.primary]]` est configuré, un simple `mj new` (sans
 principaux configurés. `[[subagents.oracle]]` est facultatif et indépendant des
 autres catégories : il peut être défini sans le choix simple. Il désigne le
 conseiller en lecture seule derrière l'outil `ask_oracle`, qui est proposé à
-chaque session de premier niveau, quel que soit son choix de délégation. Les
-anciennes tables au singulier `[subagents.<category>]` se chargent toujours
+chaque session de premier niveau, quel que soit son choix de délégation. Il est
+aussi consulté pour un second avis lorsque la relecture avant push se met en
+pause à un point d'étape. Les anciennes tables au singulier `[subagents.<category>]` se chargent toujours
 comme des listes à un élément, et les clés supprimées `[subagents.yolo.*]` /
 `use_same_on_all_targets` sont ignorées au chargement et omises à
 l'enregistrement.
@@ -1035,8 +1024,8 @@ distants réseau, les clones isolés et la mémoire de projet.
 
 ## Machines `[machines.<id>]`
 
-Une machine est un hôte sur lequel s'exécutent des sessions : cet ordinateur, un
-hôte SSH ou un modèle de lancement EC2. Elle détient les détails de connexion,
+Une machine est un hôte sur lequel s'exécutent des sessions : cet ordinateur ou
+un hôte SSH, y compris un hôte EC2 créé avec `mj ec2 create`. Elle détient les détails de connexion,
 le répertoire d'espaces de travail distant qu'utilisent les environnements
 d'exécution bare et le cache de compilation mbx que partagent tous les
 environnements d'exécution qui s'y trouvent.
@@ -1287,7 +1276,7 @@ permissions = "guardian"
 
 | Champ | Type TOML | Obligatoire | Par défaut | Validation et comportement |
 | --- | --- | --- | --- | --- |
-| `permissions` | énumération de chaînes | uniquement sur une machine SSH | `"guardian"` | `guardian` préserve les approbations du harness ; `yolo` désactive les vérifications du bac à sable et les vérifications d'approbation. Muse s'exécute lui aussi sans vérification des autorisations avec `yolo`. Il n'a aucune signification sur `local`, où le harness conserve ses approbations configurées, sur les autres machines. |
+| `permissions` | énumération de chaînes | non ; accepté uniquement sur une machine SSH | `"guardian"` | `guardian` préserve les approbations du harness ; `yolo` désactive les vérifications du bac à sable et les vérifications d'approbation. Muse s'exécute lui aussi sans vérification des autorisations avec `yolo`. Le définir sur `local`, où le harness conserve ses approbations configurées, est une erreur. |
 
 L'assistant de nouvelle session demande un répertoire de projet absolu existant
 sur la machine de l'environnement d'exécution. Un répertoire bare local peut
@@ -1322,7 +1311,7 @@ push ne peut pas relire un travail fusionné lorsque Git est plus ancien.
 | `memory` | chaîne | non | non défini (pas de surcharge du modèle) | Valeur de mémoire de l'environnement d'exécution, par exemple `"32g"`. Une sélection par session peut la remplacer. Consultez l'ordre de priorité des tailles ci-dessous. |
 | `memory_hard_limit` | booléen | non | false sur Docker et Podman, true sur les conteneurs Apple et Nitro | Exiger un budget connu avec suffisamment de RAM pour démarrer un conteneur. Nitro utilise un pool de mémoire fixe et exige que ce paramètre reste activé. |
 | `environment` | table de chaînes ou de références | non | vide | Environnement placé dans le conteneur de la cible. Les valeurs prennent les mêmes formes que celles d'un profil ; consultez [Secrets](#secrets-secretstoml). Les clés ne peuvent pas être vides ni contenir `=`. |
-| `workspace_storage` | table | non | `{ kind = "podman-volume" }` | Podman accepte toutes les variantes. Docker et Apple Container rejettent les variantes autres que celle par défaut. |
+| `workspace_storage` | table | non | `{ kind = "podman-volume" }` | Podman accepte toutes les variantes. Docker et Apple container rejettent les variantes autres que celle par défaut. |
 
 La taille du conteneur d'une session provient de la première de ces sources qui
 s'applique : une taille donnée pour cette session (une option ou le sélecteur de
@@ -1343,10 +1332,10 @@ valeurs de la cible deviennent des variables d'environnement du conteneur.
 Comportement des politiques de téléchargement :
 
 - `auto` démarre à partir d'une image existante et ne la télécharge qu'en cas
-  d'absence. Le démon actualise en arrière-plan les tags mobiles éligibles pour Podman, Docker et Apple Container.
+  d'absence. Le démon actualise en arrière-plan les tags mobiles éligibles pour Podman, Docker et Apple container.
   Les tags versionnés, les références par condensé et les images locales restent
   épinglés ou en cache.
-  Apple Container résout `auto` pendant le provisionnement.
+  Apple container résout `auto` pendant le provisionnement.
 - `always` et `newer` demandent une actualisation au lancement ; Docker traite
   `newer` comme `always`, car il n'a pas de mode distinct limité aux images plus
   récentes.
