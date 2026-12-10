@@ -30,6 +30,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
@@ -631,8 +632,9 @@ func (f AttachmentFailure) Error() string { return f.message }
 
 // readPath reads the regular file at path, refusing one over limit bytes.
 func readPath(path string, limit int, limitName string) ([]byte, *AttachmentFailure) {
-	ioError := func(operation string, err error) *AttachmentFailure {
-		message := fmt.Sprintf("%s attachment %s: %s", operation, path, core.IOErrorDisplay(err))
+	// format names the operation and takes the path and the error.
+	ioError := func(format l10n.Text, err error) *AttachmentFailure {
+		message := l10n.F(format, path, core.IOErrorDisplay(err))
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 			failure := attachmentNotARegularFile(message)
 			return &failure
@@ -642,14 +644,14 @@ func readPath(path string, limit int, limitName string) ([]byte, *AttachmentFail
 	}
 	info, err := os.Lstat(path)
 	if err != nil {
-		return nil, ioError("inspect", err)
+		return nil, ioError("inspect attachment %s: %s", err)
 	}
 	if !info.Mode().IsRegular() {
-		failure := attachmentNotARegularFile(fmt.Sprintf("attachment %s is not a regular file", path))
+		failure := attachmentNotARegularFile(l10n.F("attachment %s is not a regular file", path))
 		return nil, &failure
 	}
 	exceedsLimit := func() *AttachmentFailure {
-		failure := attachmentFailureError(fmt.Sprintf("attachment %s exceeds the %s limit", path, limitName))
+		failure := attachmentFailureError(l10n.F("attachment %s exceeds the %s limit", path, limitName))
 		return &failure
 	}
 	if info.Size() > int64(limit) {
@@ -657,12 +659,12 @@ func readPath(path string, limit int, limitName string) ([]byte, *AttachmentFail
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, ioError("open", err)
+		return nil, ioError("open attachment %s: %s", err)
 	}
 	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
 	if err != nil {
-		return nil, ioError("read", err)
+		return nil, ioError("read attachment %s: %s", err)
 	}
 	if len(data) > limit {
 		return nil, exceedsLimit()
@@ -673,13 +675,13 @@ func readPath(path string, limit int, limitName string) ([]byte, *AttachmentFail
 // installPath reads and optimizes an image named by `/attach` or a pasted
 // path.
 func installPath(sessionID string, path string) (ClipboardImage, *AttachmentFailure) {
-	data, failure := readPath(path, 64*1024*1024, "64 MiB image input")
+	data, failure := readPath(path, 64*1024*1024, l10n.T("64 MiB image input"))
 	if failure != nil {
 		return ClipboardImage{}, failure
 	}
 	image, err := installImageBytes(sessionID, data)
 	if err != nil {
-		failure := attachmentFailureError(fmt.Sprintf("%s could not be read as an image: %v", path, err))
+		failure := attachmentFailureError(l10n.F("%s could not be read as an image: %v", path, err))
 		return ClipboardImage{}, &failure
 	}
 	return image, nil

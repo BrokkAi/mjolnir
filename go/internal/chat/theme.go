@@ -23,6 +23,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // SymbolSet, ThemeChoice and UiTheme are re-exported from core's config.
@@ -1349,12 +1350,12 @@ func FooterGroupSeparator() string { return ThemeGlyphs().FooterGroupSeparator }
 // paletteKeys names the keys that open command search.
 func PrefixBanner(prefix string, paletteKeys *string) Line {
 	separator := FooterSeparator()
-	hint := " esc cancel" + separator + prefix + " send"
+	hint := " esc " + l10n.T("cancel") + separator + prefix + " " + l10n.T("send")
 	if paletteKeys != nil {
-		hint += separator + *paletteKeys + " palette"
+		hint += separator + *paletteKeys + " " + l10n.T("palette")
 	}
 	return LineFrom(
-		StyledSpan(" PREFIX ", FocusControl()),
+		StyledSpan(" "+l10n.T("PREFIX")+" ", FocusControl()),
 		StyledSpan(hint, Muted()),
 	)
 }

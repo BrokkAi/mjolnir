@@ -11,6 +11,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // Control is a button of the steering dialog (Rust's turn_control::Control;
@@ -143,13 +144,13 @@ func (s *ChatState) syncTurnControl(state *core.RelayOperationalState) {
 		s.turnControls.Status == core.TurnControlStatusPending && s.turnControls.Interrupt == nil
 	feedback := ""
 	if s.cancellingPromptID != nil || interruptPending {
-		feedback = "Interrupting turn…"
+		feedback = l10n.T("Interrupting turn…")
 	} else if s.steering != nil {
 		switch s.steering.Status {
 		case core.SteeringStatusPending:
-			feedback = "Steering…"
+			feedback = l10n.T("Steering…")
 		case core.SteeringStatusUnconfirmed:
-			feedback = "Delivery unconfirmed · Esc reviews queued input"
+			feedback = l10n.T("Delivery unconfirmed · Esc reviews queued input")
 		default:
 		}
 	}
@@ -248,38 +249,38 @@ func (s *ChatState) handleTurnControlDialog(event tea.Msg) ChatAction {
 // turn_control::render).
 func turnControlRender(frame *Frame, area uv.Rectangle, chat *ChatState) {
 	popup := CenteredModalFixed(frame, &chat.frameSurfaces, 72, 11, area)
-	block := NewBlock().WithBorders(BordersAll).WithTitle(RawLine(" Steering "))
+	block := NewBlock().WithBorders(BordersAll).WithTitle(RawLine(" " + l10n.T("Steering") + " "))
 	inner := block.Inner(popup)
 	frame.RenderWidget(block, popup)
 	uncertain := chat.steering != nil && chat.steering.Status == core.SteeringStatusUnconfirmed
-	text := "The prompt could not be steered and remains queued."
+	text := l10n.T("The prompt could not be steered and remains queued.")
 	if chat.turnControlError != nil {
 		text = *chat.turnControlError
 	}
 	if uncertain {
-		text += " Delivery may already have occurred. Retrying can deliver the prompt twice."
+		text += " " + l10n.T("Delivery may already have occurred. Retrying can deliver the prompt twice.")
 	}
 	body := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), max(inner.Dy()-3, 0))
 	frame.RenderWidget(NewParagraph(RawText(text)).WithWrap(Wrap{Trim: true}), body)
 	var buttons []ButtonSpec[Control]
 	switch {
 	case chat.turnControlTargetsActivePrompt():
-		cancel := "Cancel turn and apply queued prompt"
+		cancel := l10n.T("Cancel turn and apply queued prompt")
 		if uncertain {
-			cancel = "Cancel turn"
+			cancel = l10n.T("Cancel turn")
 		}
 		buttons = []ButtonSpec[Control]{
-			{ID: ControlKeep, Label: "Keep queued", Enabled: true},
+			{ID: ControlKeep, Label: l10n.T("Keep queued"), Enabled: true},
 			{ID: ControlCancel, Label: cancel, Enabled: chat.cancellingPromptID == nil},
 		}
 	case uncertain:
 		buttons = []ButtonSpec[Control]{
-			{ID: ControlKeep, Label: "Keep queued", Enabled: true},
-			{ID: ControlRetry, Label: "Retry queued prompt", Enabled: true},
-			{ID: ControlRemove, Label: "Remove queued prompt", Enabled: true},
+			{ID: ControlKeep, Label: l10n.T("Keep queued"), Enabled: true},
+			{ID: ControlRetry, Label: l10n.T("Retry queued prompt"), Enabled: true},
+			{ID: ControlRemove, Label: l10n.T("Remove queued prompt"), Enabled: true},
 		}
 	default:
-		buttons = []ButtonSpec[Control]{{ID: ControlKeep, Label: "Keep queued", Enabled: true}}
+		buttons = []ButtonSpec[Control]{{ID: ControlKeep, Label: l10n.T("Keep queued"), Enabled: true}}
 	}
 	chat.turnControlDialog.BeginFrame()
 	chat.turnControlDialog.RenderActions(
