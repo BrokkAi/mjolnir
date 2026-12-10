@@ -3,7 +3,9 @@ package core
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"math"
+	"math/rand"
 	"reflect"
 	"testing"
 	"unsafe"
@@ -81,5 +83,245 @@ func TestSnapshotMapTypeSeparation(t *testing.T) {
 		if source.ConvertibleTo(target) || reflect.PointerTo(source).ConvertibleTo(reflect.PointerTo(target)) {
 			t.Errorf("%v converts to %v", source, target)
 		}
+	}
+}
+
+func TestSnapshotTreeSharingAndHeightChanges(t *testing.T) {
+	var m SnapshotMap[int, int]
+	for i := 0; i < 4096; i++ {
+		m.Insert(i, i)
+	}
+	original := m
+	eq := func(a, b *int) bool { return *a == *b }
+	m.Insert(2048, -1)
+	changes, visits := 0, 0
+	snapshotDiff(original.tree.root, m.tree.root, func(_, a, b any) bool {
+		if a != b {
+			changes++
+		}
+		return true
+	}, &visits)
+	if changes != 1 || visits >= 512 {
+		t.Fatalf("changes=%d visits=%d", changes, visits)
+	}
+	if original.Equal(m, eq) {
+		t.Fatal("changed map equal")
+	}
+	m.CopyEntry(original, 2048, true)
+	if !original.Equal(m, eq) {
+		t.Fatal("restored map differs")
+	}
+	for i := 4096; i < 4160; i++ {
+		m.Insert(i, i)
+	}
+	for i := 0; i < 128; i++ {
+		m.Remove(i)
+	}
+	count := 0
+	for range original.Changes(m, eq) {
+		count++
+	}
+	if count != 192 {
+		t.Fatalf("split/merge changes = %d", count)
+	}
+	for i := 0; i < 128; i++ {
+		m.Insert(i, i)
+	}
+	for i := 4096; i < 4160; i++ {
+		m.Remove(i)
+	}
+	if !original.Equal(m, eq) {
+		t.Fatal("split/merge restoration differs")
+	}
+}
+
+func TestSnapshotTreeBuilderFreezeAndSeek(t *testing.T) {
+	b := newSnapshotTreeBuilder[string]()
+	for i := 0; i < 80; i++ {
+		b.Set(fmt.Sprintf("key%03d", i), new(int))
+	}
+	before := b.Map()
+	b.Set("key040", new(int))
+	b.Set("key080", new(int))
+	after := b.Map()
+	if before.Len() != 80 || after.Len() != 81 {
+		t.Fatal("builder changed published tree")
+	}
+	old, _ := before.Get("key040")
+	now, _ := after.Get("key040")
+	if old == now {
+		t.Fatal("replacement not published")
+	}
+	it := before.Iterator()
+	it.Seek("key040x")
+	k, _, ok := it.Next()
+	if !ok || k != "key041" {
+		t.Fatalf("seek: %v %v", k, ok)
+	}
+}
+
+func TestSnapshotTreeRandomSnapshots(t *testing.T) {
+	rng := rand.New(rand.NewSource(72))
+	var m SnapshotMap[int, int]
+	reference := map[int]int{}
+	type saved struct {
+		m      SnapshotMap[int, int]
+		values map[int]int
+	}
+	var versions []saved
+	eq := func(a, b *int) bool { return *a == *b }
+	for step := 0; step < 2500; step++ {
+		k := rng.Intn(300)
+		if rng.Intn(3) == 0 {
+			m.Remove(k)
+			delete(reference, k)
+		} else {
+			v := rng.Intn(1000)
+			m.Insert(k, v)
+			reference[k] = v
+		}
+		if step%100 == 0 {
+			copyMap := make(map[int]int, len(reference))
+			for k, v := range reference {
+				copyMap[k] = v
+			}
+			versions = append(versions, saved{m, copyMap})
+		}
+		if step%37 == 0 {
+			copied := m
+			copied.CopyEntry(m, k, true)
+			if copied.tree != m.tree {
+				t.Fatal("copying identical entry changed tree")
+			}
+			copied.CopyEntry(m, k, false)
+			if copied.ContainsKey(k) {
+				t.Fatal("copy removal failed")
+			}
+			filtered := m.Filtered(func(key int, _ *int) bool { return key%2 == 0 })
+			retained := m
+			retained.Retain(func(key int, _ *int) bool { return key%2 == 0 })
+			if !filtered.Equal(retained, eq) {
+				t.Fatal("filter and retain differ")
+			}
+			var extended SnapshotMap[int, int]
+			extended.Extend(func(yield func(int, int) bool) {
+				for key, value := range reference {
+					if !yield(key, value) {
+						return
+					}
+				}
+			})
+			if !extended.Equal(m, eq) {
+				t.Fatal("empty extend differs")
+			}
+			extended.Extend(func(yield func(int, int) bool) { yield(301, step) })
+			if value, ok := extended.Get(301); !ok || value != step {
+				t.Fatal("nonempty extend failed")
+			}
+		}
+		if m.Len() != len(reference) {
+			t.Fatalf("step %d length", step)
+		}
+		last := -1
+		count := 0
+		for key, value := range m.All() {
+			if key <= last || *value != reference[key] {
+				t.Fatalf("step %d key %d", step, key)
+			}
+			last = key
+			count++
+		}
+		if count != len(reference) {
+			t.Fatalf("step %d iteration count", step)
+		}
+	}
+	for _, version := range versions {
+		if version.m.Len() != len(version.values) {
+			t.Fatal("snapshot length changed")
+		}
+		for k, v := range version.values {
+			if got, ok := version.m.Get(k); !ok || got != v {
+				t.Fatalf("snapshot key %d", k)
+			}
+		}
+		actual := map[int]int{}
+		for k, v := range version.values {
+			actual[k] = v
+		}
+		for k, v := range version.m.Changes(m, eq) {
+			if v == nil {
+				delete(actual, k)
+			} else {
+				actual[k] = *v
+			}
+		}
+		if !reflect.DeepEqual(actual, reference) {
+			t.Fatal("changes differ from map")
+		}
+	}
+}
+
+func TestSnapshotTreeSplitMergeVisits(t *testing.T) {
+	var base SnapshotMap[int, int]
+	for i := 0; i < 4096; i++ {
+		base.Insert(i, i)
+	}
+	for _, change := range []struct {
+		name string
+		edit func(*SnapshotMap[int, int])
+	}{
+		{"split", func(m *SnapshotMap[int, int]) { m.Insert(4096, 4096) }},
+		{"merge", func(m *SnapshotMap[int, int]) { m.Remove(0) }},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			modified := base
+			change.edit(&modified)
+			visits, deltas := 0, 0
+			snapshotDiff(base.tree.root, modified.tree.root, func(_, a, b any) bool {
+				if a != b {
+					deltas++
+				}
+				return true
+			}, &visits)
+			if deltas != 1 || visits >= 512 {
+				t.Fatalf("deltas=%d visits=%d", deltas, visits)
+			}
+		})
+	}
+}
+
+func TestSnapshotTreeMapOperations(t *testing.T) {
+	var m SnapshotMap[string, int]
+	m.Extend(func(yield func(string, int) bool) {
+		for _, k := range []string{"aa", "ab", "ba"} {
+			if !yield(k, len(k)) {
+				return
+			}
+		}
+	})
+	old := m
+	m.Extend(func(yield func(string, int) bool) { yield("ac", 3) })
+	var keys []string
+	for k := range SnapshotMapKeysWithPrefix(m, "a") {
+		keys = append(keys, k)
+	}
+	if !reflect.DeepEqual(keys, []string{"aa", "ab", "ac"}) {
+		t.Fatal(keys)
+	}
+	filtered := m.Filtered(func(k string, _ *int) bool { return k != "ba" })
+	filtered.Retain(func(k string, _ *int) bool { return k != "ab" })
+	filtered.CopyEntry(old, "ba", true)
+	filtered.CopyEntry(old, "aa", false)
+	if filtered.Len() != 2 || !filtered.ContainsKey("ac") || !filtered.ContainsKey("ba") {
+		t.Fatal("filter/retain/copy")
+	}
+	held := m.tree
+	value, _ := m.tree.Get("aa")
+	if m.tree.Set("aa", value) != held {
+		t.Fatal("same-pointer Set copied path")
+	}
+	m.CopyEntry(m, "aa", true)
+	if m.tree != held {
+		t.Fatal("same pointer copied path")
 	}
 }
