@@ -1555,38 +1555,71 @@ type GithubToolScanSkip struct {
 	Seen         map[string]int64
 }
 
-// LoadGithubScanCandidateSessions returns the session IDs with at least one
-// materialized transcript row past their durable GitHub tool scan cursor whose
-// projection is not rebuilding behind a mailbox reset frontier.
+type githubScanEligibility struct {
+	sessionID    string
+	scanned      int64
+	clearOrdinal uint64
+	latest       int64
+}
+
+// queryGithubScanEligibility is the single definition of whether a session's
+// projection is caught up past its reset frontier and has materialized items
+// beyond its durable GitHub tool scan cursor. Pass an empty sessionID to list
+// every eligible session.
+func queryGithubScanEligibility(q Queryer, sessionID string) ([]githubScanEligibility, error) {
+	const prefix = `SELECT session_id, scanned, clear_ordinal, latest FROM (
+		SELECT m.session_id AS session_id,
+			COALESCE(c.scanned_update_ordinal, -1) AS scanned,
+			COALESCE(r.through_ordinal, 0) AS clear_ordinal,
+			(SELECT i.update_ordinal FROM materialized_transcript_items i
+			 WHERE i.session_id = m.session_id
+			 ORDER BY i.update_ordinal DESC LIMIT 1) AS latest
+		FROM materialized_sessions m
+		LEFT JOIN github_watch_tool_cursors c ON c.session_id = m.session_id
+		LEFT JOIN mailbox_reset_frontiers r ON r.session_id = m.session_id
+		WHERE m.applied_event_ordinal >= COALESCE(r.through_ordinal, 0)`
+	const suffix = `) WHERE latest IS NOT NULL AND latest > scanned`
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if sessionID == "" {
+		rows, err = q.Query(prefix + suffix)
+	} else {
+		rows, err = q.Query(prefix+" AND m.session_id = ?1"+suffix, sessionID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var results []githubScanEligibility
+	for rows.Next() {
+		var row githubScanEligibility
+		if err := rows.Scan(&row.sessionID, &row.scanned, &row.clearOrdinal, &row.latest); err != nil {
+			return nil, err
+		}
+		results = append(results, row)
+	}
+	return results, rows.Err()
+}
+
+// LoadGithubScanCandidateSessions returns the session IDs eligible for
+// LoadGithubSessionToolBatchSkipping.
 func LoadGithubScanCandidateSessions() (map[string]struct{}, error) {
 	c, err := openReader(DatabasePath())
 	if err != nil {
 		return nil, err
 	}
 	defer c.Close()
-	rows, err := c.Query(`SELECT m.session_id
-		FROM materialized_sessions m
-		LEFT JOIN github_watch_tool_cursors c ON c.session_id = m.session_id
-		LEFT JOIN mailbox_reset_frontiers r ON r.session_id = m.session_id
-		WHERE m.applied_event_ordinal >= COALESCE(r.through_ordinal, 0)
-		  AND EXISTS (
-			SELECT 1 FROM materialized_transcript_items i
-			WHERE i.session_id = m.session_id
-			  AND i.update_ordinal > COALESCE(c.scanned_update_ordinal, -1)
-		  )`)
+	rows, err := queryGithubScanEligibility(c, "")
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	candidates := map[string]struct{}{}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		candidates[id] = struct{}{}
+	candidates := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		candidates[row.sessionID] = struct{}{}
 	}
-	return candidates, rows.Err()
+	return candidates, nil
 }
 
 // LoadGithubSessionToolBatch is the session's newly settled tools past its
@@ -1611,29 +1644,14 @@ func LoadGithubSessionToolBatchSkipping(sessionID string, skip *GithubToolScanSk
 		return GithubToolScanBatch{}, false, err
 	}
 	defer tx.Rollback()
-	scanned := int64(-1)
-	var cursorClear uint64
-	err = tx.QueryRow("SELECT scanned_update_ordinal,clear_ordinal FROM github_watch_tool_cursors WHERE session_id=?1", sessionID).Scan(&scanned, &cursorClear)
-	if errors.Is(err, sql.ErrNoRows) {
-		scanned = -1
-	} else if err != nil {
+	eligible, err := queryGithubScanEligibility(tx, sessionID)
+	if err != nil || len(eligible) == 0 {
 		return GithubToolScanBatch{}, false, err
 	}
-	clearOrdinal, err := githubClearFrontierWith(tx, sessionID)
-	if err != nil || clearOrdinal == nil {
-		return GithubToolScanBatch{}, false, err
-	}
-	var latest int64
-	err = tx.QueryRow("SELECT update_ordinal FROM materialized_transcript_items WHERE session_id=?1 ORDER BY update_ordinal DESC LIMIT 1", sessionID).Scan(&latest)
-	if errors.Is(err, sql.ErrNoRows) {
-		return GithubToolScanBatch{}, false, nil
-	}
-	if err != nil {
-		return GithubToolScanBatch{}, false, err
-	}
-	if latest <= scanned {
-		return GithubToolScanBatch{}, false, nil
-	}
+	scanned := eligible[0].scanned
+	clearVal := eligible[0].clearOrdinal
+	clearOrdinal := &clearVal
+	latest := eligible[0].latest
 	after, err := lastMaterializedContextBoundary(tx, sessionID)
 	if err != nil {
 		return GithubToolScanBatch{}, false, err
