@@ -5,6 +5,8 @@
 package brokksessionwiki
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -41,6 +43,10 @@ func optionalRFC3339(t *time.Time) any {
 	return indexRFC3339(*t)
 }
 
+// errKeptRowsMissing is indexOne refusing a parse whose KeptMessages are not
+// all stored: the resume cursor that produced it disagrees with the index.
+var errKeptRowsMissing = errors.New("the resume cursor keeps stored messages the index does not hold")
+
 // indexOne inserts one parsed session into the cache tables (files,
 // messages, msgs) and tags it if an oh-my-* harness drove it. key is the
 // stored path/identity, mtime the change-token, size the byte size (0 for
@@ -49,6 +55,20 @@ func optionalRFC3339(t *time.Time) any {
 // none); it is stored in the same row as the rows' count, in the same
 // transaction as the rows.
 func indexOne(tx store.Queryer, session *Session, key string, mtime, size int64, outputMode ToolOutputMode, resume []byte) error {
+	// The parse vouches for the first KeptMessages stored rows without
+	// sending them. Check they exist before writing anything, so a caller
+	// can answer errKeptRowsMissing by parsing the session in full.
+	if session.KeptMessages > 0 {
+		var present int
+		err := tx.QueryRow("SELECT 1 FROM messages WHERE session_id = ?1 ORDER BY id LIMIT 1 OFFSET ?2",
+			session.ID, int64(session.KeptMessages-1)).Scan(&present)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: session %s keeps %d stored messages", errKeptRowsMissing, session.ID, session.KeptMessages)
+		}
+		if err != nil {
+			return err
+		}
+	}
 	// A path that was archived (the tool deleted it, now it is back) is live
 	// again: this INSERT clears archived_at, and the durable copy is dropped.
 	if _, err := tx.Exec("DELETE FROM archive WHERE session_id = ?1", session.ID); err != nil {
@@ -565,8 +585,6 @@ type messageRow struct {
 // order, after the first skipped stored rows (which the parse vouches for and
 // which are not read), and the id of the first stored row after them. That id
 // is nil when every stored row matched, so the new rows only need appending.
-// A session holding fewer than skipped rows contradicts the cursor that
-// produced skipped, and is an error.
 func storedPrefix(conn store.Queryer, sessionID string, skipped int, rows []messageRow) (int, *int64, error) {
 	// sameText is rusqlite's `ValueRef` comparison: NULL only matches an
 	// absent value, TEXT only the same bytes, and a BLOB or number never.
@@ -579,29 +597,21 @@ func storedPrefix(conn store.Queryer, sessionID string, skipped int, rows []mess
 		}
 		return false
 	}
-	// Start one row early when skipping: that row is read only to confirm that
-	// the skipped rows exist.
-	offset := max(skipped-1, 0)
+	// indexOne has checked that the skipped rows exist.
 	stored, err := conn.Query(
 		"SELECT id, role, text, full_text FROM messages WHERE session_id = ?1 ORDER BY id LIMIT -1 OFFSET ?2",
-		sessionID, int64(offset))
+		sessionID, int64(skipped))
 	if err != nil {
 		return 0, nil, err
 	}
 	defer stored.Close()
 	kept := 0
-	first := true
 	for stored.Next() {
 		var id int64
 		var role, text, fullText any
 		if err := stored.Scan(&id, &role, &text, &fullText); err != nil {
 			return 0, nil, err
 		}
-		if first && skipped > 0 {
-			first = false
-			continue
-		}
-		first = false
 		same := false
 		if kept < len(rows) {
 			row := rows[kept]
@@ -612,13 +622,7 @@ func storedPrefix(conn store.Queryer, sessionID string, skipped int, rows []mess
 		}
 		kept++
 	}
-	if err := stored.Err(); err != nil {
-		return 0, nil, err
-	}
-	if skipped > 0 && first {
-		return 0, nil, fmt.Errorf("the resume cursor of session %s keeps %d stored messages, which the index does not hold", sessionID, skipped)
-	}
-	return kept, nil, nil
+	return kept, nil, stored.Err()
 }
 
 // deleteSessionMsgs removes all of a session's messages. External-content

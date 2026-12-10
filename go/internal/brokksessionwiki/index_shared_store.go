@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -287,7 +288,23 @@ func indexSharedPending(
 			onProgress(done, &total)
 			continue
 		}
-		if err := indexOne(tx, session, item.key, item.token, 0, options.outputMode, resume); err != nil {
+		err = indexOne(tx, session, item.key, item.token, 0, options.outputMode, resume)
+		if errors.Is(err, errKeptRowsMissing) {
+			// The stored cursor disagrees with the stored rows. Index the
+			// session in full, which stores a fresh cursor, rather than
+			// failing this batch on every pass.
+			slog.Warn("SessionWiki resume cursor disagrees with the index; parsing the session in full", "key", item.key, "error", err)
+			session, resume, err = ParseSessionKeyResuming(adapter, item.key, nil)
+			if err != nil {
+				failed++
+				fmt.Fprintf(os.Stderr, "\r[%s] failed to parse %s: %v\n", tool, item.key, err)
+				done := i + 1
+				onProgress(done, &total)
+				continue
+			}
+			err = indexOne(tx, session, item.key, item.token, 0, options.outputMode, resume)
+		}
+		if err != nil {
 			return err
 		}
 		known[item.key] = rowState{mtime: item.token}
