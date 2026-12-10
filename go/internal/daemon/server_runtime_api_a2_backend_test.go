@@ -24,7 +24,7 @@ import (
 // the `podman` target.
 func apiParentRecord(id string, profile string) core.SessionRecord {
 	return core.SessionRecord{
-		Oracle:      true,
+
 		Subagents:   &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir},
 		WorkspaceID: core.DefaultWorkspaceID,
 		ID:          id,

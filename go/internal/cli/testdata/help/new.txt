@@ -36,8 +36,6 @@ Options:
           Harness reasoning effort to select before the first prompt
       --subagents <SUBAGENTS>
           Delegation policy: native, mjolnir, or none (no delegation tools). Defaults to mjolnir, with a notice when unavailable and native or none is used
-      --oracle <ORACLE>
-          Oracle availability for this session [possible values: enabled, disabled]
       --orchestrators
           Enable orchestrators (requires Mjolnir delegation)
       --subagent-straightforward <SUBAGENT_STRAIGHTFORWARD>

@@ -7,12 +7,13 @@ package checkpoint
 import (
 	"fmt"
 	"io/fs"
+	"os"
 	"syscall"
 )
 
 // liveSyncIdentity is the file's device and inode numbers, which change when
 // the file is replaced. Absent when the metadata has neither.
-func liveSyncIdentity(metadata fs.FileInfo) *string {
+func liveSyncIdentity(_ *os.File, metadata fs.FileInfo) *string {
 	stat, ok := metadata.Sys().(*syscall.Stat_t)
 	if !ok {
 		return nil

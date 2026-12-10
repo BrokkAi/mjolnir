@@ -161,7 +161,7 @@ for that row's session and without moving the selection:
 - **Copy session ID**, the same copy as above.
 - **New session with these settings** starts a new top-level session at once,
   with no dialog, using the session's profile, runtime, workspace, project,
-  attached directories, delegation and oracle choices, review setting, GitHub
+  attached directories, delegation and oracle model override, review setting, GitHub
   and project-memory opt-outs, and container size. It leaves behind the
   title, conversation, parent link, and any managed worktree, for which it
   asks for a new one. A model or effort picked inside the session is not

@@ -1,6 +1,6 @@
-error: invalid value 'enable' for '--oracle <ORACLE>'
-  [possible values: enabled, disabled]
+error: invalid value 'star' for '--queue <QUEUE>'
+  [possible values: discard, start]
 
-  tip: a similar value exists: 'enabled'
+  tip: a similar value exists: 'start'
 
 For more information, try '--help'.

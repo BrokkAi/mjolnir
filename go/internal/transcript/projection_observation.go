@@ -1223,6 +1223,10 @@ func deliveryRowExists(index *ProjectionIndex, mutation *core.MaterializedSessio
 // attached to, or between the tool calls a hook delivered them after.
 // Messages get rows of their own in deliveredMessages; this row lists
 // everything else in the delivery.
+//
+// Neither function closes an open agent stream: a delivery during a streamed
+// message must not split it, so the message keeps growing in its own row and
+// the delivered rows, positioned later, show after it.
 func deliveredExternalEvents(index *ProjectionIndex, delivery *core.RelayEvent, events []core.MailboxEvent, mutation *core.MaterializedSessionMutation) {
 	stableID, ok := externalEventsItemID(events)
 	if !ok {
@@ -1253,7 +1257,6 @@ func deliveredExternalEvents(index *ProjectionIndex, delivery *core.RelayEvent, 
 	if len(lines) == 0 {
 		return
 	}
-	closeStreams(index, mutation, delivery.RecordedAtMs)
 	pushSystemWithID(mutation, delivery, stableID, "Mailbox events:\n  - "+strings.Join(lines, "\n  - "))
 }
 
@@ -1287,7 +1290,6 @@ func deliveredMessages(index *ProjectionIndex, delivery *core.RelayEvent, events
 		if deliveryRowExists(index, mutation, stableID) {
 			continue
 		}
-		closeStreams(index, mutation, delivery.RecordedAtMs)
 		delivered := *event
 		upsert(mutation, core.TranscriptItem{
 			StableID:        stableID,

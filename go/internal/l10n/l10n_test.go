@@ -99,6 +99,12 @@ func TestEveryCatalogTranslatesEveryMessageOfTheSource(t *testing.T) {
 			if want, got := directives(english), directives(translated); !slices.Equal(want, got) {
 				t.Errorf("%s: %q formats %v but its translation %q formats %v", catalog.language, english, want, translated, got)
 			}
+			// ErrorChain (go/internal/core/main_error.go) splits a wrapped
+			// error at ": " + the cause, so a message that wraps one ends
+			// with it in every language: no space before the colon.
+			if strings.Contains(english, "%w") && !strings.HasSuffix(translated, ": %w") {
+				t.Errorf("%s: %q wraps an error, so its translation %q must end with \": %%w\"", catalog.language, english, translated)
+			}
 			if want, got := edges(english), edges(translated); want != got {
 				t.Errorf("%s: %q and its translation %q do not start and end with the same spaces", catalog.language, english, translated)
 			}
@@ -269,5 +275,37 @@ func TestContextsAndLocalizersTranslateIndependently(t *testing.T) {
 	// translated as soon as some screen used it.
 	if got := For("fr").Count(2, "%d untranslated thing", "%d untranslated things", 2); got != "2 untranslated things" {
 		t.Errorf("an untranslated count reads %q", got)
+	}
+}
+
+// The system's own languages (Windows, a macOS app started from the Dock)
+// count only when the environment names no locale at all: an explicit LANG,
+// even the C locale, is the person's answer.
+func TestSystemLanguagesCountOnlyWhenTheEnvironmentNamesNone(t *testing.T) {
+	was := detected
+	detected = []Language{"fr"}
+	t.Cleanup(func() {
+		detected = was
+		state.Lock()
+		state.choice, state.environment, state.environmentSet, state.system = "", nil, false, nil
+		apply()
+		state.Unlock()
+	})
+	system := func() []string { return []string{"fr-FR", "en-US"} }
+	for _, test := range []struct {
+		name string
+		env  map[string]string
+		want Language
+	}{
+		{"no locale at all", nil, "fr"},
+		{"an explicit English locale", map[string]string{"LANG": "en_US.UTF-8"}, English},
+		{"the C locale", map[string]string{"LANG": "C"}, English},
+		{"a LANGUAGE list alone", map[string]string{"LANGUAGE": "de:en"}, English},
+	} {
+		UseEnvironment(func(name string) string { return test.env[name] })
+		UseSystem(system)
+		if got := Active(); got != test.want {
+			t.Errorf("%s: language %q, want %q", test.name, got, test.want)
+		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -99,7 +100,6 @@ func SaveNewSession(session *core.SessionRecord, containerSize *HostContainerSiz
 		RememberLaunchChoices: preferenceKey != nil,
 		RememberContainerSize: rememberContainerSize,
 		SubagentPolicy:        SubagentPreferenceWriteReplace,
-		ReplaceOracle:         true,
 		PreferenceKey:         key,
 	})
 	return err
@@ -123,7 +123,6 @@ type NewSessionPreferences struct {
 	RememberLaunchChoices bool
 	RememberContainerSize bool
 	SubagentPolicy        SubagentPreferenceWrite
-	ReplaceOracle         bool
 	PreferenceKey         *string
 }
 
@@ -132,7 +131,6 @@ type NewSessionPreferences struct {
 // at commit time whether an explicit choice already owns the key.
 type SavedLaunchPreferences struct {
 	SubagentPolicy bool
-	Oracle         bool
 }
 
 func SaveNewSessionWithPreferences(session *core.SessionRecord, containerSize *HostContainerSizeChoice, preferences NewSessionPreferences) (SavedLaunchPreferences, error) {
@@ -153,7 +151,6 @@ func saveNewSessionTo(path string, session *core.SessionRecord, containerSize *H
 		RememberLaunchChoices: rememberLaunchChoices,
 		RememberContainerSize: rememberContainerSize,
 		SubagentPolicy:        SubagentPreferenceWriteReplace,
-		ReplaceOracle:         true,
 		PreferenceKey:         preferenceKey,
 	})
 	return err
@@ -213,17 +210,7 @@ func saveNewSessionWithPreferencesTo(path string, session *core.SessionRecord, c
 			}
 			saved.SubagentPolicy = changed != 0
 		}
-		result, err := tx.Exec(`INSERT INTO oracle_preference(profile_id, enabled) VALUES(?1, ?2)
-             ON CONFLICT(profile_id) DO UPDATE SET enabled = excluded.enabled WHERE ?3`,
-			*key, session.Oracle, preferences.ReplaceOracle)
-		if err != nil {
-			return saved, err
-		}
-		changed, err := result.RowsAffected()
-		if err != nil {
-			return saved, err
-		}
-		saved.Oracle = changed != 0
+
 	}
 	if err := tx.Commit(); err != nil {
 		return SavedLaunchPreferences{}, err
@@ -812,6 +799,34 @@ func LoadSessionState(sessionID string) (core.SessionState, bool, error) {
 
 // LoadSubagentReport is everything recorded about one child's report. A
 // child with nothing recorded yet reads as the empty report.
+// LoadSubagentWithReport reads a child's sub-agent record and recorded report
+// from a single SQLite read transaction so a concurrent session deletion cannot
+// pair a pre-delete sub-agent row with a post-delete empty report.
+func LoadSubagentWithReport(childSessionID string) (*core.SubagentRecord, core.SubagentReport, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, core.SubagentReport{}, err
+	}
+	defer connection.Close()
+	transaction, err := connection.BeginWith(TransactionDeferred)
+	if err != nil {
+		return nil, core.SubagentReport{}, err
+	}
+	defer transaction.Rollback()
+	record, err := loadSubagentWith(transaction, childSessionID)
+	if err != nil || record == nil {
+		return nil, core.SubagentReport{}, err
+	}
+	report, err := loadSubagentReportWith(transaction, childSessionID)
+	if err != nil {
+		return nil, core.SubagentReport{}, err
+	}
+	if report == nil {
+		return record, core.SubagentReport{}, nil
+	}
+	return record, *report, nil
+}
+
 func LoadSubagentReport(childSessionID string) (core.SubagentReport, error) {
 	return loadSubagentReportFrom(DatabasePath(), childSessionID)
 }
@@ -927,6 +942,21 @@ func recordSubagentReportDirRows(connection Queryer, childSessionID string, repo
 	return err
 }
 
+// Legacy moves lack a saved pointer; recover only an unambiguous report.
+func reconcileSubagentReportDir(connection Queryer, childSessionID, environmentID string) error {
+	_, err := connection.Exec(`UPDATE subagent_handbacks AS h SET report_dir = (
+		SELECT min(r.report_dir) FROM environment_reports r
+		WHERE r.environment_id=?2 AND r.child_session_id=?1
+	) WHERE h.child_session_id=?1
+	AND NOT EXISTS (
+		SELECT 1 FROM environment_reports r
+		WHERE r.environment_id=?2 AND r.child_session_id=?1 AND r.report_dir=h.report_dir
+	)
+	AND (SELECT count(DISTINCT r.report_dir) FROM environment_reports r
+		WHERE r.environment_id=?2 AND r.child_session_id=?1) = 1`, childSessionID, environmentID)
+	return err
+}
+
 // RecordSubagentPrompt records that the parent gave a child a prompt,
 // accepted at ordinal. It is recorded only for a sub-agent child, and never
 // moves backwards.
@@ -992,6 +1022,158 @@ func recordSubagentHandbackTo(path string, childSessionID string, handback *core
 		return false, err
 	}
 	return inserted, nil
+}
+
+// MirrorSubagentHandback makes the worker journal's settled report authoritative.
+func MirrorSubagentHandback(childSessionID string, handback *core.SubagentHandback) error {
+	return MirrorSubagentHandbacks(childSessionID, []core.SubagentHandback{*handback})
+}
+
+// MirrorSubagentHandbacks mirrors a journal batch atomically and wakes the
+// report owner once after the complete batch commits.
+func MirrorSubagentHandbacks(childSessionID string, handbacks []core.SubagentHandback) error {
+	if len(handbacks) == 0 {
+		return nil
+	}
+	copies := slices.Clone(handbacks)
+	_, err := submitDatabaseWrite("mirror_subagent_handbacks", func(connection *Connection) (struct{}, error) {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return struct{}{}, err
+		}
+		defer tx.Rollback()
+		if err := mirrorSubagentHandbacksIn(tx, childSessionID, copies); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, tx.Commit()
+	})
+	if err == nil {
+		NotifyReportTargetChanged(childSessionID)
+	}
+	return err
+}
+
+func mirrorSubagentHandbacksIn(tx *Transaction, childSessionID string, handbacks []core.SubagentHandback) error {
+	for i := range handbacks {
+		if err := mirrorSubagentHandbackIn(tx, childSessionID, &handbacks[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func mirrorSubagentHandbackIn(tx *Transaction, childSessionID string, handback *core.SubagentHandback) error {
+	inserted, err := insertSubagentHandbackIn(tx, childSessionID, handback)
+	if err != nil || inserted {
+		return err
+	}
+	root := core.CarriedCommand(handback.CommandID)
+	if _, err := tx.Exec(`INSERT INTO subagent_turn_handbacks(session_id,root_command_id,message,recorded_at_ms) VALUES (?1,?2,?3,?4)
+		ON CONFLICT(session_id,root_command_id) DO UPDATE SET message=excluded.message, recorded_at_ms=excluded.recorded_at_ms`, childSessionID, root, handback.Message, handback.RecordedAtMs); err != nil {
+		return err
+	}
+	var latest *string
+	err = tx.QueryRow("SELECT handback_command_id FROM subagent_handbacks WHERE child_session_id=?1", childSessionID).Scan(&latest)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if latest != nil && core.CarriedCommand(*latest) == root {
+		_, err = tx.Exec("UPDATE subagent_handbacks SET handback_command_id=?2, handback_message=?3, handback_recorded_at_ms=?4 WHERE child_session_id=?1", childSessionID, handback.CommandID, handback.Message, handback.RecordedAtMs)
+	}
+	return err
+}
+
+// LoadSubagentTurnHandback is the report SQLite holds for the carried turn
+// commandID names, or nil when none is recorded. It reads the turn's own row
+// by its key and falls back to the legacy latest-report row, as turnHandbacks
+// does for a whole session.
+func LoadSubagentTurnHandback(childSessionID string, commandID string) (*core.SubagentHandback, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	root := core.CarriedCommand(commandID)
+	report := core.SubagentHandback{}
+	err = connection.QueryRow("SELECT root_command_id,message,recorded_at_ms FROM subagent_turn_handbacks WHERE session_id=?1 AND root_command_id=?2",
+		childSessionID, root).Scan(&report.CommandID, &report.Message, &report.RecordedAtMs)
+	switch {
+	case err == nil:
+		return &report, nil
+	case !errors.Is(err, sql.ErrNoRows):
+		return nil, err
+	}
+	err = connection.QueryRow("SELECT handback_command_id,handback_message,handback_recorded_at_ms FROM subagent_handbacks WHERE child_session_id=?1 AND handback_command_id IS NOT NULL AND handback_message IS NOT NULL AND handback_recorded_at_ms IS NOT NULL",
+		childSessionID).Scan(&report.CommandID, &report.Message, &report.RecordedAtMs)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	if core.CarriedCommand(report.CommandID) != root {
+		return nil, nil
+	}
+	return &report, nil
+}
+
+// LoadSubagentTurnHandbacks reads only reports for the supplied carried turns.
+func LoadSubagentTurnHandbacks(childSessionID string, handbacks []core.SubagentHandback) (map[string]core.SubagentHandback, error) {
+	if len(handbacks) == 0 {
+		return map[string]core.SubagentHandback{}, nil
+	}
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer connection.Close()
+	return loadSubagentTurnHandbacks(connection, childSessionID, handbacks)
+}
+
+func loadSubagentTurnHandbacks(connection Queryer, childSessionID string, handbacks []core.SubagentHandback) (map[string]core.SubagentHandback, error) {
+	roots := make([]string, 0, len(handbacks))
+	wanted := make(map[string]bool, len(handbacks))
+	for _, handback := range handbacks {
+		root := core.CarriedCommand(handback.CommandID)
+		if !wanted[root] {
+			wanted[root] = true
+			roots = append(roots, root)
+		}
+	}
+	reports := make(map[string]core.SubagentHandback, len(roots))
+	if len(roots) == 0 {
+		return reports, nil
+	}
+	encoded, err := databaseMarshalJSON(roots)
+	if err != nil {
+		return nil, err
+	}
+	// The old latest row can name a restart continuation. Select suffix
+	// candidates here, then use CarriedCommand for the exact match in Go.
+	rows, err := connection.Query(`SELECT command_id,message,recorded_at_ms FROM (
+		SELECT root_command_id AS command_id,message,recorded_at_ms,0 AS priority FROM subagent_turn_handbacks
+		WHERE session_id=?1 AND root_command_id IN (SELECT value FROM json_each(?2))
+		UNION ALL
+		SELECT handback_command_id,handback_message,handback_recorded_at_ms,1 FROM subagent_handbacks
+		WHERE child_session_id=?1 AND handback_command_id IS NOT NULL AND handback_message IS NOT NULL AND handback_recorded_at_ms IS NOT NULL
+		AND EXISTS (SELECT 1 FROM json_each(?2) WHERE handback_command_id=value OR
+			(substr(handback_command_id,1,22)='auto-continue-restart-' AND substr(handback_command_id,-length(value)-1)='-' || value))
+	) ORDER BY priority`, childSessionID, string(encoded))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var report core.SubagentHandback
+		if err := rows.Scan(&report.CommandID, &report.Message, &report.RecordedAtMs); err != nil {
+			return nil, err
+		}
+		root := core.CarriedCommand(report.CommandID)
+		if _, exists := reports[root]; wanted[root] && !exists {
+			reports[root] = report
+		}
+	}
+	return reports, rows.Err()
 }
 
 // SyncSubagentHandbacks records every handback whose carried turn is not
@@ -1357,6 +1539,27 @@ func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord,
 		}
 		if _, err := tx.Exec("UPDATE environment_bindings SET environment_id=?2 WHERE session_id=?1", session.ID, *environmentID); err != nil {
 			return err
+		}
+		// The durable Move owns its source pointer. Read it under the same
+		// transaction as the binding so every rollback and settlement agrees.
+		operation, err := loadMoveOperationWith(tx, session.ID)
+		if err != nil {
+			return err
+		}
+		if operation != nil && !operation.IsResolved() && !operation.InPlace {
+			sourceID, err := environmentOptionalString(tx, "SELECT source_environment_id FROM session_moves WHERE session_id=?1", session.ID)
+			if err != nil {
+				return err
+			}
+			if sourceID != nil && *sourceID == *environmentID {
+				if operation.SourceReport != nil {
+					if _, err := tx.Exec("UPDATE subagent_handbacks SET report_dir=?2 WHERE child_session_id=?1", session.ID, operation.SourceReport.Directory); err != nil {
+						return err
+					}
+				} else if err := reconcileSubagentReportDir(tx, session.ID, *environmentID); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	if err := updateLifecycleFields(tx, session); err != nil {
@@ -2675,14 +2878,7 @@ func renameProfileReferencesAt(path string, oldID string, newID string) (int, er
 	if _, err := tx.Exec("DELETE FROM subagent_preference WHERE profile_id = ?1", oldID); err != nil {
 		return 0, err
 	}
-	if _, err := tx.Exec(`INSERT INTO oracle_preference(profile_id, enabled)
-         SELECT ?2, enabled FROM oracle_preference WHERE profile_id = ?1
-         ON CONFLICT(profile_id) DO UPDATE SET enabled = excluded.enabled`, oldID, newID); err != nil {
-		return 0, err
-	}
-	if _, err := tx.Exec("DELETE FROM oracle_preference WHERE profile_id = ?1", oldID); err != nil {
-		return 0, err
-	}
+
 	if _, err := tx.Exec(`INSERT OR IGNORE INTO quota_preferred_profiles(profile_id)
          SELECT ?2 FROM quota_preferred_profiles WHERE profile_id = ?1`, oldID, newID); err != nil {
 		return 0, err
@@ -3623,7 +3819,17 @@ func deleteSessionInTx(tx *Transaction, sessionID string) error {
 	if err := core.ValidateID("session", sessionID); err != nil {
 		return err
 	}
-	_, err := tx.Exec("DELETE FROM sessions WHERE session_id = ?1", sessionID)
+	return deleteSessionRowsInTx(tx, sessionID)
+}
+
+func deleteSessionRowsInTx(tx *Transaction, sessionID string) error {
+	if _, err := tx.Exec("DELETE FROM sessions WHERE session_id = ?1", sessionID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM startup_steps WHERE session_id = ?1", sessionID); err != nil {
+		return err
+	}
+	_, err := tx.Exec("DELETE FROM subagent_handbacks WHERE child_session_id = ?1", sessionID)
 	return err
 }
 

@@ -1265,6 +1265,27 @@ func TestACheckpointOfACheckoutWithoutLaterHistoryRecordsTheSessionSourceAsOrigi
 				t.Fatalf("second checkout = %s, want %s", live[1].Checkout, want)
 			}
 		}
+		if sessionID == "child-session" {
+			metadata := *state.Subagents.Index(child.ID)
+			metadata.Orchestrator = true
+			controller.State.Subagents.Insert(child.ID, metadata)
+			controller.State.EnvironmentOwners.Insert(child.ID, child.ID)
+			for _, sessionState := range []core.SessionState{core.SessionStateRunning, core.SessionStateParked} {
+				controller.State.Sessions.GetMut(child.ID).State = sessionState
+				live, err := controller.LiveSyncRepositories(child.ID, core.ProcessExecutor{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(live) != 2 {
+					t.Fatalf("%v: live repositories = %d", sessionState, len(live))
+				}
+				for _, repository := range live {
+					if repository.Borrowed {
+						t.Fatalf("%v: owned orchestrator repository marked borrowed: %+v", sessionState, repository)
+					}
+				}
+			}
+		}
 		return layout.Repositories[0].OriginOverride
 	}
 	skipWhenUnported(t, func() {

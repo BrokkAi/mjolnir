@@ -3,6 +3,7 @@
 // inferred from a status string.
 
 import {
+  BellOff,
   Bot,
   ChevronRight,
   Ellipsis,
@@ -230,6 +231,29 @@ export function SessionCard({ session, workspaceName }: SessionCardProps) {
           }),
       });
     }
+    if (session.state !== 'launching') {
+      const ignored = notificationsIgnored(session);
+      list.push({
+        id: 'notifications_ignored',
+        label: ignored ? t('Unmute') : t('Mute'),
+        run: async () => {
+          setPending('notifications_ignored');
+          try {
+            await dispatchAction({
+              action: 'set-session-notifications-ignored',
+              session_id: session.id,
+              ignored: !ignored,
+            });
+          } catch (error) {
+            useUiStore
+              .getState()
+              .pushToast('error', tf('Could not update notifications: %s', error instanceof Error ? error.message : String(error)));
+          } finally {
+            setPending(null);
+          }
+        },
+      });
+    }
     if (can.rename === true) {
       list.push({
         id: 'rename',
@@ -306,7 +330,7 @@ export function SessionCard({ session, workspaceName }: SessionCardProps) {
         navigate({ name: 'conversation', sessionId: session.id });
       }
     }
-  }, [can.change_workspace, can.container_settings, can.destroy, can.move_session, can.rename, can.restart, can.suspend, canOpen, dispatchAction, hasWorkers, navigate, openDestination, reviewerIds.length, activeReviewers, reviewWorking, session.id, session.title, session.workspace_id, workers]);
+  }, [can.change_workspace, can.container_settings, can.destroy, can.move_session, can.rename, can.restart, can.suspend, canOpen, dispatchAction, hasWorkers, navigate, openDestination, reviewerIds.length, activeReviewers, reviewWorking, session.id, session.notifications_ignored, session.state, session.title, session.workspace_id, workers]);
 
   const open = () => {
     if (openDestination === 'resume') {
@@ -391,8 +415,14 @@ export function SessionCard({ session, workspaceName }: SessionCardProps) {
         )}
       </div>
 
-      {(questions > 0 || queued > 0 || workers > 0 || activeReviewers > 0 || reviewWorking) && (
+      {(questions > 0 || queued > 0 || workers > 0 || activeReviewers > 0 || reviewWorking || notificationsIgnored(session)) && (
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {notificationsIgnored(session) && (
+            <span className="inline-flex min-h-8 items-center gap-1 rounded-full border border-line bg-raised px-2 text-[12px] font-medium text-muted">
+              <BellOff className="size-3.5" aria-hidden />
+              {t('Muted')}
+            </span>
+          )}
           {questions > 0 && (
             <span
               data-testid="elicitation-pill"

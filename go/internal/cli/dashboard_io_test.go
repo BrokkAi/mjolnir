@@ -947,7 +947,7 @@ func lifecycleSession(id, workspaceID string, state core.SessionState) core.Sess
 		PublishedMirrorAtMs:       nil,
 		LifecycleGenerationPinned: false,
 		OracleChoice:              nil,
-		Oracle:                    true,
+
 		NotificationsIgnored:      false,
 		Project:                   nil,
 		TargetRuntime:             nil,

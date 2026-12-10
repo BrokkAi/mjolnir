@@ -77,9 +77,6 @@ func TestNewSessionFastPathUsesSSHDaemonPathSemantics(t *testing.T) {
 }
 
 func TestFetchLsRendersARealDirectoryListing(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is #[cfg(unix)]")
-	}
 	root := t.TempDir()
 	probes := filepath.Join(root, "rust-veto-cf")
 	if err := os.MkdirAll(filepath.Join(probes, "nested"), 0o777); err != nil {
@@ -1039,9 +1036,9 @@ func TestNewAndMoveParseSubagentOverridesAndRejectConflicts(t *testing.T) {
 		}
 		switch parsed := parsed.command.(type) {
 		case commandNew:
-			return oracleOverride(parsed.args.subagentOracle, parsed.args.subagentOracleEffort, parsed.args.oracle)
+			return oracleOverride(parsed.args.subagentOracle, parsed.args.subagentOracleEffort)
 		case commandMove:
-			return oracleOverride(parsed.args.subagentOracle, parsed.args.subagentOracleEffort, parsed.args.oracle)
+			return oracleOverride(parsed.args.subagentOracle, parsed.args.subagentOracleEffort)
 		default:
 			t.Fatalf("new or move command, got %T", parsed)
 			return nil, nil
@@ -1083,8 +1080,6 @@ func TestNewAndMoveParseSubagentOverridesAndRejectConflicts(t *testing.T) {
 		for _, extra := range [][]string{
 			{"--subagent-oracle-effort", "high"},
 			{"--subagent-oracle", "advisor", "--subagent-oracle-effort", "adaptive"},
-			{"--oracle", "disabled", "--subagent-oracle", "advisor"},
-			{"--oracle", "invalid"},
 		} {
 			if _, err := oracle(extra...); err == nil {
 				t.Errorf("%s %q accepted", command, extra)

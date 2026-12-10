@@ -484,9 +484,6 @@ func TestPreflightDoesNotWalkLocalWorkerOrNestedStoreTrees(t *testing.T) {
 }
 
 func TestEC2IngressChecksPortRangesAndAuthorizesOnlyWhenRequested(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the fake aws command is a shell script")
-	}
 	skipWhenUnported(t, func() {
 		root := t.TempDir()
 		aws := filepath.Join(root, "aws")

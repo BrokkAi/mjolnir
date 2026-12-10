@@ -250,8 +250,8 @@ func TestDiscoveryChecksCurrentGitAvailabilityEvenWithCachedSessionMetadata(t *t
 	if len(profile.Sessions) != 1 {
 		t.Fatalf("sessions %+v, want one", profile.Sessions)
 	}
-	if reason := profile.Sessions[0].UnavailableReason; reason == nil || *reason != "missing Git repo" {
-		t.Fatalf("unavailable reason %v, want missing Git repo", reason)
+	if reason := profile.Sessions[0].UnavailableReason; reason == nil || *reason != "missing Git repo" || !profile.Sessions[0].MissingGitRepo {
+		t.Fatalf("unavailable reason %v (missing repository: %v), want missing Git repo", reason, profile.Sessions[0].MissingGitRepo)
 	}
 
 	output, err := core.RunWithInput(exec.Command("git", "init", "--quiet", project), nil)

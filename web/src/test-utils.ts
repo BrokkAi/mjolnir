@@ -15,7 +15,6 @@ export function liveRow(id: string, overrides: Partial<ViewerSession> = {}): Vie
     attention: 'idle',
     notification_dismissal: null,
     notification_card: null,
-    oracle: false,
     review_trigger: 'off',
     review_count: 0,
     subagents: { mode: 'native' },
@@ -106,7 +105,6 @@ export function metadata(overrides: Partial<SnapshotMetadata> = {}): SnapshotMet
     language: 'auto',
     profile_capabilities: { profiles: {} },
     last_subagent_policies: {},
-    last_oracle_choices: {},
     oracle_configured: false,
     orchestrators_configured: false,
     subagents_configured: false,
@@ -223,4 +221,26 @@ export class FakeEventSource {
   static get last(): FakeEventSource {
     return FakeEventSource.instances[FakeEventSource.instances.length - 1];
   }
+}
+
+/**
+ * Load every screen the router imports lazily (components/shell/RouteOutlet.tsx).
+ * The first import of a screen transforms its whole module graph, which takes
+ * seconds on a loaded machine, and a test that opens the screen would count
+ * that against its own waits. Call it from `beforeAll`, whose timeout is the
+ * hook's own: `beforeAll(loadScreens, 60_000)`.
+ */
+export async function loadScreens(): Promise<void> {
+  await Promise.all([
+    import('./features/dashboard/DashboardView'),
+    import('./features/notifications/NotificationsView'),
+    import('./features/conversation/ConversationView'),
+    import('./features/new-session/NewSessionView'),
+    import('./features/resume/ResumeView'),
+    import('./features/move/MoveView'),
+    import('./features/targets/TargetsView'),
+    import('./features/usage/UsageView'),
+    import('./features/quota/QuotaView'),
+    import('./features/settings/SettingsView'),
+  ]);
 }

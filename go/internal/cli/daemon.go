@@ -1135,7 +1135,7 @@ func configureHostDaemonEnvironment(command *exec.Cmd, loginEnvironment map[stri
 			switch name {
 			// Absence is significant too: a login script must not
 			// redirect the instance selected by this client.
-			case "MJ_CONFIG_DIR", "MJ_DATA_DIR", "MJ_INSTANCE":
+			case "MJ_CONFIG_DIR", "MJ_DATA_DIR", "MJ_INSTANCE", "MJ_DAEMON_PPROF_ADDR":
 				continue
 			}
 			environment = append(environment, name+"="+value)
@@ -1159,6 +1159,11 @@ func configureHostDaemonEnvironment(command *exec.Cmd, loginEnvironment map[stri
 	command.Env = setCommandEnv(command.Env, "MJ_DATA_DIR", data)
 	if instance, ok := os.LookupEnv("MJ_INSTANCE"); ok {
 		command.Env = setCommandEnv(command.Env, "MJ_INSTANCE", instance)
+	}
+	if address, ok := os.LookupEnv("MJ_DAEMON_PPROF_ADDR"); ok && address != "" {
+		command.Env = setCommandEnv(command.Env, "MJ_DAEMON_PPROF_ADDR", address)
+	} else {
+		command.Env = removeCommandEnv(command.Env, "MJ_DAEMON_PPROF_ADDR")
 	}
 	command.Dir = data
 	return nil
@@ -1513,11 +1518,15 @@ func serviceEnvironment(loginEnvironment map[string]string, found bool, runtimeD
 	environment := map[string]string{}
 	if found {
 		maps.Copy(environment, loginEnvironment)
+		delete(environment, "MJ_DAEMON_PPROF_ADDR")
 	} else {
 		for _, entry := range os.Environ() {
 			if name, value, ok := strings.Cut(entry, "="); ok {
 				environment[name] = value
 			}
+		}
+		if environment["MJ_DAEMON_PPROF_ADDR"] == "" {
+			delete(environment, "MJ_DAEMON_PPROF_ADDR")
 		}
 	}
 	environment["XDG_RUNTIME_DIR"] = runtimeDir
@@ -1768,6 +1777,9 @@ func launchWaiterServiceWithTimeouts(waiter *exec.Cmd, loginEnvironment map[stri
 	environment["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + runtimeDir + "/bus"
 	if _, ok := environment["MJ_INSTANCE"]; !ok {
 		removed = append(removed, "MJ_INSTANCE")
+	}
+	if _, ok := environment["MJ_DAEMON_PPROF_ADDR"]; !ok {
+		removed = append(removed, "MJ_DAEMON_PPROF_ADDR")
 	}
 	token, err := randomToken()
 	if err != nil {

@@ -1270,7 +1270,6 @@ func startMovePreparation(c *dashboardContext, action tui.DashboardAction) {
 	profileID, targetTemplateID, additionalMounts := move.ProfileID, move.TargetTemplateID, move.AdditionalMounts
 	sessionID := move.SessionID
 	selection := core.MoveSelection{
-		Oracle:                  move.Oracle,
 		OracleChoice:            move.OracleChoice,
 		Subagents:               move.Subagents,
 		Consent:                 move.Consent,
