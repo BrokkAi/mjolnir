@@ -3,6 +3,7 @@ package wiretypes
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
 	"slices"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -92,6 +93,34 @@ func TranscriptItemEqual(a, b *core.TranscriptItem) bool {
 		a.LastChangedAtMs != b.LastChangedAtMs ||
 		!QuotaOptionalEqual(a.LatestContentEventOrdinal, b.LatestContentEventOrdinal) {
 		return false
+	}
+	// RawMessage can contain invalid JSON, so equal bytes alone do not prove
+	// that marshaling succeeds. Restrict this shortcut to verified variants.
+	safe := false
+	valid := func(chunks []json.RawMessage) bool {
+		for _, chunk := range chunks {
+			if chunk != nil && !json.Valid(chunk) {
+				return false
+			}
+		}
+		return true
+	}
+	switch body := a.Body.(type) {
+	case nil, core.TranscriptBodySystem, core.TranscriptBodyPlanProposal, core.TranscriptBodyTerminalOutput:
+		safe = true
+	case core.TranscriptBodyUser:
+		safe = valid(body.Content)
+	case core.TranscriptBodyAgent:
+		safe = valid(body.Chunks)
+	case core.TranscriptBodyThought:
+		safe = valid(body.Chunks)
+	case core.TranscriptBodyPlan:
+		safe = body.Plan == nil || json.Valid(body.Plan)
+	case core.TranscriptBodyMessage, core.TranscriptBodyTool:
+		safe = false
+	}
+	if safe && reflect.DeepEqual(a.Body, b.Body) {
+		return true
 	}
 	left, leftErr := json.Marshal(a.Body)
 	right, rightErr := json.Marshal(b.Body)

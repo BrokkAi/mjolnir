@@ -970,3 +970,17 @@ func TestInstallRejectsEntriesOutsideTheWhitelist(t *testing.T) {
 		t.Fatal("plugins was written")
 	}
 }
+
+func TestStreamingSkillsFingerprint(t *testing.T) {
+	for _, files := range [][]skillFile{
+		nil,
+		{{path: "skills/a/SKILL.md", data: []byte("one")}},
+		{{path: "skills/a/SKILL.md", data: []byte("one")}, {path: "skills/b/SKILL.md", data: []byte("two")}},
+	} {
+		archive := skillsArchiveOf(files)
+		want := sha256.Sum256(archive.Encode(SkillsArchiveFormatPlain))
+		if got := archive.Fingerprint(); got != LowerHex(want[:]) {
+			t.Fatalf("fingerprint %s, want %s", got, LowerHex(want[:]))
+		}
+	}
+}
