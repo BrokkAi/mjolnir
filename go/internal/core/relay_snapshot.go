@@ -760,9 +760,14 @@ type BackgroundTaskStopTargetAirAsyncTask struct {
 	TaskID    string
 }
 
+type BackgroundTaskStopTargetUtilMonitor struct {
+	TaskID string
+}
+
 func (BackgroundTaskStopTargetNativeAgent) isBackgroundTaskStopTarget()    {}
 func (BackgroundTaskStopTargetHostedTerminal) isBackgroundTaskStopTarget() {}
 func (BackgroundTaskStopTargetAirAsyncTask) isBackgroundTaskStopTarget()   {}
+func (BackgroundTaskStopTargetUtilMonitor) isBackgroundTaskStopTarget()    {}
 
 // HarnessTurn is a turn the harness started on its own, with no prompt in
 // flight.
@@ -1432,23 +1437,67 @@ type RelayEvent struct {
 	RecordedAtMs   int64            `json:"recorded_at_ms"`
 	CommandID      *string          `json:"command_id,omitempty"`
 	Observation    RelayObservation `json:"observation"`
+	// observationJSON is the observation exactly as it was read, set only by
+	// UnmarshalJSON. The digest covers the bytes the writer encoded, and
+	// decoding then encoding again need not reproduce them: acp-go reads a
+	// float as serde_json without float_roundtrip does, which can land one
+	// ULP away from the value whose shortest form was written. The read
+	// bytes stay the record's identity, so verification and every further
+	// hop use them rather than a re-encoding.
+	observationJSON json.RawMessage
 }
 
-// MarshalJSON omits format for v1 records.
+// MarshalJSON omits format for v1 records and writes a decoded observation's
+// original bytes while they still describe Observation.
 func (e RelayEvent) MarshalJSON() ([]byte, error) {
 	var format *uint8
 	if !isRelayEventFormatV1(e.Format) {
 		format = &e.Format
 	}
+	observation, err := e.observationEncoding()
+	if err != nil {
+		return nil, err
+	}
 	return relayMarshalJSON(struct {
-		Format         *uint8           `json:"format,omitempty"`
-		Ordinal        uint64           `json:"ordinal"`
-		PreviousDigest string           `json:"previous_digest,omitempty"`
-		Digest         string           `json:"digest"`
-		RecordedAtMs   int64            `json:"recorded_at_ms"`
-		CommandID      *string          `json:"command_id,omitempty"`
-		Observation    RelayObservation `json:"observation"`
-	}{format, e.Ordinal, e.PreviousDigest, e.Digest, e.RecordedAtMs, e.CommandID, e.Observation})
+		Format         *uint8          `json:"format,omitempty"`
+		Ordinal        uint64          `json:"ordinal"`
+		PreviousDigest string          `json:"previous_digest,omitempty"`
+		Digest         string          `json:"digest"`
+		RecordedAtMs   int64           `json:"recorded_at_ms"`
+		CommandID      *string         `json:"command_id,omitempty"`
+		Observation    json.RawMessage `json:"observation"`
+	}{format, e.Ordinal, e.PreviousDigest, e.Digest, e.RecordedAtMs, e.CommandID, observation})
+}
+
+// observationEncoding is the observation's JSON: the bytes it was read from
+// when they still describe Observation, and its fresh encoding otherwise.
+func (e *RelayEvent) observationEncoding() (json.RawMessage, error) {
+	encoded, err := relayMarshalJSON(e.Observation)
+	if err != nil {
+		return nil, err
+	}
+	if bytes.Equal(encoded, e.observationJSON) {
+		return encoded, nil
+	}
+	if read := e.readObservationJSON(); read != nil {
+		return read, nil
+	}
+	return encoded, nil
+}
+
+// readObservationJSON is the bytes Observation was read from, or nil when
+// there are none or Observation has been replaced since: they must decode to
+// the value every reader uses, so a changed body never borrows the old
+// bytes' digest.
+func (e *RelayEvent) readObservationJSON() json.RawMessage {
+	if e.observationJSON == nil {
+		return nil
+	}
+	read, err := UnmarshalRelayObservationJSON(e.observationJSON)
+	if err != nil || !ValueEqual(read, e.Observation) {
+		return nil
+	}
+	return e.observationJSON
 }
 
 // UnmarshalJSON reads a missing format as v1 and decodes the observation
@@ -1472,6 +1521,7 @@ func (e *RelayEvent) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	e.Observation = observation
+	e.observationJSON = aux.Observation
 	return nil
 }
 

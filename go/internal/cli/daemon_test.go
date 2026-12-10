@@ -167,7 +167,9 @@ func TestStoppingAnAbsentDaemonWaitsForALaunchInProgress(t *testing.T) {
 		t.Fatal("stop must wait until the launcher finishes before deciding whether the daemon is absent")
 	}
 	stopping.cancel()
-	<-stopping.done
+	if err := <-stopping.done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the cancelled stop = %v", err)
+	}
 	startup.release()
 	stopped, err := stopInstance(context.Background(), false)
 	check(t, err)

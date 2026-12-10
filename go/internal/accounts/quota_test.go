@@ -348,10 +348,10 @@ func TestMuseQuotaRefreshRecoversAndPopulatesDashboardWindows(t *testing.T) {
 		response.Header().Set("Content-Type", "application/json")
 		if rejected.Load() {
 			response.WriteHeader(http.StatusUnauthorized)
-			io.WriteString(response, `{}`)
+			_, _ = io.WriteString(response, `{}`)
 			return
 		}
-		io.WriteString(response, `{"api_key":"must-not-be-persisted","subs_usage":{"weekly":{"used_percent":1,"resets_at":1789344000},"window":{"used_percent":3,"window_duration_mins":300,"resets_at":1788890595}}}`)
+		_, _ = io.WriteString(response, `{"api_key":"must-not-be-persisted","subs_usage":{"weekly":{"used_percent":1,"resets_at":1789344000},"window":{"used_percent":3,"window_duration_mins":300,"resets_at":1788890595}}}`)
 	}))
 	defer server.Close()
 	request := QuotaRefreshRequest{
@@ -434,7 +434,7 @@ func idleMuseQuotaCarriesTheWeekAcrossContinuousProbes(t *testing.T) {
 		}
 		mints.Add(1)
 		response.Header().Set("Content-Type", "application/json")
-		io.WriteString(response, `{"action_url":null,"api_key":"must-not-be-persisted","base_url":"https://api.meta.ai/v1","can_subscribe":false,"has_payment_method":false,"is_subs_active":true,"is_subs_upgrade_available":false,"payment_method":null,"require_payment":false,"show_subs_upsell":true,"subs_tier_id":"1","subs_tier_name":"Muse Code Everyday Usage","user_avatar_url":null,"user_email":"user@example.com","user_full_name":"Example User"}`)
+		_, _ = io.WriteString(response, `{"action_url":null,"api_key":"must-not-be-persisted","base_url":"https://api.meta.ai/v1","can_subscribe":false,"has_payment_method":false,"is_subs_active":true,"is_subs_upgrade_available":false,"payment_method":null,"require_payment":false,"show_subs_upsell":true,"subs_tier_id":"1","subs_tier_name":"Muse Code Everyday Usage","user_avatar_url":null,"user_email":"user@example.com","user_full_name":"Example User"}`)
 	}))
 	defer server.Close()
 	// Profiles sharing one home share Meta's one answer, and each keeps its
@@ -585,9 +585,9 @@ func quotaFailureAndRecoveryAreLoggedOnce(t *testing.T, log *core.CapturedLog) {
 		response.Header().Set("Content-Type", "application/json")
 		response.WriteHeader(code)
 		if code == http.StatusOK {
-			io.WriteString(response, `{"subs_usage":{"weekly":{"used_percent":1}}}`)
+			_, _ = io.WriteString(response, `{"subs_usage":{"weekly":{"used_percent":1}}}`)
 		} else {
-			io.WriteString(response, `{}`)
+			_, _ = io.WriteString(response, `{}`)
 		}
 	}))
 	defer server.Close()
@@ -828,10 +828,10 @@ func TestKimiQuotaRefreshesAfterUnauthorizedAndRetries(t *testing.T) {
 		response.Header().Set("Content-Type", "application/json")
 		if request.Header.Get("Authorization") != "Bearer fresh-access" {
 			response.WriteHeader(http.StatusUnauthorized)
-			io.WriteString(response, `{}`)
+			_, _ = io.WriteString(response, `{}`)
 			return
 		}
-		io.WriteString(response, `{
+		_, _ = io.WriteString(response, `{
 			"limits": [{
 				"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
 				"detail": {"limit": "100", "used": "25", "remaining": "75", "resetTime": "2026-09-22T12:22:15.593402Z"}
@@ -851,7 +851,7 @@ func TestKimiQuotaRefreshesAfterUnauthorizedAndRetries(t *testing.T) {
 		refreshForms = append(refreshForms, string(body))
 		formsMu.Unlock()
 		response.Header().Set("Content-Type", "application/json")
-		io.WriteString(response, `{"access_token":"fresh-access","refresh_token":"fresh-refresh","expires_in":900,"scope":"kimi-code","token_type":"Bearer"}`)
+		_, _ = io.WriteString(response, `{"access_token":"fresh-access","refresh_token":"fresh-refresh","expires_in":900,"scope":"kimi-code","token_type":"Bearer"}`)
 	})
 	server := httptest.NewServer(mux)
 	defer server.Close()
@@ -927,10 +927,10 @@ func TestKimiQuotaAcceptsAnAPIKeyWithoutOauthCredentials(t *testing.T) {
 		response.Header().Set("Content-Type", "application/json")
 		if request.Header.Get("Authorization") != "Bearer profile-api-key" {
 			response.WriteHeader(http.StatusUnauthorized)
-			io.WriteString(response, `{}`)
+			_, _ = io.WriteString(response, `{}`)
 			return
 		}
-		io.WriteString(response, `{"usages":{"limit_5h":{"used_ratio":0.4,"reset_time":"2026-09-22T12:22:15Z"}}}`)
+		_, _ = io.WriteString(response, `{"usages":{"limit_5h":{"used_ratio":0.4,"reset_time":"2026-09-22T12:22:15Z"}}}`)
 	}))
 	defer server.Close()
 

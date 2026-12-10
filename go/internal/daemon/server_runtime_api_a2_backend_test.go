@@ -326,13 +326,13 @@ func (e listingExports) SessionRecord(id string) (core.SessionRecord, bool) {
 
 // The trait defaults a listing reads: a child is neither parking nor in a
 // review nor closing, and no startup is pending.
-func (e listingExports) ChildParkSnapshot(id string) (core.SessionRecord, core.ChildLife, bool) {
+func (e listingExports) ChildParkSnapshot(id string) (core.SessionRecord, core.ChildLife, bool, bool) {
 	record, found := e.SessionRecord(id)
 	if !found {
-		return core.SessionRecord{}, 0, false
+		return core.SessionRecord{}, 0, false, false
 	}
 	record, life := childParkView(record, false, false)
-	return record, life, true
+	return record, life, false, true
 }
 
 func (listingExports) ChildReview(context.Context, string) childReview { return childReviewClosed }
@@ -452,6 +452,17 @@ func TestListTargetsJoinsEnabledTargetsToTheDaemonHostAndAdmissionBudgets(t *tes
 			},
 		},
 	})
+	// The parent's bundle (`hel`, from apiParentRecord) configures a size,
+	// and the host holds a stale remembered row. The bundle size governs.
+	bundleCPUs, bundleMemory := "20", "40g"
+	config.Bundles["hel"] = core.ProjectBundle{
+		PrimaryRepo:  "app",
+		Repositories: []core.ProjectRepository{{ID: "app", Destination: "app"}},
+		CPUs:         &bundleCPUs,
+		Memory:       &bundleMemory,
+	}
+	projection.Metadata.Config = core.NewSharedSnapshot(config)
+	projection.Metadata.ContainerSizes.Insert("ec2-host", size(6, 64))
 	response := runListing(t, projection, core.SubagentToolActionListTargets{})
 	if response.IsError {
 		t.Fatal(response.Message)
@@ -498,6 +509,9 @@ func TestListTargetsJoinsEnabledTargetsToTheDaemonHostAndAdmissionBudgets(t *tes
 	if value, _ := bare.Get("default_container_size"); value != nil {
 		t.Errorf("bare default_container_size = %v", value)
 	}
+	if value, _ := bare.Get("default_container_size_source"); value != nil {
+		t.Errorf("bare default_container_size_source = %v", value)
+	}
 	usage, _ := target.Get("usage")
 	recent, _ := usage.(jsonvalue.Object).Get("recent")
 	ageValue, _ := recent.(jsonvalue.Object).Get("sampled_age_seconds")
@@ -521,9 +535,10 @@ func TestListTargetsJoinsEnabledTargetsToTheDaemonHostAndAdmissionBudgets(t *tes
 			{Key: "total_memory_gib", Value: 128.0},
 		}},
 		{Key: "default_container_size", Value: jsonvalue.Object{
-			{Key: "cpus", Value: int64(16)},
-			{Key: "memory_gib", Value: 32.0},
+			{Key: "cpus", Value: int64(20)},
+			{Key: "memory_gib", Value: 40.0},
 		}},
+		{Key: "default_container_size_source", Value: "bundle"},
 		{Key: "active_sessions", Value: int64(2)},
 		{Key: "capacity", Value: jsonvalue.Object{
 			{Key: "committed_cpus", Value: int64(16)},
@@ -553,6 +568,40 @@ func TestListTargetsJoinsEnabledTargetsToTheDaemonHostAndAdmissionBudgets(t *tes
 		got, _ := jsonvalue.Marshal(target)
 		expected, _ := jsonvalue.Marshal(want)
 		t.Errorf("nitro entry\n got: %s\nwant: %s", got, expected)
+	}
+
+	// Without a bundle size, the target's configured size governs, still
+	// over the stale remembered row.
+	config.Bundles["hel"] = core.ProjectBundle{
+		PrimaryRepo:  "app",
+		Repositories: []core.ProjectRepository{{ID: "app", Destination: "app"}},
+	}
+	projection.Metadata.Config = core.NewSharedSnapshot(config)
+	response = runListing(t, projection, core.SubagentToolActionListTargets{})
+	if response.IsError {
+		t.Fatal(response.Message)
+	}
+	parsed, err = jsonvalue.Parse([]byte(response.Message))
+	if err != nil {
+		t.Fatal(err)
+	}
+	object, _ = parsed.(jsonvalue.Object)
+	listed, _ = object.Get("targets")
+	targets, _ = listed.([]any)
+	target, found = find("nitro")
+	if !found {
+		t.Fatal("nitro is not listed without a bundle size")
+	}
+	if value, _ := target.Get("default_container_size_source"); value != "target" {
+		t.Errorf("nitro default_container_size_source = %v, want target", value)
+	}
+	sized, _ := target.Get("default_container_size")
+	sizedObject, _ := sized.(jsonvalue.Object)
+	if value, _ := sizedObject.Get("cpus"); value != int64(16) {
+		t.Errorf("nitro default cpus = %v, want 16 (the target's configured size)", value)
+	}
+	if value, _ := sizedObject.Get("memory_gib"); value != 32.0 {
+		t.Errorf("nitro default memory_gib = %v, want 32 (the target's configured size)", value)
 	}
 }
 

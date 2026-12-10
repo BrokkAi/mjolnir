@@ -113,8 +113,9 @@ func (t *ReviewCheckinTarget) UnmarshalText(text []byte) error {
 // ReviewPassEvidence is legacy lane evidence retained so persisted pending
 // forwards still decode. Every member defaults when absent.
 type ReviewPassEvidence struct {
-	ChainRound *uint32              `json:"chain_round,omitempty"`
-	Checkin    *ReviewCheckinTarget `json:"checkin,omitempty"`
+	CheckinDecisionIDs map[string]string    `json:"checkin_decision_ids,omitempty"`
+	ChainRound         *uint32              `json:"chain_round,omitempty"`
+	Checkin            *ReviewCheckinTarget `json:"checkin,omitempty"`
 	// Lanes is specialist lane outcomes from older review records.
 	Lanes []ReviewLaneEvidence `json:"lanes"`
 	// ReviewerFailures is reviewers that did not complete, even when other

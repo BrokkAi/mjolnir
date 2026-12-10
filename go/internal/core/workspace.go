@@ -201,7 +201,6 @@ type ConversationLayout struct {
 }
 
 func (l ConversationLayout) MarshalJSON() ([]byte, error) {
-	type plain ConversationLayout
 	if l.Sessions == nil {
 		l.Sessions = map[uint32]string{}
 	}

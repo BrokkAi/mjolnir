@@ -45,7 +45,7 @@ var waiterSignals = []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP}
 // waiterLockHeld is the launch waiter lock, which the waiter keeps open
 // until the process exits (Rust forgets the file). Go opens files
 // non-inheritable, so exec leaves it out of the daemon and its children.
-var waiterLockHeld *os.File
+var waiterLockHeld *os.File //nolint:unused // holds the lock open until exit
 
 // waitExitRun runs the daemon command, waits for it, and records an exit
 // other than 0 or core.StoreOwnedExitCode in args.exitDir (Rust

@@ -430,10 +430,7 @@ func isAlphanumeric(c rune) bool {
 // `İ`, that split the word when the text is tokenized again.
 func words(text string) []string {
 	var out []string
-	for _, word := range strings.FieldsFunc(text, func(c rune) bool { return !isAlphanumeric(c) }) {
-		out = append(out, word)
-	}
-	return out
+	return append(out, strings.FieldsFunc(text, func(c rune) bool { return !isAlphanumeric(c) })...)
 }
 
 func folded(words []string) []string {

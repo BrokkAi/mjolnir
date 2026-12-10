@@ -125,9 +125,3 @@ func paced[T any](ctx context.Context, gate *time.Time, future func(ctx context.
 	}
 	return future(ctx), nil
 }
-
-// never is a far deadline for a disabled select timer arm, which is still
-// built.
-func never() time.Time {
-	return time.Now().Add(86_400 * time.Second)
-}

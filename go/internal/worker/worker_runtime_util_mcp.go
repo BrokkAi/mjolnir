@@ -386,6 +386,20 @@ func (c *UtilMCPController) reconcile(harness core.HarnessKind, environment map[
 	return true, nil
 }
 
+// stopMonitor stops one monitor through the service this controller
+// currently runs, as monitor_stop does. The background-task stop handler
+// calls it on its request goroutine, never through the ACP command loop.
+func (c *UtilMCPController) stopMonitor(ctx context.Context, taskID string) error {
+	c.mu.Lock()
+	guard := c.service
+	c.mu.Unlock()
+	if guard == nil {
+		return errors.New("unknown monitor")
+	}
+	_, err := utilMCPMonitorStop(ctx, guard.service, taskID)
+	return err
+}
+
 // utilMCPControllerGuard stops the controller's service when shut down
 // (Rust: Drop of UtilMcpControllerGuard).
 type utilMCPControllerGuard struct {
@@ -445,7 +459,7 @@ func (g *UtilMCPShutdownGuard) Shutdown() {
 		// Every monitor started before the cancellation kills and reaps its
 		// process group before Shutdown returns; none starts after it.
 		s.monitorsMu.Lock()
-		s.monitorsMu.Unlock()
+		s.monitorsMu.Unlock() //nolint:staticcheck // SA2001: waits for monitors still starting
 		s.supervisors.Wait()
 		g.listener.Close()
 		g.socket.Drop()

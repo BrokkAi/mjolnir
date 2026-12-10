@@ -11,7 +11,6 @@ import (
 	"maps"
 	"reflect"
 	"slices"
-	"strings"
 
 	uv "github.com/charmbracelet/ultraviolet"
 
@@ -43,25 +42,6 @@ type SubagentStoppedBySuspend struct {
 type ChildWorkspace struct {
 	ParentID string
 	Kind     core.SubagentKind
-}
-
-// compare is Rust's derived Ord: by parent id, then by kind in declaration
-// order (worker, reviewer, oracle).
-func (w ChildWorkspace) compare(other ChildWorkspace) int {
-	if order := strings.Compare(w.ParentID, other.ParentID); order != 0 {
-		return order
-	}
-	ordinal := func(kind core.SubagentKind) int {
-		switch kind {
-		case core.SubagentKindWorker:
-			return 0
-		case core.SubagentKindReviewer:
-			return 1
-		default:
-			return 2
-		}
-	}
-	return ordinal(w.Kind) - ordinal(other.Kind)
 }
 
 // ActiveWorkspaceID is the workspace currently used as the Sessions-pane

@@ -1221,7 +1221,7 @@ func (a *RecoveryAttempt) Admission() SessionAdmission {
 // panicking executor cannot release its slot before the supervisor applies
 // the failure outcome. The returned handle is attempt, for the caller to
 // release once it has settled; nil when ctx ended first.
-func RecoveryRunBlocking[T any](attempt *RecoveryAttempt, ctx context.Context, work func(attempt *RecoveryAttempt) T) (T, error, *RecoveryAttempt) {
+func RecoveryRunBlocking[T any](attempt *RecoveryAttempt, ctx context.Context, work func(attempt *RecoveryAttempt) T) (T, *RecoveryAttempt, error) {
 	executing := attempt.Clone()
 	handle := SpawnBlocking(func() T {
 		defer executing.Release()
@@ -1230,9 +1230,9 @@ func RecoveryRunBlocking[T any](attempt *RecoveryAttempt, ctx context.Context, w
 	value, err := handle.Join(ctx)
 	if ctx.Err() != nil && err == ctx.Err() {
 		attempt.Release()
-		return value, err, nil
+		return value, nil, err
 	}
-	return value, err, attempt
+	return value, attempt, err
 }
 
 // SessionAdmission is an admitted operation, explicitly carried across

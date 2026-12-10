@@ -78,7 +78,7 @@ func surfaceControlsModifierDebug(style uv.Style) string {
 		{style.Attrs&uv.AttrBold != 0, "BOLD"},
 		{style.Attrs&uv.AttrFaint != 0, "DIM"},
 		{style.Attrs&uv.AttrItalic != 0, "ITALIC"},
-		{style.Underline != uv.UnderlineStyleNone, "UNDERLINED"},
+		{style.Underline != uv.UnderlineNone, "UNDERLINED"},
 		{style.Attrs&uv.AttrBlink != 0, "SLOW_BLINK"},
 		{style.Attrs&uv.AttrRapidBlink != 0, "RAPID_BLINK"},
 		{style.Attrs&uv.AttrReverse != 0, "REVERSED"},
@@ -887,7 +887,7 @@ func TestGoldenSessionsFilter(t *testing.T) {
 	}
 	cross.ShowResumeDialog(1, nil)
 	cross.SetResumeFilter(filtered.Query, filtered.State)
-	wikiRequest, wikiQuery, ok := cross.NextWikiSearch()
+	wikiRequest, wikiQuery, _, ok := cross.NextWikiSearch()
 	if !ok {
 		t.Fatal("a wiki search")
 	}

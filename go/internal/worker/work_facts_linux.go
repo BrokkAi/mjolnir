@@ -213,18 +213,28 @@ func describe(pid uint32, bootID string) Described {
 		}
 	}
 	var exe *string
+	exeAuthoritative := false
 	if target, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid)); err == nil {
 		// A replaced executable reads back with this suffix.
 		target = strings.TrimSuffix(target, " (deleted)")
 		exe = &target
+		exeAuthoritative = true
 	}
 	identity := ""
+	gone := false
 	if text, err := workFactsReadText(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
 		if stat, ok := parseStat(text); ok {
 			identity = fmt.Sprintf("%s:%d", bootID, stat.startTicks)
+			// A zombie has exited; only its parent can reap it.
+			gone = stat.zombie
 		}
+	} else if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+		// The exit is confirmed: the process vanished after the table
+		// read. Any other failure (a permission refusal, unparsable
+		// text) leaves gone false, so the process stays reported.
+		gone = true
 	}
-	return Described{Command: command, Exe: exe, Identity: identity}
+	return Described{Command: command, Exe: exe, ExeAuthoritative: exeAuthoritative, Identity: identity, Gone: gone}
 }
 
 // workFactsReadText is Rust's fs::read_to_string: the file's text, failing when

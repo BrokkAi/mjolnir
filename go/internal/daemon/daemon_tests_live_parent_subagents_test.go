@@ -404,9 +404,12 @@ func TestAFailedFinalSyncReportsTheStoppedBorrowedSubAgent(t *testing.T) {
 	if stored.Subagents.ContainsKey(workingChild) {
 		t.Fatal("the working child is still a sub-agent")
 	}
-	if transcript := parent.transcript(t); !strings.Contains(transcript, "Review the docs") {
-		t.Fatalf("the conversation does not name the stopped sub-agent: %s", transcript)
-	}
+	// The relay accepts the notice before the daemon's projection of the
+	// conversation catches up to it, so the line arrives after the suspend
+	// has answered.
+	liveWait(t, 30*time.Second, 5*time.Millisecond, "the conversation does not name the stopped sub-agent", func() bool {
+		return strings.Contains(parent.transcript(t), "Review the docs")
+	})
 	liveMust(t, parent.channels.Shutdown.Shutdown(t.Context()))
 }
 
@@ -781,10 +784,12 @@ func TestAFailedSuspendTellsALiveParentAtOnceWhichSubAgentsWereStopped(t *testin
 	if !strings.Contains(relayState, "<mj-stopped-subagents>") || !strings.Contains(relayState, "Fix the parser") {
 		t.Fatalf("the relay holds no note about the stopped sub-agents: %s", relayState)
 	}
-	if transcript := parent.transcript(t); !strings.Contains(transcript,
-		"Suspend stopped 2 working sub-agents: \\\"Fix the parser\\\", \\\"Review the docs\\\".") {
-		t.Fatalf("the conversation lacks the stopped-sub-agents line: %s", transcript)
-	}
+	// The projection catches up to the accepted notice after the suspend
+	// has answered.
+	liveWait(t, 30*time.Second, 5*time.Millisecond, "the conversation lacks the stopped-sub-agents line", func() bool {
+		return strings.Contains(parent.transcript(t),
+			"Suspend stopped 2 working sub-agents: \\\"Fix the parser\\\", \\\"Review the docs\\\".")
+	})
 	remaining, err := store.LoadStoppedSubagents(core.LatchRelaySession)
 	liveMust(t, err)
 	if len(remaining) != 0 {

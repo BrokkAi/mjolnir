@@ -5,12 +5,12 @@
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │○ Priority                            ││                               ✦  M J O L N I R                               │
-│hel ──────────────────────────────────││                                                                              │
-│› ✓ ACP pretty name                 ⋯ ││                  Select a session to open its conversation.                  │
+│                                      ││                                                                              │
+│hel ──────────────────────────────────││                  Select a session to open its conversation.                  │
+│› ✓ ACP pretty name                 ⋯ ││                                                                              │
 │  Idle [Q 1]  podman  codex-1         ││                                                                              │
 │  │ answer 1                          ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -36,12 +36,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
-│  │ No messages yet                   ││                                                                              │
-│  │                                   ││                               ✦  M J O L N I R                               │
-│                                      ││                                                                              │
+│  │ No messages yet                   ││                               ✦  M J O L N I R                               │
+│  │                                   ││                                                                              │
 │                                      ││                  Select a session to open its conversation.                  │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -77,13 +77,13 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions · working × ───── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
-│  │ No messages yet                   ││                                                                              │
-│  │                                   ││                               ✦  M J O L N I R                               │
-│  Outside filter                      ││                                                                              │
-│                                      ││                  Select a session to open its conversation.                  │
+│  │ No messages yet                   ││                               ✦  M J O L N I R                               │
+│  │                                   ││                                                                              │
+│  Outside filter                      ││                  Select a session to open its conversation.                  │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -118,13 +118,13 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions · blocked × ───────────────────────────────────────────── ▁   ▄   □ ╮│                                                                                                                                                              │
 │ Create   Open   Filter: ________________________                             ││                                                                                                                                                              │
 │○ Priority                                                                    ││                                                                                                                                                              │
+│                                                                              ││                                                                                                                                                              │
 │hel ──────────────────────────────────────────────────────────────────────────││                                                                                                                                                              │
 │› · ACP pretty name                                                         ⋯ ││                                                                                                                                                              │
 │  Idle  podman  codex-1                                                       ││                                                                                                                                                              │
-│  │ No messages yet                                                           ││                                                                                                                                                              │
-│  │                                                                           ││                                                                       ✦  M J O L N I R                                                                       │
-│  Outside filter                                                              ││                                                                                                                                                              │
-│                                                                              ││                                                          Select a session to open its conversation.                                                          │
+│  │ No messages yet                                                           ││                                                                       ✦  M J O L N I R                                                                       │
+│  │                                                                           ││                                                                                                                                                              │
+│  Outside filter                                                              ││                                                          Select a session to open its conversation.                                                          │
 │                                                                              ││                                                                                                                                                              │
 │                                                                              ││                                                                                                                                                              │
 │                                                                              ││                                                                                                                                                              │
@@ -159,12 +159,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
-│  │ No messages yet                   ││                                                                              │
-│  │                                   ││                               ✦  M J O L N I R                               │
-│                                      ││                                                                              │
+│  │ No messages yet                   ││                               ✦  M J O L N I R                               │
+│  │                                   ││                                                                              │
 │                                      ││                  Select a session to open its conversation.                  │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -201,12 +201,12 @@ Unicode title markers: ('×', '·')
 + Sessions ----------------- -   =   + +|                                                                              |
 | Create   Open   Filter: _____________||                                                                              |
 |- Priority                            ||                                                                              |
+|                                      ||                                                                              |
 |hel ----------------------------------||                                                                              |
 |> . ACP pretty name                 . ||                                                                              |
 |  Idle  podman  codex-1               ||                                                                              |
-|  | No messages yet                   ||                                                                              |
-|  |                                   ||                               *  M J O L N I R                               |
-|                                      ||                                                                              |
+|  | No messages yet                   ||                               *  M J O L N I R                               |
+|  |                                   ||                                                                              |
 |                                      ||                  Select a session to open its conversation.                  |
 |                                      ||                                                                              |
 |                                      ||                                                                              |
@@ -242,13 +242,13 @@ Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c 
 + Sessions - working x ----- -   =   + +|                                                                              |
 | Create   Open   Filter: _____________||                                                                              |
 |- Priority                            ||                                                                              |
+|                                      ||                                                                              |
 |hel ----------------------------------||                                                                              |
 |> . ACP pretty name                 . ||                                                                              |
 |  Idle  podman  codex-1               ||                                                                              |
-|  | No messages yet                   ||                                                                              |
-|  |                                   ||                               *  M J O L N I R                               |
-|  Outside filter                      ||                                                                              |
-|                                      ||                  Select a session to open its conversation.                  |
+|  | No messages yet                   ||                               *  M J O L N I R                               |
+|  |                                   ||                                                                              |
+|  Outside filter                      ||                  Select a session to open its conversation.                  |
 |                                      ||                                                                              |
 |                                      ||                                                                              |
 |                                      ||                                                                              |
@@ -283,13 +283,13 @@ Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c 
 + Sessions - blocked x --------------------------------------------- -   =   + +|                                                                                                                                                              |
 | Create   Open   Filter: ________________________                             ||                                                                                                                                                              |
 |- Priority                                                                    ||                                                                                                                                                              |
+|                                                                              ||                                                                                                                                                              |
 |hel --------------------------------------------------------------------------||                                                                                                                                                              |
 |> . ACP pretty name                                                         . ||                                                                                                                                                              |
 |  Idle  podman  codex-1                                                       ||                                                                                                                                                              |
-|  | No messages yet                                                           ||                                                                                                                                                              |
-|  |                                                                           ||                                                                       *  M J O L N I R                                                                       |
-|  Outside filter                                                              ||                                                                                                                                                              |
-|                                                                              ||                                                          Select a session to open its conversation.                                                          |
+|  | No messages yet                                                           ||                                                                       *  M J O L N I R                                                                       |
+|  |                                                                           ||                                                                                                                                                              |
+|  Outside filter                                                              ||                                                          Select a session to open its conversation.                                                          |
 |                                                                              ||                                                                                                                                                              |
 |                                                                              ||                                                                                                                                                              |
 |                                                                              ||                                                                                                                                                              |
@@ -324,12 +324,12 @@ Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c 
 + Sessions ----------------- -   =   + +|                                                                              |
 | Create   Open   Filter: _____________||                                                                              |
 |- Priority                            ||                                                                              |
+|                                      ||                                                                              |
 |hel ----------------------------------||                                                                              |
 |> . ACP pretty name                 . ||                                                                              |
 |  Idle  podman  codex-1               ||                                                                              |
-|  | No messages yet                   ||                                                                              |
-|  |                                   ||                               *  M J O L N I R                               |
-|                                      ||                                                                              |
+|  | No messages yet                   ||                               *  M J O L N I R                               |
+|  |                                   ||                                                                              |
 |                                      ||                  Select a session to open its conversation.                  |
 |                                      ||                                                                              |
 |                                      ||                                                                              |
@@ -366,12 +366,12 @@ ASCII title markers: ('x', '-')
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││                                      │
 │○ Priority                            ││                                      │
+│                                      ││                                      │
 │hel ──────────────────────────────────││                                      │
 │› · ACP pretty name                 ⋯ ││                                      │
 │  Idle [Q 1]  podman  codex-1         ││                                      │
-│  │ No messages yet                   ││                                      │
-│  │                                   ││           ✦  M J O L N I R           │
-│                                      ││                                      │
+│  │ No messages yet                   ││           ✦  M J O L N I R           │
+│  │                                   ││                                      │
 │                                      ││Select a session to open its conversat│
 │                                      ││                                      │
 │                                      ││                                      │
@@ -407,12 +407,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? pale
 │                                      │╭ Sessions ───────────────────── ▁   ▄ ╮
 │                                      ││ Create   Open   Filter: _____________│
 │                                      ││○ Priority                            │
+│                                      ││                                      │
 │                                      ││hel ──────────────────────────────────│
 │                                      ││› · ACP pretty name                 ⋯ │
 │                                      ││  Idle [Q 1]  podman  codex-1         │
-│                                      ││  │ No messages yet                   │
-│           ✦  M J O L N I R           ││  │                                   │
-│                                      ││                                      │
+│           ✦  M J O L N I R           ││  │ No messages yet                   │
+│                                      ││  │                                   │
 │Select a session to open its conversat││                                      │
 │                                      ││                                      │
 │                                      ││                                      │
@@ -448,12 +448,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? pale
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle [Q 1]  podman  codex-1         ││                                                                              │
-│  │ No messages yet                   ││                                                                              │
-│  │                                   ││                               ✦  M J O L N I R                               │
-│                                      ││                                                                              │
+│  │ No messages yet                   ││                               ✦  M J O L N I R                               │
+│  │                                   ││                                                                              │
 │                                      ││                  Select a session to open its conversation.                  │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -489,12 +489,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                                                              │╭ Sessions ───────────────── ▁   ▄   □ ╮
 │                                                                              ││ Create   Open   Filter: _____________│
 │                                                                              ││○ Priority                            │
+│                                                                              ││                                      │
 │                                                                              ││hel ──────────────────────────────────│
 │                                                                              ││› · ACP pretty name                 ⋯ │
 │                                                                              ││  Idle [Q 1]  podman  codex-1         │
-│                                                                              ││  │ No messages yet                   │
-│                               ✦  M J O L N I R                               ││  │                                   │
-│                                                                              ││                                      │
+│                               ✦  M J O L N I R                               ││  │ No messages yet                   │
+│                                                                              ││  │                                   │
 │                  Select a session to open its conversation.                  ││                                      │
 │                                                                              ││                                      │
 │                                                                              ││                                      │
@@ -530,12 +530,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions ───────────────────────────────────── ▁   ▄   □ ╮│                                                                                                                      │
 │ Create   Open   Filter: ________________________         ││                                                                                                                      │
 │○ Priority                                                ││                                                                                                                      │
+│                                                          ││                                                                                                                      │
 │hel ──────────────────────────────────────────────────────││                                                                                                                      │
 │› · ACP pretty name                                     ⋯ ││                                                                                                                      │
 │  Idle [Q 1]  podman  codex-1                             ││                                                                                                                      │
-│  │ No messages yet                                       ││                                                                                                                      │
-│  │                                                       ││                                                   ✦  M J O L N I R                                                   │
-│                                                          ││                                                                                                                      │
+│  │ No messages yet                                       ││                                                   ✦  M J O L N I R                                                   │
+│  │                                                       ││                                                                                                                      │
 │                                                          ││                                      Select a session to open its conversation.                                      │
 │                                                          ││                                                                                                                      │
 │                                                          ││                                                                                                                      │
@@ -571,12 +571,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                                                                                                      │╭ Sessions ───────────────────────────────────── ▁   ▄   □ ╮
 │                                                                                                                      ││ Create   Open   Filter: ________________________         │
 │                                                                                                                      ││○ Priority                                                │
+│                                                                                                                      ││                                                          │
 │                                                                                                                      ││hel ──────────────────────────────────────────────────────│
 │                                                                                                                      ││› · ACP pretty name                                     ⋯ │
 │                                                                                                                      ││  Idle [Q 1]  podman  codex-1                             │
-│                                                                                                                      ││  │ No messages yet                                       │
-│                                                   ✦  M J O L N I R                                                   ││  │                                                       │
-│                                                                                                                      ││                                                          │
+│                                                   ✦  M J O L N I R                                                   ││  │ No messages yet                                       │
+│                                                                                                                      ││  │                                                       │
 │                                      Select a session to open its conversation.                                      ││                                                          │
 │                                                                                                                      ││                                                          │
 │                                                                                                                      ││                                                          │
@@ -653,12 +653,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? pale
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││                  Select a session to open its conversation.                  │
@@ -699,12 +699,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ Create   Open   Filter: quokka ______││                                                                              │
 │Syncing Codex 2/3 ▕█████░░░░░▏ 50/100 ││                                                                              │
 │○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│  Outside filter                      ││                                                                              │
-│                                      ││                               ✦  M J O L N I R                               │
+│  Outside filter                      ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││                  Select a session to open its conversation.                  │
 │                                      ││                                                                              │
@@ -744,12 +744,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ Create   Open   Filter: quokka ______││                                                                              │
 │? Waiting for session index sync…     ││                                                                              │
 │○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│  Outside filter                      ││                                                                              │
-│                                      ││                               ✦  M J O L N I R                               │
+│  Outside filter                      ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││                  Select a session to open its conversation.                  │
 │                                      ││                                                                              │
@@ -1148,12 +1148,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││ checkpoint failed                                                            │
 │○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · M  ! Recovery copy 2h old       ⋯ ││                                                                              │
 │  Error  podman  codex-1              ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -1179,12 +1179,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││ checkpoint failed                                                            │
 │○ Priority                                                                                                            │
-│hel ──────────                                                                                                        │
-│› · M  ! Recov  ╭ × Session failed ──────────────────────────────────────────────────────────────────╮                │
-│  Error  podma  │Session: M                                                                          │                │
-│  │ No message  │                                                                                    │                │
-│  │             │Failed: checkpoint failed                                                           │                │
-│                │                                                                                    │                │
+│                                                                                                                      │
+│hel ──────────  ╭ × Session failed ──────────────────────────────────────────────────────────────────╮                │
+│› · M  ! Recov  │Session: M                                                                          │                │
+│  Error  podma  │                                                                                    │                │
+│  │ No message  │Failed: checkpoint failed                                                           │                │
+│  │             │                                                                                    │                │
 │                │Recover repairs the existing environment, or restores its recovery copy if absent.  │                │
 │                │Its transcript is readable either way; opening it changes nothing.                  │                │
 │                │                                                                                    │                │

@@ -45,7 +45,7 @@ func continuationAuthorize(t *testing.T, relay *DurableRelay, action core.Assess
 
 func continuationOpen(t *testing.T, root string) *DurableRelay {
 	t.Helper()
-	relay, err := DurableRelayOpen(root, session, "test")
+	relay, err := openRelay(t, root, session, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestQuotaScheduleReplaysItsOriginalAcceptanceBeforeStaleEvidenceChecks(t *t
 	first := continuationAccepted(t, relay, "quota-schedule-3", command)
 	accepted := relay.snapshot.HandledCommands["quota-schedule-3"].AcceptedOrdinal
 	relay.Shutdown() // drop(relay): the reopened relay takes the root's lock.
-	relay, err := DurableRelayOpen(root, session, "test")
+	relay, err := openRelay(t, root, session, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +336,7 @@ func TestHandbackWithdrawsAnAdmittedHeldQuotaRetryAndReplays(t *testing.T) {
 		if err := os.WriteFile(snapshotPath, beforeHandback, 0o666); err != nil {
 			t.Fatal(err)
 		}
-		replayed, err := DurableRelayOpen(root, session, "test")
+		replayed, err := openRelay(t, root, session, "test")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -416,7 +416,7 @@ func TestLegacyHandbackNoticeKeepsTheQueuedRetryDuringReplay(t *testing.T) {
 	if err := os.WriteFile(snapshotPath, before, 0o666); err != nil {
 		t.Fatal(err)
 	}
-	replayed, err := DurableRelayOpen(root, session, "test")
+	replayed, err := openRelay(t, root, session, "test")
 	if err != nil {
 		t.Fatal(err)
 	}

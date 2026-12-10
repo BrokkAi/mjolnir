@@ -164,6 +164,12 @@ func (s *HostState) Shutdown(ctx context.Context) error {
 		}
 		delete(s.Loading, sessionID)
 	}
+	for id, pending := range s.PendingDeliveries {
+		for _, event := range pending.Events {
+			refuseShuttingDown(event)
+		}
+		delete(s.PendingDeliveries, id)
+	}
 	// Worker requests are repeatable user operations. Stop waiting during
 	// handoff; the persistence lane still drains each accepted local save.
 	for _, operation := range s.Operations {
@@ -252,7 +258,7 @@ func (s *HostState) Shutdown(ctx context.Context) error {
 	// review covers the same changes.
 	for _, row := range rows {
 		state := row.state
-		var queued error = errPersistenceStopped
+		queued := errPersistenceStopped
 		if lane != nil {
 			if err := lane.Send(PersistenceRequestSave{SessionID: row.sessionID, State: &state}); err == nil {
 				queued = nil

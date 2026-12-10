@@ -146,7 +146,7 @@ func kimiMonitorFinishStartup(t *testing.T, ctx context.Context, monitor *KimiTa
 
 func TestAStartupNotificationTurnIsHeldUntilTheSessionOpens(t *testing.T) {
 	fixture := kimiMonitorTestFixture(t, kimiMonitorNotificationTurn(1, 1_000)+"\n")
-	durable, err := DurableRelayOpen(filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0")
+	durable, err := openRelay(t, filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestAStartupNotificationTurnIsHeldUntilTheSessionOpens(t *testing.T) {
 
 func TestATaskThatStartsAndEndsBeforeSessionOpenArmsTheWindowAfterFlush(t *testing.T) {
 	fixture := kimiMonitorTestFixture(t, "")
-	durable, err := DurableRelayOpen(filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0")
+	durable, err := openRelay(t, filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +281,7 @@ func TestATaskThatStartsAndEndsBeforeSessionOpenArmsTheWindowAfterFlush(t *testi
 
 func TestAStartupTerminationAnsweredByItsNotificationTurnArmsNoWindow(t *testing.T) {
 	fixture := kimiMonitorTestFixture(t, "")
-	durable, err := DurableRelayOpen(filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0")
+	durable, err := openRelay(t, filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +353,7 @@ func TestAStartupTerminationAnsweredByItsNotificationTurnArmsNoWindow(t *testing
 
 func TestANotificationAndDeferredTurnDonateNoQuotaToThePrompt(t *testing.T) {
 	fixture := kimiMonitorTestFixture(t, "")
-	durable, err := DurableRelayOpen(filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0")
+	durable, err := openRelay(t, filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -413,7 +413,7 @@ func TestANotificationAndDeferredTurnDonateNoQuotaToThePrompt(t *testing.T) {
 
 func TestATransientJournalAccessFailureKeepsTheCursorAcrossACompleteTurn(t *testing.T) {
 	fixture := kimiMonitorTestFixture(t, "")
-	durable, err := DurableRelayOpen(filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0")
+	durable, err := openRelay(t, filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,7 +464,7 @@ func TestATransientJournalAccessFailureKeepsTheCursorAcrossACompleteTurn(t *test
 
 func TestPromptUsageAndFailureStayWithThePromptOwnedTurn(t *testing.T) {
 	fixture := kimiMonitorTestFixture(t, "")
-	durable, err := DurableRelayOpen(filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0")
+	durable, err := openRelay(t, filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}

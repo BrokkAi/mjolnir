@@ -113,17 +113,6 @@ func (AdapterDefaults) ModifiedAt(string) (time.Time, bool) { return time.Time{}
 func (AdapterDefaults) PathKeyDepth() (int, bool)           { return 0, false }
 func (AdapterDefaults) ReconcileScope() (string, bool)      { return "", false }
 
-// okOrFlag is `result.ok()` that records the failure in hadError instead of
-// dropping it silently - for walk loops that must report a partial listing.
-func okOrFlag[T any](value T, err error, hadError *bool) (T, bool) {
-	if err != nil {
-		*hadError = true
-		var none T
-		return none, false
-	}
-	return value, true
-}
-
 // ParseSession parses a session through an adapter and normalizes any
 // structured tool parts. Callers that consume adapter output should use this
 // rather than Parse directly so indexing and live readers share identical
@@ -146,6 +135,37 @@ func ParseSessionKey(adapter Adapter, key string) (*Session, error) {
 	}
 	FoldToolParts(session)
 	return session, nil
+}
+
+// ResumableAdapter is a shared-store Adapter that can parse a session from
+// where its last committed index left off.
+type ResumableAdapter interface {
+	Adapter
+	// ParseKeyResuming parses key. committed is the cursor stored with the
+	// key's committed index rows, or nil. It returns the session (with
+	// KeptMessages set when it resumed) and the cursor to store with the
+	// rows written for it, or nil for none. The cursor is opaque to the
+	// indexer and is stored in the same transaction as the rows it
+	// describes, so a cursor the adapter is handed always matches the rows.
+	ParseKeyResuming(key string, committed []byte) (*Session, []byte, error)
+}
+
+// ParseSessionKeyResuming is ParseSessionKey for an adapter that can resume.
+// An adapter that cannot parses in full and stores no cursor.
+func ParseSessionKeyResuming(adapter Adapter, key string, committed []byte) (*Session, []byte, error) {
+	resumable, ok := adapter.(ResumableAdapter)
+	if !ok {
+		session, err := ParseSessionKey(adapter, key)
+		return session, nil, err
+	}
+	session, cursor, err := resumable.ParseKeyResuming(key, committed)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Only the messages after the kept rows are folded. A resumable adapter
+	// must keep the kept part free of unpaired tool call and result parts.
+	FoldToolParts(session)
+	return session, cursor, nil
 }
 
 // rootScope is the ReconcileScope for an adapter pinned to root: every key
@@ -311,21 +331,6 @@ func boundedRedactedOutput(text string) string {
 	return redacted[:end]
 }
 
-// redactedFirstLine is the first-line title variant for adapters whose
-// existing format uses a hard character cap without an ellipsis. Redaction
-// happens before line selection so a multi-line credential is considered as
-// one logical value.
-func redactedFirstLine(text string, limit int) string {
-	redacted := Redact(text)
-	lines := strLines(redacted)
-	first := ""
-	if len(lines) > 0 {
-		first = lines[0]
-	}
-	runes := []rune(first)
-	return string(runes[:min(limit, len(runes))])
-}
-
 // parseTS is chrono's `DateTime::parse_from_rfc3339` converted to UTC.
 func parseTS(text string) (time.Time, bool) {
 	return parseRFC3339(text)
@@ -360,7 +365,7 @@ func dedupRawPaths(paths []string) []string {
 // fileNameOf is Path::file_name as text: the last normal component of path,
 // absent for a root or a path ending in `..`.
 func fileNameOf(path string) (string, bool) {
-	trimmed := strings.TrimRight(path, "/"+string(filepath.Separator))
+	trimmed := strings.TrimRight(path, "/"+string(filepath.Separator)) //nolint:staticcheck // SA1024: distinct on Windows
 	for strings.HasSuffix(trimmed, "/.") || trimmed == "." {
 		trimmed = strings.TrimRight(strings.TrimSuffix(trimmed, "."), "/")
 	}

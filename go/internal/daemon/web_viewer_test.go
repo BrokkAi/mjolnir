@@ -272,7 +272,9 @@ func TestRetryUsesTheOriginalPortAfterItsOwnerReleasesIt(t *testing.T) {
 	task := spawnViewer(options, control)
 	waitViewerAccess(t, control, isFailedAccess)
 	occupied.Close()
-	control.Recover(client.WebViewerRecoveryRetry{})
+	if err := control.Recover(client.WebViewerRecoveryRetry{}); err != nil {
+		t.Fatal(err)
+	}
 	access := waitViewerAccess(t, control, func(access client.WebViewerAccess) bool {
 		return isReadyAccess(access) || isFailedAccess(access)
 	})

@@ -14,7 +14,7 @@
 //     for the three things Rust's default builds itself: the workspaces (one,
 //     named "existing"; fakeWorkspacesEmpty() for none), the upgrade gate (one
 //     of its own: backend.gate()) and the shutdown token
-//     (backend.shutdownContext(), backend.cancelShutdown()).
+//     (backend.cancelShutdown()).
 //   - A `Mutex<Vec<..>>` that the handler fills and the test reads is a
 //     recorder[T]: backend.prompts.All(). A `Mutex<..>` field a test sets or
 //     changes (turnStates, transcript, childReport, events, ...) is a plain
@@ -390,8 +390,10 @@ type FakeBackend struct {
 	// dashboardBackend, when set, is the DashboardBackend instead of the
 	// profile backend fake (Go-only: a test that needs the dashboard
 	// operations answered).
-	dashboardBackend     DashboardBackend
-	bundleCalls          *async.MpscSender[BundleCall]
+	dashboardBackend DashboardBackend
+	bundleCalls      *async.MpscSender[BundleCall]
+	// bundleSizes is the live-config sizes BundleContainerSize answers.
+	bundleSizes          map[string]*core.HostContainerSize
 	purgeCalls           *async.MpscSender[PurgeCall]
 	wikiRestoreRequests  recorder[client.WikiRestoreRequest]
 	nativeHistoryCursors recorder[*NativeAgentHistoryCursor]
@@ -463,7 +465,7 @@ type FakeBackend struct {
 	// survive.
 	liveView   *client.ManagedSessionView
 	liveViewRx *async.WatchReceiver[client.ManagedSessionView]
-	// shutdown and upgradeGate are built on first use: shutdownContext,
+	// shutdown and upgradeGate are built on first use: initShutdownLocked,
 	// cancelShutdown and gate.
 	shutdown       context.Context
 	shutdownStop   context.CancelFunc
@@ -480,14 +482,6 @@ type FakeBackend struct {
 }
 
 var _ SubagentBackend = (*FakeBackend)(nil)
-
-// shutdownContext is the server's shutdown token (`backend.shutdown`).
-func (b *FakeBackend) shutdownContext() context.Context {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.initShutdownLocked()
-	return b.shutdown
-}
 
 func (b *FakeBackend) initShutdownLocked() {
 	if b.shutdown == nil {
@@ -614,6 +608,10 @@ func (b *FakeBackend) PurgeUntracked(ctx context.Context, request PurgeUntracked
 		return InnerResult[PurgeUntrackedResponse, PurgeUntrackedFailure]{}, unavailable()
 	}
 	return result, nil
+}
+
+func (b *FakeBackend) BundleContainerSize(ctx context.Context, bundleID string) (*core.HostContainerSize, error) {
+	return b.bundleSizes[bundleID], nil
 }
 
 func (b *FakeBackend) WikiRestore(ctx context.Context, request client.WikiRestoreRequest) (*client.RegisteredSession, error) {

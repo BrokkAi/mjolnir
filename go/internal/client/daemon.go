@@ -92,7 +92,7 @@ func ReadAPIEndpoint() (*APIEndpointMetadata, error) {
 }
 
 func ReadAPIEndpointFrom(path string) (*APIEndpointMetadata, error) {
-	body, err := os.ReadFile(path)
+	body, err := core.ReadSharedFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -243,7 +243,7 @@ func ReadContainerOwner() (*ContainerDaemonRecord, error) {
 }
 
 func readContainerOwnerAt(path string) (*ContainerDaemonRecord, error) {
-	body, err := os.ReadFile(path)
+	body, err := core.ReadSharedFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -2080,7 +2080,7 @@ func ReadMetadataAny() (DaemonMetadata, error) {
 }
 
 func readMetadataAt(path string) (DaemonMetadata, error) {
-	body, err := os.ReadFile(path)
+	body, err := core.ReadSharedFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return DaemonMetadata{}, DaemonNotRunning{MetadataPath: path}
 	}

@@ -268,13 +268,6 @@ func probeExecutorFailing(stderr string) *probeExecutor {
 	return &probeExecutor{failure: &stderr}
 }
 
-// The notices reported so far.
-func (e *probeExecutor) reported() []string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return slices.Clone(e.notices)
-}
-
 func (e *probeExecutor) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
 
 func (e *probeExecutor) CancellationRequestedWithoutDeadline() bool {

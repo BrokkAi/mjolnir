@@ -3,7 +3,6 @@
 package client
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -14,7 +13,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 )
@@ -85,40 +83,6 @@ func daemonTestExpectEOF(stream net.Conn) error {
 	var one [1]byte
 	if n, err := stream.Read(one[:]); n != 0 || !errors.Is(err, io.EOF) {
 		return fmt.Errorf("expected the client to close the connection, read %d bytes: %v", n, err)
-	}
-	return nil
-}
-
-// daemonJSONValue is v as a generic JSON value, for comparing wire forms as
-// Rust compares serde_json::Values. Safe in the fake daemon's goroutine.
-func daemonJSONValue(v any) (any, error) {
-	encoded, err := json.Marshal(v)
-	if err != nil {
-		return nil, err
-	}
-	var value any
-	err = json.Unmarshal(encoded, &value)
-	return value, err
-}
-
-// daemonTestJSONValue is daemonJSONValue on the test's own goroutine.
-func daemonTestJSONValue(t *testing.T, v any) any {
-	t.Helper()
-	value, err := daemonJSONValue(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return value
-}
-
-// daemonSameJSON reports whether v encodes as want, for the fake daemon.
-func daemonSameJSON(v, want any) error {
-	got, err := daemonJSONValue(v)
-	if err != nil {
-		return err
-	}
-	if !reflect.DeepEqual(got, want) {
-		return fmt.Errorf("wire form %v, want %v", got, want)
 	}
 	return nil
 }
@@ -306,7 +270,9 @@ func TestCancelledRequestCannotReuseACompleteOrPartialResponse(t *testing.T) {
 		case <-received:
 		}
 		cancel()
-		<-result
+		if err := <-result; err == nil {
+			t.Fatalf("prefix %d: the cancelled request succeeded", prefix)
+		}
 		close(release)
 		wait()
 		_, err := client.Request(context.Background(), DaemonActionPing{})
@@ -317,21 +283,6 @@ func TestCancelledRequestCannotReuseACompleteOrPartialResponse(t *testing.T) {
 			t.Fatalf("prefix %d: not a lost transport: %v", prefix, err)
 		}
 	}
-}
-
-// daemonTestBlockingReader returns its data, then blocks like an upload
-// source that remains open, until unblock closes.
-type daemonTestBlockingReader struct {
-	data    *bytes.Reader
-	unblock chan struct{}
-}
-
-func (r *daemonTestBlockingReader) Read(buffer []byte) (int, error) {
-	if r.data.Len() > 0 {
-		return r.data.Read(buffer)
-	}
-	<-r.unblock
-	return 0, io.ErrClosedPipe
 }
 
 // Only a connection that dropped after the request was sent is marked as a

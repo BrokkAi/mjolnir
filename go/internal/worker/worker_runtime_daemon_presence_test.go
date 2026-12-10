@@ -203,8 +203,8 @@ func TestDaemonPresenceDetectsAHalfOpenConnectionWithoutAnExit(t *testing.T) {
 	go func() { waiter <- presence.waitUntilQueueUnavailable(context.Background()) }()
 	clock.settle()
 	select {
-	case <-waiter:
-		t.Fatal("the wait ended within the grace")
+	case err := <-waiter:
+		t.Fatalf("the wait ended within the grace: %v", err)
 	default:
 	}
 	clock.advance(time.Second)

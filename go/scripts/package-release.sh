@@ -263,7 +263,7 @@ for target in $archives; do
 	if [[ "$goos" == windows || "$goarch" == "$host_arch" ]]; then
 		reported="$("$bundle/mj$exe" --version)"
 		reported=${reported%$'\r'}
-		[[ "$reported" == "mj $version (go)" ]] || fail "mj --version printed '$reported', not 'mj $version (go)'"
+		[[ "$reported" == "mj $version" ]] || fail "mj --version printed '$reported', not 'mj $version'"
 		native=""
 		case "$goos" in
 		linux) native="$bundle/mj-worker-${triple%-gnu}-musl" ;;

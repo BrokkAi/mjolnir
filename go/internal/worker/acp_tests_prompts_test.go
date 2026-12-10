@@ -106,7 +106,7 @@ func TestAirTasksFromRootAndChildSessionsStopThroughTheOwningAdapter(t *testing.
 		spec := acpTestsSpec(harness, "scripted", acpTestsCurrentDir(t))
 		observedStepClock := spec.StepClock
 		driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
-		relay, err := DurableRelayOpen(t.TempDir(), "air-test", "test")
+		relay, err := openRelay(t, t.TempDir(), "air-test", "test")
 		if err != nil {
 			t.Fatal(err)
 		}

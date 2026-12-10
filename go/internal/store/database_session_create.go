@@ -212,6 +212,16 @@ func restoreCreateIntentForRetry(tx *Transaction, session *core.SessionRecord) e
 	return err
 }
 
+// deleteWorkerRestartIntentWith removes a session's worker restart intent.
+// Callers use it only after proving no worker the intent describes exists:
+// ResetSessionForCreateRetry after the environment is retired, and
+// SaveStartupCleanupOutcome's retry branch after startup cleanup stopped
+// the worker.
+func deleteWorkerRestartIntentWith(tx Queryer, sessionID string) error {
+	_, err := tx.Exec("DELETE FROM worker_restart_intents WHERE session_id = ?1", sessionID)
+	return err
+}
+
 // FailedFirstLaunch is the only classification of a failed create that
 // Resume may launch again.
 func FailedFirstLaunch(session *core.SessionRecord, isSubagent bool, movement *core.MoveOperation) bool {
@@ -337,7 +347,7 @@ func ResetSessionForCreateRetry(session *core.SessionRecord) error {
 		if err != nil {
 			return struct{}{}, err
 		}
-		if _, err := tx.Exec("DELETE FROM worker_restart_intents WHERE session_id = ?1", session.ID); err != nil {
+		if err := deleteWorkerRestartIntentWith(tx, session.ID); err != nil {
 			return struct{}{}, err
 		}
 		if _, err := tx.Exec("DELETE FROM materialized_sessions WHERE session_id = ?1", session.ID); err != nil {

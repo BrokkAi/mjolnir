@@ -66,17 +66,18 @@ Keep release/CI checks on plain `go` or `MJ_BUILD_CHANNEL=release go/scripts/bui
 
 Installs of a Rust release (3.1.0 and older) still exist and move to the Go
 build through their update check. That move is one way: the Go build upgrades
-the store to a revision the Rust build refuses to open
-(`core.Implementation.CanSwitchTo`). Never add a path that takes a store or a
-daemon back to the Rust build.
+the store to a revision the Rust build refuses to open. Never add a path that
+takes a store or a daemon back to the Rust build.
 
-Every surface that names a version must say which build it is, for the client
-and for the daemon separately, because a bug report has to name both:
-`mj --version` prints `(go)` (a Rust release prints `(rust)`), `mj daemon
-status` names the daemon's build, and the dashboard's Workspaces pane shows the
-client on its top border and the daemon in use on its bottom border
-(`core.RunningImplementation`, `client.BuildIdentity`). Keep that true when
-adding a surface.
+There is one build, so no surface says which build it is, and nothing offers a
+choice of one: `mj --version` prints the version alone, and
+`advanced.implementation` in `config.toml` and `MJOLNIR_IMPLEMENTATION` for the
+installer are ignored. A surface that names a version must still name the
+client and the daemon separately, because a bug report has to name both:
+`mj --version` is the client, `mj daemon status` names the daemon's build, and
+the dashboard's Workspaces pane shows the client on its top border and the
+daemon in use on its bottom border (`client.BuildIdentity`). Keep that true
+when adding a surface.
 
 # ExecPlans
 
@@ -466,9 +467,9 @@ Write idiomatic Go formatted by gofmt (CI fails on `gofmt -l`). A closed set of
 variants is a sealed interface marked `//sumtype:decl`, and every switch over
 one must be exhaustive (`go/scripts/sumcheck`, run in CI). golangci-lint
 (pinned in `mise.toml`, configured in `go/.golangci.yml`) runs its standard
-linters and these checks; CI fails a change on findings in the lines it
-changes, so run `golangci-lint run --new-from-rev=origin/master ./...` from
-`go/` before pushing. Prefer clear package boundaries that match the existing runtime/UI split. Name Go files with `snake_case`. Keep comments short and useful, especially around async runtime behavior, terminal ownership, or protocol edge cases. Repository-facing text, code comments, and documentation should be written in English.
+linters and these checks over `go/` and `go/voice-worker`, and CI fails on any
+finding, so run `golangci-lint run ./...` from `go/` before pushing. Where a
+linter is wrong about a line, mark it `//nolint:<linter> // <why>`. Prefer clear package boundaries that match the existing runtime/UI split. Name Go files with `snake_case`. Keep comments short and useful, especially around async runtime behavior, terminal ownership, or protocol edge cases. Repository-facing text, code comments, and documentation should be written in English.
 
 ## Testing Guidelines
 

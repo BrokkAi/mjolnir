@@ -339,6 +339,9 @@ func (r *DurableRelay) reserveIdleAntigravityCheck(commandID string, suspend boo
 			return reserveIdleRefuseSuspend, reason
 		}
 	}
+	// Monitors refuse here unconditionally, not via the SafeToReplace
+	// facts below: a background judgment of "unneeded" must not let a
+	// reservation proceed over a monitor that will wake the session.
 	if len(r.activeMonitors) != 0 || len(r.reviewerAdmissions) != 0 || r.verdictHarness == nil {
 		return reserveIdleRejectNow, nil
 	}
@@ -380,6 +383,9 @@ func (r *DurableRelay) nativeAgentCount() int {
 // of our terminals and keeps working, so a terminal its native journal calls
 // detached is listed mid-turn. That terminal then represents the job, and
 // the Kimi task entry behind it is left out.
+//
+// Utility monitors are listed under every policy, mid-turn included: the
+// agent starts one precisely so it outlives the call, like an AIR task.
 func (r *DurableRelay) backgroundCommands() []core.BackgroundCommand {
 	turnInFlight := r.turnInProgress()
 	detachedTerminals := r.detachedAgentTerminals()
@@ -419,6 +425,15 @@ func (r *DurableRelay) backgroundCommands() []core.BackgroundCommand {
 	}
 	if r.backgroundWork == BackgroundWorkPolicyAntigravityTasks {
 		commands = r.antigravityWork.appendCommands(commands, turnInFlight)
+	}
+	for _, taskID := range slices.Sorted(maps.Keys(r.activeMonitors)) {
+		monitor := r.activeMonitors[taskID]
+		commands = append(commands, core.BackgroundCommand{
+			ID:          backgroundTaskID("monitor", taskID),
+			StartedAtMs: monitor.startedAtMs,
+			Command:     monitor.description,
+			CanStop:     !monitor.cancelled,
+		})
 	}
 	slices.SortStableFunc(commands, func(left, right core.BackgroundCommand) int {
 		if order := cmp.Compare(left.StartedAtMs, right.StartedAtMs); order != 0 {
@@ -1134,6 +1149,11 @@ func (r *DurableRelay) BackgroundTaskStopTarget(requestedID string) (core.Backgr
 	for _, terminalID := range slices.Sorted(maps.Keys(r.activeAgentTerminals)) {
 		if backgroundTaskID("terminal", terminalID) == requestedID {
 			return core.BackgroundTaskStopTargetHostedTerminal{TerminalID: terminalID}, nil
+		}
+	}
+	for _, taskID := range slices.Sorted(maps.Keys(r.activeMonitors)) {
+		if backgroundTaskID("monitor", taskID) == requestedID {
+			return core.BackgroundTaskStopTargetUtilMonitor{TaskID: taskID}, nil
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(r.airTasks)) {

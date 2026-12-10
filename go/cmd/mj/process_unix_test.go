@@ -86,8 +86,6 @@ func startGroup(t testing.TB, command *exec.Cmd) *groupChild {
 	return group
 }
 
-func (g *groupChild) id() uint32 { return uint32(g.pid) }
-
 // killAndReapLocked kills the group, then reaps the leader. The caller holds
 // mu and has not seen reaped.
 func (g *groupChild) killAndReapLocked() {

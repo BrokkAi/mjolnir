@@ -1133,7 +1133,8 @@ func TestSessionsRowsClipAtThePaneBottomWithoutFloatingActions(t *testing.T) {
 	secondSession.ACPSessionTitle = nil
 	spacedDashboard.FocusSessions()
 	spacedDashboard.SelectActiveSession("session-00")
-	terminal = newRenderTerminal(50, 7)
+	// 8 rows = 2 borders + 1 actions + 1 Priority + 1 Priority spacer + 3 viewport rows.
+	terminal = newRenderTerminal(50, 8)
 	var withSpacing SessionRowsRendered
 	terminal.draw(func(frame *chat.Frame) { withSpacing = render(frame, spacedDashboard) })
 	firstIndex = slices.IndexFunc(spacedDashboard.orderedSessions(), func(session *core.SessionRecord) bool { return session.ID == "session-00" })
@@ -4289,6 +4290,10 @@ func TestGoldenOperatorAwayDialog(t *testing.T) {
 		symbols := awayCase.symbols
 		testConfig.Advanced.Symbols = &symbols
 		dashboard := NewDashboardState(testConfig, core.NewStateState(), map[string]wiretypes.ProfileQuota{})
+		// Pin render time 5m after runningSession().UpdatedAt ("2026-08-09T01:00:00Z")
+		// so the Priority detail age behind the AFK modal never drifts with the wall clock.
+		fixedNow := time.Date(2026, 8, 9, 1, 5, 0, 0, time.UTC)
+		dashboard.nowFunc = func() time.Time { return fixedNow }
 		var classified []classifiedSession
 		for index, title := range []string{"Explicit question", "Classifier question", "Classifier failure", "Ordinary idle"} {
 			session := runningSession()

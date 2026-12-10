@@ -1203,7 +1203,9 @@ func sqliteCopyInto(source string, destination string, label string, edit func(*
 			if err != nil {
 				var failure *sqlite.Error
 				if !errors.As(err, &failure) {
-					backup.Finish()
+					// The step's failure is the one to report; Finish
+					// only releases the backup and repeats it.
+					_ = backup.Finish()
 					return err
 				}
 				switch failure.Code() & 0xff {
@@ -1212,7 +1214,7 @@ func sqliteCopyInto(source string, destination string, label string, edit func(*
 				case sqliteLocked:
 					state = "Locked"
 				default:
-					backup.Finish()
+					_ = backup.Finish()
 					return err
 				}
 			}
@@ -1221,7 +1223,7 @@ func sqliteCopyInto(source string, destination string, label string, edit func(*
 				time.Sleep(50 * time.Millisecond)
 				continue
 			}
-			backup.Finish()
+			_ = backup.Finish()
 			return fmt.Errorf("%s's database stayed busy (%s)", label, state)
 		}
 		return backup.Finish()

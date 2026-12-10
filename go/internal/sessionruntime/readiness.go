@@ -24,19 +24,15 @@ import (
 // (`sessiontypes.HarnessPreparationFailure`); Go uses them directly.
 
 // workerStartupConnectTimeout is how long a worker that has said nothing at
-// all is waited for. A worker that is recording startup progress is waited
-// for longer; see workerStartupProgressGrace.
+// all — no process and no startup record — is waited for. A worker found
+// alive is waited for longer; see workerStartupConnectCeiling.
 const workerStartupConnectTimeout = 30 * time.Second
 
-// workerStartupProgressGrace is how long a worker may stay on one startup
-// step before serving begins. Recovering a large durable journal is one
-// legitimately slow step.
-const workerStartupProgressGrace = 60 * time.Second
-
 // workerStartupConnectCeiling is the longest a worker may take to accept a
-// connection however much progress it reports. This is the same ceiling the
-// ACP runtime wait uses, so the two cannot disagree about when a startup has
-// gone on too long.
+// connection, however it is progressing — including sitting alive on one
+// startup step. It is core.NativeSessionStartupTimeout, the observed harness
+// startup allowance, and the same ceiling the ACP runtime wait uses, so the
+// two cannot disagree about when a startup has gone on too long.
 const workerStartupConnectCeiling = core.NativeSessionStartupTimeout
 
 // workerStartupConnectInterval is the delay after a failed connection attempt
@@ -877,9 +873,10 @@ type probeOutcome struct {
 //
 // The wait watches the worker, not only the clock. A worker that has died, or
 // that recorded its own exit, fails immediately with the reason. A worker that
-// keeps reaching new startup steps extends the initial window up to a
-// ceiling. Before serving, a stalled step fails after the progress grace. Once
-// serving is observed, only the ceiling ends the wait.
+// has not started yet — no process and no startup record — gets the initial
+// window. A worker found alive, before serving as much as after it, is waited
+// for up to the ceiling: alive on one step is slow, not stuck, and only the
+// ceiling ends that wait.
 //
 // Nothing in the wait blocks. Connection attempts and progress probes each run
 // in their own goroutines (at most one probe at a time), and the loop only
@@ -906,10 +903,12 @@ func connectToStartingWorker[Relay any](ctx context.Context, probe startingWorke
 	nextProbe := started.Add(workerStartupProbeInterval)
 	var step *string
 	var lastError error
-	var stalledOn *string
 	// Why the latest probe of the worker failed, when it did.
 	var probeError error
 	accepting := false
+	// workerAlive is whether the latest successful probe found the
+	// worker's process; a later probe that finds none clears it.
+	workerAlive := false
 	reachedSocket := false
 	// Both groups wake the loop once a result is queued.
 	wake := make(chan struct{}, 1)
@@ -976,7 +975,6 @@ func connectToStartingWorker[Relay any](ctx context.Context, probe startingWorke
 				judged := verdict(&found)
 				if judged.Hopeless {
 					failure := lastError
-					lastError = nil
 					if failure == nil {
 						failure = fmt.Errorf("the connection attempt was still pending after %ds", int(time.Since(started)/time.Second))
 					}
@@ -990,31 +988,24 @@ func connectToStartingWorker[Relay any](ctx context.Context, probe startingWorke
 					return none, err
 				}
 				reported := judged.Step
-				// A worker alive on the login-environment step is a shell
-				// probe still running, not a stall: the probe owns that
-				// step's deadline and records its own exit if the deadline
-				// passes, so each look extends the wait (bounded by the
-				// ceiling) and stall detection keeps applying to the steps
-				// that follow it.
-				probingLoginEnvironment := reported != nil && *reported == core.WorkerStartupStepLoginEnvironment
-				switch {
-				case accepting:
+				workerAlive = found.Alive()
+				if reported != nil {
+					step = reported
+				}
+				// Each successful probe recomputes the deadline. A live
+				// worker is slow, not stuck, and a worker that has
+				// recorded a step has started: only the ceiling ends
+				// those waits, on whatever step they are on. A probe
+				// that finds neither process nor record — the worker
+				// has not started, or was seen before its first record
+				// and is now gone — restores the initial window, so a
+				// failed launch is not held to the ceiling on one
+				// sighting. A failed probe leaves the deadline
+				// unchanged.
+				if accepting || found.Alive() || step != nil {
 					deadline = ceiling
-					step = reported
-					stalledOn = nil
-				case !sameStep(reported, step) || probingLoginEnvironment:
-					// The worker is getting somewhere. Let it, up to the
-					// ceiling: what it is doing takes as long as the
-					// session's own data takes.
-					step = reported
-					deadline = now.Add(workerStartupProgressGrace)
-					if ceiling.Before(deadline) {
-						deadline = ceiling
-					}
-					stalledOn = nil
-				case step != nil:
-					carried := *step
-					stalledOn = &carried
+				} else {
+					deadline = started.Add(timeout)
 				}
 			} else {
 				slog.Debug("could not probe a starting worker", "error", inspected.err.Error())
@@ -1088,15 +1079,21 @@ func connectToStartingWorker[Relay any](ctx context.Context, probe startingWorke
 			last = *step
 		}
 		gaveUp = fmt.Sprintf("the worker has been accepting connections since its \"serving\" step (last step %s)", core.RustDebugString(last))
-	case stalledOn != nil:
-		gaveUp = fmt.Sprintf("the worker has been on the startup step %s for %ds without progress",
-			core.RustDebugString(*stalledOn), int(workerStartupProgressGrace/time.Second))
+	case step != nil && probeError != nil:
+		gaveUp = fmt.Sprintf("worker relay did not accept a connection in %ds; its last startup step was %s and the worker could not be probed: %s",
+			waited, core.RustDebugString(*step), probeError.Error())
+	case step != nil && workerAlive:
+		gaveUp = fmt.Sprintf("worker relay did not accept a connection in %ds; its last startup step was %s and the worker was still alive",
+			waited, core.RustDebugString(*step))
 	case step != nil:
-		gaveUp = fmt.Sprintf("worker relay did not accept a connection in %ds; its last startup step was %s",
+		gaveUp = fmt.Sprintf("worker relay did not accept a connection in %ds; its last startup step was %s but the worker was not found",
 			waited, core.RustDebugString(*step))
 	case probeError != nil:
 		gaveUp = fmt.Sprintf("worker relay did not accept a connection in %ds; the worker could not be probed: %s",
 			waited, probeError.Error())
+	case workerAlive:
+		gaveUp = fmt.Sprintf("worker relay did not accept a connection in %ds; the worker was still alive but recorded no startup step",
+			waited)
 	default:
 		gaveUp = fmt.Sprintf("worker relay did not accept a connection in %ds; it recorded no startup step", waited)
 	}
@@ -1105,12 +1102,4 @@ func connectToStartingWorker[Relay any](ctx context.Context, probe startingWorke
 		return none, fmt.Errorf("%w: %s: %w", marker, gaveUp, lastError)
 	}
 	return none, fmt.Errorf("%s: %w", gaveUp, marker)
-}
-
-// sameStep is Rust's equality of two `Option<String>` steps.
-func sameStep(a, b *string) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-	return *a == *b
 }

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { BarChart3, Bell, Columns2, Gauge, Monitor, Moon, PanelLeft, PanelRight, Search, Server, Sun } from 'lucide-react';
+import { BarChart3, Bell, CircleHelp, Columns2, Gauge, Monitor, Moon, PanelLeft, PanelRight, Search, Server, Settings, Sun } from 'lucide-react';
 import type { SessionRow } from '@/api/types';
 import { useAttentionCount } from '@/components/shell/useSessionSelectors';
 import { useSessionStore } from '@/stores/useSessionStore';
@@ -9,6 +9,37 @@ import { lastActivityMs, projectOf, rank } from './model';
 import { useDesktop } from './store';
 import { AttentionGlyph, IconButton } from './ui';
 
+interface Shortcut {
+  command: string;
+  /** `KeyboardEvent.key`, lower case. */
+  key: string;
+  /** Held with Ctrl or Cmd, so it also works while typing. */
+  mod?: boolean;
+  label: string;
+}
+
+/** Every key the shell answers. The key handler, the button and palette hints and the help dialog all read this list. */
+export const SHORTCUTS: Shortcut[] = [
+  { command: 'palette', key: 'k', mod: true, label: 'Search sessions and commands' },
+  { command: 'toggle-sidebar', key: 'b', mod: true, label: 'Toggle sidebar' },
+  { command: 'toggle-panel', key: 'd', mod: true, label: 'Toggle changes, review and agents' },
+  { command: 'toggle-split', key: '\\', mod: true, label: 'Toggle split view' },
+  { command: 'settings', key: ',', mod: true, label: 'Open settings' },
+  { command: 'shortcuts', key: '/', mod: true, label: 'Show keyboard shortcuts' },
+  { command: 'new-session', key: 'n', label: 'New session' },
+  { command: 'next-session', key: 'j', label: 'Next session in the sidebar' },
+  { command: 'previous-session', key: 'k', label: 'Previous session in the sidebar' },
+  { command: 'page-back', key: 'escape', label: 'Leave a page' },
+];
+
+/** How a command's shortcut is written for the person: "Ctrl K", "N". */
+export function shortcutKeys(command: string): string {
+  const shortcut = SHORTCUTS.find(item => item.command === command);
+  if (!shortcut) return '';
+  const key = shortcut.key === 'escape' ? 'Esc' : shortcut.key.toUpperCase();
+  return shortcut.mod ? `${MOD} ${key}` : key;
+}
+
 const THEME_NEXT: Record<Theme, Theme> = { system: 'dark', dark: 'light', light: 'system' };
 const THEME_ICON = { system: Monitor, dark: Moon, light: Sun };
 
@@ -16,6 +47,7 @@ export function TitleBar() {
   const sidebarOpen = useDesktop(state => state.sidebarOpen);
   const panel = useDesktop(state => state.panel);
   const split = useDesktop(state => state.splitId !== null);
+  const shortcutsOpen = useDesktop(state => state.shortcutsOpen);
   const set = useDesktop(state => state.set);
   const theme = useUiStore(state => state.theme);
   const route = useUiStore(state => state.route.name);
@@ -25,7 +57,7 @@ export function TitleBar() {
   return (
     // macOS draws its window buttons over the left edge of a hidden title bar.
     <div className={`drag-region flex h-10 shrink-0 items-center gap-1 border-b border-line bg-surface pr-2 ${isMac && bridge ? 'pl-20' : 'pl-2'}`}>
-      <IconButton title={`Toggle sidebar (${MOD} B)`} active={sidebarOpen} onClick={() => set({ sidebarOpen: !sidebarOpen })}><PanelLeft size={15} /></IconButton>
+      <IconButton title={`Toggle sidebar (${shortcutKeys('toggle-sidebar')})`} active={sidebarOpen} onClick={() => set({ sidebarOpen: !sidebarOpen })}><PanelLeft size={15} /></IconButton>
       <span className="px-1 font-semibold tracking-wide">Mjolnir</span>
       <button
         type="button"
@@ -33,19 +65,21 @@ export function TitleBar() {
         className="mx-auto flex h-7 w-[420px] max-w-[36vw] items-center gap-2 rounded border border-line bg-bg px-2 text-[12px] text-muted hover:border-muted"
       >
         <Search size={13} aria-hidden /> Search sessions and commands
-        <span className="ml-auto"><kbd>{MOD} K</kbd></span>
+        <span className="ml-auto"><kbd>{shortcutKeys('palette')}</kbd></span>
       </button>
       <span className="relative">
-        <IconButton title="Notifications" active={route === 'notifications'} onClick={() => navigate({ name: 'notifications' })}><Bell size={15} /></IconButton>
+        <IconButton title="Priority" active={route === 'priority'} onClick={() => navigate({ name: 'priority' })}><Bell size={15} /></IconButton>
         {attention > 0 && <span className="pointer-events-none absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-danger px-1 text-center text-[10px] font-semibold leading-4 text-white">{attention}</span>}
       </span>
       <IconButton title="Targets" active={route === 'targets'} onClick={() => navigate({ name: 'targets' })}><Server size={15} /></IconButton>
       <IconButton title="Quota" active={route === 'quota'} onClick={() => navigate({ name: 'quota' })}><Gauge size={15} /></IconButton>
       <IconButton title="Usage" active={route === 'usage'} onClick={() => navigate({ name: 'usage' })}><BarChart3 size={15} /></IconButton>
+      <IconButton title={`Settings (${shortcutKeys('settings')})`} active={route === 'settings'} onClick={() => navigate({ name: 'settings', path: [] })}><Settings size={15} /></IconButton>
       <span className="mx-1 h-4 w-px bg-line" aria-hidden />
-      <IconButton title={`Split view (${MOD} \\)`} active={split} onClick={() => window.dispatchEvent(new CustomEvent('mj-command', { detail: 'toggle-split' }))}><Columns2 size={15} /></IconButton>
-      <IconButton title={`Changes, review and agents (${MOD} D)`} active={panel !== null} onClick={() => set({ panel: panel ? null : 'changes' })}><PanelRight size={15} /></IconButton>
+      <IconButton title={`Split view (${shortcutKeys('toggle-split')})`} active={split} onClick={() => window.dispatchEvent(new CustomEvent('mj-command', { detail: 'toggle-split' }))}><Columns2 size={15} /></IconButton>
+      <IconButton title={`Changes, review and agents (${shortcutKeys('toggle-panel')})`} active={panel !== null} onClick={() => set({ panel: panel ? null : 'changes' })}><PanelRight size={15} /></IconButton>
       <IconButton title={`Theme: ${theme}`} onClick={() => useUiStore.getState().setTheme(THEME_NEXT[theme])}><ThemeIcon size={15} /></IconButton>
+      <IconButton title={`Keyboard shortcuts (${shortcutKeys('shortcuts')})`} active={shortcutsOpen} onClick={() => set({ shortcutsOpen: !shortcutsOpen })}><CircleHelp size={15} /></IconButton>
     </div>
   );
 }
@@ -125,21 +159,22 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
     const navigate = (route: Route) => useUiStore.getState().navigate(route);
     const emit = (name: string) => window.dispatchEvent(new CustomEvent('mj-command', { detail: name }));
     const actions: Command[] = [
-      { id: 'new', label: 'New session…', hint: 'N', run: () => emit('new-session') },
+      { id: 'new', label: 'New session…', hint: shortcutKeys('new-session'), run: () => emit('new-session') },
       { id: 'resume', label: 'Resume a suspended session…', run: () => emit('resume-session') },
-      { id: 'split', label: 'Toggle split view', hint: MOD + ' \\', run: () => emit('toggle-split') },
-      { id: 'changes', label: 'Show changes', hint: MOD + ' D', run: () => set({ panel: 'changes' }) },
+      { id: 'split', label: 'Toggle split view', hint: shortcutKeys('toggle-split'), run: () => emit('toggle-split') },
+      { id: 'changes', label: 'Show changes', hint: shortcutKeys('toggle-panel'), run: () => set({ panel: 'changes' }) },
       { id: 'review', label: 'Show review', run: () => set({ panel: 'review' }) },
       { id: 'agents', label: 'Show sub-agents', run: () => set({ panel: 'agents' }) },
       { id: 'info', label: 'Show session info', run: () => set({ panel: 'info' }) },
       { id: 'inbox', label: 'Group sessions by attention (inbox)', run: () => set({ groupBy: 'attention' }) },
       { id: 'project', label: 'Group sessions by project', run: () => set({ groupBy: 'project' }) },
       { id: 'target', label: 'Group sessions by target', run: () => set({ groupBy: 'target' }) },
-      { id: 'notifications', label: 'Open notifications', run: () => navigate({ name: 'notifications' }) },
+      { id: 'priority', label: 'Open priority', run: () => navigate({ name: 'priority' }) },
       { id: 'targets', label: 'Open targets', run: () => navigate({ name: 'targets' }) },
       { id: 'quota', label: 'Open quota', run: () => navigate({ name: 'quota' }) },
       { id: 'usage', label: 'Open usage', run: () => navigate({ name: 'usage' }) },
-      { id: 'settings', label: 'Open settings', run: () => navigate({ name: 'settings', path: [] }) },
+      { id: 'settings', label: 'Open settings', hint: shortcutKeys('settings'), run: () => navigate({ name: 'settings', path: [] }) },
+      { id: 'shortcuts', label: 'Keyboard shortcuts', hint: shortcutKeys('shortcuts'), run: () => set({ shortcutsOpen: true }) },
       ...(bridge ? [{ id: 'connections', label: 'Daemon connections…', run: onConnections }] : []),
     ];
     const jump: Command[] = Object.values(rows)
@@ -193,6 +228,45 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
           ))}
           {commands.length === 0 && <p className="px-4 py-6 text-center text-muted">Nothing matches.</p>}
         </div>
+      </div>
+    </div>
+  );
+}
+
+export function ShortcutsDialog() {
+  const close = () => useDesktop.getState().set({ shortcutsOpen: false });
+  useEffect(() => {
+    // Captured at the window so Escape closes this dialog and nothing under it.
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      close();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
+  const groups = [
+    { title: 'Anywhere', items: SHORTCUTS.filter(item => item.mod) },
+    { title: 'When not typing', items: SHORTCUTS.filter(item => !item.mod) },
+  ];
+  return (
+    <div className="fixed inset-0 z-[60] flex justify-center bg-black/40 pt-[10vh]" onMouseDown={close}>
+      {/* Focused so keys typed while it is open do not reach the message box behind it. */}
+      <div role="dialog" aria-label="Keyboard shortcuts" tabIndex={-1} ref={node => node?.focus()} className="h-fit w-[420px] rounded-lg border border-line bg-surface p-4 shadow-2xl outline-none" onMouseDown={event => event.stopPropagation()}>
+        <h2 className="text-[15px] font-semibold">Keyboard shortcuts</h2>
+        {groups.map(group => (
+          <section key={group.title} className="mt-3">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted">{group.title}</h3>
+            <ul className="mt-1 divide-y divide-line rounded border border-line">
+              {group.items.map(item => (
+                <li key={item.command} className="flex items-center gap-2 px-3 py-1.5">
+                  <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                  <kbd>{shortcutKeys(item.command)}</kbd>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ))}
       </div>
     </div>
   );

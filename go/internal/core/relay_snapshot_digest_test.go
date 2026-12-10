@@ -4,6 +4,7 @@ package core
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -168,5 +169,59 @@ func TestRelayEventDigestsMatchARecordedRustWorker(t *testing.T) {
 	if previousOrdinal != attached.ThroughOrdinal || previousDigest != attached.ThroughDigest {
 		t.Fatalf("events end at %d %s, the attach at %d %s", previousOrdinal, previousDigest,
 			attached.ThroughOrdinal, attached.ThroughDigest)
+	}
+}
+
+// Hard-won: live session 2026-12-10: a Claude usage_update cost re-read one ULP away, so its journal could no longer attach, suspend or move.
+func TestRelayEventsVerifyAndTravelAsWrittenWhenAFloatRereadsDifferently(t *testing.T) {
+	var observation RelayObservationSessionUpdate
+	if err := json.Unmarshal([]byte(`{"update":{"sessionUpdate":"usage_update","used":816045,"size":1000000,"cost":{"amount":448.78711009999915,"currency":"USD"}}}`), &observation); err != nil {
+		t.Fatal(err)
+	}
+	// The value the worker held; it writes as 448.78711009999915, which
+	// acp-go reads back as the float one ULP below.
+	observation.Update.UsageUpdate.Cost.Amount = math.Float64frombits(0x407c0c9800c29d90)
+	for _, format := range []uint8{RelayEventFormatV1, RelayEventFormatV2} {
+		event := RelayEvent{Format: format, Ordinal: 15003, RecordedAtMs: 1796852603135, Observation: observation}
+		if format == RelayEventFormatV1 {
+			event.PreviousDigest = strings.Repeat("a", 64)
+		}
+		digest, err := RelayEventDigest(&event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		event.Digest = digest
+		stored, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(stored), `"amount":448.78711009999915`) {
+			t.Fatalf("format %d stored %s", format, stored)
+		}
+		var read RelayEvent
+		if err := json.Unmarshal(stored, &read); err != nil {
+			t.Fatal(err)
+		}
+		if reencoded, _ := RelayEventDigest(&read); reencoded == digest {
+			t.Fatalf("format %d: the decoded value re-encodes to the written bytes, so this no longer exercises a lossy read", format)
+		}
+		if err := ValidateRelayEventSelf(&read); err != nil {
+			t.Fatalf("format %d: read event: %v", format, err)
+		}
+		// The next hop (worker to daemon) must carry the written bytes.
+		forwarded, err := json.Marshal(read)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(forwarded) != string(stored) {
+			t.Fatalf("format %d forwarded\n%s\nwant\n%s", format, forwarded, stored)
+		}
+		var received RelayEvent
+		if err := json.Unmarshal(forwarded, &received); err != nil {
+			t.Fatal(err)
+		}
+		if err := ValidateRelayEventSelf(&received); err != nil {
+			t.Fatalf("format %d: forwarded event: %v", format, err)
+		}
 	}
 }

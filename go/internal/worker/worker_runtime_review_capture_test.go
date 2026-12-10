@@ -48,7 +48,7 @@ func reviewCaptureTestWrite(t *testing.T, path, body string) {
 
 func newTestReviewCapture(t *testing.T, sessionID, cwd, relayDirectory string) *reviewCapture {
 	t.Helper()
-	relay, err := DurableRelayOpen(relayDirectory, sessionID, "1.0.0")
+	relay, err := openRelay(t, relayDirectory, sessionID, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -581,7 +581,7 @@ func TestAReviewCaptureNeedsTheProtocolThatIntroducedIt(t *testing.T) {
 }
 
 func TestThePlainRelayRefusesReviewerRequests(t *testing.T) {
-	relay, err := DurableRelayOpen(t.TempDir(), "capture-test", "1.0.0")
+	relay, err := openRelay(t, t.TempDir(), "capture-test", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}

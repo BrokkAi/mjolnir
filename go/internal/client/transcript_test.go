@@ -653,3 +653,128 @@ func TestIncrementalBrowserProjectionPreservesUpdatesCollapseAndHistoryReplaceme
 	session.AppliedEventOrdinal = 1
 	transcriptAssertProjection(t, projector, &session)
 }
+
+// A decision response renders expanded on every surface through the one
+// presentation seam: a user entry with the readable receipt, the message
+// identity kept, and the quoted card context hidden. The mailbox-wake
+// marker after it stays hidden, and an ordinary peer message is unchanged.
+func TestDecisionResponseReceiptAcrossSurfaces(t *testing.T) {
+	card := core.DecisionCard{
+		DecisionID: "dec_ship",
+		Headline:   "Ship it?",
+		Options:    []core.DecisionOption{{ID: "ship", Label: "Ship now", Consequence: "Deploys today"}},
+	}
+	event := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindOption, "ship", "note text", 900)
+	decisionItem := transcriptItem(2, core.TranscriptBodyMessage{Event: &event})
+	decisionItem.StableID = core.MessageItemID(event.Key)
+	decisionItem.CreatedAtMs = 1_234
+	wantText := "Decision: Ship it?\nSelected: Ship now (ship)\n\nnote text"
+
+	if role := EntryRole(decisionItem); role != core.ChatRoleUser {
+		t.Fatalf("entry role %q, want user", role)
+	}
+	entry := MaterializedChatEntry(decisionItem, 2)
+	if entry.Role != core.ChatRoleUser || entry.Text != wantText {
+		t.Fatalf("entry %#v", entry)
+	}
+	if entry.MessageID == nil || *entry.MessageID != "message:decision-response:dec_ship" {
+		t.Fatalf("message id %v", entry.MessageID)
+	}
+	if entry.IncomingMessage == nil || !entry.IncomingMessage.IsDecisionResponse() {
+		t.Fatalf("incoming message %#v", entry.IncomingMessage)
+	}
+	if label := UserLabel(&entry); label != "You · Decision" {
+		t.Fatalf("user label %q", label)
+	}
+	if !EntryMatchesTranscriptItem(&entry, decisionItem) {
+		t.Fatal("a rebuilt decision entry does not match its item for reuse")
+	}
+
+	peerEvent := core.MailboxEvent{
+		Key: "peer-1", Source: "session_message", Wake: true, CreatedAtMs: 950,
+		Body: core.MailboxEventBodySessionMessage{
+			From: core.Sender{Type: core.SenderSession, ID: "peer-id", Title: "Peer"},
+			Text: "peer text",
+		},
+	}
+	peerItem := transcriptItem(4, core.TranscriptBodyMessage{Event: &peerEvent})
+	peerItem.StableID = core.MessageItemID(peerEvent.Key)
+	peerItem.CreatedAtMs = 2_000
+	peerEntry := MaterializedChatEntry(peerItem, 4)
+	if peerEntry.Role != core.ChatRoleMessage || peerEntry.Text != "peer text" {
+		t.Fatalf("peer entry %#v", peerEntry)
+	}
+	peerBrowser := BrowserEntry(&peerEntry)
+	if peerBrowser.Role != "message" || peerBrowser.Label != "Message from Peer" ||
+		peerBrowser.StableID == nil || *peerBrowser.StableID != "message:peer-1" {
+		t.Fatalf("peer browser entry %#v", peerBrowser)
+	}
+
+	// Web live: expanded user row, stable id kept, no truncation of a long
+	// note line, and the following mailbox-wake marker hidden.
+	markerItem := transcriptItem(3, core.TranscriptBodySystem{Text: core.HarnessTurnText})
+	markerItem.StableID = core.HarnessTurnItemPrefix + "mailbox-wake-1"
+	session := core.MaterializedSessionEmpty("decision-receipt")
+	session.Transcript = []*core.TranscriptItem{decisionItem, markerItem}
+	session.AppliedEventOrdinal = 3
+	browser := MaterializedBrowserTranscript(&session)
+	if len(browser.Entries) != 1 {
+		t.Fatalf("browser entries %#v, want only the decision row", browser.Entries)
+	}
+	row := browser.Entries[0]
+	if row.Role != "user" || row.Label != "You · Decision" || row.Generated {
+		t.Fatalf("browser row %#v", row)
+	}
+	if row.StableID == nil || *row.StableID != "message:decision-response:dec_ship" {
+		t.Fatalf("stable id %v", row.StableID)
+	}
+	wantLines := []string{"Decision: Ship it?", "Selected: Ship now (ship)", "", "note text"}
+	if !slices.Equal(row.Lines, wantLines) {
+		t.Fatalf("lines %q, want %q", row.Lines, wantLines)
+	}
+	for _, line := range row.Lines {
+		if strings.Contains(line, "quoted-card-context") || strings.Contains(line, "Quoted card context") {
+			t.Fatalf("quoted card context leaked into lines %q", row.Lines)
+		}
+	}
+	longEvent := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindOption, "ship", strings.Repeat("x", 5_000), 900)
+	longEntry := core.ChatEntryDecisionResponse(9, &longEvent)
+	longRow := BrowserEntry(&longEntry)
+	if last := longRow.Lines[len(longRow.Lines)-1]; len(last) != 5_000 {
+		t.Fatalf("long decision note truncated to %d bytes", len(last))
+	}
+	// Agent and thought entries also carry MessageID, so they must still
+	// respect the browser line truncation limit.
+	longText := strings.Repeat("a", 5_000)
+	for _, tc := range []struct {
+		name string
+		role core.ChatRole
+	}{
+		{name: "agent", role: core.ChatRoleAgent},
+		{name: "thought", role: core.ChatRoleThought},
+	} {
+		id := tc.name + "-10"
+		mat := core.ChatEntryPlain(10, tc.role, longText)
+		mat.MessageID = &id
+		got := BrowserEntry(&mat)
+		if len(got.Lines) != 1 || len(got.Lines[0]) >= len(longText) {
+			t.Fatalf("%s long line bypassed TruncateBrowserLine: len=%d", tc.name, len(got.Lines[0]))
+		}
+	}
+
+	// Web history: the same receipt, as a user row with the decision label.
+	page := core.TranscriptHistoryPage{Items: []*core.TranscriptItem{decisionItem, peerItem}, Frontier: 4}
+	history := HistoryEntries(&page)
+	if len(history) != 2 {
+		t.Fatalf("history %#v", history)
+	}
+	if history[0].Role != "user" || history[0].Text != wantText ||
+		history[0].Label == nil || *history[0].Label != "You · Decision" ||
+		history[0].RecordedAtMs == nil || *history[0].RecordedAtMs != 1_234 {
+		t.Fatalf("history decision %#v", history[0])
+	}
+	if history[1].Role != "message" || history[1].Text != "peer text" ||
+		history[1].Label == nil || *history[1].Label != "Message from Peer" {
+		t.Fatalf("history peer %#v", history[1])
+	}
+}

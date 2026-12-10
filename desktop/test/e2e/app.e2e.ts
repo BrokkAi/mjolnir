@@ -1,6 +1,5 @@
 // End to end: the packaged main process and renderer against a real `mj` and
-// a real daemon in its own configuration and data directories. Run it once
-// per implementation:
+// a real daemon in its own configuration and data directories:
 //
 //     MJ_BIN=/path/to/mj npm run test:e2e        (under xvfb-run on Linux)
 //
@@ -58,6 +57,23 @@ test('the app signs in to the local daemon and follows it across a restart', { s
     // A screen served by the web viewer's own component, through the app's protocol.
     await page.getByTitle('Targets').click();
     await page.getByText('localhost').first().waitFor();
+
+    // Settings and the list of shortcuts each have a button, so neither needs
+    // a shortcut the person has not been shown yet.
+    const settings = page.getByText('Agent Profiles', { exact: true });
+    const help = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+    await page.getByTitle(/^Settings/).click();
+    await settings.waitFor();
+    await page.getByTitle(/^Keyboard shortcuts/).click();
+    await help.getByText('Open settings').waitFor();
+    // Escape closes the list alone; a second one leaves the page under it.
+    await page.keyboard.press('Escape');
+    await help.waitFor({ state: 'detached' });
+    assert.equal(await settings.isVisible(), true);
+    await page.keyboard.press('Escape');
+    await page.getByText('No sessions yet', { exact: true }).waitFor();
+    await page.keyboard.press('ControlOrMeta+,');
+    await settings.waitFor();
 
     const first = await daemonPid();
     assert.ok(first);

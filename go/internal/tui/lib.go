@@ -738,6 +738,7 @@ type DashboardActionImportSession struct {
 type DashboardActionSearchArchivedSessions struct {
 	RequestID uint64
 	Query     string
+	UserOnly  bool
 }
 
 // DashboardActionLoadResumeRecord fetches the whole record of the Mjolnir row
@@ -757,8 +758,9 @@ type DashboardActionLoadArchivedBrief struct {
 // transcript that match the resume dialog's query, which the preview pane
 // shows in place of the briefing.
 type DashboardActionLoadArchivedHits struct {
-	WikiID string
-	Query  string
+	WikiID   string
+	Query    string
+	UserOnly bool
 }
 
 // DashboardActionRestoreArchivedSession starts a new session carrying a
@@ -1751,6 +1753,16 @@ type DashboardState struct {
 	// lastEventConsumed is whether a handler took responsibility for the
 	// event being dispatched.
 	lastEventConsumed bool
+	// nowFunc overrides time.Now for Priority age rendering when tests need
+	// deterministic timestamps.
+	nowFunc func() time.Time
+}
+
+func (d *DashboardState) now() time.Time {
+	if d.nowFunc != nil {
+		return d.nowFunc()
+	}
+	return time.Now()
 }
 
 // WorkspaceViewState is dashboard-only state retained while the user
@@ -1797,9 +1809,9 @@ func NewDashboardState(config core.Config, state core.StateState, quotas map[str
 	operatorPresence := state.OperatorPresence
 	launchRecency := wiretypes.LaunchRecencyOf(state.Sessions)
 	sidebarSize := config.SidebarSize
-	// The dashboard is a client: the stamp names its own build, `v3.1.0 go`.
+	// The dashboard is a client: the stamp names its own version.
 	// `mj daemon status` names the daemon's.
-	versionLabel := "v" + core.PackageVersion + " " + core.RunningImplementation.ID()
+	versionLabel := "v" + core.PackageVersion
 	if testing.Testing() {
 		versionLabel = testVersionLabel
 	}
@@ -1894,15 +1906,6 @@ func NewDashboardState(config core.Config, state core.StateState, quotas map[str
 	dashboard.clampSelections()
 	dashboard.SetOperatorPresence(operatorPresence)
 	return dashboard
-}
-
-// dashboardVersionLabel is the build stamped on the workspace pane:
-// testVersionLabel in tests, `v` and the package version otherwise.
-func dashboardVersionLabel() string {
-	if testing.Testing() {
-		return testVersionLabel
-	}
-	return "v" + core.PackageVersion
 }
 
 func rectContains(area uv.Rectangle, column, row int) bool {

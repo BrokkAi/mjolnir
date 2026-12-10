@@ -36,9 +36,9 @@ const workerSweep time.Duration = 5 * time.Second
 // rest of that trait is complete.
 type mailboxRecipients interface {
 	SessionRecord(sessionID string) (core.SessionRecord, bool)
-	// ChildParkSnapshot is the recipient's record and whether it is parked or
-	// parking, read together.
-	ChildParkSnapshot(sessionID string) (core.SessionRecord, core.ChildLife, bool)
+	// ChildParkSnapshot is the recipient's record, whether it is parked or
+	// parking, and whether a close is requested, read together.
+	ChildParkSnapshot(sessionID string) (core.SessionRecord, core.ChildLife, bool, bool)
 	UnparkSubagent(ctx context.Context, sessionID string) error
 }
 
@@ -241,7 +241,18 @@ func reconcileDurableState(ctx context.Context, state *RuntimeState, stop contex
 	// Lifecycle recovery can settle a finish after startup reconciliation.
 	// Rebuild missing events from durable state on the same bounded sweep
 	// that retries their delivery, including after a missed completion update.
-	for _, parent := range state.subagentReportParentIDs() {
+	// A parent needs a look when a child's stored inputs changed since the
+	// child was last checked, or when its own worker may hold a queue the
+	// store does not show.
+	changed, workErr, taskErr := mailboxBlocking(ctx, store.UncheckedSubagentReportParents)
+	if taskErr != nil {
+		return fmt.Errorf("unchecked sub-agent report listing task failed: %w", taskErr)
+	}
+	if workErr != nil {
+		return workErr
+	}
+	parents := slices.Compact(slices.Sorted(slices.Values(append(changed, state.subagentReportLiveParentIDs()...))))
+	for _, parent := range parents {
 		if stop.Err() != nil {
 			return nil
 		}
@@ -574,7 +585,7 @@ func deliverMailboxEventWithMachine(ctx context.Context, state mailboxRecipients
 	}
 	// Classified after the Move lookup, in one owner read, so a park that
 	// finished meanwhile is not mistaken for a running child.
-	record, life, known := state.ChildParkSnapshot(sessionID)
+	record, life, _, known := state.ChildParkSnapshot(sessionID)
 	if !known {
 		return sweepOf(mailboxDeliveryPending("the daemon has no record of the session")), nil
 	}

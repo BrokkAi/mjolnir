@@ -763,7 +763,7 @@ func Apply(draft *any, page []string, change SettingsEdit) (EditResult, error) {
 		return EditResult{}, settingsError("This action is available in the web viewer.")
 	case SettingsEditSet:
 		control := offered(typed.Path)
-		switch control.(type) {
+		switch control := control.(type) {
 		case SettingsControlText, SettingsControlHidden:
 			if typed.Text != nil && typed.Choice == nil {
 				if kind, ok := PathKindOf(typed.Path); ok && kind == PathKindTarget {
@@ -782,7 +782,7 @@ func Apply(draft *any, page []string, change SettingsEdit) (EditResult, error) {
 			}
 		case SettingsControlChoice:
 			if typed.Text == nil && typed.Choice != nil {
-				choices := control.(SettingsControlChoice).Choices
+				choices := control.Choices
 				offeredChoice := slices.ContainsFunc(choices, func(choice SettingsChoice) bool {
 					return wiretypes.SettingsEqual(choice.Value, *typed.Choice)
 				})

@@ -223,7 +223,37 @@ type requestTraceKey struct{}
 // everything inside it, and the failures it logs, carry the request context.
 func requestTraceLayer(_ *serverState, r *http.Request, next Next) (*Response, error) {
 	trace := &requestTrace{method: r.Method, path: r.URL.EscapedPath()}
-	return next(r.WithContext(context.WithValue(r.Context(), requestTraceKey{}, trace))), nil
+	started := time.Now()
+	response := next(r.WithContext(context.WithValue(r.Context(), requestTraceKey{}, trace)))
+	logRequest(trace, response.Status, time.Since(started))
+	return response, nil
+}
+
+// slowRequest is how long a request takes to be answered before it is logged
+// at Info, as slowWrite does for database writes (internal/store).
+const slowRequest = 250 * time.Millisecond
+
+// logRequest is the one line a request leaves in the daemon log: method, path,
+// status and the time to the response (to its headers, for a streamed body).
+// The path holds identifiers only; the query and body, which can carry
+// prompts and file text, are not logged. The viewer and the terminal poll this
+// API continuously, so every request is logged at Debug and only a slow one at
+// Info. A handler that fails internally is already logged at Warn
+// (logInternalFailure).
+func logRequest(trace *requestTrace, status int, took time.Duration) {
+	level := slog.LevelDebug
+	message := "HTTP API request"
+	if took >= slowRequest {
+		level = slog.LevelInfo
+		message = "slow HTTP API request"
+	}
+	attributes := []any{"method", trace.method, "path", trace.path, "status", status, "duration_ms", took.Milliseconds()}
+	trace.mu.Lock()
+	if trace.sessionID != nil {
+		attributes = append(attributes, "session_id", *trace.sessionID)
+	}
+	trace.mu.Unlock()
+	slog.Log(context.Background(), level, message, attributes...)
 }
 
 // recordRequestSession is Rust's `record_request_session`: a handler that has

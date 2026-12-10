@@ -153,7 +153,8 @@ func mcpFakeWorker(t *testing.T, socket string, answer func(net.Conn)) {
 			return
 		}
 		answer(stream)
-		stream.Read(make([]byte, 1))
+		// Holds the stream until the client hangs up; that read's result carries nothing.
+		_, _ = stream.Read(make([]byte, 1))
 	}()
 }
 
@@ -200,7 +201,8 @@ func TestSocketRequestReportsAClosedSocketAsAnError(t *testing.T) {
 		if err != nil {
 			return
 		}
-		bufio.NewReader(stream).ReadString('\n')
+		// Waits for the request; the client's result below shows whether it arrived.
+		_, _ = bufio.NewReader(stream).ReadString('\n')
 		// Drop without answering.
 		stream.Close()
 	}()

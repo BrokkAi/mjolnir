@@ -312,19 +312,19 @@ func signIn(ctx context.Context, kind core.HarnessKind, home string, command str
 	case <-timer.C:
 		signal.Stop(interrupt)
 		session.shutdown()
-		<-authenticated
+		<-authenticated //nolint:errcheck // the error is the shutdown above
 		return nil, errors.New("the ACP sign-in flow timed out")
 	case <-interrupt:
 		signal.Stop(interrupt)
 		timer.Stop()
 		session.shutdown()
-		<-authenticated
+		<-authenticated //nolint:errcheck // the error is the shutdown above
 		return nil, errors.New("the ACP sign-in flow was cancelled")
 	case <-ctx.Done():
 		signal.Stop(interrupt)
 		timer.Stop()
 		session.close()
-		<-authenticated
+		<-authenticated //nolint:errcheck // the error is the close above
 		return nil, ctx.Err()
 	}
 	session.shutdown()
@@ -488,7 +488,7 @@ func hasDesktopSession(environment map[string]string) bool {
 		value, ok := environment[name]
 		return ok && strings.TrimSpace(value) != ""
 	}
-	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+	if runtime.GOOS == "darwin" {
 		return !set("SSH_CONNECTION") && !set("SSH_TTY") && !set("SSH_CLIENT")
 	}
 	return set("DISPLAY") || set("WAYLAND_DISPLAY")
@@ -595,15 +595,15 @@ func acpSessionStart(ctx context.Context, kind core.HarnessKind, cwd string, com
 		return nil, err
 	case <-timer.C:
 		session.shutdown()
-		<-initialized
+		<-initialized //nolint:errcheck // the error is the shutdown above
 		return nil, fmt.Errorf("the %s ACP bridge did not answer initialize within %d seconds", name, int(initializeTimeout/time.Second))
 	case <-interrupt:
 		session.shutdown()
-		<-initialized
+		<-initialized //nolint:errcheck // the error is the shutdown above
 		return nil, fmt.Errorf("the %s ACP bridge initialization was cancelled", name)
 	case <-ctx.Done():
 		session.close()
-		<-initialized
+		<-initialized //nolint:errcheck // the error is the close above
 		return nil, ctx.Err()
 	}
 }

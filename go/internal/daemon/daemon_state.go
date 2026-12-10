@@ -393,11 +393,11 @@ func (r *RuntimeState) Wiki() *sessionwiki.WikiIndexer {
 
 // Search the user's SessionWiki index, with this daemon's own live
 // sessions marked so a surface can resume them instead of restoring them.
-func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int) (client.WikiSearchPage, error) {
+func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int, userOnly bool) (client.WikiSearchPage, error) {
 	live := r.liveSessionIDs()
 	status := r.wiki.Status()
 	rows, err := blocking(ctx, func() ([]client.WikiRow, error) {
-		return sessionwiki.QueryRows(query, limit, live, false)
+		return sessionwiki.QueryRows(query, limit, live, false, userOnly)
 	})
 	if err != nil {
 		return client.WikiSearchPage{}, err
@@ -406,10 +406,10 @@ func (r *RuntimeState) WikiSearch(ctx context.Context, query string, limit int) 
 }
 
 // Search the live sessions from the index as it stands.
-func (r *RuntimeState) SessionTextSearch(ctx context.Context, query string) (client.SessionTextSearchPage, error) {
+func (r *RuntimeState) SessionTextSearch(ctx context.Context, query string, userOnly bool) (client.SessionTextSearchPage, error) {
 	live := r.liveSessionIDs()
 	matches, err := blocking(ctx, func() ([]client.SessionTextMatch, error) {
-		return sessionwiki.SessionTextMatches(query, live)
+		return sessionwiki.SessionTextMatches(query, live, userOnly)
 	})
 	if err != nil {
 		return client.SessionTextSearchPage{}, err
@@ -436,9 +436,9 @@ func (r *RuntimeState) WikiBrief(ctx context.Context, wikiID string, maxChars in
 
 // The passages of one indexed session that match a query, or `None` when
 // the index holds no session with that id.
-func (r *RuntimeState) WikiHits(ctx context.Context, wikiID string, query string, contextMessages int, perMessageChars int) (client.WikiHitTranscript, bool, error) {
+func (r *RuntimeState) WikiHits(ctx context.Context, wikiID string, query string, contextMessages int, perMessageChars int, userOnly bool) (client.WikiHitTranscript, bool, error) {
 	hits, err := blocking(ctx, func() (*client.WikiHitTranscript, error) {
-		return sessionwiki.TranscriptHits(wikiID, query, contextMessages, perMessageChars)
+		return sessionwiki.TranscriptHits(wikiID, query, contextMessages, perMessageChars, userOnly)
 	})
 	if err != nil || hits == nil {
 		return client.WikiHitTranscript{}, false, err
@@ -497,6 +497,13 @@ func (r *RuntimeState) RestoreWikiSession(ctx context.Context, request client.Wi
 	if err != nil {
 		return client.RegisteredSession{}, false, fmt.Errorf("find or create a bundle for the restored session's project: %w", err)
 	}
+	// Resolve the size default only now that the bundle is identified, so
+	// a configured bundle's own default governs ahead of the target's.
+	// An explicit allocation in the request still wins.
+	allocation, err := r.wikiRestoreAllocation(ctx, request, bundleID)
+	if err != nil {
+		return client.RegisteredSession{}, false, err
+	}
 	// Keep queued user prompts behind the archive context even if another
 	// client observes the newly registered session before this call returns.
 	r.startupEnqueue.Lock()
@@ -509,7 +516,7 @@ func (r *RuntimeState) RestoreWikiSession(ctx context.Context, request client.Wi
 		ProjectDirectory:   &projectDirectory,
 		TargetTemplateID:   request.TargetTemplateID,
 		AdditionalMounts:   request.AdditionalMounts,
-		ResourceAllocation: request.ResourceAllocation,
+		ResourceAllocation: allocation,
 		Title:              title,
 		// The harness names a session after its first message, and the
 		// first message here carries the hidden hand-off. Pinning the
@@ -537,6 +544,30 @@ func (r *RuntimeState) RestoreWikiSession(ctx context.Context, request client.Wi
 		return client.RegisteredSession{}, false, err
 	}
 	return registered, true, nil
+}
+
+// wikiRestoreAllocation is the size a restored session starts with: the
+// request's explicit allocation when it gives one, otherwise the default
+// resolved through the one resolver from the identified bundle's
+// configured size, the target's configured size, the host's remembered
+// size and the host's latest totals. Nil for a target with no container
+// default (bare), as before.
+func (r *RuntimeState) wikiRestoreAllocation(ctx context.Context, request client.WikiRestoreRequest, bundleID string) (core.SessionResourceAllocation, error) {
+	if request.ResourceAllocation != nil {
+		return request.ResourceAllocation, nil
+	}
+	limits := r.containerHostLimits(request.TargetTemplateID)
+	return blocking(ctx, func() (core.SessionResourceAllocation, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return nil, err
+		}
+		target, found := loaded.Config.Targets[request.TargetTemplateID]
+		if !found {
+			return nil, nil
+		}
+		return controller.DefaultContainerAllocation(&loaded.State, target, loaded.Config.BundleContainerSize(bundleID), limits), nil
+	})
 }
 
 // Every session record, shared with the owner rather than copied.

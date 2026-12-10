@@ -5,7 +5,6 @@ package sessionruntime
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -123,12 +122,6 @@ func smEventually(t *testing.T, within time.Duration, what string, condition fun
 // smSubagentListRequest is a queued ListAgents request.
 func smSubagentListRequest(id string) core.SubagentToolRequest {
 	return core.SubagentToolRequest{RequestID: id, CreatedAtMs: 1, Action: core.SubagentToolActionListAgents{}}
-}
-
-// smErrorsAs reports whether err holds a T anywhere in its chain.
-func smErrorsAs[T error](err error) bool {
-	var target T
-	return errors.As(err, &target)
 }
 
 // smControlPlan is a worker control plan that runs one command (Rust's

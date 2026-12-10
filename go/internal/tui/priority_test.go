@@ -28,6 +28,7 @@ import (
 // The Priority view is shown.
 func priorityDashboard() *DashboardState {
 	dashboard := notificationsPaneDashboard()
+	dashboard.nowFunc = nil
 	for _, id := range []string{"d1", "d2"} {
 		session := runningSession()
 		session.ID = id
@@ -187,7 +188,9 @@ func TestThePriorityRowIsPinnedFirstAndSwitchesTheViewport(t *testing.T) {
 	}
 	rowsOf := func() []string { return drawn(dashboard, 140, 40) }
 	priorityRow := func(lines []string) int {
-		return slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "Priority (1)") })
+		return slices.IndexFunc(lines, func(line string) bool {
+			return strings.Contains(line, "Priority") && strings.Contains(line, "1 session")
+		})
 	}
 	sessionRow := func(lines []string) int {
 		return slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "ACP pretty name") })
@@ -352,7 +355,7 @@ func TestAReviewCheckinHasNoDismissal(t *testing.T) {
 	dashboard := priorityDashboard()
 	checkin := reviewCheckinCard()
 	// The check-in is the newest card, so it is the expanded one.
-	checkin.CreatedAtMs = time.Now().UnixMilli()
+	checkin.CreatedAtMs = decisionFixtureNow.UnixMilli()
 	dashboard.SetDecisionCards([]core.DecisionCard{checkin, decisionFixtureCard("dec_plain", "d2")})
 	dashboard.focus = FocusNotifications
 	lines := drawn(dashboard, 140, 70)
@@ -497,7 +500,9 @@ func TestAShowSessionRequestWithAPlacementShowsTheSessionInTheOneViewport(t *tes
 func TestGoldenPriorityViewport(t *testing.T) {
 	var output strings.Builder
 	dashboard := priorityDashboard()
-	now := time.Now().UnixMilli()
+	nowTime := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	dashboard.nowFunc = func() time.Time { return nowTime }
+	now := nowTime.UnixMilli()
 	dashboard.SetDecisionCards([]core.DecisionCard{
 		decisionAt("dec_1", "d1", now-5*60*1000),
 		decisionAt("dec_2", "d2", now-4*60*1000),
@@ -748,15 +753,19 @@ func TestFailedAndUnreachableSessionsJoinPriorityBesidePublishedCards(t *testing
 		}
 	}
 	// The failure cards have no Quick reply row: nothing between a failure's
-	// header and the rule under it mentions one.
+	// header and the whitespace separator under it mentions one.
+	paneX0 := dashboard.notificationsArea.Min.X + 1
+	paneX1 := dashboard.notificationsArea.Max.X - 1
 	lines := strings.Split(text, "\n")
 	for _, header := range []string{"× Session broken", "× Session gone"} {
 		start := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, header) })
 		for _, line := range lines[start:] {
-			if strings.Contains(line, "──────") {
+			runes := []rune(line)
+			inner := string(runes[min(paneX0, len(runes)):min(paneX1, len(runes))])
+			if strings.TrimSpace(inner) == "" {
 				break
 			}
-			if strings.Contains(line, "Quick reply") {
+			if strings.Contains(inner, "Quick reply") {
 				t.Fatalf("%s has a Quick reply:\n%s", header, text)
 			}
 		}
@@ -1775,6 +1784,583 @@ func TestNeighbouringCardsStaySelectableBesideALiveInlineForm(t *testing.T) {
 	below = point(lines, "Click this card")
 	if hit := dashboard.FrameSurfaces().SurfaceAt(below.X, below.Y); hit == nil || hit.ID != chat.SurfaceIdNotificationText(dashboard.notifications.textGeneration) {
 		t.Fatalf("the neighbour after the form was clipped: %#v", hit)
+	}
+}
+
+// sidebarPriorityRows is the Sessions pane's Priority row as drawn: the row
+// holding its name, and the row under it.
+func sidebarPriorityRows(t *testing.T, dashboard *DashboardState, width int) (first, second string) {
+	t.Helper()
+	lines := drawn(dashboard, width, 40)
+	index := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "Priority") && !strings.Contains(line, "╭") })
+	if index < 0 {
+		t.Fatalf("no Priority row:\n%s", strings.Join(lines, "\n"))
+	}
+	return lines[index], lines[index+1]
+}
+
+// The Sessions pane's Priority row is one row when nothing waits, and two while
+// something does: the second says which session is newest and, for decisions,
+// how many are open in it. The whole of both rows is the hitbox.
+func TestThePrioritySidebarRowSaysWhatIsNewest(t *testing.T) {
+	now := time.Now().UnixMilli()
+
+	empty := dashboardWithSession(runningSession())
+	if rows := empty.prioritySidebarHeight(); rows != 1 {
+		t.Fatalf("an empty Priority takes %d rows", rows)
+	}
+	first, _ := sidebarPriorityRows(t, empty, 140)
+	if strings.Contains(first, "session") || strings.Contains(first, "(") {
+		t.Fatalf("an empty row has a count: %q", first)
+	}
+
+	// Three decisions in two sessions, and updates waiting in three others.
+	dashboard := priorityDashboard()
+	dashboard.SetDecisionCards([]core.DecisionCard{
+		decisionAt("dec_a", "d1", now-4*60*1000), decisionAt("dec_b", "d1", now-9*60*1000), decisionAt("dec_c", "d2", now-60*60*1000),
+	})
+	dashboard.ShowSession()
+	if dashboard.ViewingPriority() {
+		t.Fatal("fixture must start in a session so the click verifies the transition")
+	}
+	if rows := dashboard.prioritySidebarHeight(); rows != 2 {
+		t.Fatalf("a waiting Priority takes %d rows", rows)
+	}
+	first, second := sidebarPriorityRows(t, dashboard, 140)
+	if !strings.Contains(first, "2 sessions") || strings.Contains(first, "(") {
+		t.Fatalf("first row %q: two sessions have a decision open, and the others' updates do not count", first)
+	}
+	if !strings.Contains(second, "4m ago  Decider d1  2 open") {
+		t.Fatalf("second row %q", second)
+	}
+	// Either row is the hitbox.
+	area := *dashboard.priorityRowArea
+	if area.Dy() != 2 {
+		t.Fatalf("the hitbox is %v", area)
+	}
+	paneControlsClick(dashboard, uv.Pos(area.Min.X+2, area.Min.Y+1))
+	if !dashboard.ViewingPriority() {
+		t.Fatal("a click on the second row shows Priority")
+	}
+
+	// Count-only summary omits detail metadata while keeping the session count.
+	countOnly := dashboard.prioritySidebarSummary(false)
+	if countOnly.sessions != 2 || countOnly.open != 0 || countOnly.title != "" || countOnly.recencyMs != 0 {
+		t.Fatalf("count-only summary = %+v, want sessions=2 with empty detail", countOnly)
+	}
+
+	// One session wording.
+	one := priorityDashboard()
+	one.SetDecisionCards([]core.DecisionCard{decisionAt("dec_a", "d1", now-4*60*1000)})
+	if first, second := sidebarPriorityRows(t, one, 140); !strings.Contains(first, "1 session") || strings.Contains(first, "1 sessions") ||
+		!strings.Contains(second, "4m ago  Decider d1  1 open") {
+		t.Fatalf("rows %q and %q", first, second)
+	}
+
+	// With no decision open, the count and the title are of what waits, and no
+	// count of open decisions is drawn.
+	updates := priorityDashboard()
+	first, second = sidebarPriorityRows(t, updates, 140)
+	if !strings.Contains(first, "3 sessions") || !strings.Contains(second, "Newest question") || strings.Contains(second, "open") {
+		t.Fatalf("rows %q and %q", first, second)
+	}
+	// Published stacks order Entries oldest-first; the preview reads the tail
+	// timestamp and omits detail when asked for count only.
+	stacked := publishedDashboard()
+	cards := *stacked.notificationCards
+	i1 := *cards.GetShared("i1")
+	i1.Entries = append(slices.Clone(i1.Entries), core.NotificationStackEntry{
+		CompletedOrdinal: 9,
+		CompletedAtMs:    120,
+		Kind:             core.NotificationKindImportant,
+		Message:          core.EntryMessageNone{},
+	})
+	cards.Insert("i1", i1)
+	stacked.SetNotificationCards(&cards)
+	stackedSummary := stacked.prioritySidebarSummary(true)
+	if stackedSummary.sessions != 2 || stackedSummary.open != 0 || stackedSummary.recencyMs != 120 || stackedSummary.title != "Important update" {
+		t.Fatalf("stacked summary = %+v, want i1 at 120ms", stackedSummary)
+	}
+	stackedCountOnly := stacked.prioritySidebarSummary(false)
+	if stackedCountOnly.sessions != 2 || stackedCountOnly.title != "" || stackedCountOnly.recencyMs != 0 {
+		t.Fatalf("stacked count-only summary = %+v", stackedCountOnly)
+	}
+
+	// A pinned render clock keeps the sidebar detail age deterministic regardless
+	// of wall-clock drift.
+	pinned := dashboardWithSession(runningSession())
+	pinned.nowFunc = func() time.Time { return time.Date(2026, 8, 9, 1, 7, 0, 0, time.UTC) }
+	serveAttention(pinned, []string{"session-1"}, core.SessionAttentionNeedsInput)
+	if _, second := sidebarPriorityRows(t, pinned, 140); !strings.Contains(second, "7m ago  ACP pretty name") {
+		t.Fatalf("pinned clock detail %q, want 7m ago", second)
+	}
+
+	// A minimized Sessions pane keeps one row.
+	updates.SetPaneSize(SupportPaneSessions, core.PaneSizeMinimized)
+	if rows := updates.prioritySidebarHeight(); rows != 1 {
+		t.Fatalf("a minimized pane takes %d rows", rows)
+	}
+}
+
+// A narrow row cuts only the title: the age and the count of open decisions
+// are kept, and the age gives up its " ago" before the count is touched.
+func TestThePrioritySidebarDetailCutsOnlyTheTitle(t *testing.T) {
+	const now = 10_000_000
+	summary := prioritySidebarSummary{sessions: 2, open: 12, title: "A very long session title", recencyMs: now - 4*60*1000}
+	for _, check := range []struct {
+		width int
+		want  string
+	}{
+		{80, "  4m ago  A very long session title  12 open"},
+		{30, "  4m ago  A very lon…  12 open"},
+		{20, "  4m  A ve…  12 open"},
+	} {
+		if got := prioritySidebarDetail(summary, now, check.width); got != check.want {
+			t.Errorf("width %d: %q, want %q", check.width, got, check.want)
+		}
+	}
+	// With nothing stamped, there is no age to show.
+	if got := prioritySidebarDetail(prioritySidebarSummary{title: "Quiet"}, now, 40); got != "  Quiet" {
+		t.Errorf("unstamped: %q", got)
+	}
+	// Multiline session titles fold to one line so the open count stays visible.
+	multiline := prioritySidebarSummary{sessions: 1, open: 2, title: "Cache\nMigration\tnow", recencyMs: now - 4*60*1000}
+	if got := prioritySidebarDetail(multiline, now, 60); got != "  4m ago  Cache Migration now  2 open" {
+		t.Errorf("multiline: %q", got)
+	}
+}
+
+// When Sessions is squeezed to a short pane where a project heading plus one
+// session row needs both list rows, Priority drops its trailing blank row
+// first, then its second detail row, so a clickable session title hitbox stays
+// visible. With room to spare, a blank row separates Priority from the project
+// lists.
+func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
+	dashboard := decisionFixtureDashboard()
+	now := decisionFixtureNow.UnixMilli()
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", now-2*60*1000)})
+	layout := newSessionsLayout(dashboard, 38)
+	for _, tc := range []struct {
+		height         int
+		wantPriority   int
+		wantGap        int
+		wantSessionRow bool
+	}{
+		// 5-row pane (3 interior rows) only has 1 list row after action + 1-row Priority.
+		{5, 1, 0, false},
+		// 6-row pane (4 interior rows) collapses Priority to 1 row so both the
+		// project heading and a clickable session title row fit.
+		{6, 1, 0, true},
+		// 7-row pane (5 interior rows) fits action + 2-row Priority + heading + session row without the blank gap.
+		{7, 2, 0, true},
+		// 8-row pane (6 interior rows) keeps the session's status row before spending a row on the blank gap.
+		{8, 2, 0, true},
+		// 9-row pane (7 interior rows) fits action + 2-row Priority + 1 blank row + heading + title + status.
+		{9, 2, 1, true},
+	} {
+		area := uv.Rect(0, 0, 40, tc.height)
+		terminal := newRatatuiTestTerminal(40, tc.height)
+		var rendered SessionRowsRendered
+		terminal.draw(func(frame *chat.Frame) {
+			rendered = renderSessions(frame, area, dashboard, &layout)
+		})
+		if rendered.priorityRowArea == nil || rendered.priorityRowArea.Dy() != tc.wantPriority {
+			t.Fatalf("height %d: Priority area %v, want %d rows", tc.height, rendered.priorityRowArea, tc.wantPriority)
+		}
+		if len(rendered.projectHeadingAreas) == 0 {
+			t.Fatalf("height %d: Sessions pane left zero project headings", tc.height)
+		}
+		if gap := rendered.projectHeadingAreas[0].Second.Min.Y - rendered.priorityRowArea.Max.Y; gap != tc.wantGap {
+			t.Fatalf("height %d: gap between Priority (%v) and heading (%v) = %d, want %d",
+				tc.height, rendered.priorityRowArea, rendered.projectHeadingAreas[0].Second, gap, tc.wantGap)
+		}
+		if tc.wantGap == 1 {
+			blankRow := bufferLines(terminal.buffer)[rendered.priorityRowArea.Max.Y]
+			if strings.TrimSpace(strings.Trim(blankRow, "│")) != "" {
+				t.Fatalf("height %d: expected blank separator row between Priority and project list, got %q", tc.height, blankRow)
+			}
+		}
+		if tc.wantSessionRow && len(rendered.sessionRowAreas) == 0 {
+			t.Fatalf("height %d: Sessions pane left zero clickable session row hitboxes", tc.height)
+		}
+		if !tc.wantSessionRow && len(rendered.sessionRowAreas) == 0 && len(rendered.projectHeadingAreas) == 0 {
+			t.Fatalf("height %d: Sessions pane left zero list rows below Priority", tc.height)
+		}
+	}
+	// Combined layout: when Workspaces can spare a row above paneMinimum,
+	// sessionsFloor reserves all 8 rows so the 2-line Priority preview and its
+	// trailing blank row render alongside the project heading and a clickable session row.
+	dashboard.ShowSession()
+	terminal := newRatatuiTestTerminal(120, 22)
+	dashboard.SetPaneSize(SupportPaneTargets, core.PaneSizeStandard)
+	terminal.drawCombined(dashboard, nil)
+	if dashboard.paneAreas == nil || dashboard.priorityRowArea == nil {
+		t.Fatal("combined layout did not record pane areas")
+	}
+	if dashboard.paneAreas[0].Dy() >= 8 && dashboard.priorityRowArea.Dy() != 2 {
+		t.Fatalf("Sessions got %d rows but Priority collapsed to %d", dashboard.paneAreas[0].Dy(), dashboard.priorityRowArea.Dy())
+	}
+	if len(dashboard.sessionRowAreas) == 0 || len(dashboard.projectHeadingAreas) == 0 {
+		t.Fatal("combined layout left zero clickable session hitboxes")
+	}
+	if gap := dashboard.projectHeadingAreas[0].Second.Min.Y - dashboard.priorityRowArea.Max.Y; gap != 1 {
+		t.Fatalf("combined layout gap between Priority and heading = %d, want 1", gap)
+	}
+	// Clicking the blank spacer row does not activate Priority or collapse the project.
+	paneControlsClick(dashboard, uv.Pos(dashboard.priorityRowArea.Min.X+2, dashboard.priorityRowArea.Max.Y))
+	if dashboard.ViewingPriority() {
+		t.Fatal("clicking the blank spacer row opened Priority")
+	}
+	// Side-by-side: the optional blank Priority spacer yields before hiding a
+	// second row of workspace tabs, and appears as soon as another row fits.
+	wsDash := dashboardWithSession(runningSession())
+	wsDash.workspaceOrder = []string{core.DefaultWorkspaceID, "alpha-workspace", "beta-workspace", "gamma-workspace"}
+	wsDash.SetPaneSize(SupportPaneTargets, core.PaneSizeStandard)
+	wsDash.SetPaneSize(SupportPaneQuota, core.PaneSizeStandard)
+	// At width 95, Targets and Profiles are full-width below the conversation.
+	// Find the exact terminal height where the sidebar gets 10 rows (4 for two
+	// workspace tab rows + 6 for Sessions without the spacer), and verify height+1
+	// keeps both workspace tab rows while adding the 1-row Priority spacer.
+	tightHeight := 0
+	for h := 14; h <= 30; h++ {
+		out := strings.Join(drawn(wsDash, 95, h), "\n")
+		if strings.Contains(out, "Terminal too small") || wsDash.workspacePaneArea == nil || wsDash.paneAreas == nil {
+			continue
+		}
+		if wsDash.workspacePaneArea.Dy()+wsDash.paneAreas[0].Dy() == 10 {
+			tightHeight = h
+			break
+		}
+	}
+	if tightHeight == 0 {
+		t.Fatal("could not find a 95-column frame with a 10-row sidebar")
+	}
+	wsTight := strings.Join(drawn(wsDash, 95, tightHeight), "\n")
+	if wsDash.workspacePaneArea == nil || wsDash.paneAreas == nil || wsDash.priorityRowArea == nil {
+		t.Fatalf("side-by-side workspace test missing areas:\n%s", wsTight)
+	}
+	if got := wsDash.workspacePaneArea.Dy(); got != 4 {
+		t.Fatalf("optional Priority spacer stole a workspace row at 95x%d: workspace height = %d, want 4:\n%s", tightHeight, got, wsTight)
+	}
+	if len(wsDash.sessionRowAreas) == 0 {
+		t.Fatalf("side-by-side workspace test left no clickable session:\n%s", wsTight)
+	}
+	roomHeight := 0
+	for h := tightHeight + 1; h <= 30; h++ {
+		out := strings.Join(drawn(wsDash, 95, h), "\n")
+		if strings.Contains(out, "Terminal too small") || wsDash.workspacePaneArea == nil || wsDash.paneAreas == nil {
+			continue
+		}
+		if wsDash.workspacePaneArea.Dy()+wsDash.paneAreas[0].Dy() >= 12 {
+			roomHeight = h
+			break
+		}
+	}
+	if roomHeight == 0 {
+		t.Fatal("could not find a 95-column frame with a 12-row sidebar")
+	}
+	wsRoom := strings.Join(drawn(wsDash, 95, roomHeight), "\n")
+	if wsDash.workspacePaneArea.Dy() != 4 {
+		t.Fatalf("side-by-side workspace test shrank workspaces at 95x%d: %d\n%s", roomHeight, wsDash.workspacePaneArea.Dy(), wsRoom)
+	}
+	if gap := wsDash.projectHeadingAreas[0].Second.Min.Y - wsDash.priorityRowArea.Max.Y; gap != 1 {
+		t.Fatalf("side-by-side workspace test at 95x%d gap = %d, want 1:\n%s", roomHeight, gap, wsRoom)
+	}
+	// Narrow 18-cell Priority row keeps a bare numeric count instead of dropping it.
+	narrow := newRatatuiTestTerminal(18, 1)
+	narrow.draw(func(frame *chat.Frame) {
+		renderPriorityRow(frame, uv.Rect(0, 0, 18, 1), dashboard)
+	})
+	if line := bufferLines(narrow.buffer)[0]; !strings.Contains(line, "Priority") || !strings.HasSuffix(strings.TrimSpace(line), "1") {
+		t.Fatalf("narrow Priority row dropped count: %q", line)
+	}
+	// At narrow width right on the stacked hard minimum (without the optional
+	// Priority gap), the dashboard still renders instead of "Terminal too small".
+	stacked := dashboardWithSession(runningSession())
+	stacked.SetPaneSize(SupportPaneTargets, core.PaneSizeMinimized)
+	stacked.SetPaneSize(SupportPaneQuota, core.PaneSizeMinimized)
+	// Hard minimum: Sessions compact (3 session rows + actions + Priority + 2 borders = 7)
+	// + Workspaces minimum (3) + transcript (3) + prompt (3) + Targets (1) + Quota (1) + footer (1) = 19.
+	// The blank Priority spacer must yield so the compact session's status line stays visible.
+	stackedOut := strings.Join(drawn(stacked, 60, 19), "\n")
+	if strings.Contains(stackedOut, "Terminal too small") {
+		t.Fatalf("optional Priority gap broke stacked hard minimum:\n%s", stackedOut)
+	}
+	if !strings.Contains(stackedOut, "ACP pretty name") || !strings.Contains(stackedOut, "Idle  podman  codex-1") {
+		t.Fatalf("Priority gap clipped compact session status line at 60x19 stacked minimum:\n%s", stackedOut)
+	}
+	// With two compact sessions in the same project, the stacked minimum reserves
+	// four list rows (project heading, first session title+status, second session
+	// clickable title). The optional spacer must yield so the second session stays
+	// visible and clickable, and appear once one more row is available.
+	first := runningSession()
+	first.UpdatedAt = "2026-08-09T01:00:00Z"
+	second := runningSession()
+	second.ID = "sess-2"
+	secondTitle := "Second stacked session"
+	second.Title = secondTitle
+	second.ACPSessionTitle = &secondTitle
+	second.UpdatedAt = "2026-08-09T00:59:00Z"
+	twoState := core.StateState{Version: core.StateVersion}
+	twoState.EnvironmentOwners.Insert(first.ID, first.ID)
+	twoState.EnvironmentOwners.Insert(second.ID, second.ID)
+	twoState.Sessions.Insert(first.ID, first)
+	twoState.Sessions.Insert(second.ID, second)
+	stackedTwo := NewDashboardState(config(), twoState, map[string]wiretypes.ProfileQuota{})
+	publishFixtureVerdicts(stackedTwo)
+	serveAttention(stackedTwo, []string{first.ID, second.ID}, core.SessionAttentionIdle)
+	stackedTwo.SetPaneSize(SupportPaneTargets, core.PaneSizeMinimized)
+	stackedTwo.SetPaneSize(SupportPaneQuota, core.PaneSizeMinimized)
+	stackedTwoMin := strings.Join(drawn(stackedTwo, 60, 20), "\n")
+	if strings.Contains(stackedTwoMin, "Terminal too small") {
+		t.Fatalf("two-session stacked minimum broke:\n%s", stackedTwoMin)
+	}
+	if !strings.Contains(stackedTwoMin, "ACP pretty name") || !strings.Contains(stackedTwoMin, "Idle  podman") || !strings.Contains(stackedTwoMin, "Second stacked session") {
+		t.Fatalf("Priority gap clipped second compact session at 60x20 stacked minimum:\n%s", stackedTwoMin)
+	}
+	if len(stackedTwo.sessionRowAreas) < 2 {
+		t.Fatalf("60x20 stacked minimum left %d clickable session hitboxes, want at least 2", len(stackedTwo.sessionRowAreas))
+	}
+	// Minimized and stacked Sessions omit the optional blank Priority spacer
+	// altogether, keeping compact rows intact across stacked minimums and tall
+	// frames alike.
+	stackedTwoRoom := strings.Join(drawn(stackedTwo, 60, 30), "\n")
+	if !strings.Contains(stackedTwoRoom, "Second stacked session") {
+		t.Fatalf("60x30 stacked layout lost second compact session:\n%s", stackedTwoRoom)
+	}
+	if stackedTwo.priorityRowArea == nil || len(stackedTwo.projectHeadingAreas) == 0 {
+		t.Fatal("60x30 stacked layout missing Priority or project heading areas")
+	}
+	if gap := stackedTwo.projectHeadingAreas[0].Second.Min.Y - stackedTwo.priorityRowArea.Max.Y; gap != 0 {
+		t.Fatalf("60x30 stacked layout drew Priority spacer in minimized Sessions: gap = %d, want 0", gap)
+	}
+	minWide := dashboardWithSession(runningSession())
+	minWide.SetPaneSize(SupportPaneSessions, core.PaneSizeMinimized)
+	drawn(minWide, 120, 30)
+	if minWide.priorityRowArea == nil || len(minWide.projectHeadingAreas) == 0 {
+		t.Fatal("minimized wide sidebar missing Priority or project heading areas")
+	}
+	if gap := minWide.projectHeadingAreas[0].Second.Min.Y - minWide.priorityRowArea.Max.Y; gap != 0 {
+		t.Fatalf("minimized wide sidebar drew Priority spacer: gap = %d, want 0", gap)
+	}
+	// Empty-state instructions keep all their lines before the optional gap is drawn:
+	// a 6-row empty Sessions pane shows both "No sessions yet" and its guidance.
+	empty := NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
+	emptyLayout := newSessionsLayout(empty, 38)
+	emptyTerm := newRatatuiTestTerminal(40, 6)
+	emptyTerm.draw(func(frame *chat.Frame) {
+		renderSessions(frame, uv.Rect(0, 0, 40, 6), empty, &emptyLayout)
+	})
+	if out := strings.Join(bufferLines(emptyTerm.buffer), "\n"); !strings.Contains(out, "No sessions yet") || !strings.Contains(out, "Create new work or open a session.") {
+		t.Fatalf("6-row empty Sessions pane clipped instructions:\n%s", out)
+	}
+	// A narrow filtered empty Sessions pane keeps the wrapped "Esc clears the filter" line.
+	filtered := NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})
+	filtered.sessionsFilter.Set(&SessionsFilter{Query: chat.TextInputFromValue("needle")})
+	filteredLayout := newSessionsLayout(filtered, 18)
+	filteredTerm := newRatatuiTestTerminal(20, 7)
+	filteredTerm.draw(func(frame *chat.Frame) {
+		renderSessions(frame, uv.Rect(0, 0, 20, 7), filtered, &filteredLayout)
+	})
+	if out := strings.Join(bufferLines(filteredTerm.buffer), "\n"); !strings.Contains(out, "Esc clears the") || !strings.Contains(out, "filter") {
+		t.Fatalf("narrow filtered Sessions pane clipped clear-filter instruction:\n%s", out)
+	}
+}
+
+// Activity separates cards with whitespace instead of horizontal rules, and
+// chains adjacent cards from the same session together without repeating the
+// session title.
+func TestPriorityActivityChainsAdjacentSameSessionCardsWithoutHR(t *testing.T) {
+	dashboard := decisionFixtureDashboard()
+	now := decisionFixtureNow.UnixMilli()
+	// Replace published cards so d1 also has a notification right after its two decisions.
+	published := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	published.Insert("d1", wiretypes.NotificationCard{
+		SinceMs: now - 4*60*1000,
+		Badge:   core.NotificationKindNeedsInput,
+		Entries: []core.NotificationStackEntry{{
+			CompletedAtMs:    now - 4*60*1000,
+			CompletedOrdinal: 4,
+			Kind:             core.NotificationKindNeedsInput,
+			Message:          core.EntryMessageFound{Value: "Follow-up question on the cache migration?"},
+		}},
+		Dismissal: core.NotificationDismissalStack{Revision: 10},
+	})
+	dashboard.SetNotificationCards(&published)
+	dec1 := decisionAt("dec_1", "d1", now-2*60*1000)
+	dec1.Headline = "First cache decision"
+	dec1.Evidence = nil
+	dec1.ContextQA = nil
+	dec2 := decisionAt("dec_2", "d1", now-3*60*1000)
+	dec2.Headline = "Second cache decision"
+	dec2.Evidence = nil
+	dec2.ContextQA = nil
+	checkin := reviewCheckinCard()
+	checkin.SessionID = "d1"
+	checkin.CreatedAtMs = now - 4*60*1000 - 30*1000
+	dec3 := decisionAt("dec_3", "d2", now-5*60*1000)
+	dec3.Headline = "Billing decision"
+	dec3.Evidence = nil
+	dec3.ContextQA = nil
+	dashboard.SetDecisionCards([]core.DecisionCard{dec1, dec2, checkin, dec3})
+	dashboard.ShowPriority()
+	dashboard.SetPriorityTab(PriorityTabActivity)
+	dashboard.focus = FocusNotifications
+
+	lines := drawn(dashboard, 120, 90)
+	if dashboard.notificationsArea == nil {
+		t.Fatal("Priority area not recorded")
+	}
+	paneX0 := dashboard.notificationsArea.Min.X + 1
+	paneX1 := dashboard.notificationsArea.Max.X - 1
+	paneText := func(line string) string {
+		runes := []rune(line)
+		if paneX0 >= len(runes) {
+			return ""
+		}
+		return string(runes[paneX0:min(paneX1, len(runes))])
+	}
+	hr := strings.Repeat("─", 20)
+	firstHeaderRow, secondHeaderRow, notifHeaderRow, checkinHeaderRow, billingHeaderRow := -1, -1, -1, -1, -1
+	for row := dashboard.notificationsArea.Min.Y + 1; row < dashboard.notificationsArea.Max.Y-1; row++ {
+		inner := paneText(lines[row])
+		if strings.Contains(inner, "DECISION") && strings.Contains(inner, "Migrate the cache") && strings.Contains(inner, "2m ago") {
+			firstHeaderRow = row
+		}
+		if strings.Contains(inner, "DECISION") && strings.Contains(inner, "3m ago") {
+			secondHeaderRow = row
+		}
+		if strings.Contains(inner, "? 240s ago") {
+			notifHeaderRow = row
+		}
+		if strings.Contains(inner, "Review check-in (round 3)") && strings.Contains(inner, "mj-1891-worktree · 4m ago") {
+			checkinHeaderRow = row
+		}
+		if strings.Contains(inner, "DECISION") && strings.Contains(inner, "Refactor billing") && strings.Contains(inner, "5m ago") {
+			billingHeaderRow = row
+		}
+	}
+	if firstHeaderRow < 0 || secondHeaderRow < 0 || notifHeaderRow < 0 || checkinHeaderRow < 0 || billingHeaderRow < 0 {
+		t.Fatalf("missing expected headers (first=%d second=%d notif=%d checkin=%d billing=%d):\n%s",
+			firstHeaderRow, secondHeaderRow, notifHeaderRow, checkinHeaderRow, billingHeaderRow, strings.Join(lines, "\n"))
+	}
+	// No horizontal rule between cards inside the Priority viewport.
+	for row := dashboard.notificationsArea.Min.Y + 1; row < dashboard.notificationsArea.Max.Y-1; row++ {
+		if inner := paneText(lines[row]); strings.Contains(inner, hr) {
+			t.Fatalf("unexpected horizontal rule on row %d: %q", row, inner)
+		}
+	}
+	// Chained same-session cards omit the repeated session title and keep a muted
+	// connecting rail on the whitespace row above them.
+	if inner := paneText(lines[secondHeaderRow]); strings.Contains(inner, "Migrate the cache") {
+		t.Fatalf("chained second Decision Card repeated session title: %q", inner)
+	}
+	if inner := paneText(lines[notifHeaderRow]); strings.Contains(inner, "Migrate the cache") {
+		t.Fatalf("chained Notification Card repeated session title: %q", inner)
+	}
+	if inner := paneText(lines[checkinHeaderRow]); strings.Contains(inner, "Migrate the cache") {
+		t.Fatalf("chained review check-in repeated session title: %q", inner)
+	}
+	for _, chainedRow := range []int{secondHeaderRow, notifHeaderRow, checkinHeaderRow} {
+		if sep := paneText(lines[chainedRow-1]); !strings.HasPrefix(sep, "│ ") || strings.TrimSpace(sep[len("│ "):]) != "" {
+			t.Fatalf("expected muted rail connector above chained row %d: %q", chainedRow, sep)
+		}
+	}
+	// A different session breaks the rail with pure whitespace and shows its title.
+	if sep := paneText(lines[billingHeaderRow-1]); strings.TrimSpace(sep) != "" {
+		t.Fatalf("different session kept chrome across the gap: %q", sep)
+	}
+	// Clicking the chained card's header still activates that card.
+	paneControlsClick(dashboard, point(lines, "DECISION  3m ago"))
+	if active := dashboard.priorityDeck()[dashboard.priorityActiveIndex(dashboard.priorityDeck())]; active.decisionID() != "dec_2" {
+		t.Fatalf("clicking chained card header activated %q, want dec_2", active.decisionID())
+	}
+
+	// When scrolling/stepping puts the chain head's title above the viewport,
+	// the topmost visible card in the chain shows the session title while later
+	// visible cards in that chain stay chained without repeating it.
+	dashboard.focusPriorityCard(priorityCardKey{sessionID: "d1", decisionID: "dec_2"})
+	drawn(dashboard, 120, 32)
+	dashboard.HandleKey(altKey(']')) // reveal q1 below dec_2 while dec_1's header stays above the viewport
+	shortLines := drawn(dashboard, 120, 32)
+	scrolledHeaderRow, scrolledNotifRow := -1, -1
+	for row := dashboard.notificationsArea.Min.Y + 1; row < dashboard.notificationsArea.Max.Y-1; row++ {
+		inner := paneText(shortLines[row])
+		if strings.Contains(inner, "DECISION") && strings.Contains(inner, "3m ago") {
+			scrolledHeaderRow = row
+		}
+		if strings.Contains(inner, "? 240s ago") {
+			scrolledNotifRow = row
+		}
+	}
+	if scrolledHeaderRow < 0 || !strings.Contains(paneText(shortLines[scrolledHeaderRow]), "Migrate the cache") {
+		t.Fatalf("chained card whose predecessor scrolled off lost session title (row=%d):\n%s",
+			scrolledHeaderRow, strings.Join(shortLines, "\n"))
+	}
+	if scrolledNotifRow < 0 || strings.Contains(paneText(shortLines[scrolledNotifRow]), "Migrate the cache") {
+		t.Fatalf("chained card below visible titled header did not stay chained (row=%d):\n%s",
+			scrolledNotifRow, strings.Join(shortLines, "\n"))
+	}
+
+	// When a narrow header truncates away the session title (e.g. a review
+	// check-in whose badge and worktree fill the header), a following same-session
+	// card in Activity still shows the session title so the chain stays identifiable.
+	narrowChain := decisionFixtureDashboard()
+	narrowPub := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
+	narrowPub.Insert("d1", wiretypes.NotificationCard{
+		SinceMs: now - 4*60*1000,
+		Badge:   core.NotificationKindNeedsInput,
+		Entries: []core.NotificationStackEntry{{
+			CompletedAtMs:    now - 4*60*1000,
+			CompletedOrdinal: 4,
+			Kind:             core.NotificationKindNeedsInput,
+			Message:          core.EntryMessageFound{Value: "Follow-up question after check-in?"},
+		}},
+		Dismissal: core.NotificationDismissalStack{Revision: 10},
+	})
+	narrowChain.SetNotificationCards(&narrowPub)
+	wideCheckin := reviewCheckinCard()
+	wideCheckin.SessionID = "d1"
+	wideCheckin.ReviewRoot = "/work/very-long-worktree-name-consuming-header"
+	wideCheckin.CreatedAtMs = now - 2*60*1000
+	narrowChain.SetDecisionCards([]core.DecisionCard{wideCheckin})
+	narrowChain.ShowPriority()
+	narrowChain.SetPriorityTab(PriorityTabActivity)
+	narrowChain.focus = FocusNotifications
+	narrowLines := drawn(narrowChain, 85, 50)
+	narrowPaneX0 := narrowChain.notificationsArea.Min.X + 1
+	narrowPaneX1 := narrowChain.notificationsArea.Max.X - 1
+	foundTitledNotif := false
+	for row := narrowChain.notificationsArea.Min.Y + 1; row < narrowChain.notificationsArea.Max.Y-1; row++ {
+		runes := []rune(narrowLines[row])
+		inner := string(runes[min(narrowPaneX0, len(runes)):min(narrowPaneX1, len(runes))])
+		if strings.Contains(inner, "? Migrate the cache") {
+			foundTitledNotif = true
+		}
+	}
+	if !foundTitledNotif {
+		t.Fatalf("chained notification dropped session title even though check-in header truncated it away:\n%s",
+			strings.Join(narrowLines, "\n"))
+	}
+
+	// Decisions tab also omits horizontal rules and separates session groups with whitespace.
+	dashboard.SetPriorityTab(PriorityTabDecisions)
+	decLines := drawn(dashboard, 120, 60)
+	var billingGroupRow = -1
+	for row := dashboard.notificationsArea.Min.Y + 1; row < dashboard.notificationsArea.Max.Y-1; row++ {
+		inner := paneText(decLines[row])
+		if strings.Contains(inner, hr) {
+			t.Fatalf("unexpected horizontal rule in Decisions tab on row %d: %q", row, inner)
+		}
+		if strings.Contains(inner, "Refactor billing · hel (1)") {
+			billingGroupRow = row
+		}
+	}
+	if billingGroupRow <= dashboard.notificationsArea.Min.Y+1 {
+		t.Fatalf("expected Refactor billing group header in Decisions tab:\n%s", strings.Join(decLines, "\n"))
+	}
+	if sep := paneText(decLines[billingGroupRow-1]); strings.TrimSpace(sep) != "" {
+		t.Fatalf("expected blank whitespace above second Decisions group header, got %q", sep)
 	}
 }
 

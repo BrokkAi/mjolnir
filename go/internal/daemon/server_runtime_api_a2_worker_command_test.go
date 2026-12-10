@@ -84,7 +84,7 @@ func exportErrorReason(t *testing.T, err error) (string, bool) {
 
 func TestAWorkerCommandAnOlderHelCannotServeRunsOnTheStagedControlWorker(t *testing.T) {
 	skipWithoutUnix(t)
-	run := func(controlScript string) (result []byte, resultErr error, staged int64, untouched bool) {
+	run := func(controlScript string) (result []byte, staged int64, untouched bool, resultErr error) {
 		directory := t.TempDir()
 		workerRoot := filepath.Join(directory, workerCommandTestSession)
 		if err := os.MkdirAll(workerRoot, 0o777); err != nil {
@@ -100,10 +100,10 @@ func TestAWorkerCommandAnOlderHelCannotServeRunsOnTheStagedControlWorker(t *test
 		if err != nil {
 			t.Fatal(err)
 		}
-		return result, resultErr, count.Load(), string(script) == oldHel
+		return result, count.Load(), string(script) == oldHel, resultErr
 	}
 
-	result, err, staged, untouched := run("#!/bin/sh\nprintf 'bundle via %s' \"$0\"\n")
+	result, staged, untouched, err := run("#!/bin/sh\nprintf 'bundle via %s' \"$0\"\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestAWorkerCommandAnOlderHelCannotServeRunsOnTheStagedControlWorker(t *test
 
 	// A staged worker that does not know the subcommand either is not asked
 	// again: the caller is told to resume, and nothing loops.
-	_, err, staged, untouched = run("#!/bin/sh\nexit 2\n")
+	_, staged, untouched, err = run("#!/bin/sh\nexit 2\n")
 	reason, refused := exportErrorReason(t, err)
 	if !refused {
 		t.Fatalf("expected an upgrade refusal, got %#v", err)
@@ -134,7 +134,7 @@ func TestAWorkerCommandAnOlderHelCannotServeRunsOnTheStagedControlWorker(t *test
 // stage the current build's control worker beside the root and rerun.
 func TestAMissingHelIsRecoveredByStagingTheControlWorker(t *testing.T) {
 	skipWithoutUnix(t)
-	runCase := func(missingRoot bool, hel string) ([]byte, error, int64) {
+	runCase := func(missingRoot bool, hel string) ([]byte, int64, error) {
 		directory := t.TempDir()
 		workerRoot := filepath.Join(directory, workerCommandTestSession)
 		if !missingRoot {
@@ -147,14 +147,14 @@ func TestAMissingHelIsRecoveredByStagingTheControlWorker(t *testing.T) {
 		count := new(atomic.Int64)
 		stager := controlStager{script: "#!/bin/sh\nprintf 'bundle via %s' \"$0\"\n", createsRoot: true, staged: count}
 		result, err := workerCommandStaging(t.Context(), layout, workerCommandTestSession, []string{"bundle"}, "session bundle", nil, stager)
-		return result, err, count.Load()
+		return result, count.Load(), err
 	}
 
 	for _, testCase := range []struct {
 		missingRoot bool
 		hel         string
 	}{{true, ""}, {false, "#!/bin/sh\nexit 127\n"}} {
-		result, err, staged := runCase(testCase.missingRoot, testCase.hel)
+		result, staged, err := runCase(testCase.missingRoot, testCase.hel)
 		if err != nil {
 			t.Fatal(err)
 		}

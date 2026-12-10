@@ -372,8 +372,17 @@ func TestInputReachesTheLoopAsCrosstermReportsIt(t *testing.T) {
 	if len(pasted) <= 64*1024 {
 		t.Fatalf("the paste is only %d bytes", len(pasted))
 	}
-	go terminal.typed("\x1b[200~" + pasted + "\x1b[201~")
+	// The paste is larger than the pipe, so it is typed while this goroutine
+	// reads; only the test goroutine may fail the test.
+	typedPaste := make(chan error, 1)
+	go func() {
+		_, err := terminal.pty.Master().WriteString("\x1b[200~" + pasted + "\x1b[201~")
+		typedPaste <- err
+	}()
 	paste, ok := nextEvent(t, events).msg.(tea.PasteMsg)
+	if err := <-typedPaste; err != nil {
+		t.Fatalf("type the paste: %v", err)
+	}
 	if !ok || paste.Content != pasted {
 		t.Fatalf("paste of %d bytes arrived as %#v", len(pasted), ok)
 	}

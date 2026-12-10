@@ -17,12 +17,13 @@ import (
 func TestFramesLargerThanAPipeBufferAreReadWholeAndBounded(t *testing.T) {
 	const frame = 200 * 1024
 	pipeReader, pipeWriter := io.Pipe()
+	// The reader stops at the oversized frame, so the last write may fail.
 	go func() {
 		for _, b := range []byte("ab") {
-			pipeWriter.Write(bytes.Repeat([]byte{b}, frame))
-			pipeWriter.Write([]byte("\n"))
+			_, _ = pipeWriter.Write(bytes.Repeat([]byte{b}, frame))
+			_, _ = pipeWriter.Write([]byte("\n"))
 		}
-		pipeWriter.Write(bytes.Repeat([]byte{'c'}, frame+1))
+		_, _ = pipeWriter.Write(bytes.Repeat([]byte{'c'}, frame+1))
 	}()
 	defer pipeReader.Close()
 	reader := bufio.NewReaderSize(pipeReader, 64*1024)

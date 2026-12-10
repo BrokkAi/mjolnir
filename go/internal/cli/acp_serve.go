@@ -173,7 +173,7 @@ func acpServeOn(ctx context.Context, adapter *acpAdapter, in io.ReadCloser, out 
 		slog.Info("stopping on a signal", "signal", signal)
 		stopServing()
 		consumerGone()
-		<-served
+		<-served //nolint:errcheck // Serve only reports the stop above
 	}
 	// The consumer is gone, so nothing it started can be watched or steered
 	// any more: stop the turns it can no longer see. What happens to the

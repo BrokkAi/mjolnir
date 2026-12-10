@@ -27,7 +27,7 @@ func newOracleTestExports() *oracleTestExports {
 	primary := apiParentRecord("parent-1", "parent")
 	low := "low"
 	primary.OracleChoice = &core.SubagentChoice{Model: "luna", Effort: &low}
-	base.records = map[string]core.SessionRecord{"parent-1": primary}
+	base.records = map[string]core.SessionRecord{"parent-1": primary, "child-1": base.records["child-1"]}
 	return &oracleTestExports{parkingTestExports: base}
 }
 func (e *oracleTestExports) SpawnSubagent(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error) {

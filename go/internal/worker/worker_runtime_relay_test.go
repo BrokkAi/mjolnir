@@ -65,7 +65,7 @@ const runtimeRelayTestsSessionID = "018f9dd2-a3b4-7c8d-9000-123456789abc"
 // (Rust's DurableRelay::open(..).unwrap()).
 func runtimeRelayOpen(t *testing.T, root, relayVersion string) *DurableRelay {
 	t.Helper()
-	relay, err := DurableRelayOpen(root, runtimeRelayTestsSessionID, relayVersion)
+	relay, err := openRelay(t, root, runtimeRelayTestsSessionID, relayVersion)
 	if err != nil {
 		t.Fatalf("open relay in %s: %v", root, err)
 	}
@@ -5141,7 +5141,6 @@ func TestClientDisconnectDuringMemoryIoReleasesCheckpointAndRunsQueuedPrompt(t *
 				default:
 				}
 				releaseIO <- nil
-				releasePending = false
 				result := runtimeRelayJoin(t, blockedIO, "the queued project-memory operation")
 				if !result.admitted || result.outcome.joinErr != nil || result.outcome.err != nil {
 					t.Fatalf("%s: queued operation = %#v", mode, result)
@@ -5154,7 +5153,6 @@ func TestClientDisconnectDuringMemoryIoReleasesCheckpointAndRunsQueuedPrompt(t *
 					runtimeRelayWriteFile(t, filepath.Join(temp, "replica/MEMORY.md"), []byte{0xff})
 				}
 				releaseIO <- nil
-				releasePending = false
 			}
 			permitCtx, cancelPermit := context.WithTimeout(context.Background(), ioTimeout)
 			permitErr := endpoint.io.acquire(permitCtx, nil)
@@ -5369,9 +5367,9 @@ func TestRelayV1ClientDisconnectDoesNotOwnCommandExecution(t *testing.T) {
 		},
 	})
 	client.Close()
-	// The response write may win or lose the close race; command
-	// execution must not depend on it.
-	runtimeRelayJoin(t, serverTask, "serve the relay connection")
+	// The response write may win or lose the close race, so the server's
+	// result is not checked; command execution must not depend on it.
+	_ = runtimeRelayJoin(t, serverTask, "serve the relay connection")
 
 	assertPrompt(t, runtimeRelayCommandWithin(t, commands, time.Second), "prompt-1", "continues offline")
 	runtimeRelayEmit(t, events, core.RuntimeEventCommandRejected{
@@ -6162,12 +6160,16 @@ func TestAcpSupervisorHoldsTheManagedNodeLeaseForTheProcessTree(t *testing.T) {
 	stopped, joinErr := task.Join(stopCtx)
 	if joinErr != nil {
 		unrelatedInput.Close()
-		unrelated.Wait()
+		if err := unrelated.Wait(); err != nil {
+			t.Errorf("the unrelated child failed: %v", err)
+		}
 		t.Fatalf("supervisor did not stop after its input closed: %v", joinErr)
 	}
 	if stopped != nil {
 		unrelatedInput.Close()
-		unrelated.Wait()
+		if err := unrelated.Wait(); err != nil {
+			t.Errorf("the unrelated child failed: %v", err)
+		}
 		t.Fatal(stopped)
 	}
 
@@ -7933,7 +7935,7 @@ func TestCheckpointOnlyDaemonPreservesWorkAndSealsWithoutAHarness(t *testing.T) 
 	deadline := time.Now().Add(5 * time.Second)
 	for reopened == nil {
 		var err error
-		reopened, err = DurableRelayOpenForCheckpoint(root, runtimeRelayTestsSessionID, "1.0.0")
+		reopened, err = openRelayForCheckpoint(t, root, runtimeRelayTestsSessionID, "1.0.0")
 		if err == nil {
 			break
 		}
@@ -7962,7 +7964,7 @@ func runtimeRelayIsOk(body core.RelayResponseBody) bool {
 
 func runtimeRelayOpenForCheckpoint(t *testing.T, root string) *DurableRelay {
 	t.Helper()
-	relay, err := DurableRelayOpenForCheckpoint(root, runtimeRelayTestsSessionID, "1.0.0")
+	relay, err := openRelayForCheckpoint(t, root, runtimeRelayTestsSessionID, "1.0.0")
 	runtimeRelayMust(t, err)
 	return relay
 }
@@ -8493,9 +8495,8 @@ func TestTheControlSocketAnswersWhileTheHarnessIsPrepared(t *testing.T) {
 
 	var recorded []string
 	var status core.RelayOperationalState
-	served := false
 	deadline := time.Now().Add(30 * time.Second)
-	for !served {
+	for {
 		if !time.Now().Before(deadline) {
 			t.Fatal("the worker neither served nor stopped")
 		}
@@ -8504,7 +8505,6 @@ func TestTheControlSocketAnswersWhileTheHarnessIsPrepared(t *testing.T) {
 		if preparing {
 			if state, err := workerStatus(ctx, root); err == nil {
 				status = state
-				served = true
 				break
 			}
 		}
@@ -8932,12 +8932,12 @@ func captureObserver(relay *RelayCell, directory string, git string) WorkObserve
 	return RelayWriteValue(relay, func(locked *DurableRelay) WorkObserver {
 
 		return WorkObserver{
-			SessionID:      runtimeRelayTestsSessionID,
-			WorkerPID:      uint32(os.Getpid()),
-			Directory:      directory,
-			Git:            git,
-			HarnessReadyMs: locked.HarnessReadyClock(),
-			Children:       &ObserverChildren{},
+			SessionID:     runtimeRelayTestsSessionID,
+			WorkerPID:     uint32(os.Getpid()),
+			Directory:     directory,
+			Git:           git,
+			HarnessLaunch: locked.HarnessLaunchClock(),
+			Children:      &ObserverChildren{},
 		}
 	})
 }
@@ -9458,7 +9458,7 @@ func TestAChangeWaitAnswersOnARelayChangeOrAtItsBound(t *testing.T) {
 }
 
 func TestAntigravityConnectedWithHookPublishesSteeringAndEnablesAutomaticSteering(t *testing.T) {
-	durable, err := DurableRelayOpen(t.TempDir(), runtimeRelayTestsSessionID, "1.0.0")
+	durable, err := openRelay(t, t.TempDir(), runtimeRelayTestsSessionID, "1.0.0")
 	runtimeRelayMust(t, err)
 	relay := newTestRelayCell(t, durable)
 	relay.Write(func(guard *DurableRelay) {
@@ -9805,7 +9805,7 @@ func TestFileAttachmentProtocol90TransfersBinaryAndDispatchesFileOnlyPrompt(t *t
 // for the fixture session on Codex.
 func runtimeRelayOpenParkedMove(t *testing.T, root string, parked *core.ParkedMoveLaunch) *DurableRelay {
 	t.Helper()
-	relay, err := DurableRelayOpenForHarnessWithParkedMove(root, runtimeRelayTestsSessionID, "1.0.0", core.HarnessKindCodex, nil, parked)
+	relay, err := openRelayForHarnessWithParkedMove(t, root, runtimeRelayTestsSessionID, "1.0.0", core.HarnessKindCodex, nil, parked)
 	runtimeRelayMust(t, err)
 	t.Cleanup(relay.Shutdown)
 	return relay
@@ -10515,7 +10515,7 @@ func TestQuotaFailedWakeReplaysActualInputOnceAcrossRetriesAndRestart(t *testing
 	}
 
 	// Claude's hook acknowledges the same ownership transfer.
-	relay, err = DurableRelayOpenForHarness(t.TempDir(), runtimeRelayTestsSessionID, "1.0.0", core.HarnessKindClaude, nil)
+	relay, err = openRelayForHarness(t, t.TempDir(), runtimeRelayTestsSessionID, "1.0.0", core.HarnessKindClaude, nil)
 	runtimeRelayMust(t, err)
 	setVerdictHarness(t, relay, core.HarnessKindClaude)
 	relay.SetSteeringDeliveryMode(core.HarnessKindClaude, true)

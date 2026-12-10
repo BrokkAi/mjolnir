@@ -109,9 +109,25 @@ func defaultTempDirectory() string {
 // holds its installation lease. Release is Rust's Drop of the leases.
 type PreparedHarnessLaunch struct {
 	Spec        AcpSupervisorSpec
+	harness     core.HarnessKind
 	environment map[string]string
 	managed     *harnessinstall.ManagedHarness
 	managedNode *harnessinstall.ManagedNodeRuntime
+}
+
+// harnessLaunch is the directory this launch's harness executables were
+// installed under and the harness's declared lazy-helper basenames, or
+// the zero value for a launch Mjolnir did not manage (the harness's own
+// install, whose root nobody names). ReadyMs is stamped by the relay
+// when the session is configured.
+func (l *PreparedHarnessLaunch) harnessLaunch() harnessLaunchRecord {
+	if l == nil || l.managed == nil {
+		return harnessLaunchRecord{}
+	}
+	return harnessLaunchRecord{
+		Root:    l.managed.InstallRoot(),
+		Helpers: l.harness.LazyHelperExecutables(),
+	}
 }
 
 // Release drops the installation leases this preparation holds.
@@ -185,7 +201,7 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 			return nil, err
 		}
 	}
-	launch := &PreparedHarnessLaunch{}
+	launch := &PreparedHarnessLaunch{harness: harness}
 	// The image's harnesses bring their own Node.js; only a source that may
 	// install prepares Mjolnir's.
 	if policy.MayInstall() {

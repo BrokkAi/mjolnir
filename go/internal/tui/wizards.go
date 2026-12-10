@@ -296,14 +296,6 @@ func newWizardProfileItems(dashboard *DashboardState, expanded map[core.QuotaPro
 	return items
 }
 
-// wizardBoolIndex is Rust's `usize::from(bool)`.
-func wizardBoolIndex(value bool) int {
-	if value {
-		return 1
-	}
-	return 0
-}
-
 func (w *NewWizard) toggleProvider(provider core.QuotaProvider) {
 	if _, expanded := w.expandedProviders[provider]; expanded {
 		delete(w.expandedProviders, provider)

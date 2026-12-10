@@ -118,9 +118,7 @@ func codexNewest(home, prefix string) (string, bool) {
 
 // codexParseU32 is `str::parse::<u32>`: an optional `+` and decimal digits.
 func codexParseU32(text string) (uint32, bool) {
-	if strings.HasPrefix(text, "+") {
-		text = text[1:]
-	}
+	text = strings.TrimPrefix(text, "+")
 	if text == "" || strings.HasPrefix(text, "+") || strings.HasPrefix(text, "-") {
 		return 0, false
 	}
@@ -601,6 +599,9 @@ func codexReadItem(item any, ts *time.Time, messages []Message, touched *[]strin
 		name, ok := jsStr(jsIndex(item, "tool"))
 		if !ok {
 			name = "?"
+		}
+		if server, ok := jsStr(jsIndex(item, "server")); ok {
+			name = mjolnirQualifiedToolName(server, name)
 		}
 		var args any = jsonvalue.Object{}
 		if value, ok := jsGet(item, "arguments"); ok {

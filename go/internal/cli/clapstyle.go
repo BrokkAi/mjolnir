@@ -428,7 +428,6 @@ func withLong(long string) argOption      { return func(a *clapArg) { a.long = l
 func multiple() argOption                 { return func(a *clapArg) { a.multiple = true } }
 func withValueName(name string) argOption { return func(a *clapArg) { a.valueName = name } }
 func withEnv(name string) argOption       { return func(a *clapArg) { a.env = name } }
-func withID(id string) argOption          { return func(a *clapArg) { a.id = id } }
 func required() argOption                 { return func(a *clapArg) { a.required = true } }
 func hidden() argOption                   { return func(a *clapArg) { a.hidden = true } }
 func global() argOption                   { return func(a *clapArg) { a.global = true } }
@@ -838,7 +837,8 @@ func writeHelp(out io.Writer, cmd *cobra.Command, useLong bool) {
 	sections = append(sections, section.String())
 
 	b.WriteString("\n\n" + strings.Join(sections, "\n\n"))
-	io.WriteString(out, strings.TrimRight(b.String(), " \t\n")+"\n")
+	// Help has no caller to report a failed write to.
+	_, _ = io.WriteString(out, strings.TrimRight(b.String(), " \t\n")+"\n")
 }
 
 // reportError prints err the way the Rust mj does and returns the exit code.

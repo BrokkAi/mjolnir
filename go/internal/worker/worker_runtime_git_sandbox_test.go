@@ -1181,7 +1181,11 @@ func TestAReadOnlyGitDirectoryDoesNotFailStaging(t *testing.T) {
 	if err := os.Chmod(gitDir, 0o555); err != nil {
 		t.Fatal(err)
 	}
-	defer os.Chmod(gitDir, 0o755)
+	defer func() {
+		if err := os.Chmod(gitDir, 0o755); err != nil {
+			t.Error(err)
+		}
+	}()
 	sandbox := gitSandboxTestSandbox([]string{repositories.clone}, nil)
 	if _, err := configureCodexPermissions(map[string]any{}, "config.toml", core.ExecutionPolicyConfiguredApprovals, sandbox); err != nil {
 		t.Fatal(err)

@@ -44,10 +44,12 @@ func TestNewChoosesTheWorkspaceTheCurrentFolderIsBoundTo(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Without --profile the command refuses and names what it lacks, so no
-	// session is started.
+	// session is started. The target is a local one every host offers:
+	// a Windows host has no localhost target (core.HostRunsWorkers), and the
+	// folder names a workspace only for a target on this machine.
 	refusal := func() string {
 		t.Helper()
-		command := upgradeCommand(t, storage, "new", "--target", "localhost", "--project-directory", project)
+		command := upgradeCommand(t, storage, "new", "--target", "docker", "--project-directory", project)
 		agentIsolationUnder(t, storage.path()).apply(command)
 		output := runCaptured(t, command)
 		if output.Status.Success() {

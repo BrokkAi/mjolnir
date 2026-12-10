@@ -106,7 +106,19 @@ func TestDecisionRoutesDurableResponses(t *testing.T) {
 		conflict := strings.Replace(body, `"option_id":"a"`, `"option_id":"a","note":"different"`, 1)
 		send(conflict, 409, "conflict")
 	}
-	_, err := store.ProposeDecision(store.ProposeDecisionInput{SessionID: "lead", RequestID: "suspended", Proposal: proposal})
+	checkin, err := store.UpsertReviewCheckinCard("lead", "review", "/repo", 3, "findings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := request(app, http.MethodPost, "/api/v1/sessions/lead/decisions/"+checkin.DecisionID+"/respond", jsonAPIHeaders, `{"kind":"dismiss"}`)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("dismiss check-in: %d %s", response.Code, response.Body.String())
+	}
+	checkin, err = store.LoadDecisionCard("lead", checkin.DecisionID)
+	if err != nil || checkin.Status != core.DecisionCardStatusOpen {
+		t.Fatalf("check-in closed: %#v %v", checkin, err)
+	}
+	_, err = store.ProposeDecision(store.ProposeDecisionInput{SessionID: "lead", RequestID: "suspended", Proposal: proposal})
 	if err != nil {
 		t.Fatal(err)
 	}

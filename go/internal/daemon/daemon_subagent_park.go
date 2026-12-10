@@ -300,7 +300,7 @@ func (r *RuntimeState) UnparkSubagent(ctx context.Context, childSessionID string
 	// lifecycle operation; waiting for it keeps a `send_message` that raced
 	// the park from failing.
 	r.waitForSubagentPark(ctx, childSessionID)
-	if _, life, found := r.ChildParkSnapshot(childSessionID); found && life == core.ChildLifeParked {
+	if _, life, _, found := r.ChildParkSnapshot(childSessionID); found && life == core.ChildLifeParked {
 		if _, err := r.runLifecycle(ctx, childSessionID, lifecycleKindUnpark,
 			// A close cancels preparation or readiness observation, then
 			// settles the child through its ordinary lifecycle.
@@ -322,16 +322,18 @@ func (r *RuntimeState) UnparkSubagent(ctx context.Context, childSessionID string
 	return nil
 }
 
-// ChildParkSnapshot is the child's record and its `ChildLife`, read together
-// under the runtime owner lock with the registered close intent, which can
-// precede the durable close: the one place a child is classified as parked or
-// parking, so a caller never pairs a record with a registry read from a
-// different moment.
-func (r *RuntimeState) ChildParkSnapshot(child string) (core.SessionRecord, core.ChildLife, bool) {
+// ChildParkSnapshot is the child's record, its `ChildLife`, and whether
+// a close is requested, read together under the runtime owner lock: the
+// registered close intent can precede the durable close, and it is the
+// same fact CloseIsRequested reads (inProgressCloseKind presence), so a
+// caller never pairs a record with a registry read from a different
+// moment.
+func (r *RuntimeState) ChildParkSnapshot(child string) (core.SessionRecord, core.ChildLife, bool, bool) {
 	type snapshot struct {
-		record core.SessionRecord
-		life   core.ChildLife
-		found  bool
+		record         core.SessionRecord
+		life           core.ChildLife
+		closeRequested bool
+		found          bool
 	}
 	found := withOwner(r, func(owner *runtimeStateOwner) snapshot {
 		record, ok := owner.controller().State.Sessions.Get(child)
@@ -340,9 +342,9 @@ func (r *RuntimeState) ChildParkSnapshot(child string) (core.SessionRecord, core
 		}
 		_, closing := owner.inProgressCloseKind(child)
 		record, life := childParkView(record, owner.subagentParkRunning(child), closing)
-		return snapshot{record: record, life: life, found: true}
+		return snapshot{record: record, life: life, closeRequested: closing, found: true}
 	})
-	return found.record, found.life, found.found
+	return found.record, found.life, found.closeRequested, found.found
 }
 
 // Wait for a park of this child that is still running, if there is one.

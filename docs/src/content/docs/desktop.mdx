@@ -64,11 +64,11 @@ old one.
 
 When it starts, the app looks for the `mj` command on this computer, starts
 the daemon if it is not running, and signs in. There is nothing to configure.
-It works with either implementation of `mj`. If there is no `mj`, it offers to
+If there is no `mj`, it offers to
 install it.
 
 It looks for `mj` on your `PATH` and in the directories the installers use
-(`~/.cargo/bin`, `~/.local/bin`, Homebrew, and
+(`~/.local/bin`, `~/.cargo/bin`, Homebrew, and
 `%LOCALAPPDATA%\Programs\Mjolnir\bin`). Set `MJ_BIN` to the full path of `mj`
 to use another one; `mj app` sets it for you. Start the app with
 `--instance <name>`, or run `mj --instance <name> app`, to use an isolated
@@ -144,9 +144,12 @@ palette.
 | `Ctrl`/`⌘` `B` | Show or hide the sidebar |
 | `Ctrl`/`⌘` `D` | Show or hide the side panel |
 | `Ctrl`/`⌘` `\` | Split view on or off |
+| `Ctrl`/`⌘` `,` | Settings |
+| `Ctrl`/`⌘` `/` | This list, in the app |
 | `Esc` | Close a screen and return to the conversation |
 
-The single-letter keys apply when the cursor is not in a text field.
+The single-letter keys apply when the cursor is not in a text field. The **?**
+button at the right of the title bar shows the same list.
 
 ## Notifications
 

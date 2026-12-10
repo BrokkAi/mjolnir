@@ -871,12 +871,16 @@ func reviewerHostStart(ctx context.Context, spec *LaunchSpec) (*ReviewerHost, er
 		_ = connection.Close()
 		if !reaped {
 			select {
-			case <-waited:
+			case err := <-waited:
+				// Kept for the unexpected-stop warning below.
+				if err != nil {
+					ended += "; then exited with " + err.Error()
+				}
 			case <-time.After(reviewerExitGrace):
 				if err := command.Process.Kill(); err != nil {
 					slog.Warn("could not kill the guardian reviewer bridge", "target", "mj_guardian", "error", err.Error())
 				}
-				<-waited
+				<-waited //nolint:errcheck // the kill above ends it, so its status says nothing more
 			}
 		}
 		tail := <-stderrTail

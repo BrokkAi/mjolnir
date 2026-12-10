@@ -19,7 +19,10 @@ package chat
 
 import (
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -402,12 +405,87 @@ func (l Layout) WithSpacing(spacing int) Layout {
 // constraints as ratatui's layout solver does (Layout::split; see
 // widgets_layout_solver.go). Like ratatui, it panics if the solver fails,
 // which well-formed constraints never make it do.
+//
+// A frame asks for the same splits as the frame before it, and solving one
+// is the costly part of drawing, so the answers are remembered as ratatui
+// remembers them. The caller owns the slice it gets.
 func (l Layout) Split(area uv.Rectangle) []uv.Rectangle {
+	key := l.splitKey(area)
+	if rects, ok := solvedLayouts.get(key); ok {
+		return slices.Clone(rects)
+	}
 	rects, err := solveLayout(l, area)
 	if err != nil {
 		panic(fmt.Sprintf("failed to split: %v", err))
 	}
+	solvedLayouts.put(key, slices.Clone(rects))
 	return rects
+}
+
+// splitKey is everything the solver's answer depends on.
+func (l Layout) splitKey(area uv.Rectangle) string {
+	key := make([]byte, 0, 48+8*len(l.Constraints))
+	for _, n := range [...]int{
+		area.Min.X, area.Min.Y, area.Max.X, area.Max.Y,
+		int(l.Direction), l.Margin.Horizontal, l.Margin.Vertical, int(l.Flex), l.Spacing,
+	} {
+		key = strconv.AppendInt(key, int64(n), 10)
+		key = append(key, ',')
+	}
+	for _, constraint := range l.Constraints {
+		var kind byte
+		var first, second int
+		switch c := constraint.(type) {
+		case ConstraintMin:
+			kind, first = 'm', int(c)
+		case ConstraintMax:
+			kind, first = 'M', int(c)
+		case ConstraintLength:
+			kind, first = 'l', int(c)
+		case ConstraintPercentage:
+			kind, first = 'p', int(c)
+		case ConstraintFill:
+			kind, first = 'f', int(c)
+		case ConstraintRatio:
+			kind, first, second = 'r', c.Num, c.Den
+		}
+		key = append(key, kind)
+		key = strconv.AppendInt(key, int64(first), 10)
+		key = append(key, '/')
+		key = strconv.AppendInt(key, int64(second), 10)
+	}
+	return string(key)
+}
+
+// solvedLayoutLimit is how many solved splits are kept: ratatui's
+// Layout::DEFAULT_CACHE_SIZE, which holds every split of a busy screen.
+const solvedLayoutLimit = 500
+
+// solvedLayoutCache is the solved splits, shared by every frame. Renders
+// run on one goroutine in the program and on many in its tests.
+type solvedLayoutCache struct {
+	mu     sync.Mutex
+	solved map[string][]uv.Rectangle
+}
+
+var solvedLayouts solvedLayoutCache
+
+func (c *solvedLayoutCache) get(key string) ([]uv.Rectangle, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	rects, ok := c.solved[key]
+	return rects, ok
+}
+
+// put remembers a split. A full cache starts over: the splits a screen is
+// drawing come back on its next frame.
+func (c *solvedLayoutCache) put(key string, rects []uv.Rectangle) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.solved == nil || len(c.solved) >= solvedLayoutLimit {
+		c.solved = make(map[string][]uv.Rectangle, solvedLayoutLimit)
+	}
+	c.solved[key] = rects
 }
 
 // BufferSetStyle patches style onto every cell of area (Buffer::set_style).

@@ -26,16 +26,13 @@ async function setup(code = '111111') {
   return { daemon, mj, connections, call, saved: () => saved };
 }
 
-// The text both implementations print; captured from real builds of each at
-// 3.0.0. The app reads the viewer code from this line and nothing else.
-const STATUS_RUST =
-  'Mjolnir daemon 46254 (version 3.0.0+551f7959, committed 2026-12-09 10:47:40 UTC, built 2026-12-09 10:53:46 UTC) started 2026-12-09T11:11:37Z; 0 attached clients; web viewer http://127.0.0.1:38527/; viewer code 576052; local only because Tailscale HTTPS is unavailable: tailscale CLI not found in PATH or the macOS app bundle\nThis daemon runs this build.\n';
-const STATUS_GO =
+// What `mj daemon status` prints; captured from a real build at 3.0.0. The
+// app reads the viewer code from this line and nothing else.
+const STATUS =
   'Mjolnir daemon 30037 (version 3.0.0+551f7959, committed 2026-12-09 10:47:40 UTC, built 2026-12-09 10:52:07 UTC) started 2026-12-09T10:52:43Z; 0 attached clients; web viewer http://127.0.0.1:38739/; viewer code 756652; local only because Tailscale HTTPS is unavailable: tailscale CLI not found in PATH or the macOS app bundle\n';
 
-test('reads the viewer code from the status line of the Rust and the Go daemon', () => {
-  assert.equal(parseViewerCode(STATUS_RUST), '576052');
-  assert.equal(parseViewerCode(STATUS_GO), '756652');
+test('reads the viewer code from the daemon status line', () => {
+  assert.equal(parseViewerCode(STATUS), '756652');
   assert.equal(parseApiInfo('{\n  "base_url": "http://127.0.0.1:42335/api/v1"\n}\n'), 'http://127.0.0.1:42335');
 });
 

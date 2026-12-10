@@ -1661,7 +1661,7 @@ func TestAcceptedMutationRetryRemainsAttachedAfterAdmissionCloses(t *testing.T) 
 
 func TestAdmissionStampsWorkerTurnAndReplayCannotRetargetIt(t *testing.T) {
 	root := t.TempDir()
-	durable, err := DurableRelayOpen(root, "session-123", "test")
+	durable, err := openRelay(t, root, "session-123", "test")
 	subagentsMust(t, err)
 	relay := NewRelayCell(durable)
 	func() {
@@ -1707,7 +1707,7 @@ func TestAdmissionStampsWorkerTurnAndReplayCannotRetargetIt(t *testing.T) {
 func TestHandbackAdmissionOwnsTheHarnessTurnInEitherOrder(t *testing.T) {
 	for _, opened := range []bool{false, true} {
 		root := t.TempDir()
-		durable, err := DurableRelayOpen(root, "session-123", "test")
+		durable, err := openRelay(t, root, "session-123", "test")
 		subagentsMust(t, err)
 		relay := NewRelayCell(durable)
 		func() {
@@ -2200,7 +2200,7 @@ func subagentsSpawnRequest(id string) core.SubagentToolRequest {
 
 func subagentsTestRelay(t *testing.T, directory string) *RelayCell {
 	t.Helper()
-	relay, err := DurableRelayOpen(directory, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "test")
+	relay, err := openRelay(t, directory, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "test")
 	subagentsMust(t, err)
 	return NewRelayCell(relay)
 }

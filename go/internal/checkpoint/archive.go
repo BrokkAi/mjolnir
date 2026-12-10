@@ -750,7 +750,7 @@ func ReadCheckpointManifestAndRepositoryBundles(path string) (core.ArchiveManife
 	if err != nil {
 		return core.ArchiveManifest{}, nil, err
 	}
-	defer archive.close()
+	defer func() { _ = archive.close() }()
 	manifest, err := readCheckpointManifestFrom(archive)
 	if err != nil {
 		return core.ArchiveManifest{}, nil, err
@@ -789,7 +789,7 @@ func ReadCheckpointManifest(path string) (core.ArchiveManifest, error) {
 	if err != nil {
 		return core.ArchiveManifest{}, err
 	}
-	defer archive.close()
+	defer func() { _ = archive.close() }()
 	return readCheckpointManifestFrom(archive)
 }
 
@@ -841,7 +841,7 @@ func ReadVerifiedCheckpointPayload(path string, descriptor *core.PayloadDescript
 	if err != nil {
 		return nil, err
 	}
-	defer archive.close()
+	defer func() { _ = archive.close() }()
 	payload, err := readCheckpointPayload(archive, descriptor)
 	if err != nil {
 		return nil, err
@@ -1351,8 +1351,6 @@ type stagedPayload struct {
 	file *string
 }
 
-func inlineStagedPayload(bytes []byte) stagedPayload { return stagedPayload{inline: bytes} }
-
 func fileStagedPayload(path string) stagedPayload { return stagedPayload{file: &path} }
 
 // repositoryPayloadSource is Rust's RepositoryPayload::source: the bytes of
@@ -1569,6 +1567,7 @@ const zipDefaultDate uint16 = 1<<5 | 1
 // archiveFileHeader is the header of a ZIP entry the archive writes: the
 // given method and Unix mode, and the zip crate's default timestamp.
 func archiveFileHeader(name string, method uint16, mode fs.FileMode) *zip.FileHeader {
+	//nolint:staticcheck // SA1019: Modified would also write an extended-timestamp field
 	header := &zip.FileHeader{Name: name, Method: method, ModifiedDate: zipDefaultDate}
 	header.SetMode(mode)
 	return header
@@ -1963,6 +1962,8 @@ func (a *archiveZip) byName(name string) (*zip.File, error) {
 	return a.files[index], nil
 }
 
+// close closes the archive. The file is only read, so a failed close loses
+// nothing; deferred cleanup discards its error.
 func (a *archiveZip) close() error {
 	return a.file.file.Close()
 }
@@ -2041,7 +2042,7 @@ func readVerifiedZipCancellable(path string, retention payloadRetention, cancell
 	if err != nil {
 		return verifiedZipContents{}, err
 	}
-	defer archive.close()
+	defer func() { _ = archive.close() }()
 	entries := make([]zipEntryMeta, 0, len(archive.files))
 	actualPaths := map[string]struct{}{}
 	manifestCount := 0
@@ -3316,7 +3317,6 @@ func archivePathComponents(path string) []archivePathComponent {
 	}
 	if rest != "" && isSeparator(rest[0]) {
 		components = append(components, archivePathComponent{archiveComponentRootDir, string(filepath.Separator)})
-		hasRoot = true
 		rest = rest[1:]
 	} else if !hasRoot && rest != "" && rest[0] == '.' && (len(rest) == 1 || isSeparator(rest[1])) {
 		// Only a leading "." of a path without a root is a component.

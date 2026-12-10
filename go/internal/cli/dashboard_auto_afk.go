@@ -150,16 +150,6 @@ func (r *autoAfkReporter) shutdown() {
 	}
 }
 
-// drop is Rust's Drop: abort a reporter shutdown did not take.
-func (r *autoAfkReporter) drop() {
-	if r.task != nil {
-		r.task = nil
-		if r.abort != nil {
-			r.abort()
-		}
-	}
-}
-
 // isOperatorInput is crossterm's Key, Mouse and Paste events: every key and
 // mouse message, presses and releases alike.
 func isOperatorInput(event tea.Msg) bool {

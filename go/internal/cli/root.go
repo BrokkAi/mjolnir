@@ -12,10 +12,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// Version is what `mj --version` reports after the program's name: the
-// release, which tracks the Rust workspace, and the build (`3.1.0 (go)`),
-// so a bug report says whether the Rust or the Go client was running.
-var Version = core.RunningVersion()
+// Version is what `mj --version` reports after the program's name.
+var Version = core.PackageVersion
 
 // cli is what `mj` parsed from its command line (Rust's clap Cli).
 type cli struct {
@@ -300,10 +298,6 @@ func (commandSetConfig) isCommand()        {}
 func (commandMcp) isCommand()              {}
 func (commandClose) isCommand()            {}
 func (commandCancelTurn) isCommand()       {}
-
-// errNotPorted marks a command whose Rust behaviour the Go build does not
-// have yet. It fails visibly instead of pretending to work.
-var errNotPorted = errors.New("this command is not yet ported to the Go build of mj")
 
 // leaf makes cmd run run once clap's checks pass.
 func leaf(cmd *cobra.Command, run func() error) { clapOf(cmd).run = run }

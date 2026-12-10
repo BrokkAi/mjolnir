@@ -523,7 +523,7 @@ func codexBoundedRequest(ctx context.Context, logger *slog.Logger, client **Code
 	}
 	discardFailedClient(ctx, logger, client, true)
 	// The stopped process closed the pipes the request was using.
-	<-done
+	<-done //nolint:errcheck // the error only reports that stop
 	return codexRequestOutcome{timedOut: true}
 }
 

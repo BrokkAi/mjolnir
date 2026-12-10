@@ -1269,11 +1269,11 @@ func SaveResumedSession(session *core.SessionRecord, containerSize *HostContaine
 
 // AcceptResumedSession commits explicit dialog choices together with the
 // first provisioning publication.
-func AcceptResumedSession(session *core.SessionRecord, containerSize *HostContainerSizeChoice, requests *SessionResumeOptions) error {
+func AcceptResumedSession(session *core.SessionRecord, requests *SessionResumeOptions) error {
 	sessionCopy := *session
 	requestsCopy := *requests
 	_, err := submitDatabaseWrite("accept resumed session", func(*Connection) (unitResult, error) {
-		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, containerSize, nil, &requestsCopy, nil, nil)
+		return unitResult{}, saveResumedSessionInEnvironmentTo(DatabasePath(), &sessionCopy, nil, nil, &requestsCopy, nil, nil)
 	})
 	return err
 }
@@ -3496,7 +3496,14 @@ func SaveStartupCleanupOutcome(session *core.SessionRecord, archive bool) error 
 			return unitResult{}, err
 		}
 		if sessionCopy.State == core.SessionStateProvisioning {
-			// A retried child start continues its create.
+			// A retried child start continues its create. This branch is
+			// reached only after cleanup stopped the attempt's worker, so
+			// retire its restart intent in the same transaction: a new
+			// launch under the same operation must not be refused as a
+			// duplicate of a boot that no longer exists.
+			if err := deleteWorkerRestartIntentWith(tx, sessionCopy.ID); err != nil {
+				return unitResult{}, err
+			}
 			if err := restoreCreateIntentForRetry(tx, &sessionCopy); err != nil {
 				return unitResult{}, err
 			}

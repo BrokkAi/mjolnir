@@ -152,11 +152,6 @@ func validateMirrorGitPreflight(sessionDir string, manifest *checkpoint.Manifest
 	return validateMirrorGitPreflightOf(sessionDir, manifest, worktree, destination, retainedOwner, ownerName, executor)
 }
 
-// Nested in `validate_mirror_git_preflight` in Rust.
-type validateMirrorGitPreflightMirrorCheckout struct {
-	checkoutSubdirectory *string
-}
-
 func validateMirrorRestoreLocation(session *core.SessionRecord, config *core.Config, targetID string, manifest *checkpoint.Manifest, executor core.CommandExecutor) error {
 	return validateMirrorRestoreLocationOf(session, config, targetID, manifest, executor)
 }

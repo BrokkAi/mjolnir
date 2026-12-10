@@ -145,7 +145,8 @@ python3 tests/e2e/implementation_switch.py \
 
 A release publishes:
 
-- one GitHub Release with fifteen assets, which also becomes the
+- one GitHub Release with fifteen assets and the desktop installers (see
+  "The desktop app"), which also becomes the
   latest-release update feed: the five archives above and their SHA-256
   sidecars; `daemon-image.txt`; and, for the two Linux archives, a
   byte-identical copy under the name `brokk-mjolnir-go-vX.Y.Z-linux-amd64.tar.gz`
@@ -210,11 +211,15 @@ attaches them to the GitHub release: a macOS `.dmg` and `.zip` for both
 architectures, a Windows installer, and a Linux AppImage and `.deb`, with the
 `latest*.yml` manifests the installed app reads to update itself.
 
-`release.yml` calls `desktop.yml` after the `release` job has published. No
-job depends on it, so a desktop failure never blocks or unpublishes a release;
-to try again, dispatch `desktop.yml` with the tag. The installer takes its
+`release.yml` calls `desktop.yml` beside the build jobs, and the `release` job
+attaches the installers while the release is still a draft: a published
+release is immutable and takes no more assets (v3.2.0 has no installers for
+that reason). A desktop packaging failure does not block a release; the
+release is then published without installers and cannot be given them
+afterwards, so the next release is the fix. Dispatching `desktop.yml` with a
+tag builds the installers as run artifacts only. The installer takes its
 version from the tag, so `desktop/package.json` is not edited for a release. A
-backfill or a nightly release does not build installers.
+backfill does not build installers.
 
 macOS builds are signed and notarized only when the repository has the secrets
 `DESKTOP_MAC_CERTIFICATE`, `DESKTOP_MAC_CERTIFICATE_PASSWORD`,

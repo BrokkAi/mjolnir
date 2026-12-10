@@ -143,6 +143,42 @@ func TestAQueuedOverrideWithOneReasonDecodesAsOnePair(t *testing.T) {
 	}
 }
 
+// An unfiltered list_agents is the historical unit form, byte for byte,
+// so a daemon that predates the filter fields still accepts it; queued
+// unit and null-params forms decode as unfiltered, and a params object
+// decodes strictly.
+func TestListAgentsKeepsTheUnitWireFormWhenUnfiltered(t *testing.T) {
+	if got := string(subagentTestEncode(t, SubagentToolActionListAgents{})); got != `{"action":"list_agents"}` {
+		t.Fatalf("unfiltered encoding = %s", got)
+	}
+	for _, form := range []string{
+		`{"action":"list_agents"}`,
+		`{"action":"list_agents","params":null}`,
+		`{"action":"list_agents","params":{}}`,
+	} {
+		if got := subagentTestDecodeAction(t, form); !reflect.DeepEqual(got, SubagentToolAction(SubagentToolActionListAgents{})) {
+			t.Fatalf("decode %s = %#v", form, got)
+		}
+	}
+	target, limit := "ec2-builder", 3
+	childID, spawnID := "child-1", "request-1"
+	filtered := SubagentToolActionListAgents{
+		State:          []string{"running", "stopped"},
+		Target:         &target,
+		IncludeStopped: true,
+		Limit:          &limit,
+		ChildSessionID: &childID,
+		SpawnRequestID: &spawnID,
+	}
+	encoded := string(subagentTestEncode(t, filtered))
+	if got := subagentTestDecodeAction(t, encoded); !reflect.DeepEqual(got, SubagentToolAction(filtered)) {
+		t.Fatalf("round trip %s = %#v", encoded, got)
+	}
+	if _, err := DecodeSubagentToolAction([]byte(`{"action":"list_agents","params":{"bogus":1}}`)); err == nil {
+		t.Fatal("an unknown params field decoded")
+	}
+}
+
 func TestOnlyChildMutationsHoldAnInPlaceMoveDrain(t *testing.T) {
 	mutations := []SubagentToolAction{
 		SubagentToolActionSpawn{

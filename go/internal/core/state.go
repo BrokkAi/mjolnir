@@ -1127,9 +1127,6 @@ func ValidateRelayEventFrontier(ordinal uint64, digest, name string) error {
 	return nil
 }
 
-// stateIsFalse is state.rs is_false (the serde skip predicate; Go uses omitempty).
-func stateIsFalse(value bool) bool { return !value }
-
 // AsStr is the persisted and wire spelling, matching the serde encoding.
 func (s SessionState) AsStr() string { return string(s) }
 
@@ -1772,6 +1769,12 @@ func PathEqual(a, b string) bool { return statePathEqual(a, b) }
 
 // statePathEqual is PathBuf equality, by components.
 func statePathEqual(a, b string) bool {
+	// Identical text has identical components. Callers such as the session
+	// manager's actor lookup compare a path with itself on every lookup, and
+	// splitting both sides allocated gigabytes a minute on a busy daemon.
+	if a == b {
+		return true
+	}
 	return slices.Equal(statePathComponents(a), statePathComponents(b))
 }
 
@@ -3184,18 +3187,62 @@ func ClampContainerSize(size HostContainerSize, limits *HostContainerSize) HostC
 	}
 }
 
-// ResolveDefaultContainerSize selects the remembered host size, the
-// target's configured size, or the baseline of 4 CPUs / 8 GiB, clamped to
-// the latest host totals when available.
-func ResolveDefaultContainerSize(templateDefault, remembered, limits *HostContainerSize) HostContainerSize {
+// ContainerSizeSource names the tier a default container size came from.
+type ContainerSizeSource string
+
+const (
+	ContainerSizeSourceBundle     ContainerSizeSource = "bundle"
+	ContainerSizeSourceTarget     ContainerSizeSource = "target"
+	ContainerSizeSourceRemembered ContainerSizeSource = "remembered"
+	ContainerSizeSourceBaseline   ContainerSizeSource = "baseline"
+)
+
+// ContainerSizeDefaults are the inputs to a session's default container
+// size. Each is nil when that tier has nothing to say.
+type ContainerSizeDefaults struct {
+	// Bundle is the session's `[bundles.<id>]` cpus/memory, read from live
+	// config (`Config.BundleContainerSize`).
+	Bundle *HostContainerSize
+	// Target is the destination `[targets.<id>]` cpus/memory.
+	Target *HostContainerSize
+	// Remembered is the host's saved size (`host_container_sizes`).
+	Remembered *HostContainerSize
+	// Limits are the host's latest totals; the winner is clamped to them.
+	Limits *HostContainerSize
+}
+
+// ResolvedContainerSize is a default container size and the tier it came
+// from.
+type ResolvedContainerSize struct {
+	Size   HostContainerSize
+	Source ContainerSizeSource
+}
+
+// ResolveDefaultContainerSize is the one owner of the default container
+// size's precedence. A size the user gives for this session (`--cpus`,
+// `--memory-gib`, the wizard's editor) is not a default and always wins;
+// below it:
+//
+//  1. the project bundle's configured size (`[bundles.<id>]`),
+//  2. the target's configured size (`[targets.<id>]`),
+//  3. the size remembered for the host (`host_container_sizes`),
+//  4. the baseline of 4 CPUs / 8 GiB,
+//
+// clamped to the host's latest totals when available. Configuration ranks
+// above the remembered row so a saved launch choice never silently
+// overrides a size written in config.toml.
+func ResolveDefaultContainerSize(defaults ContainerSizeDefaults) ResolvedContainerSize {
 	size := HostContainerSize{Cpus: BaselineContainerCpus, MemoryBytes: BaselineContainerMemoryBytes}
+	source := ContainerSizeSourceBaseline
 	switch {
-	case remembered != nil:
-		size = *remembered
-	case templateDefault != nil:
-		size = *templateDefault
+	case defaults.Bundle != nil:
+		size, source = *defaults.Bundle, ContainerSizeSourceBundle
+	case defaults.Target != nil:
+		size, source = *defaults.Target, ContainerSizeSourceTarget
+	case defaults.Remembered != nil:
+		size, source = *defaults.Remembered, ContainerSizeSourceRemembered
 	}
-	return ClampContainerSize(size, limits)
+	return ResolvedContainerSize{Size: ClampContainerSize(size, defaults.Limits), Source: source}
 }
 
 func defaultSessionWorkspaceID() string { return DefaultWorkspaceID }
@@ -3983,8 +4030,9 @@ type StateState struct {
 	// MountHistory is recently used source directories, keyed by local or
 	// SSH host name.
 	MountHistory SnapshotMap[string, []string] `json:"mount_history"`
-	// ContainerSizes is the most recently launched container size on each
-	// physical target host.
+	// ContainerSizes is the container size remembered for each physical
+	// target host: the size of the last new session created there with the
+	// "remember this size" choice. Resume and Move do not write it.
 	ContainerSizes SnapshotMap[string, HostContainerSize] `json:"container_sizes"`
 }
 
@@ -4819,7 +4867,7 @@ func (s *StateState) ValidateSetupUpdate(before, after *Config) error {
 			if _, hasDirectory := checkout.ProjectDirectory(); !hasDirectory {
 				if bundle, ok := before.Bundles[session.BundleID]; ok {
 					updated, hasUpdated := after.Bundles[session.BundleID]
-					bundleChanged = !hasUpdated || !reflect.DeepEqual(updated, bundle)
+					bundleChanged = !hasUpdated || !updated.SameRepositoryDefinition(bundle)
 				}
 			}
 		}

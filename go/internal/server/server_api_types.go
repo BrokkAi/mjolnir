@@ -732,6 +732,9 @@ type LaunchBundle struct {
 	ID                string             `json:"id"`
 	PrimaryRepository string             `json:"primary_repository"`
 	Repositories      []LaunchRepository `json:"repositories"`
+	// DefaultContainerSize is the bundle's configured default container
+	// size, when it sets one.
+	DefaultContainerSize *core.HostContainerSize `json:"default_container_size,omitempty" serde:"default"`
 }
 
 // LaunchRepository is one repository of a LaunchBundle. Rust:
@@ -1141,8 +1144,9 @@ type FinishedReviewQuery struct {
 
 // WikiSearchQuery is the query of the wiki search. Rust: deny_unknown_fields.
 type WikiSearchQuery struct {
-	Q     *string `json:"q" serde:"default"`
-	Limit *uint   `json:"limit" serde:"default"`
+	Q        *string `json:"q" serde:"default"`
+	Limit    *uint   `json:"limit" serde:"default"`
+	UserOnly *bool   `json:"user_only" serde:"default"`
 }
 
 // WikiBriefQuery is the query of the wiki brief. Rust: deny_unknown_fields.
@@ -1161,4 +1165,5 @@ type WikiHitsQuery struct {
 	Q               string `json:"q"`
 	ContextMessages *uint  `json:"context_messages" serde:"default"`
 	PerMessageChars *uint  `json:"per_message_chars" serde:"default"`
+	UserOnly        *bool  `json:"user_only" serde:"default"`
 }

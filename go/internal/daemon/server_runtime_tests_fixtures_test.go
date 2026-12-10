@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
@@ -125,31 +124,6 @@ func snapshotWithProjectSourcesS2(controllerArg *controller.Controller, sources 
 		},
 		1,
 	)
-}
-
-// fixtureRuntimeSessions is `fixture_runtime_sessions`: a runtime view for
-// every session that has operational or materialized state.
-func fixtureRuntimeSessions(operational map[string]core.SharedSnapshot[core.RelayOperationalState], materialized map[string]wiretypes.RuntimeMaterializedSession) core.SnapshotMap[string, wiretypes.RuntimeSessionView] {
-	views := core.NewSnapshotMap[string, wiretypes.RuntimeSessionView]()
-	build := func(id string) {
-		view := client.RuntimeSessionViewFromManaged(id, client.ManagedSessionView{})
-		if live, found := operational[id]; found {
-			view.Operational = &live
-		}
-		view.Connected = view.Operational != nil
-		if projected, found := materialized[id]; found {
-			snapshot := core.NewSharedSnapshot(projected)
-			view.Materialized = &snapshot
-		}
-		views.Insert(id, view)
-	}
-	for id := range operational {
-		build(id)
-	}
-	for id := range materialized {
-		build(id)
-	}
-	return views
 }
 
 // publishFixture is `publish_fixture`: the snapshot a publisher gives for a

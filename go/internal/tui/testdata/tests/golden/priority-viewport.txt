@@ -4,24 +4,24 @@
 ╰──────────────────────────────────────╯│┃ Which storage backend should the cache use?                                 │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ Both pass the load test; they differ in what they cost to run.              │
 │ Create   Open   Filter: _____________││┃ Recommendation: Postgres, because it is one fewer service to operate.       │
-│› ? Priority (5)                      ││┃                                                                             │
-│hel ──────────────────────────────────││┃ Load test                                                                   │
-│  ! Important update                ⋯ ││┃ Backend   p50   p99                                                         │
-│  Idle  podman [1]  codex-1           ││┃ ────────  ────  ─────                                                       │
-│  │ No messages yet                   ││┃ Postgres  2 ms  14 ms                                                       │
-│  │                                   ││┃ Redis     1 ms  10 ms                                                       │
-│                                      ││┃ 1M keys, 8 clients.                                                         │
-│  ? Newest question                 ⋯ ││┃                                                                             │
-│  Question  podman [2]  codex-1       ││┃ Notes                                                                       │
-│  │ No messages yet                   ││┃ Risk                                                                        │
-│  │                                   ││┃ Redis needs a **new** on-call runbook.                                      │
-│                                      ││┃                                                                             │
-│  ? Older question                  ⋯ ││┃   1  Use Postgres  recommended                                              │
-│  Question  podman [3]  codex-1       ││┃      No new service; p99 is 4 ms slower.                                    │
-│  │ No messages yet                   ││┃   2  Use Redis                                                              │
-│  │                                   ││┃      Faster, but adds a service to run.                                     │
-│                                      ││┃   3  Decide later                                                           │
-│                                      ││┃      Blocks the migration.                                                  │
+│› ? Priority                2 sessions││┃                                                                             │
+│  4m ago  Decider d2  1 open          ││┃ Load test                                                                   │
+│                                      ││┃ Backend   p50   p99                                                         │
+│hel ──────────────────────────────────││┃ ────────  ────  ─────                                                       │
+│  ! Important update                ⋯ ││┃ Postgres  2 ms  14 ms                                                       │
+│  Idle  podman [1]  codex-1           ││┃ Redis     1 ms  10 ms                                                       │
+│  │ No messages yet                   ││┃ 1M keys, 8 clients.                                                         │
+│  │                                   ││┃                                                                             │
+│                                      ││┃ Notes                                                                       │
+│  ? Newest question                 ⋯ ││┃ Risk                                                                        │
+│  Question  podman [2]  codex-1       ││┃ Redis needs a **new** on-call runbook.                                      │
+│  │ No messages yet                   ││┃                                                                             │
+│  │                                   ││┃   1  Use Postgres  recommended                                              │
+│                                      ││┃      No new service; p99 is 4 ms slower.                                    │
+│  ? Older question                  ⋯ ││┃   2  Use Redis                                                              │
+│  Question  podman [3]  codex-1       ││┃      Faster, but adds a service to run.                                     │
+│  │ No messages yet                   ││┃   3  Decide later                                                           │
+│  │                                   ││┃      Blocks the migration.                                                  │
 │                                      ││┃                                                                             │
 │                                      ││┃ Context                                                                     │
 │                                      ││┃ ▾ ?1 What does Redis cost per month?                                        │
@@ -29,7 +29,7 @@
 │                                      ││┃ Alt+1-9 choose option, Enter confirms · Alt+q 1-9 context                   │
 │                                      ││┃ Quick reply:                                                          Send  │
 │                                      ││┃  Go to Session   Dismiss                                                    │
-│                                      ││  ─────────────────────────────────────────────────────────────────────────── │
+│                                      ││                                                                              │
 │                                      │││  DECISION  default · Decider d1 · 5m ago                                    │
 │                                      │││ Which storage backend should the cache use?                                 │
 │                                      │││ Both pass the load test; they differ in what they cost to run.              │
@@ -65,24 +65,24 @@ Alt+g session · Ctrl+Enter send · Alt+n next · Alt+↑ scroll · Alt+a view �
 ╰──────────────────────────────────────╯││   2  Use Redis                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮││      Faster, but adds a service to run.                                     │
 │ Create   Open   Filter: _____________│││   3  Decide later                                                           │
-│› ? Priority (5)                      │││      Blocks the migration.                                                  │
-│hel ──────────────────────────────────│││                                                                             │
-│  ! Important update                ⋯ │││ Context                                                                     │
-│  Idle  podman [1]  codex-1           │││ ▾ ?1 What does Redis cost per month?                                        │
-│  │ No messages yet                   │││ ▾ ?2 Can we roll back?                                                      │
-│  │                                   │││                                                                             │
-│                                      │││ Quick reply:                                                          Send  │
-│  ? Newest question                 ⋯ │││  Go to Session   Dismiss                                                    │
-│  Question  podman [2]  codex-1       ││  ─────────────────────────────────────────────────────────────────────────── │
-│  │ No messages yet                   ││┃ ? Newest question · hel · age unknown                                       │
-│  │                                   ││┃ Which approach should we take?                                              │
-│                                      ││┃ The question stays here until you answer or clear it.                       │
-│  ? Older question                  ⋯ ││┃ Quick reply:                                                          Send  │
-│  Question  podman [3]  codex-1       ││┃  Go to Session   Clear & Next   Ignore Session                              ▼
-│  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────────────────╯
-│  │                                   │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│› ? Priority                2 sessions│││      Blocks the migration.                                                  │
+│  4m ago  Decider d2  1 open          │││                                                                             │
+│                                      │││ Context                                                                     │
+│hel ──────────────────────────────────│││ ▾ ?1 What does Redis cost per month?                                        │
+│  ! Important update                ⋯ │││ ▾ ?2 Can we roll back?                                                      │
+│  Idle  podman [1]  codex-1           │││                                                                             │
+│  │ No messages yet                   │││ Quick reply:                                                          Send  │
+│  │                                   │││  Go to Session   Dismiss                                                    │
+│                                      ││                                                                              │
+│  ? Newest question                 ⋯ ││┃ ? Newest question · hel · age unknown                                       │
+│  Question  podman [2]  codex-1       ││┃ Which approach should we take?                                              │
+│  │ No messages yet                   ││┃ The question stays here until you answer or clear it.                       │
+│  │                                   ││┃ Quick reply:                                                          Send  │
+│                                      ││┃  Go to Session   Clear & Next   Ignore Session                              ▼
+│  ? Older question                  ⋯ │╰──────────────────────────────────────────────────────────────────────────────╯
+│  Question  podman [3]  codex-1       │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│  │ No messages yet                   ││  Host / fleet  Targets  CPU  RAM                                             │
+│  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
 │                                      ││ + refreshing…                                                                │
@@ -96,24 +96,24 @@ Alt+g session · Ctrl+Enter send · Alt+n next · Alt+↑ scroll · Alt+a view �
 ╰──────────────────────────────────────╯│┃  DECISION  default · Decider d2 · 4m ago                                    │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ Which storage backend should the cache use?                                 │
 │ Create   Open   Filter: _____________││┃ Both pass the load test; they differ in what they cost to run.              │
-│› ? Priority (5)                      ││┃ Recommendation: Postgres, because it is one fewer service to operate.       │
-│hel ──────────────────────────────────││┃                                                                             │
-│  ! Important update                ⋯ ││┃ Load test                                                                   │
-│  Idle  podman [1]  codex-1           ││┃ Backend   p50   p99                                                         │
-│  │ No messages yet                   ││┃ ────────  ────  ─────                                                       │
-│  │                                   ││┃ Postgres  2 ms  14 ms                                                       │
-│                                      ││┃ Redis     1 ms  10 ms                                                       │
-│  ? Newest question                 ⋯ ││┃ 1M keys, 8 clients.                                                         │
-│  Question  podman [2]  codex-1       ││┃                                                                             │
-│  │ No messages yet                   ││┃ Notes                                                                       │
-│  │                                   ││┃ Risk                                                                        │
-│                                      ││┃ Redis needs a **new** on-call runbook.                                      │
-│  ? Older question                  ⋯ ││┃                                                                             │
-│  Question  podman [3]  codex-1       ││┃   1  Use Postgres  recommended                                              │
-│  │ No messages yet                   ││┃      No new service; p99 is 4 ms slower.                                    │
-│  │                                   ││┃   2  Use Redis                                                              │
-│                                      ││┃      Faster, but adds a service to run.                                     │
-│                                      ││┃   3  Decide later                                                           │
+│› ? Priority                2 sessions││┃ Recommendation: Postgres, because it is one fewer service to operate.       │
+│  4m ago  Decider d2  1 open          ││┃                                                                             │
+│                                      ││┃ Load test                                                                   │
+│hel ──────────────────────────────────││┃ Backend   p50   p99                                                         │
+│  ! Important update                ⋯ ││┃ ────────  ────  ─────                                                       │
+│  Idle  podman [1]  codex-1           ││┃ Postgres  2 ms  14 ms                                                       │
+│  │ No messages yet                   ││┃ Redis     1 ms  10 ms                                                       │
+│  │                                   ││┃ 1M keys, 8 clients.                                                         │
+│                                      ││┃                                                                             │
+│  ? Newest question                 ⋯ ││┃ Notes                                                                       │
+│  Question  podman [2]  codex-1       ││┃ Risk                                                                        │
+│  │ No messages yet                   ││┃ Redis needs a **new** on-call runbook.                                      │
+│  │                                   ││┃                                                                             │
+│                                      ││┃   1  Use Postgres  recommended                                              │
+│  ? Older question                  ⋯ ││┃      No new service; p99 is 4 ms slower.                                    │
+│  Question  podman [3]  codex-1       ││┃   2  Use Redis                                                              │
+│  │ No messages yet                   ││┃      Faster, but adds a service to run.                                     │
+│  │                                   ││┃   3  Decide later                                                           │
 │                                      ││┃      Blocks the migration.                                                  │
 │                                      ││┃                                                                             │
 │                                      ││┃ Context                                                                     │
@@ -122,8 +122,8 @@ Alt+g session · Ctrl+Enter send · Alt+n next · Alt+↑ scroll · Alt+a view �
 │                                      ││┃ Alt+1-9 choose option, Enter confirms · Alt+q 1-9 context                   │
 │                                      ││┃ Quick reply:                                                          Send  │
 │                                      ││┃  Go to Session   Dismiss   Skip                                             │
-│                                      ││  Decider d1 · hel (1)                                                        │
-│                                      │││  DECISION  default · Decider d1 · 5m ago                                    ▼
+│                                      ││                                                                              │
+│                                      ││  Decider d1 · hel (1)                                                        ▼
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││  Host / fleet  Targets  CPU  RAM                                             │
@@ -140,20 +140,20 @@ Alt+g session · Ctrl+Enter send · Alt+n next · Alt+s skip · Alt+↑ scroll �
 │ default ?2                         ≡ ││No decisions are waiting                                                      │
 ╰──────────────────────────────────────╯│Other updates need you; choose Activity (Alt+a) to see them.                  │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
-│ Create   Open   Filter: _____________││                                                                              │
-│› ? Priority (3)                      ││                                                                              │
-│hel ──────────────────────────────────││                                                                              │
-│  ! Important update                ⋯ ││                                                                              │
-│  Idle  podman [1]  codex-1           ││                                                                              │
-│  │ No messages yet                   ││                                                                              │
-│  │                                   │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  ? Newest question                 ⋯ ││  Host / fleet  Targets  CPU  RAM                                             │
-│  Question  podman [2]  codex-1       │╰──────────────────────────────────────────────────────────────────────────────╯
-│  │ No messages yet                   │╭ Profiles ▾ (not refreshed)──────────────────────────────────────── ▁   ▄   □ ╮
-│  │                                   ││ANTHROPIC                                                                     ▐
-│                                      ││ + refreshing…                                                                ▐
-│  ? Older question                  ⋯ ││OPENAI                                                                        │
+│ Create   Open   Filter: _____________▐│                                                                              │
+│› ? Priority                3 sessions▐│                                                                              │
+│  <age>       Newest question         ▐│                                                                              │
+│                                      ▐│                                                                              │
+│hel ──────────────────────────────────▐│                                                                              │
+│  ! Important update                ⋯ ▐│                                                                              │
+│  Idle  podman [1]  codex-1           ▐╰──────────────────────────────────────────────────────────────────────────────╯
+│  │ No messages yet                   ▐╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│  │                                   ▐│  Host / fleet  Targets  CPU  RAM                                             │
+│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
+│  ? Newest question                 ⋯ │╭ Profiles ▾ (not refreshed)──────────────────────────────────────── ▁   ▄   □ ╮
+│  Question  podman [2]  codex-1       ││ANTHROPIC                                                                     ▐
+│  │ No messages yet                   ││ + refreshing…                                                                ▐
+│  │                                   ││OPENAI                                                                        │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?2) · b panes · q detach · u web · : / ? palette
 === a review check-in has no Dismiss (120x40) ===
@@ -162,29 +162,29 @@ Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?2) · b panes · q
 ╰──────────────────────────────────────╯│┃ Round 3 is not converging                                                   │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ Both pass the load test; they differ in what they cost to run.              │
 │ Create   Open   Filter: _____________││┃ Recommendation: Postgres, because it is one fewer service to operate.       │
-│› ? Priority (4)                      ││┃                                                                             │
-│hel ──────────────────────────────────││┃   1  Continue                                                               │
-│  ! Important update                ⋯ ││┃      Continue fixing findings on the current approach.                      │
-│  Idle  podman [1]  codex-1           ││┃   2  Redesign                                                               │
-│  │ No messages yet                   ││┃      Pause and simplify or redesign the approach.                           │
-│  │                                   ││┃   3  Push a clean subset                                                    │
-│                                      ││┃      Push a clean subset first while tricky pieces iterate.                 │
-│  ? Newest question                 ⋯ ││┃ Alt+1-9 choose option, Enter confirms                                       │
-│  Question  podman [2]  codex-1       ││┃ Quick reply:                                                          Send  │
-│  │ No messages yet                   ││┃  Go to Session                                                              │
-│  │                                   ││  ─────────────────────────────────────────────────────────────────────────── │
-│                                      │││ ? Newest question · hel · age unknown                                       │
-│  ? Older question                  ⋯ │││ Which approach should we take?                                              │
-│  Question  podman [3]  codex-1       │││ The question stays here until you answer or clear it.                       │
-│  │ No messages yet                   │││ Quick reply:                                                          Send  │
-│  │                                   │││  Go to Session   Clear & Next   Ignore Session                              │
-│                                      ││  ─────────────────────────────────────────────────────────────────────────── │
-│                                      │││ ? Older question · hel · age unknown                                        │
+│› ? Priority                 1 session││┃                                                                             │
+│  3m ago  Decider d1  1 open          ││┃   1  Continue                                                               │
+│                                      ││┃      Continue fixing findings on the current approach.                      │
+│hel ──────────────────────────────────││┃   2  Redesign                                                               │
+│  ! Important update                ⋯ ││┃      Pause and simplify or redesign the approach.                           │
+│  Idle  podman [1]  codex-1           ││┃   3  Push a clean subset                                                    │
+│  │ No messages yet                   ││┃      Push a clean subset first while tricky pieces iterate.                 │
+│  │                                   ││┃ Alt+1-9 choose option, Enter confirms                                       │
+│                                      ││┃ Quick reply:                                                          Send  │
+│  ? Newest question                 ⋯ ││┃  Go to Session                                                              │
+│  Question  podman [2]  codex-1       ││                                                                              │
+│  │ No messages yet                   │││ ? Newest question · hel · age unknown                                       │
+│  │                                   │││ Which approach should we take?                                              │
+│                                      │││ The question stays here until you answer or clear it.                       │
+│  ? Older question                  ⋯ │││ Quick reply:                                                          Send  │
+│  Question  podman [3]  codex-1       │││  Go to Session   Clear & Next   Ignore Session                              │
+│  │ No messages yet                   ││                                                                              │
+│  │                                   │││ ? Older question · hel · age unknown                                        │
 │                                      │││ Which approach should we take?                                              │
 │                                      │││ The question stays here until you answer or clear it.                       │
 │                                      │││ Quick reply:                                                          Send  │
 │                                      │││  Go to Session   Clear & Next   Ignore Session                              │
-│                                      ││  ─────────────────────────────────────────────────────────────────────────── │
+│                                      ││                                                                              │
 │                                      │││ ! Important update · hel · age unknown                                      ▼
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
@@ -203,23 +203,23 @@ Alt+g session · Ctrl+Enter send · Alt+↑ scroll · Alt+a view · Enter send/s
 ╰──────────────────────────────────────╯│                               ✦  M J O L N I R                               │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                  Select a session to open its conversation.                  │
-│? Priority (4)                        ││                                                                              │
+│? Priority                   1 session││                                                                              │
+│  3m ago  Decider d1  1 open          ││                                                                              │
+│                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
-│  ! Important update                ⋯ ││                                                                              │
-│  Idle  podman [1]  codex-1           ││                                                                              │
-│  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────────────────╯
-│  │                                   │╭ No conversation open ────────────────────────────────────────────────────────╮
-│                                      ││No conversation open.                                                         │
-│  ? Newest question                 ⋯ ││Press Tab for Sessions, then Enter on the one to open.                        │
-│  Question  podman [2]  codex-1       │╰──────────────────────────────────────────────────────────────────────────────╯
-│  │ No messages yet                   │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  │                                   ││  Host / fleet  Targets  CPU  RAM                                             │
+│  ! Important update                ⋯ │╰──────────────────────────────────────────────────────────────────────────────╯
+│  Idle  podman [1]  codex-1           │╭ No conversation open ────────────────────────────────────────────────────────╮
+│  │ No messages yet                   ││No conversation open.                                                         │
+│  │                                   ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│  ? Older question                  ⋯ │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
-│  Question  podman [3]  codex-1       ││ANTHROPIC                                                                     │
-│  │ No messages yet                   ││ + refreshing…                                                                │
-│  │                                   ││OPENAI                                                                        │
-│                                      ││ + 2 refreshing…                                                              │
+│  ? Newest question                 ⋯ │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
+│  Question  podman [2]  codex-1       ││  Host / fleet  Targets  CPU  RAM                                             │
+│  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────────────────╯
+│  │                                   │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
+│                                      ││ANTHROPIC                                                                     │
+│  ? Older question                  ⋯ ││ + refreshing…                                                                │
+│  Question  podman [3]  codex-1       ││OPENAI                                                                        │
+│  │ No messages yet                   ││ + 2 refreshing…                                                              │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Tab pane │ ctrl+b then g sessions · o next (?3) · b panes · q detach · u web · shift+r refresh · : / ? palette
 === nothing waits (100x20) ===
@@ -229,10 +229,10 @@ Tab pane │ ctrl+b then g sessions · o next (?3) · b panes · q detach · u w
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││                                                          │
 │› ○ Priority                          ││                                                          │
+│                                      ││                                                          │
 │hel ──────────────────────────────────││                                                          │
 │  · ACP pretty name                 ⋯ ││                                                          │
 │  Idle  podman  codex-1               ││                                                          │
-│  │ No messages yet                   ││                                                          │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                                 │

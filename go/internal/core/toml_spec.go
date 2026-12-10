@@ -72,7 +72,6 @@ func (s *tomlSpecScanner) refuse(offset int, message string) bool {
 	s.violation = &toml.ParseError{
 		Message:  message,
 		Position: toml.Position{Line: line, Col: column, Start: offset, Len: 1},
-		Line:     line,
 	}
 	return false
 }

@@ -166,17 +166,17 @@ var (
 // handoff drain; work }`. A stop that has already happened wins before work
 // starts; one that happens during work ends the context work runs under, and
 // work's failure then reads as the stop.
-func raceAdoptionStops[T any](ctx context.Context, control *AdoptionControl, work func(ctx context.Context) (T, error)) (T, error, adoptionStop) {
+func raceAdoptionStops[T any](ctx context.Context, control *AdoptionControl, work func(ctx context.Context) (T, error)) (T, adoptionStop, error) {
 	var zero T
 	cancelled := control.Cancelled
 	if cancelled == nil {
 		cancelled = context.Background()
 	}
 	if cancelled.Err() != nil {
-		return zero, nil, adoptionStopCancelled
+		return zero, adoptionStopCancelled, nil
 	}
 	if core.UpgradeIsDraining() {
-		return zero, nil, adoptionStopDraining
+		return zero, adoptionStopDraining, nil
 	}
 	raced, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -198,19 +198,19 @@ func raceAdoptionStops[T any](ctx context.Context, control *AdoptionControl, wor
 	if err != nil {
 		switch context.Cause(raced) {
 		case errAdoptionCancelled:
-			return zero, nil, adoptionStopCancelled
+			return zero, adoptionStopCancelled, nil
 		case errAdoptionDraining:
-			return zero, nil, adoptionStopDraining
+			return zero, adoptionStopDraining, nil
 		}
-		return zero, err, adoptionNotStopped
+		return zero, adoptionNotStopped, err
 	}
-	return value, nil, adoptionNotStopped
+	return value, adoptionNotStopped, nil
 }
 
 // adoptionRace is raceAdoptionStops for work whose failure is the failure of
 // the adoption: each stop is an error that says why.
 func adoptionRace[T any](ctx context.Context, control *AdoptionControl, cancelledMessage string, drainingMessage string, work func(ctx context.Context) (T, error)) (T, error) {
-	value, err, stop := raceAdoptionStops(ctx, control, work)
+	value, stop, err := raceAdoptionStops(ctx, control, work)
 	switch stop {
 	case adoptionStopCancelled:
 		var zero T
@@ -232,7 +232,7 @@ func (c *Controller) AdoptOrphanWorkerControlled(ctx context.Context, request *c
 	if result != nil && admission == nil && !stopped && !core.UpgradeIsDraining() && failureOwner != nil {
 		expected := failureOwner
 		var cancelled atomic.Bool
-		owner, enterErr, stop := raceAdoptionStops(ctx, &control, func(ctx context.Context) (*core.ForegroundAdmission, error) {
+		owner, stop, enterErr := raceAdoptionStops(ctx, &control, func(ctx context.Context) (*core.ForegroundAdmission, error) {
 			return control.LifecycleGate.EnterForeground(ctx, sessionID, "adoption failure", core.LifecycleOriginPerson, &cancelled, executor)
 		})
 		if stop == adoptionNotStopped {
@@ -434,7 +434,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 	}
 	relay.SetAdoptionWaitProgress(control.Progress)
 	var cancelled atomic.Bool
-	needsCut, cutErr, stop := raceAdoptionStops(ctx, control, func(ctx context.Context) (bool, error) {
+	needsCut, stop, cutErr := raceAdoptionStops(ctx, control, func(ctx context.Context) (bool, error) {
 		return sessionruntime.AdoptionNeedsCut(ctx, relay, sessionID)
 	})
 	switch stop {

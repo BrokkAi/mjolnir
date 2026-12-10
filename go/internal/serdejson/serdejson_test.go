@@ -25,7 +25,7 @@ type fixture struct {
 	Defaults string          `json:"defaults" serde:"default"`
 	Any      json.RawMessage `json:"any" serde:"nullable"`
 	Skipped  string          `json:"-"`
-	hidden   string
+	hidden   string          //nolint:unused // the encoder must skip an unexported field
 }
 
 type fixtureCase struct {

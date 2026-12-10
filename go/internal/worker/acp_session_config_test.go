@@ -371,7 +371,7 @@ func sessionConfigPrompt(commands *commandChannel, text string) {
 
 func sessionConfigOpenRelay(t *testing.T, journal string) *DurableRelay {
 	t.Helper()
-	relay, err := DurableRelayOpen(journal, "0123456789abcdef0123456789abcdef", "test")
+	relay, err := openRelay(t, journal, "0123456789abcdef0123456789abcdef", "test")
 	if err != nil {
 		t.Fatal(err)
 	}
