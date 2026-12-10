@@ -134,13 +134,13 @@ jobs:
     - name: Install from the checkout and run the installed build
       env:
         MJ_GO_OPTIMIZE: '0'
-        CARGO_INSTALL_ROOT: ${{ runner.temp }}/source-install
+        MJOLNIR_INSTALL_DIR: ${{ runner.temp }}/source-install/bin
         # The runner's own default instance, kept out of its home directory.
         XDG_DATA_HOME: ${{ runner.temp }}/source-install-data
         XDG_CONFIG_HOME: ${{ runner.temp }}/source-install-config
       run: |
         scripts/install.sh
-        installed="$CARGO_INSTALL_ROOT/bin"
+        installed="$MJOLNIR_INSTALL_DIR"
         ls -l "$installed"
         [[ "$("$installed/mj" --version)" == "mj "* ]]
         # The workers mj will stage are the ones this build expects.

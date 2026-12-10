@@ -35,15 +35,17 @@ const EXECUTABLE = process.platform === 'win32' ? 'mj.exe' : 'mj';
 /**
  * Directories `mj` is installed to that a desktop launch may not have on its
  * PATH. A macOS or Linux app started from the dock gets the login PATH, not
- * the shell's, so the installers' own destinations are listed here: Cargo's
- * bin (scripts/install.sh), ~/.local/bin (install.sh), Homebrew, and
- * %LOCALAPPDATA%\Programs\Mjolnir\bin (install.ps1).
+ * the shell's, so the installers' own destinations are listed here:
+ * ~/.local/bin (install.sh and scripts/install.sh), Cargo's bin (where
+ * scripts/install.sh installed before, and an install from one of those runs
+ * may still be), Homebrew, and %LOCALAPPDATA%\Programs\Mjolnir\bin
+ * (install.ps1).
  */
 function installDirectories(env: NodeJS.ProcessEnv): string[] {
   const home = homedir();
   const list = [
-    env.CARGO_HOME ? join(env.CARGO_HOME, 'bin') : join(home, '.cargo', 'bin'),
     join(home, '.local', 'bin'),
+    env.CARGO_HOME ? join(env.CARGO_HOME, 'bin') : join(home, '.cargo', 'bin'),
     '/opt/homebrew/bin',
     '/usr/local/bin',
   ];

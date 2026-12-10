@@ -91,18 +91,23 @@ export function fixture(os = 'Linux', arch = 'x86_64') {
   const log = path.join(root, 'builds.jsonl');
   writeFileSync(log, '');
   const installRoot = path.join(root, 'install root');
+  const home = path.join(root, 'home');
   const ranClient = path.join(root, 'client-ran');
   // The caller's own Go and Mjolnir settings must not reach the scripts.
   const base = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
-    !/^(GOOS|GOARCH|GOFLAGS|CGO_ENABLED|CARGO_HOME|CARGO_INSTALL_ROOT|MJ_.*)$/.test(name)));
+    !/^(GOOS|GOARCH|GOFLAGS|CGO_ENABLED|CARGO_HOME|CARGO_INSTALL_ROOT|INSTALL_DIR|MJOLNIR_INSTALL_DIR|MJ_.*)$/.test(name)));
   const environment = (extra) => ({
-    ...base, PATH: `${bin}:${process.env.PATH}`, BUILD_LOG: log, CARGO_INSTALL_ROOT: installRoot,
+    ...base, PATH: `${bin}:${process.env.PATH}`, BUILD_LOG: log, MJOLNIR_INSTALL_DIR: path.join(installRoot, 'bin'),
+    // scripts/install.sh removes an earlier install from Cargo's bin directory
+    // and the release installer's record from HOME: never the developer's.
+    HOME: home, CARGO_HOME: path.join(home, '.cargo'),
     RAN_CLIENT: ranClient, USER_SETTING: 'preserved', ...extra,
   });
   const command = (script) => path.join(scripts, `${script}.sh`);
   return {
-    root, installRoot, ranClient,
+    root, installRoot, ranClient, tools: bin,
     installed: (name) => path.join(installRoot, 'bin', name),
+    earlier: (name) => path.join(home, '.cargo/bin', name),
     built: (name) => path.join(root, 'go/bin', name),
     run: (script, args = [], extra = {}) =>
       spawnSync('/bin/bash', [command(script), ...args], { encoding: 'utf8', env: environment(extra) }),

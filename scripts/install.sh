@@ -15,12 +15,14 @@
 # For example:
 #   scripts/install.sh
 #   MJ_GO_OPTIMIZE=0 scripts/install.sh
-#   CARGO_INSTALL_ROOT="$HOME/.local" scripts/install.sh
+#   MJOLNIR_INSTALL_DIR="$HOME/bin" scripts/install.sh
 #
-# The binaries go where they went when this script installed with Cargo, so
-# an existing checkout install is replaced rather than shadowed by a second
-# copy elsewhere on PATH: the bin directory of CARGO_INSTALL_ROOT, else of
-# CARGO_HOME, else of ~/.cargo.
+# The binaries go where the release installer (install.sh) puts them:
+# MJOLNIR_INSTALL_DIR, else INSTALL_DIR, else ~/.local/bin. This script used
+# to install into Cargo's bin directory (of CARGO_INSTALL_ROOT, else of
+# CARGO_HOME, else of ~/.cargo), which usually comes earlier on PATH, so once
+# the new binaries are in place it removes the ones it finds there: a copy
+# left behind would keep running as `mj` in place of the build just installed.
 #
 # The installed build is this checkout's commit and is not a release: it
 # prints the same `mj <version>` as the release of that version, names
@@ -40,8 +42,8 @@ cd "$repo_root"
 
 mj_reject_build_arguments scripts/install.sh "$@"
 
-install_root=${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}
-bin_dir="$install_root/bin"
+bin_dir=${MJOLNIR_INSTALL_DIR:-${INSTALL_DIR:-$HOME/.local/bin}}
+earlier_bin_dir="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin"
 
 # The lock covers the build and the copy, so two installs from this checkout
 # never interleave their files. It is held until this script exits, which is
@@ -65,6 +67,29 @@ for name in "${built_names[@]}"; do
   mv -f "$destination.next" "$destination"
   echo "Installed $destination" >&2
 done
+
+# The release installer skips its download while the checksum it recorded for
+# its last install is still there and `mj` starts. That record no longer
+# describes what is installed.
+rm -f "$HOME/.cache/mjolnir-installer/checksums/mj.sha256"
+
+if [[ ! "$earlier_bin_dir" -ef "$bin_dir" ]]; then
+  for name in "${built_names[@]}"; do
+    earlier="$earlier_bin_dir/$name"
+    if [[ -e "$earlier" || -L "$earlier" ]]; then
+      rm -f "$earlier"
+      echo "Removed $earlier, which an earlier install put there; $bin_dir has replaced it" >&2
+    fi
+  done
+fi
+
+# Say so when typing `mj` would not run what was just installed.
+found=$(command -v mj || true)
+if [[ -z "$found" ]]; then
+  echo "$bin_dir is not on PATH. Add it to your shell profile: export PATH=\"$bin_dir:\$PATH\"" >&2
+elif [[ ! "$found" -ef "$bin_dir/mj" ]]; then
+  echo "\`mj\` on PATH is $found, not the build just installed. Remove it, or put $bin_dir earlier on PATH." >&2
+fi
 
 # The installed `mj` does not inherit the lock's descriptor.
 "$bin_dir/mj" --version 9>&-
