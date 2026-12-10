@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -268,14 +269,16 @@ func hangingCodexProfile(t *testing.T, directory, profileID string) (accounts.Qu
 	t.Helper()
 	release := filepath.Join(directory, "release")
 	starts := filepath.Join(directory, "starts")
-	core.InstallFakeCommand(directory, "codex", fmt.Sprintf(
-		"#!/bin/sh\necho started >> '%s'\nwhile [ ! -e '%s' ]; do sleep 0.05; done\nexit 1\n", starts, release))
+	sessionruntime.StandInProgram(directory, "codex", fmt.Sprintf(
+		"note(%+q, \"started\")\nwhile not os.path.exists(%+q):\n    time.sleep(0.05)\nsys.exit(1)\n", starts, release))
 	request := probelessRequest(profileID)
 	request.AuthScheme = core.AuthSchemeNativeLogin{}
 	request.CodexSource = core.CodexQuotaSourceChatGptLogin{}
 	request.SourceHome = directory
 	request.Cwd = directory
-	request.Environment = map[string]string{"PATH": directory + ":/usr/bin:/bin"}
+	// The stand-in names its interpreter by absolute path and needs nothing
+	// else on PATH, which keeps a host's own codex out of reach.
+	request.Environment = map[string]string{"PATH": directory}
 	started := func() int {
 		text, err := os.ReadFile(starts)
 		if err != nil {

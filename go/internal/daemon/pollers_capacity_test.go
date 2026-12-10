@@ -19,6 +19,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -449,6 +450,10 @@ func TestACapacityProbeRefusedASharedSessionIsRetried(t *testing.T) {
 	core.SetSSHRetryBackoffForTest(&delay)
 	t.Cleanup(func() { core.SetSSHRetryBackoffForTest(nil) })
 	directory := t.TempDir()
+	// The probe a deployment host runs is a POSIX script; this host runs it
+	// with its own POSIX shell (on Windows, Git's).
+	shell, err := sessionruntime.POSIXShell()
+	requireNoError(t, err)
 	probe := func(name, refusal string, exit int) (core.CommandSpec, string) {
 		counter := filepath.Join(directory, name)
 		script := fmt.Sprintf(`
@@ -459,8 +464,8 @@ if [ "$count" -eq 0 ]; then
   exit %[3]d
 fi
 echo sampled
-`, counter, refusal, exit)
-		command := core.NewCommandSpec("sh", []string{"-c", script}).
+`, core.PosixQuote(counter), refusal, exit)
+		command := core.NewCommandSpec(shell, []string{"-c", script}).
 			WithSSHDestination("ubuntu@203.0.113.9").
 			WithPurpose("sample deployment host capacity")
 		return command, counter
