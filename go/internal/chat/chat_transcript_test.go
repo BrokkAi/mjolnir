@@ -2273,6 +2273,19 @@ func TestTheWheelOverAnEmptyTranscriptHasNothingToScroll(t *testing.T) {
 	}
 }
 
+// Hard-won: panic report 2026-12-10: a wheel scroll between a cache-clearing update and the next frame read an empty collapse table.
+func TestTheWheelAfterAnUpdateThatClearedTheRowCacheScrollsWithoutADraw(t *testing.T) {
+	chat := numberedChat(600)
+	_ = drawnTranscript(chat, 60, 24)
+	chat.invalidateRenderCache()
+
+	chat.HandleMouse(wheel(tea.MouseWheelUp))
+
+	if after := drawnTranscript(chat, 60, 24); !shows(after, "End to follow") {
+		t.Fatalf("the wheel did not scroll back: %#v", after)
+	}
+}
+
 func TestScrolledHistoryStaysPutWhileNewMessagesStreamIn(t *testing.T) {
 	chat := numberedChat(40)
 	_ = drawnTranscript(chat, 60, 24)
