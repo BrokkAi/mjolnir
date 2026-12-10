@@ -1118,7 +1118,7 @@ func roleToolDefinitions(role core.SubagentMcpRole, options ParentTools) []jsonv
 		case "list_agents":
 			definition = readOnly(tool(
 				"list_agents",
-				"List this parent's Mjolnir child sessions and status, including resolved effort, pending_messages, and recent message_deliveries (older delivered and acknowledged entries are omitted and counted; mailbox or turn routing; a failed delivery does not change the child's state). By default, closed (stopped) children are omitted and counted in `omitted`; pass include_stopped true to list them, or a `state` filter (for example state [\"stopped\"]), a child_session_id, or a spawn_request_id to select a specific closed child. `target` filters by the entry's target id, and `limit` keeps only the most recently started matching children. `child_session_id` and `spawn_request_id` select the one matching child directly, including a stopped one the default listing omits. A child whose last turn failed with promptable true can be resumed with send_message. A finished child has parked true when its worker was stopped (stopping its harness and child processes; a detached process may keep running). facts.finish lists worker-observed running processes and working tree at turn end (Mjolnir's observation, not the child's claim).",
+				"List this parent's Mjolnir child sessions and status, including resolved effort, pending_messages, and recent message_deliveries (older delivered and acknowledged entries are omitted and counted; mailbox or turn routing; a failed delivery does not change the child's state). By default, closed (stopped) children are omitted and counted in `omitted`; pass include_stopped true to list them, or a `state` filter (for example state [\"stopped\"]), a child_session_id, or a spawn_request_id to select a specific closed child. `target` filters by the entry's target id, and `limit` keeps only the most recently started matching children. `child_session_id` and `spawn_request_id` each look up one child on their own, including a stopped one the default listing omits; neither can be combined with `state`, `target`, `limit`, `include_stopped` or each other. A child whose last turn failed with promptable true can be resumed with send_message. A finished child has parked true when its worker was stopped (stopping its harness and child processes; a detached process may keep running). facts.finish lists worker-observed running processes and working tree at turn end (Mjolnir's observation, not the child's claim).",
 				subagentObject(
 					"type", "object",
 					"properties", subagentObject(
@@ -1126,8 +1126,8 @@ func roleToolDefinitions(role core.SubagentMcpRole, options ParentTools) []jsonv
 						"target", subagentObject("type", "string"),
 						"include_stopped", subagentObject("type", "boolean"),
 						"limit", subagentObject("type", "integer", "minimum", 1),
-						"child_session_id", subagentObject("type", "string", "description", "Full child session ID, or a unique case-insensitive hexadecimal prefix of at least 8 characters among your children. An unknown, too-short or ambiguous ID is refused like close."),
-						"spawn_request_id", subagentObject("type", "string", "description", "Exact spawn request_id, as shown in pending_spawns[].request_id and agents[].spawn_request_id."),
+						"child_session_id", subagentObject("type", "string", "description", "Full child session ID, or a unique case-insensitive hexadecimal prefix of at least 8 characters among your children. An unknown, too-short or ambiguous ID is refused like close. Looks up one child on its own; do not combine it with other list_agents parameters."),
+						"spawn_request_id", subagentObject("type", "string", "description", "Exact spawn request_id, as shown in pending_spawns[].request_id and agents[].spawn_request_id. Looks up one child (or its pending spawn) on its own; do not combine it with other list_agents parameters."),
 					),
 					"additionalProperties", false,
 				),

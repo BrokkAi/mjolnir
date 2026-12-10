@@ -1064,9 +1064,18 @@ type targetResolutionScopeAgentChild struct {
 	owner string
 }
 
-func (targetResolutionScopeHuman) isTargetResolutionScope()      {}
-func (targetResolutionScopeAgentPeer) isTargetResolutionScope()  {}
-func (targetResolutionScopeAgentChild) isTargetResolutionScope() {}
+// targetResolutionScopeOwnChildren permits only the owner's worker
+// children: the sessions list_agents lists. A top-level peer or
+// another agent's child is not a match, so it cannot make a prefix
+// ambiguous or resolved-to; it is simply not this owner's child.
+type targetResolutionScopeOwnChildren struct {
+	owner string
+}
+
+func (targetResolutionScopeHuman) isTargetResolutionScope()       {}
+func (targetResolutionScopeAgentPeer) isTargetResolutionScope()   {}
+func (targetResolutionScopeAgentChild) isTargetResolutionScope()  {}
+func (targetResolutionScopeOwnChildren) isTargetResolutionScope() {}
 
 // sessionIDMatches is whether id is the requested id or a hexadecimal session
 // id that starts with the requested hexadecimal prefix, ignoring case.
@@ -1090,8 +1099,16 @@ func resolveSessionTarget(state *core.StateState, scope targetResolutionScope, r
 		relation, found := state.Subagents.Get(id)
 		return found && relation.Kind.IsHiddenFromAgents()
 	}
+	ownChildren, ownScope := scope.(targetResolutionScopeOwnChildren)
+	isOwnWorkerChild := func(id string) bool {
+		relation, found := state.Subagents.Get(id)
+		return found && relation.ParentSessionID == ownChildren.owner && relation.Kind == core.SubagentKindWorker
+	}
 	if state.Sessions.ContainsKey(requestedID) {
 		if !human && hiddenFromAgents(requestedID) {
+			return "", core.RefusalUnusable(fmt.Sprintf("target session %s does not exist or was destroyed", requestedID))
+		}
+		if ownScope && !isOwnWorkerChild(requestedID) {
 			return "", core.RefusalUnusable(fmt.Sprintf("target session %s does not exist or was destroyed", requestedID))
 		}
 		return requestedID, nil
@@ -1126,6 +1143,9 @@ func resolveSessionTarget(state *core.StateState, scope targetResolutionScope, r
 			}
 
 			if !human && hiddenFromAgents(id) {
+				continue
+			}
+			if ownScope && !isOwnWorkerChild(id) {
 				continue
 			}
 			if child, isChild := scope.(targetResolutionScopeAgentChild); isChild {

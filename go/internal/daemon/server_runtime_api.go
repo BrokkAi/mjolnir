@@ -2584,6 +2584,21 @@ func (a *ApiBackend) resolveOwnedChild(ctx context.Context, parentID string, req
 	})
 }
 
+// resolveListedChild resolves a list_agents child_session_id: the
+// same exact-or-unique-prefix rule as close, scoped to the parent's
+// own worker children only, so a top-level peer sharing the prefix
+// neither resolves nor makes the lookup ambiguous. The scope
+// itself enforces ownership and kind, so no post-check is needed.
+func (a *ApiBackend) resolveListedChild(ctx context.Context, parentID string, requestedID string) (string, error) {
+	return apiBlocking(ctx, "resolve list_agents child", func() (string, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return "", err
+		}
+		return resolveSessionTarget(&loaded.State, targetResolutionScopeOwnChildren{owner: parentID}, requestedID)
+	})
+}
+
 // Decide what a child that ended its turn owes before its report can go
 // to the parent, and send the one prompt that decision calls for: a
 // handback reminder, or, for a child held while processes it started

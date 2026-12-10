@@ -685,15 +685,21 @@ func TestListAgentsFindsHiddenChildrenByIdentity(t *testing.T) {
 	agents, _ = run(core.SubagentToolActionListAgents{SpawnRequestID: text("request-parked-1")})
 	listingWantIDs(t, agents, "parked-1")
 
-	// Identity and state combine as AND: the stopped child's
-	// computed state is not running, so nothing matches.
-	agents, omitted = run(core.SubagentToolActionListAgents{ChildSessionID: text("stopped-1"), State: []string{"running"}})
-	listingWantIDs(t, agents)
-	listingOmitted(t, omitted, "filtered", 4)
-
-	// Identity and target combine as AND too.
-	agents, _ = run(core.SubagentToolActionListAgents{SpawnRequestID: text("request-stopped-1"), Target: text("other-target")})
-	listingWantIDs(t, agents)
+	// Identity lookups stand alone: combining one with another
+	// identity parameter or with a listing filter is refused.
+	one := 1
+	for _, action := range []core.SubagentToolActionListAgents{
+		{ChildSessionID: text("stopped-1"), State: []string{"running"}},
+		{SpawnRequestID: text("request-stopped-1"), Target: text("other-target")},
+		{ChildSessionID: text("stopped-1"), SpawnRequestID: text("request-stopped-1")},
+		{ChildSessionID: text("stopped-1"), Limit: &one},
+		{SpawnRequestID: text("request-stopped-1"), IncludeStopped: true},
+	} {
+		response := runListing(t, projection, action)
+		if !response.IsError || !strings.Contains(response.Message, "cannot be combined") {
+			t.Fatalf("combined identity lookup %+v answered: %+v", action, response)
+		}
+	}
 
 	// An unknown child id is refused the way close refuses it.
 	response := runListing(t, projection, core.SubagentToolActionListAgents{ChildSessionID: text("no-such-child")})
@@ -867,4 +873,46 @@ func TestListAgentsChildSessionIDPrefixResolution(t *testing.T) {
 	listingWantIDs(t, agents, "abcd1234aaaa")
 	_, agents, _ = parseListing(t, run(core.SubagentToolActionListAgents{ChildSessionID: text("ABCD1234B")}))
 	listingWantIDs(t, agents, "abcd1234bbbb")
+}
+
+// A top-level session sharing the prefix is not a match for a
+// list_agents child lookup: the prefix resolves to the parent's
+// only matching child, an exact peer id is refused as unknown,
+// and ambiguity among children names only children.
+func TestListAgentsChildPrefixIgnoresTopLevelPeers(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "child-1")
+	base, err := store.LoadSubagent("child-1")
+	if err != nil || base == nil {
+		t.Fatalf("load child-1: %v, %v", base, err)
+	}
+	listingWorkerChild(t, *base, "beef5678aaaa", core.SessionStateParked, "podman", nil)
+	peer := apiParentRecord("beef5678bbbb", "profile")
+	if err := store.SaveSession(&peer); err != nil {
+		t.Fatal(err)
+	}
+	projection := listingProjection(t, 29)
+	run := func(action core.SubagentToolActionListAgents) core.SubagentToolResult {
+		t.Helper()
+		return runListing(t, projection, action)
+	}
+	text := func(value string) *string { return &value }
+
+	_, agents, _ := parseListing(t, run(core.SubagentToolActionListAgents{ChildSessionID: text("beef5678")}))
+	listingWantIDs(t, agents, "beef5678aaaa")
+
+	response := run(core.SubagentToolActionListAgents{ChildSessionID: text("beef5678bbbb")})
+	if !response.IsError || !strings.Contains(response.Message, "does not exist or was destroyed") {
+		t.Fatalf("exact peer id answered: %+v", response)
+	}
+
+	listingWorkerChild(t, *base, "beef5678aa99", core.SessionStateRunning, "podman", nil)
+	response = run(core.SubagentToolActionListAgents{ChildSessionID: text("beef5678")})
+	if !response.IsError || !strings.Contains(response.Message, "ambiguous") ||
+		!strings.Contains(response.Message, "beef5678aaaa") || !strings.Contains(response.Message, "beef5678aa99") ||
+		strings.Contains(response.Message, "beef5678bbbb") {
+		t.Fatalf("prefix ambiguous among children answered: %+v", response)
+	}
 }

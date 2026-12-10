@@ -1026,6 +1026,13 @@ var SubagentListAgentStates = []string{
 // Validate checks a list_agents filter's values: every state name must
 // be one list_agents emits, and a limit, when given, at least 1.
 func (a SubagentToolActionListAgents) Validate() error {
+	// An identity parameter looks up one child on its own; it is
+	// not a filter to combine with the others.
+	if (a.ChildSessionID != nil || a.SpawnRequestID != nil) &&
+		(a.ChildSessionID != nil && a.SpawnRequestID != nil ||
+			a.Target != nil || len(a.State) > 0 || a.Limit != nil || a.IncludeStopped) {
+		return fmt.Errorf("list_agents child_session_id and spawn_request_id look up one child and cannot be combined with other list_agents filters")
+	}
 	for _, state := range a.State {
 		if !slices.Contains(SubagentListAgentStates, state) {
 			return fmt.Errorf("unknown list_agents state %q; allowed states are: %s", state, strings.Join(SubagentListAgentStates, ", "))

@@ -483,22 +483,23 @@ func (a *ApiBackend) executeListAgents(ctx context.Context, parentSessionID stri
 	// or reports are read: only stopped children are hidden by
 	// default.
 	stateFilter := len(action.State) > 0
-	// A state or identity filter names what the caller is looking
-	// for, so hiding stopped children by default would defeat the
-	// lookup: either turns the default hiding off, as does
-	// include_stopped. All filters combine as AND, applied here,
-	// before any per-child read.
+	// A state or identity lookup names what the caller is looking
+	// for, so hiding stopped children by default would defeat it:
+	// either turns the default hiding off, as does
+	// include_stopped. The listing filters (state, target, limit,
+	// include_stopped) combine as AND, applied here before any
+	// per-child read; an identity lookup stands alone (Validate
+	// refuses combinations).
 	identityFilter := action.ChildSessionID != nil || action.SpawnRequestID != nil
 	hideDefault := !stateFilter && !identityFilter && !action.IncludeStopped
 	var omittedStopped, omittedFiltered, omittedLimit int
-	// A child_session_id names one child through the same owner
-	// close uses: a full id, or a unique hexadecimal prefix,
-	// resolved against the parent's children; an unknown,
-	// too-short or ambiguous id is refused the way close refuses
-	// it.
+	// A child_session_id names one of the parent's own worker
+	// children: a full id, or a unique hexadecimal prefix among
+	// them; an unknown, too-short or ambiguous id is refused the
+	// way close refuses it.
 	resolvedChildID := ""
 	if action.ChildSessionID != nil {
-		resolved, err := a.resolveOwnedChild(ctx, parentSessionID, *action.ChildSessionID)
+		resolved, err := a.resolveListedChild(ctx, parentSessionID, *action.ChildSessionID)
 		if err != nil {
 			return nil, err
 		}
