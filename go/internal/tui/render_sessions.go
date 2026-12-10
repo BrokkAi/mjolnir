@@ -1456,6 +1456,19 @@ func attentionBadge(level AttentionLevel, count int, ok bool) *chat.Span {
 	return &span
 }
 
+// sessionsMinimumHeight is the minimum outer pane height (including borders)
+// needed to show the action bar, optional sync line, priorityRows Priority
+// rows, and the first list item (project heading plus clickable session title
+// when sessions exist, else one empty-state row). Shared by combined layout's
+// sessionsFloor and renderSessions's Priority detail collapse check.
+func sessionsMinimumHeight(priorityRows int, hasSyncLine bool, hasSessions bool) int {
+	minListRows := 1
+	if hasSessions {
+		minListRows = 2
+	}
+	return 2 + sessionActionsHeight + combinedFlag(hasSyncLine) + priorityRows + minListRows
+}
+
 // renderSessions draws the Sessions pane from the frame's layout of it, and
 // reports the per-row mouse hitboxes. The layout must be for this area's
 // content width.
@@ -1472,14 +1485,7 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		headerHeight++
 	}
 	priorityRows := dashboard.prioritySidebarHeight()
-	// Reserve room below Priority for a project heading plus one session title
-	// row when sessions exist, matching sidebarMinimum's floor so the 2-line
-	// Priority preview never crowds out the first visible session hitbox.
-	minListRows := 1
-	if len(layout.shapes) > 0 {
-		minListRows = 2
-	}
-	if priorityRows > priorityRowHeight && content.Dy()-headerHeight-priorityRows < minListRows {
+	if priorityRows > priorityRowHeight && area.Dy() < sessionsMinimumHeight(priorityRows, hasSyncLine, len(layout.shapes) > 0) {
 		priorityRows = priorityRowHeight
 	}
 	priorityArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), min(max(content.Dy()-headerHeight, 0), priorityRows))
@@ -1661,6 +1667,7 @@ func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 	for _, form := range []string{
 		fmt.Sprintf("%d %s", summary.sessions, noun),
 		fmt.Sprintf("%d sess", summary.sessions),
+		fmt.Sprintf("%d", summary.sessions),
 	} {
 		if cellWidth(left)+1+cellWidth(form) <= area.Dx() {
 			count = form

@@ -1920,6 +1920,29 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 			t.Fatalf("height %d: Sessions pane left zero list rows below Priority", tc.height)
 		}
 	}
+	// Combined layout: when Workspaces can spare a row above paneMinimum,
+	// sessionsFloor reserves all 7 rows so the 2-line Priority preview renders
+	// alongside the project heading and a clickable session row.
+	terminal := newRatatuiTestTerminal(120, 22)
+	dashboard.SetPaneSize(SupportPaneTargets, core.PaneSizeStandard)
+	terminal.drawCombined(dashboard, nil)
+	if dashboard.paneAreas == nil || dashboard.priorityRowArea == nil {
+		t.Fatal("combined layout did not record pane areas")
+	}
+	if dashboard.paneAreas[0].Dy() >= 7 && dashboard.priorityRowArea.Dy() != 2 {
+		t.Fatalf("Sessions got %d rows but Priority collapsed to %d", dashboard.paneAreas[0].Dy(), dashboard.priorityRowArea.Dy())
+	}
+	if len(dashboard.sessionRowAreas) == 0 {
+		t.Fatal("combined layout left zero clickable session hitboxes")
+	}
+	// Narrow 18-cell Priority row keeps a bare numeric count instead of dropping it.
+	narrow := newRatatuiTestTerminal(18, 1)
+	narrow.draw(func(frame *chat.Frame) {
+		renderPriorityRow(frame, uv.Rect(0, 0, 18, 1), dashboard)
+	})
+	if line := bufferLines(narrow.buffer)[0]; !strings.Contains(line, "Priority") || !strings.HasSuffix(strings.TrimSpace(line), "1") {
+		t.Fatalf("narrow Priority row dropped count: %q", line)
+	}
 }
 
 // The counts are made from the same candidates as the deck, so they equal its
