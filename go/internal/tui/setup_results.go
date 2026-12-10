@@ -14,6 +14,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -65,22 +66,22 @@ func (d *DashboardState) BuildCachePreviewed(generation uint64, key any, preview
 	var notice string
 	switch {
 	case err != nil:
-		notice = fmt.Sprintf("Could not resolve the build cache defaults: %s", err.Error())
+		notice = l10n.F("Could not resolve the build cache defaults: %s", err.Error())
 	case preview == nil:
-		notice = "This target kind cannot share a build cache."
+		notice = l10n.T("This target kind cannot share a build cache.")
 	default:
-		hostMbx := "no mbx on the host"
+		hostMbx := l10n.T("no mbx on the host")
 		if preview.NativeMbx != nil {
-			hostMbx = "host mbx " + *preview.NativeMbx
+			hostMbx = l10n.F("host mbx %s", *preview.NativeMbx)
 		}
 		switch reason := preview.OffReason.(type) {
 		case nil:
-			notice = fmt.Sprintf("Sessions here share the build cache (%s).", hostMbx)
+			notice = l10n.F("Sessions here share the build cache (%s).", hostMbx)
 		// The reason already names the host's own mbx and what uses it.
 		case core.BuildCacheOffUnsupportedPlatform:
 			notice = reason.Value
 		default:
-			notice = fmt.Sprintf("The mbx build cache is unavailable: %s (%s).", reason.String(), hostMbx)
+			notice = l10n.F("The mbx build cache is unavailable: %s (%s).", reason.String(), hostMbx)
 		}
 	}
 	var result BuildCachePreviewResult = BuildCachePreviewResultReady{value: preview}
@@ -121,9 +122,9 @@ func (d *DashboardState) MbxInstallStarted(generation uint64, key any, machineID
 		machineID: machineID,
 		upgrading: offer.upgrading,
 	}
-	notice := fmt.Sprintf("Installing mbx on %s…", host)
+	notice := l10n.F("Installing mbx on %s…", host)
 	if offer.upgrading {
-		notice = fmt.Sprintf("Upgrading mbx on %s…", host)
+		notice = l10n.F("Upgrading mbx on %s…", host)
 	}
 	dialog.notice = &notice
 	dialog.prepare()
@@ -165,10 +166,10 @@ func (d *DashboardState) MbxInstallFinished(generation uint64, key any, machineI
 			// The host may have changed even if its fresh preview failed.
 			// Never let the pre-install result suppress a new resolution.
 			delete(dialog.buildCachePreviews, machineID)
-			notice += fmt.Sprintf(" Could not refresh the build cache preview: %s", previewErr.Error())
+			notice += l10n.F(" Could not refresh the build cache preview: %s", previewErr.Error())
 		}
 	} else if previewErr != nil {
-		notice += fmt.Sprintf(" Could not refresh the build cache preview: %s", previewErr.Error())
+		notice += l10n.F(" Could not refresh the build cache preview: %s", previewErr.Error())
 	}
 	dialog.notice = &notice
 	dialog.prepare()
@@ -189,7 +190,7 @@ func (d *DashboardState) ArchiveSpacePreviewed(generation uint64, olderThanDays 
 	// carries a failure to measure.
 	var result ArchiveSpacePreviewResult = ArchiveSpacePreviewResultReady{value: preview}
 	if err != nil {
-		notice := fmt.Sprintf("Could not measure what sessions use: %s", err.Error())
+		notice := l10n.F("Could not measure what sessions use: %s", err.Error())
 		dialog.notice = &notice
 		result = ArchiveSpacePreviewResultFailed{value: err.Error()}
 	}
@@ -256,11 +257,11 @@ func (d *DashboardState) SetupLoginFinished(generation uint64, profileID string,
 	var message string
 	switch outcome := result.(type) {
 	case SetupLoginOutcomeSigned:
-		message = fmt.Sprintf("Signed in to %s. New and resumed sessions use the updated login.", profileID)
+		message = l10n.F("Signed in to %s. New and resumed sessions use the updated login.", profileID)
 	case SetupLoginOutcomeCancelled:
-		message = fmt.Sprintf("Sign-in to %s was cancelled.", profileID)
+		message = l10n.F("Sign-in to %s was cancelled.", profileID)
 	case SetupLoginOutcomeFailed:
-		message = fmt.Sprintf("Sign-in failed for %s: %s", profileID, outcome.Value)
+		message = l10n.F("Sign-in failed for %s: %s", profileID, outcome.Value)
 	}
 	dialog := setupDialogMut(d.mode)
 	if dialog == nil || dialog.generation != generation {
@@ -278,7 +279,7 @@ func (d *DashboardState) SetupSaved(generation uint64, config core.Config, err e
 		if err == nil {
 			d.SetConfig(config)
 		} else {
-			d.SetFailureNotice(fmt.Sprintf("Could not save Settings: %s", err.Error()))
+			d.SetFailureNotice(l10n.F("Could not save Settings: %s", err.Error()))
 		}
 		return
 	}
@@ -294,11 +295,11 @@ func (d *DashboardState) SetupSaved(generation uint64, config core.Config, err e
 		// about that machine: what it runs, or that it is being asked,
 		// with the answer to follow (reportAwaitedMachines).
 		case added != "":
-			d.SetNotice("Saved. " + added)
+			d.SetNotice(l10n.F("Saved. %s", added))
 		case jevChanged:
-			d.SetNotice("Settings saved. New sessions use these defaults and the new Jev setting; running sessions follow it after their next resume or restart. Web listener changes apply on its next start.")
+			d.SetNotice(l10n.T("Settings saved. New sessions use these defaults and the new Jev setting; running sessions follow it after their next resume or restart. Web listener changes apply on its next start."))
 		default:
-			d.SetNotice("Settings saved. New sessions use these defaults. Web listener changes apply on its next start.")
+			d.SetNotice(l10n.T("Settings saved. New sessions use these defaults. Web listener changes apply on its next start."))
 		}
 		// The feed can deliver the check's answer before this
 		// acknowledgement; an answer already here is reported now.
@@ -307,7 +308,7 @@ func (d *DashboardState) SetupSaved(generation uint64, config core.Config, err e
 	}
 	if dialog := setupDialogMut(d.mode); dialog != nil {
 		dialog.saving = false
-		notice := fmt.Sprintf("Could not save: %s", err.Error())
+		notice := l10n.F("Could not save: %s", err.Error())
 		dialog.notice = &notice
 		dialog.prepare()
 	} else {
@@ -349,13 +350,13 @@ func (d *DashboardState) awaitAddedMachines(dialog *SetupDialog) string {
 		// (savedMachinePending).
 		d.awaitedMachines[id] = false
 		if runtimes := dialog.machineRuntimeIDs(id); len(runtimes) > 0 {
-			sentences = append(sentences, fmt.Sprintf("%s runs %s.", id, strings.Join(runtimes, ", ")))
+			sentences = append(sentences, l10n.F("%s runs %s.", id, strings.Join(runtimes, ", ")))
 			continue
 		}
 		waiting = append(waiting, id)
 	}
 	if len(waiting) > 0 {
-		sentences = append(sentences, fmt.Sprintf("Checking what %s can run…", strings.Join(waiting, ", ")))
+		sentences = append(sentences, l10n.F("Checking what %s can run…", strings.Join(waiting, ", ")))
 	}
 	d.wantAvailabilityCheck()
 	return strings.Join(sentences, " ")
@@ -405,7 +406,7 @@ func (d *DashboardState) reportAwaitedMachines() {
 			delete(d.awaitedMachines, id)
 		case answered:
 			delete(d.awaitedMachines, id)
-			d.SetFailureNotice(fmt.Sprintf("Machine %s has no runtime: %s", id, reason))
+			d.SetFailureNotice(l10n.F("Machine %s has no runtime: %s", id, reason))
 		}
 	}
 }
@@ -499,7 +500,7 @@ func (d *DashboardState) SetupDiscovered(generation uint64, detection SetupDetec
 		return
 	}
 	if err != nil {
-		notice := fmt.Sprintf("Detection failed: %s", err.Error())
+		notice := l10n.F("Detection failed: %s", err.Error())
 		dialog.notice = &notice
 		dialog.prepare()
 		return
@@ -511,7 +512,7 @@ func (d *DashboardState) SetupDiscovered(generation uint64, detection SetupDetec
 	// discovery was running, rather than dropping collisions.
 	current, currentErr := client.ConfigFromDraft(dialog.draft)
 	if currentErr != nil {
-		notice := fmt.Sprintf("Review the settings draft before detecting entries: %s", currentErr.Error())
+		notice := l10n.F("Review the settings draft before detecting entries: %s", currentErr.Error())
 		dialog.notice = &notice
 		dialog.prepare()
 		return
@@ -573,7 +574,7 @@ func (d *DashboardState) SetupDiscovered(generation uint64, detection SetupDetec
 			}
 			foundOnMachines = foundOnMachines || len(answered.Runtimes) > 0
 			for _, runtime := range answered.Rejected {
-				runtime.Label = fmt.Sprintf("%s on %s", runtime.Label, probe.MachineID)
+				runtime.Label = l10n.F("%s on %s", runtime.Label, probe.MachineID)
 				rejectedRuntimes = append(rejectedRuntimes, runtime)
 			}
 			machineAdded := dialog.addProbedRuntimes(&current, &probe)
@@ -590,7 +591,7 @@ func (d *DashboardState) SetupDiscovered(generation uint64, detection SetupDetec
 	notice := detectionNotice(scope, foundAny, added, rejectedRuntimes)
 	for _, id := range slices.Sorted(maps.Keys(detection.ProfileReadiness)) {
 		if missing := detection.ProfileReadiness[id]; missing != nil {
-			notice += fmt.Sprintf(" %s: %s", id, *missing)
+			notice += l10n.F(" %s: %s", id, *missing)
 		}
 	}
 	dialog.notice = &notice
@@ -634,12 +635,12 @@ func machineWithoutRuntimeNote(dashboard *DashboardState, dialog *SetupDialog, i
 		if finding, unreachable := dialog.machineUnreachable(id); unreachable {
 			return unreachableSentence(id, finding), true
 		}
-		return "Save it to find what it can run, or open it and choose Test.", true
+		return l10n.T("Save it to find what it can run, or open it and choose Test."), true
 	}
 	if reason, ok := dashboard.machineRuntimeReason(id); ok {
-		return fmt.Sprintf("No runtime: %s", reason), true
+		return l10n.F("No runtime: %s", reason), true
 	}
-	return "Opening New session finds what it can run; Detect runtimes checks now.", true
+	return l10n.T("Opening New session finds what it can run; Detect runtimes checks now."), true
 }
 
 // setupMachineEqual is Machine's derived PartialEq, compared through the
@@ -660,35 +661,36 @@ func detectionNotice(scope DetectScope, foundAny bool, added []string, rejected 
 	if len(added) == 0 {
 		switch {
 		case scope == DetectScopeProfiles && !foundAny:
-			sentences = append(sentences, fmt.Sprintf(
+			sentences = append(sentences, l10n.F(
 				"No coding agent installation was found on this machine. Add a profile, choose "+
 					"Sign in, or install %s, sign in to it once, and choose Detect profiles again.",
 				core.HarnessKindEveryDisplayNameOr(),
 			))
 		case scope == DetectScopeProfiles:
-			sentences = append(sentences, "Every coding agent found on this machine already has a profile.")
+			sentences = append(sentences, l10n.T("Every coding agent found on this machine already has a profile."))
 		case !foundAny:
-			sentences = append(sentences, "No usable runtime was found.")
+			sentences = append(sentences, l10n.T("No usable runtime was found."))
 		default:
-			sentences = append(sentences, "Every usable runtime found is already listed.")
+			sentences = append(sentences, l10n.T("Every usable runtime found is already listed."))
 		}
 	} else {
 		names := strings.Join(added, ", ")
 		if scope == DetectScopeProfiles {
-			sentences = append(sentences, fmt.Sprintf("Added agent profiles: %s.", names))
+			sentences = append(sentences, l10n.F("Added agent profiles: %s.", names))
 		} else {
-			sentences = append(sentences, fmt.Sprintf("Added runtimes: %s.", names))
+			sentences = append(sentences, l10n.F("Added runtimes: %s.", names))
 		}
 	}
 	// Each refusal is a block in the Detection results view, never a
 	// sentence here: a status band truncates, and the fix is the part that
 	// must survive.
 	if len(rejected) > 0 {
-		sentences = append(sentences, fmt.Sprintf("%s left out; Detection results says why.",
-			counted(len(rejected), "was", "were")))
+		sentences = append(sentences, l10n.Count(len(rejected),
+			"%d was left out; Detection results says why.",
+			"%d were left out; Detection results says why.", len(rejected)))
 	}
 	if len(added) > 0 {
-		sentences = append(sentences, "Review them, then Save.")
+		sentences = append(sentences, l10n.T("Review them, then Save."))
 	}
 	return strings.Join(sentences, " ")
 }

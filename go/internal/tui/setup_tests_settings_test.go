@@ -345,6 +345,7 @@ func TestSubagentSinglePageRejectsPartlyConfiguredRowsAndHandlesRemoveAndNarrowL
 	// clear on recovery.
 	pending := "Discovery: pending"
 	dialog.notice = &pending
+	dialog.discoveryNotice = &pending
 	dashboard.SetProfileCapabilities(core.ProfileCapabilitiesSnapshot{Profiles: unreachable})
 	if notice := setupDialog(t, dashboard).notice; notice == nil || !strings.Contains(*notice, "worker unavailable") {
 		t.Fatalf("notice = %v", notice)

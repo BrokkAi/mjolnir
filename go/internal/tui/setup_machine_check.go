@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -103,7 +104,7 @@ func (d *SetupDialog) machineChecked(machineID string, detection SetupDetection,
 	check, asked := d.machineChecks[machineID]
 	delete(d.machineChecks, machineID)
 	if err != nil {
-		notice := fmt.Sprintf("Could not check %s: %s", machineID, err.Error())
+		notice := l10n.F("Could not check %s: %s", machineID, err.Error())
 		d.notice = &notice
 		return
 	}
@@ -124,7 +125,7 @@ func (d *SetupDialog) machineChecked(machineID string, detection SetupDetection,
 	if _, answered := probe.Finding.(wiretypes.MachineFindingAnswered); answered {
 		current, currentErr := client.ConfigFromDraft(d.draft)
 		if currentErr != nil {
-			notice := fmt.Sprintf("Review the settings draft before checking a machine: %s", currentErr.Error())
+			notice := l10n.F("Review the settings draft before checking a machine: %s", currentErr.Error())
 			d.notice = &notice
 			return
 		}
@@ -169,9 +170,9 @@ func (d *SetupDialog) machineRuntimeIDs(machineID string) []string {
 // unreachableSentence is why a machine's check failed and what to do about
 // it, as sentences that follow its name.
 func unreachableSentence(name string, finding wiretypes.MachineFindingUnreachable) string {
-	failure := "SSH to " + name + " failed"
+	failure := l10n.F("SSH to %s failed", name)
 	if finding.AnsweredNothing {
-		failure = name + " did not answer"
+		failure = l10n.F("%s did not answer", name)
 	}
 	return setupSentence(fmt.Sprintf("%s. %s", failure, strings.TrimSpace(finding.Detail)), finding.Remediation)
 }
@@ -208,7 +209,7 @@ func rejectedRuntimeLines(rejected []wiretypes.RejectedRuntime, runsSomething bo
 			labels = append(labels, runtime.Label)
 		}
 		return []chat.Line{chat.StyledLine(
-			fmt.Sprintf("Not usable there: %s. Detect runtimes on the Runtimes page says why.", strings.Join(labels, ", ")),
+			l10n.F("Not usable there: %s. Detect runtimes on the Runtimes page says why.", strings.Join(labels, ", ")),
 			chat.Muted(),
 		)}
 	}
@@ -221,7 +222,7 @@ func rejectedRuntimeLines(rejected []wiretypes.RejectedRuntime, runsSomething bo
 		// A detail that names its runtime needs no label before it.
 		detail := strings.TrimSpace(runtime.Detail)
 		if !strings.HasPrefix(detail, runtime.Label) {
-			detail = fmt.Sprintf("%s: %s", runtime.Label, detail)
+			detail = l10n.F("%s: %s", runtime.Label, detail)
 		}
 		lines = append(lines, chat.StyledLine(setupSentence(detail, remediation), chat.Muted()))
 	}
@@ -247,18 +248,18 @@ func (d *SetupDialog) machineCheckLines(width int) []chat.Line {
 	var lines []chat.Line
 	switch finding := check.finding.(type) {
 	case nil:
-		lines = append(lines, chat.StyledLine(fmt.Sprintf("Asking %s what it can run…", name), chat.Muted()))
+		lines = append(lines, chat.StyledLine(l10n.F("Asking %s what it can run…", name), chat.Muted()))
 	case wiretypes.MachineFindingUnreachable:
 		lines = append(lines, chat.StyledLine(unreachableSentence(name, finding), setupWarning()))
 	case wiretypes.MachineFindingAnswered:
 		runtimes := strings.Join(d.machineRuntimeIDs(machineID), ", ")
 		switch {
 		case runtimes == "":
-			lines = append(lines, chat.StyledLine(fmt.Sprintf("%s answered, but nothing on it can run a session.", name), setupWarning()))
+			lines = append(lines, chat.StyledLine(l10n.F("%s answered, but nothing on it can run a session.", name), setupWarning()))
 		case len(check.added) > 0:
-			lines = append(lines, chat.RawLine(fmt.Sprintf("%s answered. Added its runtimes: %s. Save to use them.", name, runtimes)))
+			lines = append(lines, chat.RawLine(l10n.F("%s answered. Added its runtimes: %s. Save to use them.", name, runtimes)))
 		default:
-			lines = append(lines, chat.RawLine(fmt.Sprintf("%s answered. Its runtimes: %s.", name, runtimes)))
+			lines = append(lines, chat.RawLine(l10n.F("%s answered. Its runtimes: %s.", name, runtimes)))
 		}
 		lines = append(lines, rejectedRuntimeLines(finding.Rejected, runtimes != "")...)
 	}
