@@ -645,6 +645,72 @@ describe('conversation fetch gating', () => {
       expect(net.urls()).toEqual(['/api/v1/sessions/c1/history']);
     });
 
+    it('refreshes cached history when a parked child wakes, runs, and parks again while inactive', async () => {
+      sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1 }));
+      let historyCalls = 0;
+      net = mockFetch({
+        '/api/v1/sessions/c1/row': () => jsonResponse({ row: stopped('c1') }),
+        '/api/v1/sessions/c1/history': () => {
+          historyCalls += 1;
+          return jsonResponse(
+            historyCalls === 1
+              ? page()
+              : {
+                  items: [
+                    { stable_id: 'user:1', position: 1, role: 'user', text: 'do it' },
+                    { stable_id: 'agent:2', position: 2, role: 'agent', text: 'done' },
+                    { stable_id: 'agent:3', position: 3, role: 'agent', text: 'second turn' },
+                  ],
+                  before: null,
+                  frontier: 3,
+                },
+          );
+        },
+        '/api/v1/conversations/s1': () => jsonResponse(transcript()),
+      });
+      await sessions().ensureSessionDetail('c1');
+      await open('c1');
+      expect(transcripts().entries.c1.olderItems.map(item => item.stable_id)).toEqual(['user:1', 'agent:2']);
+
+      // Navigate away to parent; child runs again and parks again.
+      await open('s1');
+      sessions().applyFrame(delta(1, 2, { sessions: [['c1', liveRow('c1', { subagent_parent_id: 's1' })]] }));
+      sessions().applyFrame(delta(2, 3, { sessions: [['c1', null]] }));
+      await flush();
+
+      // Reopening c1 must fetch the updated stored history.
+      await sessions().ensureSessionDetail('c1');
+      await open('c1');
+      expect(historyCalls).toBe(2);
+      expect(transcripts().entries.c1.olderItems.map(item => item.stable_id)).toEqual(['user:1', 'agent:2', 'agent:3']);
+    });
+
+    it('refreshes cached history when a stopped session row arrives with a newer event ordinal', async () => {
+      sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1 }));
+      let ordinal = 2;
+      let historyCalls = 0;
+      net = mockFetch({
+        '/api/v1/sessions/c1/row': () => jsonResponse({ row: { ...stopped('c1'), latest_event_ordinal: ordinal } }),
+        '/api/v1/sessions/c1/history': () => {
+          historyCalls += 1;
+          return jsonResponse({
+            items: [{ stable_id: `agent:${ordinal}`, position: ordinal, role: 'agent', text: `turn ${ordinal}` }],
+            before: null,
+            frontier: ordinal,
+          });
+        },
+      });
+      await sessions().ensureSessionDetail('c1');
+      await open('c1');
+      expect(historyCalls).toBe(1);
+
+      ordinal = 5;
+      await sessions().ensureSessionDetail('c1', { force: true });
+      await flush();
+      expect(historyCalls).toBe(2);
+      expect(transcripts().entries.c1.olderItems.map(item => item.stable_id)).toEqual(['agent:5']);
+    });
+
     it('falls back to stored history when the live conversation answers 404', async () => {
       const row = liveRow('c2');
       sessions().applySnapshot(

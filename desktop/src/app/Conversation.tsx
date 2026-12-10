@@ -10,7 +10,7 @@ import { describeError } from '@/features/conversation/format';
 import { useConversationScroll } from '@/features/conversation/useConversationScroll';
 import { ElicitationHost } from '@/features/elicitation/ElicitationHost';
 import { retainSessionDetail, selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
-import { isHistoryOnly, useTranscriptStore, visibleOlderItems } from '@/stores/useTranscriptStore';
+import { isHistoryOnly, isHistoryStale, useTranscriptStore, visibleOlderItems } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
 import { ATTENTION_LABEL, configValue, projectOf, targetKind } from './model';
@@ -266,6 +266,7 @@ export function useSplitConversation(id: string | null): void {
     useSessionStore.getState().ensureSessionDetail(id).catch(error => console.warn('Could not load session detail', error));
   }, [id, needsDetail]);
 
+  const rowOrdinal = row && row.detail !== false ? row.latest_event_ordinal : null;
   useEffect(() => {
     const same = prior.current.id === id;
     const becameHistoryOnly = historyOnly && (!same || !prior.current.historyOnly);
@@ -274,12 +275,12 @@ export function useSplitConversation(id: string | null): void {
     if (!id || !hasEntry) return;
     const cached = useTranscriptStore.getState().entries[id];
     if (!cached) return;
-    if (becameHistoryOnly && (!cached.historyLoaded || cached.blocked !== null)) {
+    if (historyOnly && ((becameHistoryOnly && (isHistoryStale(cached, row) || cached.blocked !== null)) || (cached.historyLoaded && isHistoryStale(cached, row)))) {
       void useTranscriptStore.getState().syncConversation(id, { force: true });
     } else if (becameReadable && (cached.blocked !== null || cached.historyLoaded)) {
       void useTranscriptStore.getState().syncConversation(id, { force: true });
     }
-  }, [id, hasEntry, historyOnly, readable]);
+  }, [id, hasEntry, historyOnly, readable, rowOrdinal]);
 
   useEffect(() => {
     if (id && hasEntry && live) void useTranscriptStore.getState().syncConversation(id);

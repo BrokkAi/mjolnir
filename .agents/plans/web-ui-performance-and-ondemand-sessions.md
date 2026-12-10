@@ -93,6 +93,10 @@ You can observe the improvement both by opening the web viewer against a large s
   Rationale: Closes all three Round-7 P2 findings structurally without adding extra refetch loops or leaking untranslated status assumptions to the server.
   Date/Author: 2026-12-10 / Parent orchestrator (Round 7 review)
 
+- Decision: Make `GET /api/v1/viewer/sessions?scope=suspended&q=...` the sole search matcher for desktop suspended rows (`desktop/Sidebar.tsx` always sends `q` and trusts `serverMatched`, while `server_handlers.go` matches localized suspended status labels in `viewerSuspendedMatchesSearch`), and track `historyStale` + `historyOrdinal` in `useTranscriptStore.ts` (shared via `isHistoryStale` with desktop `useSplitConversation`) so cached stored history refreshes when an inactive parked child runs again or advances its event ordinal.
+  Rationale: Closes all three Round-8 P2 findings cleanly under single-owner predicates.
+  Date/Author: 2026-12-10 / Parent orchestrator (Round 8 review)
+
 ## Outcomes & Retrospective
 
 All implementation milestones and Round 1–4 review refinements are complete and validated against Go tests (`store`, `server`, `daemon`), full web checks (`l10n`, `typecheck`, 34 Vitest files / 358 tests, production Vite bundle rebuild into `go/internal/server/data/web/dist`), and desktop `node:test` suites (10/10 passing; note `desktop/node_modules` could not install offline due to uncached `webcrypto-core-1.9.2`).

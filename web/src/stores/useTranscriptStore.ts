@@ -54,6 +54,10 @@ export interface CachedTranscript {
   hasLoaded: boolean;
   /** True once `olderItems` holds the session's stored history rather than a live window. */
   historyLoaded: boolean;
+  /** True when the session changed or reconnected after stored history was read. */
+  historyStale: boolean;
+  /** Session `latest_event_ordinal` observed when stored history was read, if known. */
+  historyOrdinal: number | null;
   loading: boolean;
   loadingOlder: boolean;
   error: string | null;
@@ -81,6 +85,8 @@ export function emptyTranscript(id: string): CachedTranscript {
     historyEpoch: 0,
     hasLoaded: false,
     historyLoaded: false,
+    historyStale: false,
+    historyOrdinal: null,
     loading: false,
     loadingOlder: false,
     error: null,
@@ -121,6 +127,8 @@ export function applyTranscriptResponse(
     loadingOlder: cached.historyLoaded ? false : cached.loadingOlder,
     hasLoaded: true,
     historyLoaded: false,
+    historyStale: false,
+    historyOrdinal: null,
     loading: false,
     error: null,
     blocked: null,
@@ -150,6 +158,16 @@ function isReadable(row: SessionRow | undefined): boolean {
  */
 export function isHistoryOnly(row: SessionRow | undefined): boolean {
   return Boolean(row && row.capabilities.read_history && !row.capabilities.open);
+}
+
+function rowOrdinal(row: SessionRow | undefined): number | null {
+  return row && row.detail !== false ? row.latest_event_ordinal : null;
+}
+
+export function isHistoryStale(cached: CachedTranscript, row: SessionRow | undefined): boolean {
+  if (!cached.historyLoaded || cached.historyStale) return true;
+  const ordinal = rowOrdinal(row);
+  return ordinal !== null && cached.historyOrdinal !== null && ordinal > cached.historyOrdinal;
 }
 
 interface TranscriptState {
@@ -211,12 +229,17 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
 
   /** Show a stopped session's stored history as its whole transcript. */
   async function loadStoredHistory(id: string, epoch: number): Promise<boolean> {
+    const startState = useSessionStore.getState();
+    const startRow = selectSessionRow(startState, id);
+    const startDetailEpoch = startState.detailEpochs[id] ?? 0;
+    const startOrdinal = rowOrdinal(startRow);
     // This read covers any history-only trigger queued before it started. A new
     // trigger during the read remains queued and runs after it finishes.
-    if (isHistoryOnly(selectSessionRow(useSessionStore.getState(), id))) queued.delete(id);
+    if (isHistoryOnly(startRow)) queued.delete(id);
     try {
       const page = await getHistory(id);
       if (epochOf(id) !== epoch) return true;
+      const stale = (useSessionStore.getState().detailEpochs[id] ?? 0) !== startDetailEpoch;
       patch(id, current => ({
         ...current,
         olderItems: page.items,
@@ -231,6 +254,8 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
         loadingOlder: false,
         hasLoaded: true,
         historyLoaded: true,
+        historyStale: stale,
+        historyOrdinal: startOrdinal,
         loading: false,
         error: null,
         blocked: null,
@@ -314,9 +339,10 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
       if (!cached) return Promise.resolve();
       const row = selectSessionRow(useSessionStore.getState(), id);
       const historyOnly = isHistoryOnly(row);
-      // Stored history of a stopped session never changes: read it once.
-      if (!force && historyOnly && cached.historyLoaded) return Promise.resolve();
-      if (!force && !(historyOnly && !cached.historyLoaded) && !needsSync(cached, useSessionStore.getState().conversationVersions[id])) {
+      const staleHistory = isHistoryStale(cached, row);
+      // Unchanged stored history of a stopped session needs no extra fetch.
+      if (!force && historyOnly && !staleHistory) return Promise.resolve();
+      if (!force && !(historyOnly && staleHistory) && !needsSync(cached, useSessionStore.getState().conversationVersions[id])) {
         return Promise.resolve();
       }
       const run = (async () => {
@@ -447,8 +473,29 @@ export function startTranscriptSync(): () => void {
   const unsubscribe = useSessionStore.subscribe((state, previous) => {
     const transcripts = useTranscriptStore.getState();
     const id = transcripts.activeId;
+    if (state.detailEpochs !== previous.detailEpochs || state.catalogResetEpoch !== previous.catalogResetEpoch) {
+      const reconnected = state.catalogResetEpoch !== previous.catalogResetEpoch;
+      const staleIds: string[] = [];
+      for (const [cachedId, entry] of Object.entries(transcripts.entries)) {
+        if (!entry.historyLoaded || entry.historyStale) continue;
+        const liveRow = state.sessionsById[cachedId];
+        const woke = Boolean(liveRow) && !isHistoryOnly(liveRow);
+        const epochMoved = (state.detailEpochs[cachedId] ?? 0) !== (previous.detailEpochs[cachedId] ?? 0);
+        if (reconnected || woke || (cachedId !== id && epochMoved)) staleIds.push(cachedId);
+      }
+      if (staleIds.length > 0) {
+        useTranscriptStore.setState(current => {
+          const entries = { ...current.entries };
+          for (const staleId of staleIds) {
+            const existing = entries[staleId];
+            if (existing?.historyLoaded) entries[staleId] = { ...existing, historyStale: true };
+          }
+          return { entries };
+        });
+      }
+    }
     if (!id) return;
-    const cached = transcripts.entries[id];
+    const cached = useTranscriptStore.getState().entries[id];
     if (!cached) return;
     if (removedLiveId && removedLiveId !== id) removedLiveId = undefined;
     if (previous.sessionsById[id] && !state.sessionsById[id]) removedLiveId = id;
@@ -457,7 +504,12 @@ export function startTranscriptSync(): () => void {
     const row = selectSessionRow(state, id);
     const before = selectSessionRow(previous, id);
     const becameReadable = isReadable(row) && !isReadable(before) && (before !== undefined || cached.blocked !== null || removedLiveId === id);
-    const becameHistoryReadable = isHistoryOnly(row) && !isHistoryOnly(before) && (!cached.historyLoaded || cached.blocked !== null || removedLiveId === id);
+    const rowChanged = row !== before;
+    const becameHistoryReadable =
+      isHistoryOnly(row) &&
+      rowChanged &&
+      ((!isHistoryOnly(before) && (isHistoryStale(cached, row) || cached.blocked !== null || removedLiveId === id)) ||
+        (cached.historyLoaded && isHistoryStale(cached, row)));
     if (becameReadable || becameHistoryReadable) {
       removedLiveId = undefined;
       void transcripts.syncConversation(id, { force: true });
