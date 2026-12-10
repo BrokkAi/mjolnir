@@ -361,18 +361,6 @@
         ]
       }
     },
-    "oracle": {
-      "disabled": {
-        "in": [
-          "internal/tui/wizards_subagents.go"
-        ]
-      },
-      "enabled": {
-        "in": [
-          "internal/tui/wizards_subagents.go"
-        ]
-      }
-    },
     "pace forecast": {
       "idle": {
         "in": [
@@ -7845,25 +7833,13 @@
     },
     "Oracle": {
       "in": [
-        "internal/client/settings_schema.go",
-        "internal/tui/wizards_render.go"
-      ]
-    },
-    "Oracle availability for this session": {
-      "in": [
-        "internal/cli/api_commands.go",
-        "internal/cli/main.go"
+        "internal/client/settings_schema.go"
       ]
     },
     "Oracle effort; requires --subagent-oracle": {
       "in": [
         "internal/cli/api_commands.go",
         "internal/cli/main.go"
-      ]
-    },
-    "Oracle is not available (no oracle model is configured), so this session starts without it.": {
-      "in": [
-        "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
     "Oracle model for this session, independent of delegation": {
@@ -8356,15 +8332,11 @@
     "Priority": {
       "in": [
         "internal/tui/actions.go",
+        "internal/tui/priority_view.go",
         "internal/tui/render_sessions.go"
       ]
     },
-    "Priority (%d)": {
-      "in": [
-        "internal/tui/priority_view.go"
-      ]
-    },
-    "Priority (%d) clearing…": {
+    "Priority · clearing…": {
       "in": [
         "internal/tui/priority_view.go"
       ]
@@ -14544,11 +14516,6 @@
     "usage: /review [status]": {
       "in": [
         "internal/chat/chat_input_state.go"
-      ]
-    },
-    "use the selected provider's default": {
-      "in": [
-        "internal/tui/wizards_subagents.go"
       ]
     },
     "value": {

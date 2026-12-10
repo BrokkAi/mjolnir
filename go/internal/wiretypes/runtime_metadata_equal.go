@@ -193,7 +193,7 @@ func notificationDismissalEqual(a, b *core.NotificationDismissal) bool {
 func launchPreferencesEqual(a, b *core.LaunchPreferences) bool {
 	return maps.EqualFunc(a.LastSubagentPolicies, b.LastSubagentPolicies, func(x, y core.SubagentPolicy) bool {
 		return subagentPolicyEqual(&x, &y)
-	}) && maps.Equal(a.LastOracleChoices, b.LastOracleChoices)
+	})
 }
 
 // subagentPolicyEqual compares policies as SubagentPolicy.MarshalJSON writes

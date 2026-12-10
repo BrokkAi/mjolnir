@@ -104,10 +104,6 @@
       "Next": "Suivant",
       "Previous": "Précédent"
     },
-    "oracle": {
-      "disabled": "désactivé",
-      "enabled": "activé"
-    },
     "pace forecast": {
       "idle": "inactif"
     },
@@ -1824,9 +1820,7 @@
     "Optional. Work needing judgment. Use a smarter model or higher effort than Straightforward.": "Facultatif. Travail qui demande du jugement. Utilisez un modèle plus intelligent ou un effort plus élevé que pour Simple.",
     "Options:": "Options :",
     "Oracle": "Oracle",
-    "Oracle availability for this session": "Disponibilité de l'oracle pour cette session",
     "Oracle effort; requires --subagent-oracle": "Effort de l'oracle ; nécessite --subagent-oracle",
-    "Oracle is not available (no oracle model is configured), so this session starts without it.": "L'oracle n'est pas disponible (aucun modèle d'oracle n'est configuré), cette session démarre donc sans lui.",
     "Oracle model for this session, independent of delegation": "Modèle de l'oracle pour cette session, indépendant de la délégation",
     "Oracles": "Oracles",
     "Orchestrators": "Orchestrateurs",
@@ -1923,8 +1917,7 @@
     "Print this message or the help of the given subcommand(s)": "Afficher ce message ou l'aide de la ou des sous-commandes indiquées",
     "Print version": "Afficher la version",
     "Priority": "Priorité",
-    "Priority (%d)": "Priorité (%d)",
-    "Priority (%d) clearing…": "Priorité (%d) effacement…",
+    "Priority · clearing…": "Priorité · effacement…",
     "Priority: Activity / Decisions": "Priorité : Activité / Décisions",
     "Privacy": "Confidentialité",
     "Private DNS name": "Nom DNS privé",
@@ -3172,7 +3165,6 @@
     "usage: /clear": "usage : /clear",
     "usage: /fast": "usage : /fast",
     "usage: /review [status]": "usage : /review [status]",
-    "use the selected provider's default": "utiliser la valeur par défaut du fournisseur choisi",
     "value": "valeur",
     "values": "valeurs",
     "view": "vue",

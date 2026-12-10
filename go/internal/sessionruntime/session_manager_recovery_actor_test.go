@@ -130,6 +130,7 @@ func TestUnresponsiveLiveRelayWorkerIsRestartedAndReconnected(t *testing.T) {
 func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 	const child = "MJ_TEST_FULL_DISK_RECOVERY_CHILD"
 	if !smIsChild(child) {
+		t.Parallel()
 		smRunInIsolatedChild(t, child, "TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker")
 		return
 	}
@@ -165,7 +166,10 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 			}),
 		},
 	}
-	actor := smStartActor(t, target)
+	attempts := filepath.Join(relayRoot, "connection-attempts")
+	target.Spec.Env["MJ_TEST_CONNECTION_ATTEMPTS"] = attempts
+	target.Spec.Args[1] = `printf 'attempt\n' >> "$MJ_TEST_CONNECTION_ATTEMPTS"; ` + target.Spec.Args[1]
+	actor := smStartActorWithReconnect(t, target, 100*time.Millisecond)
 	waiting, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	var detail string
@@ -184,8 +188,13 @@ func TestRelayActorWaitsForDiskSpaceThenRecoversItsWorker(t *testing.T) {
 		}
 	}
 
-	// Reconnects go on, but nothing is restarted on the full disk.
-	time.Sleep(3 * time.Second)
+	// Reconnects go on, but nothing is restarted on the full disk. The actor
+	// evaluates each failed connection synchronously before starting the next,
+	// so the third subsequent dial proves two retries have finished.
+	beforeRetries := smFileLines(t, attempts)
+	smEventually(t, 10*time.Second, "the full disk was observed across two reconnects", func() bool {
+		return smFileLines(t, attempts) >= beforeRetries+3
+	})
 	if _, err := os.Stat(restarted); err == nil {
 		t.Fatal("the worker was restarted on a full disk")
 	}
@@ -396,6 +405,7 @@ func TestManagerUpdatesRecoveryPlanWithoutReplacingConnectedActor(t *testing.T) 
 func TestAFreshActorCannotFailAWorkerBeforeItsFirstSync(t *testing.T) {
 	const child = "MJ_TEST_UNSYNCED_READINESS_CHILD"
 	if !smIsChild(child) {
+		t.Parallel()
 		smRunInIsolatedChild(t, child, "TestAFreshActorCannotFailAWorkerBeforeItsFirstSync")
 		return
 	}

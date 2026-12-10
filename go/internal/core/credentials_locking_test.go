@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -282,9 +281,6 @@ func TestDestinationLockRereadsAfterProcessRefreshAndCancelledWaiter(t *testing.
 
 // Hard-won: #1485: aliases must share the same credential-slot owner.
 func TestHomeAliasesContendWithoutReplacingAuthSymlinks(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only")
-	}
 	ctx := context.Background()
 	root := t.TempDir()
 	home := filepath.Join(root, "home")

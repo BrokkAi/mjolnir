@@ -548,13 +548,7 @@ El traslado puede cambiar explícitamente la política; omitirla la conserva. La
 políticas `none` heredadas y las sesiones hijas siguen siendo legibles. Los
 valores predeterminados por perfil se ignoran.
 
-`oracle` (booleano) y `oracle_choice` (`{"model": "...", "effort": "..."}`)
-establecen el oráculo de solo lectura de la sesión al crear y al mover, con
-independencia de `subagents`. Al crear, un `oracle` omitido usa la última
-elección hecha para el perfil, y un `oracle_choice` implica `true`. Al mover, la
-omisión conserva los valores de la sesión, y `oracle: false` conserva el
-reemplazo. Una solicitud explícita sin ningún modelo de oráculo configurado ni
-indicado crea o mueve la sesión con el oráculo desactivado y un aviso.
+`oracle_choice` (`{"model": "...", "effort": "..."}`) permite reemplazar opcionalmente el modelo del oráculo de solo lectura de la sesión al crear y al mover. Cuando `[subagents].oracle` está configurado, todas las sesiones que poseen un espacio de trabajo reciben automáticamente el oráculo. Al mover, si se omite, se conserva el reemplazo del modelo de la sesión.
 
 `POST /api/v1/sessions/{session_id}/subagents` inicia un hijo con `task_name` e
 `instructions`. El `task_type` opcional es `straightforward` o `subtle`; si se

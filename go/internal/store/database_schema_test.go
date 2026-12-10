@@ -3140,17 +3140,10 @@ func TestOracleMigrationEnablesExistingSessionsAndPersistsOverride(t *testing.T)
 	connection = schemaTestWriter(t, path)
 	schemaTestMustFail(t, schemaTestState(t, connection).ensureSupportedBy(110), "a revision-110 build")
 	schemaTestMust(t, connection.Close())
-	if !schemaTestSession(t, schemaTestLoadState(t, path), "existing").Oracle {
-		t.Fatal("an existing session lost its oracle")
-	}
 	effort := "high"
-	record.Oracle = false
 	record.OracleChoice = &core.SubagentChoice{Model: "advisor", Effort: &effort}
 	schemaTestSaveSession(t, path, record)
 	loaded := schemaTestSession(t, schemaTestLoadState(t, path), "existing")
-	if loaded.Oracle {
-		t.Fatal("the oracle override was lost")
-	}
 	if !reflect.DeepEqual(loaded.OracleChoice, record.OracleChoice) {
 		t.Fatalf("oracle choice %#v", loaded.OracleChoice)
 	}

@@ -238,7 +238,6 @@ type StartSessionRequest struct {
 	// Subagents omitted tries Mjolnir and may fall back to the selected
 	// harness's default.
 	Subagents    *core.SubagentPolicy `json:"subagents" serde:"default"`
-	Oracle       *bool                `json:"oracle,omitempty" serde:"default"`
 	OracleChoice *core.SubagentChoice `json:"oracle_choice,omitempty" serde:"default"`
 	// Review for this session: `off`, `push` or `inherit`. Omitted (nil)
 	// follows `[review]`.

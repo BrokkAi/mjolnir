@@ -32,7 +32,7 @@ func podmanController(state core.SessionState) controller.Controller {
 	}
 	appState := core.NewStateState()
 	appState.Sessions.Insert(sessionID, core.SessionRecord{
-		Oracle:           true,
+
 		WorkspaceID:      core.DefaultWorkspaceID,
 		ID:               sessionID,
 		Title:            "poll target",

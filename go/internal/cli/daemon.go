@@ -328,6 +328,15 @@ func startupNoticeInterval() time.Duration {
 	return 30 * time.Second
 }
 
+type daemonDialFunc func(context.Context, client.DaemonMetadata) (*client.DaemonClient, error)
+
+func daemonDial(dials []daemonDialFunc) daemonDialFunc {
+	if len(dials) > 0 && dials[0] != nil {
+		return dials[0]
+	}
+	return client.DaemonClientConnect
+}
+
 // daemonStartGuard is the daemon startup lock held exclusively: the only
 // hold under which a client may start, stop or replace the daemon.
 type daemonStartGuard struct {
@@ -468,15 +477,16 @@ func acquireStartGuard(ctx context.Context, path string) (*daemonStartGuard, err
 	return &daemonStartGuard{lock: lock}, nil
 }
 
-func acquireSharedStartGuard(ctx context.Context, path string) (*sharedStartGuard, error) {
-	lock, err := acquireStartLock(ctx, path, true)
+func acquireSharedStartGuard(ctx context.Context, path string, dials ...daemonDialFunc) (*sharedStartGuard, error) {
+	lock, err := acquireStartLock(ctx, path, true, dials...)
 	if err != nil {
 		return nil, err
 	}
 	return &sharedStartGuard{lock: lock}, nil
 }
 
-func acquireStartLock(ctx context.Context, path string, shared bool) (*core.FileLock, error) {
+func acquireStartLock(ctx context.Context, path string, shared bool, dials ...daemonDialFunc) (*core.FileLock, error) {
+	query := func(ctx context.Context) []string { return runningDaemonBlockers(ctx, dials...) }
 	asked := time.Now()
 	prewarmAt := asked.Add(startNoticeDelay - blockerPrewarmLead)
 	noticeAt := asked.Add(startNoticeDelay)
@@ -496,10 +506,10 @@ func acquireStartLock(ctx context.Context, path string, shared bool) (*core.File
 		}
 		now := time.Now()
 		if !now.Before(noticeAt) {
-			startupNotice(sharedHandoffNotice(blockers.refresh(ctx, runningDaemonBlockers)))
+			startupNotice(sharedHandoffNotice(blockers.refresh(ctx, query)))
 			noticeAt = now.Add(startupNoticeInterval())
 		} else if !now.Before(prewarmAt) {
-			blockers.ensureStarted(ctx, runningDaemonBlockers)
+			blockers.ensureStarted(ctx, query)
 		}
 		if err := sleepContext(ctx, client.RetryDelay); err != nil {
 			return nil, err
@@ -560,12 +570,12 @@ func daemonWasReplaced(ctx context.Context, instanceID string) bool {
 
 // runningDaemonBlockers is what the running daemon, if any, reports as
 // holding a handoff open; nil when it reports nothing.
-func runningDaemonBlockers(ctx context.Context) []string {
+func runningDaemonBlockers(ctx context.Context, dials ...daemonDialFunc) []string {
 	metadata, err := client.ReadMetadataAny()
 	if err != nil {
 		return nil
 	}
-	return upgradeBlockers(ctx, &metadata)
+	return upgradeBlockers(ctx, &metadata, dials...)
 }
 
 // loggedPhase: startup phases shorter than this are not logged; longer ones
@@ -3864,10 +3874,10 @@ func replaceDaemonWithResolver(ctx context.Context, startup startLockHeld, metad
 }
 
 // handOffDaemon asks the daemon to hand off and follows it until it exits.
-func handOffDaemon(ctx context.Context, metadata *client.DaemonMetadata) error {
+func handOffDaemon(ctx context.Context, metadata *client.DaemonMetadata, dials ...daemonDialFunc) error {
 	asked := time.Now()
 	slog.Info("asking the daemon to hand off to this build", "pid", metadata.Pid, "build", metadata.BuildVersion)
-	outcome, err := askForHandoff(ctx, metadata)
+	outcome, err := askForHandoff(ctx, metadata, dials...)
 	if err != nil {
 		return err
 	}
@@ -3913,8 +3923,8 @@ const (
 	blockerPrewarmLead = time.Second
 )
 
-func askPrepareUpgrade(ctx context.Context, metadata *client.DaemonMetadata) (client.DaemonReply, error) {
-	daemon, err := client.DaemonClientConnect(ctx, *metadata)
+func askPrepareUpgrade(ctx context.Context, metadata *client.DaemonMetadata, dials ...daemonDialFunc) (client.DaemonReply, error) {
+	daemon, err := daemonDial(dials)(ctx, *metadata)
 	if err != nil {
 		return nil, err
 	}
@@ -3922,7 +3932,7 @@ func askPrepareUpgrade(ctx context.Context, metadata *client.DaemonMetadata) (cl
 	return daemon.RequestSingle(ctx, client.DaemonActionPrepareUpgrade{})
 }
 
-func askForHandoff(ctx context.Context, owner *client.DaemonMetadata) (handoffAskOutcome, error) {
+func askForHandoff(ctx context.Context, owner *client.DaemonMetadata, dials ...daemonDialFunc) (handoffAskOutcome, error) {
 	// The askers below can still be running when this returns: they end at
 	// their next look at the cancelled context. They read a copy this call
 	// owns, never the caller's record, which the caller is free to change
@@ -3939,7 +3949,7 @@ func askForHandoff(ctx context.Context, owner *client.DaemonMetadata) (handoffAs
 	observed := make(chan answer, 1)
 	go func() {
 		for {
-			reply, err := askPrepareUpgrade(waiting, metadata)
+			reply, err := askPrepareUpgrade(waiting, metadata, dials...)
 			if waiting.Err() != nil {
 				return
 			}
@@ -3987,7 +3997,7 @@ func askForHandoff(ctx context.Context, owner *client.DaemonMetadata) (handoffAs
 	go func() {
 		blockers := &pendingBlockers{}
 		defer blockers.close()
-		query := func(ctx context.Context) []string { return upgradeBlockers(ctx, metadata) }
+		query := func(ctx context.Context) []string { return upgradeBlockers(ctx, metadata, dials...) }
 		prewarm := startNoticeDelay - blockerPrewarmLead
 		if sleepContext(waiting, prewarm) != nil {
 			return
@@ -4190,8 +4200,8 @@ func (b *pendingBlockers) close() {
 // upgradeBlockers asks the daemon what holds its handoff open. Older
 // daemons close the connection for an unknown action. With no labels (nil),
 // the wait notice describes the handoff without naming any specific work.
-func upgradeBlockers(ctx context.Context, metadata *client.DaemonMetadata) []string {
-	daemon, err := client.DaemonClientConnect(ctx, *metadata)
+func upgradeBlockers(ctx context.Context, metadata *client.DaemonMetadata, dials ...daemonDialFunc) []string {
+	daemon, err := daemonDial(dials)(ctx, *metadata)
 	if err != nil {
 		return nil
 	}
@@ -4614,7 +4624,7 @@ func signalDaemon(ctx context.Context, metadata *client.DaemonMetadata) error {
 	if err := signalHostDaemon(metadata.Pid); err != nil {
 		return err
 	}
-	return waitForDaemonRelease(ctx, metadata, client.StopTimeout)
+	return waitForDaemonRelease(ctx, metadata, client.StopTimeoutDuration())
 }
 
 // hostPID is what runs at a daemon's recorded PID, judged by its command

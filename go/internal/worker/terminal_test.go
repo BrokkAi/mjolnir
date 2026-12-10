@@ -8,6 +8,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -111,47 +112,49 @@ func registerStuckTerminal(t *testing.T, registry *TerminalRegistry, terminalID 
 }
 
 func TestShutdownReapsStuckTerminalsUnderOneSharedDeadline(t *testing.T) {
-	registry, err := NewTerminalRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
-	reportsQueue := newRuntimeEventQueue(16)
-	reports := reportsQueue.rx
-	for index := range 4 {
-		registerStuckTerminal(t, registry, fmt.Sprintf("term-%d", index))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		registry, err := NewTerminalRegistry()
+		if err != nil {
+			t.Fatal(err)
+		}
+		reportsQueue := newRuntimeEventQueue(16)
+		reports := reportsQueue.rx
+		for index := range 4 {
+			registerStuckTerminal(t, registry, fmt.Sprintf("term-%d", index))
+		}
 
-	started := time.Now()
-	registry.Shutdown(context.Background(), RuntimeEventSenderFrom(reportsQueue))
-	elapsed := time.Since(started)
+		started := time.Now()
+		registry.Shutdown(context.Background(), RuntimeEventSenderFrom(reportsQueue))
+		elapsed := time.Since(started)
 
-	if elapsed >= terminalReapTimeout*2 {
-		t.Fatalf("teardown must be bounded by one reap timeout, took %s", elapsed)
-	}
-	var reported []string
-	for {
-		select {
-		case <-reports.Ready():
-			event, _, _ := reports.TryRecv()
-			if warning, ok := event.(core.RuntimeEventWarning); ok {
-				reported = append(reported, warning.Message)
-				continue
+		if elapsed >= terminalReapTimeout*2 {
+			t.Fatalf("teardown must be bounded by one reap timeout, took %s", elapsed)
+		}
+		var reported []string
+		for {
+			select {
+			case <-reports.Ready():
+				event, _, _ := reports.TryRecv()
+				if warning, ok := event.(core.RuntimeEventWarning); ok {
+					reported = append(reported, warning.Message)
+					continue
+				}
+			default:
 			}
-		default:
+			break
 		}
-		break
-	}
-	if len(reported) != 4 {
-		t.Fatalf("%q", reported)
-	}
-	for index := range 4 {
-		needle := fmt.Sprintf("term-%d did not finish", index)
-		found := false
-		for _, message := range reported {
-			found = found || strings.Contains(message, needle)
+		if len(reported) != 4 {
+			t.Fatalf("%q", reported)
 		}
-		if !found {
-			t.Fatalf("every stuck terminal must still be reported: %q", reported)
+		for index := range 4 {
+			needle := fmt.Sprintf("term-%d did not finish", index)
+			found := false
+			for _, message := range reported {
+				found = found || strings.Contains(message, needle)
+			}
+			if !found {
+				t.Fatalf("every stuck terminal must still be reported: %q", reported)
+			}
 		}
-	}
+	})
 }

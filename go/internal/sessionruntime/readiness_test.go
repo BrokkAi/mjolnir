@@ -1260,16 +1260,18 @@ func (blockingStartingProbe) inspect(context.Context, *atomic.Bool) (workerstagi
 	return workerstaging.WorkerProbe{Startup: nil, Exit: nil, Pids: []uint32{41}}, nil
 }
 
-// This one runs on the real clock, as the Rust test does: its probe blocks.
 // Hard-won: ee2e05027: a synchronous startup probe stopped polling an otherwise successful connection
 func TestStartupConnectCompletesDuringABlockingProbePastTheDeadline(t *testing.T) {
-	relay, err := connectToStartingWorker[string](context.Background(), blockingStartingProbe{}, idleExecutor(), 4500*time.Millisecond)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if relay != "relay" {
-		t.Fatalf("relay = %q", relay)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		defer settleBubble()
+		relay, err := connectToStartingWorker[string](context.Background(), blockingStartingProbe{}, idleExecutor(), 4500*time.Millisecond)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if relay != "relay" {
+			t.Fatalf("relay = %q", relay)
+		}
+	})
 }
 
 // Hard-won: da519db5: its per-attempt cut-off cancelled every connection slower than one probe interval

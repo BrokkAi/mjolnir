@@ -115,7 +115,6 @@ func TestResumeCleanupClearsRelayStateOnlyForReusedBareRoots(t *testing.T) {
 // to overwrite, and the profile home is never touched.
 // Hard-won: 1eefcdfc: restore through a staged-home symlink could overwrite the user's profile.
 func TestResumeCleanupUnlinksALinkedStagedHomeAndKeepsARealOne(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	directory := t.TempDir()
 	profileHome := filepath.Join(directory, ".codex")
 	mkdirAll(t, filepath.Join(profileHome, "sessions"))
@@ -231,7 +230,6 @@ func TestInPlaceWorkerResetPlanStopsDaemonClearsRelayStateAndOldProfileHome(t *t
 // its staged home would be. Replacing its harness in place removes the link
 // and never the profile home it points at.
 func TestInPlaceResetUnlinksALinkedProfileHomeWithoutFollowingIt(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	directory := t.TempDir()
 	profileHome := filepath.Join(directory, ".codex")
 	mkdirAll(t, filepath.Join(profileHome, "sessions"))
@@ -355,7 +353,6 @@ func TestPodmanQuiesceStopsAndConfirmsTheOwnedContainerWithoutRemovingIt(t *test
 
 // Hard-won: 770a4e74c: exec could not stop writers in an existing stopped container.
 func TestContainerRetirementUsesTheEngineAndRetainsFilesUntilCleanup(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	root := t.TempDir()
 	bin := filepath.Join(root, "bin")
 	mkdirAll(t, bin)
@@ -654,7 +651,6 @@ func temporaryStorageLocator(engine string, name string) *core.TargetsTargetLoca
 }
 
 func TestNativeTemporaryStorageIsInitializedAndCleanupIsRepeatable(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	for _, engine := range []string{"podman", "docker"} {
 		environment := fakeTemporaryStorageEnvironment(t)
 		name := mustResourceName(t, testSession)
@@ -737,7 +733,6 @@ func TestTemporaryStorageGuidanceUsesTheActualContainerMount(t *testing.T) {
 }
 
 func TestFailedLaunchRemovesTemporaryStorageOnlyAfterContainerRemoval(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	for _, engine := range []string{"podman", "docker"} {
 		for _, failure := range []struct {
 			variable string
@@ -783,7 +778,6 @@ func TestFailedLaunchRemovesTemporaryStorageOnlyAfterContainerRemoval(t *testing
 }
 
 func TestTemporaryStorageRefusesForeignVolumesDuringLaunchAndCleanup(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	for _, engine := range []string{"podman", "docker"} {
 		environment := fakeTemporaryStorageEnvironment(t)
 		name := mustResourceName(t, testSession)
@@ -835,7 +829,6 @@ func TestTemporaryStorageRefusesForeignVolumesDuringLaunchAndCleanup(t *testing.
 }
 
 func TestAnExplicitTmpAttachmentIsNotReplacedOrReinitialized(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	for _, engine := range []string{"podman", "docker"} {
 		environment := fakeTemporaryStorageEnvironment(t)
 		name := mustResourceName(t, testSession)
@@ -857,7 +850,6 @@ func TestAnExplicitTmpAttachmentIsNotReplacedOrReinitialized(t *testing.T) {
 }
 
 func TestRetiringAPodmanGenerationPreservesTheDestinationTemporaryVolume(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	environment := fakeTemporaryStorageEnvironment(t)
 	name := mustResourceName(t, testSession)
 	destination, err := core.MoveResourceName(testSession, "tmp-destination")
@@ -909,7 +901,6 @@ func runAndClose(t *testing.T, locator *core.TargetsTargetLocator, session strin
 }
 
 func TestPodmanSessionContainerCanRecordPerfSamples(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	skipUnlessIgnoredTestsRequested(t, "requires a cached session-base image and a host that permits perf; optionally set MJ_PERF_TEST_HOST for SSH")
 	if _, ok := core.InstanceName(); !ok {
 		t.Fatal("use MJ_INSTANCE=perfmon-regression")
@@ -950,7 +941,6 @@ test -s /tmp/mj-perf.txt
 }
 
 func TestPodmanTemporaryVolumeIsNativeAndWritableByRootInDefaultNamespace(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	skipUnlessIgnoredTestsRequested(t, "requires rootless Podman with runc installed, a cached session-base image, and MJ_INSTANCE=tmp1212")
 	if instance, ok := core.InstanceName(); !ok || instance != "tmp1212" {
 		t.Fatal(instance)
@@ -1045,7 +1035,6 @@ func TestPodmanTemporaryVolumeIsNativeAndWritableByRootInDefaultNamespace(t *tes
 // removal slow either way.
 // Hard-won: #1303: an agent's kill of PID 1 stopped the session container
 func TestPodmanSessionContainerSurvivesSignalsSentToPid1(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	skipUnlessIgnoredTestsRequested(t, "requires rootless Podman and a cached session-base image")
 	session, err := core.NewSessionID()
 	if err != nil {
@@ -1115,7 +1104,6 @@ func seedDockerCleanupState(t *testing.T, environment string, name string) {
 }
 
 func TestDockerCleanupPreservesOwnedStateWhenContainerRemovalFails(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	environment := fakeDockerEnvironment(t)
 	name := mustResourceName(t, testSession)
 	seedDockerCleanupState(t, environment, name)
@@ -1147,7 +1135,6 @@ func TestDockerCleanupPreservesOwnedStateWhenContainerRemovalFails(t *testing.T)
 }
 
 func TestDockerOverlayRunRollbackRemovesOwnedMjDirectoryAfterRunFailure(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	environment := fakeDockerEnvironment(t)
 	name := mustResourceName(t, testSession)
 	home := filepath.Join(environment, "home")
