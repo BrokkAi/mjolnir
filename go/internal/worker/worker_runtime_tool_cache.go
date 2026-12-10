@@ -53,9 +53,6 @@ func toolCachePrepare(cwd string, environment map[string]string) error {
 	projectDigest := sha256.Sum256([]byte(project))
 	projectCache := core.Join(core.Join(shared, "projects"), hex.EncodeToString(projectDigest[:]))
 	bin := core.Join(private, "bin")
-	if err := os.MkdirAll(shared, 0o700); err != nil {
-		return fmt.Errorf("create shared native build cache: %w", err)
-	}
 	if err := os.MkdirAll(bin, 0o777); err != nil {
 		return fmt.Errorf("create private build tool launchers: %w", err)
 	}
@@ -119,13 +116,6 @@ func toolCachePrepare(cwd string, environment map[string]string) error {
 	} else if toolCacheHasAny(roots[1:], []string{"nx.json"}) {
 		if mounted, ok := environment["MJ_NX_HOME_DIR"]; ok && !workerRuntimePathEqual(core.Join(home, ".nx"), mounted) {
 			slog.Warn("nested Nx cache mount does not match HOME; continuing with Nx's default cache location", "home", home, "mounted", mounted)
-		}
-	}
-	// Ensure advertised cache roots exist on disk after a bare-host cache clean;
-	// strict ACP adapters (such as dsh-acp) reject missing additionalDirectories.
-	if nxHome, ok := environment["MJ_NX_HOME_DIR"]; ok && filepath.IsAbs(nxHome) {
-		if err := os.MkdirAll(nxHome, 0o700); err != nil {
-			return fmt.Errorf("create shared Nx cache directory: %w", err)
 		}
 	}
 
