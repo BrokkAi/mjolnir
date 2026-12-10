@@ -122,7 +122,7 @@ limitée, tirée de la transcription canonique. Consultez
 Antigravity utilise son propre gardien et son propre relecteur sur les cibles
 sans isolation. Kimi Code, OpenCode et DSH n'ont pas de relecteur propre et exécutent
 les commandes sur l'hôte sans bac à sable. Sur une cible sans isolation qui conserve les
-approbations configurées, le [gardien de Mjolnir](/fr/security/#the-mjolnir-guardian)
+approbations configurées, le [gardien de Mjolnir](/fr/security/#le-gardien-de-mjolnir)
 examine chaque action pour laquelle ils demandent une approbation, avec le même
 harness et le même modèle. L'adaptateur `muse` n'accepte actuellement qu'une
 seule racine d'espace de travail : utilisez donc soit un bundle à un seul dépôt,
