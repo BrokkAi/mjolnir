@@ -8,7 +8,21 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
+
+func sessionJevRateLimit(view *wiretypes.RuntimeSessionView) (core.RateLimitKind, bool) {
+	if view == nil || !view.Connected || view.Operational == nil || view.Operational.Get().JevRateLimit == nil {
+		return "", false
+	}
+	return *view.Operational.Get().JevRateLimit, true
+}
+
+func sessionJevRateLimitEqual(a, b *wiretypes.RuntimeSessionView) bool {
+	left, leftOK := sessionJevRateLimit(a)
+	right, rightOK := sessionJevRateLimit(b)
+	return leftOK == rightOK && left == right
+}
 
 func publishNotices(ctx context.Context, state *RuntimeState, cancellation context.Context) {
 	revisions := state.Revisions()
@@ -16,6 +30,7 @@ func publishNotices(ctx context.Context, state *RuntimeState, cancellation conte
 	local := core.RateLimitChanges()
 	sharedReported := false
 	fastinoReported := false
+	var previousSessions core.SnapshotMap[string, wiretypes.RuntimeSessionView]
 	for {
 		revisions.BorrowAndUpdate()
 		// Subscribed before the limit is read, so a change after the read
@@ -24,22 +39,20 @@ func publishNotices(ctx context.Context, state *RuntimeState, cancellation conte
 		own, limited := core.CurrentRateLimit()
 		shared := limited && own == core.RateLimitKindSharedProxy
 		fastino := limited && own == core.RateLimitKindFastino
-		withOwner(state, func(owner *runtimeStateOwner) struct{} {
-			for view := range owner.sessions.Values() {
-				if !view.Connected || view.Operational == nil {
-					continue
-				}
-				if limit := view.Operational.Get().JevRateLimit; limit != nil {
-					switch *limit {
-					case core.RateLimitKindSharedProxy:
-						shared = true
-					case core.RateLimitKindFastino:
-						fastino = true
-					}
+		sessions := withOwner(state, func(owner *runtimeStateOwner) core.SnapshotMap[string, wiretypes.RuntimeSessionView] {
+			return owner.sessions
+		})
+		for _, view := range previousSessions.Changes(sessions, sessionJevRateLimitEqual) {
+			if limit, ok := sessionJevRateLimit(view); ok {
+				switch limit {
+				case core.RateLimitKindSharedProxy:
+					shared = true
+				case core.RateLimitKindFastino:
+					fastino = true
 				}
 			}
-			return struct{}{}
-		})
+		}
+		previousSessions = sessions
 		if shared && !sharedReported {
 			sharedReported = true
 			state.pushPublicNotice(
