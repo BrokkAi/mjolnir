@@ -10,13 +10,16 @@
 package core
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -227,7 +230,9 @@ func FakeWorkerDispatcher() string {
 // So the name on PATH is a symlink to a checked-in dispatcher, which this
 // process never opens for writing, and the behaviour goes in
 // <program>.script, which only /bin/sh ever reads. Nothing execs a written
-// file at any point.
+// file at any point. Windows starts only executables, and has no ETXTBSY:
+// there the name on PATH is <program>.exe, a launcher that runs the
+// dispatcher under POSIXShell (fake_command_windows.go).
 func InstallFakeCommand(directory, program, script string) {
 	installFakeWithDispatcher(FakeCommandDispatcher(), directory, program, script)
 }
@@ -260,14 +265,39 @@ func installFakeWithDispatcher(dispatcher, directory, program, script string) {
 	if err := os.WriteFile(filepath.Join(directory, program+".script"), []byte(script), 0o666); err != nil {
 		panic(fmt.Sprintf("write the %s stand-in: %v", program, err))
 	}
-	installed := filepath.Join(directory, program)
-	// A directory may host several fakes, and a test may replace one.
-	if err := os.Remove(installed); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	installFakeOnPath(dispatcher, directory, program)
+}
+
+// replaceFakeFile removes a stand-in a test installed before under path: a
+// directory may host several fakes, and a test may replace one.
+func replaceFakeFile(path, program string) {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		panic(fmt.Sprintf("replace the %s stand-in: %v", program, err))
 	}
-	if err := os.Symlink(dispatcher, installed); err != nil {
-		panic(fmt.Sprintf("link the %s stand-in: %v", program, err))
+}
+
+// POSIXShell is a POSIX shell on this machine, for fixtures that run a
+// target's scripts, or a fake command's, here. On Windows that is the `sh`
+// of Git for Windows, found from git rather than PATH: `git --exec-path` is
+// `<git>/mingw64/libexec/git-core`, and `<git>/bin/sh.exe` starts the shell
+// with Git's own tools (cat, rm, touch, git) on its PATH.
+func POSIXShell() (string, error) {
+	if runtime.GOOS != "windows" {
+		return exec.LookPath("sh")
 	}
+	output, err := Capture(context.Background(), exec.Command("git", "--exec-path"))
+	if err != nil {
+		return "", fmt.Errorf("ask git where it is installed: %w", err)
+	}
+	if !output.Status.Success() {
+		return "", fmt.Errorf("git --exec-path failed: %s", output.Stderr)
+	}
+	execPath := filepath.FromSlash(strings.TrimSpace(string(output.Stdout)))
+	shell := filepath.Join(execPath, "..", "..", "..", "bin", "sh.exe")
+	if _, err := os.Stat(shell); err != nil {
+		return "", fmt.Errorf("Git for Windows has no sh beside %s: %w", execPath, err)
+	}
+	return shell, nil
 }
 
 // Environment shared by the controller and daemon tests that run a stand-in
