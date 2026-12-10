@@ -17,7 +17,7 @@ import { copySessionId } from '@/components/copySessionId';
 import { describeError } from '@/features/conversation/format';
 import { useLifecycleModal } from '@/features/lifecycle/useLifecycleModal';
 import { notificationsIgnored } from '@/features/notifications/notificationsLogic';
-import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
+import { retainSessionDetail, selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
 import { useTranscriptStore } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
@@ -380,9 +380,12 @@ export function SessionMenuHost() {
   const session = storeSession ?? (menuError ? undefined : menu?.row);
   useEffect(() => {
     if (!menuId) return;
+    const release = retainSessionDetail(menuId);
     const store = useSessionStore.getState();
     if (!store.sessionsById[menuId]) void store.ensureSessionDetail(menuId).catch(() => {});
+    return release;
   }, [menuId]);
+  useEffect(() => (pushId ? retainSessionDetail(pushId) : undefined), [pushId]);
   useEffect(() => {
     if (menuId && menuStale) void useSessionStore.getState().ensureSessionDetail(menuId).catch(() => {});
   }, [menuId, menuStale]);

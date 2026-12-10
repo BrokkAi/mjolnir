@@ -89,6 +89,10 @@ You can observe the improvement both by opening the web viewer against a large s
   Rationale: Selected by the user on the Round-6 review check-in (`dec_cdbe6e72cb0f1458e2bc93439397ac98`). Eliminates dual-predicate search filtering in desktop sidebar and mode-switch pagination cursor corruption in `useTranscriptStore`.
   Date/Author: 2026-12-10 / User decision + Parent orchestrator (Round 6 check-in)
 
+- Decision: Pin mounted open sessions against 64-entry on-demand LRU eviction via ref-counted `retainSessionDetail(id)` in `useSessionStore.ts` (called across `useConversationRoute`, `desktop/Conversation`, `MoveView`, `SuspendedSessions`, `DashboardView`, and `desktop/SessionMenuHost`); render only loaded children before `Load more` in `SubagentsSheet.tsx` (and place `Load more` below loaded reviewers in `desktop/SidePanel.tsx`); and omit `q` in `desktop/Sidebar.tsx` when the filter matches a substring of localized `t('Suspended')` so translated status searches work in every locale.
+  Rationale: Closes all three Round-7 P2 findings structurally without adding extra refetch loops or leaking untranslated status assumptions to the server.
+  Date/Author: 2026-12-10 / Parent orchestrator (Round 7 review)
+
 ## Outcomes & Retrospective
 
 All implementation milestones and Round 1–4 review refinements are complete and validated against Go tests (`store`, `server`, `daemon`), full web checks (`l10n`, `typecheck`, 34 Vitest files / 358 tests, production Vite bundle rebuild into `go/internal/server/data/web/dist`), and desktop `node:test` suites (10/10 passing; note `desktop/node_modules` could not install offline due to uncached `webcrypto-core-1.9.2`).

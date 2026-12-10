@@ -248,14 +248,14 @@ function Review({ session }: { session: SessionRow }) {
           {trigger && <span className="text-[11px] text-muted">{trigger === 'push' ? t('Automatic review: before every push') : t('Automatic review: off')}</span>}
         </div>
       </div>
-      {page.error && <button type="button" onClick={page.retry} role="alert" className="px-3 text-danger">{page.error}</button>}
-      {page.hasMore && <Button onClick={page.loadMore} disabled={page.loading}>{t('Load more')}</Button>}
       {reviewers.length > 0 && (
         <>
           <h3 className="border-y border-line bg-surface px-3 py-1 text-[11px] font-semibold uppercase tracking-wide text-muted">{t('Reviewers')}</h3>
           {reviewers.map(row => <SessionLine key={row.id} row={row} label={t('reviewer')} active={false} />)}
         </>
       )}
+      {page.error && <button type="button" onClick={page.retry} role="alert" className="px-3 text-danger">{page.error}</button>}
+      {page.hasMore && <Button onClick={page.loadMore} disabled={page.loading}>{t('Load more')}</Button>}
     </div>
   );
 }

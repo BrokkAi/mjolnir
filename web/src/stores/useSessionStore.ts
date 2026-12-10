@@ -123,6 +123,20 @@ function upsertSortedDecisionCard(cards: readonly DecisionCard[], card: Decision
 
 let stream: ViewerEventStream | undefined;
 const detailRequests = new Map<string, Promise<void>>();
+/** Ref-counted session IDs currently mounted by open views so LRU never evicts them. */
+const pinnedOnDemand = new Map<string, number>();
+
+export function retainSessionDetail(id: string): () => void {
+  pinnedOnDemand.set(id, (pinnedOnDemand.get(id) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const next = (pinnedOnDemand.get(id) ?? 1) - 1;
+    if (next <= 0) pinnedOnDemand.delete(id);
+    else pinnedOnDemand.set(id, next);
+  };
+}
 /** Wait before reading a row again after the stream moved it mid-fetch; one timer per session. */
 export const DETAIL_RETRY_BACKOFF_MS = 1000;
 const detailRetries = new Map<string, ReturnType<typeof setTimeout>>();
@@ -563,7 +577,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             if (changedMeanwhile) staleDetailIds[id] = true;
             else delete staleDetailIds[id];
             while (order.length > 64) {
-              const evicted = order.shift()!;
+              const index = order.findIndex(other => other !== id && !pinnedOnDemand.has(other));
+              if (index < 0) break;
+              const [evicted] = order.splice(index, 1);
               delete cache[evicted];
               delete staleDetailIds[evicted];
             }

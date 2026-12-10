@@ -5948,6 +5948,7 @@
     "Suspended": {
       "in": [
         "desktop/src/app/Conversation.tsx",
+        "desktop/src/app/Sidebar.tsx",
         "desktop/src/app/model.ts",
         "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/dashboard/SessionCard.tsx",
@@ -7146,11 +7147,6 @@
     "next check %s": {
       "in": [
         "web/src/features/quota/QuotaView.tsx"
-      ]
-    },
-    "not loaded": {
-      "in": [
-        "web/src/features/conversation/SubagentsSheet.tsx"
       ]
     },
     "now": {

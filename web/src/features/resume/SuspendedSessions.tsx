@@ -13,7 +13,7 @@ import {
   type ViewerProfile,
   type ViewerTarget,
 } from '../../api/types';
-import { selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
+import { retainSessionDetail, selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { RawConversionPreview } from './RawConversionPreview';
@@ -162,7 +162,9 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
 
   useEffect(() => {
     if (!selectedId) return;
+    const release = retainSessionDetail(selectedId);
     void ensureSessionDetail(selectedId).catch(() => {});
+    return release;
   }, [selectedId, ensureSessionDetail]);
 
   useEffect(() => {

@@ -6,7 +6,7 @@ import { ArrowLeft, FolderKanban, Plus, RotateCw, TriangleAlert, X } from 'lucid
 import { useEffect, useMemo, useState } from 'react';
 import type { SessionRow, ViewerSession } from '../../api/types';
 import { selectedWorkspaceId } from '../../stores/selectors';
-import { selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
+import { retainSessionDetail, selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { t, tf, tn } from '../../l10n';
 import { SessionCard } from './SessionCard';
@@ -90,10 +90,12 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
 
   useEffect(() => {
     if (!subagentParentId) return;
+    const release = retainSessionDetail(subagentParentId);
     const row = useSessionStore.getState().sessionsById[subagentParentId];
     if (!row || row.detail === false) {
       void useSessionStore.getState().ensureSessionDetail(subagentParentId).catch(() => {});
     }
+    return release;
   }, [subagentParentId]);
 
   const workspaces = workspacesValue ?? [];

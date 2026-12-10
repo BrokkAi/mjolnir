@@ -21,6 +21,7 @@ it('loads child rows on demand and fetches another page', async () => {
   });
   render(<SubagentsSheet sessionId="parent" subagentSessionIds={['child1', 'child2']} onClose={() => {}} />);
   expect(await screen.findByText('First child')).toBeInTheDocument();
+  expect(screen.queryByText('child2')).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
   expect(await screen.findByText('Second child')).toBeInTheDocument();
   expect(urls().some(url => url.includes('cursor=page-2'))).toBe(true);

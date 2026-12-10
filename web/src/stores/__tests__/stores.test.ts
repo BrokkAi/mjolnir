@@ -13,7 +13,7 @@ import {
   transcript,
 } from '../../test-utils';
 import { attentionCount, attentionSessions, effectiveRoute } from '../selectors';
-import { DETAIL_RETRY_BACKOFF_MS, useSessionStore } from '../useSessionStore';
+import { DETAIL_RETRY_BACKOFF_MS, retainSessionDetail, useSessionStore } from '../useSessionStore';
 import {
   TRANSCRIPT_CACHE_CAPACITY,
   applyTranscriptResponse,
@@ -99,6 +99,22 @@ describe('session store: snapshot and stream frames', () => {
     expect(sessions().onDemandSessionsById.s0).toBeDefined();
     await sessions().ensureSessionDetail('s0', { force: true });
     expect(calls.filter(call => call.url.endsWith('/s0/row'))).toHaveLength(3);
+  });
+
+  it('never evicts a retained on-demand session row until released', async () => {
+    sessions().applySnapshot(snapshot([], { sequence: 1 }));
+    const routes = Object.fromEntries(Array.from({ length: 67 }, (_, i) => [
+      `/api/v1/sessions/s${i}/row`, () => jsonResponse({ row: liveRow(`s${i}`) }),
+    ]));
+    mockFetch(routes);
+    const release = retainSessionDetail('s0');
+    await sessions().ensureSessionDetail('s0');
+    for (let i = 1; i <= 65; i++) await sessions().ensureSessionDetail(`s${i}`);
+    expect(sessions().onDemandSessionsById.s0).toBeDefined();
+    expect(sessions().onDemandSessionsById.s1).toBeUndefined();
+    release();
+    await sessions().ensureSessionDetail('s66');
+    expect(sessions().onDemandSessionsById.s0).toBeUndefined();
   });
 
   it('revalidates cached stopped rows and evicts them on 404', async () => {

@@ -14,7 +14,13 @@ import { AttentionGlyph, TargetIcon } from './ui';
 import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
 
 let suspendedRows: SessionRow[] = [];
-let suspendedRowsFilter = '';
+let suspendedRowsQuery: string | undefined;
+
+function suspendedQueryFor(filter: string): string | undefined {
+  const trimmed = filter.trim();
+  if (!trimmed) return undefined;
+  return t('Suspended').toLowerCase().includes(trimmed.toLowerCase()) ? undefined : trimmed;
+}
 
 interface Group {
   key: string;
@@ -83,14 +89,15 @@ function isGroupFolded(collapsed: Record<string, boolean>, key: string): boolean
 export function visibleSessionIds(): string[] {
   const { sessionsById, meta } = useSessionStore.getState();
   const { groupBy, filter, collapsed } = useDesktop.getState();
-  const matchedSuspended = suspendedRowsFilter === filter.trim() ? suspendedRows : [];
+  const suspendedQuery = suspendedQueryFor(filter);
+  const matchedSuspended = suspendedRowsQuery === suspendedQuery ? suspendedRows : [];
   const tree = buildTree({ ...Object.fromEntries(matchedSuspended.map(row => [row.id, row])), ...sessionsById });
   const ids: string[] = [];
   const walk = (row: SessionRow) => {
     ids.push(row.id);
     if (!isFolded(tree, collapsed, row)) tree.childrenOf(row.id).forEach(walk);
   };
-  const serverMatched = new Set(matchedSuspended.map(row => row.id));
+  const serverMatched = new Set(suspendedQuery ? matchedSuspended.map(row => row.id) : []);
   for (const group of buildGroups(tree, groupBy, filter, meta, serverMatched)) {
     if (!isGroupFolded(collapsed, group.key) || (group.key === 'suspended' && filter.trim())) group.rows.forEach(walk);
   }
@@ -234,12 +241,13 @@ export function Sidebar({ onConnections }: { onConnections: () => void }) {
   const filter = useDesktop(state => state.filter);
   const collapsed = useDesktop(state => state.collapsed);
   const width = useDesktop(state => state.sidebarWidth);
-  const suspended = useViewerSessionsPage({ scope: 'suspended', q: filter.trim() || undefined }, { enabled: !isGroupFolded(collapsed, 'suspended') || Boolean(filter.trim()) });
+  const suspendedQuery = suspendedQueryFor(filter);
+  const suspended = useViewerSessionsPage({ scope: 'suspended', q: suspendedQuery }, { enabled: !isGroupFolded(collapsed, 'suspended') || Boolean(filter.trim()) });
   suspendedRows = suspended.rows;
-  suspendedRowsFilter = filter.trim();
+  suspendedRowsQuery = suspendedQuery;
   const { set, setCollapsed } = useDesktop.getState();
   const now = useNow(30_000);
-  const serverMatched = useMemo(() => new Set(suspended.rows.map(row => row.id)), [suspended.rows]);
+  const serverMatched = useMemo(() => new Set(suspendedQuery ? suspended.rows.map(row => row.id) : []), [suspendedQuery, suspended.rows]);
   const tree = useMemo(() => buildTree({ ...Object.fromEntries(suspended.rows.map(row => [row.id, row])), ...rows }), [rows, suspended.rows]);
   const groups = useMemo(
     () => {

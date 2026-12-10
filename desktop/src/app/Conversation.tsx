@@ -9,7 +9,7 @@ import { selectStreamingEntryKey, sessionCanMarkRead, transcriptContentVersion }
 import { describeError } from '@/features/conversation/format';
 import { useConversationScroll } from '@/features/conversation/useConversationScroll';
 import { ElicitationHost } from '@/features/elicitation/ElicitationHost';
-import { selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
+import { retainSessionDetail, selectSessionRow, useSessionStore } from '@/stores/useSessionStore';
 import { isHistoryOnly, useTranscriptStore, visibleOlderItems } from '@/stores/useTranscriptStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tf } from '@/l10n';
@@ -104,6 +104,8 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
   const focused = useDesktop(state => state.focused === pane);
   const { focus, open } = useDesktop.getState();
   const detail = session && !isSummaryRow(session) ? session : undefined;
+
+  useEffect(() => retainSessionDetail(sessionId), [sessionId]);
 
   const inLive = useSessionStore(state => Boolean(state.sessionsById[sessionId]));
   const wasLive = useRef({ id: sessionId, live: inLive });

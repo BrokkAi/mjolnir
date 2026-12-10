@@ -16,7 +16,7 @@ import {
   type SessionResourceAllocation,
 } from '../../api/types';
 import { t, tc, tf, tn } from '../../l10n';
-import { selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
+import { retainSessionDetail, selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { RawConversionPreview, formatBytes } from '../resume/RawConversionPreview';
@@ -135,7 +135,9 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   }, [sessionId, ensureSessionDetail, staleDetail]);
 
   useEffect(() => {
+    const release = retainSessionDetail(sessionId);
     void ensureSessionDetail(sessionId).catch(error => setLocalDetailError(describe(error)));
+    return release;
   }, [sessionId, ensureSessionDetail]);
 
   useEffect(() => {

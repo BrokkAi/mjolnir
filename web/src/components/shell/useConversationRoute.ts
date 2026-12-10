@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { useSessionStore } from '../../stores/useSessionStore';
+import { retainSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { effectiveRoute } from '../../stores/selectors';
 import { useTranscriptStore } from '../../stores/useTranscriptStore';
 import { useUiStore } from '../../stores/useUiStore';
@@ -24,13 +24,17 @@ export function useConversationRoute(): void {
 
   useEffect(() => {
     if (!sessionId) return;
+    const release = retainSessionDetail(sessionId);
     const state = useSessionStore.getState();
     const liveRow = state.sessionsById[sessionId];
     if (!liveRow || liveRow.detail === false || state.staleDetailIds[sessionId]) {
       void state.ensureSessionDetail(sessionId).catch(() => {});
     }
     void useTranscriptStore.getState().openConversation(sessionId);
-    return () => useTranscriptStore.getState().closeConversation();
+    return () => {
+      release();
+      useTranscriptStore.getState().closeConversation();
+    };
   }, [sessionId]);
 
   const live = useSessionStore(state => sessionId ? Boolean(state.sessionsById[sessionId]) : false);
