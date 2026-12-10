@@ -2036,13 +2036,9 @@ func (a *ApiBackend) describeChildProfileFailure(ctx context.Context, id string,
 // Resolve every child that can still be reported, and the existing
 // finished predicate, from one current observation for a parent
 // notification. A cleanly stopped child is never news (see
-// [`subagent_status`]), so its record is not read; a parent can hold
-// thousands of them.
+// [`subagent_status`]), so neither its record nor its mailbox deliveries
+// are read; a parent can hold thousands of them.
 func (a *ApiBackend) notificationChildren(ctx context.Context, parentID string) (inputProgress, []notificationChildSnapshot, error) {
-	inputs, err := a.subagentInputProgress(ctx, parentID)
-	if err != nil {
-		return inputProgress{}, nil, err
-	}
 	listed, err := apiBlocking(ctx, "list the parent's children", func() ([]string, error) {
 		return store.ListSubagentIDs(parentID)
 	})
@@ -2065,6 +2061,10 @@ func (a *ApiBackend) notificationChildren(ctx context.Context, parentID string) 
 	reportable := make([]string, 0, len(relations))
 	for _, relation := range relations {
 		reportable = append(reportable, relation.ChildSessionID)
+	}
+	inputs, err := a.subagentInputProgressAmong(ctx, parentID, reportable)
+	if err != nil {
+		return inputProgress{}, nil, err
 	}
 	observed, starts, err := a.childSnapshots(ctx, reportable)
 	if err != nil {
