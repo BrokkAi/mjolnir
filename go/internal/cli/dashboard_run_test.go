@@ -649,7 +649,7 @@ func TestHandleInputBatchPreservesMotionCancellingArmedControl(t *testing.T) {
 	if _, err := ctx.handleInputBatch(tea.MouseClickMsg{X: tabX, Y: tabY, Button: tea.MouseLeft}, &action, &chatOutcome); err != nil {
 		t.Fatalf("arm click: %v", err)
 	}
-	if !dashboard.ComponentPointerCaptured() || !ctx.pointerCaptured() {
+	if !dashboard.ComponentPointerCaptured() {
 		t.Fatal("expected press on Decisions chip to capture dashboard pointer")
 	}
 	events <- terminalEvent{msg: tea.MouseMotionMsg{X: 0, Y: 0, Button: tea.MouseNone}}

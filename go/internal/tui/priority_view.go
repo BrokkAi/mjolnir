@@ -390,12 +390,6 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	presentation := notificationPresentation{selectionRevision: pane.selectionRevision, shown: true}
 	if len(deck) > 0 {
 		presentation.sessionID, presentation.decisionID = deck[active].sessionID, deck[active].decisionID()
-		for index := range deck {
-			if dashboard.entryIsElicitation(&deck[index]) {
-				presentation.hasInlineForm = true
-				break
-			}
-		}
 	}
 	pane.renderedPresentation = &presentation
 	waiting, decisions := dashboard.priorityCounts()

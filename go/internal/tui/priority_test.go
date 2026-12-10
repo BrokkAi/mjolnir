@@ -2802,46 +2802,6 @@ func TestDecisionsInlineFormBindsToPublishedRequestID(t *testing.T) {
 	}
 }
 
-func TestPriorityCanBatchWheelDisabledWhenTabHasInlineForm(t *testing.T) {
-	dashboard := priorityDashboard()
-	dashboard.SetDecisionCards([]core.DecisionCard{{
-		DecisionID:  "dec_1",
-		SessionID:   "q1",
-		Status:      core.DecisionCardStatusOpen,
-		CreatedAtMs: 500,
-		Headline:    "Prose decision",
-		Options:     []core.DecisionOption{{ID: "a", Label: "Option A"}},
-	}})
-	dashboard.ShowPriority()
-	dashboard.SetPriorityTab(PriorityTabDecisions)
-	terminal := newRatatuiTestTerminal(120, 30)
-	terminal.drawCombined(dashboard, map[string]*chat.ActiveChat{})
-	area := *dashboard.notificationsArea
-	inX, inY := area.Min.X+2, area.Min.Y+2
-	if !dashboard.PriorityCanBatchWheel(inX, inY) {
-		t.Fatal("Priority tab without any inline form should allow same-direction wheel batching inside the pane")
-	}
-	if dashboard.PriorityCanBatchWheel(0, 0) {
-		t.Fatal("wheel outside notificationsArea must not use Priority wheel batching")
-	}
-
-	// Adding an elicitation/permission card to the same tab disables wheel
-	// batching even while the prose Decision Card above it is still active.
-	req := booleanQuestion("perm-below", false)
-	form := wiretypes.CardFormElicitation(&req, 200)
-	var cards core.SnapshotMap[string, wiretypes.NotificationCard]
-	cards.Insert("q2", wiretypes.NotificationCard{
-		SinceMs: 200,
-		Badge:   core.NotificationKindNeedsInput,
-		Form:    &form,
-	})
-	dashboard.SetNotificationCards(&cards)
-	terminal.drawCombined(dashboard, map[string]*chat.ActiveChat{})
-	if dashboard.PriorityCanBatchWheel(inX, inY) {
-		t.Fatal("Priority tab containing an inline permission/elicitation form must settle each wheel notch")
-	}
-}
-
 func TestLegacyElicitationSkipExpiresWhenRequestChanges(t *testing.T) {
 	dashboard := priorityDashboard()
 	// Legacy feed: no published cards, driven by served attention + pending elicitations.

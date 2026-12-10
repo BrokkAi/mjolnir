@@ -124,10 +124,6 @@ type notificationPresentation struct {
 	// new card's form.
 	sessionID  string
 	decisionID string
-	// hasInlineForm is true when any card in the rendered Priority tab has a
-	// live elicitation/permission form that scrolling could promote under the
-	// pointer.
-	hasInlineForm bool
 }
 
 // notificationFormText is NotificationsPane.formText's `(text, width)`

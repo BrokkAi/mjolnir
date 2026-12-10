@@ -636,15 +636,3 @@ func (d *DashboardState) activatePriorityControl(control SurfaceControlPriority)
 func (d *DashboardState) wheelPriority(direction int) {
 	d.scrollNotification(int16(3 * direction))
 }
-
-// PriorityCanBatchWheel reports whether a wheel event at (x, y) targets the
-// rendered Priority stream when no card in the active tab carries a live
-// elicitation/permission form. When a form card is present, scrolling can
-// promote it under the pointer, so each notch settles before the next routes.
-func (d *DashboardState) PriorityCanBatchWheel(x, y int) bool {
-	if !d.ViewingPriority() || d.ModalOpen() || d.notificationsArea == nil || !rectContains(*d.notificationsArea, x, y) {
-		return false
-	}
-	rendered := d.notifications.renderedPresentation
-	return rendered != nil && rendered.shown && !rendered.hasInlineForm
-}

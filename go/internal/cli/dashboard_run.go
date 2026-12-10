@@ -789,38 +789,17 @@ func goStartupRecord(ctx context.Context, dashboard *tui.DashboardState, workspa
 }
 
 // isPureMouseMotion is pointer motion holding no button: not a drag, so
-// only its latest coordinate matters when no form or selection owns the
-// pointer, and an unconsumed one changes no hover, drag, selection or
-// armed-control state worth a frame.
+// an unconsumed one changes no hover, drag, selection or armed-control
+// state worth an urgent frame.
 func isPureMouseMotion(event tea.Msg) bool {
 	motion, ok := event.(tea.MouseMotionMsg)
 	return ok && motion.Button == tea.MouseNone
 }
 
-// pointerCaptured reports whether any selection, dashboard control, modal,
-// conversation control, or inline notification form currently owns a pressed
-// pointer. While captured, even no-button motion events can cancel an armed
-// control when the pointer leaves its hitbox, so batching must not coalesce
-// them away.
-func (c *dashboardContext) pointerCaptured() bool {
-	if c.selection.OwnsPointer() || c.dashboard.ModalOpen() || c.dashboard.ComponentPointerCaptured() {
-		return true
-	}
-	for _, active := range c.chats {
-		if active.ConversationPointerCaptured() {
-			return true
-		}
-		if _, captured := active.ElicitationPointerSurface(); captured {
-			return true
-		}
-	}
-	return false
-}
-
 // handleInputBatch dispatches one input event and the ones already queued
-// behind it. It reports whether any event in the batch was consumed, which
-// is how the caller tells a motion that changed the screen from one that
-// did not.
+// behind it. It reports whether any event in the batch was consumed or was
+// not a pure pointer motion, which is how the caller tells a motion that
+// changed the screen from one that did not.
 //
 // Key repeats and pastes arrive as several ready events, and they coalesce
 // into one frame; the first event that asks for work ends the batch so that
@@ -829,9 +808,7 @@ func (c *dashboardContext) pointerCaptured() bool {
 // hit-tested against the controls the last frame registered, and a modal
 // opened by the previous key registers its controls on the frame after it
 // opens. An event that changed nothing leaves the frame current, so it
-// needs no rebuild. Queued Priority wheel notches are the exception that
-// proves it: the stream scrolls by count wherever the pointer is, so they
-// dispatch back to back and share the frame the batch ends with.
+// needs no rebuild.
 func (c *dashboardContext) handleInputBatch(event tea.Msg, action *tui.DashboardAction, chatOutcome *chat.ChatEventOutcome) (bool, error) {
 	// The user acting is the strongest signal there is about which
 	// conversation they want, so it takes the choice away from the startup
@@ -841,26 +818,10 @@ func (c *dashboardContext) handleInputBatch(event tea.Msg, action *tui.Dashboard
 		c.cancelStartupSession()
 	}
 	previousConsumed := false
-	previousWheel := tea.MouseNone
 	needsFrame := false
 	for {
 		_, isMouse := event.(tea.MouseMsg)
-		wheel, isWheel := event.(tea.MouseWheelMsg)
-		drawFirst := c.dashboard.NotificationInputNeedsFrame()
-		if !drawFirst && previousConsumed {
-			// Consecutive same-direction wheel notches in Priority (when no
-			// modal is open and no card in the active tab holds a live inline
-			// form) need no rebuilt frame between notches: hit-testing is the
-			// pane's, scrolling is by count, and clamping at the final frame
-			// matches clamping per notch. A direction reversal or a tab with
-			// an inline form settles first so boundary clamping and form
-			// promotion stay exact.
-			if isMouse || c.dashboard.ModalOpen() {
-				sameWheelDir := isWheel && wheel.Button != tea.MouseNone && previousWheel == wheel.Button
-				drawFirst = !(sameWheelDir && c.dashboard.PriorityCanBatchWheel(wheel.X, wheel.Y))
-			}
-		}
-		if drawFirst {
+		if (previousConsumed && (isMouse || c.dashboard.ModalOpen())) || c.dashboard.NotificationInputNeedsFrame() {
 			c.loopStalls.phase(loopStallsPhaseDraw)
 			if err := c.draw(); err != nil {
 				return false, err
@@ -920,11 +881,6 @@ func (c *dashboardContext) handleInputBatch(event tea.Msg, action *tui.Dashboard
 			}
 		}
 		previousConsumed = consumed
-		if isWheel {
-			previousWheel = wheel.Button
-		} else {
-			previousWheel = tea.MouseNone
-		}
 		if consumed || !isPureMouseMotion(event) {
 			needsFrame = true
 		}
@@ -932,44 +888,20 @@ func (c *dashboardContext) handleInputBatch(event tea.Msg, action *tui.Dashboard
 			return needsFrame, nil
 		}
 		// A zero timeout: only events already queued join the batch.
-		// Consecutive pure motions coalesce to the latest coordinate when
-		// nothing owns a pressed pointer: only where the pointer ended can
-		// change hover, while an armed control may rely on an intermediate
-		// off-target no-button motion to cancel the press before release.
-		pull := func() (terminalEvent, bool) {
-			select {
-			case got, open := <-c.events:
-				if !open {
-					return terminalEvent{}, false
-				}
-				return got, true
-			default:
-				return terminalEvent{}, false
+		select {
+		case next, ok := <-c.events:
+			if !ok {
+				return needsFrame, nil
 			}
-		}
-		next, present := pull()
-		if !present {
-			return needsFrame, nil
-		}
-		if next.err != nil {
-			return false, next.err
-		}
-		event = next.msg
-		if isOperatorInput(event) {
-			c.autoAfk.input()
-		}
-		for isPureMouseMotion(event) && !c.pointerCaptured() {
-			following, queued := pull()
-			if !queued {
-				break
+			if next.err != nil {
+				return false, next.err
 			}
-			if following.err != nil {
-				return false, following.err
-			}
-			event = following.msg
+			event = next.msg
 			if isOperatorInput(event) {
 				c.autoAfk.input()
 			}
+		default:
+			return needsFrame, nil
 		}
 	}
 }
