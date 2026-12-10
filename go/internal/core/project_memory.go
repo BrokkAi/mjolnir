@@ -1179,8 +1179,9 @@ func memoryChangeTimeSafe(info os.FileInfo) (any, bool) {
 }
 
 // ReadCanonicalMemoryMeta preserves the full reader's validation on a cache
-// miss. Unchanged files avoid reading and decoding the canonical tree.
-func ReadCanonicalMemoryMeta(canonicalRoot, sessionID string, cache *CanonicalMemoryMetaCache) (TreeVersion, *string, error) {
+// miss and returns that decoded state so callers needing the tree do not read
+// and hash it twice. Unchanged files return a nil state pointer.
+func ReadCanonicalMemoryMeta(canonicalRoot, sessionID string, cache *CanonicalMemoryMetaCache) (TreeVersion, *string, *CanonicalMemory, error) {
 	if cache == nil {
 		cache = &CanonicalMemoryMetaCache{}
 	}
@@ -1189,45 +1190,45 @@ func ReadCanonicalMemoryMeta(canonicalRoot, sessionID string, cache *CanonicalMe
 	for {
 		root, err := ResolveCanonicalRoot(canonicalRoot)
 		if err != nil {
-			return "", nil, err
+			return "", nil, nil, err
 		}
 		lock, err := lockCanonical(root)
 		if err != nil {
-			return "", nil, err
+			return "", nil, nil, err
 		}
-		version, absorbed, retry, err := func() (TreeVersion, *string, bool, error) {
+		version, absorbed, loaded, retry, err := func() (TreeVersion, *string, *CanonicalMemory, bool, error) {
 			defer lock.release()
 			again, err := ResolveCanonicalRoot(canonicalRoot)
 			if err != nil {
-				return "", nil, false, err
+				return "", nil, nil, false, err
 			}
 			if !PathEqual(again, root) {
-				return "", nil, true, nil
+				return "", nil, nil, true, nil
 			}
 			path, err := canonicalFile(root)
 			if err != nil {
-				return "", nil, false, err
+				return "", nil, nil, false, err
 			}
 			parent, ok := memoryPathParent(path)
 			if !ok {
-				return "", nil, false, errors.New("canonical file has no parent")
+				return "", nil, nil, false, errors.New("canonical file has no parent")
 			}
 			pending, err := projectMemoryTryExists(filepath.Join(parent, ".memory-migration-pending"))
 			if err != nil {
-				return "", nil, false, err
+				return "", nil, nil, false, err
 			}
 			if pending {
 				exists, err := projectMemoryTryExists(root)
 				if err != nil {
-					return "", nil, false, err
+					return "", nil, nil, false, err
 				}
 				if exists {
-					return "", nil, false, fmt.Errorf("both project memory and a pending migration exist in %s", parent)
+					return "", nil, nil, false, fmt.Errorf("both project memory and a pending migration exist in %s", parent)
 				}
 			}
 			info, statErr := os.Stat(path)
 			if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
-				return "", nil, false, statErr
+				return "", nil, nil, false, statErr
 			}
 			if statErr == nil {
 				ct, usable := memoryChangeTime(info)
@@ -1237,12 +1238,12 @@ func ReadCanonicalMemoryMeta(canonicalRoot, sessionID string, cache *CanonicalMe
 						v := *cache.absorbed
 						value = &v
 					}
-					return cache.version, value, false, nil
+					return cache.version, value, nil, false, nil
 				}
 			}
 			state, err := loadCanonicalLocked(root)
 			if err != nil {
-				return "", nil, false, err
+				return "", nil, nil, false, err
 			}
 			var value *string
 			if v, ok := state.Absorbed[sessionID]; ok {
@@ -1265,12 +1266,12 @@ func ReadCanonicalMemoryMeta(canonicalRoot, sessionID string, cache *CanonicalMe
 			} else {
 				cache.info = nil
 			}
-			return state.Version, value, false, nil
+			return state.Version, value, &state, false, nil
 		}()
 		if retry {
 			continue
 		}
-		return version, absorbed, err
+		return version, absorbed, loaded, err
 	}
 }
 

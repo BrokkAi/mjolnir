@@ -161,10 +161,6 @@ func CredentialSyncTargetsFromSources(config *core.Config, state *core.StateStat
 // overrides it, or a link that has since become a regular copy would be
 // skipped. An SSH host-bare target cannot be read from here, so the remote
 // probe's answer (ownership) is the observation.
-func syncSkipsLoginFile(profile *core.HarnessProfile, session *core.SessionRecord, schemeSkips bool, ownership workerlaunch.StagedProfileOwnership) bool {
-	return syncSkipsLoginFileWithResolver(profile, session, schemeSkips, ownership, nil)
-}
-
 func syncSkipsLoginFileWithResolver(profile *core.HarnessProfile, session *core.SessionRecord, schemeSkips bool, ownership workerlaunch.StagedProfileOwnership, resolver *core.CodexProviderResolver) bool {
 	owning := workerlaunch.ProfileLoginFileWithResolver(profile, resolver)
 	var observation core.LinkObservation

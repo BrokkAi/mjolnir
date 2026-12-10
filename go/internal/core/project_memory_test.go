@@ -1050,9 +1050,9 @@ func TestCanonicalMemoryMetaCache(t *testing.T) {
 	root := filepath.Join(memoryRenderTempDir(t), "project", "memory")
 	writeMemoryFixture(t, filepath.Join(root, "MEMORY.md"), "legacy")
 	var cache CanonicalMemoryMetaCache
-	version, absorbed, err := ReadCanonicalMemoryMeta(root, "one", &cache)
-	if err != nil || absorbed != nil {
-		t.Fatalf("migration: %v %v", absorbed, err)
+	version, absorbed, loaded, err := ReadCanonicalMemoryMeta(root, "one", &cache)
+	if err != nil || absorbed != nil || loaded == nil {
+		t.Fatalf("migration: %v %v %v", absorbed, loaded != nil, err)
 	}
 	state := mustMemory(ReadCanonicalState(root))
 	if version != state.Version || state.Tree.Files["/MEMORY.md"] != "legacy" {
@@ -1063,13 +1063,13 @@ func TestCanonicalMemoryMetaCache(t *testing.T) {
 	if err := writeCanonicalLocked(root, &state); err != nil {
 		t.Fatal(err)
 	}
-	_, absorbed, err = ReadCanonicalMemoryMeta(root, "one", &cache)
-	if err != nil || absorbed == nil || *absorbed != "first" {
-		t.Fatalf("first: %v %v", absorbed, err)
+	_, absorbed, loaded, err = ReadCanonicalMemoryMeta(root, "one", &cache)
+	if err != nil || absorbed == nil || *absorbed != "first" || loaded == nil {
+		t.Fatalf("first: %v %v %v", absorbed, loaded != nil, err)
 	}
-	_, absorbed, err = ReadCanonicalMemoryMeta(root, "two", &cache)
-	if err != nil || absorbed == nil || *absorbed != "second" {
-		t.Fatalf("second: %v %v", absorbed, err)
+	_, absorbed, loaded, err = ReadCanonicalMemoryMeta(root, "two", &cache)
+	if err != nil || absorbed == nil || *absorbed != "second" || loaded == nil {
+		t.Fatalf("second: %v %v %v", absorbed, loaded != nil, err)
 	}
 	if cache.session != "two" || cache.absorbed == nil || *cache.absorbed != "second" {
 		t.Fatal("cache retained wrong session")
@@ -1078,9 +1078,9 @@ func TestCanonicalMemoryMetaCache(t *testing.T) {
 	if cache.info != nil {
 		original := cache.version
 		cache.version = "sentinel"
-		got, _, err := ReadCanonicalMemoryMeta(root, "two", &cache)
-		if err != nil || got != "sentinel" {
-			t.Fatalf("cache miss: %q %v", got, err)
+		got, _, hitLoaded, err := ReadCanonicalMemoryMeta(root, "two", &cache)
+		if err != nil || got != "sentinel" || hitLoaded != nil {
+			t.Fatalf("cache miss: %q loaded=%v %v", got, hitLoaded != nil, err)
 		}
 		cache.version = original
 	}
@@ -1088,9 +1088,9 @@ func TestCanonicalMemoryMetaCache(t *testing.T) {
 	if err := writeCanonicalLocked(root, &state); err != nil {
 		t.Fatal(err)
 	}
-	_, absorbed, err = ReadCanonicalMemoryMeta(root, "two", &cache)
-	if err != nil || absorbed == nil || *absorbed != "updated" {
-		t.Fatalf("atomic update: %v %v", absorbed, err)
+	_, absorbed, loaded, err = ReadCanonicalMemoryMeta(root, "two", &cache)
+	if err != nil || absorbed == nil || *absorbed != "updated" || loaded == nil {
+		t.Fatalf("atomic update: %v %v %v", absorbed, loaded != nil, err)
 	}
 	path, err := canonicalFile(root)
 	if err != nil {
@@ -1099,7 +1099,7 @@ func TestCanonicalMemoryMetaCache(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"version":"broken","tree":`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := ReadCanonicalMemoryMeta(root, "two", &cache); err == nil {
+	if _, _, _, err := ReadCanonicalMemoryMeta(root, "two", &cache); err == nil {
 		t.Fatal("invalid JSON accepted")
 	}
 }
@@ -1115,12 +1115,12 @@ func TestCanonicalMemoryMetaCacheRedirect(t *testing.T) {
 	mustMemory(oldStore.InstallSnapshot(&a))
 	mustMemory(nextStore.InstallSnapshot(&b))
 	var cache CanonicalMemoryMetaCache
-	first, _, err := ReadCanonicalMemoryMeta(old, "s", &cache)
+	first, _, _, err := ReadCanonicalMemoryMeta(old, "s", &cache)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mustMemory(MergeCanonicalStores(old, next))
-	got, _, err := ReadCanonicalMemoryMeta(old, "s", &cache)
+	got, _, _, err := ReadCanonicalMemoryMeta(old, "s", &cache)
 	if err != nil {
 		t.Fatal(err)
 	}

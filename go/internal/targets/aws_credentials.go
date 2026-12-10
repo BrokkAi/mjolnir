@@ -172,10 +172,6 @@ func isBedrockWithResolver(profile *core.HarnessProfile, resolver *core.CodexPro
 // "not Bedrock": the worker still runs the configuration it was staged with.
 // A fresh launch reports the selection error, and legacy sync keeps the
 // session managed for withdrawal.
-func unreadableProvider(profile *core.HarnessProfile) (string, bool) {
-	return unreadableProviderWithResolver(profile, nil)
-}
-
 func unreadableProviderWithResolver(profile *core.HarnessProfile, resolver *core.CodexProviderResolver) (string, bool) {
 	if profile.AWS == nil || profile.Kind != core.HarnessKindCodex {
 		return "", false

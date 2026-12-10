@@ -1937,7 +1937,7 @@ func syncTurnProjectMemory(ctx context.Context, relay *RelayClient, target *sess
 	dirtyRound := false
 snapshot:
 	for {
-		version, absorbed, ok, err := readCanonicalMetaCancellable(ctx, target.CanonicalRoot, sessionID, cache)
+		version, absorbed, loaded, ok, err := readCanonicalMetaCancellable(ctx, target.CanonicalRoot, sessionID, cache)
 		if err != nil {
 			return false, err
 		}
@@ -1961,15 +1961,20 @@ snapshot:
 		default:
 			return false, fmt.Errorf("unexpected project-memory turn snapshot %T", taken)
 		}
-		canonical, ok, err := readCanonical()
-		if err != nil {
-			return false, err
-		}
-		if !ok || ctx.Err() != nil {
-			return false, nil
-		}
-		if !canonicalMetaMatches(canonical, sessionID, version, absorbed) {
-			continue snapshot
+		var canonical core.CanonicalMemory
+		if loaded != nil {
+			canonical = *loaded
+		} else {
+			canonical, ok, err = readCanonical()
+			if err != nil {
+				return false, err
+			}
+			if !ok || ctx.Err() != nil {
+				return false, nil
+			}
+			if !canonicalAbsorbedMatches(canonical, sessionID, absorbed) {
+				continue snapshot
+			}
 		}
 		for {
 			if ctx.Err() != nil {
@@ -2037,27 +2042,28 @@ snapshot:
 	}
 }
 
-func canonicalMetaMatches(state core.CanonicalMemory, session string, version core.TreeVersion, absorbed *string) bool {
+func canonicalAbsorbedMatches(state core.CanonicalMemory, session string, absorbed *string) bool {
 	value, found := state.Absorbed[session]
-	return state.Version == version && found == (absorbed != nil) && (!found || value == *absorbed)
+	return found == (absorbed != nil) && (!found || value == *absorbed)
 }
 
-func readCanonicalMetaCancellable(ctx context.Context, root, session string, cache *core.CanonicalMemoryMetaCache) (core.TreeVersion, *string, bool, error) {
+func readCanonicalMetaCancellable(ctx context.Context, root, session string, cache *core.CanonicalMemoryMetaCache) (core.TreeVersion, *string, *core.CanonicalMemory, bool, error) {
 	type result struct {
 		version  core.TreeVersion
 		absorbed *string
+		loaded   *core.CanonicalMemory
 		err      error
 	}
 	results := make(chan result, 1)
 	go func() {
-		version, absorbed, err := core.ReadCanonicalMemoryMeta(root, session, cache)
-		results <- result{version, absorbed, err}
+		version, absorbed, loaded, err := core.ReadCanonicalMemoryMeta(root, session, cache)
+		results <- result{version, absorbed, loaded, err}
 	}()
 	select {
 	case <-ctx.Done():
-		return "", nil, false, nil
+		return "", nil, nil, false, nil
 	case r := <-results:
-		return r.version, r.absorbed, true, r.err
+		return r.version, r.absorbed, r.loaded, true, r.err
 	}
 }
 
@@ -2101,7 +2107,7 @@ func syncTurnProjectMemoryDelta(ctx context.Context, relay *RelayClient, target 
 	dirtyRound := false
 snapshot:
 	for {
-		version, absorbed, ok, err := readCanonicalMetaCancellable(ctx, target.CanonicalRoot, sessionID, cache)
+		version, absorbed, loaded, ok, err := readCanonicalMetaCancellable(ctx, target.CanonicalRoot, sessionID, cache)
 		if err != nil {
 			return false, err
 		}
@@ -2123,15 +2129,20 @@ snapshot:
 		default:
 			return false, fmt.Errorf("unexpected project-memory turn manifest %T", taken)
 		}
-		canonical, ok, err := readCanonicalCancellable(ctx, target.CanonicalRoot)
-		if err != nil {
-			return false, err
-		}
-		if !ok || ctx.Err() != nil {
-			return false, nil
-		}
-		if !canonicalMetaMatches(canonical, sessionID, version, absorbed) {
-			continue snapshot
+		var canonical core.CanonicalMemory
+		if loaded != nil {
+			canonical = *loaded
+		} else {
+			canonical, ok, err = readCanonicalCancellable(ctx, target.CanonicalRoot)
+			if err != nil {
+				return false, err
+			}
+			if !ok || ctx.Err() != nil {
+				return false, nil
+			}
+			if !canonicalAbsorbedMatches(canonical, sessionID, absorbed) {
+				continue snapshot
+			}
 		}
 		id := manifest.ID
 		baseManifest := manifest.Base
