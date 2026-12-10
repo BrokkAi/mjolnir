@@ -88,7 +88,10 @@ export function ConnectionsDialog({ onClose }: { onClose: () => void }) {
     <div className="fixed inset-0 z-[60] flex justify-center bg-black/40 pt-[10vh]" onMouseDown={onClose}>
       <div role="dialog" aria-label="Daemon connections" className="h-fit w-[560px] rounded-lg border border-line bg-surface p-4 shadow-2xl" onMouseDown={event => event.stopPropagation()}>
         <h2 className="text-[15px] font-semibold">Daemon connections</h2>
-        <p className="mt-1 text-[12px] text-muted">This window shows one Mjolnir daemon at a time. Each daemon already manages sessions on every target it knows.</p>
+        <p className="mt-1 text-[12px] text-muted">
+          This window shows one Mjolnir daemon at a time. Each daemon already manages sessions on every target it knows.
+          To run sessions on another computer from this daemon, add that computer with Add machine on the Targets page instead.
+        </p>
         <ul className="mt-3 divide-y divide-line rounded border border-line">
           {state?.connections.map(item => (
             <li key={item.id} className="flex items-center gap-2 px-3 py-2">

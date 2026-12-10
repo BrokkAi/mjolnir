@@ -1482,8 +1482,12 @@ type DashboardState struct {
 	gitIdentityFollowup DashboardAction
 	// awaitedMachines are machines Settings just added whose first check
 	// has not answered yet, each with whether the configuration has been
-	// seen to hold it (awaitAddedMachines, reportAwaitedMachines).
+	// seen to hold it (awaitAddedMachines, reportAwaitedMachines). They only
+	// decide a notice: nothing waits on them.
 	awaitedMachines map[string]bool
+	// reopeningWizard is true only while TakeWizardReturn opens the wizard
+	// again, so the wizard keeps the target step it was left from.
+	reopeningWizard bool
 	// wizardReturn is the session wizard to open again when Settings
 	// closes, set by the wizard's own Add machine… (TakeWizardReturn).
 	wizardReturn *wizardReturn

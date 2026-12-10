@@ -428,6 +428,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 	)
 	availability := metadata.Availability.Get()
 	snapshot.TargetAvailabilityNotes = slices.Clone(availability.Browser.TargetNotes)
+	snapshot.NoContainerEngine = availability.NoContainerEngine
 	for i := range snapshot.Profiles {
 		profile := &snapshot.Profiles[i]
 		profile.Availability = browserAvailability(lookedUpVerdict(availability.Profiles, profile.ID), lookedUpString(availability.Browser.Profiles, profile.ID))
