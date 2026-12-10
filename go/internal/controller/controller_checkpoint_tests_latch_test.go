@@ -1190,7 +1190,6 @@ func TestWorkspaceEditRejectsLegacyLocalWorker(t *testing.T) {
 	admission := store.SessionAdmission(handle.SessionID)
 	lease, err := IdleWorkspaceLeaseAcquire(ctx, &admission, handle, core.HarnessKindCodex)
 	requireNoError(t, err)
-	defer lease.Drop()
 	if lease.ProtocolVersion() != 116 {
 		t.Fatalf("protocol = %d", lease.ProtocolVersion())
 	}
@@ -1200,4 +1199,19 @@ func TestWorkspaceEditRejectsLegacyLocalWorker(t *testing.T) {
 		t.Fatalf("legacy edit: %v", err)
 	}
 	requireNoError(t, lease.Verify(ctx))
+	requireNoError(t, lease.Release(ctx))
+	replacements := 0
+	_, err = IdleWorkspaceLeaseAcquireForEdit(ctx, &admission, handle, core.HarnessKindCodex, &locator, func(ctx context.Context) error {
+		replacements++
+		// The old barrier must be gone before replacement starts.
+		probe, err := handle.LeaseConnection(ctx, &admission)
+		if err != nil {
+			return err
+		}
+		probe.Release()
+		return nil
+	})
+	if replacements != 1 || err == nil || !strings.Contains(err.Error(), "predates workspace edit-lock fencing") {
+		t.Fatalf("replacement attempts %d, error %v", replacements, err)
+	}
 }

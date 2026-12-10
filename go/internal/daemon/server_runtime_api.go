@@ -141,6 +141,7 @@ type ExportRuntime interface {
 	PushNotice(sessionID string, message string)
 	// (Rust provides a default body.)
 	WorkspaceAdmission(ctx context.Context, sessionID string, cancelled *atomic.Bool) (core.SessionAdmission, error)
+	ReplaceWorkspaceWorker(ctx context.Context, sessionID string, admission *core.SessionAdmission) error
 	// (Rust provides a default body.)
 	RequestReview(ctx context.Context, sessionID string, paths []string, defaultBase bool) (any, error)
 	// (Rust provides a default body.)
@@ -4433,7 +4434,9 @@ func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID st
 	if cancelled.Load() {
 		return 0, server.ExportErrorRefused{Message: "file upload cancelled"}
 	}
-	lease, err := controller.IdleWorkspaceLeaseAcquire(ctx, &sessionAdmission, &handle, record.HarnessKind)
+	lease, err := controller.IdleWorkspaceLeaseAcquireForEdit(ctx, &sessionAdmission, &handle, record.HarnessKind, &layout.Backend, func(ctx context.Context) error {
+		return exports.ReplaceWorkspaceWorker(ctx, sessionID, &sessionAdmission)
+	})
 	if err != nil {
 		return 0, server.ExportErrorRefused{Message: alternateText(err)}
 	}
@@ -4478,14 +4481,7 @@ func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID st
 		var input io.Reader = counting
 		if framed {
 			input = core.NewFramedUploadEncoder(input)
-			// Only a helper this host runs directly gets an unbounded exit
-			// wait; a container engine or SSH between them keeps the
-			// bounded cancel grace.
-			if layout.Backend.Kind == core.TargetsTargetLocatorLocalBare {
-				command = command.WithExitOnStdinEOF()
-			} else {
-				command = command.WithKeepStdinOpen()
-			}
+			command = command.WithKeepStdinOpen()
 		}
 		executor := core.NewCancellableProcessExecutor(cancelled).WithCancellation(edit.Context())
 		if file := edit.LockFile(); file != nil {

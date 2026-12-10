@@ -1260,32 +1260,6 @@ func targetsProcessGone(t *testing.T, pid string) bool {
 	return errors.Is(syscall.Kill(id, 0), syscall.ESRCH)
 }
 
-// A local command that cleans up after EOF may need longer than the remote
-// grace (a stalled write); cancellation must wait for it rather than kill it
-// and skip its cleanup (#1813).
-func TestExitOnStdinEOFCancelWaitsPastTheGraceForLocalCleanup(t *testing.T) {
-	cleaned := filepath.Join(t.TempDir(), "cleaned")
-	cancelled := new(atomic.Bool)
-	stall := strconv.FormatFloat((targetsRemoteCancelGrace + time.Second).Seconds(), 'f', -1, 64)
-	command := NewCommandSpec("sh", []string{"-c", `
-                printf ready
-                cat >/dev/null
-                sleep "$2"
-                : > "$1"
-            `, "sh", cleaned, stall}).WithExitOnStdinEOF().WithStreamReply(func(bytes []byte) {
-		if bytes != nil {
-			cancelled.Store(true)
-		}
-	})
-	_, err := NewCancellableProcessExecutor(cancelled).Execute(&command)
-	if err == nil || !strings.Contains(err.Error(), "cancelled") {
-		t.Fatalf("%v", err)
-	}
-	if _, err := os.Stat(cleaned); err != nil {
-		t.Fatalf("the command was stopped before its cleanup: %v", err)
-	}
-}
-
 func TestKeepStdinOpenCancelReapsAChildThatIgnoresEOF(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
 	cancelled := new(atomic.Bool)
@@ -1304,8 +1278,8 @@ func TestKeepStdinOpenCancelReapsAChildThatIgnoresEOF(t *testing.T) {
 	if !cancelled.Load() {
 		t.Fatal("the command never replied")
 	}
-	if elapsed := time.Since(started); elapsed < targetsRemoteCancelGrace {
-		t.Fatalf("cancelled after %v, before the %v grace", elapsed, targetsRemoteCancelGrace)
+	if elapsed := time.Since(started); elapsed < targetsRemoteCancelGrace || elapsed > 2*targetsRemoteCancelGrace {
+		t.Fatalf("cancelled after %v, expected near the %v grace", elapsed, targetsRemoteCancelGrace)
 	}
 	pid, err := os.ReadFile(pidFile)
 	if err != nil {

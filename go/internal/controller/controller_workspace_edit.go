@@ -6,6 +6,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"sync"
@@ -77,6 +78,34 @@ func (e *WorkspaceEdit) End() {
 			}
 		}
 	})
+}
+
+// IdleWorkspaceLeaseAcquireForEdit upgrades an old local worker before an
+// edit needs its disconnect fence. The foreground admission stays held while
+// the barrier is released and the worker is replaced.
+func IdleWorkspaceLeaseAcquireForEdit(ctx context.Context, admission *core.SessionAdmission, handle *sessionruntime.ManagedSessionHandle, harness core.HarnessKind, locator *core.TargetsTargetLocator, replace func(context.Context) error) (IdleWorkspaceLease, error) {
+	lease, err := IdleWorkspaceLeaseAcquire(ctx, admission, handle, harness)
+	if err != nil {
+		return IdleWorkspaceLease{}, err
+	}
+	if locator.Kind != core.TargetsTargetLocatorLocalBare || lease.ProtocolVersion() >= core.RelayFramedWriteFileProtocol {
+		return lease, nil
+	}
+	if err := lease.Release(ctx); err != nil {
+		return IdleWorkspaceLease{}, fmt.Errorf("release old worker barrier before replacement: %w", err)
+	}
+	if err := replace(ctx); err != nil {
+		return IdleWorkspaceLease{}, fmt.Errorf("worker predates workspace edit-lock fencing and automatic replacement failed; restart or replace the worker while idle before editing: %w", err)
+	}
+	lease, err = IdleWorkspaceLeaseAcquire(ctx, admission, handle, harness)
+	if err != nil {
+		return IdleWorkspaceLease{}, err
+	}
+	if lease.ProtocolVersion() < core.RelayFramedWriteFileProtocol {
+		lease.Drop()
+		return IdleWorkspaceLease{}, errors.New("the running worker predates workspace edit-lock fencing; restart or replace the worker while idle before editing")
+	}
+	return lease, nil
 }
 
 // BeginEdit fences an edit of the checkout behind this lease. locator is the

@@ -91,6 +91,19 @@ func releaseIdleWorkspaceLeases(ctx context.Context, leases []controller.IdleWor
 	return nil
 }
 
+// ReplaceWorkspaceWorker swaps an idle worker in its existing environment.
+func (r *RuntimeState) ReplaceWorkspaceWorker(ctx context.Context, sessionID string, admission *core.SessionAdmission) error {
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		return err
+	}
+	executor := core.NewCancellableProcessExecutor(new(atomic.Bool)).WithCancellation(ctx)
+	if err := loaded.RestartSessionWorker(ctx, admission, sessionID, &executor, &r.sessionManager, false, func() {}); err != nil {
+		return err
+	}
+	return r.ReloadController(ctx)
+}
+
 // Lease a running worker, or accept a session whose foreground admission alone
 // keeps it still. `parent` keeps the original refusal text for the session
 // being repaired. How a session is fenced is `core.FenceKindOf`.
@@ -120,7 +133,17 @@ func acquireSuspendBlockerLease(ctx context.Context, runtimeArg *RuntimeState, s
 		}
 		sessionAdmission := admission.Admission()
 		defer sessionAdmission.Release()
-		lease, err := controller.IdleWorkspaceLeaseAcquire(ctx, &sessionAdmission, handle, record.HarnessKind)
+		config, err := runtimeArg.Config(ctx)
+		if err != nil {
+			return controller.IdleWorkspaceLease{}, false, refused(err)
+		}
+		locator, err := targets.BackendLocator(record.Target, record, &config)
+		if err != nil {
+			return controller.IdleWorkspaceLease{}, false, refused(err)
+		}
+		lease, err := controller.IdleWorkspaceLeaseAcquireForEdit(ctx, &sessionAdmission, handle, record.HarnessKind, &locator, func(ctx context.Context) error {
+			return runtimeArg.ReplaceWorkspaceWorker(ctx, sessionID, &sessionAdmission)
+		})
 		if err != nil {
 			return controller.IdleWorkspaceLease{}, false, refused(err)
 		}

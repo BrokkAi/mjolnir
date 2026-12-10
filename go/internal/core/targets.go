@@ -433,12 +433,8 @@ type CommandSpec struct {
 	// input. On cancellation it is closed first so a cooperating command can
 	// clean up before being killed.
 	KeepStdinOpen bool
-	// exitsOnStdinEOF: the command cleans up and exits once it reads EOF, so
-	// a cancelled local run waits for that exit instead of killing it after
-	// targetsRemoteCancelGrace. Supervision only; not serialized.
-	exitsOnStdinEOF bool
-	streamReply     *StreamReply
-	observer        *CommandObserver
+	streamReply   *StreamReply
+	observer      *CommandObserver
 }
 
 // commandSpecWire is CommandSpec's serialized shape, in serde field order.
@@ -762,17 +758,6 @@ func (c *CommandSpec) leaseSSHSession(executor CommandExecutor, walk *SshWalk, m
 // initial input (Rust: CommandSpec::keep_stdin_open).
 func (c CommandSpec) WithKeepStdinOpen() CommandSpec {
 	c.KeepStdinOpen = true
-	return c
-}
-
-// WithExitOnStdinEOF marks a KeepStdinOpen command that cleans up and exits
-// once it reads EOF. When it runs on this host, cancellation closes its stdin
-// and waits for that exit: the command may still be writing, and killing it
-// would skip its cleanup. Over SSH the grace still applies, because an
-// unresponsive transport cannot be waited for.
-func (c CommandSpec) WithExitOnStdinEOF() CommandSpec {
-	c.KeepStdinOpen = true
-	c.exitsOnStdinEOF = true
 	return c
 }
 
@@ -2205,12 +2190,8 @@ func streamCommandWithStdin(
 					// Close stdin here too: the writer may be blocked in a
 					// write to a full pipe, and closing the file ends that
 					// write so the child sees EOF once it drains the pipe.
-					// Give the command the grace to exit on that EOF, or,
-					// for a local command that exits on EOF, all the time
-					// it takes.
+					// Give the command a bounded grace to exit on EOF.
 					_ = stdin.Close()
-					awaitExit := command.exitsOnStdinEOF && command.SSHSession == nil &&
-						command.SSHDestination == nil && !isSSHProgram(command.Program)
 					deadline := time.Now().Add(targetsRemoteCancelGrace)
 					for {
 						state, err := child.tryWait()
@@ -2221,10 +2202,6 @@ func streamCommandWithStdin(
 						}
 						if state != nil {
 							break
-						}
-						if awaitExit {
-							child.waitExit(25*time.Millisecond, nil)
-							continue
 						}
 						remaining := time.Until(deadline)
 						if remaining <= 0 {

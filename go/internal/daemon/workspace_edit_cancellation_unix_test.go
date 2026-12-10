@@ -247,3 +247,29 @@ func TestWorkspaceUploadStalledVerificationAbortsAndReapsTransfer(t *testing.T) 
 	}
 	assertWorkspaceProcessReaped(t, pid)
 }
+
+func TestWorkspaceFramedUploadStalledWriterIsKilledAndReaped(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ready")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(context.Canceled)
+	var cancelled atomic.Bool
+	reader, writer := io.Pipe()
+	abort := func() { _ = reader.Close(); _ = writer.Close() }
+	defer abort()
+	command := core.NewCommandSpec("sh", []string{"-c", `echo $$ > "$1"; exec sleep 300`, "sh", marker}).WithKeepStdinOpen()
+	transfer := core.SpawnBlockingIn(ctx, func() async.Result[workspaceTransfer] {
+		output, err := core.NewCancellableProcessExecutor(&cancelled).WithCancellation(ctx).ExecuteWithAbortableStdin(&command, core.NewFramedUploadEncoder(reader), abort)
+		return async.Result[workspaceTransfer]{Value: workspaceTransfer{output: output}, Err: err}
+	})
+	pid := waitWorkspaceProcess(t, marker)
+	cancel(controller.ErrWorkspaceLeaseLost)
+	started := time.Now()
+	_, err := awaitWorkspaceTransfer(transfer, ctx, func() bool { return true }, func(context.Context) error { return nil }, &cancelled, abort)
+	if !errors.Is(err, controller.ErrWorkspaceLeaseLost) {
+		t.Fatalf("cancel: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > 10*time.Second {
+		t.Fatalf("writer took %v to stop", elapsed)
+	}
+	assertWorkspaceProcessReaped(t, pid)
+}
