@@ -6,7 +6,6 @@ package setup
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
 	"log/slog"
 	"maps"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // Returns `None` when automatic setup belongs to an existing installation.
@@ -63,7 +63,7 @@ func automaticSetupIsDue(marker string, configPath string) (bool, error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		present = false
 	} else if err != nil {
-		return false, fmt.Errorf("read setup state: %w", err)
+		return false, l10n.Errorf("read setup state: %w", err)
 	}
 	pending := false
 	switch {
@@ -71,7 +71,7 @@ func automaticSetupIsDue(marker string, configPath string) (bool, error) {
 	case string(state) == "pending\n":
 		pending = true
 	default:
-		return false, fmt.Errorf("unrecognized setup state in %s", marker)
+		return false, l10n.Errorf("unrecognized setup state in %s", marker)
 	}
 	existing, err := core.ConfigLoadFrom(configPath)
 	if err != nil {
@@ -83,7 +83,7 @@ func automaticSetupIsDue(marker string, configPath string) (bool, error) {
 
 func runSetupTransaction(configPath string, instanceData string, cancelled func() bool, accepted func(), beforeSave func() error, discover func() ([]DiscoveredHome, *string, error)) (client.FirstRunSetupReport, bool, error) {
 	if err := os.MkdirAll(instanceData, 0o777); err != nil {
-		return client.FirstRunSetupReport{}, false, fmt.Errorf("create setup state directory: %w", err)
+		return client.FirstRunSetupReport{}, false, l10n.Errorf("create setup state directory: %w", err)
 	}
 	layout := core.DataLayoutAt(instanceData)
 	owner, err := acquireSetupLock(layout.SetupLock(), cancelled)
@@ -100,7 +100,7 @@ func runSetupTransaction(configPath string, instanceData string, cancelled func(
 		return client.FirstRunSetupReport{}, false, nil
 	}
 	if cancelled() {
-		return client.FirstRunSetupReport{}, false, errors.New("setup cancelled")
+		return client.FirstRunSetupReport{}, false, l10n.Errorf("setup cancelled")
 	}
 	accepted()
 	// Persist intent first: if the process dies after saving the config, the
@@ -113,7 +113,7 @@ func runSetupTransaction(configPath string, instanceData string, cancelled func(
 		return client.FirstRunSetupReport{}, false, err
 	}
 	if cancelled() {
-		return client.FirstRunSetupReport{}, false, errors.New("setup cancelled")
+		return client.FirstRunSetupReport{}, false, l10n.Errorf("setup cancelled")
 	}
 	if err := beforeSave(); err != nil {
 		return client.FirstRunSetupReport{}, false, err
@@ -168,7 +168,7 @@ func AddDetectedProfiles(configPath string, executor core.CommandExecutor, cance
 
 func addProfilesFor(configPath string, homes []DiscoveredHome, cancelled func() bool) ([]string, error) {
 	if cancelled() {
-		return nil, errors.New("profile detection cancelled")
+		return nil, l10n.Errorf("profile detection cancelled")
 	}
 	// Leave the file untouched on the common launch that finds nothing new.
 	existing, err := core.ConfigLoadFrom(configPath)
@@ -204,12 +204,12 @@ func acquireSetupLock(path string, cancelled func() bool) (*core.FileLock, error
 	// mode 0o600.
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("open setup lock: %w", err)
+		return nil, l10n.Errorf("open setup lock: %w", err)
 	}
 	lock, err := core.AcquireFileLockCancellable(file, cancelled)
 	if err != nil {
 		_ = file.Close()
-		return nil, fmt.Errorf("lock setup: %w", err)
+		return nil, l10n.Errorf("lock setup: %w", err)
 	}
 	return lock, nil
 }
@@ -230,9 +230,9 @@ func WelcomeErrors(checks []DoctorCheck) []string {
 		if check.Remediation != nil {
 			// The footer has one line: make the remedy visible before long
 			// diagnostic context, while retaining that context in the log.
-			messages = append(messages, check.Title+": "+*check.Remediation+"\n"+check.Detail)
+			messages = append(messages, l10n.F("%s: %s\n%s", check.Title, *check.Remediation, check.Detail))
 		} else {
-			messages = append(messages, check.Title+": "+check.Detail)
+			messages = append(messages, l10n.F("%s: %s", check.Title, check.Detail))
 		}
 	}
 	return messages
