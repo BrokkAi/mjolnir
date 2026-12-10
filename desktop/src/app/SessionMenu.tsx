@@ -302,6 +302,8 @@ function Popup({ menu, session }: { menu: SessionMenuAnchor; session: SessionRow
         ref={box}
         role="menu"
         aria-label={`Actions for ${session.title || session.id}`}
+        // A press on the title or a divider must not take the focus off the items.
+        onMouseDown={event => event.preventDefault()}
         style={{ left: place?.left ?? 0, top: place?.top ?? 0, maxHeight: `calc(100vh - ${2 * EDGE}px)` }}
         className="fixed z-50 w-60 overflow-y-auto rounded-md border border-line bg-surface py-1 shadow-xl"
       >
