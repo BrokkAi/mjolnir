@@ -649,3 +649,24 @@ func (h *ManagedSessionHandle) receiveActorReply(ctx context.Context, result *as
 	}
 	return answer
 }
+
+type retireFinishedKeysJob struct {
+	keys  []string
+	reply *async.OneshotSender[error]
+}
+
+func (j *retireFinishedKeysJob) Run(ctx context.Context, relay *RelayClient) {
+	j.reply.Send(relay.RetireFinishedKeys(ctx, j.keys))
+}
+func (j *retireFinishedKeysJob) Refuse(err error)     { j.reply.Send(err) }
+func (j *retireFinishedKeysJob) WakeWhenUsable() bool { return false }
+
+func (h *ManagedSessionHandle) RetireFinishedKeys(ctx context.Context, keys []string) error {
+	reply, response := async.NewOneshot[error]()
+	h.RunOnConnection(ctx, &retireFinishedKeysJob{keys: keys, reply: reply})
+	result, err := response.Recv(ctx)
+	if err != nil {
+		return fmt.Errorf("session manager stopped: %w", err)
+	}
+	return result
+}

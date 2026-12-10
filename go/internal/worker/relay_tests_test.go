@@ -9748,3 +9748,133 @@ func TestTerminalRegistrationRollsBackInventoryOnCommitFailure(t *testing.T) {
 		t.Fatalf("active terminals %+v", got)
 	}
 }
+
+func TestDeliveredMailboxFinishedKeysPeerRetryAndRetirement(t *testing.T) {
+	root := t.TempDir()
+	relay := rtMust(DurableRelayOpen(root, session, "test"))
+	key := core.SubagentReportKey("parent", "child", nil)
+	peer := func(id, key string) {
+		t.Helper()
+		response := relay.Handle(relayRequest("request-"+id, core.RelayRequestSubmitPeerMailbox{CommandID: id, Event: mailboxFixtureEvent(key, false)}))
+		ok, valid := response.Body.(core.RelayResponseBodyOk)
+		if !valid {
+			t.Fatalf("peer submission: %#v", response.Body)
+		}
+		if _, valid := ok.Payload.(core.RelayResponsePayloadPeerMailboxAccepted); !valid {
+			t.Fatalf("peer response: %#v", ok.Payload)
+		}
+	}
+	retire := func(keys ...string) {
+		t.Helper()
+		response := relay.Handle(relayRequest("retire", core.RelayRequestRetireFinishedKeys{EventKeys: keys}))
+		ok, valid := response.Body.(core.RelayResponseBodyOk)
+		if !valid {
+			t.Fatalf("retire: %#v", response.Body)
+		}
+		if _, valid := ok.Payload.(core.RelayResponsePayloadFinishedKeysRetired); !valid {
+			t.Fatalf("retire response: %#v", ok.Payload)
+		}
+	}
+	// Release one finish immediately while keeping a second finish and its
+	// correction pinned. The released key must still enjoy the rolling window.
+	pinned := core.SubagentReportKey("parent", "other-child", nil)
+	correction := core.SubagentUnansweredCorrectionKey("parent", "other-child", nil)
+	for _, k := range []string{key, pinned, correction} {
+		peer(core.MailboxCommandID(k), k)
+		if _, count := drainMailboxForTest(t, relay, "initial-"+k); count != 1 {
+			t.Fatalf("initial delivery %s: %d", k, count)
+		}
+		if !slices.Contains(relay.OperationalState().PinnedFinishedKeys, k) {
+			t.Fatalf("%s not pinned", k)
+		}
+	}
+	cut := readyCheckpoint(relay, "finish-barrier")
+	retire(key)
+	rtEqual(t, relay.LatestOrdinal(), cut.Ordinal)
+	state := relay.OperationalState()
+	if state.CheckpointReady == nil || *state.CheckpointReady != cut {
+		t.Fatalf("ready cursor changed: %#v", state.CheckpointReady)
+	}
+	if !slices.Contains(state.PinnedFinishedKeys, key) {
+		t.Fatal("retirement released a key during the checkpoint cut")
+	}
+	response := relay.Handle(relayRequest("read-finish-at-cut", core.RelayRequestReadCheckpointMailbox{
+		BarrierCommandID: "finish-barrier", Cut: cut,
+	}))
+	ok, valid := response.Body.(core.RelayResponseBodyOk)
+	if !valid {
+		t.Fatalf("checkpoint mailbox read: %#v", response.Body)
+	}
+	if _, valid := ok.Payload.(core.RelayResponsePayloadCheckpointMailbox); !valid {
+		t.Fatalf("checkpoint mailbox response: %#v", ok.Payload)
+	}
+	submitRelay(relay, "release-finish-barrier", core.RelayCommandReleaseCheckpoint{BarrierCommandID: "finish-barrier"})
+	before := relay.LatestOrdinal()
+	retire(key, key)
+	if relay.LatestOrdinal() <= before {
+		t.Fatal("release was not journaled")
+	}
+	if slices.Contains(relay.OperationalState().PinnedFinishedKeys, key) {
+		t.Fatal("released key still pinned")
+	}
+	if _, ok := relay.snapshot.DeliveredMailboxEventKeys[key]; !ok {
+		t.Fatal("released key evicted prematurely")
+	}
+	before = relay.LatestOrdinal()
+	retire(key)
+	rtEqual(t, relay.LatestOrdinal(), before)
+	peer("released-retry", key)
+	peer(core.MailboxCommandID(key), key)
+	if _, count := drainMailboxForTest(t, relay, "released-retry"); count != 0 {
+		t.Fatalf("released duplicate: %d", count)
+	}
+	checkReopen := func(replay bool) {
+		t.Helper()
+		delivered := maps.Clone(relay.snapshot.DeliveredMailboxEventKeys)
+		released := slices.Clone(relay.snapshot.ReleasedFinishedKeys)
+		relay.Shutdown()
+		if replay {
+			rtNoErr(os.Remove(filepath.Join(root, core.RelayStateFile)))
+		}
+		relay = rtMust(DurableRelayOpen(root, session, "test"))
+		rtEqual(t, relay.snapshot.DeliveredMailboxEventKeys, delivered)
+		rtEqual(t, relay.snapshot.ReleasedFinishedKeys, released)
+	}
+	checkReopen(false)
+	checkReopen(true)
+	if !slices.Contains(relay.snapshot.ReleasedFinishedKeys, key) {
+		t.Fatal("release did not survive reopen")
+	}
+	for i := 0; i < 600; i++ {
+		event := mailboxFixtureEvent(fmt.Sprintf("ordinary-%04d", i), false)
+		submitRelay(relay, fmt.Sprintf("ordinary-command-%04d", i), core.RelayCommandDeliverMailboxEvent{Event: event})
+	}
+	if _, count := drainMailboxForTest(t, relay, "ordinary-batch"); count != 600 {
+		t.Fatalf("ordinary batch: %d", count)
+	}
+	if _, ok := relay.snapshot.DeliveredMailboxEventKeys[key]; ok {
+		t.Fatal("released key not evicted")
+	}
+	if slices.Contains(relay.snapshot.ReleasedFinishedKeys, key) {
+		t.Fatal("evicted key remains released")
+	}
+	checkRetry := func(suffix string) {
+		t.Helper()
+		for _, k := range []string{pinned, correction} {
+			if !slices.Contains(relay.OperationalState().PinnedFinishedKeys, k) {
+				t.Fatalf("%s no longer pinned", k)
+			}
+			peer("fresh-"+suffix+"-"+k, k)
+			peer(core.MailboxCommandID(k), k)
+		}
+		if _, count := drainMailboxForTest(t, relay, "retry-"+suffix); count != 0 {
+			t.Fatalf("duplicate delivered: %d", count)
+		}
+	}
+	checkRetry("initial")
+	checkReopen(false)
+	checkRetry("reopen")
+	checkReopen(true)
+	checkRetry("replay")
+	relay.Shutdown()
+}

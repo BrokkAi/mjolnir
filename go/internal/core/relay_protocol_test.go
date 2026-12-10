@@ -1262,3 +1262,13 @@ func TestDesynchronizedDetailUnreadableHistoryFlag(t *testing.T) {
 		t.Fatalf("flagged detail missing the flag: %s", flagged)
 	}
 }
+
+func TestRetireFinishedKeysProtocolBoundary(t *testing.T) {
+	request := RelayRequestRetireFinishedKeys{}
+	if RelayProtocolVersion != 117 || RelayRetireFinishedKeysProtocol != 117 {
+		t.Fatalf("protocol version = %d, retirement gate = %d; want 117", RelayProtocolVersion, RelayRetireFinishedKeysProtocol)
+	}
+	if RelayRequestSupportedAt(request, 116) || !RelayRequestSupportedAt(request, 117) {
+		t.Fatal("finished key retirement must be supported starting at protocol 117")
+	}
+}

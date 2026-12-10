@@ -942,8 +942,12 @@ type RelayOperationalState struct {
 	// Keys of mailbox events the worker accepted but has not yet handed to the
 	// agent: pending ones and those leased to a hook. The full delivered-key
 	// map stays in the snapshot; this list is short.
-	UndeliveredMailboxEventKeys []string        `json:"undelivered_mailbox_event_keys,omitempty"`
-	AssessmentContext           *ContextHistory `json:"assessment_context,omitempty"`
+	UndeliveredMailboxEventKeys []string `json:"undelivered_mailbox_event_keys,omitempty"`
+	// Delivered child finish report keys the worker pins until the daemon
+	// settles them; see RelaySnapshot.PinnedFinishedKeys. The daemon answers
+	// with RelayRequestRetireFinishedKeys.
+	PinnedFinishedKeys []string        `json:"pinned_finished_keys,omitempty"`
+	AssessmentContext  *ContextHistory `json:"assessment_context,omitempty"`
 	// The latest prompt's completion identity; see TurnCompletion.
 	TurnCompletion *TurnCompletion   `json:"turn_completion,omitempty"`
 	Continuation   ContinuationState `json:"continuation"`
@@ -2143,8 +2147,14 @@ type RelaySnapshot struct {
 	// Events exposed to a hook whose output has not yet been acknowledged.
 	MailboxHookLease *MailboxHookLease `json:"mailbox_hook_lease,omitempty"`
 	// Recently delivered event keys and their journal ordinals. Pending keys
-	// remain represented by PendingMailboxEvents until delivery.
+	// remain represented by PendingMailboxEvents until delivery. Child finish
+	// report keys are pinned outside the RelayRetryIDRetention window until
+	// a FinishedKeysRetired observation releases them.
 	DeliveredMailboxEventKeys map[string]uint64 `json:"delivered_mailbox_event_keys,omitempty"`
+	// Delivered child finish report keys the daemon has settled, sorted. They
+	// age out of the rolling window like ordinary keys. A snapshot without
+	// this field pins every delivered finish key.
+	ReleasedFinishedKeys []string `json:"released_finished_keys,omitempty"`
 	// Mailbox context already claimed for a prompt that has not yet reached
 	// a terminal dispatch state. This closes the journal/snapshot crash gap.
 	MailboxPromptContexts map[string]string `json:"mailbox_prompt_contexts,omitempty"`
@@ -2457,6 +2467,7 @@ func (s *RelaySnapshot) OperationalState() RelayOperationalState {
 		PersonInputThrough:            s.PersonInputThrough,
 		WorkLiveness:                  s.WorkLiveness,
 		UndeliveredMailboxEventKeys:   undelivered,
+		PinnedFinishedKeys:            s.PinnedFinishedKeys(),
 		AssessmentContext:             s.AssessmentContext,
 		TurnCompletion:                s.TurnCompletion,
 		Continuation:                  s.Continuation,
@@ -3798,6 +3809,21 @@ func (v RelayObservationMailboxEventsDelivered) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("type", "data", "mailbox_events_delivered", plain(v))
 }
 
+// The daemon settled these child finish reports, so it will never enqueue
+// them again and the worker no longer needs their delivered keys to
+// deduplicate a retry.
+type RelayObservationFinishedKeysRetired struct {
+	EventKeys []string `json:"event_keys"`
+}
+
+func (RelayObservationFinishedKeysRetired) isRelayObservation() {}
+
+// MarshalJSON writes the serde-tagged form of RelayObservationFinishedKeysRetired.
+func (v RelayObservationFinishedKeysRetired) MarshalJSON() ([]byte, error) {
+	type plain RelayObservationFinishedKeysRetired
+	return relayAdjacentJSON("type", "data", "finished_keys_retired", plain(v))
+}
+
 // The harness began working. Claude records this on an autonomous turn
 // announcement or output without a prompt; Codex records native execution starts,
 // including ordinary replies. Only starts outside a user turn add an
@@ -3890,6 +3916,7 @@ var relayObservationVariants = map[string]func(json.RawMessage) (RelayObservatio
 	"mailbox_hook_lease_created":  relayVariant[RelayObservationMailboxHookLeaseCreated, RelayObservation](false),
 	"mailbox_hook_lease_returned": relayVariant[RelayObservationMailboxHookLeaseReturned, RelayObservation](false),
 	"mailbox_events_delivered":    relayVariant[RelayObservationMailboxEventsDelivered, RelayObservation](false),
+	"finished_keys_retired":       relayVariant[RelayObservationFinishedKeysRetired, RelayObservation](false),
 	"harness_turn_started":        relayVariant[RelayObservationHarnessTurnStarted, RelayObservation](false),
 	"harness_turn_settled":        relayVariant[RelayObservationHarnessTurnSettled, RelayObservation](false),
 	"closing":                     relayVariant[RelayObservationClosing, RelayObservation](false),

@@ -1100,6 +1100,8 @@ func RelayRequestMethodName(request RelayRequest) string {
 		return "read_retired_logins"
 	case RelayRequestAckRetiredLogin:
 		return "ack_retired_login"
+	case RelayRequestRetireFinishedKeys:
+		return "retire_finished_keys"
 	case RelayRequestInstallCredentials:
 		return "install_credentials"
 	case RelayRequestSkillsState:
@@ -1169,6 +1171,8 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 		return RelayCutCheckedQuiesceProtocol
 	case RelayRequestReadRetiredLogins, RelayRequestAckRetiredLogin:
 		return RelayRetiredLoginAndContinuityProtocol
+	case RelayRequestRetireFinishedKeys:
+		return RelayRetireFinishedKeysProtocol
 	case RelayRequestAntigravityStop:
 		return RelayAntigravityStopHookProtocol
 	case RelayRequestAwsCredentialsState, RelayRequestInstallAwsCredentials:
@@ -3220,6 +3224,40 @@ func (v RelayRequestAckRetiredLogin) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("method", "params", "ack_retired_login", plain(v))
 }
 
+// RelayRequestRetireFinishedKeys tells a parent worker that the daemon has
+// settled these child finish reports: it holds the parent's acceptance of
+// each exact key and will not deliver it again, so the worker can release
+// the pinned delivered keys into its rolling window. The worker releases only
+// keys it currently pins (RelayOperationalState.PinnedFinishedKeys); a repeat
+// changes nothing.
+type RelayRequestRetireFinishedKeys struct {
+	EventKeys []string `json:"event_keys"`
+}
+
+func (RelayRequestRetireFinishedKeys) isRelayRequest() {}
+
+// UnmarshalJSON refuses a null or missing event_keys, as serde does.
+func (v *RelayRequestRetireFinishedKeys) UnmarshalJSON(data []byte) error {
+	members, err := serdeStructMembers(data, "RetireFinishedKeys")
+	if err != nil {
+		return err
+	}
+	var request RelayRequestRetireFinishedKeys
+	if err := serdeStructMember(members, "event_keys", &request.EventKeys, true); err != nil {
+		return err
+	}
+	*v = request
+	return nil
+}
+
+// MarshalJSON writes the serde-tagged form of RelayRequestRetireFinishedKeys.
+func (v RelayRequestRetireFinishedKeys) MarshalJSON() ([]byte, error) {
+	type plain RelayRequestRetireFinishedKeys
+	value := plain(v)
+	value.EventKeys = relayNonNil(value.EventKeys)
+	return relayAdjacentJSON("method", "params", "retire_finished_keys", value)
+}
+
 // Install a base64-encoded credential file into this session's harness
 // home. The destination path is fixed by the worker launch config.
 type RelayRequestInstallCredentials struct {
@@ -3652,6 +3690,7 @@ var relayRequestVariants = map[string]func(json.RawMessage) (RelayRequest, error
 	"read_credentials":                relayRequiredVariant[RelayRequestReadCredentials, RelayRequest](),
 	"read_retired_logins":             relayRequiredVariant[RelayRequestReadRetiredLogins, RelayRequest](),
 	"ack_retired_login":               relayRequiredVariant[RelayRequestAckRetiredLogin, RelayRequest](),
+	"retire_finished_keys":            relayRequiredVariant[RelayRequestRetireFinishedKeys, RelayRequest](),
 	"install_credentials":             relayRequiredVariant[RelayRequestInstallCredentials, RelayRequest](),
 	"skills_state":                    relayRequiredVariant[RelayRequestSkillsState, RelayRequest](),
 	"install_skills":                  relayRequiredVariant[RelayRequestInstallSkills, RelayRequest](),
@@ -4807,6 +4846,15 @@ func (v RelayResponsePayloadRetiredLoginAcknowledged) MarshalJSON() ([]byte, err
 	return relayAdjacentJSON("type", "data", "retired_login_acknowledged", nil)
 }
 
+type RelayResponsePayloadFinishedKeysRetired struct{}
+
+func (RelayResponsePayloadFinishedKeysRetired) isRelayResponsePayload() {}
+
+// MarshalJSON writes the serde-tagged form of RelayResponsePayloadFinishedKeysRetired.
+func (v RelayResponsePayloadFinishedKeysRetired) MarshalJSON() ([]byte, error) {
+	return relayAdjacentJSON("type", "data", "finished_keys_retired", nil)
+}
+
 // Fingerprint of a session's synced skills trees. Not secret.
 type RelayResponsePayloadSkillsState struct {
 	Present     bool   `json:"present"`
@@ -5104,6 +5152,7 @@ var relayResponsePayloadVariants = map[string]func(json.RawMessage) (RelayRespon
 	"credentials":                              relayVariant[RelayResponsePayloadCredentials, RelayResponsePayload](false),
 	"retired_logins":                           relayVariant[RelayResponsePayloadRetiredLogins, RelayResponsePayload](false),
 	"retired_login_acknowledged":               relayVariant[RelayResponsePayloadRetiredLoginAcknowledged, RelayResponsePayload](false),
+	"finished_keys_retired":                    relayVariant[RelayResponsePayloadFinishedKeysRetired, RelayResponsePayload](false),
 	"skills_state":                             relayVariant[RelayResponsePayloadSkillsState, RelayResponsePayload](false),
 	"github_token_state":                       relayVariant[RelayResponsePayloadGithubTokenState, RelayResponsePayload](false),
 	"elicitation_resolved":                     relayVariant[RelayResponsePayloadElicitationResolved, RelayResponsePayload](false),

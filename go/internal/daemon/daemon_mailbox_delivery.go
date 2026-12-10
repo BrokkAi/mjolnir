@@ -429,6 +429,15 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 		slog.Warn("mailbox outbox sweep failed; pending rows remain durable", "error", lastProcessErr)
 	}
 	deliveryArmed := false
+
+	retirementCtx, cancelRetirements := context.WithCancel(ctx)
+	stopRetirements := context.AfterFunc(stop, cancelRetirements)
+	defer stopRetirements()
+	defer cancelRetirements()
+	retirements := &finishedKeyRetirements{inFlight: map[string]struct{}{}}
+	retirementTicker := time.NewTicker(workerSweep)
+	defer retirementTicker.Stop()
+	retireSettledFinishedKeys(retirementCtx, state, sessions, retirements)
 	for {
 		if stop.Err() != nil || ctx.Err() != nil {
 			return nil
@@ -448,7 +457,7 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 			reconcileTimer = time.NewTimer(max(time.Until(at), 0))
 			reconcileC = reconcileTimer.C
 		}
-		delivery, outbox := false, false
+		delivery, outbox, maintenance := false, false, false
 		select {
 		case <-stop.Done():
 		case <-ctx.Done():
@@ -458,6 +467,8 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 		case <-reconcileC:
 		case <-deliveryC:
 			delivery = true
+		case <-retirementTicker.C:
+			maintenance = true
 		}
 		if deliveryTimer != nil {
 			deliveryTimer.Stop()
@@ -515,6 +526,11 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 			} else if runFull {
 				lastProcessErr = nil
 			}
+		}
+		// Retirement only frees memory; the periodic sweep is soon enough,
+		// and publication wakes from unrelated sessions must not drive it.
+		if maintenance {
+			retireSettledFinishedKeys(retirementCtx, state, sessions, retirements)
 		}
 	}
 }
@@ -1217,5 +1233,81 @@ func prepareReviewOrReport(event *core.MailboxEvent, protocol uint32) {
 	}
 	if render {
 		event.Body = core.MailboxEventBodyPlainText{Text: core.RenderMailboxEvent(event)}
+	}
+}
+
+// finishedKeyRetirements owns admission for each parent's retirement task.
+// Tasks remove their own slot on every exit, including a panic.
+type finishedKeyRetirements struct {
+	mu       sync.Mutex
+	inFlight map[string]struct{}
+}
+
+func (r *finishedKeyRetirements) start(ctx context.Context, id string, work func(context.Context) error) {
+	r.mu.Lock()
+	if _, exists := r.inFlight[id]; exists {
+		r.mu.Unlock()
+		return
+	}
+	r.inFlight[id] = struct{}{}
+	r.mu.Unlock()
+	go func() {
+		defer func() {
+			if panicValue := recover(); panicValue != nil {
+				slog.Error("finished key retirement task panicked", "session_id", id, "panic", panicValue)
+			}
+			r.mu.Lock()
+			delete(r.inFlight, id)
+			r.mu.Unlock()
+		}()
+		if err := work(ctx); err != nil {
+			slog.Warn("finished key retirement failed; the next sweep will retry", "session_id", id, "error", err)
+		}
+	}()
+}
+
+// Retirement starts after submissions join, including for parents with no
+// pending rows. Slow parents never hold up the mailbox owner.
+func retireSettledFinishedKeys(ctx context.Context, state *RuntimeState, sessions sessionruntime.SessionManagerControl, retirements *finishedKeyRetirements) {
+	type candidate struct {
+		id   string
+		keys []string
+	}
+	candidates := withOwner(state, func(owner *runtimeStateOwner) []candidate {
+		var candidates []candidate
+		for id := range owner.relaySessions {
+			view := owner.sessions.GetShared(id)
+			if view == nil || !view.Connected || view.Operational == nil {
+				continue
+			}
+			operational := view.Operational.Get()
+			if len(operational.PinnedFinishedKeys) == 0 || operational.RelayProtocolVersion == nil || *operational.RelayProtocolVersion < core.RelayRetireFinishedKeysProtocol {
+				continue
+			}
+			candidates = append(candidates, candidate{id: id, keys: slices.Clone(operational.PinnedFinishedKeys)})
+		}
+		return candidates
+	})
+	for _, candidate := range candidates {
+		retirements.start(ctx, candidate.id, func(ctx context.Context) error {
+			handle, err := sessions.FindSession(ctx, candidate.id)
+			if err != nil {
+				return fmt.Errorf("find session: %w", err)
+			}
+			if handle == nil {
+				return nil
+			}
+			settled, workErr, taskErr := mailboxBlocking(ctx, func() ([]string, error) { return store.SettledFinishedKeys(candidate.id, candidate.keys) })
+			if taskErr != nil {
+				return fmt.Errorf("query task: %w", taskErr)
+			}
+			if workErr != nil {
+				return fmt.Errorf("query: %w", workErr)
+			}
+			if len(settled) == 0 {
+				return nil
+			}
+			return handle.RetireFinishedKeys(ctx, settled)
+		})
 	}
 }

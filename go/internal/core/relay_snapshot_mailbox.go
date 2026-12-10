@@ -5,6 +5,7 @@
 package core
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -45,19 +46,148 @@ func retainDeliveredMailboxEventKeys(snapshot *RelaySnapshot, eventKeys []string
 	if delivered == nil {
 		delivered = map[string]uint64{}
 	}
+	released := releasedFinishedKeySet(snapshot.ReleasedFinishedKeys)
 	for _, key := range eventKeys {
 		delivered[key] = ordinal
+		// A fresh delivery is pinned again.
+		delete(released, key)
 	}
-	for len(delivered) > RelayRetryIDRetention {
+	snapshot.DeliveredMailboxEventKeys = delivered
+	trimDeliveredMailboxEventKeys(snapshot, released)
+}
+
+func releasedFinishedKeySet(keys []string) map[string]struct{} {
+	set := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		set[key] = struct{}{}
+	}
+	return set
+}
+
+// trimDeliveredMailboxEventKeys evicts the oldest keys of the rolling window
+// until it holds RelayRetryIDRetention. A child finish report key stays
+// pinned outside the window until the daemon settles it
+// (ApplyFinishedKeysRetired), because the daemon can enqueue the same report
+// again after any number of newer events; once released, it ages out from
+// its original delivery ordinal like any other key.
+func trimDeliveredMailboxEventKeys(snapshot *RelaySnapshot, released map[string]struct{}) {
+	delivered := snapshot.DeliveredMailboxEventKeys
+	pinned := func(key string) bool {
+		_, isReleased := released[key]
+		return IsSubagentFinishedKey(key) && !isReleased
+	}
+	rolling := 0
+	for key := range delivered {
+		if !pinned(key) {
+			rolling++
+		}
+	}
+	for ; rolling > RelayRetryIDRetention; rolling-- {
 		oldestKey, oldestOrdinal, first := "", uint64(0), true
 		for key, keyOrdinal := range delivered {
+			if pinned(key) {
+				continue
+			}
 			if first || keyOrdinal < oldestOrdinal || (keyOrdinal == oldestOrdinal && key < oldestKey) {
 				oldestKey, oldestOrdinal, first = key, keyOrdinal, false
 			}
 		}
 		delete(delivered, oldestKey)
+		delete(released, oldestKey)
 	}
-	snapshot.DeliveredMailboxEventKeys = delivered
+	var kept []string
+	for key := range released {
+		if _, present := delivered[key]; present {
+			kept = append(kept, key)
+		}
+	}
+	slices.Sort(kept)
+	snapshot.ReleasedFinishedKeys = kept
+}
+
+// RollingDeliveredMailboxKeyCount counts the delivered keys that are not
+// child finish report keys. A worker's rolling window holds these plus its
+// released finish keys, and together they never exceed
+// RelayRetryIDRetention.
+func RollingDeliveredMailboxKeyCount(delivered map[string]uint64) int {
+	count := 0
+	for key := range delivered {
+		if !IsSubagentFinishedKey(key) {
+			count++
+		}
+	}
+	return count
+}
+
+// PinnedFinishedKeys lists, in sorted order, the delivered child finish
+// report keys this worker still pins outside the rolling window because the
+// daemon has not yet settled them.
+func (s *RelaySnapshot) PinnedFinishedKeys() []string {
+	released := releasedFinishedKeySet(s.ReleasedFinishedKeys)
+	var pinned []string
+	for key := range s.DeliveredMailboxEventKeys {
+		if _, isReleased := released[key]; IsSubagentFinishedKey(key) && !isReleased {
+			pinned = append(pinned, key)
+		}
+	}
+	slices.Sort(pinned)
+	return pinned
+}
+
+// FinishedKeysRetiredBatches splits keys into consecutive batches whose
+// FinishedKeysRetired observation each fits RelayEventByteBudget less the
+// envelope reserve. Keys are never shortened, so a long retirement becomes
+// several events instead of one the journal would refuse.
+func FinishedKeysRetiredBatches(keys []string) ([][]string, error) {
+	empty, err := json.Marshal(RelayObservationFinishedKeysRetired{EventKeys: []string{}})
+	if err != nil {
+		return nil, err
+	}
+	budget := RelayEventByteBudget - RelayEventEnvelopeReserve - len(empty)
+	var batches [][]string
+	var batch []string
+	size := 0
+	for _, key := range keys {
+		encoded, err := json.Marshal(key)
+		if err != nil {
+			return nil, err
+		}
+		// One separating comma per key over-counts the first by a byte.
+		cost := len(encoded) + 1
+		if len(batch) > 0 && size+cost > budget {
+			batches = append(batches, batch)
+			batch, size = nil, 0
+		}
+		batch = append(batch, key)
+		size += cost
+	}
+	if len(batch) > 0 {
+		batches = append(batches, batch)
+	}
+	return batches, nil
+}
+
+// ApplyFinishedKeysRetired releases pinned finish report keys the daemon has
+// settled into the rolling window. Each keeps its delivery ordinal, so it is
+// deduplicated for exactly as long as an ordinary key delivered at the same
+// time. Keys that are absent, already released or not finish keys are left
+// alone, so a repeated retirement changes nothing.
+func (s *RelaySnapshot) ApplyFinishedKeysRetired(eventKeys []string) {
+	released := releasedFinishedKeySet(s.ReleasedFinishedKeys)
+	changed := false
+	for _, key := range eventKeys {
+		_, present := s.DeliveredMailboxEventKeys[key]
+		_, already := released[key]
+		if present && !already && IsSubagentFinishedKey(key) {
+			released[key] = struct{}{}
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	s.DeliveredMailboxEventKeys = maps.Clone(s.DeliveredMailboxEventKeys)
+	trimDeliveredMailboxEventKeys(s, released)
 }
 
 func hookSteeringPrompt(snapshot *RelaySnapshot, steering *MailboxHookSteering) ([]acpschema.ContentBlock, error) {

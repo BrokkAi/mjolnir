@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -458,5 +459,46 @@ func TestReviewCheckinTargetRenderingAndProtocol(t *testing.T) {
 		if err := json.Unmarshal(encoded, &decoded); err != nil || decoded != target {
 			t.Fatalf("%s decode: %s %v", target, decoded, err)
 		}
+	}
+}
+
+func TestFinishedKeysRetiredBatchesFitJournalEventBudget(t *testing.T) {
+	keys := make([]string, 30000)
+	for i := range keys {
+		keys[i] = fmt.Sprintf("%s%064x", SubagentFinishedKeyPrefix, i)
+	}
+	full := RelayObservationFinishedKeysRetired{EventKeys: keys}
+	if err := EnsureSerializedBudget(full, RelayEventByteBudget-RelayEventEnvelopeReserve, "observation"); err == nil {
+		t.Fatal("fixture must exceed the observation budget")
+	}
+	batches, err := FinishedKeysRetiredBatches(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(batches) < 2 {
+		t.Fatalf("got %d batches", len(batches))
+	}
+	var joined []string
+	for i, batch := range batches {
+		observation := RelayObservationFinishedKeysRetired{EventKeys: batch}
+		clamped, err := ClampObservation(observation, RelayEventByteBudget-RelayEventEnvelopeReserve)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(clamped, observation) {
+			t.Fatalf("batch %d was truncated", i)
+		}
+		event := RelayEvent{Format: RelayEventFormatV2, Ordinal: uint64(i + 1), RecordedAtMs: 1000, Observation: clamped}
+		event.Digest, err = RelayEventDigest(&event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := EnsureSerializedBudget(event, RelayEventByteBudget, "relay event"); err != nil {
+			t.Fatalf("batch %d: %v", i, err)
+		}
+		joined = append(joined, batch...)
+	}
+	if !slices.Equal(joined, keys) {
+		t.Fatal("batching changed key order or coverage")
 	}
 }

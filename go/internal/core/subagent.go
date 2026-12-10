@@ -2809,7 +2809,19 @@ func SubagentReportKey(parent, child string, identity *SubagentFinishIdentity) s
 		panic(fmt.Sprintf("finish identity serializes: %v", err))
 	}
 	digest := sha256.Sum256(encoded)
-	return "subagent-finished-" + LowerHex(digest[:])
+	return SubagentFinishedKeyPrefix + LowerHex(digest[:])
+}
+
+// SubagentFinishedKeyPrefix begins every child finish report key: the plain
+// SubagentReportKey and the SubagentUnansweredCorrectionKey.
+const SubagentFinishedKeyPrefix = "subagent-finished-"
+
+// IsSubagentFinishedKey reports whether a mailbox event key names a child's
+// finish report or its correction. A parent worker pins these delivered keys
+// until the daemon retires them, because the daemon may enqueue the same
+// report again long after a peer delivery whose acknowledgement was lost.
+func IsSubagentFinishedKey(key string) bool {
+	return strings.HasPrefix(key, SubagentFinishedKeyPrefix)
 }
 
 // SubagentUnansweredCorrectionKey is the stable outbox identity for the
@@ -2827,7 +2839,7 @@ func SubagentUnansweredCorrectionKey(parent, child string, identity *SubagentFin
 		panic(fmt.Sprintf("finish identity serializes: %v", err))
 	}
 	digest := sha256.Sum256(encoded)
-	return "subagent-finished-unanswered-" + LowerHex(digest[:])
+	return SubagentFinishedKeyPrefix + "unanswered-" + LowerHex(digest[:])
 }
 
 // ValidateHandbackMessage refuses an empty report and one longer than kind

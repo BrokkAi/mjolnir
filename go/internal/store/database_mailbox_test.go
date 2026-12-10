@@ -2660,3 +2660,57 @@ func TestArchivedPrimaryQueryFollowsWithoutNoticeAndTimelineWakesTarget(t *testi
 		t.Fatalf("report-only targets = %v, want [child-report-only]", reportTargets)
 	}
 }
+
+func TestFinishedReceiptConvergenceAndRetirement(t *testing.T) {
+	if !mailboxIsolatedChild(t, "TestFinishedReceiptConvergenceAndRetirement", "MJ_TEST_FINISHED_RECEIPTS") {
+		return
+	}
+	for _, order := range []string{"project-first", "enqueue-first"} {
+		record := session(order, "project")
+		record.State = core.SessionStateRunning
+		mailboxTestMust(t, SaveSession(&record))
+		event := mailboxTestSessionEvent("subagent-finished-"+order, "child")
+		project := func() {
+			t.Helper()
+			mutation := core.MaterializedSessionMutation{MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{core.MaterializedMailboxDeliveryEventAccepted{EventKey: event.Key, Ordinal: 17}}}
+			if _, err := applyProjectionEventTest(DatabasePath(), order, 1, core.RelayEventGenesisDigest, EventDigest(1), &mutation); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if order == "project-first" {
+			project()
+		}
+		mailboxTestEnqueueDefault(t, event, order, false)
+		if order == "enqueue-first" {
+			project()
+		}
+		state, uncertainty := mailboxTestStateAndUncertainty(t, order, event.Key)
+		if state != (MailboxDeliveryStateAccepted{Value: 17}) || uncertainty != nil {
+			t.Fatalf("%s: %v %v", order, state, uncertainty)
+		}
+		pending, err := PendingMailboxEvents(10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range pending {
+			if row.EventKey == event.Key {
+				t.Fatalf("%s: accepted event pending", order)
+			}
+		}
+		correction := "subagent-finished-unanswered-" + order
+		noReceipt := "subagent-finished-no-receipt-" + order
+		conn := mailboxTestOpenDefault(t)
+		pendingKey := "subagent-finished-pending-" + order
+		uncertainKey := "subagent-finished-uncertain-" + order
+		for _, key := range []string{pendingKey, uncertainKey} {
+			mailboxTestEnqueueDefault(t, mailboxTestSessionEvent(key, "child"), order, false)
+			mailboxTestExec(t, conn, "INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms) VALUES (?1,?2,17,1)", order, key)
+		}
+		mailboxTestExec(t, conn, "UPDATE mailbox_outbox SET accepted_at='now' WHERE event_key=?1", uncertainKey)
+		mailboxTestExec(t, conn, "INSERT INTO mailbox_delivery_attempts(event_key,attempt_id,command_id,uncertain_reason) VALUES (?1,'attempt','command','unknown')", uncertainKey)
+		got, err := SettledFinishedKeys(order, []string{event.Key, correction, noReceipt, pendingKey, uncertainKey, "other"})
+		if err != nil || len(got) != 1 || got[0] != event.Key {
+			t.Fatalf("%s: settled %v: %v", order, got, err)
+		}
+	}
+}

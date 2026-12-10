@@ -556,6 +556,10 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		core.RelayObservationQuestionLocatorFinished,
 		core.RelayObservationTurnAssessmentUpdated,
 		core.RelayObservationRetryAssessmentResolved:
+	case core.RelayObservationFinishedKeysRetired:
+		// Daemon housekeeping, often replayed long after the session was
+		// last active: it must not make an idle session look recent.
+		mutation.LastActivityAtMs = nil
 	}
 	if outcome := mutation.LastTurnOutcome; outcome != nil {
 		outcome.AnsweredThrough = answeredThrough(current, event, outcome.CommandID)

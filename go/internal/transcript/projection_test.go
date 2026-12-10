@@ -1924,6 +1924,13 @@ func TestBackwardRelayClockNeverRegressesTranscriptChangeTimes(t *testing.T) {
 	if activity := session.GetLastActivityAtMs(); activity == nil || *activity != 1_000 {
 		t.Fatalf("last activity = %v", activity)
 	}
+	retired := projectionEvent(t, &session, core.RelayObservationFinishedKeysRetired{EventKeys: []string{core.SubagentReportKey("parent", "child", nil)}})
+	retired.RecordedAtMs = 2_000
+	projectionRedigest(t, &retired)
+	projectionApply(t, &session, retired)
+	if activity := session.GetLastActivityAtMs(); activity == nil || *activity != 1_000 {
+		t.Fatalf("retirement changed last activity = %v", activity)
+	}
 }
 
 func TestToolUpdateWithoutAnInitialCallIsIgnoredAndAdvancesTheFrontier(t *testing.T) {

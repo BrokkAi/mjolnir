@@ -735,3 +735,31 @@ func TestChangedMailboxTargetsSkipParentFullWake(t *testing.T) {
 		t.Fatalf("session lifecycle wake missing parent->child: %#v", woke)
 	}
 }
+
+func TestFinishedKeyRetirementSingleFlightDoesNotBlockOtherParents(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tasks := &finishedKeyRetirements{inFlight: map[string]struct{}{}}
+		release := make(chan struct{})
+		started := make(chan string, 3)
+		tasks.start(context.Background(), "slow", func(context.Context) error { started <- "slow"; <-release; return nil })
+		tasks.start(context.Background(), "slow", func(context.Context) error { started <- "duplicate"; return nil })
+		tasks.start(context.Background(), "other", func(context.Context) error { started <- "other"; return nil })
+		synctest.Wait()
+		close(started)
+		got := map[string]bool{}
+		for id := range started {
+			got[id] = true
+		}
+		if len(got) != 2 || !got["slow"] || !got["other"] {
+			t.Fatalf("started %v", got)
+		}
+		close(release)
+		synctest.Wait()
+		tasks.mu.Lock()
+		remaining := len(tasks.inFlight)
+		tasks.mu.Unlock()
+		if remaining != 0 {
+			t.Fatalf("%d slots remain", remaining)
+		}
+	})
+}

@@ -540,7 +540,7 @@ func enqueueMailboxEventWithAttempt(conn Queryer, eventKey, targetSessionID, eve
 			"mailbox event key %s already names a different session, body, or wake value", core.RustDebugString(eventKey)))
 	}
 	existingFail := existingFailure
-	if peerRequestID != nil {
+	if peerRequestID != nil || core.IsSubagentFinishedKey(eventKey) {
 		reconciled, err := reconcileProjectedReceiptWith(conn, targetSessionID, eventKey)
 		if err != nil {
 			return nil, err
@@ -554,7 +554,7 @@ func enqueueMailboxEventWithAttempt(conn Queryer, eventKey, targetSessionID, eve
 			if row != nil {
 				existingFail = row.Failure
 			}
-		} else {
+		} else if peerRequestID != nil {
 			row, err := readOutboxRow(conn, eventKey)
 			if err != nil {
 				return nil, err
@@ -1568,4 +1568,44 @@ func pruneStaleSubagentQuestionsForChildWith(conn Queryer, child, parent *string
 		}
 	}
 	return removed, nil
+}
+
+// SettledFinishedKeys returns offered finish keys whose projected receipt is
+// durable and whose outbox cannot be resubmitted.
+func SettledFinishedKeys(parentSessionID string, keys []string) ([]string, error) {
+	filtered := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if core.IsSubagentFinishedKey(key) {
+			filtered = append(filtered, key)
+		}
+	}
+	if len(filtered) == 0 {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(filtered)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	rows, err := conn.Query(`SELECT d.event_key FROM json_each(?2) k JOIN mailbox_delivery_state d ON d.session_id=?1 AND d.event_key=k.value
+ WHERE d.accepted_ordinal IS NOT NULL AND d.accepted_ordinal>=0 AND NOT EXISTS (
+ SELECT 1 FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key
+ WHERE o.target_session_id=?1 AND o.event_key=d.event_key AND ((o.failure IS NULL AND o.accepted_at IS NULL) OR a.uncertain_reason IS NOT NULL))`, parentSessionID, string(encoded))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		result = append(result, key)
+	}
+	return result, rows.Err()
 }

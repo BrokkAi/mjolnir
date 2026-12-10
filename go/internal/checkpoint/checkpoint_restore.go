@@ -114,7 +114,10 @@ func RelaySeedForRestore(canonical *core.CanonicalSessionSnapshot, nativeContinu
 	}
 	seed.NativeSessionUnused = nativeContinuity && CurrentNativeSessionIsUnused(canonical, nil)
 	if archived := canonical.Mailbox; archived != nil {
-		mailbox := core.CanonicalMailbox{DeliveredEventKeys: maps.Clone(archived.DeliveredEventKeys)}
+		mailbox := core.CanonicalMailbox{
+			DeliveredEventKeys:   maps.Clone(archived.DeliveredEventKeys),
+			ReleasedFinishedKeys: slices.Clone(archived.ReleasedFinishedKeys),
+		}
 		if !queuePolicy.DefersMail() {
 			mailbox.PendingEvents = slices.Clone(archived.PendingEvents)
 		}

@@ -39,6 +39,7 @@ func RelayObservationStateful(observation RelayObservation) (StatefulObservation
 		RelayObservationRetryAssessmentResolved, RelayObservationCommandRejected,
 		RelayObservationCommandInterrupted, RelayObservationMailboxHookLeaseCreated,
 		RelayObservationMailboxHookLeaseReturned, RelayObservationMailboxEventsDelivered,
+		RelayObservationFinishedKeysRetired,
 		RelayObservationConfigurationUpdated, RelayObservationCheckpointReady,
 		// A restart ends any turn the harness started on its own, so it now
 		// moves durable state instead of only the frontier.
@@ -189,6 +190,8 @@ func (s *RelaySnapshot) ApplyStatefulObservation(stateful StatefulObservation, o
 			observation.HookEvent, observation.Events, observation.LeaseID, observation.Steering, ordinal); err != nil {
 			return err
 		}
+	case RelayObservationFinishedKeysRetired:
+		s.ApplyFinishedKeysRetired(observation.EventKeys)
 	case RelayObservationPermissionAutoApproved, RelayObservationSessionFault, RelayObservationWarning,
 		RelayObservationUserShellOutput, RelayObservationTerminalOutput, RelayObservationNotice:
 		panic("frontier-only observation cannot construct StatefulObservation")
