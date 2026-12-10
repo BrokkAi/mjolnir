@@ -807,6 +807,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		result:            resultRx.Clone(),
 		acceptance:        acceptance.Clone(),
 	}
+	r.wakeMailboxSessionLocked(lifecycleOwner, sessionID)
 	r.publishRevision()
 	receipt := client.LifecycleReceipt{SessionID: sessionID, OperationID: operationReference}
 	// The task owns what was taken above from here on, and releases it.
@@ -1151,6 +1152,7 @@ func (t *lifecycleTask) run() {
 	}
 	withOwner(state, func(owner *runtimeStateOwner) struct{} {
 		owner.completeLifecycle(sessionID, t.operationReference, result)
+		state.wakeMailboxSessionLocked(owner, sessionID)
 		// Waiters and state readers cross the same completion boundary.
 		t.parkMemory.Release()
 		foregroundHold.Release()

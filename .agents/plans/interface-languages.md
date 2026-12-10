@@ -96,6 +96,10 @@ The first milestone is visible on its own: set `language = "fr"` in `config.toml
   Rationale: the docs are about 105,000 English words and change often. Blocking every English edit on three translations would stall other contributors; a stale page that says so and links the English is not misleading. Interface text is held to completeness instead because each change is small and an untranslated label is visible on every screen.
   Date/Author: 2026-12-10, Claude.
 
+- Decision: the daemon's own sentences are worded per client from the client's `Accept-Language` header, not by changing what the API sends.
+  Rationale: the response and feed shapes stay the same, an older client keeps reading English with no compatibility path, and the daemon already has per-client translators for the web settings pages. Only text stored for later needs a new stored form. An earlier draft of this plan proposed sending each message and its values over the wire for the client to word; that would have changed every response shape for no gain.
+  Date/Author: 2026-12-10, Claude.
+
 - Decision: Portuguese ships as Brazilian Portuguese (`pt-BR`) first.
   Rationale: it has the larger user base, and a `pt-PT` locale falls back to it. A European Portuguese catalog can be added later as its own file. The owner has not stated a preference; change this entry if they do.
   Date/Author: 2026-12-10, Claude.
@@ -166,7 +170,7 @@ The browser needs the same catalogs shape in TypeScript and its own language cho
 
 ### Milestone 6: text the daemon writes
 
-Refusals, notices and setup checks reach clients as finished English, and some is stored. The likely design is for the wire and the store to carry the message and its arguments so each client renders its own language, with the English sentence kept for older clients. This changes the API and stored formats, so it needs its own design, recorded here, before work starts.
+Refusals, errors and notices reach clients as finished English sentences. The response shapes stay as they are: each client states its language on every request and on its feed connection with the standard `Accept-Language` header (a browser sends one already; the web viewer and the terminal set it to the language they resolved), and the daemon words the sentence with `l10n.For(that language)` instead of English. A client that sends no header, such as an older one, reads English as today. Request errors and refusals know their client when they are written. A notice the daemon broadcasts today is one English string sent to every connection, so it must instead keep its message and values until it is delivered and be worded for each connection. Text the daemon stores and shows later (transcript system lines such as "Context cleared", recorded notices, queued session notices, a session's last error) needs its message and values stored instead of the sentence, a stored-format change with its own migration; rows written before it keep the English they were written in.
 
 ### Milestone 8: the documentation site
 
