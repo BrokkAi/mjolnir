@@ -21,6 +21,13 @@
         ]
       }
     },
+    "prompt history scope": {
+      "All": {
+        "in": [
+          "web/src/features/conversation/PromptHistoryModal.tsx"
+        ]
+      }
+    },
     "sub-agent policy": {
       "Native": {
         "in": [
@@ -130,6 +137,16 @@
       ],
       "other": "%dh ago"
     },
+    "%dm": {
+      "in": [
+        "web/src/features/conversation/format.ts"
+      ]
+    },
+    "%dm %ds": {
+      "in": [
+        "web/src/features/conversation/format.ts"
+      ]
+    },
     "%dm ago": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
@@ -162,9 +179,44 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "%s B": {
+      "in": [
+        "web/src/features/conversation/format.ts"
+      ]
+    },
+    "%s GB": {
+      "in": [
+        "web/src/features/conversation/format.ts"
+      ]
+    },
+    "%s KB": {
+      "in": [
+        "web/src/features/conversation/format.ts"
+      ]
+    },
+    "%s MB": {
+      "in": [
+        "web/src/features/conversation/format.ts"
+      ]
+    },
+    "%s TB": {
+      "in": [
+        "web/src/features/conversation/format.ts"
+      ]
+    },
+    "%s runs a shell command in this session": {
+      "in": [
+        "web/src/features/conversation/CommandPalette.tsx"
+      ]
+    },
     "%s: conflict resolution is discarded.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "%ss": {
+      "in": [
+        "web/src/features/conversation/format.ts"
       ]
     },
     "A container upgrade is in progress.": {
@@ -192,10 +244,30 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Apply queued": {
+      "in": [
+        "web/src/features/conversation/turnControls.ts"
+      ]
+    },
+    "Attach file": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Attach image": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
     "Attached directories": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Attachments": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
       ]
     },
     "Back": {
@@ -243,6 +315,51 @@
         "web/src/features/lifecycle/WorkspacePickerDialog.tsx"
       ]
     },
+    "Cancel checkpoint": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel cleanup": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel create": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel destroy": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel move": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel operation": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel resume": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel stop": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Cancel suspend": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
     "Cancel upgrade": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
@@ -281,12 +398,18 @@
     },
     "Close": {
       "in": [
+        "web/src/features/conversation/OverlaySheet.tsx",
         "web/src/features/lifecycle/SessionActionModal.tsx"
       ]
     },
     "Close dialog": {
       "in": [
         "web/src/features/lifecycle/ModalFrame.tsx"
+      ]
+    },
+    "Commands": {
+      "in": [
+        "web/src/features/conversation/CommandPalette.tsx"
       ]
     },
     "Confirm move": {
@@ -381,6 +504,11 @@
         "web/src/App.tsx"
       ]
     },
+    "Could not load prompt history: %s": {
+      "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
     "Could not load the translation: %s": {
       "in": [
         "web/src/App.tsx"
@@ -389,6 +517,21 @@
     "Could not load this session: %s": {
       "in": [
         "web/src/features/lifecycle/SessionActionModal.tsx"
+      ]
+    },
+    "Could not start recording: %s": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "Could not transcribe the recording: %s": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "Delivery may already have occurred; retrying can deliver it twice.": {
+      "in": [
+        "web/src/features/conversation/SteeringNotice.tsx"
       ]
     },
     "Destination": {
@@ -413,6 +556,16 @@
         "web/src/features/lifecycle/SessionActionModal.tsx"
       ]
     },
+    "Dictate": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Dictation is unavailable: %s.": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
     "Direct pull from the source": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -428,6 +581,11 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Disable plan mode": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
     "Discard all untracked and suspend": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
@@ -436,6 +594,11 @@
     "Discard queued work and start idle": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Discard recording": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
       ]
     },
     "Discard workspace Git changes and save the conversation history only. Resuming starts from a fresh checkout.": {
@@ -448,11 +611,31 @@
         "web/src/components/shell/ToastContainer.tsx"
       ]
     },
+    "Dismiss error": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Draft not saved — will retry when online": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
     "EC2: %s (%d vCPU · %s GiB RAM)": {
       "in": [
         "web/src/features/move/MoveView.tsx"
       ],
       "other": "EC2: %s (%d vCPUs · %s GiB RAM)"
+    },
+    "Effort": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Enable plan mode": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
     },
     "Enable the oracle tool": {
       "in": [
@@ -561,6 +744,11 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "History": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
     "Host limit: %d CPU and %s RAM per container.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
@@ -622,6 +810,13 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Interrupt": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx",
+        "web/src/features/conversation/SteeringNotice.tsx",
+        "web/src/features/conversation/turnControls.ts"
+      ]
+    },
     "Interrupt & suspend": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
@@ -632,9 +827,24 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Interrupt all": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Interrupt this turn; queued input stays ordered.": {
+      "in": [
+        "web/src/features/conversation/SteeringNotice.tsx"
+      ]
+    },
     "Keep directory files": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Keep queued": {
+      "in": [
+        "web/src/features/conversation/SteeringNotice.tsx"
       ]
     },
     "Keep-directory transfer": {
@@ -673,6 +883,11 @@
         "web/src/features/lifecycle/DestroyDialog.tsx"
       ]
     },
+    "Managed by policy: %s": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
     "Memory (GiB)": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
@@ -695,6 +910,21 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Message": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Message the agent…": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Microphone access was refused. Allow it for this app in your system or browser settings, then try again.": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
     "Mjolnir is upgrading. Your requests will go through when it is back.": {
       "in": [
         "web/src/components/shell/UpgradeBanner.tsx"
@@ -703,6 +933,16 @@
     "Mjolnir may have been upgraded since this page opened. Reloading loads the new version.": {
       "in": [
         "web/src/components/shell/RouteOutlet.tsx"
+      ]
+    },
+    "Model": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "More configuration": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
       ]
     },
     "Mount %d access": {
@@ -773,6 +1013,11 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "No microphone was found.": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
     "No paths reported.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
@@ -781,6 +1026,11 @@
     "No profiles configured": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "No prompts found.": {
+      "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx"
       ]
     },
     "No recovery copy is saved; only the session history can be resumed.": {
@@ -801,6 +1051,11 @@
     "Offline. Showing the last state received.": {
       "in": [
         "web/src/components/shell/UpgradeBanner.tsx"
+      ]
+    },
+    "Older prompts are not shown.": {
+      "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx"
       ]
     },
     "Open menu": {
@@ -826,6 +1081,16 @@
     "Permanently remove this session, its environment, and its recovery archive. Work held only in the environment will be lost. This also destroys its sub-agents.": {
       "in": [
         "web/src/features/lifecycle/DestroyDialog.tsx"
+      ]
+    },
+    "Pick a prompt to put back in the composer": {
+      "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
+    "Plan mode": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
       ]
     },
     "Preparation": {
@@ -875,6 +1140,21 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Project": {
+      "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
+    "Prompt history": {
+      "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
+    "Prompt history scope": {
+      "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
     "Queue choice locked to %s: the previous destination already admitted it.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -916,9 +1196,24 @@
         "web/src/components/shell/RouteOutlet.tsx"
       ]
     },
+    "Remove %s": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
     "Remove mount %d": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Remove queued prompt": {
+      "in": [
+        "web/src/features/conversation/SteeringNotice.tsx"
+      ]
+    },
+    "Remove the failed attachment before sending.": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
       ]
     },
     "Rename": {
@@ -952,6 +1247,11 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Retry queued prompt": {
+      "in": [
+        "web/src/features/conversation/SteeringNotice.tsx"
+      ]
+    },
     "Reviewers": {
       "in": [
         "web/src/components/shell/routeMeta.ts"
@@ -977,8 +1277,19 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "Search prompts": {
+      "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx"
+      ]
+    },
+    "Send": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
     "Session": {
       "in": [
+        "web/src/features/conversation/PromptHistoryModal.tsx",
         "web/src/features/lifecycle/DestroyDialog.tsx"
       ]
     },
@@ -1016,6 +1327,31 @@
       "in": [
         "web/src/components/shell/NavContent.tsx",
         "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "Shell command (!command)…": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Shell command · runs in this session": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Shell commands are not available in this session right now.": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Shell commands are unavailable": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Shell commands cannot carry attachments.": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
       ]
     },
     "Sign out": {
@@ -1056,6 +1392,31 @@
     "Source sizing retained": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Starting dictation…": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Steer": {
+      "in": [
+        "web/src/features/conversation/turnControls.ts"
+      ]
+    },
+    "Steering failed; the prompt remains queued.": {
+      "in": [
+        "web/src/features/conversation/SteeringNotice.tsx"
+      ]
+    },
+    "Steering…": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Stop dictation and insert the text": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
       ]
     },
     "Stop running turns, monitors, or queued work instead of refusing.": {
@@ -1126,6 +1487,11 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "The daemon is downloading its speech model (about %d MB). This dictation is transcribed when that finishes.": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
     "The destination uses a different harness or model service. Harness-private state is rebuilt from the canonical transcript.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -1141,9 +1507,19 @@
         "web/src/features/lifecycle/DestroyDialog.tsx"
       ]
     },
+    "The first dictation downloads a speech model to the daemon's machine (about %d MB, once). This one is transcribed when that finishes.": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
     "The keep directory holds %s that will not be saved on suspend.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "The recording failed.": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
       ]
     },
     "The server reports that this replacement is not currently available.": {
@@ -1171,14 +1547,39 @@
         "web/src/components/shell/NavContent.tsx"
       ]
     },
+    "This daemon is too old for dictation. Update Mjolnir on its machine.": {
+      "in": [
+        "web/src/features/conversation/dictation.ts"
+      ]
+    },
     "This screen could not load.": {
       "in": [
         "web/src/components/shell/RouteOutlet.tsx"
       ]
     },
+    "This session cannot take messages.": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "This session cannot take prompts right now.": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
     "This session is no longer available, so the action cannot be prepared.": {
       "in": [
         "web/src/features/lifecycle/SessionActionModal.tsx"
+      ]
+    },
+    "This session is not live.": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "This session is transitioning…": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
       ]
     },
     "This target allows at most %d CPU per container.": {
@@ -1202,6 +1603,11 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "Transcribing…": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
     "Transfer route": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -1210,6 +1616,16 @@
     "Try again": {
       "in": [
         "web/src/App.tsx"
+      ]
+    },
+    "Type the command after “!”.": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Unconfirmed": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
       ]
     },
     "Untracked stashes": {
@@ -1222,6 +1638,11 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "Uploading": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
     "Usage Dashboard": {
       "in": [
         "web/src/components/shell/NavContent.tsx",
@@ -1231,6 +1652,11 @@
     "Use the destination's default resource sizing": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Wait for every attachment to finish uploading.": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
       ]
     },
     "When the workspace can be retained, applying changed settings requires replacing the container. Otherwise the settings apply the next time a new environment is created.": {
@@ -1269,6 +1695,11 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "failed": {
+      "in": [
+        "web/src/features/conversation/Composer.tsx"
+      ]
+    },
     "relative keep path to skip": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -1277,6 +1708,11 @@
     "stash %s (%s)": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "unauthorized": {
+      "in": [
+        "web/src/api/client.ts"
       ]
     }
   }

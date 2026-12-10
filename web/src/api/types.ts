@@ -810,6 +810,8 @@ export interface ViewerProfile {
 export interface ViewerTarget {
   id: string;
   kind: string;
+  /** The machine the target runs on (`local` for this computer). */
+  machine?: string;
   permission_mode?: PermissionMode;
   yolo: boolean;
   subagents_configured: boolean;

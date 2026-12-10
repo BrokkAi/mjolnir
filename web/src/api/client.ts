@@ -65,7 +65,7 @@ import type {
   WikiSyncStatus,
   JsonValue,
 } from './types';
-import { activeLanguage } from '../l10n';
+import { activeLanguage, t } from '../l10n';
 
 export class ApiError extends Error {
   readonly status: number;
@@ -184,7 +184,7 @@ export async function rawFetch(path: string, request: ApiRequest = {}): Promise<
     if (response.status === 401) {
       await drain(response);
       hooks.onUnauthorized();
-      throw new ApiError('unauthorized', 401);
+      throw new ApiError(t('unauthorized'), 401);
     }
     return response;
   }
