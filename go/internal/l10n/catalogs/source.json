@@ -1925,7 +1925,22 @@
         "internal/tui/priority_cards.go"
       ]
     },
-    "Saved. %s %s": {
+    "Saved — %s": {
+      "in": [
+        "internal/tui/setup_results.go"
+      ]
+    },
+    "Saved — %s %s": {
+      "in": [
+        "internal/tui/setup_results.go"
+      ]
+    },
+    "Saved — %s New sessions use these defaults and the new Jev setting; running sessions follow it after their next resume or restart. Web listener changes apply on its next start.": {
+      "in": [
+        "internal/tui/setup_results.go"
+      ]
+    },
+    "Saved — %s New sessions use these defaults. Web listener changes apply on its next start.": {
       "in": [
         "internal/tui/setup_results.go"
       ]
@@ -2090,21 +2105,6 @@
     "Settings has unsaved changes.": {
       "in": [
         "internal/tui/dialogs_render.go"
-      ]
-    },
-    "Settings saved. %s": {
-      "in": [
-        "internal/tui/setup_results.go"
-      ]
-    },
-    "Settings saved. New sessions use these defaults and the new Jev setting; running sessions follow it after their next resume or restart. Web listener changes apply on its next start. %s": {
-      "in": [
-        "internal/tui/setup_results.go"
-      ]
-    },
-    "Settings saved. New sessions use these defaults. Web listener changes apply on its next start. %s": {
-      "in": [
-        "internal/tui/setup_results.go"
       ]
     },
     "Show Priority": {

@@ -722,8 +722,8 @@ func TestGoldenGlobalSubagentDiscoveryAndSave(t *testing.T) {
 	// Exercise the warning without changing the golden's dialog flow.
 	warningDashboard := setupAt(t, "subagents")
 	warningDashboard.SetupSaved(setupDialog(t, warningDashboard).generation, saved, true, nil)
-	if notice, _ := warningDashboard.Notice(); !strings.Contains(notice, "Before-push review is enabled by default") {
-		t.Fatalf("missing warning: %s", notice)
+	if notice, _ := warningDashboard.Notice(); !strings.HasPrefix(notice, "Saved — Before-push review is enabled by default") {
+		t.Fatalf("missing leading warning: %s", notice)
 	}
 	dialog.saving = false
 	dialog.path = []string{"subagents"}
