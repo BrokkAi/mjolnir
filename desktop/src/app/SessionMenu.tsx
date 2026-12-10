@@ -224,7 +224,7 @@ const EDGE = 8;
 
 function Popup({ menu, session }: { menu: SessionMenuAnchor; session: SessionRow }) {
   const box = useRef<HTMLDivElement>(null);
-  /** What had the keyboard before the menu took it, so Escape can hand it back. */
+  /** What had the keyboard before the menu took it, so closing the menu can hand it back. */
   const opener = useRef<Element | null>(null);
   const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
   const groups = menuGroups(session, menu.from);
@@ -310,7 +310,8 @@ function Popup({ menu, session }: { menu: SessionMenuAnchor; session: SessionRow
                 type="button"
                 role="menuitem"
                 onClick={() => {
-                  close();
+                  // The opener gets the keyboard back first; an action that opens a dialog then moves it there.
+                  dismiss();
                   item.run();
                 }}
                 className={`flex w-full items-center gap-2 px-3 py-1.5 text-left outline-none hover:bg-raised focus-visible:bg-raised ${item.danger ? 'text-danger' : ''}`}
