@@ -2139,11 +2139,12 @@ func (r *DurableRelay) acpCanSteerMailboxWake() bool {
 // covering turn-end waits (parked moves, live baselines, in-place move holds,
 // and uninterruptible turns) alongside the dispatch machine's own guards.
 func (r *DurableRelay) automaticSteerActivePrompt() bool {
-	if r.snapshot.ActivePrompt == nil ||
+	if !r.automaticSteering ||
+		r.checkpointOnly ||
+		r.snapshot.ActivePrompt == nil ||
 		r.pendingParkedMove != nil ||
 		r.liveBaselinePending() ||
-		r.snapshot.InPlaceMoveHold != nil ||
-		r.resolveTurnInterruptCommand() == nil {
+		r.snapshot.InPlaceMoveHold != nil {
 		return false
 	}
 	machine := core.DispatchMachineBorrowed(&r.snapshot)
@@ -2156,6 +2157,9 @@ func (r *DurableRelay) automaticSteerActivePrompt() bool {
 		HookTurnEnd: r.steeringDeliveryMode == SteeringDeliveryModeHookTurnEnd,
 	}}))
 	if _, ok := cheap.(core.DispatchEffectAutomaticSteerNeedsCheckpoint); !ok {
+		return false
+	}
+	if r.resolveTurnInterruptCommand() == nil {
 		return false
 	}
 	_, _, queuedCheckpoint := r.nextQueuedCheckpoint()
