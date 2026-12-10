@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -133,6 +134,9 @@ func openTestDatabase(t testing.TB, path string) *sql.DB {
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(0)
 	checkpointNoError(t, db.PingContext(context.Background()))
+	// Windows cannot remove the directory of a database still open, as it is
+	// when the test fails before closing it. Closing twice is harmless.
+	t.Cleanup(func() { _ = db.Close() })
 	return db
 }
 
@@ -692,7 +696,9 @@ func TestAnAntigravityCheckpointKeepsTheLiveConversationAndFollowsTheWorkspace(t
 	var record []byte
 	checkpointNoError(t, restored.QueryRow("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").Scan(&record))
 	newURI := fmt.Sprintf("file://%s/new%%20w%%C3%%B6rk%%20space%%20%%28copy%%29/app", temp)
-	if !bytes.Equal(record, antigravityWorkspaceRecord(checkpointTestNative, []string{newURI})) {
+	// How agy spells a Windows directory as a URI has not been observed, so
+	// what a restore records there is not pinned (#1795).
+	if runtime.GOOS != "windows" && !bytes.Equal(record, antigravityWorkspaceRecord(checkpointTestNative, []string{newURI})) {
 		t.Fatalf("record = %q", record)
 	}
 	if output := checkpointReadFile(t, filepath.Join(retained, "antigravity-cli/brain/"+checkpointTestNative+"/.system_generated/logs/transcript_full.jsonl")); string(output) != "full transcript" {
@@ -1037,7 +1043,7 @@ func TestGrokAllowlistCollectsOneSessionDirectoryWithoutRuntimeState(t *testing.
 	for i, name := range names {
 		expected[i] = "sessions/%2Fhome%2Fme%2Fapp/" + native + "/" + name
 	}
-	if !slices.Equal(paths, expected) {
+	if !checkpointSamePaths(paths, expected) {
 		t.Fatalf("paths = %v", paths)
 	}
 }
@@ -1251,6 +1257,19 @@ func TestRestoredNativeSessionsFollowEachHarnessReadingOfTheLaunchCwd(t *testing
 		t.Fatalf("grok cwd = %v", cwd)
 	}
 
+	claude := checkpointMust(restoredNativeRelativePath(
+		core.HarnessKindClaude,
+		"projects/-old/"+native+".jsonl",
+		&launchCwd,
+	))(t)
+	if !checkpointPathEqual(claude, "projects/-srv-project--mj-clones-s1/"+native+".jsonl") {
+		t.Fatalf("claude path = %s", claude)
+	}
+
+	// Kimi comes last, so that the skip leaves out nothing else.
+	if runtime.GOOS == "windows" {
+		t.Skip(kimiPosixKeySkip)
+	}
 	directory := "/srv/project/.mj/clones/s1"
 	kimi := checkpointMust(restoredNativeRelativePath(
 		core.HarnessKindKimi,
@@ -1270,14 +1289,6 @@ func TestRestoredNativeSessionsFollowEachHarnessReadingOfTheLaunchCwd(t *testing
 	))(t)
 	if workDir := checkpointJSONString(t, state, "workDir"); workDir != "/srv/project/.mj/clones/s1" {
 		t.Fatalf("kimi workDir = %v", workDir)
-	}
-	claude := checkpointMust(restoredNativeRelativePath(
-		core.HarnessKindClaude,
-		"projects/-old/"+native+".jsonl",
-		&launchCwd,
-	))(t)
-	if !checkpointPathEqual(claude, "projects/-srv-project--mj-clones-s1/"+native+".jsonl") {
-		t.Fatalf("claude path = %s", claude)
 	}
 }
 
@@ -1425,7 +1436,14 @@ func TestRestoreRewritesClaudeProjectArtifactsForTargetWorkspace(t *testing.T) {
 	}
 }
 
+// kimiPosixKeySkip is why the Kimi fixtures do not run on Windows.
+const kimiPosixKeySkip = "Kimi keys its storage by the launch directory as the host spells it; " +
+	"these keys were captured for POSIX directories, which a Windows worker never launches in (#1795)"
+
 func TestRestoreRewritesKimiWorkspaceAndStateForTargetWorkspace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip(kimiPosixKeySkip)
+	}
 	repositories := testAppRepositories()
 	path := checkpointMust(restoredNativeRelativePath(
 		core.HarnessKindKimi,

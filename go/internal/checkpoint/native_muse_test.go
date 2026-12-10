@@ -5,6 +5,8 @@ package checkpoint
 import (
 	"bytes"
 	"fmt"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -31,6 +33,15 @@ func museTestRecord(t *testing.T, sequence int64, payloadType string, payload an
 	return string(encoded)
 }
 
+// museTestCwd is path as a directory this host calls absolute, which is what
+// a relocation is given: on Windows a path needs a drive for that.
+func museTestCwd(path string) string {
+	if runtime.GOOS == "windows" {
+		return `C:` + filepath.FromSlash(path)
+	}
+	return path
+}
+
 // museTestJSON parses a JSON literal for a test payload.
 func museTestJSON(t *testing.T, text string) any {
 	t.Helper()
@@ -44,7 +55,7 @@ func museTestJSON(t *testing.T, text string) any {
 func TestRelocationPreservesChildMetadataWithInheritedWorkspace(t *testing.T) {
 	source := museTestRecord(t, 1, "runtime.session.metadata",
 		museTestJSON(t, `{"kind":"metadata","record":{"provider_id":"muse","model_id":"test"}}`))
-	relocated, err := MuseRelocate([]byte(source), "/new")
+	relocated, err := MuseRelocate([]byte(source), museTestCwd("/new"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,12 +87,17 @@ func TestRelocationPreservesOpaqueFrameAndRewritesRepeatedMetadata(t *testing.T)
 	}
 	frame := string(frameBytes)
 	source := []byte(frame + "\n" + metadata + "\r\n" + secondMetadata + "\n")
-	relocated, err := MuseRelocate(source, "/new/workspace")
+	target := museTestCwd("/new/workspace")
+	relocated, err := MuseRelocate(source, target)
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := string(relocated)
-	if !strings.Contains(text, `"workspace_root":"/new/workspace"`) {
+	targetJSON, err := jsonvalue.Marshal(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, `"workspace_root":`+string(targetJSON)) {
 		t.Fatal(text)
 	}
 	if !strings.HasPrefix(text, frame+"\n") {
@@ -111,14 +127,14 @@ func TestRelocationHandlesLargeStreamAndRejectsUnknownEnvelope(t *testing.T) {
 	if source.Len() <= 64*1024 {
 		t.Fatalf("the stream is only %d bytes", source.Len())
 	}
-	relocated, err := MuseRelocate([]byte(source.String()), "/new")
+	relocated, err := MuseRelocate([]byte(source.String()), museTestCwd("/new"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(relocated, []byte(source.String())) {
 		t.Fatal("a stream without workspace metadata changed")
 	}
-	_, err = MuseRelocate([]byte("{\"not\":\"a Muse record\"}\n"), "/new")
+	_, err = MuseRelocate([]byte("{\"not\":\"a Muse record\"}\n"), museTestCwd("/new"))
 	if err == nil || !strings.Contains(err.Error(), "schema_version") {
 		t.Fatalf("%v", err)
 	}
