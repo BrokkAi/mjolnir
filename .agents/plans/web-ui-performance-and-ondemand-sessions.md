@@ -77,9 +77,13 @@ You can observe the improvement both by opening the web viewer against a large s
   Rationale: Selected by the user on the Round-3 review check-in (`dec_a6e09db691a82dfd65f86bb63c29e819`). Eliminates divergent refresh/abort/cleanup bugs across the four paginated views by construction (automatic `sessionRemovalEpoch` refresh in one place) and removes all custom CommonMark nesting edge cases while capping streaming re-parse CPU even on single long code fences.
   Date/Author: 2026-12-10 / User decision + Parent orchestrator (Round 3 check-in)
 
+- Decision: Add scoped catalog invalidation hints (`suspended_sessions_changed` and sorted `children_changed_parents`) to `viewerFrameDelta`, subscribe `useViewerSessionsPage` only to its own scope epoch plus reconnect `catalogResetEpoch` while atomically replaying already-loaded pages, track `CachedTranscript.historyLoaded` explicitly in `useTranscriptStore` so live-to-history transitions and explicit refreshes replace live entries with complete stored history, drain `promptHistoryQueue` before synchronous prompt-history writes in `database_writer.go`, and pass the paginated row as immediate menu fallback in `desktop/src/app/SessionMenu.tsx` (clearing to error/retry UI if revalidation fails).
+  Rationale: Closes all five Round-4 review findings structurally: excluded-session mutations from other clients invalidate open pages immediately without unrelated subagent churn wiping or aborting multi-page pagination; live-to-stopped transcript transitions never stick on stale live cache; queued vs synchronous prompt history preserves exact FIFO order and draft deduplication; desktop menus on suspended sidebar rows open on the first click while still surfacing fetch errors.
+  Date/Author: 2026-12-10 / Parent orchestrator (Round 4 review)
+
 ## Outcomes & Retrospective
 
-All three implementation milestones are complete and validated against focused Go tests (`store`, `server`, `daemon`), full web checks (`l10n`, `typecheck`, 34 Vitest files / 346 tests, production Vite bundle rebuild into `go/internal/server/data/web/dist`), and desktop `node:test` suites (10/10 passing; note `desktop/node_modules` could not install offline due to uncached `webcrypto-core-1.9.2`).
+All implementation milestones and Round 1–4 review refinements are complete and validated against Go tests (`store`, `server`, `daemon`), full web checks (`l10n`, `typecheck`, 34 Vitest files / 358 tests, production Vite bundle rebuild into `go/internal/server/data/web/dist`), and desktop `node:test` suites (10/10 passing; note `desktop/node_modules` could not install offline due to uncached `webcrypto-core-1.9.2`).
 
 Before/after benchmark comparison on the same host (Threadripper PRO 9985WX, Linux amd64; 16,000 total sessions = 100 live + 15,900 stopped/parked, 200 active conversations, 20 KB streaming Markdown over 100 ticks):
 

@@ -48,23 +48,24 @@ afterEach(() => {
 });
 
 describe('Workspaces dashboard', () => {
-  it('refreshes the child page when a live child parks', async () => {
-    const parent = liveRow('parent', { subagent_session_ids: ['c1'] });
+  it('refreshes both loaded child pages when a live child parks', async () => {
+    const parent = liveRow('parent', { subagent_session_ids: ['c1', 'c2'] });
     hydrate([parent, liveRow('c1', { title: 'Live child', subagent_parent_id: 'parent' })]);
     let calls = 0;
-    mockFetch({ '/api/v1/viewer/sessions': () => {
+    mockFetch({ '/api/v1/viewer/sessions': url => {
       calls++;
-      return jsonResponse({ sessions: calls === 1
-        ? [liveRow('c1', { title: 'Stale child' })]
-        : [liveRow('c1', { title: 'Parked child' }), liveRow('c2', { title: 'New parked child' })], total: 2, has_more: false });
+      const second = new URL(url, 'http://localhost').searchParams.has('cursor');
+      const row = second ? liveRow('c2', { title: calls <= 2 ? 'Old page two' : 'Refreshed page two' }) : liveRow('c1', { title: calls <= 2 ? 'Stale child' : 'Parked child' });
+      return jsonResponse({ sessions: !second && calls > 2 ? [row, liveRow('c3', { title: 'New parked child' })] : [row], total: 3, has_more: !second, ...(second ? {} : { next_cursor: 'page-2' }) });
     } });
     render(<DashboardView subagentParentId="parent" />);
-    expect(screen.getByText('Live child')).toBeInTheDocument();
-    await waitFor(() => expect(calls).toBe(1));
-    act(() => useSessionStore.setState(state => ({ sessionsById: { parent: { ...parent, subagent_session_ids: ['c1', 'c2'] } }, sessionRemovalEpoch: state.sessionRemovalEpoch + 1 })));
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+    expect(await screen.findByText('Old page two')).toBeInTheDocument();
+    act(() => useSessionStore.setState(state => ({ sessionsById: { parent: { ...parent, subagent_session_ids: ['c1', 'c2', 'c3'] } }, childCatalogEpochs: { ...state.childCatalogEpochs, parent: (state.childCatalogEpochs.parent ?? 0) + 1 } })));
     expect(await screen.findByText('Parked child')).toBeInTheDocument();
+    expect(screen.getByText('Refreshed page two')).toBeInTheDocument();
     expect(screen.getByText('New parked child')).toBeInTheDocument();
-    expect(screen.queryByText('Stale child')).not.toBeInTheDocument();
+    expect(calls).toBe(4);
   });
 
   it.each(['pending', 'loaded', 'error'])('clears child state on leaving a %s child dashboard', async mode => {

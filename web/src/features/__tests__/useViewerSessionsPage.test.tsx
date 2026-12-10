@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { useSessionStore } from '../../stores/useSessionStore';
-import { jsonResponse, liveRow, mockFetch } from '../../test-utils';
+import { cursor, jsonResponse, liveRow, mockFetch, snapshot } from '../../test-utils';
 import { useViewerSessionsPage } from '../useViewerSessionsPage';
 
 afterEach(() => {
@@ -43,4 +43,42 @@ it('retries a failed second page and deduplicates rows by id', async () => {
   act(() => result.current.retry());
   await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['a', 'b']));
   expect(pageTwoAttempts).toBe(2);
+});
+
+it.each(['suspended', 'children'] as const)('ignores unrelated child invalidations during %s pagination and replays loaded pages for its own change', async scope => {
+  useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
+  let releaseSecond!: (response: Response) => void;
+  let firstPageCount = 0;
+  let secondPageCount = 0;
+  let pendingSignal: AbortSignal | undefined;
+  mockFetch({ '/api/v1/viewer/sessions': (url, init) => {
+    const pageCursor = new URL(url, 'http://localhost').searchParams.get('cursor');
+    if (!pageCursor) {
+      firstPageCount++;
+      return jsonResponse({ sessions: [liveRow(firstPageCount === 1 ? 'a' : 'updated-a')], total: 2, has_more: true, next_cursor: 'next' });
+    }
+    secondPageCount++;
+    if (secondPageCount === 1) {
+      pendingSignal = init?.signal ?? undefined;
+      return new Promise<Response>(resolve => { releaseSecond = resolve; });
+    }
+    return jsonResponse({ sessions: [liveRow('updated-b')], total: 2, has_more: false });
+  } });
+  const { result } = renderHook(() => useViewerSessionsPage(scope === 'suspended' ? { scope } : { scope, parent_id: 'my-parent' }));
+  await waitFor(() => expect(result.current.hasMore).toBe(true));
+  act(() => result.current.loadMore());
+  await waitFor(() => expect(secondPageCount).toBe(1));
+  act(() => useSessionStore.getState().applyFrame({ kind: 'delta', from: cursor(1), cursor: cursor(2), metadata: { revision: 2, server_time_ms: 2, generated_at: 't2' }, sessions: [], detail_changed: [], interned: {}, children_changed_parents: ['other-parent'] }));
+  expect(pendingSignal?.aborted).toBe(false);
+  expect(firstPageCount).toBe(1);
+  await act(async () => releaseSecond(jsonResponse({ sessions: [liveRow('b')], total: 2, has_more: false })));
+  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['a', 'b']));
+  act(() => useSessionStore.getState().applyFrame({ kind: 'delta', from: cursor(2), cursor: cursor(3), metadata: { revision: 3, server_time_ms: 3, generated_at: 't3' }, sessions: [], detail_changed: [], interned: {}, ...(scope === 'suspended' ? { suspended_sessions_changed: true } : { children_changed_parents: ['my-parent'] }) }));
+  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['updated-a', 'updated-b']));
+  expect(firstPageCount).toBe(2);
+  expect(secondPageCount).toBe(2);
+  expect(result.current.total).toBe(2);
+  act(() => useSessionStore.getState().applySnapshot(snapshot([], { sequence: 4 })));
+  await waitFor(() => expect(firstPageCount).toBe(3));
+  expect(secondPageCount).toBe(3);
 });

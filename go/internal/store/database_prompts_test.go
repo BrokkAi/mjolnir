@@ -4,7 +4,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -109,4 +111,69 @@ func TestPromptWriterQueueAndPersistentConnection(t *testing.T) {
 	EnqueueUserPrompt("session-1", "cmd-3", "shutdown")
 	dtOK(t, owner.Shutdown())
 	dtEqual(t, dtPromptTexts(dtMust(sessionPromptsFrom(database, "session-1"))), []string{"shutdown", "second", "first"})
+}
+
+// Force the synchronous job to be selected before the queued prompt's wake,
+// so the test covers ordering even when both channels are ready.
+func TestPromptQueuePrecedesAbandonedPrompt(t *testing.T) {
+	for _, draft := range []string{"same text", "later draft"} {
+		t.Run(draft, func(t *testing.T) {
+			database := dtDatabase(t, "hel.sqlite3")
+			liveSessions(t, database, [][2]string{{"session-1", "project-1"}})
+			owner := dtMust(startDatabaseWriterAt(database, true))
+			defer func() { dtOK(t, owner.Shutdown()) }()
+			started, release, heldDone := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+			go func() {
+				_, err := DatabaseWriterExecute(owner.Writer(), "held", func(*Connection) (struct{}, error) {
+					close(started)
+					<-release
+					return struct{}{}, nil
+				})
+				heldDone <- err
+			}()
+			<-started
+			EnqueueUserPrompt("session-1", "cmd-1", "same text")
+			// Suppress the wake to deterministically exercise the synchronous job's
+			// own drain instead of relying on select's random choice.
+			<-owner.Writer().promptHistoryNotify
+			draftDone := make(chan error, 1)
+			go func() { draftDone <- RecordAbandonedPrompt("session-1", "project-1", draft) }()
+			deadline := time.Now().Add(5 * time.Second)
+			for len(owner.Writer().sender) == 0 && time.Now().Before(deadline) {
+				runtime.Gosched()
+			}
+			if len(owner.Writer().sender) == 0 {
+				close(release)
+				<-heldDone
+				<-draftDone
+				t.Fatal("abandoned prompt was not queued")
+			}
+			close(release)
+			dtOK(t, <-heldDone)
+			dtOK(t, <-draftDone)
+			conn := dtMust(openReader(database))
+			defer conn.Close()
+			rows := dtMust(conn.Query("SELECT text, command_id FROM prompt_history WHERE session_id = ?1 ORDER BY history_id", "session-1"))
+			defer rows.Close()
+			var texts []string
+			var commands []sql.NullString
+			for rows.Next() {
+				var text string
+				var command sql.NullString
+				dtOK(t, rows.Scan(&text, &command))
+				texts = append(texts, text)
+				commands = append(commands, command)
+			}
+			dtOK(t, rows.Err())
+			expected := []string{"same text"}
+			if draft != "same text" {
+				expected = append(expected, draft)
+			}
+			dtEqual(t, texts, expected)
+			dtEqual(t, commands[0], sql.NullString{String: "cmd-1", Valid: true})
+			if len(commands) > 1 {
+				dtEqual(t, commands[1], sql.NullString{})
+			}
+		})
+	}
 }

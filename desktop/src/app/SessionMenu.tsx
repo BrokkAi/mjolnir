@@ -27,14 +27,14 @@ import { Button } from './ui';
 type Opener = SessionMenuAnchor['from'];
 
 /** Open a session's menu hanging from a button, right edges aligned. */
-export function openSessionMenuUnder(element: Element, sessionId: string, from: Opener): void {
+export function openSessionMenuUnder(element: Element, sessionId: string, from: Opener, row?: SessionRow): void {
   const rect = element.getBoundingClientRect();
-  useDesktop.getState().set({ sessionMenu: { sessionId, from, x: rect.right, y: rect.bottom + 4, align: 'end' } });
+  useDesktop.getState().set({ sessionMenu: { sessionId, row, from, x: rect.right, y: rect.bottom + 4, align: 'end' } });
 }
 
 /** Open a row's menu where the pointer is, as a context menu. */
-export function openSessionMenuAt(point: { clientX: number; clientY: number }, sessionId: string): void {
-  useDesktop.getState().set({ sessionMenu: { sessionId, from: 'row', x: point.clientX, y: point.clientY, align: 'start' } });
+export function openSessionMenuAt(point: { clientX: number; clientY: number }, sessionId: string, row?: SessionRow): void {
+  useDesktop.getState().set({ sessionMenu: { sessionId, row, from: 'row', x: point.clientX, y: point.clientY, align: 'start' } });
 }
 
 /** Open the menu of a session shown in a pane from its header button, for the keyboard. */
@@ -51,7 +51,7 @@ export function useSessionMenuOpen(sessionId: string, from: Opener): boolean {
 }
 
 /** The … control that opens a session's menu. The header and the sidebar row style it differently. */
-export function SessionMenuButton({ sessionId, from, size, className, tabStop = true }: { sessionId: string; from: Opener; size: number; className: string; tabStop?: boolean }) {
+export function SessionMenuButton({ sessionId, row, from, size, className, tabStop = true }: { sessionId: string; row?: SessionRow; from: Opener; size: number; className: string; tabStop?: boolean }) {
   const open = useSessionMenuOpen(sessionId, from);
   return (
     <button
@@ -64,7 +64,7 @@ export function SessionMenuButton({ sessionId, from, size, className, tabStop = 
       data-session-menu={`${from}:${sessionId}`}
       onClick={event => {
         event.stopPropagation();
-        openSessionMenuUnder(event.currentTarget, sessionId, from);
+        openSessionMenuUnder(event.currentTarget, sessionId, from, row);
       }}
       className={`${className} ${open ? 'bg-raised text-fg' : 'text-muted'}`}
     >
@@ -348,13 +348,35 @@ function Popup({ menu, session }: { menu: SessionMenuAnchor; session: SessionRow
   );
 }
 
+function PendingPopup({ menu, error }: { menu: SessionMenuAnchor; error?: string }) {
+  const close = () => useDesktop.getState().set({ sessionMenu: null });
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
+  return (
+    <>
+      <div className="fixed inset-0 z-40" aria-hidden onClick={close} />
+      <div role="menu" style={{ left: Math.max(EDGE, Math.min(menu.align === 'end' ? menu.x - 240 : menu.x, window.innerWidth - 240 - EDGE)), top: Math.max(EDGE, Math.min(menu.y, window.innerHeight - 100)) }} className="fixed z-50 w-60 rounded-md border border-line bg-surface p-3 shadow-xl">
+        {error ? <><p role="alert" className="text-danger">{error}</p><button type="button" role="menuitem" onClick={() => void useSessionStore.getState().ensureSessionDetail(menu.sessionId, { force: true }).catch(() => {})}>{t('Retry')}</button></> : <p role="status">{t('Loading…')}</p>}
+      </div>
+    </>
+  );
+}
+
 /** Draws the open session menu and the Push branch dialog it can start. Mounted once, by the app. */
 export function SessionMenuHost() {
   const menu = useDesktop(state => state.sessionMenu);
   const pushId = useDesktop(state => state.pushBranchFor);
-  const session = useSessionStore(state => (menu ? selectSessionRow(state, menu.sessionId) : undefined));
+  const storeSession = useSessionStore(state => (menu ? selectSessionRow(state, menu.sessionId) : undefined));
   const pushing = useSessionStore(state => (pushId ? selectSessionRow(state, pushId) : undefined));
   const menuId = menu?.sessionId;
+  const menuLoading = useSessionStore(state => (menuId ? state.detailLoadingIds[menuId] === true : false));
+  const menuError = useSessionStore(state => (menuId ? state.detailErrors[menuId] : undefined));
+  const session = storeSession ?? (menuError ? undefined : menu?.row);
   useEffect(() => {
     if (!menuId) return;
     const store = useSessionStore.getState();
@@ -362,12 +384,14 @@ export function SessionMenuHost() {
   }, [menuId]);
   // A session that goes away takes its menu and its dialog with it.
   useEffect(() => {
-    if (menu && !session) useDesktop.getState().set({ sessionMenu: null });
+    const current = useSessionStore.getState();
+    if (menu && !session && !menuLoading && !menuError && !current.detailLoadingIds[menu.sessionId] && !current.detailErrors[menu.sessionId] && !selectSessionRow(current, menu.sessionId)) useDesktop.getState().set({ sessionMenu: null });
     if (pushId && !pushing) useDesktop.getState().set({ pushBranchFor: null });
-  }, [menu, session, pushId, pushing]);
+  }, [menu, session, menuLoading, menuError, pushId, pushing]);
   return (
     <>
       {menu && session && <Popup menu={menu} session={session} />}
+      {menu && !session && (menuLoading || menuError) && <PendingPopup menu={menu} error={menuError} />}
       {pushing && <PushBranchDialog key={pushing.id} session={pushing} onClose={() => useDesktop.getState().set({ pushBranchFor: null })} />}
     </>
   );

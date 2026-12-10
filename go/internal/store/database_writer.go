@@ -545,6 +545,9 @@ func startDatabaseWriterWith(path string, installGlobally bool, identity *core.I
 					}
 					switch message := message.(type) {
 					case databaseWriterMessageRun:
+						if message.label == "record_abandoned_prompt" || message.label == "record_user_prompt" {
+							drainPrompts(false)
+						}
 						slog.Debug("running database writer operation", "operation", message.label)
 						jobStarted := time.Now()
 						// Recheck compatibility even after startup, and remember

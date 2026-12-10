@@ -3524,6 +3524,7 @@
     },
     "Loading…": {
       "in": [
+        "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/SessionDiffSheet.tsx",
         "web/src/features/conversation/SubagentsSheet.tsx",
         "web/src/features/dashboard/DashboardView.tsx",
@@ -5119,6 +5120,7 @@
     "Retry": {
       "in": [
         "desktop/src/app/Conversation.tsx",
+        "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/ConversationView.tsx",
         "web/src/features/conversation/SubagentsSheet.tsx",
         "web/src/features/dashboard/DashboardView.tsx",

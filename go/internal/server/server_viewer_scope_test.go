@@ -348,3 +348,40 @@ func TestViewerSessionsCursorPagination(t *testing.T) {
 		}
 	}
 }
+
+func TestViewerFeedOnDemandListInvalidation(t *testing.T) {
+	suspended := feedRow(t, "suspended", "suspended")
+	suspended.State = "suspended"
+	parent := "parent-A"
+	child := feedRow(t, "child", "suspended")
+	child.State = "parked"
+	child.SubagentParentID = &parent
+	live := feedRow(t, "live", "running")
+	var feed testFeed
+	frames, err := feed.update(feedSnapshot(1, suspended, child, live))
+	_ = mustEncode(t, frames, err)
+
+	// Removing an excluded top-level row still invalidates the suspended list.
+	frames, err = feed.update(feedSnapshot(2, child, live))
+	frames = mustEncode(t, frames, err)
+	delta := decodeFrame(t, frames[0])
+	if delta["suspended_sessions_changed"] != true || delta["children_changed_parents"] != nil {
+		t.Fatalf("suspended removal: %v", delta)
+	}
+
+	// Removing an excluded child invalidates only its parent's child list.
+	frames, err = feed.update(feedSnapshot(3, live))
+	frames = mustEncode(t, frames, err)
+	delta = decodeFrame(t, frames[0])
+	if delta["suspended_sessions_changed"] != nil || !reflect.DeepEqual(delta["children_changed_parents"], []any{"parent-A"}) {
+		t.Fatalf("child removal: %v", delta)
+	}
+
+	live.Title = "updated"
+	frames, err = feed.update(feedSnapshot(4, live))
+	frames = mustEncode(t, frames, err)
+	delta = decodeFrame(t, frames[0])
+	if delta["suspended_sessions_changed"] != nil || delta["children_changed_parents"] != nil {
+		t.Fatalf("live update: %v", delta)
+	}
+}

@@ -142,6 +142,30 @@ describe('session store: snapshot and stream frames', () => {
     verify();
   });
 
+  it('invalidates only affected suspended and child catalogs', () => {
+    sessions().applySnapshot(snapshot([liveRow('root'), liveRow('child', { subagent_parent_id: 'other-parent' })], { sequence: 1 }));
+    const start = sessions();
+    sessions().applyFrame(delta(1, 2, { sessions: [['child', null]], children_changed_parents: ['other-parent'] }));
+    expect(sessions().suspendedCatalogEpoch).toBe(start.suspendedCatalogEpoch);
+    expect(sessions().childCatalogEpochs['other-parent']).toBe((start.childCatalogEpochs['other-parent'] ?? 0) + 1);
+    expect(sessions().childCatalogEpochs['my-parent']).toBeUndefined();
+    sessions().applyFrame(delta(2, 3, { suspended_sessions_changed: true }));
+    expect(sessions().suspendedCatalogEpoch).toBe(start.suspendedCatalogEpoch + 1);
+    sessions().applySnapshot(snapshot([], { sequence: 4 }));
+    expect(sessions().suspendedCatalogEpoch).toBe(start.suspendedCatalogEpoch + 2);
+  });
+
+  it('invalidates the appropriate catalog when a cached session is destroyed', () => {
+    useSessionStore.setState({ onDemandSessionsById: { child: liveRow('child', { subagent_parent_id: 'parent' }), root: liveRow('root') }, onDemandOrder: ['child', 'root'] });
+    const before = sessions().suspendedCatalogEpoch;
+    sessions().forgetDestroyedSession('child');
+    expect(sessions().suspendedCatalogEpoch).toBe(before);
+    expect(sessions().childCatalogEpochs.parent).toBe(1);
+    sessions().forgetDestroyedSession('root');
+    sessions().forgetDestroyedSession('unknown');
+    expect(sessions().suspendedCatalogEpoch).toBe(before + 2);
+  });
+
   it('installs a snapshot, expanding interned fields, and merges deltas without touching other rows', () => {
     const { capabilities, ...rest } = liveRow('s1');
     const wire = { ...rest, capabilities_ref: '1111111111111111' } as unknown as WireSessionRow;
@@ -457,6 +481,63 @@ describe('conversation fetch gating', () => {
       expect(net.urls().filter(url => url === '/api/v1/sessions/c1/history')).toHaveLength(1);
       expect(transcripts().entries.c1.blocked).toBeNull();
       expect(transcripts().entries.c1.olderItems).toHaveLength(2);
+    });
+
+    it('replaces a loaded live transcript with complete stored history after stopping', async () => {
+      const live = liveRow('c1');
+      sessions().applySnapshot(snapshot([live], { sequence: 1 }));
+      net = mockFetch({
+        '/api/v1/conversations/c1': () => jsonResponse(transcript()),
+        '/api/v1/sessions/c1/row': () => jsonResponse({ row: stopped('c1') }),
+        '/api/v1/sessions/c1/history': () => jsonResponse(page()),
+      });
+      await open('c1');
+      expect(transcripts().entries.c1.orderedIds).toHaveLength(3);
+      sessions().applyFrame(delta(1, 2, { sessions: [['c1', null]] }));
+      await sessions().ensureSessionDetail('c1');
+      await flush();
+      expect(net.urls()).toContain('/api/v1/sessions/c1/history');
+      expect(transcripts().entries.c1.orderedIds).toEqual([]);
+      expect(transcripts().entries.c1.entriesById).toEqual({});
+      expect(transcripts().entries.c1.olderItems.map(item => item.stable_id)).toEqual(['user:1', 'agent:2']);
+      expect(transcripts().entries.c1.blocked).toBeNull();
+      await transcripts().syncConversation('c1', { force: true });
+      expect(net.urls().filter(url => url === '/api/v1/sessions/c1/history')).toHaveLength(2);
+    });
+
+    it('loads stored history when a cached live session stops while inactive and is reopened', async () => {
+      sessions().applySnapshot(snapshot([liveRow('s1'), liveRow('c1')], { sequence: 1 }));
+      net = mockFetch({
+        '/api/v1/conversations/c1': () => jsonResponse(transcript({ latest_seq: 1, entries: [entry(1)] })),
+        '/api/v1/conversations/s1': () => jsonResponse(transcript({ latest_seq: 1, entries: [entry(1)] })),
+        '/api/v1/sessions/c1/history': () => jsonResponse(page()),
+      });
+      await open('c1');
+      expect(transcripts().entries.c1.historyLoaded).toBe(false);
+      await open('s1');
+      sessions().applyFrame(delta(1, 2, { sessions: [['c1', stopped('c1')]] }));
+      await flush();
+      expect(net.urls().filter(url => url === '/api/v1/sessions/c1/history')).toHaveLength(0);
+
+      await open('c1');
+      expect(transcripts().entries.c1.historyLoaded).toBe(true);
+      expect(transcripts().entries.c1.orderedIds).toEqual([]);
+      expect(transcripts().entries.c1.olderItems.map(item => item.stable_id)).toEqual(['user:1', 'agent:2']);
+      expect(net.urls().filter(url => url === '/api/v1/sessions/c1/history')).toHaveLength(1);
+    });
+
+    it('loads stored history when an open live session transitions to history-only in place', async () => {
+      sessions().applySnapshot(snapshot([liveRow('c1')], { sequence: 1 }));
+      net = mockFetch({
+        '/api/v1/conversations/c1': () => jsonResponse(transcript({ latest_seq: 1, entries: [entry(1)] })),
+        '/api/v1/sessions/c1/history': () => jsonResponse(page()),
+      });
+      await open('c1');
+      sessions().applyFrame(delta(1, 2, { sessions: [['c1', stopped('c1')]] }));
+      await flush();
+      expect(transcripts().entries.c1.historyLoaded).toBe(true);
+      expect(transcripts().entries.c1.orderedIds).toEqual([]);
+      expect(transcripts().entries.c1.olderItems.map(item => item.stable_id)).toEqual(['user:1', 'agent:2']);
     });
 
     it('reads GET /sessions/{id}/history once and never asks for a live conversation', async () => {

@@ -129,7 +129,7 @@ function Row({ row, tree, depth, now, meta }: RowProps) {
         onClick={event => open(row.id, event.altKey)}
         onContextMenu={event => {
           event.preventDefault();
-          openSessionMenuAt(event, row.id);
+          openSessionMenuAt(event, row.id, row);
         }}
         onKeyDown={event => {
           // A key pressed on a control inside the row belongs to that control.
@@ -206,7 +206,7 @@ function Row({ row, tree, depth, now, meta }: RowProps) {
           >
             <Columns2 size={13} />
           </button>
-          <SessionMenuButton sessionId={row.id} from="row" size={13} tabStop={false} className="rounded p-0.5 hover:text-fg" />
+          <SessionMenuButton sessionId={row.id} row={row} from="row" size={13} tabStop={false} className="rounded p-0.5 hover:text-fg" />
         </div>
       </div>
       {!folded && kids.map(kid => <Row key={kid.id} row={kid} tree={tree} depth={depth + 1} now={now} meta={meta} />)}

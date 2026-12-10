@@ -1009,6 +1009,8 @@ export type ViewerFrame =
   | {
       kind: 'delta';
       decision_cards_changed?: boolean;
+      suspended_sessions_changed?: boolean;
+      children_changed_parents?: string[];
       from: RuntimeCursor;
       cursor: RuntimeCursor;
       metadata: Partial<SnapshotMetadata> & { revision: number; server_time_ms: number; generated_at: string };

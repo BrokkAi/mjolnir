@@ -87,7 +87,9 @@ type viewerFrameDelta struct {
 	// follows this delta. A client that holds the cards does not move its
 	// card cursor until the batch ends; without it, the cursor moves with the
 	// delta.
-	DecisionCardsChanged bool `json:"decision_cards_changed,omitempty" serde:"default"`
+	DecisionCardsChanged     bool     `json:"decision_cards_changed,omitempty" serde:"default"`
+	SuspendedSessionsChanged bool     `json:"suspended_sessions_changed,omitempty"`
+	ChildrenChangedParents   []string `json:"children_changed_parents,omitempty"`
 }
 
 // viewerFrameResetRequired tells the client to start again from a snapshot
@@ -221,6 +223,16 @@ func (f viewerFrameDelta) MarshalJSON() ([]byte, error) {
 	}
 	if f.DecisionCardsChanged {
 		frame.Set("decision_cards_changed", true)
+	}
+	if f.SuspendedSessionsChanged {
+		frame.Set("suspended_sessions_changed", true)
+	}
+	if len(f.ChildrenChangedParents) > 0 {
+		parents := make([]any, 0, len(f.ChildrenChangedParents))
+		for _, id := range f.ChildrenChangedParents {
+			parents = append(parents, id)
+		}
+		frame.Set("children_changed_parents", parents)
 	}
 	return frame.MarshalJSON()
 }
@@ -565,8 +577,22 @@ func (f *viewerFeed) delta(
 	interned := map[string]any{}
 
 	ids := slices.Sorted(maps.Keys(candidates))
+	suspendedChanged := false
+	childrenChangedParents := map[string]struct{}{}
 	for _, id := range ids {
 		wasIn, nowIn := candidates[id], f.scope.includes(id)
+		if !wasIn || !nowIn {
+			for _, row := range []*ViewerSession{previous.Sessions.getShared(id), current.Sessions.getShared(id)} {
+				if row == nil {
+					continue
+				}
+				if row.SubagentParentID == nil {
+					suspendedChanged = true
+				} else {
+					childrenChangedParents[*row.SubagentParentID] = struct{}{}
+				}
+			}
+		}
 		if !wasIn && !nowIn {
 			continue
 		}
@@ -613,14 +639,16 @@ func (f *viewerFeed) delta(
 	// The cursor and three clock/revision fields advance on every real
 	// publication, including those with no wire-visible row changes.
 	delta := viewerFrameDelta{
-		From:                 from,
-		Cursor:               cursor,
-		Metadata:             metadata,
-		Sessions:             sessions,
-		DetailChanged:        detailChanged,
-		Interned:             interned,
-		ConversationVersions: changedVersions,
-		DecisionCardsChanged: cardsChanged,
+		From:                     from,
+		Cursor:                   cursor,
+		Metadata:                 metadata,
+		Sessions:                 sessions,
+		DetailChanged:            detailChanged,
+		Interned:                 interned,
+		ConversationVersions:     changedVersions,
+		DecisionCardsChanged:     cardsChanged,
+		SuspendedSessionsChanged: suspendedChanged,
+		ChildrenChangedParents:   slices.Sorted(maps.Keys(childrenChangedParents)),
 	}
 	data, err := delta.MarshalJSON()
 	if err != nil {

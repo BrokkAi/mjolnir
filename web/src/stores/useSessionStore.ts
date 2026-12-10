@@ -71,6 +71,9 @@ interface SessionState {
   onDemandSessionsById: Record<string, ViewerSession>;
   onDemandOrder: string[];
   sessionRemovalEpoch: number;
+  suspendedCatalogEpoch: number;
+  childCatalogEpochs: Record<string, number>;
+  catalogResetEpoch: number;
   attentionRowIds: ReadonlySet<string>;
   elicitationRowIds: ReadonlySet<string>;
   attentionCount: number;
@@ -218,7 +221,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   decisionCards: [],
   decisionCardsCursor: null,
   sessionsById: {},
-  onDemandSessionsById: {}, onDemandOrder: [], sessionRemovalEpoch: 0,
+  onDemandSessionsById: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0,
   attentionRowIds: new Set(), elicitationRowIds: new Set(), attentionCount: 0,
   staleDetailIds: {},
   detailEpochs: {},
@@ -289,7 +292,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       decisionCards: [],
       decisionCardsCursor: null,
       sessionsById: {},
-  onDemandSessionsById: {}, onDemandOrder: [], sessionRemovalEpoch: 0,
+  onDemandSessionsById: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0,
   attentionRowIds: new Set(), elicitationRowIds: new Set(), attentionCount: 0,
       staleDetailIds: {},
       detailEpochs: {},
@@ -310,7 +313,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     }
     const { sessions: _sessions, cursor, interned: _interned, ...meta } = snapshot;
     decisionCardBatch = null;
-    set(state => ({
+    set(state => {
+      const membershipChanges = [
+        ...Object.values(state.sessionsById).filter(row => !rows[row.id]),
+        ...Object.values(rows).filter(row => !state.sessionsById[row.id]),
+      ];
+      const catalog = catalogEpochs(state, membershipChanges, false, []);
+      return {
+      ...catalog,
+      catalogResetEpoch: state.catalogResetEpoch + (state.meta !== null ? 1 : 0),
       meta: meta as SnapshotMetadata,
       decisionCards: snapshot.decision_cards !== undefined ? sortDecisionCards(snapshot.decision_cards) : state.decisionCards,
       decisionCardsCursor: snapshot.decision_cards !== undefined ? snapshot.cursor : null,
@@ -325,7 +336,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       cursor,
       // A snapshot frame lists every session; the REST snapshot lists none, so keep what is known.
       conversationVersions: versions ? { ...versions } : state.conversationVersions,
-    }));
+    }; });
     pruneElicitationSubmissionsForSessions(get().sessionsById);
   },
 
@@ -431,6 +442,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       let onDemandCloned = false;
       let onDemandOrder = current.onDemandOrder;
       let sessionRemovalEpoch = current.sessionRemovalEpoch;
+      const membershipChanges: SessionRow[] = [];
       const cloneVersions = () => {
         if (!versionsCloned) {
           conversationVersions = { ...conversationVersions };
@@ -446,6 +458,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       for (const [id, row] of changes) {
         detailEpochs[id] = (detailEpochs[id] ?? 0) + 1;
         const held = sessionsById[id];
+        if (!held && row) membershipChanges.push(row);
+        if (held && !row) membershipChanges.push(held);
         if (!row) {
           if (held) sessionRemovalEpoch++;
           delete sessionsById[id];
@@ -490,6 +504,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         frame.metadata.launch_failures !== undefined;
       return {
         sessionsById, onDemandSessionsById, onDemandOrder, sessionRemovalEpoch,
+        ...catalogEpochs(current, membershipChanges, frame.suspended_sessions_changed === true, frame.children_changed_parents ?? []),
         ...(needsDerived
           ? derived(current, sessionsById, changes.map(([id]) => id), frame.metadata.decision_cards ?? current.decisionCards, frame.metadata.launch_failures ?? current.meta?.launch_failures)
           : {}),
@@ -600,7 +615,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
   forgetDestroyedSession: id => set(state => {
     const { [id]: _removed, ...onDemandSessionsById } = state.onDemandSessionsById;
-    return { onDemandSessionsById, onDemandOrder: state.onDemandOrder.filter(key => key !== id), sessionRemovalEpoch: state.sessionRemovalEpoch + 1 };
+    const row = state.sessionsById[id] ?? state.onDemandSessionsById[id];
+    return { onDemandSessionsById, onDemandOrder: state.onDemandOrder.filter(key => key !== id), sessionRemovalEpoch: state.sessionRemovalEpoch + 1, ...catalogEpochs(state, row ? [row] : [], !row, []) };
   }),
 
   noteConversationVersion: (id, version) =>
@@ -678,3 +694,17 @@ useSessionStore.subscribe((state, previous) => {
     if (next.attentionCount !== state.attentionCount) useSessionStore.setState({ attentionCount: next.attentionCount });
   }
 });
+
+function catalogEpochs(state: SessionState, membershipChanges: SessionRow[], suspendedChanged: boolean, changedParents: readonly string[]) {
+  const parents = new Set(changedParents);
+  for (const row of membershipChanges) {
+    if (row.subagent_parent_id) parents.add(row.subagent_parent_id);
+    else suspendedChanged = true;
+  }
+  let childCatalogEpochs = state.childCatalogEpochs;
+  if (parents.size) {
+    childCatalogEpochs = { ...childCatalogEpochs };
+    for (const id of parents) childCatalogEpochs[id] = (childCatalogEpochs[id] ?? 0) + 1;
+  }
+  return { suspendedCatalogEpoch: state.suspendedCatalogEpoch + (suspendedChanged ? 1 : 0), childCatalogEpochs };
+}

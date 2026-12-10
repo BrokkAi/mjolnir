@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { jsonResponse, liveRow, mockFetch } from '../../../test-utils';
 import { useSessionStore } from '../../../stores/useSessionStore';
@@ -34,21 +34,22 @@ it('drops removed children even if the page remains cached', async () => {
   expect(screen.queryByText('Old child')).not.toBeInTheDocument();
 });
 
-it('refreshes parked children when a live child leaves the feed', async () => {
+it('refreshes both loaded pages when a live child parks', async () => {
   useSessionStore.setState({ sessionsById: { child1: liveRow('child1', { title: 'Live child' }) } });
   let calls = 0;
-  mockFetch({ '/api/v1/viewer/sessions': () => {
+  mockFetch({ '/api/v1/viewer/sessions': url => {
     calls++;
-    return jsonResponse({ sessions: calls === 1
-      ? [liveRow('child1', { title: 'Stale child' })]
-      : [liveRow('child1', { title: 'Parked child' }), liveRow('child2', { title: 'New parked child' })], total: 2, has_more: false });
+    const second = new URL(url, 'http://localhost').searchParams.has('cursor');
+    const row = second ? liveRow('child2', { title: calls <= 2 ? 'Old page two' : 'Refreshed page two' }) : liveRow('child1', { title: calls <= 2 ? 'Stale child' : 'Parked child' });
+    return jsonResponse({ sessions: !second && calls > 2 ? [row, liveRow('child3', { title: 'New parked child' })] : [row], total: 3, has_more: !second, ...(second ? {} : { next_cursor: 'page-2' }) });
   } });
-  const view = render(<SubagentsSheet sessionId="parent" subagentSessionIds={['child1']} onClose={() => {}} />);
-  expect(screen.getByText('Live child')).toBeInTheDocument();
-  await waitFor(() => expect(calls).toBe(1));
-  act(() => useSessionStore.setState(state => ({ sessionsById: {}, sessionRemovalEpoch: state.sessionRemovalEpoch + 1 })));
-  view.rerender(<SubagentsSheet sessionId="parent" subagentSessionIds={['child1', 'child2']} onClose={() => {}} />);
+  const view = render(<SubagentsSheet sessionId="parent" subagentSessionIds={['child1', 'child2']} onClose={() => {}} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+  expect(await screen.findByText('Old page two')).toBeInTheDocument();
+  act(() => useSessionStore.setState(state => ({ sessionsById: {}, childCatalogEpochs: { ...state.childCatalogEpochs, parent: (state.childCatalogEpochs.parent ?? 0) + 1 } })));
+  view.rerender(<SubagentsSheet sessionId="parent" subagentSessionIds={['child1', 'child2', 'child3']} onClose={() => {}} />);
   expect(await screen.findByText('Parked child')).toBeInTheDocument();
+  expect(screen.getByText('Refreshed page two')).toBeInTheDocument();
   expect(screen.getByText('New parked child')).toBeInTheDocument();
-  expect(screen.queryByText('Stale child')).not.toBeInTheDocument();
+  expect(calls).toBe(4);
 });
