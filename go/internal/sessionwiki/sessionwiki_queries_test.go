@@ -1206,6 +1206,18 @@ func TestUserOnlyExcludesAssistantOnlyMatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertIDs(t, rowIDs(rows), "user-said")
+	// Both fixture sessions are titled "an indexed session", which no
+	// message says: a title match alone lists them, but not with the filter.
+	rows, err = queryRowsFrom(connection, "indexed", 10, map[string]struct{}{}, false, false, visibility)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertIDs(t, rowIDs(rows), "assistant-only", "user-said")
+	rows, err = queryRowsFrom(connection, "indexed", 10, map[string]struct{}{}, false, true, visibility)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertIDs(t, rowIDs(rows))
 
 	hasHit := func(transcript client.WikiHitTranscript) bool {
 		for _, block := range transcript.Blocks {

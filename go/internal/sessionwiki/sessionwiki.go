@@ -2749,10 +2749,15 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]
 	rows := make([]client.WikiRow, 0, min(len(hits), limit))
 	found := map[string]struct{}{}
 	// A pasted session id names the session itself, so it ranks above the
-	// sessions that merely mention that id in their messages.
-	named, err := idLike(conn, query)
-	if err != nil {
-		return nil, err
+	// sessions that merely mention that id in their messages. userOnly
+	// admits a session only for what its user said, so neither the id nor
+	// the title and project lookups below apply.
+	var named []brokksessionwiki.SessionRow
+	if !userOnly {
+		named, err = idLike(conn, query)
+		if err != nil {
+			return nil, err
+		}
 	}
 	for _, row := range named {
 		if len(rows) >= limit {
@@ -2792,7 +2797,7 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]
 	// SessionWiki searches message text alone, so a session known by a title
 	// or a project that is never said out loud would be unfindable. Those
 	// matches follow the full-text ones rather than displacing them.
-	if len(rows) < limit {
+	if len(rows) < limit && !userOnly {
 		titled, err := namedLike(conn, query)
 		if err != nil {
 			return nil, err

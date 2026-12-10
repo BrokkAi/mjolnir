@@ -1603,6 +1603,36 @@ func TestFailedLiveSearchKeepsMetadataMatchesAndReportsTheFailure(t *testing.T) 
 	}
 }
 
+// "User messages only" admits a live session only for what its user said:
+// a title match no longer lists it, and a user-message match from the
+// conversation search under the toggled request still does.
+func TestUserOnlyLiveListIgnoresMetadataMatches(t *testing.T) {
+	dashboard := resumeDashboardWithLiveSessionsInTwoWorkspaces()
+	openResumeDialog(dashboard, 1, nil)
+	resumeTypeQuery(t, dashboard, "mast")
+	if got := resumeTitles(resumeTestRows(t, dashboard)); !slices.Equal(got, []string{"Raise the mast"}) {
+		t.Fatalf("titles = %q", got)
+	}
+	resumeFocusControl(t, dashboard, ResumeFocusUserOnly)
+	toggled, ok := dashboard.HandleKey(key(' ')).(DashboardActionSearchArchivedSessions)
+	if !ok || !toggled.UserOnly {
+		t.Fatalf("toggle = %#v", toggled)
+	}
+	resumeApplyReadyRows(t, dashboard, nil)
+	if !dashboard.ApplyResumeTextSearchResult(toggled.RequestID, nil, nil) {
+		t.Fatal("the live answer applies")
+	}
+	if rows := resumeTestRows(t, dashboard); len(rows) != 0 {
+		t.Fatalf("a title match must not list a session: %q", resumeTitles(rows))
+	}
+	if !dashboard.ApplyResumeTextSearchResult(toggled.RequestID, []client.SessionTextMatch{resumeLiveTextHit("live-remote")}, nil) {
+		t.Fatal("the live answer applies")
+	}
+	if got := resumeTitles(resumeTestRows(t, dashboard)); !slices.Equal(got, []string{"Raise the mast"}) {
+		t.Fatalf("titles = %q", got)
+	}
+}
+
 // I1-16: LAST ACTIVE for a running session is its last activity, not the
 // time its record was last written (often its creation).
 // Hard-won: 0841f27b: Finding I1-16 showed the Live tab using record update time instead of the session’s last activity.

@@ -1438,9 +1438,12 @@ func (b *ResumeRowsBuild) liveRows() []ResumeRow {
 			if !named {
 				workspace = session.WorkspaceID
 			}
-			if !matchesSessionMetadata(session, source, branch, query) &&
-				!strings.Contains(strings.ToLower(workspace), query) &&
-				!liveSearchStateMatches(dialog.liveSearch, session.ID) {
+			// "User messages only" admits a session only for what its user
+			// said, so its title, project, branch and workspace do not count.
+			metadata := !dialog.inputs.userOnly &&
+				(matchesSessionMetadata(session, source, branch, query) ||
+					strings.Contains(strings.ToLower(workspace), query))
+			if !metadata && !liveSearchStateMatches(dialog.liveSearch, session.ID) {
 				continue
 			}
 		}
@@ -1506,7 +1509,8 @@ func (b *ResumeRowsBuild) Build() ResumeRowsAnswer {
 	}
 	if dialog.search != "" {
 		// The Live count is the Live list's own length: metadata and
-		// conversation matches.
+		// conversation matches, or conversation matches alone with
+		// "User messages only".
 		hits[ResumeTabLive.index()] = len(live)
 	}
 	rows := historyRows
