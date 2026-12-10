@@ -32,7 +32,7 @@ Ensuite :
 Docker et Apple container, sur cette machine ou via SSH : il lance un conteneur
 jetable, y exécute une commande, puis le supprime. Il n'effectue de test de
 fumée d'un environnement d'exécution bare sur aucune machine. Le test Docker
-vérifie aussi le chemin d'attachement OverlayFS accessible en écriture et le
+vérifie aussi le chemin de pièce jointe OverlayFS accessible en écriture et le
 nettoyage.
 
 Pour confier le problème de façon autonome à un autre agent de code, générez
@@ -46,7 +46,7 @@ mj doctor instructions --platform macos
 
 La sortie lisible de `mj doctor` est pratique dans un terminal ; le JSON
 convient mieux pour les ID exacts des vérifications, l'automatisation et les
-rapports de bogue. Un avertissement peut tout de même compter, mais seul
+issues. Un avertissement peut tout de même compter, mais seul
 `fixable` signifie que la boucle de doctor n'a pas convergé.
 
 `mj doctor` signale un problème lorsque Git, sur le contrôleur ou sur une cible
@@ -196,7 +196,7 @@ harness basés sur Node réutilisent un Node.js compatible de l'hôte. DSH gère
 ou d'une version plus récente ; Mjolnir fournit un Node.js 24.22.1 géré si
 nécessaire. Un `dsh-acp` compatible déjà présent dans le `PATH` peut être
 réutilisé. Kimi, Grok, Muse et OpenCode téléchargent et vérifient de même leurs
-artefacts épinglés sans nécessiter `curl`, `tar` ni un installateur shell du
+artefacts épinglés sans nécessiter `curl`, `tar` ni un programme d'installation shell du
 fournisseur. Mjolnir n'invoque jamais sudo pour configurer un harness.
 
 Les images de conteneur doivent exposer les outils nécessaires dans le `PATH`
@@ -253,14 +253,14 @@ mj doctor --json --smoke
 
 Suivez ensuite le résultat propre à la cible :
 
-- **Podman :** il doit fonctionner sans privilèges root et disposer d'une
+- **Podman :** il doit fonctionner sans root et disposer d'une
   correspondance d'UID/GID subordonnés valide. Exécutez
   `podman info --format json` avec le même utilisateur que celui qui exécute
   Mjolnir et vérifiez que `host.security.rootless` vaut true et que
   `host.idMappings.uidmap` couvre les ID 0 et 1 du conteneur, puis suivez
   [Podman pour Mjolnir](/fr/podman/). Pour les sessions en conteneur sous
   macOS, utilisez Docker ou Apple container.
-- **Docker :** la CLI doit joindre un démon Linux. Les attachements en
+- **Docker :** la CLI doit joindre un démon Linux. Les pièces jointes en
   copie sur écriture nécessitent une prise en charge fonctionnelle d'OverlayFS
   sur l'hôte du système de fichiers du démon. Exécutez `docker info` et suivez
   [Docker pour Mjolnir](/fr/docker/).
@@ -299,7 +299,7 @@ détecté.
 
 Déplacez la source vers un système de fichiers Linux local compatible si des
 écritures sont nécessaires, ou laissez-la en lecture seule et écrivez les
-résultats dans l'espace de travail de la session. Un attachement en copie sur
+résultats dans l'espace de travail de la session. Une pièce jointe en copie sur
 écriture accessible en écriture n'écrit jamais dans la source d'origine.
 Consultez [Cibles conteneur](/fr/containers/).
 
@@ -542,7 +542,7 @@ données de la plateforme. Les échecs de connexion au worker comprennent
 l'enregistrement de sortie du worker et la fin de `worker.log` lorsque Mjolnir
 peut encore joindre la cible : conservez donc la chaîne d'erreurs complète.
 
-Ne joignez pas à un ticket les fichiers d'authentification bruts des harness,
+Ne joignez pas à une issue les fichiers d'authentification bruts des harness,
 les jetons GitHub, les clés privées TLS, les archives de récupération ni un
 répertoire personnel de profil complet. Les chemins et les empreintes non
 secrètes des identifiants peuvent tout de même permettre une identification ;

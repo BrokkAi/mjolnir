@@ -10,7 +10,7 @@ Quatro ambientes de execução podem ser executados nela:
 - `bare` — usa um diretório de projeto Git existente na máquina remota.
   **Criar uma cópia de trabalho isolada** escolhe um clone específico da sessão em
   `.mj/clones/<session-id>` em vez de usar diretamente o diretório selecionado.
-- `podman` — inicia um contêiner rootless em uma máquina Linux remota
+- `podman` — inicia um contêiner sem root em uma máquina Linux remota
   (o mesmo modelo usado nesta máquina, apenas acessado via SSH) e executa a
   sessão dentro dele.
 - `docker` — usa o daemon Docker Linux do host remoto; consulte
@@ -224,10 +224,10 @@ recusa.
   usuário SSH precisa conseguir criar `.mj/clones/` dentro do repositório quando
   **Criar uma cópia de trabalho isolada** está selecionado. As alterações sem commit
   na origem não são copiadas para esse clone.
-- Para um ambiente de execução Podman: **o Podman rootless no host Linux remoto**,
+- Para um ambiente de execução Podman: **o Podman sem root no host Linux remoto**,
   atendendo às mesmas pós-condições que o Mjolnir espera localmente. Consulte
   [Podman para o Mjolnir](/pt-br/podman/) — o host remoto precisa do Podman 4.0 ou
-  mais recente e da mesma configuração de namespaces de usuário rootless de um host
+  mais recente e da mesma configuração de namespaces de usuário sem root de um host
   Podman local.
 - Para um ambiente de execução Apple container: **o pacote `container` assinado da
   Apple, o macOS 26 ou mais recente e Apple silicon**. Siga as [instruções oficiais

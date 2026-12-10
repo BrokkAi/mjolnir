@@ -236,7 +236,7 @@ func paletteSessionFacts(dashboard *DashboardState, session *core.SessionRecord)
 			if choice.Effort != nil {
 				effort = ", " + *choice.Effort
 			}
-			return name + ": " + choice.Model + effort, true
+			return l10n.F("%s: %s", name, choice.Model+effort), true
 		}
 		var overrides []string
 		if text, ok := label(l10n.T("straightforward"), policy.Straightforward); ok {

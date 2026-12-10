@@ -19,21 +19,21 @@ lo estableces, elige un modelo más inteligente o un esfuerzo mayor que en Senci
 no se puede establecer sin Sencillo. Estas elecciones se aplican a todos los destinos
 salvo que separes los destinos YOLO, como se explica más abajo.
 
-Las sesiones padre usan **Sencillo** para tareas acotadas con un único camino claro,
+Las sesiones principales usan **Sencillo** para tareas acotadas con un único camino claro,
 como localizar y cartografiar código, ejecutar comandos exactos de compilación, de pruebas o de control,
 y pequeñas ediciones mecánicas. Usan **Sutil** para implementaciones en varios archivos,
 incluso a partir de un diseño ya cerrado, para ejecuciones operativas o resoluciones de problemas en varias etapas,
 para diagnósticos ambiguos, para decisiones de diseño y para trabajo con un riesgo alto de errores sutiles.
-Con solo **Sencillo** configurado, las sesiones padre delegan el trabajo acotado y
+Con solo **Sencillo** configurado, las sesiones principales delegan el trabajo acotado y
 se encargan ellas mismas del trabajo más complejo.
 
-**Oráculo** también es opcional, e independiente de los otros dos: un asesor de
+**Oracle** también es opcional, e independiente de los otros dos: un asesor de
 solo lectura al que el agente puede preguntar. Establece un modelo
 potente para las preguntas de solo lectura sobre las que el agente principal no está seguro; las sesiones
 reciben entonces una herramienta `ask_oracle`, sea cual sea su elección de delegación. **Crear** y
-**Mover…** muestran una fila Oráculo cuando hay un modelo establecido.
+**Mover…** muestran una fila Oracle cuando hay un modelo establecido.
 
-Todos los destinos usan las mismas elecciones de Sencillo, Sutil y Oráculo. Se
+Todos los destinos usan las mismas elecciones de Sencillo, Sutil y Oracle. Se
 eliminaron las elecciones separadas para los destinos que se ejecutan sin
 aprobaciones (`[subagents.yolo.*]` y `use_same_on_all_targets`): los archivos
 antiguos se siguen cargando, esas opciones se ignoran y el siguiente guardado
@@ -49,14 +49,14 @@ En un perfil sin una elección recordada, **Crear** usa Mjolnir de forma predete
 cuando está disponible. Si Mjolnir no está disponible, usa Nativos en los harness que
 tienen sus propios subagentes y Ninguno en Antigravity. **Mover…** conserva de forma predeterminada
 la elección de delegación de la sesión.
-OpenCode no admite la intervención durante el turno, así que el informe de una hija llega a una sesión padre de OpenCode cuando
+OpenCode no admite la redirección, así que el informe de una hija llega a una sesión principal de OpenCode cuando
 termina su turno actual, no entre sus llamadas a herramientas. Un OpenCode anterior a 2.2.6
 (por ejemplo, en un contenedor construido a partir de una imagen antigua) carga sus herramientas MCP
 poco después de conectarse, así que el worker retiene su primer prompt durante 250 ms.
 Con aprobaciones configuradas, OpenCode pregunta antes de cada llamada a `mj-agents`, y el
 [guardián de Mjolnir](/es/security/#el-guardián-de-mjolnir) la revisa, igual que revisa
 cada llamada a herramienta de OpenCode que puede llegar fuera del espacio de trabajo.
-Las sesiones existentes conservan su política registrada; dejar sin cambios la elección de Mover
+Las sesiones existentes conservan su política registrada; dejar sin cambios la elección del traslado
 la mantiene.
 
 Consulta [Uso y cuota](/es/usage-and-quota/) para el Tablero de uso y la planificación de la cuota.
@@ -64,10 +64,10 @@ Consulta [Uso y cuota](/es/usage-and-quota/) para el Tablero de uso y la planifi
 ## Uso por sesión
 
 Abre el menú del título **Perfiles** del tablero y elige **Uso por sesión**,
-o búscalo en la paleta de comandos. Cada sesión padre muestra su uso registrado
+o búscalo en la paleta de comandos. Cada sesión principal muestra su uso registrado
 por modelo y el coste estimado de la API, incluidos sus subagentes de Mjolnir. Las filas
 se ordenan por coste total, de mayor a menor. La contabilidad conservada de los
-subagentes destruidos sigue sumándose a su sesión padre.
+subagentes destruidos sigue sumándose a su sesión principal.
 
 El uso de los subagentes nativos de Claude también se suma cuando el puente informa de un
 desglose por modelo. Estos recuentos incluyen llamadas internas como la compactación.
@@ -75,10 +75,10 @@ Los turnos registrados anteriormente que descartaron este desglose no se pueden 
 de forma retroactiva.
 
 El desplegable de perfiles empieza en **Todos**. Elegir un perfil cuenta solo los
-turnos que se ejecutaron en ese perfil, estén donde estén en el árbol de subagentes de una sesión padre,
-y los sigue mostrando bajo la sesión padre. Por ejemplo, una sesión de Claude
+turnos que se ejecutaron en ese perfil, estén donde estén en el árbol de subagentes de una sesión principal,
+y los sigue mostrando bajo la sesión principal. Por ejemplo, una sesión de Claude
 cuyos subagentes se ejecutaron en `codex2` aparece en `codex2` con el coste de
-los turnos de esos subagentes. Las sesiones padre del perfil elegido aparecen aunque
+los turnos de esos subagentes. Las sesiones principales del perfil elegido aparecen aunque
 no tengan uso en el período. Las versiones anteriores no registraban el perfil de cada turno,
 así que sus turnos cuentan bajo el perfil que tenía la sesión en el momento de la
 actualización, y el uso de los subagentes destruidos antes de la actualización solo aparece
@@ -86,8 +86,8 @@ en **Todos**. El gráfico muestra las últimas 24 horas de reloj. Haz clic en un
 una hora, Ctrl-clic para alternar una hora, Mayús-clic para seleccionar un rango desde la
 última hora en la que hiciste clic o Ctrl-clic, o Ctrl+Mayús-clic para agregar un rango.
 Hacer Ctrl-clic desde el gráfico completo quita esa hora de la selección. Las
-teclas de flecha seleccionan una hora; Enter restaura las 24. Marca **Incluir las sesiones
-suspendidas** para incluir las sesiones padre inactivas. El informe se actualiza cada treinta
+teclas de flecha seleccionan una hora; Enter restaura las 24. Marca **Incluir sesiones
+suspendidas** para incluir las sesiones principales inactivas. El informe se actualiza cada treinta
 segundos, y **Actualizar** lo vuelve a cargar de inmediato.
 
 Los costes suponen las tarifas estándar de tokens de la API base, incluidas las lecturas de caché y las
@@ -117,8 +117,8 @@ pueden informar de la misma asignación. Varias sondas pueden compartir una marc
 las distingue.
 
 El informe conserva todas las ventanas, incluidas las asignaciones específicas de modelos, los porcentajes
-restantes, el uso y los límites informados, las horas de restablecimiento y los restablecimientos acumulados cuando
-están disponibles. Son las lecturas de cuota normalizadas, antes de completar los datos de restablecimiento
+restantes, el uso y los límites informados, las horas de reinicio y los reinicios acumulados cuando
+están disponibles. Son las lecturas de cuota normalizadas, antes de completar los datos de reinicio
 que faltan a partir de la caché o de sustituir las ventanas anteriores tras una sonda
 fallida. También se conservan las lecturas sin cambios y los fallos. Los valores que faltan siguen siendo
 desconocidos; los perfiles facturados por API y los que no informan no tienen ventanas de cuota. Un lector
@@ -148,11 +148,11 @@ ORDER BY h.sampled_at_epoch_seconds, h.id, w.key;
 
 La unión izquierda incluye las sondas fallidas y los informes sin ventanas. Para el análisis
 de costes, compara las disminuciones dentro de la misma identidad de configuración, ventana,
-ámbito de modelos y período de restablecimiento con las estimaciones de coste de la API de **Uso por sesión**
+ámbito de modelos y período de reinicio con las estimaciones de coste de la API de **Uso por sesión**
 para ese perfil y ese período. Las asignaciones cortas y semanales se solapan; no las
-sumes. Los restablecimientos, el uso de restablecimientos acumulados, los porcentajes redondeados, los huecos entre
+sumes. Los reinicios, el uso de reinicios acumulados, los porcentajes redondeados, los huecos entre
 muestras, los informes de tokens incompletos y el uso de la cuenta fuera de Mjolnir limitan la
-precisión. Un restablecimiento entre sondas puede ocultar consumo. El historial no registra
+precisión. Un reinicio entre sondas puede ocultar consumo. El historial no registra
 el precio de la suscripción ni los cambios de plan, así que proporciónalos por separado. Dado un
 período comparable, el descuento efectivo es
 `1 - subscription cost / estimated API cost` cuando el coste estimado de la API es
@@ -401,7 +401,7 @@ Qué cambia en un perfil así:
   línea de corrección. No hay ningún archivo de credenciales que caduque, se renueve o se sincronice en
   una sesión en ejecución.
 - **Los modelos vienen del proveedor.** Mjolnir obtiene el catálogo de modelos del proveedor
-  de `{base_url}/models` antes de cada lanzamiento y lo prepara como `models.json`
+  de `{base_url}/models` antes de cada inicio y lo prepara como `models.json`
   junto al `config.toml` preparado. Sin él, Codex ofrecería los nombres de modelo integrados
   de OpenAI y los enviaría a tu proveedor. Si no se puede contactar con el proveedor, se prepara en su lugar
   el último catálogo que Mjolnir obtuvo para el perfil. Si
@@ -481,7 +481,7 @@ catálogo. Por ejemplo, para dar al modelo de razonamiento de DeepSeek sus dos n
 }
 ```
 
-Mjolnir combina este archivo con el catálogo obtenido en cada lanzamiento y escribe
+Mjolnir combina este archivo con el catálogo obtenido en cada inicio y escribe
 el resultado combinado como el `models.json` preparado. Tu propio archivo nunca se edita.
 Una clave `model_catalog_json` en el `config.toml` de Codex se ignora: la configuración
 preparada se apunta en su lugar al catálogo de Mjolnir, así que la clave nunca llega
@@ -508,7 +508,7 @@ Los valores aceptados son:
   sesión. Esto cuesta más y es la opción a la que recurrir cuando el modelo pequeño de un
   proveedor revisa mal, por ejemplo denegando acciones inofensivas.
 - Cualquier slug de modelo del catálogo combinado, como `glm-5.3` arriba. Un slug que el
-  catálogo no incluye hace fallar el lanzamiento con un error que indica el slug y los
+  catálogo no incluye hace fallar el inicio con un error que indica el slug y los
   slugs que sí incluye el catálogo, en lugar de revisar en silencio con otra cosa.
 
 La opción solo se aplica a un perfil de Codex con un proveedor personalizado, porque
@@ -571,7 +571,7 @@ claude_permission_mode = "manual"
 También puedes establecerlo en Configuración, en **Modo de permisos de
 Claude** del perfil de Claude. Cada sesión que lanza el perfil selecciona el modo cuando
 se abre, incluso cuando se reanuda una sesión existente, así que un cambio se aplica a partir del
-siguiente lanzamiento. Los entornos de ejecución que permiten todas las acciones (contenedores, máquinas EC2 y
+siguiente inicio. Los entornos de ejecución que permiten todas las acciones (contenedores, máquinas EC2 y
 máquinas SSH con `permissions = "yolo"`) siempre ejecutan Claude con
 `bypassPermissions`, diga lo que diga esta opción. La opción solo se aplica a un
 perfil de Claude; establecerla en cualquier otro perfil es un error de configuración.
@@ -592,10 +592,10 @@ mjolnir_guardian = false
 ```
 
 El harness sigue preguntando antes de las mismas acciones, y cada solicitud abre
-el formulario de permisos de Mjolnir. También puedes desactivar **Guardián de Mjolnir** en
+el formulario de permisos de Mjolnir. También puedes desactivar **Guardian de Mjolnir** en
 Configuración, en la página del perfil. Cada sesión que lanza el perfil lee la
 opción cuando se inicia, incluso cuando se reanuda una sesión existente, así que un
-cambio se aplica a partir del siguiente lanzamiento. La opción está disponible en todos los
+cambio se aplica a partir del siguiente inicio. La opción está disponible en todos los
 perfiles. El harness sigue aplicando sus propias reglas de aprobación y su revisor
 nativo. Los entornos de ejecución sin restricciones omiten el guardián de Mjolnir.
 
@@ -635,7 +635,7 @@ los suyos.
 
 El nombre debe estar formado por letras ASCII, dígitos, `-` o `_`, como exige `codex -p`.
 Cuando el archivo indicado falta o no se puede analizar, el perfil no se puede usar y
-`mj doctor` y cada lanzamiento lo indican. Codex, en cambio, se ejecutaría en silencio sin el
+`mj doctor` y cada inicio lo indican. Codex, en cambio, se ejecutaría en silencio sin el
 archivo.
 
 ## Configurar un perfil
@@ -726,7 +726,7 @@ que se describe más abajo.
 
 ## Iniciar sesión
 
-El flujo guiado **Configurar gestionado** crea un directorio personal de perfil en
+El flujo guiado **Configurar agente gestionado** crea un directorio personal de perfil en
 `<config dir>/profiles/<profile-id>/<harness>`, donde `<config dir>` es
 `~/.config/mjolnir` en Linux o la ruta de `MJ_CONFIG_DIR`. Estos directorios personales
 pertenecen a Mjolnir, así que su harness fijado puede crear o migrar el inicio de sesión de forma segura
@@ -824,7 +824,7 @@ y se niega a iniciar una sesión cuyo archivo incumpla alguna de esas
 reglas. El rechazo indica qué regla y por cuánto, y `mj doctor` informa del
 propio archivo del perfil de la misma forma. Nada crea el directorio personal automáticamente, y
 es opcional: una sesión prepara su propio directorio personal, que simplemente empieza sin un
-`AGENTS.md`. Crea `~/.dsh` cuando quieras guardar instrucciones ahí o trasladar
+`AGENTS.md`. Crea `~/.dsh` cuando quieras guardar instrucciones ahí o mover
 el perfil; `mj doctor` lo indica como ausente hasta que lo hagas. Mjolnir prepara sus
 instrucciones como el `AGENTS.md` del directorio de datos y borra
 `DSH_ACP_SYSTEM_PROMPT` para que un shell de inicio de sesión del destino no pueda agregar un prompt duplicado.
@@ -931,7 +931,7 @@ así que `mj login` para un perfil de Claude deja `CLAUDE_CONFIG_DIR` sin defini
 inicia sesión en ese único elemento. Todos los perfiles de Claude de un Mac lo comparten.
 Mjolnir copia el inicio de sesión actual en el directorio personal preparado de una sesión cuando la sesión
 se ejecuta en un contenedor o en otra máquina, donde el Llavero no está disponible.
-El Llavero sigue siendo la fuente de autoridad en cada lanzamiento. Un token de configuración guardado tiene
+El Llavero sigue siendo la fuente de autoridad en cada inicio. Un token de configuración guardado tiene
 prioridad. Para una sesión de contenedor de larga duración, es preferible el token de configuración, porque
 la concesión OAuth copiada puede rotar mientras ambas copias siguen teniendo el mismo token
 de renovación.
@@ -1003,7 +1003,7 @@ Después, Mjolnir agrega sus propios archivos al directorio personal preparado:
 - para una sesión de Claude con subagentes de Mjolnir, o un subagente de Claude, el
   servidor MCP `mj-agents` en `.claude.json`, y una regla de permiso en
   `settings.json` para cada una de sus herramientas, para que Claude nunca pregunte antes de que un
-  subagente devuelva su informe o de que una sesión padre inicie uno o espere a uno;
+  subagente devuelva su informe o de que una sesión principal inicie uno o espere a uno;
 - para un perfil de Codex con un [archivo de perfil](#archivos-de-los-perfiles-de-codex), ese archivo
   combinado en `config.toml`;
 - para un perfil de Codex con un proveedor personalizado, el `models.json` generado y
@@ -1056,7 +1056,7 @@ con tu cuenta y puede leer todo tu directorio personal.
 Las versiones anteriores ejecutaban una sesión local de Codex, Kimi Code o Grok Build, y una
 sesión de Claude Code en macOS, desde el propio directorio personal del perfil. Una sesión así que
 siga abierta se sigue ejecutando desde ahí hasta que se suspende y se reanuda, o se
-traslada, lo que la prepara como a cualquier otra. Hasta entonces, sus credenciales y skills no
+mueve, lo que la prepara como a cualquier otra. Hasta entonces, sus credenciales y skills no
 se sincronizan.
 
 Esas sesiones también dejaron sus réplicas de memoria del proyecto en `projects/hel-*` en
@@ -1102,7 +1102,7 @@ Los nombres se limitan a letras ASCII, dígitos, `-` y `_`; `mj-agents`,
 Mjolnir pasa un servidor configurado a Codex, DSH, OpenCode, Grok, Muse y
 Antigravity a través de ACP, y lo escribe en el `.claude.json` preparado o en el
 `mcp.json` de Kimi para esos dos harness. Los subagentes y los revisores hijos lo reciben
-mediante la misma configuración de lanzamiento. Las sesiones nuevas lo incorporan automáticamente;
+mediante la misma configuración de inicio. Las sesiones nuevas lo incorporan automáticamente;
 aplícalo a una sesión en ejecución con `mj restart <session>` y a una detenida
 con `mj resume <session>`. El comando debe existir en el destino de la sesión, así que
 una sesión de contenedor o SSH necesita tener el servidor instalado ahí.
@@ -1169,14 +1169,14 @@ en el directorio personal desde el que se ejecute, incluido el de una sesión. M
 prepara, no los compara ni los envía, y nunca los reemplaza ni los elimina en una
 sesión.
 
-La sincronización lee el `skills/` del lado del controlador del mismo modo en que lo copia la preparación del lanzamiento.
+La sincronización lee el `skills/` del lado del controlador del mismo modo en que lo copia la preparación del inicio.
 Sigue los enlaces simbólicos, omite un enlace cuyo destino falta y lee una sola vez
 un directorio que enlaza de vuelta a sí mismo, así que una skill enlazada forma parte tanto del
 árbol preparado como del sincronizado. Solo escribe en el directorio personal preparado de la sesión,
 nunca en tu propio directorio `skills/`.
 
 Todo el árbol viaja como un único archivo comprimido con gzip, codificado en base64, en una
-sola trama de retransmisión de 8 MiB. Los límites de tamaño se aplican a los tamaños comprimidos:
+sola trama de relay de 8 MiB. Los límites de tamaño se aplican a los tamaños comprimidos:
 
 - **1 MiB por archivo, comprimido** (`MAX_SKILLS_FILE_BYTES`). Mjolnir mide un
   archivo comprimiéndolo por separado; un archivo de 1 MiB o menos siempre cabe. Un
@@ -1186,7 +1186,7 @@ sola trama de retransmisión de 8 MiB. Los límites de tamaño se aplican a los 
   archivo, con el archivo en su campo `path`: `skills file is <size> bytes and
   compresses to <compressed> bytes, above the 1048576 byte limit; leaving it
   out of skills sync`. Las omisiones posteriores solo se registran en el nivel de depuración. La
-  preparación del lanzamiento no tiene límite de tamaño por archivo, así que una sesión nueva empieza con el archivo; el
+  preparación del inicio no tiene límite de tamaño por archivo, así que una sesión nueva empieza con el archivo; el
   siguiente envío de un árbol modificado lo quita de la sesión.
 - **4 MiB por árbol, comprimido** (`MAX_SKILLS_ARCHIVE_BYTES`), contando el contenido
   de los archivos, las rutas y unos pocos bytes por archivo. Base64 convierte 4 MiB en unos 5,3 MiB,
@@ -1208,7 +1208,7 @@ recorta: la conciliación falla para todas las sesiones de ese perfil, incluida 
 de credenciales, hasta que el árbol vuelve a estar dentro de los límites.
 
 Una sesión cuyo worker procede de una versión anterior a los archivos comprimidos (protocolo
-de retransmisión 23) solo lee el formato sin comprimir. Hasta que ese worker se reemplace
+de relay 23) solo lee el formato sin comprimir. Hasta que ese worker se reemplace
 en el siguiente momento sin actividad de la sesión después de la actualización, Mjolnir le envía el árbol
 sin comprimir, con los límites contando los tamaños brutos: 1 MiB por archivo y 4 MiB por
 árbol. Un archivo de más de 1 MiB queda fuera de esa sesión, y la advertencia del daemon
@@ -1225,7 +1225,7 @@ se dirijan a la misma instancia de Mjolnir.
 
 Las sesiones de contenedor, SSH y EC2 no reciben esta skill de la CLI del host. Sus
 herramientas MCP de delegación y de historial de sesiones llevan sus propias instrucciones. Tanto la preparación
-del lanzamiento como la conciliación continua de skills aplican esta distinción,
+del inicio como la conciliación continua de skills aplican esta distinción,
 incluida la eliminación de una copia antigua de una sesión aislada. El directorio `skills/mj/`
 está reservado: las sesiones en localhost reciben la copia gestionada y las sesiones aisladas
 la omiten, aunque el perfil contenga una copia del usuario. Tu propio directorio `skills/`
@@ -1239,7 +1239,7 @@ la herramienta, el proyecto, las horas de inicio y fin y el número de mensajes.
 hacia atrás con `tail` o `before`, filtra con `role="dialogue"` (turnos del usuario y del asistente
 sin resúmenes de herramientas; `search_history` también lo acepta), recorre por encima las transcripciones
 largas con `max_message_chars` y acepta `"self"` para la sesión
-que hace la llamada. El `"self"` de un subagente indica su sesión padre y su directorio de informes,
+que hace la llamada. El `"self"` de un subagente indica su sesión principal y su directorio de informes,
 porque las transcripciones de los subagentes no se indexan. Claude recibe estas herramientas de historial y conserva
 las notas nativas del proyecto. Los demás harness leen y escriben la réplica de la memoria del proyecto
 de su sesión con sus propias herramientas de archivos. Las herramientas de historial aplicables se
@@ -1319,15 +1319,15 @@ mientras el panel tiene el foco. **Actualizar** ejecuta la misma actualización 
 
 | Harness | Origen de la cuota que muestra Mjolnir |
 | --- | --- |
-| Codex | Ventanas de uso y horas de restablecimiento del proveedor. Para un proveedor personalizado, las propias ventanas del proveedor cuando las publica. |
+| Codex | Ventanas de uso y horas de reinicio del proveedor. Para un proveedor personalizado, las propias ventanas del proveedor cuando las publica. |
 | Claude Code | Ventanas de suscripción de cinco horas y semanales, cuando se informan. |
 | Kimi Code | Ventanas de uso que devuelve el servicio de Kimi configurado. |
 | Grok Build | La extensión de facturación ACP del harness. |
-| Muse Code | Ventanas de uso de la suscripción nativa y horas de restablecimiento, cuando se informan. El daemon renueva él mismo el inicio de sesión de Muse, así que la lectura no depende de que Muse se haya ejecutado. |
+| Muse Code | Ventanas de uso de la suscripción nativa y horas de reinicio, cuando se informan. El daemon renueva él mismo el inicio de sesión de Muse, así que la lectura no depende de que Muse se haya ejecutado. |
 | OpenCode | No hay un endpoint de cuota publicado; el perfil muestra una lectura no disponible. |
 | DSH | No hay endpoint de cuota; DeepSeek factura por uso, así que el perfil muestra `API`. |
 
-`mj quota` muestra las mismas lecturas en el shell (`--refresh` vuelve a sondear; `--json` para scripts). Cuando una sesión se detiene porque su perfil se quedó sin cuota, Mjolnir calcula la hora de restablecimiento y reanuda entonces la sesión, salvo que Jev esté desactivado ([Sesiones](/es/sessions/)). También puedes trasladar la sesión a otro perfil al que le quede cuota.
+`mj quota` muestra las mismas lecturas en el shell (`--refresh` vuelve a sondear; `--json` para scripts). Cuando una sesión se detiene porque su perfil se quedó sin cuota, Mjolnir calcula la hora de reinicio y reanuda entonces la sesión, salvo que Jev esté desactivado ([Sesiones](/es/sessions/)). También puedes mover la sesión a otro perfil al que le quede cuota.
 
 Un perfil de Codex con un proveedor que no publica ningún endpoint de cuota, y un perfil
 de DSH, muestran `API` en lugar de una ventana, porque tienen precio por uso. Una
@@ -1335,7 +1335,7 @@ lectura no disponible se muestra como un error para ese perfil; no hace que el p
 desaparezca. La cuota es orientativa y no un planificador de control de admisión. La creación de sesiones sigue siendo decisión tuya.
 
 Mjolnir puede usar un perfil que no sea de Claude y esté disponible en ese momento para el trabajo
-auxiliar interno, como la compactación de transcripciones, cuando corresponda. No traslada en silencio
+auxiliar interno, como la compactación de transcripciones, cuando corresponda. No mueve en silencio
 la sesión de código principal a otro perfil.
 
 ## Adaptadores de Muse
@@ -1371,7 +1371,7 @@ adaptador acepta raíces adicionales del espacio de trabajo a través de ACP.
 
 Muse admite chat y herramientas en streaming, imágenes, selectores de modelo y de esfuerzo,
 preguntas de aprobación, cancelación y reanudación nativa. `/plan` e `/implement`
-alternan el modo Plan de muse-acp, que traslada la sesión a un host de Muse que no puede
+alternan el modo Plan de muse-acp, que mueve la sesión a un host de Muse que no puede
 escribir archivos ni ejecutar comandos de shell; la aprobación del plan llega como texto del chat en lugar
 de como un cuadro de diálogo de elección.
 

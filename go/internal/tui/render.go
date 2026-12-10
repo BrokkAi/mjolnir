@@ -12,11 +12,10 @@
 package tui
 
 import (
-	"fmt"
-
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // sessionTableChromeHeight is the rows a bordered table spends outside its
@@ -135,14 +134,15 @@ func renderTerminalTooSmall(frame *chat.Frame, area uv.Rectangle, requirement Te
 	switch requirement := requirement.(type) {
 	case TerminalSizeRequirementWidth:
 		instructions = []chat.Line{
-			chat.RawLine(fmt.Sprintf("Need at least %d columns.", requirement.Value)),
-			chat.RawLine(fmt.Sprintf("Current width: %d.", area.Dx())),
+			chat.RawLine(l10n.Count(requirement.Value, "Need at least %d column.", "Need at least %d columns.", requirement.Value)),
+			chat.RawLine(l10n.F("Current width: %d.", area.Dx())),
 		}
 	case TerminalSizeRequirementHeight:
-		instructions = []chat.Line{chat.RawLine(fmt.Sprintf(
+		instructions = []chat.Line{chat.RawLine(l10n.Count(requirement.Value,
+			"Increase height to at least %d row (currently %d).",
 			"Increase height to at least %d rows (currently %d).", requirement.Value, area.Dy()))}
 	}
 	frame.RenderWidget(chat.Clear{}, area)
-	lines := append([]chat.Line{chat.StyledLine("Terminal too small", chat.Style{}.Bold())}, instructions...)
+	lines := append([]chat.Line{chat.StyledLine(l10n.T("Terminal too small"), chat.Style{}.Bold())}, instructions...)
 	frame.RenderWidget(chat.NewParagraph(chat.TextFrom(lines...)).WithAlignment(chat.AlignmentCenter), area)
 }

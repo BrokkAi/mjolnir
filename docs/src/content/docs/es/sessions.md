@@ -23,7 +23,7 @@ Cada fila de sesión del terminal empieza con un símbolo de estado fijo. Los s�
 | `↻` | Reanudando |
 | `⇄` | Trasladándose |
 | `▣` | Guardando un punto de control |
-| `↓` | Suspendiéndose, o un subagente que se detiene porque su sesión padre se está suspendiendo |
+| `↓` | Suspendiéndose, o un subagente que se detiene porque su sesión principal se está suspendiendo |
 | `■` | Suspendida |
 | `⊗` | Destruyéndose |
 
@@ -43,7 +43,7 @@ Una sesión necesita atención cuando te está esperando en lugar de trabajar. H
 
 1. `×` **Fallida**: la sesión, su última detención o su último traslado, o su revisión fallaron.
 2. `?` **Inaccesible**: no se puede contactar con el worker, así que nada de lo que se muestra sobre la sesión está actualizado.
-3. `!` **Necesita tu respuesta**: el agente hizo una pregunta, o una revisión produjo hallazgos que hay que responder.
+3. `!` **Requiere respuesta**: el agente hizo una pregunta, o una revisión produjo hallazgos que hay que responder.
 4. `✓` **No leída**: el turno terminó y nadie ha leído lo que dijo.
 
 Una sesión que está trabajando, iniciándose, suspendiéndose o que ya se ha leído no necesita atención.
@@ -62,7 +62,7 @@ terminal. El asistente completo resuelve cuatro cosas:
 1. Un [perfil](/es/profiles/) selecciona Codex, Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH o Antigravity y las credenciales que se usarán.
 2. Un [destino](/es/targets/) selecciona el entorno local, de contenedor, SSH o EC2.
 3. Un origen de proyecto proporciona el directorio de trabajo: un [bundle](/es/workspaces-bundles/) para un destino gestionado, o un directorio existente para un destino bare. Un directorio bare local no tiene por qué ser una copia de trabajo de Git; un directorio bare por SSH, sí.
-4. Una revisión final del lanzamiento, con directorios adjuntos opcionales y el tamaño del contenedor de cada sesión cuando el destino lo admite.
+4. Una revisión final del inicio, con directorios adjuntos opcionales y el tamaño del contenedor de cada sesión cuando el destino lo admite.
 
 Cuando solo hay un destino disponible y no tiene tamaño que ajustar, el asistente
 elige ese destino y se salta el paso del destino. Por ejemplo, en un host sin
@@ -76,7 +76,7 @@ activada de forma predeterminada para las copias de trabajo principales y desact
 y los directorios simples la dejan desactivada. Las revisiones del terminal y de la web ofrecen
 esta opción. Abrir un espacio de trabajo vacío no crea ninguna sesión.
 
-El aprovisionamiento se ejecuta en segundo plano. La nueva fila aparece de inmediato en Sesiones, su estado cambia a medida que se completa cada etapa del lanzamiento, y un fallo sigue visible con diagnósticos útiles. `prefix+shift+c` cancela un lanzamiento en curso sin bloquear el resto del tablero.
+El aprovisionamiento se ejecuta en segundo plano. La nueva fila aparece de inmediato en Sesiones, su estado cambia a medida que se completa cada etapa del inicio, y un fallo sigue visible con diagnósticos útiles. `prefix+shift+c` cancela un inicio en curso sin bloquear el resto del tablero.
 
 Las elecciones de CPU, memoria y adjuntos de cada sesión se guardan en la base de datos de estado de Mjolnir, no en `config.toml`. La configuración del contenedor usa la misma asignación que Nueva sesión, Reanudar y Mover: CPU enteras y memoria en GiB. Al guardar se valida el tamaño; la admisión en el host se ejecuta cuando se crea el siguiente contenedor. Hasta entonces, un contenedor en ejecución sigue contando con el tamaño aplicado. Los cambios del contenedor hechos más tarde mediante la paleta de comandos (`prefix+:`) → **Configuración del contenedor** surten efecto la próxima vez que se cree ese contenedor.
 
@@ -97,27 +97,27 @@ La interfaz del prompt también entiende:
 - `/review` para una revisión previa al push del trabajo con commit; consulta [Revisión de código](/es/turn-review/).
 - Los comandos de barra que anuncia el agente, que aparecen en el autocompletado junto a los comandos locales de Mjolnir.
 
-Pulsa `Esc` para cancelar el turno activo del agente o el comando de shell. Esto no detiene el worker, no elimina los prompts en cola ni desconecta el cliente. Un prompt que sigue esperando para unirse al turno en curso permanece en cola y se ejecuta a continuación, así que `Esc` también es la forma de dejar de esperar una llamada a herramienta larga. Usa `prefix+shift+c` solo para una operación del ciclo de vida, como el lanzamiento, la reanudación o la detención.
+Pulsa `Esc` para cancelar el turno activo del agente o el comando de shell. Esto no detiene el worker, no elimina los prompts en cola ni desconecta el cliente. Un prompt que sigue esperando para unirse al turno en curso permanece en cola y se ejecuta a continuación, así que `Esc` también es la forma de dejar de esperar una llamada a herramienta larga. Usa `prefix+shift+c` solo para una operación del ciclo de vida, como el inicio, la reanudación o la detención.
 
 ### Cuando un turno se queda en silencio
 
 Normalmente, un turno termina cuando el harness responde. Si el proceso del puente del harness termina, su conexión se cierra o el worker se reinicia, Mjolnir informa de un turno fallido en cuestión de segundos, con el motivo en `mj wait` y en la transcripción. Los límites opcionales de bloqueo y la clasificación de turnos habilitada con clave también pueden terminar el turno al que Mjolnir hace seguimiento, como se describe a continuación.
 
-El silencio es distinto. Un turno puede no enviar nada durante mucho tiempo y estar perfectamente sano, porque una compilación de veinte minutos no produce tráfico de protocolo. Salvo que el clasificador de turnos identifique con confianza una solicitud de tu respuesta, Mjolnir informa del silencio y te deja la decisión. Cuando un turno en curso lleva un minuto en silencio, `mj sessions --session <id>` muestra `running, no harness activity for about N minutes`, `mj wait` dice lo mismo en su mensaje de tiempo de espera agotado, y la fila de la sesión en las interfaces del terminal y web muestra un reloj `Quiet` junto a los relojes del turno y del paso. Si decides que el turno no va a volver, termínalo con `mj interrupt-turn` o `Esc`.
+El silencio es distinto. Un turno puede no enviar nada durante mucho tiempo y estar perfectamente sano, porque una compilación de veinte minutos no produce tráfico de protocolo. Salvo que el clasificador de turnos identifique con confianza una solicitud de tu respuesta, Mjolnir informa del silencio y te deja la decisión. Cuando un turno en curso lleva un minuto sin actividad, `mj sessions --session <id>` muestra `running, no harness activity for about N minutes`, `mj wait` dice lo mismo en su mensaje de tiempo de espera agotado, y la fila de la sesión en las interfaces del terminal y web muestra un reloj `Quiet` junto a los relojes del turno y del paso. Si decides que el turno no va a volver, termínalo con `mj interrupt-turn` o `Esc`.
 
-En ocasiones, un adaptador puede escribir su mensaje final y hacer commit, y luego no enviar la respuesta que cierra el turno. Tras un silencio largo, cuando ya no hay nada en ejecución y la última respuesta parece una devolución del trabajo, el clasificador Jev (ver más abajo) puede terminar el turno al que se hace seguimiento. La conexión con el harness sigue abierta, así que una respuesta tardía todavía puede aparecer en la transcripción. La opción `MJ_TURN_STALL_TIMEOUT_MS` hace fallar un turno con el motivo `harness_inactive` tras el silencio configurado. Está desactivada de forma predeterminada porque también termina turnos sanos que simplemente son lentos.
+En ocasiones, un adaptador puede escribir su mensaje final y hacer commit, y luego no enviar la respuesta que cierra el turno. Tras un silencio largo, cuando ya no hay nada en ejecución y la última respuesta parece un informe de devolución, el clasificador Jev (ver más abajo) puede terminar el turno al que se hace seguimiento. La conexión con el harness sigue abierta, así que una respuesta tardía todavía puede aparecer en la transcripción. La opción `MJ_TURN_STALL_TIMEOUT_MS` hace fallar un turno con el motivo `harness_inactive` tras el silencio configurado. Está desactivada de forma predeterminada porque también termina turnos sanos que simplemente son lentos.
 
 Mjolnir pide a **Jev**, un clasificador alojado, que lea algunas cosas difíciles de saber solo a partir del harness: si el agente te está esperando, si se está deteniendo, si volvió a hacer la misma pregunta mientras estás ausente y si un proceso en segundo plano sigue importando. Jev es el clasificador GLiDE de Fastino, al que se accede a través de un proxy gestionado por Brokk, y no necesita ninguna clave tuya. Recibe texto reciente de la conversación, así que se puede desactivar: desmarca **Configuración → Privacidad → Jev (servicio alojado)**, o establece `enabled = false` en `[jev]` en `config.toml`. Consulta [Qué sale de esta máquina](/es/security/#qué-sale-de-esta-máquina-de-forma-predeterminada).
 
 Cuando Jev está seguro de que un turno en curso te está esperando, la sesión se marca como en espera (`mj wait` devuelve `input_required`) aunque el harness pueda seguir en ejecución. Cuando una respuesta terminada deja tareas en segundo plano en la lista, Jev decide si el agente está inactivo o espera continuar. La confianza baja, los límites de frecuencia y las solicitudes fallidas no cambian nada: la sesión mantiene su estado normal, y las solicitudes fallidas se reintentan pasado un minuto, con una espera que crece hasta cinco.
 
-Jev también ayuda a decidir cuándo una sesión está sin actividad, es decir, cuándo su worker se puede reemplazar por una actualización, guardar en un punto de control o trasladar sin perder nada. Un turno, una llamada a herramienta, un mensaje en cola o un objetivo activo siempre mantienen ocupada una sesión. Cuando lo único que queda es un comando en segundo plano, como un observador inactivo o un servidor que se dejó en marcha para más tarde, un «nadie necesita esto» seguro permite que la sesión cuente como sin actividad, y el proceso se detiene con el worker. Sin una respuesta segura, cualquier trabajo en segundo plano que quede mantiene ocupada la sesión. Tus propios shells nunca se juzgan de esta forma.
+Jev también ayuda a decidir cuándo una sesión está sin actividad, es decir, cuándo su worker se puede reemplazar por una actualización, guardar en un punto de control o mover sin perder nada. Un turno, una llamada a herramienta, un mensaje en cola o un objetivo activo siempre mantienen ocupada una sesión. Cuando lo único que queda es un comando en segundo plano, como un observador inactivo o un servidor que se dejó en marcha para más tarde, un «nadie necesita esto» seguro permite que la sesión cuente como sin actividad, y el proceso se detiene con el worker. Sin una respuesta segura, cualquier trabajo en segundo plano que quede mantiene ocupada la sesión. Tus propios shells nunca se juzgan de esta forma.
 
 Cada solicitud a Jev también se registra en `jev-decisions/` dentro del directorio de datos del daemon y de la raíz de cada worker (cuatro archivos rotativos de 8 MiB por propietario), para que puedas ver qué se envió y qué hizo Mjolnir con la respuesta. Estos archivos contienen texto de la conversación, y las entradas antiguas caducan con la rotación. Cuando Jev identifica un turno en curso como en espera de tu respuesta, la transcripción muestra: **Clasificador: Parece que el agente te está esperando. Es posible que el harness siga en ejecución.** Cuando termina un turno obsoleto, el aviso dice que el agente parecía estar terminando y que el harness puede seguir en ejecución.
 
 ## Cómo funcionan los subagentes de Mjolnir
 
-Con la delegación de Mjolnir activada, una sesión padre usa `spawn_worker` de `mj-agents` para
+Con la delegación de Mjolnir activada, una sesión principal usa `spawn_worker` de `mj-agents` para
 iniciar una sesión hija. Cuando ambos tipos de tarea están configurados, `straightforward` es para
 trabajo acotado con un camino claro y `subtle` para trabajo que requiere más criterio;
 con solo el tipo sencillo configurado, la herramienta no tiene argumento de tipo de tarea.
@@ -160,17 +160,17 @@ para la sesión de esa fila y sin mover la selección:
 
 - **Descartar la notificación**, atenuada mientras la sesión no tiene nada que descartar.
 - **Copiar el ID de la sesión**, la misma copia que arriba.
-- **Nueva sesión con esta configuración** inicia de inmediato una nueva sesión de nivel superior,
+- **Crear una sesión con esta configuración** inicia de inmediato una nueva sesión de nivel superior,
   sin cuadro de diálogo, con el perfil, el entorno de ejecución, el espacio de trabajo, el proyecto,
   los directorios adjuntos, las opciones de delegación y de oráculo, la configuración de revisión, las exclusiones de GitHub
   y de memoria del proyecto y el tamaño del contenedor de la sesión. Deja atrás el
-  título, la conversación, el vínculo con la sesión padre y cualquier árbol de trabajo gestionado, para el que
+  título, la conversación, el vínculo con la sesión principal y cualquier árbol de trabajo gestionado, para el que
   pide uno nuevo. No se copia un modelo ni un esfuerzo elegidos dentro de la sesión;
   los proporciona el perfil. Si el perfil o el espacio de trabajo ya no se pueden
   usar, la nueva sesión toma otro y la barra inferior lo indica. Si el
   entorno de ejecución o el proyecto ya no se pueden usar, se abre en su lugar el asistente de nueva sesión.
 
-Hacer clic derecho en una pestaña de espacio de trabajo abre **Limpiar las notificaciones** junto al puntero.
+Hacer clic derecho en una pestaña de espacio de trabajo abre **Borrar las notificaciones** junto al puntero.
 Descarta cada notificación descartable de ese espacio de trabajo, incluidas las de las
 sesiones de subagentes; el elemento está desactivado cuando no hay nada que descartar.
 Los errores y los formularios no tienen nada que descartar y siguen marcados, y la barra
@@ -211,7 +211,7 @@ El daemon se apaga de forma ordenada, pero los workers desconectados siguen en e
 
 ## Puntos de control
 
-Suspender guarda un punto de control de recuperación verificado antes de liberar el entorno. El punto de control solo conserva el estado de Git: ramas, etiquetas, stashes, commits, cambios preparados y sin preparar en los archivos con seguimiento y árboles de trabajo vinculados dentro de la copia de trabajo. Los archivos sin seguimiento se pierden salvo que primero se les haga `git add`. Los archivos ignorados por Git nunca se conservan. `$MJ_KEEP_DIR` (`.mj/keep/<session-id>/`) no se guarda al suspender; un Mover a otra máquina lo copia, y un Mover en el mismo lugar deja la copia de trabajo en el disco. Suspender una copia de trabajo sin aislamiento también deja esa copia de trabajo en el disco. Las sesiones en ejecución no reciben copias de recuperación automáticas. Para guardar un punto de recuperación, suspende la sesión y reanúdala cuando quieras continuar.
+Suspender guarda un punto de control de recuperación verificado antes de liberar el entorno. El punto de control solo conserva el estado de Git: ramas, etiquetas, stashes, commits, cambios preparados y sin preparar en los archivos con seguimiento y árboles de trabajo vinculados dentro de la copia de trabajo. Los archivos sin seguimiento se pierden salvo que primero se les haga `git add`. Los archivos ignorados por Git nunca se conservan. `$MJ_KEEP_DIR` (`.mj/keep/<session-id>/`) no se guarda al suspender; un traslado a otra máquina lo copia, y un traslado en el mismo lugar deja la copia de trabajo en el disco. Suspender una copia de trabajo sin aislamiento también deja esa copia de trabajo en el disco. Las sesiones en ejecución no reciben copias de recuperación automáticas. Para guardar un punto de recuperación, suspende la sesión y reanúdala cuando quieras continuar.
 
 Mjolnir verifica el archivo byte a byte con el SHA-256 del destino y verifica su manifiesto interno y los hashes de la carga útil antes de usarlo. Las credenciales y los tokens de GitHub activos no se escriben en los puntos de control.
 
@@ -238,10 +238,10 @@ inaccesibles como advertencias.
 
 ### Subagentes en reposo
 
-Un subagente se ejecuta en el destino de su sesión padre. En un contenedor, cada subagente
+Un subagente se ejecuta en el destino de su sesión principal. En un contenedor, cada subagente
 activo ocupa cientos de procesos e hilos frente al límite de procesos del contenedor,
 incluso cuando solo está esperando. Por eso, cuando termina el turno de un subagente
-y ya se ha informado a su sesión padre, Mjolnir lo pone en reposo:
+y ya se ha informado a su sesión principal, Mjolnir lo pone en reposo:
 
 - Su worker y su harness se detienen, así que no ocupa ningún proceso de harness. Ponerlo en reposo
   detiene el harness y los procesos que dependen de él; un proceso que el agente inició
@@ -250,7 +250,7 @@ y ya se ha informado a su sesión padre, Mjolnir lo pone en reposo:
   procesos puede encontrar en el árbol de procesos del worker o con la marca de esta
   sesión, y qué contiene el árbol de trabajo, antes de publicar el resultado
   del turno. Ambas cosas se leen juntas, y los datos forman parte del registro
-  del resultado, así que el informe que recibe la sesión padre los enumera como observación
+  del resultado, así que el informe que recibe la sesión principal los enumera como observación
   de Mjolnir, antes del propio texto de la hija, y nada los espera
   después. Un proceso fuera de ese ámbito, como un trabajo iniciado con
   `env -i setsid` cuyo shell de lanzamiento ya terminó, no se ve. La observación
@@ -260,15 +260,15 @@ y ya se ha informado a su sesión padre, Mjolnir lo pone en reposo:
   datos, y el informe lo indica. `list_agents` muestra las mismas líneas en
   `facts`.
 - Su conversación, su informe y los archivos de su destino se conservan. Su fila
-  muestra el símbolo de inactividad e indica «En reposo». El mensaje de informe que recibe la sesión padre
+  muestra el símbolo de inactividad e indica «En reposo». El mensaje de informe que recibe la sesión principal
   y `list_agents` lo muestran como terminado, con `"parked": true`.
 - Mjolnir pone en reposo un subagente solo cuando no hay nada en cola para él. Un subagente
   al que Mjolnir recordó que devolviera su informe se pone en reposo cuando termina el turno
   del recordatorio.
-- Cuando la sesión padre le envía un mensaje con `send_message`, Mjolnir lo vuelve a iniciar en
+- Cuando la sesión principal le envía un mensaje con `send_message`, Mjolnir lo vuelve a iniciar en
   el mismo lugar, espera a que su harness haya cargado su conversación y luego
   entrega la entrada. Eso puede tardar decenas de segundos. Si el inicio falla, el
-  subagente sigue en reposo y se informa a la sesión padre de qué falló para que pueda volver a
+  subagente sigue en reposo y se informa a la sesión principal de qué falló para que pueda volver a
   intentarlo.
 - Si ponerlo en reposo falla, el subagente sigue activo y el fallo se registra.
 
@@ -281,7 +281,7 @@ subagentes activos con su estado e indica que un subagente libera su plaza cuand
 devuelve su informe o se cierra.
 
 Cuando un subagente no puede iniciarse porque su contenedor se quedó sin plazas de procesos,
-se le dice claramente a la sesión padre, con `pids.current` y
+se le dice claramente a la sesión principal, con `pids.current` y
 `pids.max` del contenedor cuando Mjolnir puede leerlos, y se le pide que cierre los subagentes que ya
 no necesita.
 
@@ -355,7 +355,7 @@ asistente de reanudación, que te permite:
   es adecuado para la sesión y no tiene tamaño que ajustar, el asistente lo elige y
   se salta ese paso);
 - revisar o actualizar los orígenes de los repositorios si el historial de Git archivado ya no existe en el origen configurado;
-- conservar la cola de prompts pendientes o descartarla antes del lanzamiento.
+- conservar la cola de prompts pendientes o descartarla antes del inicio.
 
 Reanudar aprovisiona un destino nuevo y restaura el archivo verificado; no revive en el mismo lugar un contenedor o una instancia obsoletos. El asistente comprueba la compatibilidad del destino antes del aprovisionamiento.
 
@@ -425,7 +425,7 @@ nada, y te pide que lo confirmes:
 
 Lo que viaja es el estado de Git de la copia de trabajo: los commits que no están en ninguna rama remota, los cambios
 preparados y sin preparar en los archivos con seguimiento y los árboles de trabajo vinculados dentro de la
-copia de trabajo. `$MJ_KEEP_DIR` viaja cuando la sesión se traslada a otra máquina;
+copia de trabajo. `$MJ_KEEP_DIR` viaja cuando la sesión se mueve a otra máquina;
 la suspensión no lo guarda. Los archivos sin seguimiento se pierden salvo que primero se les haga `git add`.
 Los archivos ignorados por Git —la salida de compilación, los archivos `.env`, `node_modules`— nunca se
 conservan, y todo lo que está fuera de la copia de trabajo se queda atrás. Los pasos de instalación y los archivos
@@ -437,7 +437,7 @@ o predeterminada. Una sesión abierta directamente sobre tu propia copia de trab
 la rama en la que estuviera esa copia de trabajo, y `git push` dentro del contenedor hace push de
 esa rama. En el segundo caso, tu copia de trabajo se queda en esta máquina y deja de
 seguir a la sesión: las ediciones hechas en el contenedor no vuelven por sí solas,
-así que haz push de la rama o vuelve a trasladar la sesión.
+así que haz push de la rama o vuelve a mover la sesión.
 
 Una copia de trabajo sin remoto de red no puede convertirse en un espacio de trabajo aislado. Agrega uno
 (`git remote add origin <url>`) o mantén la sesión en un destino bare; el selector
@@ -446,18 +446,18 @@ indica cuál es el caso.
 ## Mover una sesión activa
 
 Usa **Mover…** en el menú de acciones de la sesión cuando una sesión activa deba continuar
-con otro perfil, otro destino o ambos. Mover es una sola operación propiedad del daemon:
+con otro perfil, otro destino o ambos. El traslado es una sola operación propiedad del daemon:
 prepara y comprueba el destino, interrumpe el turno activo solo después de que lo
 confirmes, captura un punto de control verificado y restaura la misma sesión lógica
-en el destino. Como el asistente de reanudación, el asistente de Mover se salta su paso
+en el destino. Como el asistente de reanudación, el asistente de traslado se salta su paso
 de destino cuando solo un destino es adecuado para la sesión y no tiene tamaño que ajustar.
-La revisión de Mover sigue disponible aunque se omitan ambos selectores de
+La revisión del traslado sigue disponible aunque se omitan ambos selectores de
 destino. Sus campos Subagentes, Modelo y Esfuerzo parten de la política registrada de la
 sesión. Cambiar el perfil de destino conserva esa política;
 solo una edición explícita envía una sustitución.
 
 Cuánto se reconstruye depende de lo que cambie. Cuando el destino, los directorios
-adjuntos y la asignación de recursos siguen siendo los mismos, Mover reemplaza solo
+adjuntos y la asignación de recursos siguen siendo los mismos, el traslado reemplaza solo
 el harness, en el mismo lugar. Elegir otro destino bare en la misma máquina cuenta
 como seguir igual: dos destinos bare locales, o dos destinos bare SSH con la
 misma conexión, comparten una raíz de worker y un espacio de trabajo, así que la sesión conserva su
@@ -466,33 +466,33 @@ registra el nuevo destino. En el mismo lugar se conservan el contenedor o la ra�
 espacio de trabajo, los archivos sin seguimiento y las cachés de compilación. Un cambio de perfil
 compatible también conserva el worker instalado y los archivos de la conversación nativa:
 reemplaza la configuración y las credenciales del perfil, inicializa los metadatos de continuación
-de la retransmisión y reinicia el harness. No sube ni restaura el archivo
+del relay y reinicia el harness. No sube ni restaura el archivo
 de traspaso en el mismo destino. Un worker instalado más antiguo se actualiza cuando
-es necesario para leer la nueva configuración de lanzamiento. Cambiar a un harness incompatible o
+es necesario para leer la nueva configuración de inicio. Cambiar a un harness incompatible o
 recuperar un intercambio fallido restaura en su lugar el traspaso verificado. La confirmación
 lo indica: «Solo se reemplazan el harness y el perfil;
 se conservan el entorno y el espacio de trabajo.» Cuando el destino cambia a otra máquina u otro entorno de ejecución,
-Mover desmonta el origen y reconstruye el entorno a partir del punto de control,
+el traslado desmonta el origen y reconstruye el entorno a partir del punto de control,
 lo que no migra un proceso en ejecución, los paquetes instalados, las capas del contenedor
 ni los archivos fuera del espacio de trabajo declarado. Ese punto de control solo conserva el estado de Git.
 Los archivos sin seguimiento y los ignorados por Git no se conservan. `$MJ_KEEP_DIR` se copia al
 destino y no forma parte de un punto de control de suspensión. En ambos casos, el proceso del harness antiguo
 se detiene, así que se pierde la memoria de los procesos en ejecución.
 
-Un Mover que reconstruye el entorno detiene los subagentes de la sesión del mismo
+Un traslado que reconstruye el entorno detiene los subagentes de la sesión del mismo
 modo que una suspensión (consulta [Los subagentes y la suspensión](#los-subagentes-y-la-suspensión)), y
-la confirmación advierte cuando alguno sigue trabajando. Un Mover en el mismo lugar los mantiene
+la confirmación advierte cuando alguno sigue trabajando. Un traslado en el mismo lugar los mantiene
 en ejecución cuando el harness de destino tiene las herramientas de subagentes de Mjolnir. Tras el
 intercambio, una línea de la conversación enumera los subagentes que se conservaron, y
 se indica al agente que vuelva a recoger sus informes. Si el harness de destino
-de un Mover en el mismo lugar no tiene esas herramientas, Mover se niega mientras haya un subagente
-en ejecución. Un worker de origen anterior al protocolo de retransmisión 32 no puede conservarlos, así que
-Mover los detiene, y la confirmación lo advierte.
+de un traslado en el mismo lugar no tiene esas herramientas, el traslado se niega mientras haya un subagente
+en ejecución. Un worker de origen anterior al protocolo de relay 32 no puede conservarlos, así que
+el traslado los detiene, y la confirmación lo advierte.
 
-Un Mover que reconstruye el entorno copia el espacio de trabajo con rsync, así que la
+Un traslado que reconstruye el entorno copia el espacio de trabajo con rsync, así que la
 máquina que ejecuta Mjolnir, el origen y el destino necesitan rsync cada uno.
 Se admiten GNU rsync y el rsync incluido en macOS (incluido openrsync).
-Mover comprueba las opciones de transferencia necesarias en cada lado antes de interrumpir
+El traslado comprueba las opciones de transferencia necesarias en cada lado antes de interrumpir
 la sesión.
 
 Si un intercambio en el mismo lugar falla, o el daemon se reinicia mientras se ejecuta, Mjolnir
@@ -512,7 +512,7 @@ Los prompts en cola y los comandos de configuración se enumeran durante la conf
 destino esté listo. Un prompt activo interrumpido nunca se vuelve a reproducir
 automáticamente.
 
-Trasladar una sesión local a un contenedor muestra la misma vista previa y las mismas advertencias
+Mover una sesión local a un contenedor muestra la misma vista previa y las mismas advertencias
 que [reanudarla](#reanudar-una-sesión-local-en-un-contenedor): el remoto
 que se clona, la rama, los commits sin push, los archivos sin commit que se
 copian y si la copia de trabajo se queda atrás. `mj move` muestra esas líneas
@@ -520,10 +520,10 @@ antes de su pregunta, y también con `--yes`.
 
 El visor mantiene fijos el tamaño de los recursos y los directorios adjuntos del espacio de trabajo
 de origen. Ofrece una única confirmación explícita para borrar el tamaño de recursos
-heredado y usar los valores predeterminados del destino; usa el asistente de Mover del terminal
+heredado y usar los valores predeterminados del destino; usa el asistente de traslado del terminal
 cuando necesites cambiar los recursos adjuntos.
 
-Si el lanzamiento en el destino falla, la sesión sigue suspendida con su punto de control
+Si el inicio en el destino falla, la sesión sigue suspendida con su punto de control
 verificado y la interfaz ofrece reintentar o reanudar con la configuración anterior. Si la
 admisión en la cola falla después de que el destino esté listo, se conserva el destino activo
 para que los comandos aceptados no se vuelvan a reproducir en otro destino. Cerrar el
@@ -578,7 +578,7 @@ archive_after_days = 30
 ```
 
 La página Historial de sesiones de la pantalla Configuración muestra cuánto disco usan tus sesiones y,
-mientras escribes un valor para **Archivar después de (días)**, una estimación de lo que ese
+mientras escribes un valor para **Archivar tras (días)**, una estimación de lo que ese
 valor liberaría. La estimación cubre los puntos de control y las imágenes adjuntas, y
 cuenta todas las sesiones suspendidas antiguas tanto si el índice ya las ha alcanzado
 como si no, así que describe la política y no la siguiente pasada horaria.
@@ -619,7 +619,7 @@ leer.
 Mjolnir etiqueta cada una de sus propias sesiones indexadas con la plantilla de destino en la que se
 ejecutó, el perfil de harness que usó por última vez y el tipo de harness, como
 `mj-target:<target>`, `mj-profile:<profile>` y `mj-harness:<harness>`. Las
-etiquetas se escriben en cada sincronización y se reemplazan cuando una sesión se traslada o cambia de
+etiquetas se escriben en cada sincronización y se reemplazan cuando una sesión se mueve o cambia de
 perfil, y `sessionwiki list` y `sessionwiki tags` las muestran como cualquier otra
 etiqueta. Existen porque el trabajo de archivado destruye el registro propio de Mjolnir de una
 sesión, así que sin ellas no quedaría nada que dijera dónde se ejecutó una sesión archivada.
@@ -738,7 +738,7 @@ Solo los workers current-v1 antiguos sin marcas de propiedad necesitan `--profil
 
 Tras una actualización de Mjolnir, los workers activos se reemplazan en su siguiente momento sin actividad, cuando no hay ningún prompt, comando de shell ni trabajo en cola activo. Una sesión continuamente ocupada conserva su worker original hasta que se queda sin actividad o se suspende.
 
-Continúa con [durabilidad y recuperación](/es/durability/) para las garantías de los archivos, o con [solución de problemas](/es/troubleshooting/) cuando falle un lanzamiento, un punto de control o una reanudación.
+Continúa con [durabilidad y recuperación](/es/durability/) para las garantías de los archivos, o con [solución de problemas](/es/troubleshooting/) cuando falle un inicio, un punto de control o una reanudación.
 
 Consulta [Uso y cuota](/es/usage-and-quota/) para los detalles del tablero y de la planificación.
 
@@ -746,7 +746,7 @@ Consulta [Uso y cuota](/es/usage-and-quota/) para los detalles del tablero y de 
 
 Cuando un turno termina al alcanzar un límite de la suscripción, Mjolnir reanuda la sesión un minuto después de que se restablezca el límite, enviando un prompt fijo que pide al agente que continúe el trabajo que ya habías solicitado. Esto también se aplica a los turnos que el agente inició por su cuenta y a las sesiones que todavía tienen trabajo en segundo plano en ejecución. Si el límite de uso detuvo un objetivo de Codex, Mjolnir reanuda el objetivo en su lugar. Un objetivo que ha agotado su propio presupuesto de tokens nunca se reanuda automáticamente; reanúdalo tú. Una nueva entrada tuya o interrumpir la sesión cancela una recuperación pendiente.
 
-La sesión muestra **Comprobando la cuota** mientras Mjolnir calcula la hora de restablecimiento. La recuperación de cuota depende del clasificador Jev para reconocer una detención por cuota, así que sigue el interruptor **Configuración → Privacidad → Jev (servicio alojado)**: con `[jev] enabled = false` no se ejecuta. Omite las sesiones hijas. Los workers anteriores al protocolo de retransmisión 25 no se recuperan automáticamente hasta que se reemplazan.
+La sesión muestra **Comprobando la cuota** mientras Mjolnir calcula la hora de reinicio. La recuperación de cuota depende del clasificador Jev para reconocer una detención por cuota, así que sigue el interruptor **Configuración → Privacidad → Jev (servicio alojado)**: con `[jev] enabled = false` no se ejecuta. Omite las sesiones hijas. Los workers anteriores al protocolo de relay 25 no se recuperan automáticamente hasta que se reemplazan.
 
 La acción de API `set-container-settings` acepta `resource_allocation`, por ejemplo
 `{"kind":"container","cpus":4,"memory_bytes":8589934592}`, junto con `session_id`

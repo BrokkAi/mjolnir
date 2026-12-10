@@ -133,24 +133,24 @@ Mjolnir trata tus suscripciones como un único grupo y les saca hasta el último
   de todas tus cuentas. El trabajo nuevo usa la demanda reciente para elegir automáticamente el mejor grupo en buen estado según
   la función, en lugar de un round-robin a ciegas, gestiona las respuestas `429` o de sobrecarga y controla estrictamente los excesos
   con créditos de pago.
-- **Movimiento automático sin cambiar de host en las paradas por cuota:** cuando una sesión alcanza un límite de suscripción
+- **Traslado automático sin cambiar de host en las paradas por cuota:** cuando una sesión alcanza un límite de suscripción
   de ventana larga, Mjolnir mueve automáticamente la sesión, sin cambiar de host, a otra cuenta
   que cumpla los requisitos en el mismo harness, conservando intactos el contenedor, el sistema de archivos y la continuidad
   de la conversación nativa. Si no hay ninguna cuenta hermana libre, programa la
-  reanudación automática tras el restablecimiento de la cuota.
-- **Funciones de subagente diferenciadas en lugar de «que la sesión padre lance lo que quiera»:** `delegate_task`
-  de T3 permite que una sesión padre solicite combinaciones arbitrarias de proveedor y modelo,
+  reanudación automática tras el reinicio de la cuota.
+- **Funciones de subagente diferenciadas en lugar de «que la sesión principal lance lo que quiera»:** `delegate_task`
+  de T3 permite que una sesión principal solicite combinaciones arbitrarias de proveedor y modelo,
   lo que resulta derrochador (si el operador no da ninguna orientación) o tedioso
   (si la da). Mjolnir, en cambio, divide
   los subagentes en funciones explícitas **`straightforward`** (modelo rápido y barato para exploraciones
   acotadas, compilaciones, pruebas y ediciones mecánicas) y **`subtle`** (modelo de frontera
   para implementaciones en varios archivos y diseño ambiguo), más un
-  asesor opcional de solo lectura **`oracle`**. La sesión padre hace una elección semántica
+  asesor opcional de solo lectura **`oracle`**. La sesión principal hace una elección semántica
   limpia; Mjolnir envía cada hijo a la suscripción que cumpla los requisitos y tenga más
   cuota, aparca los hijos terminados para liberar memoria, los despierta cuando hace falta mediante buzones
   a mitad de turno y adjunta a su informe datos sobre el estado de los agentes (como pruebas que siguen en ejecución).
   En nuestras pruebas comparativas, [dejar que Opus dirija subagentes más baratos de otros proveedores](https://blog.slopcop.com/a-cheapskates-guide-to-coding-with-expensive-models/)
-  redujo el gasto **un ~60% sin ninguna pérdida de inteligencia** (a costa de aproximadamente 2× de latencia
+  redujo el gasto **un ~60 % sin ninguna pérdida de inteligencia** (a costa de aproximadamente 2× de latencia
   real en las tareas delegadas).
 - **Paridad entre harness:** usar varias suscripciones es un suplicio cuando a cada
   harness le falta una función básica distinta. Mjolnir pule las
@@ -192,9 +192,9 @@ Mjolnir integra directamente en el bucle del agente una **revisión de código B
   de resúmenes de relaciones para el contexto de llamadas y estado entre archivos.
 - **Más rápida, más barata y detecta más errores:** en [nuestra prueba comparativa de 70 diffs](https://blog.slopcop.com/sol-6-2-is-god-tier-at-code-review/), la combinación
   **Sol 6.2/medium + Terra 6.1/xhigh** en Mjolnir obtuvo **222 hallazgos
-  confirmados por $0.28 en 111s** (y el modo rápido `Sol 6.2/low + Terra 6.1/high`
-  obtuvo **165 hallazgos por $0.20 en 55s**) frente a los **117 hallazgos
-  por $1.00 en 147s** de Greptile. Los revisores se ejecutan a la vez y transmiten los hallazgos parciales
+  confirmados por $0,28 en 111s** (y el modo rápido `Sol 6.2/low + Terra 6.1/high`
+  obtuvo **165 hallazgos por $0,20 en 55s**) frente a los **117 hallazgos
+  por $1,00 en 147s** de Greptile. Los revisores se ejecutan a la vez y transmiten los hallazgos parciales
   al agente principal en cuanto termina el revisor más rápido.
 - **Obligatoria antes del push, no un sistema basado en la palabra de honor:** los harness compatibles reciben
   `request_review`, `override_review` y `set_baseline` a través del MCP `mj-review`,
@@ -257,7 +257,7 @@ sin un scraping frágil:
   son clientes directos de `/api/v1` con salida `--json` ([Referencia de la CLI](/es/cli-reference/)).
 - **Servidor de agente ACP saliente (`mj acp`):** apunta cualquier editor compatible con ACP (como
   Zed o IntelliJ) o un orquestador propio a `mj acp`, y cada sesión que
-  abra obtiene gratis los hosts, los contenedores, los puntos de control, la memoria y la barrera de revisión de Mjolnir
+  abra obtiene gratis los hosts, los contenedores, los puntos de control, la memoria y el bloqueo de revisión de Mjolnir
   ([Agente ACP](/es/acp-agent/)).
 
 ---
@@ -270,7 +270,7 @@ sin un scraping frágil:
 | **Estado y sincronización entre hosts** | `statev2.sqlite` aislado por host; la búsqueda solo se reparte entre los hosts en línea; los hilos se quedan en un host | Almacén central del daemon + [memoria de proyecto](/es/workspaces-bundles/) compartida; **Mover** entre hosts con puntos de control; `mj ec2` integrado |
 | **Durabilidad ante reinicios** | Reiniciar el servidor de T3 interrumpe los turnos activos | `mj-worker` en el host mantiene vivos los turnos, las colas, las preguntas y las revisiones durante los reinicios y las actualizaciones del daemon |
 | **Aislamiento y velocidad de compilación** | Árboles de trabajo de Git + sandboxes del proveedor en el host | Contenedores desechables de Podman, Docker y Apple con clones independientes, caché de objetos de Git compartida y caché de compilación `mbx` compartida |
-| **Varias suscripciones** | Proxy externo (`CLIProxyAPI`); las esperas de restablecimiento se quedan en la misma cuenta | Reparto de carga integrado según la cuota, sondeos ante fallos 429, movimiento automático sin cambiar de host, Tablero de uso y paridad de herramientas y memoria entre harness |
+| **Varias suscripciones** | Proxy externo (`CLIProxyAPI`); las esperas de reinicio se quedan en la misma cuenta | Reparto de carga integrado según la cuota, sondeos ante fallos 429, traslado automático sin cambiar de host, Tablero de uso y paridad de herramientas y memoria entre harness |
 | **Subagentes** | `delegate_task` con elección explícita de proveedor y modelo | Funciones semánticas con un reparto de carga sofisticado |
 | **Revisión de código** | Interfaz de PR y diff orientada a personas + guía de revisión | Revisores BYOK en paralelo de distintos proveedores (hasta 3), impuestos por un hook pre-push de Git (`mj-review`) |
 | **Clasificación con mucha concurrencia** | Solo los estados del proveedor | Clasificador de atención GLiDE, [GitHub Watch](/es/github-watch/) automático, Prioridad y tarjetas de decisión no bloqueantes, continuación automática con modo ausente persistente |

@@ -110,7 +110,7 @@ Node más antiguo no afecta al harness.
 ## El espacio de trabajo y los archivos propios de Mjolnir
 
 Las sesiones trabajan bajo `/workspace`. Por separado, Mjolnir escribe su propio binario
-de retransmisión de la sesión y una copia preparada y filtrada por lista de permitidos del perfil del harness
+de relay de la sesión y una copia preparada y filtrada por lista de permitidos del perfil del harness
 (credenciales, configuración, skills y similares) bajo `/var/lib/hel/` dentro del
 contenedor; por ejemplo, `/var/lib/hel/workers/<session-id>` y
 `/var/lib/hel/profiles/<session-id>`.
@@ -178,7 +178,7 @@ La configuración de la plantilla de contenedor expone exactamente siete claves:
 `platform`, `cpus`, `memory`, `environment`, `pull_policy` y
 `workspace_storage`. La política de descarga de imágenes se aplica a los destinos de Podman, Docker y Apple container.
 Los tres participan en las descargas de imágenes en segundo plano y en las
-actualizaciones aptas de etiquetas móviles, incluidos los destinos de Podman y Docker por SSH; el lanzamiento también
+actualizaciones aptas de etiquetas móviles, incluidos los destinos de Podman y Docker por SSH; el inicio también
 evalúa la política configurada. El almacenamiento del espacio de trabajo no predeterminado
 es exclusivo de Podman; los destinos de Docker y Apple lo rechazan.
 No hay ninguna clave de configuración

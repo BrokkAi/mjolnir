@@ -14,7 +14,7 @@ Chaque ligne de session du terminal commence par un symbole d'état fixe. Les sy
 | --- | --- |
 | `◐` | Au travail, y compris les relectures et les commandes en arrière-plan |
 | `!` | En attente de votre saisie ou d'une décision de relecture |
-| `✓` | Inactive avec une activité non lue, ou relecture terminée sans remarque |
+| `✓` | Inactive avec une activité non lue, ou relecture terminée sans constat |
 | `○` | Inactive sans activité non lue, y compris un sous-agent en veille (sa ligne indique « En veille ») |
 | `·` | Activité pas encore disponible |
 | `?` | Déconnectée ou injoignable |
@@ -43,7 +43,7 @@ Une session a besoin de votre attention lorsqu'elle vous attend au lieu de trava
 
 1. `×` **En échec** : la session, son dernier arrêt ou déplacement, ou sa relecture a échoué.
 2. `?` **Injoignable** : le worker ne peut pas être joint, donc rien de ce qui est affiché sur la session n'est à jour.
-3. `!` **Saisie requise** : l'agent a posé une question, ou une relecture a produit des remarques auxquelles répondre.
+3. `!` **Saisie requise** : l'agent a posé une question, ou une relecture a produit des constats auxquels répondre.
 4. `✓` **Non lue** : le tour s'est terminé et personne n'a lu ce qu'il a dit.
 
 Une session au travail, en cours de démarrage, en cours de suspension ou déjà lue n'a besoin d'aucune attention.
@@ -99,13 +99,13 @@ La zone de prompt comprend aussi :
 
 Appuyez sur `Esc` pour annuler le tour actif de l'agent ou la commande shell. Cela n'arrête pas le worker, ne supprime pas les prompts en file d'attente et ne détache pas le client. Un prompt qui attend encore de rejoindre le tour en cours reste en file d'attente et s'exécute ensuite : `Esc` est donc aussi le moyen de cesser d'attendre un long appel d'outil. Utilisez `prefix+shift+c` uniquement pour une opération du cycle de vie comme un lancement, une reprise ou un arrêt.
 
-### Quand un tour devient silencieux
+### Quand un tour passe au repos
 
 Un tour se termine normalement lorsque le harness répond. Si le processus du pont du harness se termine, si sa connexion se ferme ou si le worker redémarre, Mjolnir signale un tour en échec en quelques secondes, avec la raison dans `mj wait` et dans la transcription. Des limites facultatives de blocage et la classification des tours activée par clé peuvent aussi mettre fin au tour suivi par Mjolnir, comme décrit ci-dessous.
 
-Le silence est une autre affaire. Un tour peut ne rien envoyer du tout pendant longtemps tout en étant parfaitement sain, car une compilation de vingt minutes ne produit aucun trafic de protocole. À moins que le classifieur de tours n'identifie avec certitude une demande de saisie de votre part, Mjolnir signale le silence et vous laisse la décision. Dès qu'un tour en cours est resté silencieux pendant une minute, `mj sessions --session <id>` affiche `running, no harness activity for about N minutes`, `mj wait` dit la même chose dans son message d'expiration, et la ligne de la session dans les interfaces du terminal et web affiche une horloge `Quiet` à côté des horloges du tour et de l'étape. Si vous décidez que le tour ne reviendra pas, terminez-le avec `mj interrupt-turn` ou `Esc`.
+Le silence est une autre affaire. Un tour peut ne rien envoyer du tout pendant longtemps tout en étant parfaitement sain, car un build de vingt minutes ne produit aucun trafic de protocole. À moins que le classifieur de tours n'identifie avec certitude une demande de saisie de votre part, Mjolnir signale le silence et vous laisse la décision. Dès qu'un tour en cours est resté au repos pendant une minute, `mj sessions --session <id>` affiche `running, no harness activity for about N minutes`, `mj wait` dit la même chose dans son message d'expiration, et la ligne de la session dans les interfaces du terminal et web affiche une horloge `Quiet` à côté des horloges du tour et de l'étape. Si vous décidez que le tour ne reviendra pas, terminez-le avec `mj interrupt-turn` ou `Esc`.
 
-Il arrive qu'un adaptateur écrive son message final et fasse un commit, puis n'envoie pas la réponse qui clôt le tour. Après un long silence, lorsque plus rien n'est en cours d'exécution et que la dernière réponse ressemble à une remise de travail, le classifieur Jev (voir ci-dessous) peut mettre fin au tour suivi. La connexion au harness reste ouverte : une réponse tardive peut donc encore apparaître dans la transcription. L'option `MJ_TURN_STALL_TIMEOUT_MS` fait échouer un tour avec la raison `harness_inactive` après le silence configuré. Elle est désactivée par défaut, car elle met aussi fin à des tours sains qui sont simplement lents.
+Il arrive qu'un adaptateur écrive son message final et fasse un commit, puis n'envoie pas la réponse qui clôt le tour. Après un long silence, lorsque plus rien n'est en cours d'exécution et que la dernière réponse ressemble à un compte rendu, le classifieur Jev (voir ci-dessous) peut mettre fin au tour suivi. La connexion au harness reste ouverte : une réponse tardive peut donc encore apparaître dans la transcription. L'option `MJ_TURN_STALL_TIMEOUT_MS` fait échouer un tour avec la raison `harness_inactive` après le silence configuré. Elle est désactivée par défaut, car elle met aussi fin à des tours sains qui sont simplement lents.
 
 Mjolnir demande à **Jev**, un classifieur hébergé, de lire quelques éléments difficiles à connaître à partir du seul harness : si l'agent vous attend, s'il est en train de s'arrêter, s'il a de nouveau posé la même question pendant que vous êtes absent, et si un processus en arrière-plan compte encore. Jev est le classifieur GLiDE de Fastino, joint via un proxy exploité par Brokk, et il ne vous demande aucune clé. Il reçoit le texte récent de la conversation : il peut donc être désactivé. Décochez **Paramètres → Confidentialité → Jev (service hébergé)**, ou définissez `enabled = false` sous `[jev]` dans `config.toml`. Consultez [Ce qui quitte cette machine](/fr/security/#ce-qui-quitte-cette-machine-par-défaut).
 
@@ -122,7 +122,7 @@ démarrer un enfant. Lorsque les deux types de tâche sont configurés, `straigh
 travail borné au chemin clair et `subtle` au travail qui demande davantage de discernement ;
 lorsque seul Simple est configuré, l'outil n'a pas d'argument de type de tâche.
 `spawn_worker` renvoie un ID d'enfant et un `report_dir` ; `list_agents` affiche l'état,
-y compris les échecs de démarrage. Un enfant termine sa mission par un rapport de remise ;
+y compris les échecs de démarrage. Un enfant termine sa mission par un compte rendu ;
 les éléments de preuve plus longs ont leur place dans son répertoire de rapport. Utilisez `fetch` pour lister ou copier
 des fichiers et des répertoires depuis la cible d'un enfant, et `close` lorsque l'enfant n'est plus
 nécessaire.
@@ -162,7 +162,7 @@ pour la session de cette ligne et sans déplacer la sélection :
 - **Copier l'ID de session**, la même copie que ci-dessus.
 - **Nouvelle session avec ces paramètres** démarre immédiatement une nouvelle session de premier niveau,
   sans boîte de dialogue, en reprenant le profil, l'environnement d'exécution, l'espace de travail, le projet,
-  les répertoires attachés, les choix de délégation et d'oracle, le réglage de relecture, les refus de GitHub
+  les répertoires attachés, les choix de délégation et d'oracle, le paramètre de relecture, les refus de GitHub
   et de la mémoire du projet, et la taille du conteneur de la session. Elle laisse de côté le
   titre, la conversation, le lien vers le parent et tout arbre de travail géré, pour lequel elle
   en demande un nouveau. Un modèle ou un effort choisi dans la session n'est pas
@@ -264,7 +264,7 @@ et que son parent en a été informé, Mjolnir le met en veille :
   affiche le symbole d'inactivité et indique « En veille ». Le message de rapport que reçoit le parent
   et `list_agents` le montrent comme terminé, avec `"parked": true`.
 - Mjolnir ne met un sous-agent en veille que lorsque rien n'est en file d'attente pour lui. Un sous-agent
-  à qui Mjolnir a rappelé de rendre son rapport est mis en veille à la fin du tour
+  à qui Mjolnir a rappelé de rendre son compte rendu est mis en veille à la fin du tour
   de rappel.
 - Lorsque le parent lui envoie un message avec `send_message`, Mjolnir le redémarre
   sur place, attend que son harness ait chargé sa conversation, puis
@@ -279,7 +279,7 @@ sous-agent compte tant qu'il occupe des processus, qu'il soit inactif ou non ; u
 en échec ne compte pas. Un `spawn`, ou un `send_message` qui démarrerait un
 sous-agent en veille, est refusé au-delà de la limite. Le refus liste les sous-agents
 actifs avec leur état et indique qu'un sous-agent libère sa place lorsqu'il
-rend son rapport ou est fermé.
+rend son compte rendu ou est fermé.
 
 Lorsqu'un sous-agent ne peut pas démarrer parce que son conteneur n'a plus d'emplacements de processus,
 le parent en est clairement informé, avec les valeurs `pids.current` et
@@ -292,22 +292,22 @@ un sous-agent inactif, et `list_agents` le signale ensuite comme `"stopped"`.
 ### Sous-agents et suspension
 
 Une session qui utilise les sous-agents de Mjolnir récupère le travail de chaque enfant sous la forme du
-rapport que l'enfant rend. Suspendre la session ne suspend que la session
+compte rendu que l'enfant rend. Suspendre la session ne suspend que la session
 elle-même :
 
 - Chaque sous-agent actif est arrêté et supprimé, sans copie de récupération qui lui soit
   propre. Sa conversation est d'abord ajoutée à l'index de l'historique, si bien que
   `mj sessions --session <child-id>` la retrouve toujours.
 - Pendant qu'un sous-agent s'arrête, sa ligne et sa conversation indiquent « Arrêt en cours ».
-- Un sous-agent qui a déjà rendu son rapport, ou qui est en veille, est
-  arrêté sans avertissement, puisque son rapport a déjà atteint la session. Un
+- Un sous-agent qui a déjà rendu son compte rendu, ou qui est en veille, est
+  arrêté sans avertissement, puisque son compte rendu a déjà atteint la session. Un
   sous-agent en veille n'est pas démarré au préalable.
-- Lorsqu'un sous-agent n'a pas encore rendu son rapport, Mjolnir le signale : « 2 sous-agents
-  n'ont pas rendu leur rapport ; la suspension les arrête ». Le terminal et la visionneuse
+- Lorsqu'un sous-agent n'a pas encore rendu son compte rendu, Mjolnir le signale : « 2 sous-agents
+  n'ont pas rendu la main ; la suspension les arrête ». Le terminal et la visionneuse
   web demandent d'abord une confirmation lorsqu'ils voient un sous-agent encore au
   travail ; le terminal en nomme jusqu'à trois, puis compte les autres
-  (« Les sous-agents “Alpha”, “Bravo”, “Charlie” et 2 autres n'ont pas rendu
-  leur rapport »). `mj suspend` affiche l'avertissement lorsque la suspension est acceptée, et
+  (« Les sous-agents « Alpha », « Bravo », « Charlie » et 2 de plus n'ont pas rendu
+  leur travail »). `mj suspend` affiche l'avertissement lorsque la suspension est acceptée, et
   l'API le renvoie dans sa réponse.
 - Les sous-agents ne s'arrêtent qu'après la vérification de la copie de récupération de la session : ainsi,
   une suspension qui échoue avant ce point les laisse en cours d'exécution.
@@ -318,7 +318,7 @@ elle-même :
 Lorsque la session reprend, une ligne de sa conversation liste les sous-agents
 que la suspension a arrêtés, et son agent en est informé à son premier prompt : quels
 sous-agents ont été arrêtés, sur quoi chacun travaillait, si chacun avait rendu
-son rapport, et que le travail non rendu a été perdu. L'agent peut les redémarrer
+son compte rendu, et que le travail absent d'un compte rendu a été perdu. L'agent peut les redémarrer
 avec `spawn` s'il a encore besoin de ce travail. L'agent n'est informé qu'une fois ; si la
 session est de nouveau suspendue avant son prochain prompt, il n'est pas informé à nouveau. Si une
 suspension ou un abandon échoue après avoir arrêté des sous-agents et que la session est
@@ -428,7 +428,7 @@ Ce qui voyage, c'est l'état Git de la copie de travail : les commits absents de
 indexées et non indexées des fichiers suivis, et les arbres de travail liés situés dans la
 copie de travail. `$MJ_KEEP_DIR` voyage lorsque la session est déplacée vers une autre machine ;
 la suspension ne l'enregistre pas. Les fichiers non suivis sont perdus à moins d'avoir d'abord été ajoutés avec `git add`.
-Les fichiers ignorés par Git — sortie de compilation, fichiers `.env`, `node_modules` — ne sont jamais
+Les fichiers ignorés par Git — sortie de build, fichiers `.env`, `node_modules` — ne sont jamais
 conservés, et tout ce qui se trouve hors de la copie de travail reste sur place. Les étapes d'installation et les fichiers
 situés ailleurs sur l'hôte ne sont pas migrés. Un déplacement sur place conserve l'environnement :
 ces fichiers restent donc sur le disque.
@@ -438,7 +438,7 @@ ou sur la branche par défaut. Une session ouverte directement sur votre propre 
 la branche sur laquelle se trouvait cette copie de travail, et `git push` dans le conteneur fait un push
 de cette branche. Dans le second cas, votre copie de travail reste sur cette machine et cesse
 de suivre la session : les modifications faites dans le conteneur ne reviennent pas d'elles-mêmes ;
-faites donc un push de la branche ou ramenez la session.
+faites donc un push de la branche ou déplacez la session en sens inverse.
 
 Une copie de travail sans dépôt distant en réseau ne peut pas devenir un espace de travail isolé. Ajoutez-en un
 (`git remote add origin <url>`) ou gardez la session sur une cible bare ; le sélecteur
@@ -570,7 +570,7 @@ Les répertoires non Git ou temporaires modifiés sont omis. Une importation int
 L'Historique des sessions de Mjolnir conserve un index de recherche plein texte des sessions de
 Claude Code, Codex et des autres harness. Il utilise le format d'index interopérable
 de [SessionWiki](https://github.com/jbellis/sessionwiki), un outil distinct.
-L'indexation est toujours active. Le seul réglage est la durée pendant laquelle une session
+L'indexation est toujours active. Le seul paramètre est la durée pendant laquelle une session
 suspendue est conservée avant que la copie propre à Mjolnir ne soit supprimée :
 
 ```toml
@@ -668,7 +668,7 @@ résultats pour passer au résultat précédent ou suivant ; `N` et `n` fonction
 
 Appuyer sur Enter sur une ligne archivée, ou sur **Restaurer** dans la visionneuse, démarre une nouvelle
 session et lui transmet un résumé compacté de l'ancienne conversation comme contexte caché
-du premier prompt — le même compactage que celui qu'utilise Mjolnir lorsqu'une session passe
+du premier prompt — le même compactage que celui qu'utilise Mjolnir lorsqu'une session est déplacée
 d'un harness à l'autre. La nouvelle session conserve le titre de la session archivée. Elle s'ouvre
 dans le dépôt source de l'ancienne copie de travail gérée de la session archivée, sauf si vous
 nommez un autre répertoire de projet. Il s'agit d'une nouvelle session, et non d'une résurrection : il n'y a

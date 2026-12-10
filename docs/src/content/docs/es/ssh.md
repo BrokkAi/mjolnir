@@ -124,7 +124,7 @@ Dos tipos de comandos solo *reutilizan* un master y nunca crean uno: las
 comprobaciones de validación de destinos (incluida la comprobación de conectividad de `mj doctor`) y el
 autocompletado remoto con Tab. Establecen un `ConnectTimeout` corto y un keepalive de un solo
 fallo para fallar rápido en lugar de bloquear la interfaz, y un master
-con esos ajustes cortaría todas las sesiones posteriores tras un bloqueo de
+con esa configuración cortaría todas las sesiones posteriores tras un bloqueo de
 un par de segundos. Llevan `ControlMaster=no` y la ruta de un master,
 así que se unen a él cuando está activo y, si no, abren su propia conexión
 directa. Una comprobación hace el recorrido como cualquier otro comando: `mj doctor` y el autocompletado con Tab
@@ -246,7 +246,7 @@ puede ejecutar, con una llamada SSH por máquina que ejecuta todas las comprobac
 se desconecta, y agrega cada entorno de ejecución que puede ejecutar por primera vez: un entorno de ejecución `bare` con el nombre de
 la máquina cuando el host es Linux o macOS en x86_64 o arm64,
 `<machine>-podman` y `<machine>-docker` para cada motor que supera la misma
-comprobación que ejecuta un lanzamiento, y `<machine>-apple-container` cuando la máquina es
+comprobación que ejecuta un inicio, y `<machine>-apple-container` cuando la máquina es
 macOS 26 o posterior con Apple silicon y una instalación de Apple container que funciona. Esto
 incluye las máquinas que ya tienen entornos de ejecución, así que Docker instalado más tarde en un
 host que ya usas aparece sin ninguna configuración. Configuración › Entornos de ejecución › Detectar entornos de ejecución lo comprueba a petición. Un entorno de ejecución

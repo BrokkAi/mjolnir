@@ -94,7 +94,7 @@ escolhe pela cota restante
 ([Roteamento de modelos](https://ampcode.com/docs/customize/model-routing)). A
 pesquisa na web, a leitura de páginas web e a voz sempre usam créditos do Amp
 ([Seletor de modelos](https://ampcode.com/docs/model-selector)), e os subagentes
-Task são executados com o modelo e o esforço da sessão pai
+Task são executados com o modelo e o esforço da sessão principal
 ([Modelos e subagentes](https://ampcode.com/docs/models-and-subagents)).
 
 O Mjolnir trata todos os seus planos de Claude, Codex, Antigravity, Kimi, Grok, Muse,
@@ -176,7 +176,7 @@ O Mjolnir incorpora a revisão ao loop do agente ([Revisão de código](/pt-br/t
   família de modelos diferente verifique o código do autor.
 - **Resultados medidos:** no [nosso benchmark de 70 diffs](https://blog.slopcop.com/sol-6-2-is-god-tier-at-code-review/),
   Sol 6.2/medium + Terra 6.1/xhigh no Mjolnir encontraram 222 achados confirmados por
-  US$ 0,28 em 111 segundos, contra 117 do Greptile por US$ 1,00 em 147 segundos.
+  $0,28 em 111 segundos, contra 117 do Greptile por $1,00 em 147 segundos.
 - **Imposta antes do push:** os agentes recebem `request_review`, `override_review` e
   `set_baseline` pelo servidor MCP `mj-review`, e o hook pre-push do Git do Mjolnir
   recusa commits não revisados, com isenções automáticas para alterações simples de

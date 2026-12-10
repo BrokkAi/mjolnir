@@ -14,6 +14,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // SurfaceControl is one clickable control of the dashboard's shared
@@ -81,7 +82,7 @@ func (SurfaceControlCapacityDisks) isSurfaceControl()        {}
 // label.
 type sessionAction struct {
 	id    CommandId
-	label string
+	label l10n.Text
 }
 
 var sessionActions = [2]sessionAction{
@@ -307,9 +308,9 @@ func registerMinimizedTitleMenu(dashboard *DashboardState, pane SupportPane, are
 	var name string
 	switch pane {
 	case SupportPaneTargets:
-		name = "Targets"
+		name = l10n.T("Targets")
 	case SupportPaneQuota:
-		name = "Profiles"
+		name = l10n.T("Profiles")
 	default:
 		return false
 	}
@@ -361,19 +362,20 @@ func renderSessionButtons(frame *chat.Frame, area uv.Rectangle, dashboard *Dashb
 	}
 	count := dashboard.sessionsOtherWorkspaceMatches()
 	commands := sessionActionsOf(dashboard)
-	regularWidth := len(fmt.Sprintf(" %d more ", count))
+	more := l10n.F("%d more", count)
+	regularWidth := chat.RawLine(more).Width() + 2
 	for _, command := range commands {
-		regularWidth += len(command.label) + 3
+		regularWidth += chat.RawLine(command.label.T()).Width() + 3
 	}
 	if !dashboard.SessionsMinimized() {
-		regularWidth += len(filterLabel) + filterFieldMin + 2
+		regularWidth += filterLabelWidth() + filterFieldMin + 2
 	}
 	compact := count > 0 && area.Dx() < regularWidth
 	padding := " "
 	if compact {
 		padding = ""
 	}
-	moreLabel := fmt.Sprintf("%s%d more%s", padding, count, padding)
+	moreLabel := padding + more + padding
 	moreWidth := chat.RawLine(moreLabel).Width()
 	var moreArea *uv.Rectangle
 	if count > 0 && area.Dx() >= moreWidth {
@@ -386,9 +388,9 @@ func renderSessionButtons(frame *chat.Frame, area uv.Rectangle, dashboard *Dashb
 	}
 	x := area.Min.X
 	for _, command := range commands {
-		label := command.label
+		label := command.label.T()
 		if compact && command.id == CommandIdNewSessionWizard {
-			label = "New"
+			label = l10n.T("New")
 		}
 		label = padding + label + padding
 		width := chat.RawLine(label).Width()
@@ -432,7 +434,12 @@ func renderSessionButtons(frame *chat.Frame, area uv.Rectangle, dashboard *Dashb
 }
 
 // filterLabel is the label before the Sessions filter's text field.
-const filterLabel = "Filter: "
+const filterLabel l10n.Text = "Filter: "
+
+// filterLabelWidth is the cells the translated filter label takes.
+func filterLabelWidth() int {
+	return chat.RawLine(filterLabel.T()).Width()
+}
 
 // filterFieldMin is the least room the text field is worth drawing in;
 // narrower rows leave the input out rather than show a field nobody can
@@ -454,7 +461,7 @@ func filterInputArea(dashboard *DashboardState, row uv.Rectangle, start int) (uv
 	}
 	left := start + 1
 	width := max(row.Max.X-left, 0)
-	label := len(filterLabel)
+	label := filterLabelWidth()
 	if width < label+filterFieldMin {
 		return uv.Rectangle{}, false
 	}
@@ -473,7 +480,7 @@ func renderSessionsFilterInput(frame *chat.Frame, row uv.Rectangle, start int, d
 	form := &dashboard.surfaceForm
 	filter := *dashboard.sessionsFilter.Get()
 	editing := filter != nil && filter.Editing
-	room := max(area.Dx()-len(filterLabel), 0)
+	room := max(area.Dx()-filterLabelWidth(), 0)
 	form.Register(SurfaceControlSessionsFilterInput{}, chat.ControlKindButton{}, area, true)
 	// The label stays put; the field scrolls to keep the cursor in view and
 	// pads with underscores so the box shows its extent. Outside editing the
@@ -496,7 +503,7 @@ func renderSessionsFilterInput(frame *chat.Frame, row uv.Rectangle, start int, d
 	}
 	used := chat.RawLine(before + caret + after).Width()
 	spans := []chat.Span{
-		chat.StyledSpan(filterLabel, chat.Muted()),
+		chat.StyledSpan(filterLabel.T(), chat.Muted()),
 		chat.StyledSpan(before, chat.Actionable()),
 	}
 	if editing {

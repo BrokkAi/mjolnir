@@ -83,7 +83,7 @@ Puis, depuis l'intérieur du dépôt :
 
 mj construit sur l'hôte d'une cible conteneur (par défaut la cible de la session ou celle que vous avez
 mémorisée) avec le moteur de conteneurs de cet hôte. La base est l'image configurée de la
-cible, épinglée par condensé, plus mise et la recette. Le
+cible, épinglée par digest, plus mise et la recette. Le
 tag est un hachage de toute l'entrée de construction : la même recette sur la même base
 et la même plateforme donne donc toujours le même tag ; si ce tag se trouve déjà dans le
 registre, mj le télécharge au lieu de construire. L'image est poussée vers le registre et enregistrée
@@ -127,7 +127,7 @@ avec la fraîcheur `unknown (no builder for <platform>)`.
 ## Cache de compilation partagé sur Nitro
 
 Chaque bac à sable Nitro conserve son cache de compilation mbx dans sa VM. Utilisez un dépôt distant S3
-pour réutiliser les résultats de compilation Rust et C/C++ publiés par la CI :
+pour réutiliser les résultats de build Rust et C/C++ publiés par la CI :
 
 ```sh
 mj ec2 create c8id.4xlarge --zone us-east-1a --runtime nitro --cpus 4 --memory-gib 8 \
@@ -167,12 +167,12 @@ de son bundle. Son dépôt principal fournit l'espace de noms par défaut, ou c'
 premier dépôt doté d'un espace de noms qui le fournit lorsque le dépôt principal n'en a pas.
 
 Seule une CI de confiance doit avoir un accès en écriture. Quiconque peut écrire peut écraser des résultats de
-compilation qu'une autre session utilisera. Limitez les autorisations S3 du rôle de la CI
+build qu'une autre session utilisera. Limitez les autorisations S3 du rôle de la CI
 à son propre espace de noms de cache. L'hôte lit S3 avec son rôle d'instance et
 sert l'invité via un proxy en lecture seule. mbx avertit au sujet du HTTP simple non authentifié
 sur la liaison entre l'invité et l'hôte, car le HTTP simple ne protège pas le
 trafic contre la lecture ou la modification en transit. Utilisez la liaison Nitro
-privée pour ce point de terminaison.
+privée pour cet endpoint.
 
 Le workflow suivant suppose que votre configuration de CI a installé le `mbx`
 épinglé et la chaîne d'outils du projet. Remplacez `main` par votre branche par défaut

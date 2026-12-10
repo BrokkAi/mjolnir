@@ -8,12 +8,12 @@ Este é o contrato operacional para os hosts que executam destinos Docker do Mjo
 O Mjolnir controla a CLI do Docker e exige que ela alcance um daemon Docker Linux.
 Para o Docker nesta máquina, os diretórios de origem anexados precisam estar visíveis
 dentro do sistema de arquivos do daemon Docker. No Linux com um daemon nativo, os
-anexos copy-on-write usam OverlayFS, e o armazenamento gravável fica em volumes
+anexos de cópia na gravação usam OverlayFS, e o armazenamento gravável fica em volumes
 gerenciados pelo Docker. No macOS, todo daemon Docker (Docker Desktop, Colima,
 OrbStack) é executado em uma VM Linux que acessa os diretórios do host por meio de um
 compartilhamento de arquivos, como o Docker Desktop também faz no Linux. Um
 compartilhamento de arquivos não pode servir de base para um overlay, portanto,
-nesses daemons, os anexos copy-on-write são montados como somente leitura, e o
+nesses daemons, os anexos de cópia na gravação são montados como somente leitura, e o
 Mjolnir informa cada um deles quando a sessão inicia. O diretório ainda precisa estar compartilhado com a VM. Para o Docker em uma máquina SSH, as origens anexadas
 ficam no host SSH configurado. O controlador usa a CLI do Docker e não instala o
 Docker localmente para um destino SSH.
@@ -52,7 +52,7 @@ docker info --format '{{json .}}'
 ```
 
 O comando precisa ser bem-sucedido e informar `linux` como o sistema operacional do
-servidor. Quando o Docker rootless informa que não consegue impor um limite de CPU ou
+servidor. Quando o Docker sem root informa que não consegue impor um limite de CPU ou
 de memória solicitado, o Mjolnir descarta esse limite e mostra como configurar a
 delegação de cgroups. Para cada sessão, o Mjolnir inicia um contêiner desanexado e
 rotulado, usa `docker exec` e `docker cp` para o worker e os arquivos dele, e remove
@@ -91,8 +91,8 @@ armazenamento e a intenção durável de recuperação.
 
 A operação é compatível com contêineres Podman/Docker próprios, locais e via SSH,
 cujo espaço de trabalho fica em um volume gravável ou em uma montagem bind. Um espaço
-de trabalho armazenado apenas na camada do contêiner, montagens copy-on-write
-transitórias, contêineres filhos emprestados e configurações de mecanismo não
+de trabalho armazenado apenas na camada do contêiner, montagens de cópia na
+gravação transitórias, contêineres filhos emprestados e configurações de mecanismo não
 compatíveis produzem uma recusa de preservação antes que o worker seja parado. Em
 particular, uma sessão Docker padrão, com o espaço de trabalho na camada do
 contêiner, não pode usar esse caminho de upgrade. Os Apple containers não são

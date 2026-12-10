@@ -25,7 +25,7 @@ place d'un harness de code ; il est documenté dans [Agent ACP](/fr/acp-agent/).
 | --- | --- |
 | `mj` | Ouvrir le tableau de bord du terminal ou s'y rattacher. |
 | `mj --workspace <name>` | Ouvrir un espace de travail particulier. |
-| `mj app` | Ouvrir l'[application de bureau](/fr/desktop/). Lorsqu'elle n'est pas installée, télécharger son installateur pour cette version, le vérifier par rapport à la somme de contrôle de la version, puis l'ouvrir. |
+| `mj app` | Ouvrir l'[application de bureau](/fr/desktop/). Lorsqu'elle n'est pas installée, télécharger son programme d'installation pour cette version, le vérifier par rapport à la somme de contrôle de la version, puis l'ouvrir. |
 | `mj workspaces` | Ouvrir le gestionnaire d'espaces de travail dans le tableau de bord. |
 | `mj workspaces list [--json]` | Lister les espaces de travail sans terminal. |
 | `mj workspaces create <name> [--json]` | Créer un espace de travail, ou sélectionner celui qui porte déjà ce nom. |
@@ -281,9 +281,9 @@ session à partir de cette branche. La même règle s'applique à
 `mj resume --target`.
 
 Lorsque le déplacement reconstruit l'environnement sur une autre cible, il
-transfère cet instantané Git relatif à l'origine et `$MJ_KEEP_DIR` directement
+transfère ce snapshot Git relatif à l'origine et `$MJ_KEEP_DIR` directement
 de la source à la destination (en transitant par le démon seulement lorsque les
-deux machines ne peuvent pas se joindre, sans écrire l'instantané sur le disque
+deux machines ne peuvent pas se joindre, sans écrire le snapshot sur le disque
 du démon). Les fichiers non suivis et les fichiers ignorés par Git ne sont pas
 copiés. Ces options contrôlent les déplacements entre cibles :
 
@@ -780,7 +780,7 @@ d'abord fait l'objet d'un `git add`. Les fichiers ignorés par Git ne sont
 jamais conservés. `$MJ_KEEP_DIR` n'est pas enregistré. Une copie de travail
 sans isolation reste sur le disque lorsque son worker est supprimé. Passez
 `--dry-run` pour examiner les fichiers non suivis, les opérations Git en cours
-et la taille estimée de l'instantané sans suspendre ; passez
+et la taille estimée du snapshot sans suspendre ; passez
 `--discard-untracked` ou `--abort-operation` pour consentir explicitement à ces
 pertes sur une copie de travail gérée ; passez `--without-checkpoint` (en
 ajoutant `--yes` lorsqu'aucun point de contrôle antérieur n'existe) pour
@@ -789,7 +789,7 @@ de contrôle. `mj suspend` signale l'acceptation ; enchaînez avec
 `mj wait --session <id>` pour observer la fin de l'opération ou un échec
 signalé. Les sous-agents Mjolnir actifs d'une session sont arrêtés sans copie
 de récupération propre, et seule la session est suspendue. Lorsque certains
-d'entre eux n'ont pas rendu leur rapport, `mj suspend` affiche un
+d'entre eux n'ont pas rendu leur compte rendu, `mj suspend` affiche un
 avertissement sur la sortie d'erreur standard, comme
 `warning: 2 sub-agents have not handed back; suspending stops them`. Avec
 `--json`, la réponse transporte `stopped_subagents`,
@@ -911,9 +911,9 @@ de préfixe terminé décrit ci-dessus.
 `mj login`, `mj go` et les
 commandes `mj daemon` n'acceptent pas `--json`. Les commandes de cette section
 sont des clients de l'[API HTTP](/fr/api-reference/), qui documente les routes,
-les résultats d'attente, les préconditions d'export et le jeton bearer que
+les résultats d'attente, les préconditions d'export et le bearer token que
 lisent ces commandes. `mj api-info` affiche l'URL de base ; `mj api-token`
-affiche le jeton bearer.
+affiche le bearer token.
 
 `mj new --workspace-id` sélectionne un espace de travail existant par son ID ; `--workspace` le sélectionne par son nom. `--project-directory` choisit le chemin du projet, `--title`, `--model` et `--effort` définissent les choix initiaux de la session, et `--prompt-file` lit le prompt initial depuis un fichier. `--json` affiche le résultat en JSON. `--no-github-credentials` refuse les identifiants à la session et à ses enfants. `--orchestrators` active les orchestrateurs pour les sous-agents Mjolnir des sessions nouvelles ou déplacées.
 

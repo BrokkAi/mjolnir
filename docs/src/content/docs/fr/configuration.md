@@ -362,7 +362,7 @@ résolu.
 Un `bind` hors bouclage est rejeté sauf si les deux chemins TLS explicites sont
 présents. Lorsque la détection de Tailscale réussit, Mjolnir peut annoncer un
 écouteur sécurisé hors bouclage sans modifier le repli configuré sur
-l'interface de bouclage. Le TLS explicite l'emporte. Consultez
+l'adresse de bouclage. Le TLS explicite l'emporte. Consultez
 [Visionneuse web](/fr/web-viewer/) pour l'accès et la connexion.
 
 ## Gardien `[guardian]`
@@ -397,12 +397,12 @@ effort = "medium"
 
 | Champ | Type TOML | Obligatoire | Par défaut | Validation et comportement |
 | --- | --- | --- | --- | --- |
-| `brief_writer` | table | non | non défini | Rédacteur facultatif du résumé de relation : `enabled` (booléen, `false` par défaut), `model` (chaîne, obligatoire lorsqu'il est activé) et `effort` (chaîne facultative). |
+| `brief_writer` | table | non | non défini | Rédacteur facultatif de note de relations : `enabled` (booléen, `false` par défaut), `model` (chaîne, obligatoire lorsqu'il est activé) et `effort` (chaîne facultative). |
 | `reviewers` | tableau de tables | non | vide | Jusqu'à trois choix, chacun avec un `model` non vide et un `effort` facultatif. Chaque choix est servi par un profil activé qui propose ce modèle et cet effort. |
 
 Une liste de relecteurs vide signifie qu'aucun relecteur n'est configuré. Appuyez sur **Configurer automatiquement** dans Paramètres → Relecture de code pour choisir des relecteurs parmi les modèles annoncés par les profils activés. La première combinaison disponible l'emporte : Terra en effort élevé plus Sol en effort moyen ; deux relecteurs Sonnet en effort élevé ; deux relecteurs DeepSeek Pro en effort élevé ; deux relecteurs Grok en effort élevé ; ou deux relecteurs Kimi en effort élevé. Les autres fournisseurs, dont Gemini, GLM et Muse, utilisent deux exemplaires de leur meilleur modèle complet annoncé en effort élevé. Lorsque Terra et Sol sont disponibles, les modèles Anthropic ne sont pas ajoutés. Au sein d'une famille, les modèles complets sont préférés aux variantes réduites comme Flash ou Mini, puis les offres par abonnement l'emportent sur les offres facturées à l'usage, puis les modèles proposés par davantage de profils activés, puis la version annoncée la plus récente. Si aucune correspondance n'existe, choisissez les relecteurs dans **Paramètres → Relecture de code**. Les relecteurs s'exécutent comme des sessions enfants masquées avec des conversations indépendantes. Consultez [Relecture de code](/fr/turn-review/).
 
-La relecture avant push est disponible pour les sessions principales Claude Code, Codex, DSH, Antigravity et Kimi. Elles reçoivent `request_review` et une barrière avant push ; les autres harness s'exécutent sans relecture et reçoivent un avis dans la transcription.
+La relecture avant push est disponible pour les sessions principales Claude Code, Codex, DSH, Antigravity et Kimi. Elles reçoivent `request_review` et un verrou de push ; les autres harness s'exécutent sans relecture et reçoivent un avis dans la transcription.
 
 Les anciens paramètres `enabled`, `count`, `profile`, `model`, `effort` et `tier` restent lisibles. L'enregistrement écrit la nouvelle liste de relecteurs. Un ancien modèle explicite devient jusqu'à trois choix de relecteurs. Au démarrage du démon, une ancienne sélection Auto est mise à niveau une seule fois après la découverte des capacités et enregistrée sous forme de lignes de relecteurs choisis, ou sous forme de liste vide lorsqu'aucun modèle ne convient.
 
@@ -483,7 +483,7 @@ liste exactement ce que chaque requête envoie et où.
 Avec `enabled = false` :
 
 - Les workers ne classent pas les tours. Un tour se termine lorsque le harness
-  le termine. Un tour qui devient silencieux pendant que l'agent attend une
+  le termine. Un tour qui passe au repos pendant que l'agent attend une
   réponse reste **Au travail** jusqu'à ce que le harness signale la fin du tour,
   et, après une réponse, l'état de la session suit les propres rapports de
   tâches d'arrière-plan du harness.
@@ -506,7 +506,7 @@ L'ancienne clé `[mailbox] enabled` se charge toujours silencieusement ;
 l'enregistrement écrit `[github.watch] enabled`.
 
 `interval_seconds` contrôle l'intervalle d'interrogation, et `api_base` choisit
-le point de terminaison de l'API GitHub.
+l'endpoint de l'API GitHub.
 
 `mj new --no-github-events` empêche la surveillance GitHub d'enregistrer la
 session comme destinataire des remises. Les sous-agents héritent de l'option.
@@ -571,7 +571,7 @@ Mjolnir intègre.
 Une session Claude, Codex, DSH ou OpenCode peut utiliser l'outil `spawn_worker` de Mjolnir. Créer et Déplacer proposent
 Natifs ou Mjolnir. Natifs utilise la délégation propre au harness. OpenCode reçoit les outils
 sous les noms `mj-agents_spawn` et ainsi de suite, apprend la fin des enfants à la fin de son tour (il n'a
-pas de pilotage en cours de tour), et perd son propre outil `subagent` sauf si le choix est Natifs. L'environnement
+pas de réorientation en cours de tour), et perd son propre outil `subagent` sauf si le choix est Natifs. L'environnement
 d'exécution de DSH a ses propres sous-agents : Mjolnir retire leurs plugins sauf si le
 choix est Natifs, si bien qu'une session Mjolnir ou Aucun n'a pas de second arbre de délégation. Mjolnir a besoin d'un
 choix simple (straightforward), configuré dans Paramètres → Sous-agents ou config.toml, ou d'une
@@ -688,15 +688,15 @@ passent en dernier.
 En cas d'égalité, le propre profil du parent l'emporte. `mj doctor` indique, pour chaque profil, d'où provient son quota
 et que les sous-agents peuvent l'utiliser.
 
-Un sous-agent termine sa tâche en remettant son rapport à la session qui l'a
+Un sous-agent termine sa tâche en rendant son compte rendu à la session qui l'a
 démarré. Suspendre cette session arrête ses sous-agents et les supprime, sans
 copie de récupération qui leur soit propre ; seule la session parente est
-enregistrée. Mjolnir avertit lorsqu'un sous-agent n'a pas encore remis son
-rapport, car le travail dont il n'a pas rendu compte est perdu. La conversation
+enregistrée. Mjolnir avertit lorsqu'un sous-agent n'a pas encore rendu son
+compte rendu, car le travail qu'il n'y a pas consigné est perdu. La conversation
 de chaque sous-agent arrêté reste consultable par recherche dans l'historique
 des sessions (`mj sessions --session <id>`). Lorsque le parent
 reprend, son agent est informé des sous-agents qui ont été arrêtés et de ceux
-qui avaient remis leur rapport, afin de pouvoir les relancer s'il a encore
+qui avaient rendu leur compte rendu, afin de pouvoir les relancer s'il a encore
 besoin de leur travail. Consultez
 [Sessions](/fr/sessions/#sous-agents-et-suspension).
 
@@ -1111,7 +1111,7 @@ Pour les projets Autoconf, exécutez `mbx exec ./configure` afin que la
 configuration enregistre les lanceurs de compilateur mis en cache avant
 d'exécuter `make`.
 Chaque session copie l'exécutable de l'hôte sous le nom `mbx` dans son propre
-répertoire de worker, et le conteneur prend un instantané de la configuration
+répertoire de worker, et le conteneur prend un snapshot de la configuration
 mbx de l'hôte dans son propre répertoire de contrôle ; le montage du cache
 partagé ne contient ni l'un ni l'autre. Mjolnir vérifie la copie dans le conteneur avant d'ajouter ses
 lanceurs marqués Cargo et `mbx`. Les deux sont actualisés lorsque le worker de
@@ -1156,12 +1156,12 @@ jamais la validation du cache de Nx.
 
 Ces caches réutilisent des sorties terminées. Chaque outil gère sa propre
 rétention et son propre verrouillage ; les paramètres de taille et
-d'ordonnanceur de mbx ne limitent pas les caches natifs. Les caches de tâches
+de planificateur de mbx ne limitent pas les caches natifs. Les caches de tâches
 exigent des entrées et sorties correctement déclarées dans le dépôt. Les
 magasins de cache persistent lorsqu'une session est détruite. Les caches privés
 de dépendances Gradle ne sont pas partagés entre conteneurs.
 
-La table facultative `scheduler` contrôle l'ordonnanceur de compilateur partagé de mbx :
+La table facultative `scheduler` contrôle le planificateur de compilateur partagé de mbx :
 
 ```toml
 [machines.builder.build_cache.scheduler]
@@ -1171,13 +1171,13 @@ memory = "24GiB"
 
 | Champ | Type TOML | Obligatoire | Par défaut | Validation et comportement |
 | --- | --- | --- | --- | --- |
-| `scheduler.cpus` | entier | non | non défini (mbx utilise les CPU logiques qui lui sont visibles) | Doit être un entier positif. Définit le pool d'autorisations de compilation à l'échelle de la machine, partagé par toutes les compilations. |
+| `scheduler.cpus` | entier | non | non défini (mbx utilise les CPU logiques qui lui sont visibles) | Doit être un entier positif. Définit le pool d'autorisations de compilation à l'échelle de la machine, partagé par tous les builds. |
 | `scheduler.memory` | chaîne | non | non défini (mbx utilise 85 % de la mémoire détectée, dans la limite d'une contrainte cgroup Linux) | Une taille mbx comme `24GiB`, `24GB` ou `1.5GiB`, ou `none` pour désactiver la pondération par la mémoire. Il s'agit d'un budget d'admission partagé pour les compilations, et non d'un plafond de mémoire strict. |
 
-mbx partage ce pool entre les compilations indépendantes de la machine. Le
+mbx partage ce pool entre les builds indépendants de la machine. Le
 travail du compilateur utilise des autorisations selon sa demande de mémoire
 estimée, de sorte qu'une compilation peut utiliser plus d'une autorisation.
-Configurez les valeurs de l'ordonnanceur dans la configuration mbx de l'hôte ;
+Configurez les valeurs du planificateur dans la configuration mbx de l'hôte ;
 Mjolnir n'installe pas de mbx privé et ne crée pas de configuration de cache de
 repli.
 
@@ -1333,7 +1333,7 @@ Comportement des politiques de téléchargement :
 
 - `auto` démarre à partir d'une image existante et ne la télécharge qu'en cas
   d'absence. Le démon actualise en arrière-plan les tags mobiles éligibles pour Podman, Docker et Apple container.
-  Les tags versionnés, les références par condensé et les images locales restent
+  Les tags versionnés, les références par digest et les images locales restent
   épinglés ou en cache.
   Apple container résout `auto` pendant le provisionnement.
 - `always` et `newer` demandent une actualisation au lancement ; Docker traite
@@ -1378,7 +1378,7 @@ EXAMPLE = "value"
 
 Tous les champs communs des conteneurs sont acceptés, et `workspace_storage`
 prend en charge les trois variantes Podman. Une cible Podman locale exécute
-Podman rootless sous Linux, y compris WSL2. Sous macOS, utilisez Docker ou Apple
+Podman sans root sous Linux, y compris WSL2. Sous macOS, utilisez Docker ou Apple
 container. Sur une machine SSH Linux, le conteneur et tout volume d'espace de
 travail se trouvent sur cet hôte, de sorte que les sources des répertoires
 supplémentaires sont des chemins sur cet hôte plutôt que sur le contrôleur. Elle
@@ -1548,7 +1548,7 @@ exécutez `mj daemon restart`.
 La recherche du worker vérifie `MJ_WORKER_BINARY`, `MJ_WORKER_DIR`, les workers
 empaquetés ou voisins, le compagnon natif `mj-worker` pour un environnement
 d'exécution bare sur cette machine, et enfin le repli vérifié par URL.
-L'installateur des versions publiées fournit déjà les deux architectures de
+Le programme d'installation des versions publiées fournit déjà les deux architectures de
 worker Linux portables prises en charge.
 
 Les variables de répertoire personnel des harness influencent la découverte
@@ -1565,7 +1565,7 @@ Les profils existants conservent leurs répertoires personnels configurés :
 | OpenCode | `XDG_CONFIG_HOME` (parent du répertoire personnel) | `~/.config/opencode` |
 | DSH | `DSH_ACP_DATA_DIR` | `~/.dsh` |
 
-L'installateur des versions publiées accepte séparément `MJOLNIR_INSTALL_DIR`
+Le programme d'installation des versions publiées accepte séparément `MJOLNIR_INSTALL_DIR`
 (préféré à `INSTALL_DIR`), `MJOLNIR_GITHUB_OWNER`, `MJOLNIR_VERSION`,
 `GITHUB_TOKEN` et `PROFILE`. Consultez [Installer Mjolnir](/fr/install/).
 

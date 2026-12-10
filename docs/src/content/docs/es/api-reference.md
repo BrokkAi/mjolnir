@@ -272,7 +272,7 @@ puede indicar un fallo. Usa `mj wait` o el resultado normalizado del evento
 construye a partir de la proyección del tablero, que no lleva la identidad del
 turno.
 
-### Listar las opciones de lanzamiento
+### Listar las opciones de inicio
 
 ```text
 GET /api/v1/options
@@ -371,16 +371,16 @@ POST /api/v1/sessions
 ```
 
 Cuando se omiten, `profile_id` y `target_id` siguen el valor predeterminado
-guardado de [`GET /api/v1/options`](#listar-las-opciones-de-lanzamiento) o la
+guardado de [`GET /api/v1/options`](#listar-las-opciones-de-inicio) o la
 única opción admisible. Un destino bare necesita `project_directory` en su
 propio host. Un destino aislado necesita un `bundle_id` o un
 `project_directory` en el host controlador. Con solo un directorio, un
-lanzamiento aislado encuentra o crea un bundle a partir de la URL de fetch de
+inicio aislado encuentra o crea un bundle a partir de la URL de fetch de
 `origin` o del único remoto de la copia de trabajo.
 
 Las sesiones iniciadas a través de esta ruta no cambian el valor predeterminado
 guardado, la opción de subagente recordada ni lo que preselecciona a
-continuación un formulario de nueva sesión. Solo los lanzamientos interactivos
+continuación un formulario de nueva sesión. Solo los inicios interactivos
 (el tablero, `mj go`, `mj simple` y el formulario web o del teléfono) recuerdan
 las opciones. `mj acp`, los subagentes y las restauraciones de archivos no lo
 hacen.
@@ -488,16 +488,16 @@ Requisitos:
 - El bundle debe tener un solo repositorio. Los demás empezarían con todo su
   historial.
 
-Reanudar y Mover mantienen el límite. Cuando restauran el espacio de trabajo a
+La reanudación y el traslado mantienen el límite. Cuando restauran el espacio de trabajo a
 partir de un punto de control, lo reconstruyen a partir del mismo historial más
 los propios commits, ramas, stashes y cambios en archivos con seguimiento de la
 sesión. Los archivos sin seguimiento no se conservan, incluida la parte sin
 seguimiento de un stash `git stash -u`, así que prepara o copia antes los
-archivos nuevos. Un movimiento que conserva el espacio de trabajo existente
+archivos nuevos. Un traslado que conserva el espacio de trabajo existente
 conserva todo lo que contiene. Antes de que el agente vuelva a empezar, Mjolnir
 elimina todos los remotos de Git del espacio de trabajo, incluido uno que haya
 agregado el agente. Luego comprueba que no queden ramas de seguimiento remoto ni
-etiquetas, y la reanudación o el movimiento fallan si encuentra alguna, incluida
+etiquetas, y la reanudación o el traslado fallan si encuentra alguna, incluida
 una etiqueta que haya creado el agente. Otros límites:
 
 - En un destino bare local, la sesión conserva su propio espacio de trabajo.
@@ -530,7 +530,7 @@ el valor predeterminado. Si no está configurada o no está disponible, la sesi�
 usa `native` donde se admite y `none` en Antigravity. La respuesta incluye un
 `notice` que describe la alternativa aplicada. Un perfil de Antigravity con nombre rechaza una opción `native` explícita. Una política de Mjolnir explícita, incluida una con `"orchestrators": true`, requiere que la
 delegación de Mjolnir esté disponible. La delegación de Mjolnir admite sesiones
-padre de Claude, Codex, DSH, OpenCode y Antigravity, y requiere una opción
+principales de Claude, Codex, DSH, OpenCode y Antigravity, y requiere una opción
 sencilla, ya sea global o un reemplazo por sesión. Una opción sutil es opcional.
 
 ```json
@@ -544,7 +544,7 @@ predeterminado del harness; `adaptive` no es válido. El modelo y el esfuerzo
 seleccionados deben estar disponibles en los perfiles activados.
 Cuando la delegación de Mjolnir es necesaria y no está disponible, la respuesta
 es `422` con el código `subagent_choice_unavailable`.
-Mover puede cambiar explícitamente la política; omitirla la conserva. Las
+El traslado puede cambiar explícitamente la política; omitirla la conserva. Las
 políticas `none` heredadas y las sesiones hijas siguen siendo legibles. Los
 valores predeterminados por perfil se ignoran.
 
@@ -609,12 +609,12 @@ de RAM no disponible o incompleto: sus VM no devuelven a macOS la memoria
 liberada. Crear, reanudar y mover comparten esta política.
 Una advertencia de creación se devuelve en el campo opcional `notice`. `remember_container_size` (booleano, `false` de forma predeterminada) guarda el
 tamaño seleccionado como predeterminado para ese host físico sin cambiar los
-valores predeterminados guardados de perfil, destino, lanzamiento reciente ni
+valores predeterminados guardados de perfil, destino, inicio reciente ni
 subagente.
 
 Los valores de política heredados `all_models` y `single_model` se leen como
 `mjolnir`; los selectores de modelo y de esfuerzo heredados se ignoran. Esto
-también se aplica a las políticas registradas al reanudar y en un movimiento sin
+también se aplica a las políticas registradas al reanudar y en un traslado sin
 reemplazo de política.
 
 La creación de una sesión sigue devolviendo su ID antes de que termine la
@@ -1062,8 +1062,8 @@ vuelve una vez que la sesión está activa; una reanudación que falla responde
 Es la misma operación que ejecuta el asistente Reanudar del terminal, con la
 misma comprobación previa del repositorio y el mismo traspaso entre harness. Una
 sesión en ejecución se rechaza con `409`: suspéndela primero, o usa un
-movimiento para cambiar dónde se ejecuta una sesión activa. Una sesión sin
-ningún punto de control que restaurar, como una cuyo lanzamiento falló antes de
+traslado para cambiar dónde se ejecuta una sesión activa. Una sesión sin
+ningún punto de control que restaurar, como una cuyo inicio falló antes de
 su primer punto de control, también se rechaza con `409`; elimínala con
 `mj destroy`. El modelo y el esfuerzo no forman parte de esta solicitud:
 aplícalos con `PATCH /sessions/{id}/config` una vez que vuelva la espera.
@@ -1077,7 +1077,7 @@ POST /api/v1/sessions/{session_id}/export
 ```
 
 `diff` responde `text/x-diff` con un diffstat de los cambios con seguimiento
-respecto a la base de lanzamiento de la sesión y una lista aparte de los
+respecto a la base de inicio de la sesión y una lista aparte de los
 archivos sin seguimiento. Agrega uno o varios parámetros de consulta `path` para
 recibir un parche unificado de esas rutas con seguimiento, incluidos los cambios
 con commit, preparados y sin preparar. Por ejemplo,
@@ -1086,7 +1086,7 @@ Las rutas son literales y relativas a la raíz de la copia de trabajo. Las rutas
 sin seguimiento se rechazan con `409`. Usa `mj fetch` para leerlas.
 
 Agrega `base=<revision>` para elegir un commit de comparación explícito sin
-cambiar la base de lanzamiento registrada. Se aceptan revisiones de Git como
+cambiar la base de inicio registrada. Se aceptan revisiones de Git como
 `HEAD~2`. Las revisiones desconocidas devuelven `409`. Agrega `json=true` para
 recibir `application/json` con `diff`, `base`, `head` y
 `head_descends_from_base`. Un resumen también incluye `tracked_files` con las
@@ -1630,7 +1630,7 @@ pendiente antes de construir la respuesta. Estas solicitudes explícitas emiten
 `input_required`, y su resolución emite `input_resolved` en el flujo de eventos.
 Una pregunta del asistente escrita solo en el texto del chat no es una
 elicitación ACP. Cuando Jev identifica con confianza una pregunta así durante un
-turno tranquilo, un evento `input_required` sin `request` precede a
+turno sin actividad, un evento `input_required` sin `request` precede a
 `turn_ended`; responde con un prompt nuevo en lugar de con el endpoint de
 respuesta a la elicitación.
 

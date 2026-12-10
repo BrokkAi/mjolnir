@@ -208,7 +208,7 @@ necesita al menos 80 columnas, así que con ese ancho el tamaño estándar y el 
 - Solo se puede maximizar un panel de apoyo a la vez.
 - Sesiones maximizado ensancha la barra lateral. Destinos o Perfiles maximizado recibe el espacio vertical disponible debajo de Prompt.
 
-Destinos y Perfiles permanecen juntos. Cuando las dos tablas completas caben junto a una barra lateral maximizada, aparecen debajo de la conversación. Si no, se colocan debajo de Sesiones y de la conversación y ocupan todo el ancho del terminal. Perfiles conserva los porcentajes de cuota exactos y las horas de restablecimiento.
+Destinos y Perfiles permanecen juntos. Cuando las dos tablas completas caben junto a una barra lateral maximizada, aparecen debajo de la conversación. Si no, se colocan debajo de Sesiones y de la conversación y ocupan todo el ancho del terminal. Perfiles conserva los porcentajes de cuota exactos y las horas de reinicio.
 
 Entre 60 y 79 columnas, como en un teléfono por SSH, no hay sitio para una barra lateral: las pestañas de espacios de trabajo y una lista Sesiones compacta se apilan encima de la conversación, Destinos y Perfiles se convierten en una fila de resumen cada uno debajo de ella, y todas las teclas y los clics funcionan como antes. Por debajo de 60 columnas, el tablero muestra en su lugar qué tamaño necesita.
 
@@ -242,7 +242,7 @@ Los comandos siguientes se ejecutan desde cualquier panel del tablero y desde el
 | `prefix+shift+z` | Recorrer los tamaños del panel de apoyo enfocado |
 | `prefix+b` | Alternar el preajuste de paneles del tablero |
 | `prefix+shift+r` | Actualizar todos los datos de capacidad de los destinos y de cuota de los perfiles |
-| `prefix+shift+c` | Cancelar la operación de lanzamiento, reanudación o suspensión en curso de la sesión seleccionada |
+| `prefix+shift+c` | Cancelar la operación de inicio, reanudación o suspensión en curso de la sesión seleccionada |
 | `prefix+a` | Marcar como leída la actividad no leída de las sesiones |
 | `prefix+o` / `prefix+shift+o` | Abrir la sesión siguiente o anterior que te necesita, en cualquier espacio de trabajo |
 | `prefix+u` | Mostrar la dirección de la interfaz web y el código de acceso |
@@ -260,7 +260,7 @@ Los comandos siguientes se ejecutan desde cualquier panel del tablero y desde el
 
 Una sesión detenida cuyo fallo te necesita permanece en Sesiones hasta que la reanudas, descartas la notificación o la destruyes. `prefix+o` selecciona su fila. Enter la reanuda, y `.` abre sus acciones, entre ellas **Descartar la notificación** y **Destruir la sesión**.
 
-`Esc` no es una tecla para desconectarse. Cierra un cuadro de diálogo o, desde la conversación, cancela el turno activo del agente o el comando de shell. `prefix+shift+c` es distinto: cancela una operación del ciclo de vida, como un lanzamiento o una reanudación. Usa `prefix+shift+x` o **Suspender la sesión** en la paleta de comandos para guardar una copia de recuperación y liberar el entorno. La suspensión pide confirmación cuando hay un turno en curso o un subagente sigue trabajando, porque suspender detiene sus subagentes. Reiniciar, Mover, Destruir la sesión, la configuración del contenedor y la gestión de perfiles o destinos no tienen tecla predeterminada.
+`Esc` no es una tecla para desconectarse. Cierra un cuadro de diálogo o, desde la conversación, cancela el turno activo del agente o el comando de shell. `prefix+shift+c` es distinto: cancela una operación del ciclo de vida, como un inicio o una reanudación. Usa `prefix+shift+x` o **Suspender la sesión** en la paleta de comandos para guardar una copia de recuperación y liberar el entorno. La suspensión pide confirmación cuando hay un turno en curso o un subagente sigue trabajando, porque suspender detiene sus subagentes. Reiniciar, Mover, Destruir la sesión, la configuración del contenedor y la gestión de perfiles o destinos no tienen tecla predeterminada.
 
 Pulsar el prefijo dos veces envía la tecla literal a lo que tenga el foco en lugar de ejecutar un comando. En el cuadro de redacción, así es como sigues llegando a `Ctrl-B`, retroceder un carácter: pulsa `ctrl+b ctrl+b`.
 
@@ -289,11 +289,11 @@ color de atención significa que algo solo te está esperando. Cada pestaña de 
 lleva la insignia de sus propias sesiones, el encabezado de un proyecto plegado lleva una
 para sus filas ocultas y un panel Sesiones minimizado lleva una en su título.
 
-Cuando una sesión que no estás mirando empieza a necesitarte, Mjolnir hace sonar el
-timbre del terminal tras un breve retraso y mantiene el título de la ventana del terminal en
+Cuando una sesión que no estás mirando empieza a necesitarte, Mjolnir emite el
+aviso sonoro del terminal tras un breve retraso y mantiene el título de la ventana del terminal en
 `mj · 2 waiting · 1 unread`, de modo que una pestaña en segundo plano o una ventana de tmux muestra el
 recuento sin tener que cambiar a ella. Las sesiones con fallo y las inaccesibles se cuentan
-con sus propias palabras, por ejemplo `mj · 1 unreachable · 2 waiting`. **Configuración → Notificaciones** desactiva el timbre,
+con sus propias palabras, por ejemplo `mj · 1 unreachable · 2 waiting`. **Configuración → Notificaciones** desactiva el aviso sonoro,
 agrega una notificación de escritorio o cambia el retraso; consulta
 [Configuración](/es/configuration/#notificaciones-notify).
 
@@ -314,7 +314,7 @@ guarda en la base de datos del daemon, así que desconectarse o cerrar la ventan
 deja activo el modo ausente hasta que regresas desde la pantalla de ausencia, lo desactivas en
 Prioridad de la web o ejecutas `mj daemon afk off`.
 
-Para ausentarte automáticamente, establece **Configuración → Avanzado → Ausencia automática tras
+Para ausentarte automáticamente, establece **Configuración → Avanzado → Ausente automáticamente tras
 (minutos)**: Mjolnir entra en el modo ausente tras ese número de minutos sin actividad
 registrada del operador (desde el tablero del terminal, o desde la interfaz web mientras **Prioridad**
 está abierta), y `0` (el predeterminado) lo desactiva. La configuración equivalente es
@@ -345,11 +345,11 @@ Usa `↑` / `↓` o `Ctrl+P` / `Ctrl+N` para seleccionar un comando, `Enter` par
 
 Pulsa **Crear**, `n`, `N` o `prefix+c` para abrir el asistente completo de creación
 de sesiones. Pide el perfil, luego el destino, luego el proyecto,
-y termina en un paso de revisión con las opciones de lanzamiento, incluidos los subagentes, el oráculo,
+y termina en un paso de revisión con las opciones de inicio, incluidos los subagentes, el oráculo,
 los orquestadores, el esfuerzo y la copia de trabajo aislada cuando están disponibles. El paso del destino se omite
 cuando solo hay un destino disponible y no tiene tamaño que ajustar. A continuación, el asistente
 aprovisiona la sesión en el espacio de trabajo seleccionado. La nueva fila aparece
-de inmediato con el progreso del lanzamiento en segundo plano. Crear deja la conversación
+de inmediato con el progreso del inicio en segundo plano. Crear deja la conversación
 actual y el foco del teclado donde estaban; selecciona la nueva fila para abrir
 su conversación y poner en cola un primer prompt mientras se lanza. Completar Crear
 o Mover tampoco cambia tu selección ni el foco. Una conversación movida que ya
@@ -357,7 +357,7 @@ está abierta en un panel se vuelve a conectar en ese panel. Ya no existe ningun
 de entrada de tareas.
 
 Pulsa `prefix+s` para editar toda la configuración en Configuración: cuentas, destinos y máquinas
-remotas, proyectos, ajustes de Interfaz (tecla de prefijo, posición de la barra lateral, animación
+remotas, proyectos, configuración de Interfaz (tecla de prefijo, posición de la barra lateral, animación
 de actividad y tema), opciones de visualización avanzadas, revisión, acceso web,
 Subagentes, Historial de sesiones, Daemon y Jev. Enter abre una
 sección o edita un valor. Las opciones fijas se abren en un menú compacto sobre la página;
@@ -372,7 +372,7 @@ locales utilizables. El tablero ejecuta la detección de perfiles en cada inicio
 (no con `mj go`, `mj workspaces` ni el nuevo inicio tras una actualización), así que un perfil
 eliminado de un agente instalado vuelve a aparecer; desactiva el perfil para dejar
 de usarlo. La detección automática deja en paz el directorio personal convencional de un harness una vez
-que ese harness ya tiene un perfil, porque el harness o su lanzamiento gestionado
+que ese harness ya tiene un perfil, porque el harness o su inicio gestionado
 pueden crear ese directorio sin una segunda instalación. Un directorio personal indicado por la
 propia variable de entorno del harness, o un **Detectar perfiles** explícito, pueden agregar
 otra instalación. La configuración de la revisión forma parte del mismo
@@ -390,7 +390,7 @@ estado normal **En ejecución** cubre de forma continua el turno de origen y el 
 en segundo plano que le sigue, así que no se reinicia ni pasa a inactivo entre fases.
 **Configuración → Avanzado → Llamadas a herramientas** establece cómo muestra la conversación las llamadas
 a herramientas. **Agrupadas**, el valor predeterminado, pliega una serie de llamadas terminadas en una fila de
-nombres cortos y conserva solo el razonamiento más reciente. **En línea con la salida** funciona como
+nombres cortos y conserva solo el razonamiento más reciente. **Con su salida** funciona como
 Codex: cada llamada tiene su propia fila con su comando completo, se conservan todos los razonamientos,
 y bajo cada llamada ves las primeras y las últimas líneas de su salida, con un recuento
 de las líneas intermedias. Las lecturas y las búsquedas no muestran salida salvo que fallen.

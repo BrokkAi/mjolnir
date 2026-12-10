@@ -22,7 +22,7 @@ défaut envoie ce qui suit.
 
 | Fonctionnalité | Ce qui est envoyé | Où cela va | Comment la désactiver |
 | --- | --- | --- | --- |
-| Classifieur Jev (GLiDE de Fastino) | Le verdict de fin de tour envoie la conversation récente entre l'utilisateur et l'assistant ainsi que des faits sur l'activité en cours ; la vérification de remise (handback) envoie les éléments de preuve de la remise ; la vérification des questions répétées en mode absent envoie la question actuelle et les questions précédemment refusées ; le localisateur de questions envoie le dernier message de l'utilisateur et les réponses candidates de l'assistant. | Le proxy hébergé `https://mj-jev-proxy.eng-admin-a63.workers.dev`, un proxy exploité par Brokk qui transmet les requêtes au classifieur GLiDE de Fastino. | `[jev] enabled = false`, ou **Paramètres → Confidentialité → Jev (service hébergé)**. |
+| Classifieur Jev (GLiDE de Fastino) | Le verdict de fin de tour envoie la conversation récente entre l'utilisateur et l'assistant ainsi que des faits sur l'activité en cours ; la vérification du compte rendu envoie les éléments de preuve du compte rendu ; la vérification des questions répétées en mode absent envoie la question actuelle et les questions précédemment refusées ; le localisateur de questions envoie le dernier message de l'utilisateur et les réponses candidates de l'assistant. | Le proxy hébergé `https://mj-jev-proxy.eng-admin-a63.workers.dev`, un proxy exploité par Brokk qui transmet les requêtes au classifieur GLiDE de Fastino. | `[jev] enabled = false`, ou **Paramètres → Confidentialité → Jev (service hébergé)**. |
 | Vérification des mises à jour | Le canal de la version installée est interrogé pour connaître la dernière version publiée. Aucun contenu de session n'est envoyé. | GitHub Releases, le registre npm ou le tap Homebrew sur GitHub. | Définissez `MJOLNIR_NO_UPDATE_CHECK`. |
 
 Un seul interrupteur arrête toutes les requêtes Jev : définissez
@@ -33,7 +33,7 @@ de bord ni depuis les sessions démarrées ensuite. Les workers lisent
 l'interrupteur à leur démarrage : une session qui était déjà en cours
 d'exécution continue donc d'envoyer le texte des tours jusqu'à ce que vous la
 repreniez ou la redémarriez. Ce à quoi vous renoncez : un tour ne se termine que
-lorsque le harness le termine, de sorte qu'un tour qui devient silencieux
+lorsque le harness le termine, de sorte qu'un tour qui passe au repos
 pendant que l'agent vous attend reste **Au travail** jusqu'à ce que le harness
 signale la fin du tour ; la récupération de quota ne s'exécute pas. Consultez
 [Configuration](/fr/configuration/#service-jev-hébergé-jev).
@@ -46,7 +46,7 @@ cliente. Mjolnir conserve une copie locale de chaque requête Jev dans
 
 ## Notifications facultatives et données vocales
 
-Les abonnements Web Push stockent localement le point de terminaison push du
+Les abonnements Web Push stockent localement l'endpoint push du
 navigateur et les clés d'abonnement. La clé privée VAPID reste dans les données
 locales du démon. Lorsqu'ils sont activés, le démon envoie une charge utile push
 chiffrée via le service push du navigateur ; elle contient un titre, un corps et
@@ -344,7 +344,7 @@ lui envoyer le texte des tours.
 
 Les outils `mj-memory` `search_history` et `read_session` exposent aux agents
 les conversations de session indexées de tous les projets, indépendamment du
-répertoire de mémoire persistante propre au projet. Les instantanés indexés
+répertoire de mémoire persistante propre au projet. Les snapshots indexés
 peuvent être en retard. Démarrez une session avec `mj new --no-project-memory`
 pour omettre ces outils et cette mémoire.
 
@@ -359,7 +359,7 @@ agent que vous exécutez comme dépositaire de tous les espaces de travail et de
 toutes les conversations de vos sessions.
 
 Les agents sur l'hôte contrôleur peuvent faire davantage. L'API du démon sous
-`/api/v1` accepte un jeton porteur (bearer token) unique, conservé dans le
+`/api/v1` accepte un bearer token unique, conservé dans le
 fichier `api-token` réservé au propriétaire, dans le répertoire de données de
 Mjolnir ; `mj api` et `mj github-token` l'y lisent. Tout processus qui s'exécute
 sous votre utilisateur sur l'hôte contrôleur peut lire ce fichier, y compris les
@@ -515,7 +515,7 @@ cette connexion. Les sessions locales sans isolation lisent plutôt la connexion
 propre à l'hôte.
 
 Les autorisations OAuth renouvelées peuvent entrer en concurrence lorsque
-plusieurs copies actives se rafraîchissent en même temps. Mjolnir rafraîchit les
+plusieurs copies actives s'actualisent en même temps. Mjolnir actualise les
 identifiants Codex avant leur expiration et distribue la copie la plus récente.
 Pour Claude Code, utilisez un setup-token à longue durée de vie lorsque vous
 exécutez des sessions simultanées ou sans surveillance :
@@ -597,17 +597,17 @@ répertoire parent lorsque l'agent n'a besoin que d'un seul enfant, et
 n'utilisez jamais un choix en lecture seule comme contrôle de confidentialité —
 il empêche les écritures, pas les lectures.
 
-Podman, Docker et Podman via SSH présentent normalement les attachements
-inscriptibles au travers d'une surcouche copy-on-write. Les écritures de
+Podman, Docker et Podman via SSH présentent normalement les pièces jointes
+inscriptibles au travers d'une surcouche en copie sur écriture. Les écritures de
 l'agent vont dans un stockage appartenant à la session et ne modifient pas le
 répertoire source. Une source sur un système de fichiers connu pour être
 incompatible, comme NFS, SMB, FUSE, FAT ou une autre surcouche, est rétrogradée
 en lecture seule et le lancement le signale. Les conteneurs Apple utilisent des
-attachements en lecture seule. EC2 reçoit une copie du répertoire de ressources
+pièces jointes en lecture seule. EC2 reçoit une copie du répertoire de ressources
 plutôt qu'un montage de l'hôte. Les cibles bare locales et bare SSH n'acceptent
 pas de répertoires supplémentaires.
 
-Le stockage des attachements n'est pas le périmètre de récupération. Placez les
+Le stockage des pièces jointes n'est pas le périmètre de récupération. Placez les
 résultats durables dans l'espace de travail du projet de la session ou faites-en
 un push vers un dépôt avant l'arrêt. Consultez
 [Cibles conteneur](/fr/containers/) pour le comportement propre à chaque environnement d'exécution.
@@ -643,7 +643,7 @@ le cookie, et uniquement dans son processus principal.
 
 L'interface web personnelle est activée par défaut. `mj daemon status` affiche
 son URL et un code de connexion à six chiffres. Le code est échangé contre un
-cookie de session signé ; les API protégées d'instantané, de transcription, de
+cookie de session signé ; les API protégées de snapshot, de transcription, de
 brouillon et d'action exigent toutes un cookie valide. Les cookies sont
 HTTP-only et same-site, marqués secure sous HTTPS, et expirent par défaut après
 30 jours sans requête authentifiée.
@@ -653,7 +653,7 @@ des builds plus anciens conservent
 leur expiration d'origine ; reconnectez-vous pour faire passer un ancien cookie de téléphone au renouvellement.
 
 Le code à six chiffres est volontairement pratique plutôt qu'à forte entropie.
-Cinq codes erronés verrouillent le point de terminaison de connexion. Les
+Cinq codes erronés verrouillent l'endpoint de connexion. Les
 verrouillages répétés allongent progressivement l'attente, de 30 secondes
 jusqu'à un maximum d'une heure, et un code correct efface l'historique des
 échecs. Ne publiez ni le code ni une session de navigateur authentifiée.
@@ -689,7 +689,7 @@ absent peut signifier que le navigateur l'a évincé ; une signature invalide pe
 Mjolnir a un seul domaine de confiance personnel pour la visionneuse ; il ne
 fournit ni rôles par utilisateur ni autorisation au niveau des sessions.
 
-Sans TLS de confiance, le serveur reste sur l'interface de bouclage. Avec la
+Sans TLS de confiance, le serveur reste sur l'adresse de bouclage. Avec la
 détection automatique de Tailscale, Mjolnir n'expose la visionneuse sur le
 tailnet qu'après avoir obtenu un certificat `ts.net` de confiance. Un service
 explicite hors bouclage exige à la fois un certificat TLS et une clé. Mjolnir

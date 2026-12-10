@@ -39,7 +39,7 @@ configuration globale propre à l'utilisateur de la session, de sorte que les pa
 fait pointer les assistants d'identifiants de `github.com` et `gist.github.com` vers
 l'enveloppe `gh` du worker. Un fichier est utilisé parce que certains harness retirent
 les noms de variables qui ressemblent à des identifiants des processus qu'ils démarrent, ce qui
-ne transmettrait qu'une partie d'un réglage équivalent par variables d'environnement.
+ne transmettrait qu'une partie d'un paramètre équivalent par variables d'environnement.
 
 ## Ponts ACP
 
@@ -51,7 +51,7 @@ directs ou des paquets épinglés. Mjolnir réutilise un Node.js et un npm compa
 l'image, ou télécharge et vérifie son Node.js épinglé dans le cache de l'utilisateur avec
 son propre client HTTPS. DSH nécessite Node.js 24.9 ou une version plus récente ; lorsque l'image n'a pas
 d'environnement d'exécution compatible, Mjolnir fournit un Node.js 24.22.1 géré. L'installation
-des harness ne nécessite ni `curl`, ni `tar`, ni un installateur d'éditeur basé sur le shell.
+des harness ne nécessite ni `curl`, ni `tar`, ni un programme d'installation d'éditeur basé sur le shell.
 Codex utilise aussi l'installation épinglée lorsque la version du pont dans l'image diffère
 de l'épinglage de Mjolnir. Le choix et l'installation se terminent avant que le worker ne démarre
 une session ACP.
@@ -88,7 +88,7 @@ de shell de l'utilisateur de la session.
 Mjolnir peut installer Muse Code et son adaptateur ACP à la demande. Pour les intégrer
 à une image personnalisée, placez `muse-acp` dans `PATH` et définissez `MUSE_CLI` sur le
 chemin absolu de l'exécutable `muse` natif. Le fichier
-`go/internal/harnessinstall/assets/muse/runtime.json` de l'installateur géré liste la version épinglée
+`go/internal/harnessinstall/assets/muse/runtime.json` du programme d'installation géré liste la version épinglée
 du binaire natif et ses sommes de contrôle par plateforme.
 
 ## Outils du projet
@@ -115,7 +115,7 @@ conteneur — par exemple `/var/lib/hel/workers/<session-id>` et
 `/var/lib/hel/profiles/<session-id>`.
 
 Les nouveaux conteneurs de session Podman s'exécutent avec l'uid et le gid `0:0` dans l'espace de noms
-utilisateur rootless par défaut. L'uid 0 du conteneur correspond au compte de l'hôte qui exécute Mjolnir, et
+utilisateur sans root par défaut. L'uid 0 du conteneur correspond au compte de l'hôte qui exécute Mjolnir, et
 Mjolnir définit `HOME=/home/hel` lorsqu'il crée le conteneur afin que Git et les
 outils basés sur le répertoire personnel restent sur le chemin personnel existant de l'image de référence. Les profils de harness
 restent préparés sous `/var/lib/hel/profiles/<session>`. Les workers et profils téléversés
@@ -127,7 +127,7 @@ ces moteurs, cet utilisateur a besoin d'un accès en écriture à `/workspace` e
 
 Les images ont besoin de `chown` et de `stat -c '%u:%g'` (GNU coreutils et BusyBox les
 fournissent tous deux). L'image de référence crée `/workspace` et `/var/lib/hel`
-avant de passer à son utilisateur `hel` ; la correspondance de l'uid 0 de Podman rootless rend ces
+avant de passer à son utilisateur `hel` ; la correspondance de l'uid 0 de Podman sans root rend ces
 répertoires accessibles en écriture aux nouvelles sessions Podman sans changer les propriétaires
 des couches de l'image.
 
@@ -176,7 +176,7 @@ La configuration des modèles de conteneur expose exactement sept clés : `image
 `platform`, `cpus`, `memory`, `environment`, `pull_policy` et
 `workspace_storage`. La politique de téléchargement s'applique aux cibles Podman, Docker et Apple container.
 Toutes trois participent aux téléchargements d'images en arrière-plan et aux actualisations admissibles
-des étiquettes mobiles, y compris pour les cibles Podman et Docker via SSH ; le lancement
+des tags mobiles, y compris pour les cibles Podman et Docker via SSH ; le lancement
 évalue aussi la politique configurée. Un stockage d'espace de travail autre que celui par défaut
 est réservé à Podman ; les cibles Docker et Apple le refusent.
 Il n'existe aucune clé de configuration

@@ -37,8 +37,8 @@ diálogo incluso mientras las comprobaciones siguen en curso; los errores encont
 Mjolnir no inicia ninguna sesión automáticamente.
 
 Pulsa **Crear**, `N` o `prefix+c` para abrir el asistente de creación. Elige el
-perfil, el destino, el proyecto, los recursos y los directorios adjuntos antes del lanzamiento.
-El progreso del lanzamiento y los fallos aparecen en el tablero. Cuando la nueva sesión esté
+perfil, el destino, el proyecto, los recursos y los directorios adjuntos antes del inicio.
+El progreso del inicio y los fallos aparecen en el tablero. Cuando la nueva sesión esté
 lista, escribe un prompt y pulsa `Enter`. Las imágenes de contenedor se descargan en segundo
 plano sin bloquear el tablero ni las sesiones de esta máquina.
 Para ejecutar sesiones en otro equipo, elige **Agregar una máquina** en el panel
@@ -58,7 +58,7 @@ la carpeta.
 ### Si no hay ningún agente de código instalado
 
 Elige **Configurar un agente gestionado** en la bienvenida del primer inicio, o abre
-Configuración (`prefix+s`) → **Perfiles de agente** → **Configurar gestionado**. Elige el agente
+Configuración (`prefix+s`) → **Perfiles de agente** → **Configurar agente gestionado**. Elige el agente
 que quieres usar. Mjolnir crea un perfil en su propio directorio de configuración,
 lo guarda, instala el harness en la versión exacta fijada y abre el flujo de inicio de sesión
 de ese harness. No necesitas elegir un directorio personal ni instalar la CLI del agente.
@@ -148,10 +148,10 @@ ejecutar en otro equipo. La revisión sigue mostrando el destino.
   <a class="shot__zoom" href={shotNewSession.src} aria-label="Abrir la captura de pantalla a tamaño completo: selección del perfil de la nueva sesión">
     <Image src={shotNewSession} alt="Asistente de nueva sesión de Mjolnir en el paso de selección del perfil, sobre el tablero en el terminal" />
   </a>
-  <figcaption>El asistente empieza por un perfil de harness y luego resuelve el destino y el proyecto antes del lanzamiento.</figcaption>
+  <figcaption>El asistente empieza por un perfil de harness y luego resuelve el destino y el proyecto antes del inicio.</figcaption>
 </figure>
 
-Pulsa `Enter` para confirmar. Mjolnir aprovisiona el destino seleccionado en segundo plano, inicia el harness y devuelve el foco al panel Prompt cuando la sesión está lista. El panel Sesiones muestra el progreso del lanzamiento e informa de los fallos en lugar de congelar la interfaz.
+Pulsa `Enter` para confirmar. Mjolnir aprovisiona el destino seleccionado en segundo plano, inicia el harness y devuelve el foco al panel Prompt cuando la sesión está lista. El panel Sesiones muestra el progreso del inicio e informa de los fallos en lugar de congelar la interfaz.
 
 Consulta [sesiones](/es/sessions/) para el ciclo de vida y la persistencia, y [destinos](/es/targets/) para las diferencias entre la ejecución local, en contenedor, por SSH y en EC2.
 
