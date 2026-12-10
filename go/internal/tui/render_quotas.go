@@ -11,12 +11,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -43,15 +43,15 @@ func minimizedTargetsLine(dashboard *DashboardState, width int, pressed bool) ch
 		// Same rule as the expanded table: a host whose listed targets are
 		// all unavailable shows no reading.
 		if allListedTargetsUnavailable(detail.Reading.TargetIDs, dashboard) {
-			readings = append(readings, SummaryReading{name: detail.Reading.Host, value: "unavailable"})
+			readings = append(readings, SummaryReading{name: detail.Reading.Host, value: l10n.T("unavailable")})
 			continue
 		}
 		if detail.Refreshing {
-			readings = append(readings, SummaryReading{name: detail.Reading.Host, value: "refreshing" + chat.ThemeGlyphs().Ellipsis})
+			readings = append(readings, SummaryReading{name: detail.Reading.Host, value: l10n.T("refreshing") + chat.ThemeGlyphs().Ellipsis})
 			continue
 		}
 		reading := &detail.Reading
-		value := "unavailable"
+		value := l10n.T("unavailable")
 		var cpuPercent *uint8
 		switch {
 		case reading.Kind == core.DeploymentCapacityKindHost && reading.HasReading:
@@ -59,7 +59,7 @@ func minimizedTargetsLine(dashboard *DashboardState, width int, pressed bool) ch
 				value = fmt.Sprintf("%d%%", *reading.CPUPercent)
 				cpuPercent = reading.CPUPercent
 			} else {
-				value = "no CPU"
+				value = l10n.T("no CPU")
 			}
 		case reading.Kind == core.DeploymentCapacityKindAwsFleet && reading.FleetInstances != nil:
 			value = reading.FleetMachinesLabel()
@@ -67,7 +67,7 @@ func minimizedTargetsLine(dashboard *DashboardState, width int, pressed bool) ch
 		_, stale := reading.Staleness(nowEpochSeconds)
 		summary := SummaryReading{name: detail.Reading.Host, value: value}
 		if stale {
-			summary.value = value + " (stale)"
+			summary.value = l10n.F("%s (stale)", value)
 		}
 		// A busy host has little headroom, so the scale runs the other way
 		// round from a quota's.
@@ -76,7 +76,7 @@ func minimizedTargetsLine(dashboard *DashboardState, width int, pressed bool) ch
 		}
 		readings = append(readings, summary)
 	}
-	return summaryRow("Targets", readings, width, pressed)
+	return summaryRow(l10n.T("Targets"), l10n.Tc("targets", "none configured"), readings, width, pressed)
 }
 
 // minimizedQuotaLine is a weighted reading for each independently metered
@@ -95,34 +95,35 @@ func minimizedQuotaLine(dashboard *DashboardState, width int, pressed bool, now 
 				_, refreshing := dashboard.quotaRefreshing[member.ID]
 				return refreshing
 			}) {
-				value += " (refreshing)"
+				value = l10n.F("%s (refreshing)", value)
 			}
 			readings = append(readings, SummaryReading{name: name, value: value, color: providerAccent(provider.Provider)})
 		}
 		for _, text := range provider.Text {
 			status := text.Text
 			if _, refreshing := dashboard.quotaRefreshing[text.ID]; refreshing {
-				status = "refreshing" + chat.ThemeGlyphs().Ellipsis
-			} else if strings.HasPrefix(status, "quota check refused") {
-				status = "check refused"
+				status = l10n.T("refreshing") + chat.ThemeGlyphs().Ellipsis
+			} else if text.CheckRefused {
+				status = l10n.T("check refused")
 			}
 			statuses = append(statuses, SummaryReading{name: text.ID, value: status})
 		}
 	}
 	readings = append(readings, statuses...)
-	return summaryRow("Profiles", readings, width, pressed)
+	return summaryRow(l10n.T("Profiles"), l10n.Tc("profiles", "none configured"), readings, width, pressed)
 }
 
 // summaryRow is a minimized pane's single row, drawn as the pane's own title
 // so it keeps the rule the full pane has. Readings are comma-separated and
-// truncated rather than wrapped, because the row is one row.
-func summaryRow(label string, readings []SummaryReading, width int, pressed bool) chat.Line {
+// truncated rather than wrapped, because the row is one row. none is what
+// the row says when it has no readings.
+func summaryRow(label, none string, readings []SummaryReading, width int, pressed bool) chat.Line {
 	// A minimized pane is still a pane, so its one row opens the way a
 	// bordered one does and the rule carries on between the label and the
 	// readings: `─ Profiles ▾ ── claude-1 63% ────`.
 	opening, divider := "─", "── "
 	title := paneTitleLabel(label, true)
-	used := utf8.RuneCountInString(opening) + utf8.RuneCountInString(title) + utf8.RuneCountInString(divider)
+	used := cellWidth(opening) + cellWidth(title) + cellWidth(divider)
 	titleSpan := chat.RawSpan(title)
 	if pressed {
 		titleSpan = chat.StyledSpan(title, chat.Selection(true))
@@ -132,7 +133,7 @@ func summaryRow(label string, readings []SummaryReading, width int, pressed bool
 	// push it off the row and it never butts straight against a value.
 	budget := max(width-4, 0)
 	if len(readings) == 0 {
-		spans = append(spans, chat.RawSpan("none configured "))
+		spans = append(spans, chat.RawSpan(none+" "))
 		return chat.LineFrom(spans...)
 	}
 	for index, reading := range readings {
@@ -141,7 +142,7 @@ func summaryRow(label string, readings []SummaryReading, width int, pressed bool
 			separator = ""
 		}
 		text := separator + reading.name + " " + reading.value
-		textWidth := utf8.RuneCountInString(text)
+		textWidth := cellWidth(text)
 		if used+textWidth > budget {
 			ellipsis := chat.ThemeGlyphs().Ellipsis
 			if index == 0 {
@@ -268,14 +269,14 @@ func quotaRefreshStatus(quotas map[string]wiretypes.ProfileQuota, now uint64) st
 		// Every profile is waiting: show how old the oldest reading is.
 		age = oldestOverall
 	}
-	refreshed := "not refreshed"
+	refreshed := l10n.T("not refreshed")
 	if age != nil {
-		refreshed = "refreshed " + refreshAge(now, *age)
+		refreshed = l10n.F("refreshed %s", refreshAge(now, *age))
 	}
 	if len(waiting) == 0 {
 		return refreshed
 	}
-	return refreshed + ", pending: " + strings.Join(waiting, ", ")
+	return l10n.F("%s, pending: %s", refreshed, strings.Join(waiting, ", "))
 }
 
 // renderQuotasAt draws the Quota pane at now. size is set on the combined surface, where the pane carries its
@@ -285,13 +286,13 @@ func renderQuotasAt(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	// before pane sizing, so sizing and drawing use the same snapshot.
 	var refreshStatus string
 	if len(dashboard.quotaRefreshing) > 0 {
-		refreshStatus = "refreshing" + chat.ThemeGlyphs().Ellipsis
+		refreshStatus = l10n.T("refreshing") + chat.ThemeGlyphs().Ellipsis
 	} else {
 		refreshStatus = quotaRefreshStatus(dashboard.quotas, now)
 	}
 	// On the combined surface (size is set) the title opens the pane's
 	// menu, and says so with a dropdown mark.
-	label := paneTitleLabel("Profiles", size != nil)
+	label := paneTitleLabel(l10n.T("Profiles"), size != nil)
 	labelWidth := chat.RawLine(label).Width()
 	titleBudget := max(area.Dx()-2, 0)
 	if size != nil {
@@ -471,13 +472,13 @@ func resetDuration(reset *int64, now uint64) string {
 	minutes := seconds % 3600 / 60
 	switch {
 	case days > 0:
-		return fmt.Sprintf("%dd%dh", days, hours)
+		return l10n.F("%dd%dh", days, hours)
 	case hours > 0 && minutes > 0:
-		return fmt.Sprintf("%dh%02dm", hours, minutes)
+		return l10n.F("%dh%02dm", hours, minutes)
 	case hours > 0:
-		return fmt.Sprintf("%dh", hours)
+		return l10n.F("%dh", hours)
 	default:
-		return fmt.Sprintf("%dm", minutes)
+		return l10n.F("%dm", minutes)
 	}
 }
 
@@ -622,7 +623,7 @@ func poolBar(pool *QuotaPool, width int, now uint64, accent chat.Color, refreshi
 		memberRefreshing := isRefreshing(member.ID)
 		status := resetLabel(member.Reset, member.ResetText, now)
 		if memberRefreshing {
-			status = "refreshing" + chat.ThemeGlyphs().Ellipsis
+			status = l10n.T("refreshing") + chat.ThemeGlyphs().Ellipsis
 		}
 		var banked *string
 		if member.Banked != nil && *member.Banked > 0 {
@@ -638,7 +639,8 @@ func poolBar(pool *QuotaPool, width int, now uint64, accent chat.Color, refreshi
 		}
 		candidates := []string{status}
 		if memberRefreshing {
-			candidates = append(candidates, "refresh", "check")
+			// Shorter forms of "refreshing…", for a narrow segment.
+			candidates = append(candidates, l10n.Tc("short refreshing status", "refresh"), l10n.Tc("short refreshing status", "check"))
 		}
 		shortStatus, hasShort := "", false
 		for _, candidate := range candidates {
@@ -765,7 +767,7 @@ type DetailReading struct {
 
 func newDetailReading(percent *uint8, reset string, awaiting bool) DetailReading {
 	if awaiting {
-		return DetailReading{reset: "due"}
+		return DetailReading{reset: l10n.Tc("quota reset", "due")}
 	}
 	return DetailReading{percent: percent, reset: reset}
 }
@@ -908,7 +910,7 @@ func newPoolDetail(pool *QuotaPool, width int, now uint64) PoolDetail {
 	bank := 0
 	for _, member := range pool.Members {
 		if member.Banked != nil && *member.Banked > 0 {
-			bank = max(bank, max(len(strconv.FormatUint(*member.Banked, 10))+1, 4))
+			bank = max(bank, max(len(strconv.FormatUint(*member.Banked, 10))+1, cellWidth(l10n.T("BANK"))))
 		}
 	}
 	primaryReset := 0
@@ -1061,12 +1063,7 @@ func (d *PoolDetail) appendSecondary(primary *[]chat.Span, five []chat.Span, ban
 
 // headers is the column heading lines of the pool's detail rows.
 func (d *PoolDetail) headers(period PoolPeriod) []chat.Line {
-	title := strings.Map(func(r rune) rune {
-		if r >= 'a' && r <= 'z' {
-			return r - ('a' - 'A')
-		}
-		return r
-	}, period.label())
+	title := strings.ToUpper(period.label())
 	primary := []chat.Span{chat.StyledSpan(
 		strings.Repeat(" ", d.nameWidth+4)+quotasPaddedCell(title, d.primaryEnd()-d.nameWidth-4),
 		chat.Muted())}
@@ -1076,7 +1073,7 @@ func (d *PoolDetail) headers(period PoolPeriod) []chat.Line {
 	}
 	var bank *chat.Span
 	if d.bank > 0 {
-		span := chat.StyledSpan("BANK", chat.Muted())
+		span := chat.StyledSpan(l10n.T("BANK"), chat.Muted())
 		bank = &span
 	}
 	following := d.appendSecondary(&primary, five, bank)
@@ -1102,9 +1099,9 @@ func (d *PoolDetail) fiveHourSpans(five *FiveHourDetail, accent chat.Color) []ch
 		}
 		return reading.spans(d.fiveBar, d.fiveReset, fill, percentStyle, chat.Muted())
 	case fiveHourDetailDue:
-		text, color = "due", palette.Warning
+		text, color = l10n.Tc("quota reset", "due"), palette.Warning
 	case fiveHourDetailReady:
-		text, color = "ready", palette.Success
+		text, color = l10n.Tc("quota window", "ready"), palette.Success
 	default:
 		text, color = "—", palette.Muted
 		if chat.ASCII() {
@@ -1157,39 +1154,39 @@ func (d *PoolDetail) memberLines(member *PoolMember, readings *MemberReadings, s
 
 	var notes []string
 	if refreshing {
-		notes = append(notes, "refreshing"+chat.ThemeGlyphs().Ellipsis)
+		notes = append(notes, l10n.T("refreshing")+chat.ThemeGlyphs().Ellipsis)
 	}
 	if preferred {
-		notes = append(notes, "pinned")
+		notes = append(notes, l10n.T("pinned"))
 	}
 	if member.AwaitingReading {
-		notes = append(notes, "reset due, awaiting reading")
+		notes = append(notes, l10n.T("reset due, awaiting reading"))
 	}
 	if member.FiveHourAwaitingReading {
-		notes = append(notes, "5H reset due, awaiting reading")
+		notes = append(notes, l10n.T("5H reset due, awaiting reading"))
 	}
 	if member.FableAwaitingReading {
-		notes = append(notes, "Fable reset due, awaiting reading")
+		notes = append(notes, l10n.T("Fable reset due, awaiting reading"))
 	}
 	if readings.otherLongBlocked {
-		notes = append(notes, "blocked by other limit")
+		notes = append(notes, l10n.T("blocked by other limit"))
 	}
 	if member.Note != nil {
 		notes = append(notes, *member.Note)
 	}
 	// Keep provider-supplied reset text readable without widening the
 	// countdown columns.
-	fullReset := func(label, reset string, width int) {
+	fullReset := func(format l10n.Text, reset string, width int) {
 		if cellWidth(reset) > width {
-			notes = append(notes, label+" "+reset)
+			notes = append(notes, l10n.F(format, reset))
 		}
 	}
-	fullReset("Resets", primary.reset, d.primaryReset)
+	fullReset("Resets %s", primary.reset, d.primaryReset)
 	if readings.fable != nil {
-		fullReset("Fable resets", readings.fable.reset, d.primaryReset)
+		fullReset("Fable resets %s", readings.fable.reset, d.primaryReset)
 	}
 	if d.fiveReset > 0 && readings.fiveHour.kind == fiveHourDetailReading {
-		fullReset("5H resets", readings.fiveHour.reading.reset, d.fiveReset)
+		fullReset("5H resets %s", readings.fiveHour.reading.reset, d.fiveReset)
 	}
 	note := strings.Join(notes, " · ")
 	inlineNote := !d.hasSecondary() && d.primaryEnd()+d.gap+cellWidth(note) <= d.width
@@ -1222,12 +1219,13 @@ func (d *PoolDetail) memberLines(member *PoolMember, readings *MemberReadings, s
 		var annotationColor chat.Color
 		switch {
 		case blocked && (fable.percent == nil || *fable.percent != 0):
-			annotation, annotationColor = "week 0%", palette.Muted
+			annotation, annotationColor = l10n.T("week 0%"), palette.Muted
 		case !member.AwaitingReading && fable.percent != nil && *fable.percent < member.Remaining:
-			annotation = "◀ fable cap"
+			marker := "◀"
 			if chat.ASCII() {
-				annotation = "< fable cap"
+				marker = "<"
 			}
+			annotation = l10n.F("%s fable cap", marker)
 			annotationColor = palette.Warning
 			if fable.percent == nil || *fable.percent <= 15 {
 				annotationColor = palette.Error
@@ -1361,7 +1359,7 @@ func quotaLines(dashboard *DashboardState, width int, now uint64, focused bool) 
 			if pool.Label != "" {
 				prefix += pool.Label + " "
 			}
-			barWidth := max(width-utf8.RuneCountInString(prefix), 0)
+			barWidth := max(width-cellWidth(prefix), 0)
 			spans := []chat.Span{chat.StyledSpan(prefix, rowStyle(selected))}
 			spans = append(spans, poolBar(pool, barWidth, now, accent, dashboard.quotaRefreshing)...)
 			if len(pool.Members) == 1 {
@@ -1371,15 +1369,11 @@ func quotaLines(dashboard *DashboardState, width int, now uint64, focused bool) 
 			if !expanded && len(pool.Members) == 1 && dashboardQuotaPreferred(dashboard, pool.Members[0].ID) {
 				laid.profileRows = append(laid.profileRows, ProfileRowLine{ID: pool.Members[0].ID, Line: len(laid.lines)})
 				laid.poolRows = append(laid.poolRows, QuotaRowLine{Row: QuotaRowPool{Key: pool.Key}, Line: len(laid.lines)})
-				laid.lines = append(laid.lines, chat.StyledLine("  pinned", chat.Muted()))
+				laid.lines = append(laid.lines, chat.StyledLine("  "+l10n.T("pinned"), chat.Muted()))
 			}
 			if pool.Missing > 0 {
-				plural := "s"
-				if pool.Missing == 1 {
-					plural = ""
-				}
 				laid.lines = append(laid.lines, chat.StyledLine(
-					fmt.Sprintf("  %d profile%s not reporting", pool.Missing, plural), chat.Muted()))
+					l10n.Count(pool.Missing, "  %d profile not reporting", "  %d profiles not reporting", pool.Missing), chat.Muted()))
 			}
 			if !expanded {
 				continue
@@ -1407,11 +1401,11 @@ func quotaLines(dashboard *DashboardState, width int, now uint64, focused bool) 
 			id := text.ID
 			label := profileStatus(id, text.Text, dashboard.quotaRefreshing)
 			if _, preferred := dashboard.QuotaPreferred[id]; preferred {
-				label += " · pinned"
+				label += " · " + l10n.T("pinned")
 			}
 			var row QuotaRow = QuotaRowProfile{ID: id}
 			selected := isSelected(row)
-			for index, wrapped := range wrapNote(id+": "+label, max(width-2, 0)) {
+			for index, wrapped := range wrapNote(l10n.F("%s: %s", id, label), max(width-2, 0)) {
 				laid.poolRows = append(laid.poolRows, QuotaRowLine{Row: row, Line: len(laid.lines)})
 				laid.profileRows = append(laid.profileRows, ProfileRowLine{ID: id, Line: len(laid.lines)})
 				marker := " "
@@ -1427,7 +1421,7 @@ func quotaLines(dashboard *DashboardState, width int, now uint64, focused bool) 
 		}
 	}
 	if len(laid.lines) == 0 {
-		laid.lines = append(laid.lines, chat.StyledLine("Add an agent profile in Settings.", chat.Muted()))
+		laid.lines = append(laid.lines, chat.StyledLine(l10n.T("Add an agent profile in Settings."), chat.Muted()))
 	}
 	return laid
 }

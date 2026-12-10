@@ -32,6 +32,7 @@
     "decision option": {
       "Recommended": {
         "in": [
+          "web/src/features/elicitation/ElicitationField.tsx",
           "web/src/features/notifications/DecisionCardItem.tsx"
         ]
       }
@@ -73,6 +74,30 @@
       "Primary": {
         "in": [
           "web/src/components/shell/BottomNav.tsx"
+        ]
+      }
+    },
+    "new messages": {
+      "New": {
+        "in": [
+          "web/src/features/conversation/TranscriptFeed.tsx"
+        ]
+      }
+    },
+    "plan step": {
+      "Completed": {
+        "in": [
+          "web/src/features/conversation/TranscriptRow.tsx"
+        ]
+      },
+      "In progress": {
+        "in": [
+          "web/src/features/conversation/TranscriptRow.tsx"
+        ]
+      },
+      "Pending": {
+        "in": [
+          "web/src/features/conversation/TranscriptRow.tsx"
         ]
       }
     },
@@ -220,19 +245,22 @@
       "Dark": {
         "in": [
           "desktop/src/app/Chrome.tsx",
-          "web/src/components/shell/NavContent.tsx"
+          "web/src/components/shell/NavContent.tsx",
+          "web/src/features/settings/SettingsView.tsx"
         ]
       },
       "Light": {
         "in": [
           "desktop/src/app/Chrome.tsx",
-          "web/src/components/shell/NavContent.tsx"
+          "web/src/components/shell/NavContent.tsx",
+          "web/src/features/settings/SettingsView.tsx"
         ]
       },
       "System": {
         "in": [
           "desktop/src/app/Chrome.tsx",
-          "web/src/components/shell/NavContent.tsx"
+          "web/src/components/shell/NavContent.tsx",
+          "web/src/features/settings/SettingsView.tsx"
         ]
       }
     },
@@ -245,6 +273,11 @@
     }
   },
   "messages": {
+    " (required)": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
     " · %d attached directory": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -306,6 +339,12 @@
       ],
       "other": "%d keep-dir entries (%s)"
     },
+    "%d line": {
+      "in": [
+        "web/src/features/conversation/TranscriptRow.tsx"
+      ],
+      "other": "%d lines"
+    },
     "%d linked": {
       "in": [
         "web/src/features/conversation/SubagentsSheet.tsx"
@@ -335,6 +374,12 @@
         "web/src/features/move/MoveView.tsx"
       ],
       "other": "%d nested repositories"
+    },
+    "%d of %d": {
+      "in": [
+        "web/src/features/elicitation/ElicitationDock.tsx",
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
     },
     "%d of %d bundle": {
       "in": [
@@ -373,11 +418,23 @@
       ],
       "other": "%d queued prompts"
     },
+    "%d review": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
+      ],
+      "other": "%d reviews"
+    },
     "%d review has run on this session.": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
       ],
       "other": "%d reviews have run on this session."
+    },
+    "%d review · Local %d%% · Stage 2 %d%% · %s": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
+      ],
+      "other": "%d reviews · Local %d%% · Stage 2 %d%% · %s"
     },
     "%d reviewer": {
       "in": [
@@ -420,6 +477,12 @@
         "web/src/features/resume/SuspendedSessions.tsx"
       ],
       "other": "%d suspended sessions"
+    },
+    "%d unanswered": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ],
+      "other": "%d unanswered"
     },
     "%d untracked": {
       "in": [
@@ -580,6 +643,95 @@
         "web/src/features/conversation/format.ts"
       ]
     },
+    "%s allows at most %d selection.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ],
+      "other": "%s allows at most %d selections."
+    },
+    "%s does not match the required format.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s is not one of the offered options.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s is required when it answers the question.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s is required.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be a URI.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be a YYYY-MM-DD date.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be a number.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be a whole number.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be an RFC 3339 date-time.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be an email address.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be at least %d character.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ],
+      "other": "%s must be at least %d characters."
+    },
+    "%s must be at least %v.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be at most %d character.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ],
+      "other": "%s must be at most %d characters."
+    },
+    "%s must be at most %v.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s must be between %v and %v.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ]
+    },
+    "%s needs at least %d selection.": {
+      "in": [
+        "web/src/features/elicitation/elicitationLogic.ts"
+      ],
+      "other": "%s needs at least %d selections."
+    },
     "%s or %s": {
       "in": [
         "desktop/src/app/Away.tsx"
@@ -630,6 +782,16 @@
         "web/src/features/conversation/SubagentsSheet.tsx"
       ]
     },
+    "%s, collapse": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "%s, expand": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
     "%s: %d%% used": {
       "in": [
         "desktop/src/app/Chrome.tsx"
@@ -637,12 +799,18 @@
     },
     "%s: %s": {
       "in": [
-        "web/src/features/conversation/LiveActivityBars.tsx"
+        "web/src/features/conversation/LiveActivityBars.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
       ]
     },
     "%s: %s tracks missing remote %s. Set its tracking remote to %s.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "%s: Local %d, Stage 2 %d reviews": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
       ]
     },
     "%s: conflict resolution is discarded.": {
@@ -767,6 +935,11 @@
         "desktop/src/app/Pages.tsx"
       ]
     },
+    "Add entry": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
     "Add machine": {
       "in": [
         "desktop/src/app/Runtimes.tsx"
@@ -834,6 +1007,26 @@
         "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
+    "Answer": {
+      "in": [
+        "web/src/features/elicitation/ElicitationDock.tsx"
+      ]
+    },
+    "Answer sent.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Answer the highlighted field before continuing.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Answer the highlighted fields before submitting.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
     "Anyone who scans this can run your sessions. Do not share a screenshot of it.": {
       "in": [
         "desktop/src/app/PhoneDialog.tsx"
@@ -844,9 +1037,24 @@
         "desktop/src/app/Chrome.tsx"
       ]
     },
+    "Appearance and account": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
     "Apply queued": {
       "in": [
         "web/src/features/conversation/turnControls.ts"
+      ]
+    },
+    "Approve": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Approve runs this tool call. Skip refuses this one call and leaves the turn running. Deny stops the turn.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
       ]
     },
     "Archived session": {
@@ -854,9 +1062,30 @@
         "web/src/features/resume/WikiPanel.tsx"
       ]
     },
+    "Asking %s what it can run…": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
     "Asking the daemon…": {
       "in": [
         "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "Asking the machine what it can run…": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Asking this computer and every machine what they can run…": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Assistant": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
       ]
     },
     "At": {
@@ -867,6 +1096,16 @@
     "At (commit)": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "At least %v.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
+    "At most %v.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
       ]
     },
     "Attach file": {
@@ -939,12 +1178,24 @@
     "Back": {
       "in": [
         "desktop/src/app/Pages.tsx",
-        "web/src/components/shell/MobileHeader.tsx"
+        "web/src/components/shell/MobileHeader.tsx",
+        "web/src/features/elicitation/ElicitationSheet.tsx",
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Back to %s": {
       "in": [
         "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Back to New session": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Back to Targets": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Back to parent conversation": {
@@ -983,6 +1234,11 @@
         "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
+    "Between %v and %v.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
     "Binary file; no text diff.": {
       "in": [
         "desktop/src/app/DiffView.tsx"
@@ -1009,7 +1265,8 @@
     },
     "Breadcrumb": {
       "in": [
-        "web/src/features/dashboard/DashboardView.tsx"
+        "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Brief": {
@@ -1078,6 +1335,7 @@
       "in": [
         "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/LiveActivityBars.tsx",
+        "web/src/features/elicitation/ElicitationSheet.tsx",
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
         "web/src/features/lifecycle/DestroyDialog.tsx",
         "web/src/features/lifecycle/RenameDialog.tsx",
@@ -1172,6 +1430,11 @@
     "Changes appear once the session is live.": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "Changes discarded.": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Changes, review and agents (%s)": {
@@ -1299,6 +1562,11 @@
         "web/src/features/lifecycle/ModalFrame.tsx"
       ]
     },
+    "Close elicitation": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
     "Close panel": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
@@ -1323,6 +1591,11 @@
     "Collapse %s accounts": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Collapse preview": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
       ]
     },
     "Command palette": {
@@ -1563,9 +1836,20 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Could not load settings: %s": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
     "Could not load the diff: %s": {
       "in": [
         "web/src/features/conversation/SessionDiffSheet.tsx"
+      ]
+    },
+    "Could not load the full tool output: %s": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx",
+        "web/src/features/conversation/TranscriptFeed.tsx"
       ]
     },
     "Could not load the parent session: %s": {
@@ -1599,6 +1883,11 @@
         "desktop/src/app/App.tsx"
       ]
     },
+    "Could not read the Git identity: %s": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
     "Could not read the message: %s": {
       "in": [
         "web/src/features/notifications/NotificationItem.tsx"
@@ -1618,6 +1907,11 @@
       "in": [
         "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/ConversationHeader.tsx"
+      ]
+    },
+    "Could not save the Git identity: %s": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
       ]
     },
     "Could not select an account: %s": {
@@ -1669,6 +1963,11 @@
         "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
+    "Ctrl/Cmd+Enter submits.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
     "Daemon": {
       "in": [
         "desktop/src/app/Chrome.tsx"
@@ -1694,6 +1993,11 @@
         "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
+    "Decline": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
     "Default for the target": {
       "in": [
         "web/src/features/conversation/SessionInfoSheet.tsx"
@@ -1712,6 +2016,11 @@
     "Delivery may already have occurred; retrying can deliver it twice.": {
       "in": [
         "web/src/features/conversation/SteeringNotice.tsx"
+      ]
+    },
+    "Deny": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
       ]
     },
     "Derived from the project": {
@@ -1757,6 +2066,11 @@
       "in": [
         "desktop/src/app/SessionMenu.tsx",
         "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Details": {
+      "in": [
+        "web/src/features/conversation/TranscriptRow.tsx"
       ]
     },
     "Detect runtimes": {
@@ -1813,6 +2127,11 @@
     "Disabled": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Discard": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Discard all untracked and suspend": {
@@ -1882,6 +2201,11 @@
       ],
       "other": "EC2: %s (%d vCPUs · %s GiB RAM)"
     },
+    "Earlier messages": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
+      ]
+    },
     "Effort": {
       "in": [
         "web/src/features/conversation/Composer.tsx",
@@ -1891,6 +2215,11 @@
     "Elicitation": {
       "in": [
         "web/src/features/notifications/InlineElicitationCard.tsx"
+      ]
+    },
+    "Email": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
       ]
     },
     "Enable plan mode": {
@@ -2037,9 +2366,19 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "Expand": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
     "Expand %s accounts": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Expand preview": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
       ]
     },
     "Failed": {
@@ -2082,6 +2421,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Fix the rejected settings before saving.": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
     "Fix: %s": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
@@ -2100,6 +2444,31 @@
     "From %s / %s to %s / %s.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Full detail": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
+      ]
+    },
+    "Full output is unavailable": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "Git has no complete commit author on this host, so sessions may be unable to commit. Set one below.": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
+    "Git identity": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
+    "Git identity saved.": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
       ]
     },
     "Git start point": {
@@ -2155,9 +2524,19 @@
         "desktop/src/app/Chrome.tsx"
       ]
     },
+    "Hidden · type to replace": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
     "Hide": {
       "in": [
         "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "Hide detail": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
       ]
     },
     "Hide form message": {
@@ -2178,6 +2557,11 @@
     "Hide the terminal (%s)": {
       "in": [
         "desktop/src/app/TerminalDrawer.tsx"
+      ]
+    },
+    "Hide value": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
       ]
     },
     "History": {
@@ -2349,6 +2733,17 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Input": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "Input needed": {
+      "in": [
+        "web/src/features/elicitation/ElicitationDock.tsx",
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
     "Install Mjolnir": {
       "in": [
         "desktop/src/app/App.tsx"
@@ -2394,6 +2789,11 @@
     "Jump to a session or run a command": {
       "in": [
         "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Jump to bottom": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
       ]
     },
     "Keep directory files": {
@@ -2461,6 +2861,11 @@
         "web/src/features/conversation/SubagentsSheet.tsx"
       ]
     },
+    "Load earlier messages": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
+      ]
+    },
     "Load-balanced across configured primary models.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -2470,6 +2875,11 @@
       "in": [
         "web/src/App.tsx",
         "web/src/components/shell/RouteOutlet.tsx"
+      ]
+    },
+    "Loading Guardian stats…": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
       ]
     },
     "Loading Mjolnir…": {
@@ -2493,6 +2903,17 @@
         "web/src/features/conversation/SessionDiffSheet.tsx"
       ]
     },
+    "Loading earlier messages…": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
+      ]
+    },
+    "Loading full tool output…": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx",
+        "web/src/features/conversation/TranscriptFeed.tsx"
+      ]
+    },
     "Loading launch options": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -2506,6 +2927,11 @@
     "Loading native agent history…": {
       "in": [
         "web/src/features/conversation/SubagentsSheet.tsx"
+      ]
+    },
+    "Loading page…": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Loading question…": {
@@ -2532,6 +2958,11 @@
         "web/src/features/lifecycle/SessionActionModal.tsx"
       ]
     },
+    "Loading settings…": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
     "Loading the archived session…": {
       "in": [
         "web/src/features/resume/WikiPanel.tsx"
@@ -2551,6 +2982,21 @@
       "in": [
         "web/src/features/conversation/SessionDiffSheet.tsx",
         "web/src/features/conversation/SubagentsSheet.tsx"
+      ]
+    },
+    "Local %d%% · Stage 2 %d%% · %s": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
+      ]
+    },
+    "Local (Wolf)": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
+      ]
+    },
+    "Local classifier stats": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
       ]
     },
     "Location": {
@@ -2601,7 +3047,9 @@
     },
     "Message": {
       "in": [
-        "web/src/features/conversation/Composer.tsx"
+        "web/src/features/conversation/Composer.tsx",
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
       ]
     },
     "Message not available.": {
@@ -2752,7 +3200,9 @@
     },
     "Name": {
       "in": [
-        "desktop/src/app/Pages.tsx"
+        "desktop/src/app/Pages.tsx",
+        "web/src/features/settings/GitIdentityCard.tsx",
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Name, for example forge": {
@@ -2826,6 +3276,11 @@
         "desktop/src/app/Chrome.tsx"
       ]
     },
+    "Next": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
     "Next session in the sidebar": {
       "in": [
         "desktop/src/app/Chrome.tsx"
@@ -2838,12 +3293,18 @@
     },
     "No": {
       "in": [
+        "web/src/features/elicitation/ElicitationField.tsx",
         "web/src/features/resume/RawConversionPreview.tsx"
       ]
     },
     "No GitHub events": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "No Guardian reviews recorded yet.": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
       ]
     },
     "No Podman or Docker on this computer. Install one to run sessions in containers here.": {
@@ -2909,6 +3370,11 @@
     "No matching passages.": {
       "in": [
         "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "No messages yet. The first message will appear here.": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
       ]
     },
     "No microphone was found.": {
@@ -3058,7 +3524,8 @@
       "in": [
         "web/src/components/shell/ToastContainer.tsx",
         "web/src/features/conversation/SessionInfoSheet.tsx",
-        "web/src/features/dashboard/DashboardView.tsx"
+        "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Off": {
@@ -3234,6 +3701,12 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Other / Custom answer": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx",
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
     "Override container size": {
       "in": [
         "web/src/features/resume/SuspendedSessions.tsx"
@@ -3249,9 +3722,19 @@
         "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
+    "Peek transcript": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
     "Permanently remove this session, its environment, and its recovery archive. Work held only in the environment will be lost. This also destroys its sub-agents.": {
       "in": [
         "web/src/features/lifecycle/DestroyDialog.tsx"
+      ]
+    },
+    "Permission": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
       ]
     },
     "Phone": {
@@ -3274,9 +3757,21 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Plan": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
+      ]
+    },
     "Plan mode": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Plan proposal": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
       ]
     },
     "Point your phone's camera at the code. It opens the Web UI already signed in: the same sessions, live, with notifications.": {
@@ -3440,6 +3935,7 @@
     "Question waiting": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx",
+        "web/src/features/elicitation/ElicitationDock.tsx",
         "web/src/features/notifications/InlineElicitationCard.tsx"
       ]
     },
@@ -3501,6 +3997,16 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "Reading": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
+      ]
+    },
+    "Reading the Git identity…": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
     "Recent directories": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -3525,12 +4031,18 @@
       "in": [
         "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/ConversationHeader.tsx",
-        "web/src/features/conversation/SessionDiffSheet.tsx"
+        "web/src/features/conversation/SessionDiffSheet.tsx",
+        "web/src/features/settings/GuardianStatsCard.tsx"
       ]
     },
     "Refresh changes": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
+      ]
+    },
+    "Refuse this request once": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
       ]
     },
     "Relayed through the daemon stream": {
@@ -3578,6 +4090,11 @@
     "Remove the failed attachment before sending.": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Remove this entry": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Rename": {
@@ -3857,6 +4374,16 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Save": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Save Git identity": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
     "Save a recovery copy and release the environment. You can resume this session later.": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
@@ -3907,6 +4434,11 @@
         "web/src/features/resume/WikiPanel.tsx"
       ]
     },
+    "Select %d to %d.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
     "Select a session": {
       "in": [
         "desktop/src/app/App.tsx"
@@ -3922,6 +4454,16 @@
         "desktop/src/app/SidePanel.tsx"
       ]
     },
+    "Select at least %d.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
+    "Select at most %d.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
     "Selected bundle": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -3931,6 +4473,16 @@
       "in": [
         "web/src/features/conversation/Composer.tsx",
         "web/src/features/notifications/DecisionCardItem.tsx"
+      ]
+    },
+    "Sending answer…": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Sending…": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx"
       ]
     },
     "Session": {
@@ -4020,6 +4572,11 @@
         "web/src/components/shell/NavContent.tsx"
       ]
     },
+    "Sessions commit as this host's global Git author.": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
     "Sessions run on this computer. They can also run on any computer you can SSH to, or you can use Mjolnir that is already running on another computer.": {
       "in": [
         "desktop/src/app/App.tsx"
@@ -4028,12 +4585,23 @@
     "Settings": {
       "in": [
         "web/src/components/shell/NavContent.tsx",
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Settings (%s)": {
       "in": [
         "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Settings saved.": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Settings saved. %s": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Shell command (!command)…": {
@@ -4118,6 +4686,11 @@
         "desktop/src/app/Runtimes.tsx"
       ]
     },
+    "Show value": {
+      "in": [
+        "web/src/features/elicitation/ElicitationField.tsx"
+      ]
+    },
     "Showing %s. Show all files": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
@@ -4125,7 +4698,8 @@
     },
     "Sign out": {
       "in": [
-        "web/src/components/shell/NavContent.tsx"
+        "web/src/components/shell/NavContent.tsx",
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Signing in…": {
@@ -4135,6 +4709,7 @@
     },
     "Skip": {
       "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx",
         "web/src/features/move/MoveView.tsx"
       ]
     },
@@ -4171,6 +4746,11 @@
     "Split view (%s)": {
       "in": [
         "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Stage 2": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
       ]
     },
     "Start a new session in this workspace to see it here.": {
@@ -4246,6 +4826,11 @@
         "web/src/features/conversation/Composer.tsx"
       ]
     },
+    "Step %d of %d": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
     "Stop": {
       "in": [
         "web/src/features/conversation/LiveActivityBars.tsx"
@@ -4302,6 +4887,12 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Streaming": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
+      ]
+    },
     "Sub-agent of %s": {
       "in": [
         "desktop/src/app/Conversation.tsx"
@@ -4350,6 +4941,11 @@
     "Sub-agents not handed back": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Submit": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
       ]
     },
     "Subtle effort": {
@@ -4456,6 +5052,12 @@
     "Sync started.": {
       "in": [
         "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "System": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
       ]
     },
     "Target": {
@@ -4666,7 +5268,13 @@
     },
     "Theme": {
       "in": [
-        "web/src/components/shell/NavContent.tsx"
+        "web/src/components/shell/NavContent.tsx",
+        "web/src/features/settings/SettingsView.tsx"
+      ]
+    },
+    "Theme preference": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Theme: %s": {
@@ -4677,6 +5285,12 @@
     "These repositories have local changes. Acknowledge each to launch anyway; uncommitted work stays in the existing checkout.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Thinking": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
       ]
     },
     "This app is a window onto Mjolnir, which runs your agent sessions. Mjolnir is not installed on this computer yet. Installing downloads the latest release from GitHub and places the %s command in your user account. It does not need administrator rights.": {
@@ -4720,6 +5334,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "This host sets the Git author per repository directory. Sessions use each repository's configured identity, so a global value saved here is only a fallback.": {
+      "in": [
+        "web/src/features/settings/GitIdentityCard.tsx"
+      ]
+    },
     "This index was written by an older daemon. Run Sync to rebuild it.": {
       "in": [
         "web/src/features/resume/WikiPanel.tsx"
@@ -4738,6 +5357,16 @@
     "This question is no longer waiting.": {
       "in": [
         "web/src/features/notifications/InlineElicitationCard.tsx"
+      ]
+    },
+    "This request has no fields. Approve it to continue.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "This request offers no one-time rejection.": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
       ]
     },
     "This resume converts a local checkout into an isolated workspace.": {
@@ -4953,6 +5582,57 @@
         "web/src/features/auth/LoginView.tsx"
       ]
     },
+    "Tool": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
+      ]
+    },
+    "Tool %s": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "Tool call": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "Tool done": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "Tool failed": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "Tool pending": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "Tool permission": {
+      "in": [
+        "web/src/features/elicitation/ElicitationDock.tsx"
+      ]
+    },
+    "Tool permission request": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Tool permission requested": {
+      "in": [
+        "web/src/features/elicitation/ElicitationSheet.tsx"
+      ]
+    },
+    "Tool running": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
     "Tracked and untracked changes are copied into the container. Ignored files such as build output, .env, and node_modules are not.": {
       "in": [
         "web/src/features/resume/RawConversionPreview.tsx"
@@ -4985,7 +5665,10 @@
         "web/src/App.tsx",
         "web/src/features/conversation/ConversationView.tsx",
         "web/src/features/conversation/SessionDiffSheet.tsx",
-        "web/src/features/conversation/SubagentsSheet.tsx"
+        "web/src/features/conversation/SubagentsSheet.tsx",
+        "web/src/features/conversation/ToolCard.tsx",
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Type the command after “!”.": {
@@ -5032,6 +5715,11 @@
     "Unread": {
       "in": [
         "desktop/src/app/model.ts"
+      ]
+    },
+    "Unsaved changes": {
+      "in": [
+        "web/src/features/settings/SettingsView.tsx"
       ]
     },
     "Untracked files (%d of %d)": {
@@ -5217,7 +5905,14 @@
     },
     "Yes": {
       "in": [
+        "web/src/features/elicitation/ElicitationField.tsx",
         "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
+    "You": {
+      "in": [
+        "web/src/features/conversation/TranscriptFeed.tsx",
+        "web/src/features/conversation/TranscriptRow.tsx"
       ]
     },
     "You are signed out of this daemon.": {
@@ -5285,6 +5980,11 @@
         "web/src/features/resume/RawConversionPreview.tsx"
       ]
     },
+    "exit %d": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
     "failed": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -5305,6 +6005,11 @@
         "desktop/src/app/DiffView.tsx"
       ]
     },
+    "new file": {
+      "in": [
+        "web/src/features/conversation/UnifiedDiffView.tsx"
+      ]
+    },
     "not loaded": {
       "in": [
         "web/src/features/conversation/SubagentsSheet.tsx"
@@ -5313,6 +6018,11 @@
     "now": {
       "in": [
         "desktop/src/app/model.ts"
+      ]
+    },
+    "p50 %s · avg %s": {
+      "in": [
+        "web/src/features/settings/GuardianStatsCard.tsx"
       ]
     },
     "parent": {
@@ -5382,9 +6092,21 @@
         "desktop/src/app/Runtimes.tsx"
       ]
     },
+    "tool": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
     "trimmed": {
       "in": [
-        "web/src/features/conversation/SubagentsSheet.tsx"
+        "web/src/features/conversation/SubagentsSheet.tsx",
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
+    "truncated": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx",
+        "web/src/features/conversation/UnifiedDiffView.tsx"
       ]
     },
     "unauthorized": {
