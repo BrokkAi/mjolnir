@@ -1,6 +1,8 @@
 package accounts
 
 import (
+	"context"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -106,8 +108,10 @@ func cloneInBandObservation(o InBandRateLimitObservation) InBandRateLimitObserva
 // report (another session on the login) and replaces it. A partially stale
 // reading counts as both accepted and stale.
 func (t *InBandRateLimits) Record(profileID string, reading core.InBandRateLimitReading) bool {
+	logger := slog.Default()
+	logEnabled := logger.Enabled(context.Background(), slog.LevelInfo)
+	var acceptedWindows []InBandRateLimitWindowObservation
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if t.profiles == nil {
 		t.profiles = make(map[string]InBandRateLimitObservation)
 	}
@@ -118,14 +122,17 @@ func (t *InBandRateLimits) Record(profileID string, reading core.InBandRateLimit
 	if reading.ObservedAtMs < t.identitySince[profileID] {
 		o.PredatingReadings++
 		t.profiles[profileID] = o
+		t.mu.Unlock()
 		return false
 	}
 	accepted, stale := false, false
+	statusAccepted := false
 	if reading.Status != nil {
 		if o.StatusObservedAtMs == nil || reading.ObservedAtMs >= *o.StatusObservedAtMs {
 			o.Status = clonePtr(reading.Status)
 			o.StatusObservedAtMs = clonePtr(&reading.ObservedAtMs)
 			accepted = true
+			statusAccepted = true
 		} else {
 			stale = true
 		}
@@ -143,6 +150,9 @@ func (t *InBandRateLimits) Record(profileID string, reading core.InBandRateLimit
 		}
 		o.Windows[w.Key] = entry
 		accepted = true
+		if logEnabled {
+			acceptedWindows = append(acceptedWindows, entry)
+		}
 	}
 	if accepted {
 		now := t.clock()
@@ -161,7 +171,55 @@ func (t *InBandRateLimits) Record(profileID string, reading core.InBandRateLimit
 		o.StaleReadings++
 	}
 	t.profiles[profileID] = o
+	var logs [][]any
+	if logEnabled {
+		for _, entry := range acceptedWindows {
+			logs = append(logs, inBandRateLimitLogAttrs(profileID, entry, o))
+		}
+	}
+	if logEnabled && statusAccepted && len(acceptedWindows) == 0 {
+		attrs := []any{
+			"profile_id", profileID,
+			"provider", string(reading.Provider),
+			"observed_at_ms", reading.ObservedAtMs,
+			"status", *o.Status,
+			"accepted_readings", o.AcceptedReadings,
+			"stale_readings", o.StaleReadings,
+		}
+		logs = append(logs, attrs)
+	}
+	t.mu.Unlock()
+	for _, entry := range logs {
+		logger.Info("observed in-band rate limit", entry...)
+	}
 	return accepted
+}
+
+func inBandRateLimitLogAttrs(profileID string, entry InBandRateLimitWindowObservation, observation InBandRateLimitObservation) []any {
+	attrs := []any{
+		"profile_id", profileID,
+		"provider", string(entry.Provider),
+		"window", entry.Window.Key,
+		"observed_at_ms", entry.ObservedAtMs,
+		"accepted_readings", observation.AcceptedReadings,
+		"stale_readings", observation.StaleReadings,
+	}
+	if observation.Status != nil {
+		attrs = append(attrs, "status", *observation.Status)
+	}
+	if entry.Window.Utilization != nil {
+		attrs = append(attrs, "utilization", *entry.Window.Utilization)
+	}
+	if entry.PolledUtilization != nil {
+		attrs = append(attrs, "polled_utilization", *entry.PolledUtilization)
+	}
+	if entry.Delta != nil {
+		attrs = append(attrs, "delta", *entry.Delta)
+	}
+	if entry.Window.ResetsAtMs != nil {
+		attrs = append(attrs, "resets_at_ms", *entry.Window.ResetsAtMs)
+	}
+	return attrs
 }
 
 // inBandPolledUsed is the used share of the polled window that measures the
@@ -287,7 +345,8 @@ func (t *InBandRateLimits) resetIdentityLocked(profileID string, sinceMs int64) 
 	t.profiles[profileID] = kept
 }
 
-// Observation is a deep copy of the profile's observation, if any.
+// Observation is a deep copy of the profile's observation, if any. Accepted
+// comparisons are also emitted to structured daemon logs via Record.
 func (t *InBandRateLimits) Observation(profileID string) (InBandRateLimitObservation, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()

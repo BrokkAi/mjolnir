@@ -1,7 +1,11 @@
 package accounts
 
 import (
+	"bufio"
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"sync"
@@ -208,5 +212,88 @@ func TestInBandRateLimitsIdentityBoundary(t *testing.T) {
 	q, _ = tracker.Observation("q")
 	if p.PredatingReadings != 1 || p.AcceptedReadings != 1 || q.AcceptedReadings != 5 || q.LastAcceptedObservedAtMs != 410 {
 		t.Fatalf("identity boundary: %+v %+v", p, q)
+	}
+}
+
+func TestInBandRateLimitsLogsAcceptedObservations(t *testing.T) {
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	clock := int64(100)
+	tracker := InBandRateLimits{now: func() int64 { return clock }}
+	duration, seconds := int64(300), int64(300*60)
+	remaining, utilization := uint8(75), .75
+	tracker.Publish(map[string][]wiretypes.QuotaWindow{
+		"logged-profile": {{DurationSeconds: &seconds, RemainingPercent: &remaining}},
+	}, nil)
+	status := "warning"
+	reading := core.InBandRateLimitReading{
+		Provider: core.HarnessKindClaude, ObservedAtMs: 110, Status: &status,
+		Windows: []core.InBandRateLimitWindow{{Key: "five_hour", DurationMins: &duration, Utilization: &utilization}},
+	}
+	if !tracker.Record("logged-profile", reading) {
+		t.Fatal("window reading was not accepted")
+	}
+
+	decode := func() []map[string]any {
+		t.Helper()
+		var records []map[string]any
+		scanner := bufio.NewScanner(bytes.NewReader(output.Bytes()))
+		for scanner.Scan() {
+			var record map[string]any
+			if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
+				t.Fatal(err)
+			}
+			records = append(records, record)
+		}
+		if err := scanner.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return records
+	}
+	assertRecord := func(record map[string]any, fields map[string]any) {
+		t.Helper()
+		if record["msg"] != "observed in-band rate limit" {
+			t.Fatalf("message = %v", record["msg"])
+		}
+		for key, want := range fields {
+			if got := record[key]; got != want {
+				t.Errorf("%s = %v, want %v", key, got, want)
+			}
+		}
+	}
+	if records := decode(); len(records) != 1 {
+		t.Fatalf("window records = %d, want 1: %v", len(records), records)
+	} else {
+		assertRecord(records[0], map[string]any{
+			"profile_id": "logged-profile", "provider": "claude", "window": "five_hour",
+			"utilization": .75, "polled_utilization": .25, "delta": .5,
+		})
+	}
+
+	output.Reset()
+	status = "rejected"
+	if !tracker.Record("logged-profile", core.InBandRateLimitReading{Provider: core.HarnessKindClaude, ObservedAtMs: 111, Status: &status}) {
+		t.Fatal("status-only reading was not accepted")
+	}
+	if records := decode(); len(records) != 1 {
+		t.Fatalf("status records = %d, want 1: %v", len(records), records)
+	} else {
+		assertRecord(records[0], map[string]any{"profile_id": "logged-profile", "status": "rejected"})
+	}
+
+	output.Reset()
+	if tracker.Record("logged-profile", core.InBandRateLimitReading{Provider: core.HarnessKindClaude, ObservedAtMs: 105, Windows: reading.Windows}) {
+		t.Fatal("stale reading was accepted")
+	}
+	clock = 120
+	tracker.Publish(nil, []string{"logged-profile"})
+	if tracker.Record("logged-profile", core.InBandRateLimitReading{Provider: core.HarnessKindClaude, ObservedAtMs: 119, Windows: reading.Windows}) {
+		t.Fatal("predating reading was accepted")
+	}
+	if records := decode(); len(records) != 0 {
+		t.Fatalf("rejected readings emitted logs: %v", records)
 	}
 }
