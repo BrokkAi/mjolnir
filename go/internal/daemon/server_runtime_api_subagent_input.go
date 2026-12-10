@@ -1247,6 +1247,9 @@ func promptAcceptance(ctx context.Context, child string, command string) (uint64
 // Rust derives: Default
 type inputProgress struct {
 	pending map[string][]string
+	// Children with a pending request read from the parent worker's in-memory
+	// queue (as opposed to durable queued mailbox rows tracked by store marks).
+	queuePending map[string]struct{}
 	// Each delivery is the JSON object `list_agents` shows for one message
 	// (Rust holds `serde_json::Value`s, which are always objects here).
 	deliveries map[string][]jsonvalue.Object
@@ -1257,9 +1260,10 @@ type inputProgress struct {
 // Rust: `InputProgress::from_snapshot`.
 func inputProgressFromSnapshot(snapshot *core.ManagedSessionSnapshot) inputProgress {
 	progress := inputProgress{
-		pending:    map[string][]string{},
-		deliveries: map[string][]jsonvalue.Object{},
-		queueKnown: true,
+		pending:      map[string][]string{},
+		queuePending: map[string]struct{}{},
+		deliveries:   map[string][]jsonvalue.Object{},
+		queueKnown:   true,
 	}
 	requests := slices.Clone(*snapshot.SubagentRequests.Get())
 	slices.SortStableFunc(requests, func(left, right core.SubagentToolRequest) int {
@@ -1275,8 +1279,10 @@ func inputProgressFromSnapshot(snapshot *core.ManagedSessionSnapshot) inputProgr
 		switch action := request.Action.(type) {
 		case core.SubagentToolActionSendInput:
 			progress.pending[action.ChildSessionID] = append(progress.pending[action.ChildSessionID], request.RequestID)
+			progress.queuePending[action.ChildSessionID] = struct{}{}
 		case core.SubagentToolActionSendMessage:
 			progress.pending[action.ChildSessionID] = append(progress.pending[action.ChildSessionID], request.RequestID)
+			progress.queuePending[action.ChildSessionID] = struct{}{}
 		default:
 		}
 	}
@@ -1492,8 +1498,9 @@ func (i *inputProgress) sortDeliveries() {
 	}
 }
 
-func (i *inputProgress) hasPending(child string) bool {
-	return len(i.pending[child]) > 0
+func (i *inputProgress) hasPendingQueueRequest(child string) bool {
+	_, ok := i.queuePending[child]
+	return ok
 }
 
 // The child's state with queued messages taken into account. A message

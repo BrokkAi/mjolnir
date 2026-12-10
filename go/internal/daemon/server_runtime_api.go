@@ -2429,10 +2429,12 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 			// A delivered or fallen-back report is settled: it rests on
 			// the stored handback and last turn, which the counters cover.
 		}
-		// A pending request holds an unchecked change until it leaves the queue.
-		// An already checked child needs no invalidation: without a store
-		// write its settled inputs remain the same when the request clears.
-		if child.progress.memoryDependent || inputs.hasPending(id) {
+		// A pending worker-queue request holds an unchecked change until it
+		// leaves the queue; durable queued outbox rows already move report
+		// marks when they settle. An already checked child needs no
+		// invalidation: without a store write its settled inputs remain the
+		// same when the request clears.
+		if child.progress.memoryDependent || inputs.hasPendingQueueRequest(id) {
 			reconciledChildren.memory[id] = struct{}{}
 		}
 		switch {

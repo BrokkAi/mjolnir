@@ -396,3 +396,30 @@ func TestReportReconcileKeepsUntoldMailboxFailureUncheckedWhileQueueUnread(t *te
 		t.Fatalf("reports after parent queue returned = %d, want 2", got)
 	}
 }
+
+func TestReportReconcileRecordsCheckForDurableQueuedMailboxMessage(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	backend, exports := parkedReportedChildren(t, "child-1")
+	reconcileReports(t, backend, 2)
+
+	key := core.ParentMessageEventKey("queued-durable")
+	encoded, err := json.Marshal(core.MailboxEvent{Key: key, Source: "parent", Wake: true, CreatedAtMs: 8, Body: core.MailboxEventBodyParentMessage{Text: "later"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnqueueMailboxEvent(key, "child-1", string(encoded), true, true); err != nil {
+		t.Fatal(err)
+	}
+
+	reconcileReports(t, backend, 1)
+	if parents := unreviewedParents(t); len(parents) != 0 {
+		t.Fatalf("durable queued message left parent unchecked: %v", parents)
+	}
+	exports.loaded()
+	reconcileReports(t, backend, 1)
+	if loaded := exports.loaded(); len(loaded) != 0 {
+		t.Fatalf("child with unchanged durable queued message was reloaded: %v", loaded)
+	}
+}
