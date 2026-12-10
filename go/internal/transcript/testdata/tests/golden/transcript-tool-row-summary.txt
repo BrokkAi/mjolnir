@@ -226,6 +226,15 @@ npx tsc
 === dotnet Windows executable (transcript row) ===
 dotnet.exe tool restore
 
+=== dotnet solution action deferred (transcript row) ===
+dotnet sln
+
+=== dotnet solution inspection deferred (transcript row) ===
+dotnet sln
+
+=== Ninja tool mode deferred (transcript row) ===
+ninja
+
 === gh registered namespace (transcript row) ===
 gh pr list
 

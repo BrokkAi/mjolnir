@@ -1461,7 +1461,8 @@ func allowsSecondVerb(basename, firstVerb string) bool {
 	case "go", "go-dev":
 		return in("mod", "work", "tool")
 	case "dotnet":
-		return in("nuget", "tool", "sln", "workload", "new")
+		// sln accepts an optional solution operand before its action (#1944).
+		return in("nuget", "tool", "workload", "new")
 	case "meson":
 		return firstVerb == "subprojects"
 	case "conan":
