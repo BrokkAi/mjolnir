@@ -157,7 +157,7 @@ func Defaults(path []string, value any) any {
 	case first == "mcp" && len(path) == 3:
 		return jsonvalue.Object{{Key: "command", Value: ""}, {Key: "args", Value: []any{}}, {Key: "env", Value: jsonvalue.Object{}}}
 	case first == "bundles" && len(path) == 2:
-		return jsonvalue.Object{{Key: "primary_repo", Value: "main"}, {Key: "repositories", Value: []any{}}}
+		return jsonvalue.Object{{Key: "primary_repo", Value: "main"}, {Key: "cpus", Value: nil}, {Key: "memory", Value: nil}, {Key: "repositories", Value: []any{}}}
 	case first == "bundles" && len(path) == 4:
 		return RepositoryDefault()
 	}
@@ -523,6 +523,10 @@ func FieldLabel(path []string) string {
 		return "Concurrent compile permits"
 	case settingsPathIs(path, "machines", "*", "build_cache", "scheduler", "memory"):
 		return "Compile admission budget"
+	case settingsPathIs(path, "bundles", "*", "cpus"):
+		return "Default CPUs"
+	case settingsPathIs(path, "bundles", "*", "memory"):
+		return "Default memory"
 	case settingsPathIs(path, "mcp"):
 		return "MCP Servers"
 	case settingsPathIs(path, "mcp", "servers"):
@@ -595,6 +599,10 @@ func NullLabel(path []string, draft any) string {
 	// for the whole machine.
 	case settingsPathIs(path, "targets", "*", "cpus"), settingsPathIs(path, "targets", "*", "memory"):
 		return "No limit"
+	// An unset bundle size falls through to the target's configured size,
+	// then the remembered host size, then the baseline.
+	case settingsPathIs(path, "bundles", "*", "cpus"), settingsPathIs(path, "bundles", "*", "memory"):
+		return "Target default"
 	case settingsPathIs(path, "targets", "*", "platform"):
 		// A runtime on this machine runs this machine's architecture; one on
 		// another machine runs whatever that host is, which setup cannot
@@ -1307,6 +1315,10 @@ func SpecificHelp(path []string) (string, bool) {
 		return "The cache directory reported by the machine's native mbx installation. Configure its location on that machine.", true
 	case last == "max_total_size":
 		return "Budget for compiler outputs, worktrees, and incremental state, in GB. Blank uses the initial automatic budget.", true
+	case settingsPathIs(path, "bundles", "*", "cpus"):
+		return "Default CPUs for this project's container sessions. Set together with Default memory, or leave both blank.", true
+	case settingsPathIs(path, "bundles", "*", "memory"):
+		return "Default memory for this project's container sessions (for example \"16g\"). Set together with Default CPUs, or leave both blank.", true
 	case last == "memory":
 		return "Examples: 8g or 4096m. Leave blank for no limit.", true
 	case last == "pull_policy":

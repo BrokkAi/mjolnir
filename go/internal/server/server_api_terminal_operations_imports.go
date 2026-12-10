@@ -3,7 +3,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -210,21 +209,13 @@ func (p *preparedImport) register() error {
 			_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
 				existing, found := config.Bundles[bundle.BundleID]
 				if !found {
-					if config.Bundles == nil {
-						config.Bundles = map[string]core.ProjectBundle{}
-					}
-					config.Bundles[bundle.BundleID] = bundle.Bundle
+					config.ReplaceBundle(bundle.BundleID, bundle.Bundle)
 					return struct{}{}, nil
 				}
-				current, err := core.SerdeJSON(existing)
-				if err != nil {
-					return struct{}{}, err
-				}
-				imported, err := core.SerdeJSON(bundle.Bundle)
-				if err != nil {
-					return struct{}{}, err
-				}
-				if !bytes.Equal(current, imported) {
+				// An older client omits cpus/memory; that is not a change.
+				// Repository identity decides, and the configured entry
+				// (with its sizing) is kept untouched.
+				if !existing.SameRepositoryDefinition(bundle.Bundle) {
 					return struct{}{}, fmt.Errorf("bundle %s changed during import; retry the import", core.RustDebugString(bundle.BundleID))
 				}
 				return struct{}{}, nil

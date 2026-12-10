@@ -1,0 +1,326 @@
+package daemon
+
+import (
+	"encoding/json"
+	"os"
+	"runtime"
+	"slices"
+	"sync"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+// checkedChildrenExports counts, per child, how often the reconcile loaded the
+// child, and lets a test hold a close request on a child or run a hook when
+// the reconcile asks about a close (which it does after it read the child).
+type checkedChildrenExports struct {
+	*parkingTestExports
+	counts  sync.Mutex
+	loads   map[string]int
+	closing map[string]bool
+	onClose func(child string)
+}
+
+func (e *checkedChildrenExports) ChildParkSnapshot(id string) (core.SessionRecord, core.ChildLife, bool, bool) {
+	e.counts.Lock()
+	e.loads[id]++
+	e.counts.Unlock()
+	return e.parkingTestExports.ChildParkSnapshot(id)
+}
+
+func (e *checkedChildrenExports) CloseIsRequested(id string) bool {
+	e.counts.Lock()
+	hook, closing := e.onClose, e.closing[id]
+	e.counts.Unlock()
+	if hook != nil && id != "parent-1" {
+		hook(id)
+	}
+	return closing
+}
+
+func (e *checkedChildrenExports) setClosing(id string, closing bool) {
+	e.counts.Lock()
+	defer e.counts.Unlock()
+	e.closing[id] = closing
+}
+
+// loaded is the children loaded since the last call, sorted.
+func (e *checkedChildrenExports) loaded() []string {
+	e.counts.Lock()
+	defer e.counts.Unlock()
+	var ids []string
+	for id := range e.loads {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	e.loads = map[string]int{}
+	return ids
+}
+
+// parkedReportedChildren stores a parent with parked children that each
+// finished one turn, and a backend that reports for them.
+func parkedReportedChildren(t *testing.T, ids ...string) (*ApiBackend, *checkedChildrenExports) {
+	t.Helper()
+	exports := &checkedChildrenExports{parkingTestExports: newParkingTestExports(core.SessionStateParked, nil, false), loads: map[string]int{}, closing: map[string]bool{}}
+	for _, id := range ids {
+		storeParentAndChild(t, id)
+		recordFinishedChildFixture(t, id, "task-1", "first answer of "+id, 3, 9, 7)
+		record := apiParentRecord(id, "helper")
+		record.State = core.SessionStateParked
+		exports.records[id] = record
+	}
+	view := continuationTestView("parent-1", false)
+	exports.records["parent-1"] = apiParentRecord("parent-1", "parent")
+	backend := NewApiBackend(client.NewSessionControl(parkingViewControl{id: "parent-1", view: view}), func(string) (core.SessionState, bool) { return core.SessionStateRunning, true }, exports)
+	return &backend, exports
+}
+
+// reportsByChild counts the finish reports and failure notices the parent's
+// mailbox holds, by child.
+func reportsByChild(t *testing.T) map[string]int {
+	t.Helper()
+	events, err := store.PendingMailboxEvents(100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for _, row := range events {
+		var event core.MailboxEvent
+		if err := json.Unmarshal([]byte(row.EventJSON), &event); err != nil {
+			t.Fatal(err)
+		}
+		if body, ok := event.Body.(core.MailboxEventBodySubagentFinished); ok {
+			counts[body.Report.ChildSessionID]++
+		}
+	}
+	return counts
+}
+
+func reconcileReports(t *testing.T, backend *ApiBackend, times int) {
+	t.Helper()
+	for range times {
+		if err := backend.reconcileParentReports(t.Context(), "parent-1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func unreviewedParents(t *testing.T) []string {
+	t.Helper()
+	parents, err := store.UncheckedSubagentReportParents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return parents
+}
+
+// A parked child whose stored inputs did not change is not loaded again, and
+// every change that needs a report still gets one: a finished turn, a failed
+// message, and a finish that was held back (here by a close in progress)
+// without any further write to the store.
+func TestReportReconcileLoadsOnlyChildrenWhoseStoredInputsChanged(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	ids := []string{"child-1", "child-2", "child-3", "child-4"}
+	backend, exports := parkedReportedChildren(t, ids...)
+
+	// The first reconcile reports each finish; the second finds them reported
+	// and records the children as checked.
+	reconcileReports(t, backend, 2)
+	if got := reportsByChild(t); !slices.Equal([]int{got["child-1"], got["child-2"], got["child-3"], got["child-4"]}, []int{1, 1, 1, 1}) {
+		t.Fatalf("reports after the first reconciles = %v", got)
+	}
+	if parents := unreviewedParents(t); len(parents) != 0 {
+		t.Fatalf("children are still unchecked: %v", parents)
+	}
+	exports.loaded()
+	reconcileReports(t, backend, 1)
+	if loaded := exports.loaded(); len(loaded) != 0 {
+		t.Fatalf("unchanged parked children were loaded: %v", loaded)
+	}
+
+	// (a) child-1 finishes another turn through the projection.
+	recordFinishedChildFixture(t, "child-1", "task-2", "second answer of child-1", 12, 20, 15)
+	// (b) a message to child-2 fails in the outbox.
+	key := core.ParentMessageEventKey("lost")
+	event := core.MailboxEvent{Key: key, Source: "parent", Wake: true, CreatedAtMs: 7, Body: core.MailboxEventBodyParentMessage{Text: "keep going"}}
+	encoded, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.EnqueueMailboxEvent(key, "child-2", string(encoded), true, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.MarkMailboxEventFailed(key, "recipient unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	// (c) child-3 finishes another turn while a close of it is in progress.
+	recordFinishedChildFixture(t, "child-3", "task-2", "second answer of child-3", 12, 20, 15)
+	exports.setClosing("child-3", true)
+
+	reconcileReports(t, backend, 1)
+	if loaded := exports.loaded(); !slices.Equal(loaded, []string{"child-1", "child-2", "child-3"}) {
+		t.Fatalf("loaded %v, want the three changed children and not child-4", loaded)
+	}
+	got := reportsByChild(t)
+	if want := []int{2, 2, 1, 1}; !slices.Equal([]int{got["child-1"], got["child-2"], got["child-3"], got["child-4"]}, want) {
+		t.Fatalf("reports = %v, want a second report for child-1, a failure notice for child-2, nothing yet for child-3", got)
+	}
+
+	// The close ends. Nothing is written to the store, yet the held finish is
+	// reported, because a conclusion that read the close was not recorded.
+	exports.setClosing("child-3", false)
+	reconcileReports(t, backend, 1)
+	got = reportsByChild(t)
+	if want := []int{2, 2, 2, 1}; !slices.Equal([]int{got["child-1"], got["child-2"], got["child-3"], got["child-4"]}, want) {
+		t.Fatalf("reports after the close = %v", got)
+	}
+
+	// Everything settles: each report was delivered once and nobody is loaded.
+	reconcileReports(t, backend, 2)
+	exports.loaded()
+	reconcileReports(t, backend, 1)
+	if loaded := exports.loaded(); len(loaded) != 0 {
+		t.Fatalf("settled children were loaded: %v", loaded)
+	}
+	got = reportsByChild(t)
+	if want := []int{2, 2, 2, 1}; !slices.Equal([]int{got["child-1"], got["child-2"], got["child-3"], got["child-4"]}, want) {
+		t.Fatalf("reports after settling = %v", got)
+	}
+	if parents := unreviewedParents(t); len(parents) != 0 {
+		t.Fatalf("children are still unchecked: %v", parents)
+	}
+}
+
+// A write that lands after the reconcile read a child's counter must leave the
+// child unchecked: the reconcile's conclusion does not include it.
+func TestReportReconcileDoesNotRecordACheckOverAWriteItDidNotSee(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	backend, exports := parkedReportedChildren(t, "child-1")
+	reconcileReports(t, backend, 2)
+	if parents := unreviewedParents(t); len(parents) != 0 {
+		t.Fatalf("child is still unchecked: %v", parents)
+	}
+
+	// Something touches the child's row, so the reconcile examines it. After it
+	// has read the child (it then asks whether a close is in progress), the
+	// child finishes another turn.
+	if err := store.SaveSession(func() *core.SessionRecord {
+		record := apiParentRecord("child-1", "helper")
+		return &record
+	}()); err != nil {
+		t.Fatal(err)
+	}
+	wrote := false
+	exports.onClose = func(string) {
+		if wrote {
+			return
+		}
+		wrote = true
+		recordFinishedChildFixture(t, "child-1", "task-2", "answer written during the reconcile", 12, 20, 15)
+	}
+	reconcileReports(t, backend, 1)
+	if !wrote {
+		t.Fatal("the reconcile never examined the child")
+	}
+	if got := reportsByChild(t); got["child-1"] != 1 {
+		t.Fatalf("the reconcile reported a turn it did not read: %v", got)
+	}
+	if parents := unreviewedParents(t); !slices.Equal(parents, []string{"parent-1"}) {
+		t.Fatalf("unchecked parents = %v; the check was recorded over a write it did not see", parents)
+	}
+	reconcileReports(t, backend, 1)
+	if got := reportsByChild(t); got["child-1"] != 2 {
+		t.Fatalf("the finish written during the reconcile was not reported: %v", got)
+	}
+}
+
+// A parent with a worker may hold failed or waiting messages to its children
+// in a queue the store does not show, so the sweep reconciles it on every
+// pass; a parent without one is reconciled only when a child's stored inputs
+// change.
+func TestReportSweepAlwaysIncludesParentsThatMayHaveAQueue(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the runtime state fixture is unix only")
+	}
+	const child = "MJ_TEST_REPORT_SWEEP_LIVE_PARENTS"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "report-sweep-live-parents").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	parent := store.CheckpointTestSession("report-parent")
+	parent.State = core.SessionStateRunning
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	member := store.CheckpointTestSession("report-child")
+	member.State = core.SessionStateParked
+	relation := runtimeTestSubagent(member.ID, parent.ID)
+	if err := store.SaveSubagentSession(&member, &relation); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	committed, err := store.SubscribeCommittedState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.committed = committed
+	if got := state.subagentReportLiveParentIDs(); !slices.Equal(got, []string{parent.ID}) {
+		t.Fatalf("a running parent of a parked child: %q", got)
+	}
+	parent.State = core.SessionStateParked
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.subagentReportLiveParentIDs(); len(got) != 0 {
+		t.Fatalf("a parked parent has no worker and no queue: %q", got)
+	}
+}
+
+// A parked child whose suspension or move failed carries the failure in its
+// session row. Its verdict reads only that stored error, so once the failure
+// is reported the child is recorded as checked and not loaded again.
+func TestReportReconcileRecordsAParkedChildWhoseSuspensionFailed(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	backend, exports := parkedReportedChildren(t, "child-1", "child-2")
+	failed := "the suspension did not finish: Suspension could not save its recovery checkpoint"
+	record := apiParentRecord("child-1", "helper")
+	record.State = core.SessionStateParked
+	record.LastError = &failed
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	exports.mu.Lock()
+	exports.records["child-1"] = record
+	exports.mu.Unlock()
+
+	reconcileReports(t, backend, 3)
+	if got := reportsByChild(t); got["child-1"] < 1 || got["child-2"] != 1 {
+		t.Fatalf("reports = %v", got)
+	}
+	reported := reportsByChild(t)["child-1"]
+	if parents := unreviewedParents(t); len(parents) != 0 {
+		t.Fatalf("a reported failed parked child stays unchecked: %v", parents)
+	}
+	exports.loaded()
+	reconcileReports(t, backend, 2)
+	if loaded := exports.loaded(); len(loaded) != 0 {
+		t.Fatalf("settled children were loaded: %v", loaded)
+	}
+	if got := reportsByChild(t)["child-1"]; got != reported {
+		t.Fatalf("child-1 reported %d times, then %d", reported, got)
+	}
+}

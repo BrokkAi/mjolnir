@@ -5,12 +5,12 @@
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │○ Priority                                                                                                            │
-│hel ───────                                                                                                           │
-│› ■ ACP pre  ╭ × Confirm import ───────────────────────────────────────────────────────────────────────╮              │
-│  Stopped    │These checkouts have uncommitted changes:                                                │              │
-│  │ No mess  │/work/repo — 1 tracked change · 2 untracked paths                                        │              │
-│  │          │                                                                                         │              │
-│             │These scratch repositories are in temporary directories and stay outside the import:     │              │
+│                                                                                                                      │
+│hel ───────  ╭ × Confirm import ───────────────────────────────────────────────────────────────────────╮              │
+│› ■ ACP pre  │These checkouts have uncommitted changes:                                                │              │
+│  Stopped    │/work/repo — 1 tracked change · 2 untracked paths                                        │              │
+│  │ No mess  │                                                                                         │              │
+│  │          │These scratch repositories are in temporary directories and stay outside the import:     │              │
 │             │/tmp/mj-golden-scratch                                                                   │              │
 │             │                                                                                         │              │
 │             │Checked creates a clean, separate checkout. Unchecked uses the original directory with   │              │
@@ -37,12 +37,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │○ Priority                            ││                               ✦  M J O L N I R                               │
-│hel ──────────────────────────────────││                                                                              │
+│                                      ││                                                                              │
+│hel ───────                                                                                                           │
 │› ■ ACP pre                                                                                                           │
-│  Stopped                                                                                                             │
-│  │ No mess  ╭ × Importing session · progress 1/? ─────────────────────────────────────────────────────╮              │
-│  │          │Imported session                                                                         │              │
-│             │                                                                                         │              │
+│  Stopped    ╭ × Importing session · progress 1/? ─────────────────────────────────────────────────────╮              │
+│  │ No mess  │Imported session                                                                         │              │
+│  │          │                                                                                         │              │
 │             │Registering on the daemon — cannot be cancelled.                                         │              │
 │             │The dashboard remains responsive while the import runs.                                  │              │
 │             │                                                                                         │              │

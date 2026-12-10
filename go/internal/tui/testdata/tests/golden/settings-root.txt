@@ -5,12 +5,12 @@
 ╭ Sessions ─────────                                                                                                                       │
 │ Create   Open   Fi  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │○ Priority           │ Changes stay in this draft until you save.                                                   │                     │
+│                     │                                                                                              │                     │
 │hel ───────────────  │                                                                                              │                     │
-│› ■ ACP pretty name  │                                                                                              │                     │
-│  Stopped  podman    │   Setup                                                                                      │                     │
-│  │ No messages yet  │   Agent Profiles                  claude-1, codex-1, codex-2                                 │                     │
-│  │                  │   Projects                        hel                                                        │                     │
-│                     │   Runtimes                        podman                                                     │                     │
+│› ■ ACP pretty name  │   Setup                                                                                      │                     │
+│  Stopped  podman    │   Agent Profiles                  claude-1, codex-1, codex-2                                 │                     │
+│  │ No messages yet  │   Projects                        hel                                                        │                     │
+│  │                  │   Runtimes                        podman                                                     │                     │
 │                     │   Machines                        local                                                      │                     │
 │                     │   Daemon                          Host                                                       │                     │
 │                     │                                                                                              │                     │
@@ -410,7 +410,7 @@ modal body: Rect { x: 3, y: 3, width: 94, height: 24 }
   │ Projects can contain one or more repositories. Choose the main repository where the agent    │
   │ starts.                                                                                      │
   │                                                                                              │
-  │   hel                             2 settings  ›                                     Create   │
+  │   hel                             4 settings  ›                                     Create   │
   │                                                                                              │
   │                                                                                              │
   │                                                                                              │
@@ -537,12 +537,12 @@ modal body: Rect { x: 3, y: 3, width: 94, height: 24 }
 ╭ Sessions  │ Settings › Runtimes › podman                                                                 │           │
 │ Create    │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │           │
 │○ Priorit  │                                                                                              │           │
-│hel ─────  │                                                                                              │           │
-│› ■ ACP p  │ ☒ Enabled                                                                           Remove   │           │
-│  Stopped  │ Type                              Podman ▾                                                   │           │
-│  │ No me  │ Machine                           local ▾                                                    │           │
-│  │        │ Container image                   ubuntu:24.04                                               │           │
-│           │ Download image policy             Pull if missing ▾                                          │           │
+│           │                                                                                              │           │
+│hel ─────  │ ☒ Enabled                                                                           Remove   │           │
+│› ■ ACP p  │ Type                              Podman ▾                                                   │           │
+│  Stopped  │ Machine                           local ▾                                                    │           │
+│  │ No me  │ Container image                   ubuntu:24.04                                               │           │
+│  │        │ Download image policy             Pull if missing ▾                                          │           │
 │           │ CPU platform                      Default                                                    │           │
 │           │ CPU limit                         Default                                                    │           │
 │           │ Memory limit                      Default                                                    │           │
@@ -668,7 +668,7 @@ action: None; new entry: true
   │ Projects can contain one or more repositories. Choose the main repository where the agent    │
   │ starts.                                                                                      │
   │                                                                                              │
-  │   hel                             2 settings  ›                                     Create   │
+  │   hel                             4 settings  ›                                     Create   │
   │                                                                                              │
   │                                                                                              │
   │                                                                                              │
@@ -695,7 +695,7 @@ entry editor adding: false
   │ Projects can contain one or more repositories. Choose the main repository where the agent    │
   │ starts.                                                                                      │
   │                                                                                              │
-  │   hel                             2 settings  ›                                     Create   │
+  │   hel                             4 settings  ›                                     Create   │
   │                                                                                              │
   │                                                                                              │
   │                                                                                              │
@@ -788,12 +788,12 @@ rendered colors: text fg=Rgb(239, 237, 232) bg=Rgb(32, 39, 43); accent fg=Rgb(15
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││                                                          │
 │○ Priority                            ││                     ✦  M J O L N I R                     │
-│hel ──────────────────────────────────││                                                          │
-│› ■ ACP pretty name                 ⋯ ││        Select a session to open its conversation.        │
+│                                      ││                                                          │
+│hel ──────────────────────────────────││        Select a session to open its conversation.        │
+│› ■ ACP pretty name                 ⋯ ││                                                          │
 │  Stopped  podman  codex-1            ││                                                          │
 │  │ No messages yet                   ││                                                          │
 │  │                                   ││                                                          │
-│                                      ││                                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │
 │                                      ││                                                          │

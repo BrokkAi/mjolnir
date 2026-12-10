@@ -1089,20 +1089,6 @@ func (m RuntimeMetadata) MarshalJSON() ([]byte, error) {
 	return feedOmitEmptyMembers(encoded, "container_sizes")
 }
 
-// Equal is Rust's derived PartialEq: the serialized fields and the mount
-// history serde skips.
-func (m *RuntimeMetadata) Equal(other *RuntimeMetadata) bool {
-	if !m.MountHistory.Equal(other.MountHistory, func(a, b *[]string) bool { return slices.Equal(*a, *b) }) {
-		return false
-	}
-	if !m.Availability.Equal(other.Availability, func(a, b *RuntimeAvailability) bool {
-		return feedJSONEqual(&a.Browser, &b.Browser)
-	}) {
-		return false
-	}
-	return feedJSONEqual(m, other)
-}
-
 // RuntimeHostCapacity is one host or fleet and whether the daemon owes it a
 // manual refresh.
 type RuntimeHostCapacity struct {

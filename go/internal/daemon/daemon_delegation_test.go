@@ -242,13 +242,13 @@ func (delegationTestExports) RuntimeProjection() (wiretypes.RuntimeProjection, b
 }
 func (delegationTestExports) RefreshWorkspaces(context.Context) error { return nil }
 
-func (e delegationTestExports) ChildParkSnapshot(sessionID string) (core.SessionRecord, core.ChildLife, bool) {
+func (e delegationTestExports) ChildParkSnapshot(sessionID string) (core.SessionRecord, core.ChildLife, bool, bool) {
 	record, found := e.record(sessionID)
 	if !found {
-		return core.SessionRecord{}, 0, false
+		return core.SessionRecord{}, 0, false, false
 	}
 	record, life := childParkView(record, false, false)
-	return record, life, true
+	return record, life, false, true
 }
 
 func (b *busyThenParkedExports) SessionRecord(sessionID string) (core.SessionRecord, bool) {

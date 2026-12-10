@@ -5,9 +5,9 @@
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create                                                                                                               │
 │○ Prior                                                                                                               │
-│No sess  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
-│Create   │                                                                                                  │         │
-│         │  Live · 0   Suspended · 1   Import · 2   Archived · 1                                            │         │
+│         ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│No sess  │                                                                                                  │         │
+│Create   │  Live · 0   Suspended · 1   Import · 2   Archived · 1                                            │         │
 │         │                                                                                                  │         │
 │         │ Search: the phrase                                                                               │         │
 │         │                                                                                                  │         │
@@ -47,9 +47,9 @@ tab hit counts: [0, 1, 2, 1]
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create                                                                                                               │
 │○ Prior                                                                                                               │
-│No sess  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
-│Create   │                                                                                                  │         │
-│         │  Live · 0   Suspended · 0   Import · 1   Archived · 0                                            │         │
+│         ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│No sess  │                                                                                                  │         │
+│Create   │  Live · 0   Suspended · 0   Import · 1   Archived · 0                                            │         │
 │         │                                                                                                  │         │
 │         │ Search: the phrase                                                                               │         │
 │         │                                                                                                  │         │
@@ -90,9 +90,9 @@ empty tab message: "No matches here · 1 on Import"
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create                                                                                                               │
 │○ Prior                                                                                                               │
-│No sess  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
-│Create   │                                                                                                  │         │
-│         │  Live · 0   Suspended · 0   Import · 0   Archived · 3                                            │         │
+│         ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│No sess  │                                                                                                  │         │
+│Create   │  Live · 0   Suspended · 0   Import · 0   Archived · 3                                            │         │
 │         │                                                                                                  │         │
 │         │ Search: needle                                                                                   │         │
 │         │                                                                                                  │         │
@@ -131,9 +131,9 @@ empty tab message: "No matches here · 1 on Import"
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create                                                                                                               │
 │○ Prior                                                                                                               │
-│No sess  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
-│Create   │                                                                                                  │         │
-│         │  Live · 0   Suspended · 0   Import · 0   Archived · 3                                            │         │
+│         ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│No sess  │                                                                                                  │         │
+│Create   │  Live · 0   Suspended · 0   Import · 0   Archived · 3                                            │         │
 │         │                                                                                                  │         │
 │         │ Search: needle                                                                                   │         │
 │         │                                                                                                  │         │
@@ -172,9 +172,9 @@ empty tab message: "No matches here · 1 on Import"
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create                                                                                                               │
 │○ Prior                                                                                                               │
-│No sess  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
-│Create   │                                                                                                  │         │
-│         │  Live · 0   Suspended · 0   Import · 0   Archived · 3                                            │         │
+│         ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│No sess  │                                                                                                  │         │
+│Create   │  Live · 0   Suspended · 0   Import · 0   Archived · 3                                            │         │
 │         │                                                                                                  │         │
 │         │ Search: needle                                                                                   │         │
 │         │                                                                                                  │         │
@@ -213,9 +213,9 @@ empty tab message: "No matches here · 1 on Import"
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create                                                                                                               │
 │○ Prior                                                                                                               │
-│No sess  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
-│Create   │                                                                                                  │         │
-│         │  Live · 0   Suspended · 0   Import · 0   Archived · 3                                            │         │
+│         ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│No sess  │                                                                                                  │         │
+│Create   │  Live · 0   Suspended · 0   Import · 0   Archived · 3                                            │         │
 │         │                                                                                                  │         │
 │         │ Search: needle                                                                                   │         │
 │         │                                                                                                  │         │
@@ -254,9 +254,9 @@ empty tab message: "No matches here · 1 on Import"
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create                                                                                                               │
 │○ Prior                                                                                                               │
-│No sess  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
-│Create   │                                                                                                  │         │
-│         │  Live   Suspended   Import   Archived                                                            │         │
+│         ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│No sess  │                                                                                                  │         │
+│Create   │  Live   Suspended   Import   Archived                                                            │         │
 │         │                                                                                                  │         │
 │         │ Search:                                                                                          │         │
 │         │                                                                                                  │         │
@@ -296,9 +296,9 @@ briefing request action: None
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create                                                                                                               │
 │○ Prior                                                                                                               │
-│No sess  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
-│Create   │                                                                                                  │         │
-│         │  Live · 0   Suspended · 0   Import · 0   Archived · 1                                            │         │
+│         ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│No sess  │                                                                                                  │         │
+│Create   │  Live · 0   Suspended · 0   Import · 0   Archived · 1                                            │         │
 │         │                                                                                                  │         │
 │         │ Search: needle                                                                                   │         │
 │         │                                                                                                  │         │
@@ -341,9 +341,9 @@ new query request action: LoadArchivedHits { wiki_id: "archive-0", query: "other
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create                                                                                                               │
 │○ Prior                                                                                                               │
-│No sess  ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
-│Create   │                                                                                                  │         │
-│         │  Live · 0   Suspended · 0   Import · 0   Archived · 1                                            │         │
+│         ╭ × Sessions ──────────────────────────────────────────────────────────────────────────────────────╮         │
+│No sess  │                                                                                                  │         │
+│Create   │  Live · 0   Suspended · 0   Import · 0   Archived · 1                                            │         │
 │         │                                                                                                  │         │
 │         │ Search: other                                                                                    │         │
 │         │                                                                                                  │         │

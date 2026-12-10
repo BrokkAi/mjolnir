@@ -5,12 +5,12 @@
 ╭ Sessions                                                                                         │
 │ Create                                                                                  .        │
 │○ Priorit  ╭ × Repository history is missing ─────────────────────────────────────────╮           │
-│hel ─────  │Repository: bifrost                                                       │           │
-│› ■ ACP p  │                                                                          │           │
-│  Stopped  │The configured source does not contain checkpoint base b41dc78.           │           │
-│  │ No me  │Checkpoint origin: https://github.com/BrokkAi/bifrost.git                 │  ─────────╯
-│  │        │Configured source checked: BrokkAi/bifrost-dev                            │  ─────────╮
-│           │                                                                          │           │
+│           │Repository: bifrost                                                       │           │
+│hel ─────  │                                                                          │           │
+│› ■ ACP p  │The configured source does not contain checkpoint base b41dc78.           │           │
+│  Stopped  │Checkpoint origin: https://github.com/BrokkAi/bifrost.git                 │  ─────────╯
+│  │ No me  │Configured source checked: BrokkAi/bifrost-dev                            │  ─────────╮
+│  │        │                                                                          │           │
 │           │Enter a GitHub origin or absolute local path that contains this history:  │  open.    │
 ╰─────────  │Source:                                                                   │  ─────────╯
 ╭ Targets   │                                                                          │  ── ▁   ▄ ╮
@@ -35,12 +35,12 @@ Cancel action focused: false
 ╭ Sessions                                                                                         │
 │ Create                                                                                  .        │
 │○ Priorit  ╭ × Repository history is missing ─────────────────────────────────────────╮           │
-│hel ─────  │Repository: bifrost                                                       │           │
-│› ■ ACP p  │                                                                          │           │
-│  Stopped  │The configured source does not contain checkpoint base b41dc78.           │           │
-│  │ No me  │Checkpoint origin: https://github.com/BrokkAi/bifrost.git                 │  ─────────╯
-│  │        │Configured source checked: BrokkAi/bifrost-dev                            │  ─────────╮
-│           │                                                                          │           │
+│           │Repository: bifrost                                                       │           │
+│hel ─────  │                                                                          │           │
+│› ■ ACP p  │The configured source does not contain checkpoint base b41dc78.           │           │
+│  Stopped  │Checkpoint origin: https://github.com/BrokkAi/bifrost.git                 │  ─────────╯
+│  │ No me  │Configured source checked: BrokkAi/bifrost-dev                            │  ─────────╮
+│  │        │                                                                          │           │
 │           │Enter a GitHub origin or absolute local path that contains this history:  │  open.    │
 ╰─────────  │Source:                                                                   │  ─────────╯
 ╭ Targets   │                                                                          │  ── ▁   ▄ ╮

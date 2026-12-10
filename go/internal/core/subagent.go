@@ -570,7 +570,7 @@ func deserializeTerminalLastCompletedOrdinal(raw json.RawMessage) *uint64 {
 
 // ReportNotificationNextAction is guidance for parents whose older workers
 // still call a removed wait tool.
-const ReportNotificationNextAction = "Each finished child's report arrives as a message from Mjolnir. Do independent work; when none remains, end your turn with a brief waiting status. Your session stays live and children keep running. While you are working reports arrive between tool calls. When you are idle a report starts a new turn. Use list_agents for status, send_message for follow-ups, and close to cancel."
+const ReportNotificationNextAction = "Each finished child's report arrives as a message from Mjolnir. Do independent work; when none remains, end your turn with a brief waiting status. Your session stays live and children keep running. While you are working reports arrive between tool calls. When you are idle a report starts a new turn. Use list_agents for status (include_stopped true to include closed children), send_message for follow-ups, and close to cancel."
 
 // LineRange is an inclusive, one-based line range within a file.
 type LineRange struct {
@@ -748,7 +748,20 @@ type SubagentToolActionSpawnOrchestrator struct {
 	NoGithubCredentials bool      `json:"no_github_credentials" serde:"default"`
 }
 
-type SubagentToolActionListAgents struct{}
+// SubagentToolActionListAgents lists a parent's children, optionally
+// filtered. The zero value is the historical unit form: it marshals
+// without a params member, exactly as before these fields existed, so a
+// daemon that takes list_agents as a unit variant still accepts it. The
+// decoder accepts the unit form, an explicit null params, and a params
+// object with any subset of these fields.
+type SubagentToolActionListAgents struct {
+	State          []string `json:"state,omitempty" serde:"default"`
+	Target         *string  `json:"target,omitempty" serde:"default"`
+	IncludeStopped bool     `json:"include_stopped,omitempty" serde:"default"`
+	Limit          *int     `json:"limit,omitempty" serde:"default"`
+	ChildSessionID *string  `json:"child_session_id,omitempty" serde:"default"`
+	SpawnRequestID *string  `json:"spawn_request_id,omitempty" serde:"default"`
+}
 
 type SubagentToolActionListTargets struct{}
 
@@ -1001,8 +1014,48 @@ func (a SubagentToolActionSpawnOrchestrator) MarshalJSON() ([]byte, error) {
 	return transcriptMarshalAdjacent("action", "spawn_orchestrator", "params", v)
 }
 
-func (SubagentToolActionListAgents) MarshalJSON() ([]byte, error) {
-	return transcriptMarshalAdjacent("action", "list_agents", "params", nil)
+// SubagentListAgentStates are the entry `state` values list_agents
+// emits: SubagentStatusFor's states plus the failure states FailedTurn
+// and the login verdicts produce. A list_agents state filter accepts
+// exactly these names.
+var SubagentListAgentStates = []string{
+	"preparing", "running", "completed", "failed", "interrupted",
+	"error", "lost", "stopping", "stopped",
+}
+
+// Validate checks a list_agents filter's values: every state name must
+// be one list_agents emits, and a limit, when given, at least 1.
+func (a SubagentToolActionListAgents) Validate() error {
+	// An identity parameter looks up one child on its own; it is
+	// not a filter to combine with the others.
+	if (a.ChildSessionID != nil || a.SpawnRequestID != nil) &&
+		(a.ChildSessionID != nil && a.SpawnRequestID != nil ||
+			a.Target != nil || len(a.State) > 0 || a.Limit != nil || a.IncludeStopped) {
+		return fmt.Errorf("list_agents child_session_id and spawn_request_id look up one child and cannot be combined with other list_agents filters")
+	}
+	for _, state := range a.State {
+		if !slices.Contains(SubagentListAgentStates, state) {
+			return fmt.Errorf("unknown list_agents state %q; allowed states are: %s", state, strings.Join(SubagentListAgentStates, ", "))
+		}
+	}
+	if a.Limit != nil && *a.Limit < 1 {
+		return fmt.Errorf("list_agents limit must be at least 1, got %d", *a.Limit)
+	}
+	if a.ChildSessionID != nil && *a.ChildSessionID == "" {
+		return fmt.Errorf("list_agents child_session_id must not be empty")
+	}
+	if a.SpawnRequestID != nil && *a.SpawnRequestID == "" {
+		return fmt.Errorf("list_agents spawn_request_id must not be empty")
+	}
+	return nil
+}
+
+func (a SubagentToolActionListAgents) MarshalJSON() ([]byte, error) {
+	if len(a.State) == 0 && a.Target == nil && !a.IncludeStopped && a.Limit == nil && a.ChildSessionID == nil && a.SpawnRequestID == nil {
+		return transcriptMarshalAdjacent("action", "list_agents", "params", nil)
+	}
+	type plain SubagentToolActionListAgents
+	return transcriptMarshalAdjacent("action", "list_agents", "params", plain(a))
 }
 
 func (SubagentToolActionListTargets) MarshalJSON() ([]byte, error) {
@@ -1184,7 +1237,13 @@ func DecodeSubagentToolAction(data []byte) (SubagentToolAction, error) {
 		err = transcriptStrictDecode(params, &v, true)
 		return SubagentToolActionSpawnOrchestrator(v), err
 	case "list_agents":
-		return unit(SubagentToolActionListAgents{}, "ListAgents")
+		if string(params) == "null" {
+			return SubagentToolActionListAgents{}, nil
+		}
+		type plain SubagentToolActionListAgents
+		var v plain
+		err = transcriptStrictDecode(params, &v, true)
+		return SubagentToolActionListAgents(v), err
 	case "list_targets":
 		return unit(SubagentToolActionListTargets{}, "ListTargets")
 	case "send_input":

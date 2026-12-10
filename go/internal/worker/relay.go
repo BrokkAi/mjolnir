@@ -410,13 +410,22 @@ type DurableRelay struct {
 	// the same release apart, and a controller has to know whether the
 	// worker it is talking to is the binary it would install today.
 	workerBuild *string
-	// harnessReadyMs is the epoch milliseconds at which the harness session
-	// was last configured, or 0 while it is not: the one owner of ACP process
-	// readiness, which is never recovered from the journal. isAcpReady
-	// derives the readiness flag from it, and the work-facts scan reads the
-	// instant to tell the harness's own processes, which exist by then, from
-	// work the agent started, so the two cannot disagree.
-	harnessReadyMs *atomic.Int64
+	// harnessLaunch is the current harness launch — when its session was
+	// last configured and, for a managed launch, its install root and
+	// declared lazy helpers — or nil while no harness is configured: the
+	// one owner of ACP process readiness, which is never recovered from
+	// the journal. isAcpReady derives the readiness flag from its
+	// presence, and the work-facts scan loads the one record to tell the
+	// harness's own processes (those existing by its configuration, and
+	// its declared lazy helpers from the managed install) from work the
+	// agent started, so the two cannot disagree and a scan can never mix
+	// two launches. The record is immutable once stored; the pointer is
+	// shared with the scan. harnessLaunchPending holds the next launch's
+	// root and helpers, written under the relay lock at preparation
+	// time, before the bridge configured from it has started; promotion
+	// at configuration stamps ReadyMs into a new record.
+	harnessLaunch        *atomic.Pointer[harnessLaunchRecord]
+	harnessLaunchPending harnessLaunchRecord
 	// sessionSetup: a bridge has connected and its session is not open yet:
 	// the load or new-session request and the model and mode applied after
 	// it. Output in this window answers no prompt (R8-4). Never recovered
@@ -1336,7 +1345,7 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		root:                          root,
 		relayVersion:                  relayVersion,
 		workerBuild:                   &workerBuild,
-		harnessReadyMs:                new(atomic.Int64),
+		harnessLaunch:                 new(atomic.Pointer[harnessLaunchRecord]),
 		checkpointOnly:                checkpointOnly,
 		pendingParkedMove:             pendingParkedMove,
 		reviewerAdmissions:            map[uint64]string{},
@@ -1724,27 +1733,57 @@ func (r *DurableRelay) OperationalState() core.RelayOperationalState {
 	return state
 }
 
+// harnessLaunchRecord is the current launch record, or nil while no
+// harness is configured.
+func (r *DurableRelay) harnessLaunchRecord() *harnessLaunchRecord {
+	if r.harnessLaunch == nil {
+		return nil
+	}
+	return r.harnessLaunch.Load()
+}
+
 // isAcpReady is whether the ACP process is configured: derived from the
-// readiness instant, never stored beside it.
+// launch record's presence, never stored beside it.
 func (r *DurableRelay) isAcpReady() bool {
-	return r.harnessReadyMs.Load() != 0
+	return r.harnessLaunchRecord() != nil
 }
 
 func (r *DurableRelay) setAcpReady(ready bool) {
+	if r.harnessLaunch == nil {
+		return
+	}
+	if !ready {
+		r.harnessLaunch.Store(nil)
+		return
+	}
 	// A second configuration of an open session is not a new harness: the
 	// instant stays that of the first, or work started in between would read
-	// as part of the harness.
-	if ready && !r.isAcpReady() {
-		r.harnessReadyMs.Store(max(core.EpochMillis(), 1))
-	} else if !ready {
-		r.harnessReadyMs.Store(0)
+	// as part of the harness. The pending root and helpers follow
+	// readiness: a reconfiguration promotes what its preparation recorded,
+	// and while no harness is configured there is no record at all.
+	readyMs := max(core.EpochMillis(), 1)
+	if current := r.harnessLaunchRecord(); current != nil {
+		readyMs = current.ReadyMs
 	}
+	pending := r.harnessLaunchPending
+	r.harnessLaunch.Store(&harnessLaunchRecord{ReadyMs: readyMs, Root: pending.Root, Helpers: pending.Helpers})
 }
 
-// HarnessReadyClock is the instant the harness session was last configured,
-// shared with connections that observe work.
-func (r *DurableRelay) HarnessReadyClock() *atomic.Int64 {
-	return r.harnessReadyMs
+// HarnessLaunchClock is the current harness launch record — readiness,
+// install root and declared lazy helpers in one immutable value — shared
+// with connections that observe work, which load it once per scan.
+func (r *DurableRelay) HarnessLaunchClock() *atomic.Pointer[harnessLaunchRecord] {
+	return r.harnessLaunch
+}
+
+// SetHarnessLaunch records this launch's managed harness install root
+// and declared lazy helpers (zero when the launch managed none) for
+// promotion when the harness session is configured; the configuration
+// instant is stamped at promotion. Written under the relay lock at
+// preparation time, so a root is never read before the readiness it
+// belongs to.
+func (r *DurableRelay) SetHarnessLaunch(launch harnessLaunchRecord) {
+	r.harnessLaunchPending = launch
 }
 
 // ClearAcpReadiness: a stopped bridge cannot become ready again until its

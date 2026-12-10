@@ -243,6 +243,9 @@ type MjolnirAdapter struct {
 	// stored transcripts are read from this database instead of the
 	// instance's own. Only tests set it.
 	databasePath *string
+	// resumes counts, under mu, how live sessions were parsed since the
+	// previous pass.
+	resumes resumeTally
 }
 
 var (
@@ -401,22 +404,13 @@ func (a *MjolnirAdapter) checkpointedTranscript(sessionID string) (indexedTransc
 // daemon's own projection. It is the same conversation the checkpoint would
 // hold, minus whatever has not happened yet.
 func (a *MjolnirAdapter) projectedTranscript(sessionID string) (indexedTranscript, error) {
-	var projection *core.MaterializedSession
-	var err error
-	if a.databasePath != nil {
-		projection, err = store.LoadMaterializedSessionFrom(*a.databasePath, sessionID)
-	} else {
-		projection, err = store.LoadMaterializedSession(sessionID)
-	}
+	databasePath := a.databaseFile()
+	projection, err := store.LoadMaterializedSessionFrom(databasePath, sessionID)
 	if err != nil {
 		return indexedTranscript{}, fmt.Errorf("read the stored transcript of session %s: %w", sessionID, err)
 	}
 	if projection == nil {
 		return indexedTranscript{}, fmt.Errorf("no stored transcript for session %s", sessionID)
-	}
-	databasePath := store.DatabasePath()
-	if a.databasePath != nil {
-		databasePath = *a.databasePath
 	}
 	return projectedTranscriptOfFrom(projection, databasePath)
 }
@@ -478,6 +472,12 @@ type indexedTranscript struct {
 	// notice, including messages before a context reset; nil when none
 	// carries one.
 	lastActivity *time.Time
+	// kept is the number of leading stored message rows a resumed parse
+	// vouches for; messages then holds only the ones after them. keptFirstUser
+	// is the title text of the first user message among the kept rows, nil
+	// when they hold none.
+	kept          int
+	keptFirstUser *string
 }
 
 // checkpointArchiveSession is the session a checkpoint file name belongs to,
@@ -537,42 +537,73 @@ func projectedTranscriptOf(projection *core.MaterializedSession) (indexedTranscr
 }
 
 func projectedTranscriptOfFrom(projection *core.MaterializedSession, databasePath string) (indexedTranscript, error) {
+	_, transcribed := indexProjection(projection, databasePath)
+	return transcribed, nil
+}
+
+// indexProjection projects a whole stored conversation. It returns the index
+// too: it holds every message with its position, which a resume cursor is
+// computed from.
+func indexProjection(projection *core.MaterializedSession, databasePath string) (*transcriptIndex[core.TerminalOutputRecord], indexedTranscript) {
+	index := newProjectedIndex(projection.SessionID, databasePath)
+	for _, item := range projection.Transcript {
+		projectItem(index, item)
+	}
+	return index, finishProjected(index, projection.SessionTitle)
+}
+
+func newProjectedIndex(sessionID string, databasePath string) *transcriptIndex[core.TerminalOutputRecord] {
 	index := newTranscriptIndex[core.TerminalOutputRecord]()
-	index.sessionID = projection.SessionID
+	index.sessionID = sessionID
 	if databasePath != "" {
 		index.databasePath = &databasePath
 	}
-	for _, item := range projection.Transcript {
-		index.observeBoundary(item.StableID, item.Position)
-		var role brokksessionwiki.Role
-		var text string
-		switch body := item.Body.(type) {
-		case core.TranscriptBodyUser:
-			role, text = userMessage(body.Content)
-		case core.TranscriptBodyAgent:
-			role, text = agentMessage(body.Chunks)
-		case core.TranscriptBodyMessage:
-			role, text = brokksessionwiki.RoleTool, core.RenderMailboxEvent(body.Event)
-		case core.TranscriptBodyTool:
-			index.tool(item.StableID, item.Position, item.CreatedAtMs, body.Call.Value(), body.Presentation, body.TerminalOutputs, body.TerminalRefs, item)
-			continue
-		case core.TranscriptBodyTerminalOutput:
-			index.terminals.Standalone(body.Record)
-			continue
-		case core.TranscriptBodyPlan, core.TranscriptBodyPlanProposal, core.TranscriptBodyThought:
-			role, text = brokksessionwiki.RoleAssistant, transcript.TranscriptItemText(item)
-		case core.TranscriptBodySystem:
-			// Failure and recovery notices are not dialogue.
-			role, text = brokksessionwiki.RoleTool, transcript.TranscriptItemText(item)
-		default:
-			panic(fmt.Sprintf("unknown transcript body %T", item.Body))
-		}
-		_, notice := item.Body.(core.TranscriptBodySystem)
-		index.plain(item.Position, item.CreatedAtMs, role, text, notice)
-	}
-	return index.finish(projection.SessionTitle, func(records []core.TerminalOutputRecord, call *acp.ToolCall) (string, bool) {
+	return index
+}
+
+func finishProjected(index *transcriptIndex[core.TerminalOutputRecord], title *string) indexedTranscript {
+	return index.finish(title, func(records []core.TerminalOutputRecord, call *acp.ToolCall) (string, bool) {
 		return fillToolOutput(call, records)
-	}), nil
+	})
+}
+
+// projectItem visits one stored transcript item in order.
+func projectItem(index *transcriptIndex[core.TerminalOutputRecord], item *core.TranscriptItem) {
+	index.observeBoundary(item.StableID, item.Position)
+	var role brokksessionwiki.Role
+	var text string
+	switch body := item.Body.(type) {
+	case core.TranscriptBodyUser:
+		role, text = userMessage(body.Content)
+	case core.TranscriptBodyAgent:
+		role, text = agentMessage(body.Chunks)
+		if body.Streaming {
+			index.noteUnsettled(item.Position)
+		}
+	case core.TranscriptBodyMessage:
+		role, text = brokksessionwiki.RoleTool, core.RenderMailboxEvent(body.Event)
+	case core.TranscriptBodyTool:
+		index.tool(item.StableID, item.Position, item.CreatedAtMs, body.Call.Value(), body.Presentation, body.TerminalOutputs, body.TerminalRefs, item)
+		return
+	case core.TranscriptBodyTerminalOutput:
+		index.terminals.Standalone(body.Record)
+		index.terminalState = true
+		return
+	case core.TranscriptBodyPlan, core.TranscriptBodyPlanProposal:
+		role, text = brokksessionwiki.RoleAssistant, transcript.TranscriptItemText(item)
+	case core.TranscriptBodyThought:
+		role, text = brokksessionwiki.RoleAssistant, transcript.TranscriptItemText(item)
+		if body.Streaming {
+			index.noteUnsettled(item.Position)
+		}
+	case core.TranscriptBodySystem:
+		// Failure and recovery notices are not dialogue.
+		role, text = brokksessionwiki.RoleTool, transcript.TranscriptItemText(item)
+	default:
+		panic(fmt.Sprintf("unknown transcript body %T", item.Body))
+	}
+	_, notice := item.Body.(core.TranscriptBodySystem)
+	index.plain(item.Position, item.CreatedAtMs, role, text, notice)
 }
 
 func userMessage(content []json.RawMessage) (brokksessionwiki.Role, string) {
@@ -627,6 +658,21 @@ type transcriptIndex[R core.TerminalRecord] struct {
 	// databasePath means no detail reads.
 	sessionID    string
 	databasePath *string
+	// firstUnsettled is the position of the first visited item that may still
+	// change in place: a tool call that has not completed or failed, or a
+	// streaming message. A resumed parse re-reads from there.
+	firstUnsettled *uint64
+	// terminalState is set when an item's text depends on terminal output
+	// that another item carries (a legacy tool, a standalone terminal-output
+	// item). Such sessions are always parsed in full.
+	terminalState bool
+}
+
+// noteUnsettled records that the item at position may still change in place.
+func (x *transcriptIndex[R]) noteUnsettled(position uint64) {
+	if x.firstUnsettled == nil {
+		x.firstUnsettled = &position
+	}
 }
 
 // newTranscriptIndex is Rust's TranscriptIndex::default.
@@ -670,6 +716,9 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 	}
 	status, hasStatus := member("status").(string)
 	settled := hasStatus && (status == "completed" || status == "failed")
+	if !settled {
+		x.noteUnsettled(position)
+	}
 	// The line count, error flag and error snippet a trimmed row keeps.
 	// A failed row settled before ErrorSnippet existed is trusted only
 	// once trimmed; while its full output is still stored, the output
@@ -754,6 +803,7 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 				setToolOutput(&summary, output, isError)
 			} else {
 				x.terminals.Tool(stableID, terminalOutputs, terminalRefs)
+				x.terminalState = true
 				x.legacyTools = append(x.legacyTools, legacyTool{index: len(x.messages), stableID: stableID, call: *call})
 			}
 		default:
@@ -982,6 +1032,7 @@ func (a *MjolnirAdapter) Parse(string) (*brokksessionwiki.Session, error) {
 }
 
 func (a *MjolnirAdapter) Store() *brokksessionwiki.Store {
+	a.flushResumeTally()
 	a.reloadSessions()
 	newest, hadError := a.newestArchives()
 	a.mu.Lock()
@@ -1034,34 +1085,50 @@ func (a *MjolnirAdapter) ReconcileScope() (string, bool) {
 }
 
 func (a *MjolnirAdapter) ParseKey(key string) (*brokksessionwiki.Session, error) {
+	session, _, err := a.parseKey(key, nil, false)
+	return session, err
+}
+
+// ParseKeyResuming implements brokksessionwiki.ResumableAdapter. A live
+// session is parsed from the frontier its committed cursor names when the
+// cursor still describes the stored transcript, and in full otherwise; either
+// way the cursor for the rows written next is returned.
+func (a *MjolnirAdapter) ParseKeyResuming(key string, committed []byte) (*brokksessionwiki.Session, []byte, error) {
+	return a.parseKey(key, committed, true)
+}
+
+var _ brokksessionwiki.ResumableAdapter = (*MjolnirAdapter)(nil)
+
+func (a *MjolnirAdapter) parseKey(key string, committed []byte, resumable bool) (*brokksessionwiki.Session, []byte, error) {
 	sessionID := key[strings.LastIndexByte(key, '/')+1:]
 	if sessionID == "" {
-		return nil, fmt.Errorf("no session id in key %s", core.RustDebugString(key))
+		return nil, nil, fmt.Errorf("no session id in key %s", core.RustDebugString(key))
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !a.sessions.records.ContainsKey(sessionID) {
-		return nil, errors.New("session record is missing")
+		return nil, nil, errors.New("session record is missing")
 	}
 	if a.sessions.ownership.ownsSession(sessionID) {
-		return nil, errors.New("sub-agent sessions are not indexed")
+		return nil, nil, errors.New("sub-agent sessions are not indexed")
 	}
 	var transcribed indexedTranscript
+	var cursor []byte
 	var err error
 	if _, live := a.sessions.live[sessionID]; live {
-		transcribed, err = a.projectedTranscript(sessionID)
+		transcribed, cursor, err = a.liveTranscript(sessionID, committed, resumable)
 	} else {
 		transcribed, err = a.checkpointedTranscript(sessionID)
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	record := a.sessions.records.GetShared(sessionID)
 	var project string
 	if resolved, known := a.sessions.projectDirectories[sessionID]; known {
 		switch {
 		case resolved.err != nil:
-			return nil, fmt.Errorf("resolve the session project directory: %s", *resolved.err)
+			return nil, nil, fmt.Errorf("resolve the session project directory: %s", *resolved.err)
 		case resolved.path != nil:
 			project = *resolved.path
 		}
@@ -1080,6 +1147,9 @@ func (a *MjolnirAdapter) ParseKey(key string) (*brokksessionwiki.Session, error)
 		title = record.ListedTitle()
 	case transcribed.title != nil:
 		title = *transcribed.title
+	case transcribed.keptFirstUser != nil:
+		// The first user message is among the rows a resumed parse keeps.
+		title = *transcribed.keptFirstUser
 	default:
 		for _, message := range transcribed.messages {
 			if message.Role == brokksessionwiki.RoleUser {
@@ -1090,13 +1160,14 @@ func (a *MjolnirAdapter) ParseKey(key string) (*brokksessionwiki.Session, error)
 	}
 
 	session := &brokksessionwiki.Session{
-		ID:       sessionID,
-		Tool:     mjolnirTool,
-		Path:     key,
-		Project:  project,
-		Title:    title,
-		Subagent: a.sessions.ownership.ownsSession(sessionID),
-		Messages: transcribed.messages,
+		ID:           sessionID,
+		Tool:         mjolnirTool,
+		Path:         key,
+		Project:      project,
+		Title:        title,
+		Subagent:     a.sessions.ownership.ownsSession(sessionID),
+		Messages:     transcribed.messages,
+		KeptMessages: transcribed.kept,
 	}
 	if record != nil {
 		if started, ok := parseTime(record.CreatedAt); ok {
@@ -1115,7 +1186,7 @@ func (a *MjolnirAdapter) ParseKey(key string) (*brokksessionwiki.Session, error)
 		}
 	}
 	session.Ended = ended
-	return session, nil
+	return session, cursor, nil
 }
 
 // truncateChars is the first count characters of text (Rust's

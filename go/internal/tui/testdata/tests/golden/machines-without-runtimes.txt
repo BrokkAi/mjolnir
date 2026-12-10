@@ -5,12 +5,12 @@
 ╭ Sessions ─────────  │ Settings › Machines                                                                          │                     │
 │ Create   Open   Fi  │ Add an SSH host or EC2 launch template; saving one adds its runtimes. Its runtimes share its │                     │
 │○ Priority           │ build cache settings.                                                                        │                     │
-│hel ───────────────  │                                                                                              │                     │
-│› ■ ACP pretty name  │   nas                             No runtime  ›                                        Add   │                     │
-│  Stopped  podman    │ No runtime: it did not answer. `ssh nas true` failed: Connection timed out. Check            │                     │
-│  │ No messages yet  │ that nas is up.                                                                              │                     │
-│  │                  │   local                           1 setting  ›                                               │                     │
-│                     │   builder                         No runtime  ›                                              │                     │
+│                     │                                                                                              │                     │
+│hel ───────────────  │   nas                             No runtime  ›                                        Add   │                     │
+│› ■ ACP pretty name  │ No runtime: it did not answer. `ssh nas true` failed: Connection timed out. Check            │                     │
+│  Stopped  podman    │ that nas is up.                                                                              │                     │
+│  │ No messages yet  │   local                           1 setting  ›                                               │                     │
+│  │                  │   builder                         No runtime  ›                                              │                     │
 │                     │ Save it; opening New session then finds what it can run and adds those runtimes.             │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -41,12 +41,12 @@ Enter open · / searc                                                           
 ╭ Sessions ─────────  │ Settings › Runtimes                                                                          │                     │
 │ Create   Open   Fi  │ Add a runtime and choose its machine, or use Detect runtimes to probe every machine. Add SSH │                     │
 │○ Priority           │ hosts under Machines.                                                                        │                     │
-│hel ───────────────  │                                                                                              │                     │
-│› ■ ACP pretty name  │   podman                          13 settings  ›                         Add                 │                     │
-│  Stopped  podman    │   builder                         4 settings  ›                          Detect runtimes     │                     │
-│  │ No messages yet  │   builder-docker                  13 settings  ›                         Machines            │                     │
-│  │                  │                                                                          Detection results   │                     │
 │                     │                                                                                              │                     │
+│hel ───────────────  │   podman                          13 settings  ›                         Add                 │                     │
+│› ■ ACP pretty name  │   builder                         4 settings  ›                          Detect runtimes     │                     │
+│  Stopped  podman    │   builder-docker                  13 settings  ›                         Machines            │                     │
+│  │ No messages yet  │                                                                          Detection results   │                     │
+│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -77,12 +77,12 @@ Enter open · / searc                                                           
 ╭ Sessions ─────────  │ Why the last Detect runtimes left each one out. Esc returns to Runtimes.                     │                     │
 │ Create   Open   Fi  │                                                                                              │                     │
 │○ Priority           │                                                                                              │                     │
-│hel ───────────────  │ Podman on builder                                                                            │                     │
-│› ■ ACP pretty name  │ Podman is not installed.                                                                     │                     │
-│  Stopped  podman    │                                                                                              │                     │
-│  │ No messages yet  │ nas                                                                                          │                     │
-│  │                  │ `ssh dev@nas.example.test true` failed: Connection timed out                                 │                     │
-│                     │   Fix: Check that nas.example.test is up.                                                    │                     │
+│                     │ Podman on builder                                                                            │                     │
+│hel ───────────────  │ Podman is not installed.                                                                     │                     │
+│› ■ ACP pretty name  │                                                                                              │                     │
+│  Stopped  podman    │ nas                                                                                          │                     │
+│  │ No messages yet  │ `ssh dev@nas.example.test true` failed: Connection timed out                                 │                     │
+│  │                  │   Fix: Check that nas.example.test is up.                                                    │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -113,12 +113,12 @@ Enter open · / searc                                                           
 ╭ Sessions ─────────  │ Settings › Runtimes                                                                          │                     │
 │ Create   Open   Fi  │ Add a runtime and choose its machine, or use Detect runtimes to probe every machine. Add SSH │                     │
 │○ Priority           │ hosts under Machines.                                                                        │                     │
-│hel ───────────────  │                                                                                              │                     │
-│› ■ ACP pretty name  │   podman                          13 settings  ›                         Add                 │                     │
-│  Stopped  podman    │   builder                         4 settings  ›                          Detect runtimes     │                     │
-│  │ No messages yet  │   builder-docker                  13 settings  ›                         Machines            │                     │
-│  │                  │                                                                          Detection results   │                     │
 │                     │                                                                                              │                     │
+│hel ───────────────  │   podman                          13 settings  ›                         Add                 │                     │
+│› ■ ACP pretty name  │   builder                         4 settings  ›                          Detect runtimes     │                     │
+│  Stopped  podman    │   builder-docker                  13 settings  ›                         Machines            │                     │
+│  │ No messages yet  │                                                                          Detection results   │                     │
+│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -149,12 +149,12 @@ Enter open · / searc                                                           
 ╭ Sessions ─────────  │ Settings › Machines                                                                          │                     │
 │ Create   Open   Fi  │ Add an SSH host or EC2 launch template; saving one adds its runtimes. Its runtimes share its │                     │
 │○ Priority           │ build cache settings.                                                                        │                     │
-│hel ───────────────  │                                                                                              │                     │
-│› ■ ACP pretty name  │   nas                             No runtime  ›                                        Add   │                     │
-│  Stopped  podman    │ No runtime: it did not answer. `ssh nas true` failed: Connection timed out. Check            │                     │
-│  │ No messages yet  │ that nas is up.                                                                              │                     │
-│  │                  │   local                           1 setting  ›                                               │                     │
-│                     │   builder                         7 settings  ›                                              │                     │
+│                     │                                                                                              │                     │
+│hel ───────────────  │   nas                             No runtime  ›                                        Add   │                     │
+│› ■ ACP pretty name  │ No runtime: it did not answer. `ssh nas true` failed: Connection timed out. Check            │                     │
+│  Stopped  podman    │ that nas is up.                                                                              │                     │
+│  │ No messages yet  │   local                           1 setting  ›                                               │                     │
+│  │                  │   builder                         7 settings  ›                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │

@@ -233,12 +233,18 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 	}
 	var bundleID string
 	var project *core.ProjectBundleSnapshot
+	// BundleSize is read once the bundle is final: on the repos path that
+	// is the config CreateBundleFromSources produced and installed (it may
+	// have consolidated a sized alias into the canonical bundle), not the
+	// config captured before the call.
+	var bundleSize *core.HostContainerSize
 	if repos != nil {
 		created, err := r.CreateBundleFromSources(ctx, *repos, false)
 		if err != nil {
 			return core.SubagentRecord{}, err
 		}
 		bundleID = created.BundleID
+		bundleSize = created.Config.BundleContainerSize(bundleID)
 		project, err = blocking(ctx, func() (*core.ProjectBundleSnapshot, error) {
 			catalog, err := store.ReadProjectCatalog()
 			if err != nil {
@@ -274,13 +280,15 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 			return core.SubagentRecord{}, errors.New("parent has no cloneable project bundle. Supply repos with repository URLs")
 		}
 		bundleID, project = parent.BundleID, inherited
+		bundleSize = config.BundleContainerSize(bundleID)
 	}
-	var allocation core.SessionResourceAllocation
-	if sizing, sized := snapshotTargetContainerSizing(template, &projection.Metadata, hostCapacityForTarget(&projection.Metadata, targetID)); sized {
-		allocation = core.SessionResourceAllocationContainer{Cpus: sizing.def.Cpus, MemoryBytes: sizing.def.MemoryBytes}
-	}
-	if allocation != nil {
-		if err := validateMinimumContainerAllocation(allocation); err != nil {
+	sizing, sized := snapshotTargetContainerSizing(template, &projection.Metadata, hostCapacityForTarget(&projection.Metadata, targetID), bundleSize)
+	if sized {
+		// The published-resolution size is checked now, before placement
+		// selection; admission re-resolves against its own capacity sample
+		// and re-checks the clamped result there.
+		published := core.SessionResourceAllocationContainer{Cpus: sizing.def.Cpus, MemoryBytes: sizing.def.MemoryBytes}
+		if err := validateMinimumContainerAllocation(published); err != nil {
 			return core.SubagentRecord{}, err
 		}
 	}
@@ -323,7 +331,21 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		}
 		selection = &chosen
 	}
-	capacity, err := r.admitContainerLaunch(ctx, targetID, allocation, nil, nil, nil)
+	// Admission resolves the child's default from its own capacity sample
+	// (see admitContainerLaunchResolvingDefault); the allocation it returns
+	// is the one the placement below stores on the child.
+	var allocation core.SessionResourceAllocation
+	var capacity containerAdmission
+	if sized {
+		capacity, allocation, err = r.admitContainerLaunchResolvingDefault(ctx, targetID, func(limits *core.HostContainerSize) (core.SessionResourceAllocation, error) {
+			// The launch minimum is enforced by the shared resolving
+			// admission on this candidate; no duplicate check here.
+			resolved := sizing.resolveWithLimits(limits)
+			return core.SessionResourceAllocationContainer{Cpus: resolved.Size.Cpus, MemoryBytes: resolved.Size.MemoryBytes}, nil
+		}, nil, nil, nil)
+	} else {
+		capacity, err = r.admitContainerLaunch(ctx, targetID, nil, nil, nil, nil)
+	}
 	if err != nil {
 		return core.SubagentRecord{}, err
 	}

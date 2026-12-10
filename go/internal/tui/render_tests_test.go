@@ -1133,7 +1133,8 @@ func TestSessionsRowsClipAtThePaneBottomWithoutFloatingActions(t *testing.T) {
 	secondSession.ACPSessionTitle = nil
 	spacedDashboard.FocusSessions()
 	spacedDashboard.SelectActiveSession("session-00")
-	terminal = newRenderTerminal(50, 7)
+	// 8 rows = 2 borders + 1 actions + 1 Priority + 1 Priority spacer + 3 viewport rows.
+	terminal = newRenderTerminal(50, 8)
 	var withSpacing SessionRowsRendered
 	terminal.draw(func(frame *chat.Frame) { withSpacing = render(frame, spacedDashboard) })
 	firstIndex = slices.IndexFunc(spacedDashboard.orderedSessions(), func(session *core.SessionRecord) bool { return session.ID == "session-00" })

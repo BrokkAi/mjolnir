@@ -497,6 +497,13 @@ func (r *RuntimeState) RestoreWikiSession(ctx context.Context, request client.Wi
 	if err != nil {
 		return client.RegisteredSession{}, false, fmt.Errorf("find or create a bundle for the restored session's project: %w", err)
 	}
+	// Resolve the size default only now that the bundle is identified, so
+	// a configured bundle's own default governs ahead of the target's.
+	// An explicit allocation in the request still wins.
+	allocation, err := r.wikiRestoreAllocation(ctx, request, bundleID)
+	if err != nil {
+		return client.RegisteredSession{}, false, err
+	}
 	// Keep queued user prompts behind the archive context even if another
 	// client observes the newly registered session before this call returns.
 	r.startupEnqueue.Lock()
@@ -509,7 +516,7 @@ func (r *RuntimeState) RestoreWikiSession(ctx context.Context, request client.Wi
 		ProjectDirectory:   &projectDirectory,
 		TargetTemplateID:   request.TargetTemplateID,
 		AdditionalMounts:   request.AdditionalMounts,
-		ResourceAllocation: request.ResourceAllocation,
+		ResourceAllocation: allocation,
 		Title:              title,
 		// The harness names a session after its first message, and the
 		// first message here carries the hidden hand-off. Pinning the
@@ -537,6 +544,30 @@ func (r *RuntimeState) RestoreWikiSession(ctx context.Context, request client.Wi
 		return client.RegisteredSession{}, false, err
 	}
 	return registered, true, nil
+}
+
+// wikiRestoreAllocation is the size a restored session starts with: the
+// request's explicit allocation when it gives one, otherwise the default
+// resolved through the one resolver from the identified bundle's
+// configured size, the target's configured size, the host's remembered
+// size and the host's latest totals. Nil for a target with no container
+// default (bare), as before.
+func (r *RuntimeState) wikiRestoreAllocation(ctx context.Context, request client.WikiRestoreRequest, bundleID string) (core.SessionResourceAllocation, error) {
+	if request.ResourceAllocation != nil {
+		return request.ResourceAllocation, nil
+	}
+	limits := r.containerHostLimits(request.TargetTemplateID)
+	return blocking(ctx, func() (core.SessionResourceAllocation, error) {
+		loaded, err := controller.ControllerLoad()
+		if err != nil {
+			return nil, err
+		}
+		target, found := loaded.Config.Targets[request.TargetTemplateID]
+		if !found {
+			return nil, nil
+		}
+		return controller.DefaultContainerAllocation(&loaded.State, target, loaded.Config.BundleContainerSize(bundleID), limits), nil
+	})
 }
 
 // Every session record, shared with the owner rather than copied.
