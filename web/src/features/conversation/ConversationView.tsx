@@ -19,6 +19,7 @@ import {
 } from './conversationData';
 import { useConversationScroll } from './useConversationScroll';
 import { describeError } from './format';
+import { t, tn } from '../../l10n';
 
 /**
  * Props the shell passes. Keep this shape when replacing the placeholder.
@@ -53,7 +54,7 @@ function ErrorCard({ message, onRetry }: { message: string; onRetry: () => void 
         className="mt-2 inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1 text-xs text-fg"
       >
         <RefreshCw className="size-3.5" aria-hidden />
-        Try again
+        {t('Try again')}
       </button>
     </div>
   );
@@ -73,7 +74,7 @@ function TranscriptErrorBanner({ message, onRetry }: { message: string; onRetry:
           className="inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1 text-xs text-fg"
         >
           <RefreshCw className="size-3.5" aria-hidden />
-          Retry
+          {t('Retry')}
         </button>
       </div>
     </div>
@@ -83,8 +84,8 @@ function TranscriptErrorBanner({ message, onRetry }: { message: string; onRetry:
 function BlockedNotice({ kind }: { kind: 'transitioning' | 'unavailable' }) {
   const text =
     kind === 'transitioning'
-      ? 'This conversation is moving between states. The transcript resumes automatically.'
-      : 'The daemon cannot serve this conversation right now. It will recover when the session is live.';
+      ? t('This conversation is moving between states. The transcript resumes automatically.')
+      : t('The daemon cannot serve this conversation right now. It will recover when the session is live.');
   return (
     <div className="border-b border-line bg-raised/60 px-3 py-1.5" role="status">
       <p className="mx-auto flex w-full max-w-3xl items-center gap-2 text-[11.5px] text-muted">
@@ -98,15 +99,15 @@ function BlockedNotice({ kind }: { kind: 'transitioning' | 'unavailable' }) {
 function notLiveMessage(session: ViewerSession): string {
   switch (session.lifecycle) {
     case 'suspended':
-      return 'This session is suspended. Resume it from its workspace to continue the conversation.';
+      return t('This session is suspended. Resume it from its workspace to continue the conversation.');
     case 'starting':
-      return 'This session is starting. The conversation appears once it is live.';
+      return t('This session is starting. The conversation appears once it is live.');
     case 'suspending':
-      return 'This session is suspending. Its conversation is paused.';
+      return t('This session is suspending. Its conversation is paused.');
     case 'failed':
-      return session.launch_error || 'This session failed to launch.';
+      return session.launch_error || t('This session failed to launch.');
     default:
-      return 'This session is not accepting messages right now.';
+      return t('This session is not accepting messages right now.');
   }
 }
 
@@ -164,7 +165,7 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
     body = (
       <Centered>
         <LoaderCircle className="size-5 animate-spin" aria-hidden />
-        <p>Loading session…</p>
+        <p>{t('Loading session…')}</p>
       </Centered>
     );
   } else if (isSummaryRow(session)) {
@@ -173,22 +174,24 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
     ) : (
       <Centered>
         <LoaderCircle className="size-5 animate-spin" aria-hidden />
-        <p>Loading session details…</p>
+        <p>{t('Loading session details…')}</p>
         {(session.pending_elicitation_count > 0 || session.queued_prompt_count > 0) && (
           <p className="text-xs">
-            {session.pending_elicitation_count > 0 && `${session.pending_elicitation_count} pending question(s)`}
+            {session.pending_elicitation_count > 0 &&
+              tn(session.pending_elicitation_count, '%d pending question', '%d pending questions', session.pending_elicitation_count)}
             {session.pending_elicitation_count > 0 && session.queued_prompt_count > 0 && ' · '}
-            {session.queued_prompt_count > 0 && `${session.queued_prompt_count} queued prompt(s)`}
+            {session.queued_prompt_count > 0 &&
+              tn(session.queued_prompt_count, '%d queued prompt', '%d queued prompts', session.queued_prompt_count)}
           </p>
         )}
-        {detailLoading && <span className="sr-only">Fetching session detail</span>}
+        {detailLoading && <span className="sr-only">{t('Fetching session detail')}</span>}
       </Centered>
     );
   } else if (!cached) {
     body = (
       <Centered>
         <LoaderCircle className="size-5 animate-spin" aria-hidden />
-        <p>Loading conversation…</p>
+        <p>{t('Loading conversation…')}</p>
       </Centered>
     );
   } else {
@@ -212,7 +215,7 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
         ) : (
           <Centered>
             <LoaderCircle className="size-5 animate-spin" aria-hidden />
-            <p>{cached.loading ? 'Loading conversation…' : 'Waiting for the transcript…'}</p>
+            <p>{cached.loading ? t('Loading conversation…') : t('Waiting for the transcript…')}</p>
           </Centered>
         )}
       </div>
@@ -245,10 +248,10 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
         <div className="shrink-0 border-t border-line bg-surface px-3 pt-3 pb-keyboard pb-safe">
           <p className="mx-auto w-full max-w-3xl text-center text-[11.5px] text-muted">
             {session && isHistoryOnly(session)
-              ? 'This session has stopped. Its stored history is shown read-only.'
+              ? t('This session has stopped. Its stored history is shown read-only.')
               : detail
                 ? notLiveMessage(detail)
-                : 'This session is not live.'}
+                : t('This session is not live.')}
           </p>
         </div>
       )}

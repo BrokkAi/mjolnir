@@ -76,9 +76,11 @@ func valueSummary(path []string, key string, value, draft any, automatic *string
 		flag, _ := setupValueBool(value)
 		summary = chat.CheckboxMarker(flag)
 	// The cache size is measured in whole GB, whatever unit the file spells
-	// it in. Only a hand-edited invalid value keeps its own text.
+	// it in. Only a hand-edited invalid value keeps its own text. A caller
+	// passes automatic only once it is resolved, never a placeholder such as
+	// "Resolving…".
 	case isString && client.IsBuildCacheBudget(childPath):
-		if automatic != nil && *automatic != "Resolving…" && *automatic != "Unknown" {
+		if automatic != nil {
 			summary = *automatic
 		} else {
 			summary = client.BuildCacheGigabytesLabel(text)
