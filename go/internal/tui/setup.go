@@ -418,6 +418,10 @@ type SetupDialog struct {
 	// API-key profiles.
 	loginStatuses map[string]core.LoginStatus
 	notice        *string
+	// discoveryNotice is the last capability discovery report the subagent
+	// pages showed as the notice, so a newer report replaces it and leaves
+	// any other notice alone.
+	discoveryNotice *string
 	// noticeAnchor is where the notice was first shown. A status line
 	// belongs to the page or prompt that set it and goes when the dialog is
 	// no longer there.
