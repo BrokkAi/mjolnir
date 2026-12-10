@@ -1409,6 +1409,19 @@ func TestCorruptCachedNodeIsRepairedFromTheVerifiedArchive(t *testing.T) {
 func TestManagedNodeChecksumFailureNeverPublishesAnInstall(t *testing.T) {
 	temp := t.TempDir()
 	archive, metadata := harnessTestFakeNodeArchive(t, temp, 0)
+	if runtime.GOOS == "windows" {
+		if filepath.Ext(archive) != ".zip" || harnessTestPlatform(t, metadata)["target"] != "win-x64" {
+			t.Fatal("Windows checksum test requires the win-x64 zip fixture")
+		}
+		z, err := zip.OpenReader(archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer z.Close()
+		if len(z.File) == 0 || !strings.HasSuffix(z.File[0].Name, "/node.exe") {
+			t.Fatal("Windows zip fixture lacks node.exe")
+		}
+	}
 	_, environment := harnessTestFakeNodeServer(t, archive, temp)
 	harnessTestPlatform(t, metadata)["sha256"] = strings.Repeat("0", 64)
 	root := filepath.Join(temp, "node")

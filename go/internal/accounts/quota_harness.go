@@ -142,6 +142,13 @@ func searchEnvironment(environment map[string]string) map[string]string {
 		}
 	}
 	for name, value := range environment {
+		if runtime.GOOS == "windows" {
+			for existing := range search {
+				if strings.EqualFold(existing, name) {
+					delete(search, existing)
+				}
+			}
+		}
 		search[name] = value
 	}
 	return search

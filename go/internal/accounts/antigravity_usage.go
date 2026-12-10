@@ -31,15 +31,7 @@ func antigravityRuntimeEnvironment(home string, environment map[string]string) m
 	// Resolve the runtime from the daemon's environment before HOME is
 	// replaced for the disposable login. Profile overrides retain their
 	// usual precedence.
-	inherited := map[string]string{}
-	for _, entry := range os.Environ() {
-		if name, value, ok := strings.Cut(entry, "="); ok {
-			inherited[name] = value
-		}
-	}
-	for name, value := range environment {
-		inherited[name] = value
-	}
+	inherited := searchEnvironment(environment)
 	core.HarnessKindAntigravity.ConfigureHomeEnvironment(home, inherited)
 	return inherited
 }

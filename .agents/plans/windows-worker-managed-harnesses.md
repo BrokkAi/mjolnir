@@ -25,6 +25,7 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Surprises & Discoveries
 
+- Review round 1: quota environment overlays now replace inherited Windows keys case-insensitively, including Antigravity; the Windows checksum fixture explicitly checks its zip and node.exe layout.
 - The existing cache-root API accepted only XDG/HOME strings, so it could not honor the supplied Windows environment; all callers now pass their environment map, including the account quota lookup.
 
 - Observation: every harness Mjolnir manages publishes a Windows x64 build at its pinned version, so no harness needs the host-installed launch.
@@ -38,7 +39,7 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Decision Log
 
-- Decision: extend ownership to all cache-root callers and their tests, including `accounts/quota_harness.go`; both cache-root functions take the passed environment map. The parent approved this on 2026-12-10.
+- Decision: extend ownership to all cache-root callers and their tests, including `accounts/quota_harness.go`; both cache-root functions take the passed environment map. The parent approved this on 2026-12-10. The shared account environment overlay also covers `antigravity_usage.go`, an otherwise unassigned file, so overrides have one owner.
 - Decision: move the session-creation managed-preparation implementation, its Windows skip removal, and its free-space probe from Milestone 4 to Milestone 2. Milestone 4 retains only the upgrade-path skip and probe, after the upgrade track's Milestone 2. Use the tools track's path helpers and the existing Windows worker command wrapper. The parent approved this advisor recommendation on 2026-12-10.
 
 - Decision: on a Windows SSH target the managed installation is the only way a harness starts. Delete the host-`PATH` launch (`core.WindowsAmbientLaunch`, the Windows branch of `worker.prepareWindowsLaunch`) and add no "use the host's bridge if compatible" check.
