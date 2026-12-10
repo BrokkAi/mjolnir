@@ -340,7 +340,7 @@ mj recover destroy --session <id> --target <id> --confirm <id> [--all-instances]
 - `adopt` sonda um worker e o adiciona de volta ao estado. `--profile` e `--bundle` só são necessárias para workers current-v1 mais antigos, criados antes que os marcadores de posse fossem registrados. Adotar um worker de outra instância ou de uma instância desconhecida exige `--all-instances`.
 - `destroy` exclui um recurso gerenciado não rastreado. `--confirm` precisa repetir exatamente o ID da sessão para dificultar exclusões acidentais, e um worker de outra instância ou de uma instância desconhecida é recusado sem `--all-instances`.
 
-Inspecione a saída de `scan` antes de adotar ou destruir qualquer coisa. Consulte [recuperação de sessões](/pt-br/sessions/#recover-an-orphaned-worker) e [durabilidade](/pt-br/durability/) para as garantias relacionadas.
+Inspecione a saída de `scan` antes de adotar ou destruir qualquer coisa. Consulte [recuperação de sessões](/pt-br/sessions/#recuperar-um-worker-órfão) e [durabilidade](/pt-br/durability/) para as garantias relacionadas.
 
 ## Conduzir uma sessão a partir de outro agente
 
@@ -424,7 +424,7 @@ combinada com uma sessão executada diretamente no diretório selecionado.
 completo até esse commit e o commit de `--base`, e nada posterior. Use-o quando
 o agente não puder ver o que aconteceu depois de um commit, por exemplo para
 revisar um pull request como ele estava. Consulte
-[Iniciar sem o histórico posterior](/pt-br/api-reference/#start-without-later-history) para
+[Iniciar sem o histórico posterior](/pt-br/api-reference/#iniciar-sem-o-histórico-posterior) para
 saber o que o espaço de trabalho contém e o que o agente ainda pode alcançar.
 `--base` precisa então ser um ID de commit completo, e o bundle precisa ter um
 único repositório. `mj resume` e `mj move` mantêm o limite: o espaço de
@@ -570,7 +570,7 @@ mj new --workspace eval --bundle product --target builder \
   credencial em `secrets.toml`. As novas sessões recebem uma alteração
   automaticamente; aplique-a a uma sessão em execução com `mj restart` ou a uma
   parada com `mj resume`. Um servidor precisa estar instalado no destino da
-  sessão. Consulte [servidores MCP](/pt-br/profiles/#mcp-servers).
+  sessão. Consulte [servidores MCP](/pt-br/profiles/#servidores-mcp).
 - O `mj ui` altera o que um dashboard aberto mostra, como se você tivesse
   pressionado as teclas, para que um agente a quem você pede para "maximize the
   Profiles pane" ou "turn the bell off" possa fazer isso por você. `pane` define

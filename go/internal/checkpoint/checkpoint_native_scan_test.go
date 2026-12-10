@@ -21,6 +21,7 @@ func antigravityScratch(sessionID string) string {
 }
 
 func TestAntigravityCaptureRequiresItsOwnConversationAndKeepsLegacyPayload(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	id := "literal-id"
 	brain := core.Join(antigravityBrain, id)

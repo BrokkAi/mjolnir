@@ -12,6 +12,7 @@ import (
 
 // Hard-won: fab6694e7: platform-native dirs sent Muse imports outside XDG on macOS and Windows.
 func TestMuseExternalAndPrivateProfilesResolveSeparateDataRoots(t *testing.T) {
+	t.Parallel()
 	home, ok := core.UserHome()
 	if !ok {
 		t.Fatal("no user home")

@@ -1,4 +1,5 @@
 import type { ViewerMjCommand } from '../../api/types';
+import { t, tf } from '../../l10n';
 
 /**
  * `/` completion over the daemon's published command list. The list is never
@@ -41,14 +42,18 @@ export interface CommandPaletteProps {
   onPick: (item: PaletteItem) => void;
 }
 
+/** Stands for the command in the footer's sentence, which is translated whole. */
+const COMMAND_MARK = '\u0000';
+
 export function CommandPalette({ items, selected, onHover, onPick }: CommandPaletteProps) {
   if (items.length === 0) return null;
+  const [beforeCommand, afterCommand = ''] = tf('%s runs a shell command in this session', COMMAND_MARK).split(COMMAND_MARK);
   return (
     <div
       className="absolute inset-x-0 bottom-full z-30 mb-1 overflow-hidden rounded-xl border border-line bg-surface shadow-xl"
       data-testid="command-palette"
     >
-      <ul role="listbox" aria-label="Commands" className="max-h-56 overflow-y-auto overscroll-contain py-1">
+      <ul role="listbox" aria-label={t('Commands')} className="max-h-56 overflow-y-auto overscroll-contain py-1">
         {items.map((item, index) => (
           <li key={item.insert} role="option" aria-selected={index === selected}>
             <button
@@ -66,7 +71,9 @@ export function CommandPalette({ items, selected, onHover, onPick }: CommandPale
         ))}
       </ul>
       <p className="border-t border-line px-2.5 py-1 text-[10.5px] text-muted">
-        <span className="font-mono text-fg">!command</span> runs a shell command in this session
+        {beforeCommand}
+        <span className="font-mono text-fg">!command</span>
+        {afterCommand}
       </p>
     </div>
   );

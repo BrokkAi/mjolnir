@@ -1,27 +1,46 @@
 // Small, pure formatters shared by the conversation surfaces.
 
+import { activeLocale, tf } from '../../l10n';
+
+/** A number in the active language with `digits` decimals at most, or exactly when `exact`. */
+export function formatNumber(value: number, digits: number, exact = false): string {
+  return new Intl.NumberFormat(activeLocale(), {
+    minimumFractionDigits: exact ? digits : 0,
+    maximumFractionDigits: digits,
+    useGrouping: false,
+  }).format(value);
+}
+
 /** `850` → `0.9s`, `12_400` → `12s`, `63_000` → `1m 3s`. */
 export function formatDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return '';
-  if (ms < 1000) return `${Math.round(ms / 100) / 10}s`;
-  if (ms < 60_000) return `${Math.round(ms / 1000)}s`;
+  if (ms < 1000) return tf('%ss', formatNumber(Math.round(ms / 100) / 10, 1));
+  if (ms < 60_000) return tf('%ss', formatNumber(Math.round(ms / 1000), 0));
   const minutes = Math.floor(ms / 60_000);
   const seconds = Math.round((ms % 60_000) / 1000);
-  return seconds ? `${minutes}m ${seconds}s` : `${minutes}m`;
+  return seconds ? tf('%dm %ds', minutes, seconds) : tf('%dm', minutes);
 }
+
+/** A size in each unit, smallest first. */
+const BYTE_UNITS: readonly ((value: string) => string)[] = [
+  value => tf('%s B', value),
+  value => tf('%s KB', value),
+  value => tf('%s MB', value),
+  value => tf('%s GB', value),
+  value => tf('%s TB', value),
+];
 
 /** `1536` → `1.5 KB`. */
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   let value = bytes;
   let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
+  while (value >= 1024 && unit < BYTE_UNITS.length - 1) {
     value /= 1024;
     unit += 1;
   }
   const digits = unit === 0 || value >= 100 ? 0 : 1;
-  return `${value.toFixed(digits)} ${units[unit]}`;
+  return BYTE_UNITS[unit](formatNumber(value, digits, true));
 }
 
 /** How long ago a start time was, e.g. `2m 5s`. */

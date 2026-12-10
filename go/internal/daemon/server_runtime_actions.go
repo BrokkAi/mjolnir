@@ -119,7 +119,6 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 		}); err != nil {
 			return err
 		}
-		store.Wake()
 		return nil
 	case server.ControllerActionPushRenew:
 		if _, err := store.Blocking(ctx, func() (struct{}, error) {
@@ -127,7 +126,6 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 		}); err != nil {
 			return err
 		}
-		store.Wake()
 		return nil
 	case server.ControllerActionPushUnsubscribe:
 		if _, err := store.Blocking(ctx, func() (struct{}, error) {
@@ -135,7 +133,6 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 		}); err != nil {
 			return err
 		}
-		store.Wake()
 		return nil
 	case server.ControllerActionPushTest:
 		if _, err := store.Blocking(ctx, func() (struct{}, error) {
@@ -143,7 +140,6 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 		}); err != nil {
 			return err
 		}
-		store.Wake()
 		return nil
 	case server.ControllerActionRecordOperatorActivity:
 		services.daemonRuntime.RecordOperatorActivity(ctx)

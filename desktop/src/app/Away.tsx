@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { Hammer, LoaderCircle } from 'lucide-react';
 import type { SessionRow } from '@/api/types';
-import { AFK_EXPLANATION, setOperatorAway, useOperatorAway } from '@/features/notifications/operatorPresence';
+import { afkExplanation, setOperatorAway, useOperatorAway } from '@/features/notifications/operatorPresence';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { lastActivityMs } from './model';
@@ -72,7 +72,7 @@ export function AwayScreen() {
       <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="afk-title" className="no-drag outline-none flex w-[520px] max-w-full flex-col items-center gap-4 rounded-lg border border-warn/50 bg-surface p-8 text-center shadow-2xl">
         <Hammer size={40} className="text-warn" aria-hidden />
         <h2 id="afk-title" className="text-[22px] font-semibold tracking-wide text-warn">AFK</h2>
-        <p className="text-muted">{AFK_EXPLANATION}</p>
+        <p className="text-muted">{afkExplanation()}</p>
         {waiting.length === 0 ? (
           <p className="text-muted">No sessions are waiting for you.</p>
         ) : (
@@ -107,7 +107,7 @@ export function AwayButton({ shortcut }: { shortcut: string }) {
       type="button"
       onClick={goAfk}
       disabled={going || away}
-      title={`Go AFK (${shortcut}). ${AFK_EXPLANATION}`}
+      title={`Go AFK (${shortcut}). ${afkExplanation()}`}
       className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded border border-line px-2 text-[12px] font-medium text-fg hover:border-warn hover:text-warn disabled:opacity-60"
     >
       {going ? <LoaderCircle size={13} className="animate-spin" aria-hidden /> : <Hammer size={13} aria-hidden />}

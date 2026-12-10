@@ -12,6 +12,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // renderFullFrame draws a chat across a whole frame, the way the combined
@@ -166,22 +167,24 @@ func renderChatFooter(frame *Frame, footer ChatFooter, chat *ChatState, promptFo
 	// Built with FooterSeparator() rather than a literal dot, so the split
 	// below finds the same glyph the ASCII symbol set draws.
 	sep := FooterSeparator()
-	queuedKeys := "Up/Ctrl-P edit last queued" + sep + "Enter send/queue" + sep + "Ctrl-R history" + sep +
-		"Shift-Enter newline"
+	// Each hint starts with its key, which Hints styles apart from the words.
+	queuedKeys := "Up/Ctrl-P " + l10n.T("edit last queued") + sep + "Enter " + l10n.T("send/queue") + sep +
+		"Ctrl-R " + l10n.T("history") + sep + "Shift-Enter " + l10n.T("newline")
 	if !chat.publishesInterruptTargets || chat.agentTurnInterruptible() {
 		queuedKeys += sep + chat.turnControlIntent().escapeHint()
 	}
 	var composerKeys string
 	switch {
 	case !promptFocused:
-		composerKeys = "Tab pane" + sep + "↑/↓ scroll" + sep + "PgUp/PgDn page" + sep + "Home/End top/bottom"
+		composerKeys = "Tab " + l10n.T("pane") + sep + "↑/↓ " + l10n.T("scroll") + sep + "PgUp/PgDn " + l10n.T("page") + sep +
+			"Home/End " + l10n.T("top/bottom")
 	case chat.voiceActive:
-		composerKeys = "Listening… click the microphone to stop" + sep + "PgUp/PgDn transcript"
+		composerKeys = l10n.T("Listening… click the microphone to stop") + sep + "PgUp/PgDn " + l10n.T("transcript")
 	case len(chat.queuedPrompts) > 0:
 		composerKeys = queuedKeys
 	default:
-		composerKeys = "Tab pane" + sep + PasteShortcut + " paste" + sep + "Enter send" + sep +
-			"Ctrl-R history" + sep + "Shift-Enter newline"
+		composerKeys = "Tab " + l10n.T("pane") + sep + PasteShortcut + " " + l10n.T("paste") + sep + "Enter " + l10n.T("send") + sep +
+			"Ctrl-R " + l10n.T("history") + sep + "Shift-Enter " + l10n.T("newline")
 	}
 	var composerItems, chordItems, functionItems []FooterItem[*int]
 	for _, text := range strings.Split(composerKeys, FooterSeparator()) {
@@ -258,7 +261,7 @@ func renderChatFooter(frame *Frame, footer ChatFooter, chat *ChatState, promptFo
 	}
 	frame.RenderWidget(NewParagraph(TextFrom(line)).WithStyle(Base().Foreground(footerColor)), footerArea)
 	if search := chat.historySearch; search != nil && chat.elicitation == nil && footerArea.Dx() > 0 {
-		prefix := "reverse-i-search [" + historyScopeName(search.scope) + "]: "
+		prefix := historySearchPrompt(search.scope)
 		column := displayWidth(prefix) + displayWidth(search.query.Value())
 		frame.SetCursorPosition(uv.Pos(footerArea.Min.X+min(column, max(footerArea.Dx()-1, 0)), footerArea.Min.Y))
 	}
@@ -322,7 +325,7 @@ func renderComposerBand(frame *Frame, promptArea uv.Rectangle, chat *ChatState, 
 	for index, queued := range visibleQueue {
 		promptLines = append(promptLines, LineFrom(StyledSpan(
 			truncateToWidth(
-				fmt.Sprintf("%s %d: %s", queued.queueLabel(), index+1, queuedPromptPreview(queued.text)),
+				queued.queueLine(index+1, queuedPromptPreview(queued.text)),
 				promptInner.Dx(),
 			),
 			Style{}.Foreground(ThemePalette().Muted),
@@ -336,14 +339,14 @@ func renderComposerBand(frame *Frame, promptArea uv.Rectangle, chat *ChatState, 
 	case chat.historySearch != nil:
 		promptLines = append(promptLines, highlightedInputLines(chat.input, chat.historySearch.query.Value())...)
 	case chat.input == "":
-		placeholder := "Message the agent, or / for commands"
+		placeholder := l10n.T("Message the agent, or / for commands")
 		switch {
 		case chat.standby:
-			placeholder = "Type a draft · sending opens when the session is live"
+			placeholder = l10n.T("Type a draft · sending opens when the session is live")
 		case chat.phase == core.WorkerPhaseRunning:
-			placeholder = "Add a follow-up while the agent works…"
+			placeholder = l10n.T("Add a follow-up while the agent works…")
 		case len(chat.entries) == 0 && chat.unconvertedPrefix == 0 && !chat.transcriptLoading:
-			placeholder = "What would you like to build?"
+			placeholder = l10n.T("What would you like to build?")
 		}
 		promptLines = append(promptLines, LineFrom(StyledSpan(placeholder, Muted())))
 	default:
@@ -451,10 +454,10 @@ func promptTitleParts(chat *ChatState) []string {
 		parts = append(parts, effort)
 	}
 	if chat.fastModeActive() {
-		parts = append(parts, "Fast")
+		parts = append(parts, l10n.Tc("fast mode", "Fast"))
 	}
 	if chat.planModeActive() {
-		parts = append(parts, "PLAN MODE")
+		parts = append(parts, l10n.T("PLAN MODE"))
 		return parts
 	}
 	switch chat.phase {
@@ -462,12 +465,12 @@ func promptTitleParts(chat *ChatState) []string {
 	case core.WorkerPhaseRunning:
 		// The spinner already indicates an ordinary running turn.
 		if chat.pursuingGoal() {
-			parts = append(parts, "Pursuing goal")
+			parts = append(parts, l10n.T("Pursuing goal"))
 		}
 	case core.WorkerPhaseClosing:
-		parts = append(parts, "Agent shutdown")
+		parts = append(parts, l10n.T("Agent shutdown"))
 	case core.WorkerPhaseClosed:
-		parts = append(parts, "Agent ended")
+		parts = append(parts, l10n.T("Agent ended"))
 	}
 	return parts
 }
@@ -578,7 +581,7 @@ func promptTitleLine(chat *ChatState, promptArea uv.Rectangle) (Line, *Line, []c
 func promptBottomQueueControl(chat *ChatState) *Line {
 	var labels []string
 	if len(chat.queuedPrompts) > 0 {
-		labels = append(labels, fmt.Sprintf("%d queued", len(chat.queuedPrompts)))
+		labels = append(labels, l10n.Count(len(chat.queuedPrompts), "%d queued", "%d queued", len(chat.queuedPrompts)))
 	}
 	if chat.agentTurnInterruptible() {
 		labels = append(labels, chat.turnControlIntent().escapeHint())
@@ -613,7 +616,7 @@ func renderBackgroundTaskDialog(frame *Frame, area uv.Rectangle, chat *ChatState
 	var stopRows []taskStopRow
 	var lines []Line
 	if len(commands) == 0 {
-		lines = append(lines, LineFrom(StyledSpan("No background tasks remain.", Muted())))
+		lines = append(lines, LineFrom(StyledSpan(l10n.T("No background tasks remain."), Muted())))
 	} else {
 		for index, command := range commands {
 			started := uint64(max(command.StartedAtMs, 0) / 1_000)
@@ -621,9 +624,9 @@ func renderBackgroundTaskDialog(frame *Frame, area uv.Rectangle, chat *ChatState
 			prefix := fmt.Sprintf("%8s  ", elapsed)
 			prefixWidth := displayWidth(prefix)
 			pending := chat.backgroundStopPending(command.ID)
-			label := "[Stop]"
+			label := "[" + l10n.T("Stop") + "]"
 			if pending {
-				label = "Interrupting…"
+				label = l10n.T("Interrupting…")
 			}
 			buttonWidth := displayWidth("  " + label + "  ")
 			// Keep the acknowledgement state visible even if the provider
@@ -658,10 +661,10 @@ func renderBackgroundTaskDialog(frame *Frame, area uv.Rectangle, chat *ChatState
 	}
 	lines = lines[:min(len(lines), visible)]
 	chat.taskDialogForm.BeginFrame()
-	title := DismissibleModalTitle(&chat.taskDialogForm, popup, "Background tasks", Title(true), true)
+	title := DismissibleModalTitle(&chat.taskDialogForm, popup, l10n.T("Background tasks"), Title(true), true)
 	block := Panel(true).
 		WithTitle(title).
-		WithTitleBottom(LineFrom(StyledSpan(" Esc close ", Muted())).RightAligned())
+		WithTitleBottom(LineFrom(StyledSpan(" Esc "+l10n.T("close")+" ", Muted())).RightAligned())
 	frame.RenderWidget(
 		NewParagraph(TextFrom(lines...)).
 			WithStyle(Base().Foreground(ThemePalette().Text)).
@@ -715,17 +718,17 @@ func promptBottomTitles(chat *ChatState, promptArea uv.Rectangle, promptFocused 
 	queueControl := promptBottomQueueControl(chat)
 	var taskLabel, subagentLabel, reviewerLabel *string
 	if count := chat.backgroundTaskCount(); count > 0 {
-		label := fmt.Sprintf(" Tasks (%d) %s ", count, ThemeGlyphs().Navigate)
+		label := " " + l10n.F("Tasks (%d)", count) + " " + ThemeGlyphs().Navigate + " "
 		taskLabel = &label
 	}
 	// Sub-agents appear once the session has at least one child.
 	subagentsReady := chat.subagentCount > 0
 	if subagentsReady {
-		label := fmt.Sprintf(" Subagents%s%d %s ", FooterSeparator(), chat.subagentWorkingCount, ThemeGlyphs().Navigate)
+		label := fmt.Sprintf(" %s%s%d %s ", l10n.T("Subagents"), FooterSeparator(), chat.subagentWorkingCount, ThemeGlyphs().Navigate)
 		subagentLabel = &label
 	}
 	if chat.reviewers.Total > 0 {
-		label := fmt.Sprintf(" Reviewers%s%d %s ", FooterSeparator(), chat.reviewers.Open, ThemeGlyphs().Navigate)
+		label := fmt.Sprintf(" %s%s%d %s ", l10n.T("Reviewers"), FooterSeparator(), chat.reviewers.Open, ThemeGlyphs().Navigate)
 		reviewerLabel = &label
 	}
 	labelWidth := func(label *string) int {
@@ -743,14 +746,14 @@ func promptBottomTitles(chat *ChatState, promptArea uv.Rectangle, promptFocused 
 		if chat.standby {
 			hints = LineFrom(
 				StyledSpan(" Enter ", KeyHint()),
-				StyledSpan(" keeps the draft ", HintDescription()),
+				StyledSpan(" "+l10n.T("keeps the draft")+" ", HintDescription()),
 			).RightAligned()
 		} else {
 			hints = LineFrom(
 				StyledSpan(" Enter ", KeyHint()),
-				StyledSpan(" send  ", HintDescription()),
+				StyledSpan(" "+l10n.T("send")+"  ", HintDescription()),
 				StyledSpan(" / ", KeyHint()),
-				StyledSpan(" commands ", HintDescription()),
+				StyledSpan(" "+l10n.T("commands")+" ", HintDescription()),
 			).RightAligned()
 		}
 		commandHints = &hints

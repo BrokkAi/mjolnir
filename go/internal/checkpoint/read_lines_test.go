@@ -28,6 +28,7 @@ func uint64Ptr(value uint64) *uint64 { return &value }
 // A line range deep in a multi-megabyte file returns exactly those lines,
 // and the JSON on the wire stays bounded by the caps.
 func TestReadSessionLinesDeepRangeInALargeFile(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	var body strings.Builder
 	const totalLines = 50_000
@@ -70,6 +71,7 @@ func TestReadSessionLinesDeepRangeInALargeFile(t *testing.T) {
 // reassemble the range exactly, including a cut inside a long line of
 // multi-byte runes; line-capped reads continue at the next line.
 func TestReadSessionLinesContinuationReassemblesTheRange(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	longLine := strings.Repeat("é☃x", 20_000) + "\n"
 	whole := "first\nsecond\n" + longLine + "fourth\nfifth without newline"
@@ -156,6 +158,7 @@ func TestReadSessionLinesContinuationReassemblesTheRange(t *testing.T) {
 }
 
 func TestReadSessionLinesRefusalsAndCounts(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	path := filepath.Join(directory, "notes.txt")
 	archiveWriteFile(t, path, []byte("one\ntwo\nthree"))

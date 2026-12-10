@@ -37,6 +37,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
@@ -345,7 +346,7 @@ func ClipboardImageFromBase64(dataBase64 string, mimeType string) (ClipboardImag
 			return ClipboardImage{}, err
 		}
 	} else if !strings.HasPrefix(textASCIILower(mimeType), "image/") {
-		return ClipboardImage{}, fmt.Errorf("clipboard image has unsupported media type %s", mimeType)
+		return ClipboardImage{}, errors.New(l10n.F("clipboard image has unsupported media type %s", mimeType))
 	}
 	return ClipboardImage{DataBase64: dataBase64, MimeType: mimeType}, nil
 }
@@ -496,7 +497,7 @@ func openSystemClipboard() (*systemClipboard, error) {
 	if os.Getenv("DISPLAY") != "" && clipboardProgramsFound("xclip") {
 		return &systemClipboard{tool: clipboardToolX11}, nil
 	}
-	return nil, errors.New("no desktop clipboard is reachable: run Hel in a Wayland session with wl-clipboard installed, or an X11 session with xclip installed")
+	return nil, errors.New(l10n.T("no desktop clipboard is reachable: run Hel in a Wayland session with wl-clipboard installed, or an X11 session with xclip installed"))
 }
 
 func clipboardProgramsFound(programs ...string) bool {
@@ -873,7 +874,7 @@ func WriteText(text string) error {
 func writeWSLClipboard(text string) error {
 	executable, ok := wslPowershellExecutable()
 	if !ok {
-		return errors.New("Windows PowerShell is unavailable; cannot write the WSL clipboard")
+		return errors.New(l10n.T("Windows PowerShell is unavailable; cannot write the WSL clipboard"))
 	}
 	command := core.NewCommandSpec(executable,
 		[]string{"-NoProfile", "-NonInteractive", "-Sta", "-Command", wslWriteTextScript}).
@@ -925,7 +926,7 @@ func readNativeContent(clipboard nativeClipboard, textOnly bool) (ClipboardConte
 		return nil, fmt.Errorf("read text from system clipboard: %w", err)
 	}
 	if !textOnly && text == "" {
-		return nil, errors.New("clipboard contains neither an image nor text")
+		return nil, errors.New(l10n.T("clipboard contains neither an image nor text"))
 	}
 	return ClipboardContentText{Text: text}, nil
 }
@@ -948,18 +949,18 @@ func fileListText(paths []string) string {
 
 func encodeNativeImage(image clipboardImageData) (ClipboardImage, error) {
 	if image.width < 0 || uint64(image.width) > math.MaxUint32 {
-		return ClipboardImage{}, errors.New("clipboard image width is too large")
+		return ClipboardImage{}, errors.New(l10n.T("clipboard image width is too large"))
 	}
 	if image.height < 0 || uint64(image.height) > math.MaxUint32 {
-		return ClipboardImage{}, errors.New("clipboard image height is too large")
+		return ClipboardImage{}, errors.New(l10n.T("clipboard image height is too large"))
 	}
 	hi, pixels := bits.Mul64(uint64(image.width), uint64(image.height))
 	hi2, expected := bits.Mul64(pixels, 4)
 	if hi != 0 || hi2 != 0 || expected > math.MaxInt {
-		return ClipboardImage{}, errors.New("clipboard image dimensions overflow")
+		return ClipboardImage{}, errors.New(l10n.T("clipboard image dimensions overflow"))
 	}
 	if expected > maxDecodedImageBytes {
-		return ClipboardImage{}, errors.New("clipboard image expands beyond the supported pixel budget")
+		return ClipboardImage{}, errors.New(l10n.T("clipboard image expands beyond the supported pixel budget"))
 	}
 	if uint64(len(image.bytes)) != expected {
 		return ClipboardImage{}, errors.New("clipboard image has invalid RGBA data")
@@ -998,7 +999,7 @@ func readWSLClipboard() (ClipboardContent, error) {
 func readWSLClipboardWithScript(script string) (ClipboardContent, error) {
 	executable, ok := wslPowershellExecutable()
 	if !ok {
-		return nil, errors.New("Windows PowerShell is unavailable; cannot read the WSL clipboard")
+		return nil, errors.New(l10n.T("Windows PowerShell is unavailable; cannot read the WSL clipboard"))
 	}
 	command := core.NewCommandSpec(executable,
 		[]string{"-NoProfile", "-NonInteractive", "-Sta", "-Command", composeWSLScript(script)}).
@@ -1013,7 +1014,7 @@ func readWSLClipboardWithScript(script string) (ClipboardContent, error) {
 			return nil, fmt.Errorf("Windows clipboard helper exited with status %d", output.Status)
 		}
 		if strings.Contains(detail, "ExternalException") {
-			return nil, errors.New("Windows clipboard is busy or locked; try again")
+			return nil, errors.New(l10n.T("Windows clipboard is busy or locked; try again"))
 		}
 		return nil, fmt.Errorf("Windows clipboard helper failed: %s", detail)
 	}
@@ -1082,7 +1083,7 @@ func ParseWSLClipboardOutput(output []byte) (ClipboardContent, error) {
 	}
 	kind, payload, found := strings.Cut(string(output), "\n")
 	if !found {
-		return nil, errors.New("Windows clipboard helper returned an unsupported format")
+		return nil, errors.New(l10n.T("Windows clipboard helper returned an unsupported format"))
 	}
 	switch strings.TrimRight(kind, "\r") {
 	case "IMAGE":
@@ -1095,7 +1096,7 @@ func ParseWSLClipboardOutput(output []byte) (ClipboardContent, error) {
 		return ClipboardContentText{Text: payload}, nil
 	case "EMPTY":
 		if payload == "" {
-			return nil, errors.New("clipboard contains neither an image nor text")
+			return nil, errors.New(l10n.T("clipboard contains neither an image nor text"))
 		}
 	}
 	return nil, errors.New("Windows clipboard helper returned an unsupported format")
