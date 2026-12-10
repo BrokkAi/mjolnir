@@ -6,7 +6,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 
@@ -307,25 +306,4 @@ func int64PtrEqual(left, right *int64) bool {
 		return left == right
 	}
 	return *left == *right
-}
-
-func TestWindowsCacheEnvironmentOverridesIgnoringCase(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows environment keys")
-	}
-	t.Setenv("LOCALAPPDATA", t.TempDir())
-	root := t.TempDir()
-	other := t.TempDir()
-	for name, env := range map[string]map[string]string{
-		"quota":       searchEnvironment(map[string]string{"LOCALAPPDATA": other, "localappdata": root}),
-		"antigravity": antigravityRuntimeEnvironment(t.TempDir(), map[string]string{"LOCALAPPDATA": other, "localappdata": root}),
-	} {
-		cache, err := core.ManagedHarnessCacheRoot(env)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := filepath.Join(root, "mjolnir", "harnesses"); cache != want {
-			t.Fatalf("%s: got %q, want %q", name, cache, want)
-		}
-	}
 }

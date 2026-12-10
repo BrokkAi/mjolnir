@@ -17,7 +17,7 @@ This plan is the critical path for three other plans running in parallel: their 
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/66414dddf1921dc29a7ef9093860ef1b/recon.md`, not checked in) and the parent's artifact checks; plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/1285b37b007a2bf3321e0f89ee21c094/findings.md` of that session's clone).
 - [x] (2026-12-11) Milestone 1: Windows Node zip installation, cache roots from the passed environment and npm through `node.exe`; Windows Node fixtures and zip rejection test passed on minastirith.
-- [ ] Milestone 2 (including Windows session-creation preparation and space probe): Claude, Codex, npm Muse and Mcode bridges from the managed install on Windows; the host-`PATH` launch removed; live proof on `minastirith`. Push immediately: other tracks wait for it.
+- [ ] Milestone 2 (including Windows session-creation preparation; Windows storage tracking is #1967): Claude, Codex, npm Muse and Mcode bridges from the managed install on Windows; the host-`PATH` launch removed; live proof on `minastirith`. Push immediately: other tracks wait for it.
 - [ ] Milestone 3: Kimi Code, Grok and native Muse from pinned Windows artifacts.
 - [ ] Milestone 4: managed preparation for worker upgrade on Windows (remove the upgrade-path skip and add its Windows space probe). Starts only after the upgrade track's Milestone 2 is on `master`.
 - [ ] Milestone 5: Claude stripped-credentials check ported to Windows and run.
@@ -25,8 +25,8 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Surprises & Discoveries
 
-- Review round 2: a shared deterministic environment lookup matches child process ordering for duplicate Windows key spellings; quota overlays and Node PATH use it.
-- Review round 1: quota environment overlays now replace inherited Windows keys case-insensitively, including Antigravity; the Windows checksum fixture explicitly checks its zip and node.exe layout.
+- Review round 2 found nondeterministic duplicate Windows environment keys. After the third review check-in, worker cache and PATH use deterministic lookup; existing controller quota layering remains in #1966.
+- Review round 1: the Windows checksum fixture explicitly checks its zip and node.exe layout. Controller environment layering is deferred to #1966 after the third review check-in.
 - The existing cache-root API accepted only XDG/HOME strings, so it could not honor the supplied Windows environment; all callers now pass their environment map, including the account quota lookup.
 
 - Observation: every harness Mjolnir manages publishes a Windows x64 build at its pinned version, so no harness needs the host-installed launch.
@@ -40,8 +40,11 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Decision Log
 
-- Decision: extend ownership to all cache-root callers and their tests, including `accounts/quota_harness.go`; both cache-root functions take the passed environment map. The parent approved this on 2026-12-10. The shared account environment overlay also covers `antigravity_usage.go`, an otherwise unassigned file, so overrides have one owner.
-- Decision: move the session-creation managed-preparation implementation, its Windows skip removal, and its free-space probe from Milestone 4 to Milestone 2. Milestone 4 retains only the upgrade-path skip and probe, after the upgrade track's Milestone 2. Use the tools track's path helpers and the existing Windows worker command wrapper. The parent approved this advisor recommendation on 2026-12-10.
+- Decision: after the third review check-in, narrow Milestone 1 to worker-side environment handling. Keep the existing controller quota environment layering; issue #1966 tracks its Windows case-insensitive friction. Preserve the selected Windows PATH spelling and its contents verbatim while prepending Node. User, 2026-12-10.
+- Decision: Windows SSH hosts have no daemon storage tracking. For Milestone 2, skip the unmeasured Windows free-space probe; managed installation errors must propagate as provisioning failures before worker startup. Windows host storage is tracked in #1967. User, 2026-12-10.
+
+- Decision: extend ownership to all cache-root callers and their tests, including `accounts/quota_harness.go`; both cache-root functions take the passed environment map. The parent approved the caller signature changes on 2026-12-10; controller environment layering remains unchanged per the subsequent user decision.
+- Decision: move the session-creation managed-preparation implementation, its Windows skip removal, from Milestone 4 to Milestone 2. The subsequent user decision defers the Windows free-space probe to #1967. Milestone 4 retains only the upgrade-path skip, after the upgrade track's Milestone 2; Windows storage tracking is deferred to #1967. Use the tools track's path helpers and the existing Windows worker command wrapper. The parent approved this advisor recommendation on 2026-12-10.
 
 - Decision: on a Windows SSH target the managed installation is the only way a harness starts. Delete the host-`PATH` launch (`core.WindowsAmbientLaunch`, the Windows branch of `worker.prepareWindowsLaunch`) and add no "use the host's bridge if compatible" check.
   Rationale: the repository owner decided that supporting both host-installed and Mjolnir-owned bridges is not acceptable ("one mechanism per job" in `AGENTS.md`). The bridges are the programs the worker speaks the Agent Client Protocol with, and their behavior is verified only at the pinned versions.

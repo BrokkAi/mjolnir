@@ -2457,20 +2457,30 @@ func environmentPath(environment map[string]string) (string, bool) {
 }
 
 func prependPath(environment map[string]string, bin string) error {
+	if runtime.GOOS == "windows" {
+		key, path, ok := core.LookupEnvironmentKey(environment, "PATH")
+		if !ok {
+			key = "PATH"
+		}
+		first, _, _ := strings.Cut(path, ";")
+		if strings.EqualFold(first, bin) {
+			return nil
+		}
+		value := bin
+		if path != "" {
+			value += ";" + path
+		}
+		if !utf8.ValidString(value) {
+			return errors.New("managed Node.js PATH is not UTF-8")
+		}
+		environment[key] = value
+		return nil
+	}
 	var existing []string
 	if path, ok := environmentPath(environment); ok {
 		existing = filepath.SplitList(path)
 	}
 	if len(existing) > 0 && filepath.Clean(existing[0]) == filepath.Clean(bin) {
-		if runtime.GOOS != "windows" {
-			return nil
-		}
-		for key := range environment {
-			if key != "PATH" && strings.EqualFold(key, "PATH") {
-				delete(environment, key)
-			}
-		}
-		environment["PATH"] = strings.Join(existing, string(os.PathListSeparator))
 		return nil
 	}
 	for _, entry := range append([]string{bin}, existing...) {
@@ -2481,13 +2491,6 @@ func prependPath(environment map[string]string, bin string) error {
 	path := strings.Join(append([]string{bin}, existing...), string(os.PathListSeparator))
 	if !utf8.ValidString(path) {
 		return errors.New("managed Node.js PATH is not UTF-8")
-	}
-	if runtime.GOOS == "windows" {
-		for key := range environment {
-			if key != "PATH" && strings.EqualFold(key, "PATH") {
-				delete(environment, key)
-			}
-		}
 	}
 	environment["PATH"] = path
 	return nil

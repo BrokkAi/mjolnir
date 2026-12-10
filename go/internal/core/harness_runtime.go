@@ -97,9 +97,15 @@ func ManagedHarnessManifestForInstall(harness HarnessKind, installID string) Man
 // duplicate case-insensitive names use the lexicographically last spelling,
 // matching the sorted environment passed to process creation.
 func LookupEnvironment(environment map[string]string, name string) (string, bool) {
+	_, value, found := LookupEnvironmentKey(environment, name)
+	return value, found
+}
+
+// LookupEnvironmentKey also reports the spelling selected from the map.
+func LookupEnvironmentKey(environment map[string]string, name string) (string, string, bool) {
 	if runtime.GOOS != "windows" {
 		value, ok := environment[name]
-		return value, ok
+		return name, value, ok
 	}
 	var selected, value string
 	var found bool
@@ -108,7 +114,7 @@ func LookupEnvironment(environment map[string]string, name string) (string, bool
 			selected, value, found = key, candidate, true
 		}
 	}
-	return value, found
+	return selected, value, found
 }
 
 // ManagedHarnessCacheRoot resolves the shared managed-harness cache root from

@@ -2831,21 +2831,27 @@ func TestNodeZipRejectsUnsafeEntries(t *testing.T) {
 	})
 }
 
-func TestWindowsManagedNodePathUsesLastEnvironmentSpelling(t *testing.T) {
+func TestWindowsManagedNodePathPreservesQuotedEntries(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows environment keys")
 	}
-	winning := filepath.Join(t.TempDir(), "winner")
-	losing := filepath.Join(t.TempDir(), "loser")
 	bin := filepath.Join(t.TempDir(), "node")
-	environment := map[string]string{"PATH": losing, "Path": winning}
+	original := `"C:\Program Files\tool;extra";C:\other`
+	environment := map[string]string{"PATH": "losing", "Path": original}
 	if err := prependPath(environment, bin); err != nil {
 		t.Fatal(err)
 	}
-	if want := bin + string(os.PathListSeparator) + winning; environment["PATH"] != want {
-		t.Fatalf("PATH = %q, want %q", environment["PATH"], want)
+	want := bin + ";" + original
+	if got := environment["Path"]; got != want {
+		t.Fatalf("Path = %q, want %q", got, want)
 	}
-	if _, ok := environment["Path"]; ok {
-		t.Fatal("duplicate Path remained")
+	if environment["PATH"] != "losing" {
+		t.Fatal("changed a non-selected spelling")
+	}
+	if err := prependPath(environment, strings.ToUpper(bin)); err != nil {
+		t.Fatal(err)
+	}
+	if got := environment["Path"]; got != want {
+		t.Fatalf("second prepend = %q, want %q", got, want)
 	}
 }
