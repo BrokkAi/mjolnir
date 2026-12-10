@@ -503,7 +503,7 @@ error debe nombrar ambos.
 
 Las versiones hasta la 3.1.0 se compilaron a partir del código fuente original
 de Mjolnir en Rust; consulta
-[Pasar desde una versión en Rust](/es/install/#moving-from-a-rust-release).
+[Pasar desde una versión de Rust](/es/install/#pasar-desde-una-versión-de-rust).
 
 ## Recopilar diagnósticos útiles
 
