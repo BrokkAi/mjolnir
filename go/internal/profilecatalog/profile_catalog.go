@@ -297,9 +297,10 @@ type attemptError struct {
 	diagnostics string
 	// refusal is the refusal the failure carries, kept so a reader serving
 	// the cached message still reports it as the person's to fix.
-	refusal          *core.Refusal
-	kind             failureKind
-	homeDigest       *[32]byte
+	refusal    *core.Refusal
+	kind       failureKind
+	homeDigest *[32]byte
+	// nil means the credential read failed, not that the login was absent.
 	credentialDigest *[32]byte
 }
 
@@ -509,6 +510,7 @@ func (in *inner) reportProbeResult(key cacheKey, outcome probeOutcome, failure *
 type reportedFailure struct {
 	kind               failureKind
 	credentialsChanged bool
+	source             *attemptError
 	// homeDigest is the catalog-input digest the failed attempt read, when
 	// known: a refused login is not worth another probe of that same home.
 	homeDigest       *[32]byte
@@ -533,7 +535,7 @@ func (in *inner) reportProbe(key cacheKey, failure *attemptError) {
 		return
 	}
 	previous, reported := in.reportedFailures[key]
-	in.reportedFailures[key] = reportedFailure{kind: failure.kind, homeDigest: failure.homeDigest, credentialDigest: failure.credentialDigest}
+	in.reportedFailures[key] = reportedFailure{kind: failure.kind, homeDigest: failure.homeDigest, credentialDigest: failure.credentialDigest, source: failure}
 	switch {
 	case reported && previous.kind == failureExpiredLogin && failure.kind == failureExpiredLogin && !previous.credentialsChanged:
 		slog.Debug("profile login still refused", "profile", profile, "harness", harness, "model", debugModel(key))
@@ -1240,9 +1242,14 @@ func (c *ProfileCatalog) NotifyCredentialsChanged(profileID string) {
 	c.notifyCredentialsChanged(profileID, nil)
 }
 
-// expected, when set, requires that the observed refused digest is still owned
-// by this profile; an older observation must not invalidate a newer probe.
-func (c *ProfileCatalog) notifyCredentialsChanged(profileID string, expected *[32]byte) {
+type refusedObservation struct {
+	key    cacheKey
+	source *attemptError
+}
+
+// expected, when set, requires that the observed refusal is still current;
+// an older observation must not invalidate a newer probe.
+func (c *ProfileCatalog) notifyCredentialsChanged(profileID string, expected *refusedObservation) {
 	var started []startedAttempt
 	var refreshes []startedAttempt
 	in, unlock := c.edit()
@@ -1252,14 +1259,8 @@ func (c *ProfileCatalog) notifyCredentialsChanged(profileID string, expected *[3
 		return
 	}
 	if expected != nil {
-		found := false
-		for key, report := range in.reportedFailures {
-			if key.identity == identity && report.kind == failureExpiredLogin && !report.credentialsChanged && report.credentialDigest != nil && *report.credentialDigest == *expected {
-				found = true
-				break
-			}
-		}
-		if !found {
+		report, found := in.reportedFailures[expected.key]
+		if expected.key.identity != identity || !found || report.kind != failureExpiredLogin || report.credentialsChanged || report.source != expected.source {
 			unlock()
 			return
 		}
@@ -1391,20 +1392,21 @@ func (c *ProfileCatalog) reconcileRefusedLogins(profileID string) {
 	type observation struct {
 		id      string
 		profile core.HarnessProfile
-		digest  [32]byte
+		digest  *[32]byte
+		refused refusedObservation
 	}
 	var observations []observation
 	in, unlock := c.lock()
 	for key, report := range in.reportedFailures {
 		def, ok := in.definitions[key.identity]
-		if !ok || (profileID != "" && def.id != profileID) || (profileID == "" && !in.probesAutomatically(&def)) || report.kind != failureExpiredLogin || report.credentialsChanged || report.credentialDigest == nil {
+		if !ok || (profileID != "" && def.id != profileID) || (profileID == "" && !in.probesAutomatically(&def)) || report.kind != failureExpiredLogin || report.credentialsChanged {
 			continue
 		}
 		profile, ok := def.config.Profiles[def.id]
 		if !ok {
 			continue
 		}
-		observations = append(observations, observation{def.id, profile, *report.credentialDigest})
+		observations = append(observations, observation{def.id, profile, report.credentialDigest, refusedObservation{key, report.source}})
 	}
 	unlock()
 	for _, observed := range observations {
@@ -1414,8 +1416,8 @@ func (c *ProfileCatalog) reconcileRefusedLogins(profileID string) {
 		}
 		observed.profile.Home = home
 		current, ok := credentialDigest(observed.id, observed.profile)
-		if ok && current != observed.digest {
-			c.notifyCredentialsChanged(observed.id, &observed.digest)
+		if ok && (observed.digest == nil || current != *observed.digest) {
+			c.notifyCredentialsChanged(observed.id, &observed.refused)
 		}
 	}
 }

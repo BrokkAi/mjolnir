@@ -199,9 +199,13 @@ func loginCommand(program string, args []string, environment []string) *exec.Cmd
 // ProfileCredentialFingerprint is the credential fingerprint a login is
 // expected to change; nil when the profile holds no login.
 func ProfileCredentialFingerprint(profileID string, profile *core.HarnessProfile) (*string, error) {
-	native, err := nativeProfileCredentialFingerprint(profile)
-	if err != nil || profile.Kind != core.HarnessKindClaude {
-		return native, err
+	return profileCredentialFingerprintForHost(profileID, profile, core.HarnessHostCurrent(), core.NewBoundedProcessExecutor(KeychainReadTimeout))
+}
+
+func profileCredentialFingerprintForHost(profileID string, profile *core.HarnessProfile, host core.HarnessHost, executor core.CommandExecutor) (*string, error) {
+	native, nativeErr := nativeProfileCredentialFingerprintForHost(profile, host, executor)
+	if profile.Kind != core.HarnessKindClaude {
+		return native, nativeErr
 	}
 	var setup string
 	if token, ok := profile.Environment.Get(core.ClaudeOauthTokenEnv); ok && strings.TrimSpace(token) != "" {
@@ -216,20 +220,18 @@ func ProfileCredentialFingerprint(profileID string, profile *core.HarnessProfile
 		}
 	}
 	if setup == "" {
-		return native, nil
+		return native, nativeErr
 	}
 	// The native store can still change during login even while a setup token
 	// takes precedence. Include both so both changes are observable.
 	material := []byte("setup:" + core.CredentialFingerprint([]byte(setup)))
-	if native != nil {
+	if nativeErr != nil {
+		material = append(material, []byte(";native:unavailable")...)
+	} else if native != nil {
 		material = append(material, []byte(";native:"+*native)...)
 	}
 	fingerprint := core.CredentialFingerprint(material)
 	return &fingerprint, nil
-}
-
-func nativeProfileCredentialFingerprint(profile *core.HarnessProfile) (*string, error) {
-	return nativeProfileCredentialFingerprintForHost(profile, core.HarnessHostCurrent(), core.NewBoundedProcessExecutor(KeychainReadTimeout))
 }
 
 func nativeProfileCredentialFingerprintForHost(profile *core.HarnessProfile, host core.HarnessHost, executor core.CommandExecutor) (*string, error) {

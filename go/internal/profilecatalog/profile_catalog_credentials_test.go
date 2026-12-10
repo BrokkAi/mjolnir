@@ -911,3 +911,119 @@ func TestUnreadableClaudeSetupTokenDoesNotTriggerCatalogRetry(t *testing.T) {
 		expectCalls(t, calls, 1, "unreadable token is not a credential change")
 	})
 }
+
+func TestUnreadableCredentialsRecoverAfterBecomingReadable(t *testing.T) {
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	for _, mode := range []string{"watch", "read", "expiry"} {
+		for _, remove := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/remove=%t", mode, remove), func(t *testing.T) {
+				id := fmt.Sprintf("recover-%s-%t", mode, remove)
+				path := core.ClaudeOauthTokenPath(id)
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("bad\nmultiline"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				home := t.TempDir()
+				catalogTest(t, func(t *testing.T, shutdown context.Context) {
+					calls := newCalls()
+					probe := func(id string) ProbeRun {
+						return func(context.Context) (core.ProfileConfig, error) {
+							if calls.Add(1) == 1 {
+								return core.ProfileConfig{}, DiscoveryLoginRefused{Err: errors.New("expired")}
+							}
+							return TestChoices(id), nil
+						}
+					}
+					config := TestConfig([]ProfileCandidate{{ID: id, Kind: core.HarnessKindClaude}})
+					profile := config.Profiles[id]
+					profile.Home = home
+					config.Profiles[id] = profile
+					catalog := withProbe(shutdown, probe)
+					catalog.SyncNow(context.Background(), &config)
+					synctest.Wait()
+					catalog.watchHomes()
+					catalog.refreshExpired()
+					synctest.Wait()
+					expectCalls(t, calls, 1, "still unreadable does not retry")
+					if remove {
+						if err := os.Remove(path); err != nil {
+							t.Fatal(err)
+						}
+					} else if err := core.WriteClaudeOauthToken(path, []byte("sk-ant-oat01-valid")); err != nil {
+						t.Fatal(err)
+					}
+					switch mode {
+					case "watch":
+						catalog.watchHomes()
+					case "read":
+						if _, err := catalog.UnrestrictedCapabilities(context.Background(), id); err != nil {
+							t.Fatal(err)
+						}
+					case "expiry":
+						catalog.refreshExpired()
+					}
+					synctest.Wait()
+					expectCalls(t, calls, 2, "readable login retries once")
+					if e := credentialEntry(catalog, &config, id); e.kind != entryReady {
+						t.Fatalf("entry: %+v", e)
+					}
+					catalog.watchHomes()
+					catalog.refreshExpired()
+					synctest.Wait()
+					expectCalls(t, calls, 2, "no extra retry")
+				})
+			})
+		}
+	}
+}
+
+func TestUnreadableCredentialsRecoverRefusedCachedChoices(t *testing.T) {
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	id := "recover-ready"
+	path := core.ClaudeOauthTokenPath(id)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("bad\nmultiline"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	catalogTest(t, func(t *testing.T, shutdown context.Context) {
+		calls := newCalls()
+		probe := func(id string) ProbeRun {
+			return func(context.Context) (core.ProfileConfig, error) {
+				switch calls.Add(1) {
+				case 1:
+					return core.ProfileConfig{Model: stringPointer("old"), ObservedAt: time.Now().Add(-2 * time.Hour).Unix()}, nil
+				case 2:
+					return core.ProfileConfig{}, DiscoveryLoginRefused{Err: errors.New("expired")}
+				default:
+					return TestChoices(id), nil
+				}
+			}
+		}
+		config := TestConfig([]ProfileCandidate{{ID: id, Kind: core.HarnessKindClaude}})
+		profile := config.Profiles[id]
+		profile.Home = home
+		config.Profiles[id] = profile
+		catalog := withProbe(shutdown, probe)
+		catalog.SyncNow(context.Background(), &config)
+		synctest.Wait()
+		catalog.refreshExpired()
+		synctest.Wait()
+		catalog.watchHomes()
+		synctest.Wait()
+		expectCalls(t, calls, 2, "unreadable refusal stays cached")
+		if err := core.WriteClaudeOauthToken(path, []byte("sk-ant-oat01-valid")); err != nil {
+			t.Fatal(err)
+		}
+		catalog.watchHomes()
+		synctest.Wait()
+		expectCalls(t, calls, 3, "readable token refreshes refused cached choices")
+		if e := credentialEntry(catalog, &config, id); e.kind != entryReady || !sameChoices(e.choices, TestChoices(id)) {
+			t.Fatalf("entry: %+v", e)
+		}
+	})
+}

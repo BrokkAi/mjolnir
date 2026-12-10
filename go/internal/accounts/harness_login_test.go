@@ -126,3 +126,43 @@ func TestNativeCredentialFingerprintUsesMacKeychain(t *testing.T) {
 		t.Fatalf("exec failure=%v error=%v", value, err)
 	}
 }
+
+func TestClaudeSetupTokenFingerprintWithLockedKeychain(t *testing.T) {
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
+	id := "keychain-locked"
+	path := core.ClaudeOauthTokenPath(id)
+	locked := NewFakeKeychain().Locked()
+	read := func(executor core.CommandExecutor) (*string, error) {
+		return profileCredentialFingerprintForHost(id, &profile, core.HarnessHostMacOs, executor)
+	}
+	if value, err := read(locked); err == nil || value != nil {
+		t.Fatalf("locked without setup token = %v, %v", value, err)
+	}
+	if err := core.WriteClaudeOauthToken(path, []byte("sk-ant-oat01-first")); err != nil {
+		t.Fatal(err)
+	}
+	first, err := read(locked)
+	if err != nil || first == nil {
+		t.Fatalf("first = %v, %v", first, err)
+	}
+	if err := core.WriteClaudeOauthToken(path, []byte("sk-ant-oat01-second")); err != nil {
+		t.Fatal(err)
+	}
+	second, err := read(locked)
+	if err != nil || second == nil || *first == *second {
+		t.Fatalf("second = %v, %v", second, err)
+	}
+	for _, keychain := range []*FakeKeychain{NewFakeKeychain(), FakeKeychainHolding([]byte(`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-native"}}`))} {
+		unlocked, err := read(keychain)
+		if err != nil || unlocked == nil || *unlocked == *second {
+			t.Fatalf("unlocked = %v, %v", unlocked, err)
+		}
+	}
+	if err := os.WriteFile(path, []byte("bad\nmultiline"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if value, err := read(locked); err == nil || value != nil {
+		t.Fatalf("malformed setup token = %v, %v", value, err)
+	}
+}
