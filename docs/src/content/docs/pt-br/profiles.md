@@ -1,7 +1,7 @@
 ---
 title: Perfis e harness
 description: Configurar contas, credenciais, skills, ambientes de execução e relatórios de cota do Codex (incluindo o Amazon Bedrock e provedores de modelos personalizados), do Claude Code, do Kimi Code, do Grok Build, do Muse Code, do OpenCode, do DSH e do Antigravity.
-sourceHash: "c7e938c24cf9"
+sourceHash: "eaada7c53153"
 ---
 
 Um perfil conecta o Mjolnir a um harness de agente de código instalado e a uma
@@ -37,17 +37,11 @@ tem certeza; as sessões passam então a ter uma ferramenta `ask_oracle`,
 qualquer que seja a escolha de delegação delas. **Criar** e **Mover…** mostram
 uma linha Oráculo quando um modelo está definido.
 
-**Usar os mesmos subagentes em todos os destinos** vem marcado por padrão.
-Desmarque essa opção para dar aos destinos cujo harness é executado sem
-aprovações (contêineres e destinos SSH bare com `permissions = "yolo"`) as
-próprias escolhas de Simples, Sutil e Oráculo em **Subagentes dos destinos
-YOLO**. O limite máximo de filhos simultâneos continua compartilhado. O grupo
-YOLO começa vazio; um grupo vazio significa nenhum subagente do Mjolnir nem
-oráculo nos destinos YOLO. Marcar a caixa de novo oculta o grupo e faz com que
-os valores dele não tenham efeito, mas os mantém: desmarque a caixa mais tarde
-para restaurar as mesmas escolhas. Os destinos de contêiner não têm restrições
-dentro do limite de isolamento deles, mas não têm uma configuração de permissão
-YOLO, por isso usam as escolhas compartilhadas.
+Todos os destinos usam as mesmas escolhas de Simples, Sutil e Oráculo. As
+escolhas separadas para os destinos executados sem aprovações
+(`[subagents.yolo.*]` e `use_same_on_all_targets`) foram removidas: os arquivos
+mais antigos ainda são carregados, essas configurações são ignoradas e o
+próximo salvamento as descarta.
 
 **Criar** e **Mover…** oferecem **Nativos** (os subagentes do próprio harness),
 **Mjolnir** (filhos que o Mjolnir inicia e acompanha) e **Nenhum**. Mjolnir
@@ -641,10 +635,6 @@ pergunta a você quando não consegue decidir. Para responder você mesmo às
 solicitações pendentes, defina
 `mjolnir_guardian = false` no perfil:
 
-A configuração de nível superior `[guardian].enabled` também precisa estar
-ativada para que as revisões do guardião dos perfis sejam executadas. Defini-la
-como `false` desativa o guardião globalmente.
-
 ```toml
 [profiles.opencode]
 kind = "open-code"
@@ -660,6 +650,10 @@ existente é retomada, então uma alteração vale a partir da próxima
 inicialização. A configuração está disponível em todos os perfis. O harness
 continua aplicando as próprias regras de aprovação e o revisor nativo dele. Os
 ambientes de execução sem restrições ignoram o guardião do Mjolnir.
+
+A configuração de nível superior `[guardian].enabled` também precisa estar
+ativada para que as revisões do guardião dos perfis sejam executadas. Defini-la
+como `false` desativa o guardião globalmente.
 
 ## Arquivos de perfil do Codex
 
@@ -884,7 +878,7 @@ Para o DSH, configure `kind = "dsh"`, por exemplo com
 diretório home `~/.dsh` dela ou `DEEPSEEK_API_KEY` no ambiente com que o Mjolnir
 foi iniciado, de modo que uma chave sozinha basta para que um perfil seja
 oferecido. O DSH executa o
-[dsh-acp](https://github.com/BrokkAi/dsh-acp) 0.8.2 da BrokkAi, que serve o
+[dsh-acp](https://github.com/BrokkAi/dsh-acp) 0.8.4 da BrokkAi, que serve o
 ambiente de execução oficial e fixado do DSH por ACP. O DSH é dono das chamadas
 de modelo, do loop do agente, das ferramentas, das permissões, dos clientes MCP,
 da persistência das sessões e dos plugins; o dsh-acp é dono do protocolo ACP e
@@ -1237,8 +1231,8 @@ O que isso significa:
 
 - O comando de retomada do próprio harness, como `codex resume` ou
   `claude --resume`, não lista as sessões que o Mjolnir executa. Encontre-as e
-  retome-as pelo Mjolnir: as abas **Mjolnir** e **Arquivadas** da caixa de
-  diálogo de sessões (`prefix+g`), `mj resume` ou `sessionwiki search`.
+  retome-as pelo Mjolnir: as abas **Ativas**, **Suspensas** e **Arquivadas** da
+  caixa de diálogo de sessões (`prefix+g`), `mj resume` ou `sessionwiki search`.
 - A aba **Importação** e o `mj import` leem os diretórios home dos seus perfis,
   então listam apenas as sessões que você executou fora do Mjolnir.
 
@@ -1421,7 +1415,7 @@ O OpenCode baixa do npm o pacote fixado do OpenCode 2 para a plataforma
 OpenCode busca, e o verifica no próprio processo. Linux e macOS, em x86-64 e
 ARM64, são compatíveis. A instalação fixada desativa a atualização automática do
 OpenCode para que uma sessão em execução nunca substitua o próprio binário.
-O Mjolnir gerencia o `@brokkai/dsh-acp@0.8.2` no cache de harness dele e o
+O Mjolnir gerencia o `@brokkai/dsh-acp@0.8.4` no cache de harness dele e o
 inclui nas imagens de sessão. Um `dsh-acp` compatível que já esteja no `PATH` do
 destino pode ser reutilizado; caso contrário, o Mjolnir instala o pacote fixado.
 Ele precisa do Node.js 24.9 ou mais recente. O Mjolnir reutiliza um Node.js
