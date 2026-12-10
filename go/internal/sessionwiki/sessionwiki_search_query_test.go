@@ -163,7 +163,7 @@ func TestMigrationPreservesRowsAndReadersWaitWithoutATransaction(t *testing.T) {
 			t.Errorf("%s rows = %d (%v), want 1", table, count, err)
 		}
 	}
-	preview, err := ftsHitTranscript(connection, "migration", "inventories P2", 0, 100)
+	preview, err := ftsHitTranscript(connection, "migration", "inventories P2", 0, 100, false)
 	if err != nil {
 		t.Fatal(err)
 	}
