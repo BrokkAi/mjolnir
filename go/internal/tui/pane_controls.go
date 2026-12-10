@@ -15,6 +15,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -125,14 +126,14 @@ func (d *DashboardState) beginWorkspaceDropdown() {
 	for _, id := range ids {
 		label := d.workspaceDisplayName(id)
 		if hasActive && id == active {
-			label = label + " (current)"
+			label = l10n.F("%s (current)", label)
 		}
 		entries = append(entries, paneMenuEntry{label: label, operation: PaneOperationWorkspace(id)})
 	}
 	if len(entries) == 0 {
 		return
 	}
-	d.showPaneMenu("Workspaces", entries)
+	d.showPaneMenu(l10n.T("Workspaces"), entries)
 	if menu := d.paneMenu; menu != nil {
 		menu.anchor = &anchor
 		menu.form.SetSelected(0, selected)
@@ -164,7 +165,7 @@ func (d *DashboardState) beginCapacityDisksMenu(index int) {
 	for _, line := range rows {
 		entries = append(entries, paneMenuEntry{label: line.String(), operation: PaneOperationInformation{}})
 	}
-	d.showPaneMenu("Disks", entries)
+	d.showPaneMenu(l10n.T("Disks"), entries)
 	if menu := d.paneMenu; menu != nil {
 		menu.anchor = &anchor
 		menu.displayRows = rows
@@ -187,7 +188,7 @@ func (d *DashboardState) capacityDisksMenuOpen(targetID string) bool {
 // it has no title menu.
 func (d *DashboardState) beginSupportPaneMenu(pane SupportPane) {
 	type setting struct {
-		label   string
+		label   l10n.Text
 		command CommandId
 	}
 	var index int
@@ -195,7 +196,7 @@ func (d *DashboardState) beginSupportPaneMenu(pane SupportPane) {
 	var settings []setting
 	switch pane {
 	case SupportPaneTargets:
-		index, title = 1, "Targets"
+		index, title = 1, l10n.T("Targets")
 		settings = []setting{
 			{"Add machine…", CommandIdAddMachine},
 			{"Runtimes…", CommandIdManageTargets},
@@ -203,7 +204,7 @@ func (d *DashboardState) beginSupportPaneMenu(pane SupportPane) {
 			{"CPU by session…", CommandIdSessionCpuReport},
 		}
 	case SupportPaneQuota:
-		index, title = 2, "Profiles"
+		index, title = 2, l10n.T("Profiles")
 		settings = []setting{
 			{"Settings…", CommandIdManageProfiles},
 			{"Usage Dashboard…", CommandIdSessionUsageReport},
@@ -211,9 +212,9 @@ func (d *DashboardState) beginSupportPaneMenu(pane SupportPane) {
 	default:
 		return
 	}
-	entries := []paneMenuEntry{{label: "Refresh", operation: PaneOperationCommand(CommandIdRefresh)}}
+	entries := []paneMenuEntry{{label: l10n.T("Refresh"), operation: PaneOperationCommand(CommandIdRefresh)}}
 	for _, entry := range settings {
-		entries = append(entries, paneMenuEntry{label: entry.label, operation: PaneOperationCommand(entry.command)})
+		entries = append(entries, paneMenuEntry{label: entry.label.T(), operation: PaneOperationCommand(entry.command)})
 	}
 	d.showPaneMenu(title, entries)
 	// The title's first cell: one in from the pane's left edge, after the
@@ -233,13 +234,13 @@ func (d *DashboardState) beginSupportPaneMenu(pane SupportPane) {
 // beginQuotaRowMenu is the right-click menu on a Quota profile row.
 func (d *DashboardState) beginQuotaRowMenu(profileID string, at uv.Position) {
 	entries := []paneMenuEntry{
-		{"Refresh", PaneOperationRefreshProfile(profileID)},
-		{"Usage…", PaneOperationProfileUsage(profileID)},
+		{l10n.T("Refresh"), PaneOperationRefreshProfile(profileID)},
+		{l10n.T("Usage…"), PaneOperationProfileUsage(profileID)},
 	}
 	if _, preferred := d.QuotaPreferred[profileID]; preferred {
-		entries = append(entries, paneMenuEntry{"Unpin preferred", PaneOperationSetPreferredProfile{ProfileID: profileID, Preferred: false}})
+		entries = append(entries, paneMenuEntry{l10n.T("Unpin preferred"), PaneOperationSetPreferredProfile{ProfileID: profileID, Preferred: false}})
 	} else if d.canPreferQuotaProfile(profileID) {
-		entries = append(entries, paneMenuEntry{"Pin as preferred", PaneOperationSetPreferredProfile{ProfileID: profileID, Preferred: true}})
+		entries = append(entries, paneMenuEntry{l10n.T("Pin as preferred"), PaneOperationSetPreferredProfile{ProfileID: profileID, Preferred: true}})
 	}
 	d.showPaneMenu(profileID, entries)
 	if d.paneMenu != nil {
@@ -274,19 +275,19 @@ func (d *DashboardState) beginSessionRowMenu(sessionID string, at uv.Position) {
 	if d.IsNativeAgent(sessionID) || !d.state.Get().Sessions.ContainsKey(sessionID) {
 		return
 	}
-	label, command := "Dismiss notification", CommandIdDismissNotification
+	label, command := l10n.T("Dismiss notification"), CommandIdDismissNotification
 	if _, waiting := d.waitingChildOf(sessionID); waiting {
-		label, command = "Open sub-agent question", CommandIdOpenWaitingQuestion
+		label, command = l10n.T("Open sub-agent question"), CommandIdOpenWaitingQuestion
 	}
 	entries := []paneMenuEntry{
 		{label, PaneOperationSessionCommand{SessionID: sessionID, ID: command}},
-		{"Copy session ID", PaneOperationSessionCommand{SessionID: sessionID, ID: CommandIdCopySessionId}},
-		{"New session with these settings", PaneOperationNewSessionLike(sessionID)},
+		{l10n.T("Copy session ID"), PaneOperationSessionCommand{SessionID: sessionID, ID: CommandIdCopySessionId}},
+		{l10n.T("New session with these settings"), PaneOperationNewSessionLike(sessionID)},
 	}
 	firstEnabled := max(slices.IndexFunc(entries, func(entry paneMenuEntry) bool {
 		return d.paneOperationEnabled(entry.operation)
 	}), 0)
-	d.showPaneMenu("Session", entries)
+	d.showPaneMenu(l10n.T("Session"), entries)
 	if menu := d.paneMenu; menu != nil {
 		anchor := uv.Rect(at.X, at.Y, 1, 1)
 		menu.anchor = &anchor
@@ -311,8 +312,8 @@ func (d *DashboardState) dismissibleSessionsIn(workspaceID string) []string {
 }
 
 func (d *DashboardState) beginWorkspaceRowMenu(workspaceID string, at uv.Position) {
-	entries := []paneMenuEntry{{"Clear notifications", PaneOperationClearWorkspaceNotifications(workspaceID)}}
-	d.showPaneMenu("Workspace", entries)
+	entries := []paneMenuEntry{{l10n.T("Clear notifications"), PaneOperationClearWorkspaceNotifications(workspaceID)}}
+	d.showPaneMenu(l10n.T("Workspace"), entries)
 	if d.paneMenu != nil {
 		anchor := uv.Rect(at.X, at.Y, 1, 1)
 		d.paneMenu.anchor = &anchor
@@ -348,7 +349,7 @@ func (d *DashboardState) paneOperationEnabled(operation PaneOperation) bool {
 // command acts on the named session for exactly this call.
 func (d *DashboardState) runSessionCommand(sessionID string, id CommandId) DashboardAction {
 	if !d.state.Get().Sessions.ContainsKey(sessionID) {
-		d.SetNotice("This session is no longer available.")
+		d.SetNotice(l10n.T("This session is no longer available."))
 		return DashboardActionNone{}
 	}
 	saved := d.commandSessionOverride

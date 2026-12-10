@@ -22,7 +22,7 @@ défaut envoie ce qui suit.
 
 | Fonctionnalité | Ce qui est envoyé | Où cela va | Comment la désactiver |
 | --- | --- | --- | --- |
-| Classifieur Jev (GLiDE de Fastino) | Le verdict de fin de tour envoie la conversation récente entre l'utilisateur et l'assistant ainsi que des faits sur l'activité en cours ; la vérification de remise (handback) envoie les éléments de preuve de la remise ; la vérification des questions répétées en mode absent envoie la question actuelle et les questions précédemment refusées ; le localisateur de questions envoie le dernier message de l'utilisateur et les réponses candidates de l'assistant. | Le proxy hébergé `https://mj-jev-proxy.eng-admin-a63.workers.dev`, un proxy exploité par Brokk qui transmet les requêtes au classifieur GLiDE de Fastino. | `[jev] enabled = false`, ou **Paramètres → Confidentialité → Jev (service hébergé)**. |
+| Classifieur Jev (GLiDE de Fastino) | Le verdict de fin de tour envoie la conversation récente entre l'utilisateur et l'assistant ainsi que des faits sur l'activité en cours ; la vérification du compte rendu envoie les éléments de preuve du compte rendu ; la vérification des questions répétées en mode absent envoie la question actuelle et les questions précédemment refusées ; le localisateur de questions envoie le dernier message de l'utilisateur et les réponses candidates de l'assistant. | Le proxy hébergé `https://mj-jev-proxy.eng-admin-a63.workers.dev`, un proxy exploité par Brokk qui transmet les requêtes au classifieur GLiDE de Fastino. | `[jev] enabled = false`, ou **Paramètres → Confidentialité → Jev (service hébergé)**. |
 | Vérification des mises à jour | Le canal de la version installée est interrogé pour connaître la dernière version publiée. Aucun contenu de session n'est envoyé. | GitHub Releases, le registre npm ou le tap Homebrew sur GitHub. | Définissez `MJOLNIR_NO_UPDATE_CHECK`. |
 
 Un seul interrupteur arrête toutes les requêtes Jev : définissez
@@ -33,7 +33,7 @@ de bord ni depuis les sessions démarrées ensuite. Les workers lisent
 l'interrupteur à leur démarrage : une session qui était déjà en cours
 d'exécution continue donc d'envoyer le texte des tours jusqu'à ce que vous la
 repreniez ou la redémarriez. Ce à quoi vous renoncez : un tour ne se termine que
-lorsque le harness le termine, de sorte qu'un tour qui devient silencieux
+lorsque le harness le termine, de sorte qu'un tour qui passe au repos
 pendant que l'agent vous attend reste **Au travail** jusqu'à ce que le harness
 signale la fin du tour ; la récupération de quota ne s'exécute pas. Consultez
 [Configuration](/fr/configuration/#service-jev-hébergé-jev).
@@ -597,17 +597,17 @@ répertoire parent lorsque l'agent n'a besoin que d'un seul enfant, et
 n'utilisez jamais un choix en lecture seule comme contrôle de confidentialité —
 il empêche les écritures, pas les lectures.
 
-Podman, Docker et Podman via SSH présentent normalement les attachements
-inscriptibles au travers d'une surcouche copy-on-write. Les écritures de
+Podman, Docker et Podman via SSH présentent normalement les pièces jointes
+inscriptibles au travers d'une surcouche en copie sur écriture. Les écritures de
 l'agent vont dans un stockage appartenant à la session et ne modifient pas le
 répertoire source. Une source sur un système de fichiers connu pour être
 incompatible, comme NFS, SMB, FUSE, FAT ou une autre surcouche, est rétrogradée
 en lecture seule et le lancement le signale. Les conteneurs Apple utilisent des
-attachements en lecture seule. EC2 reçoit une copie du répertoire de ressources
+pièces jointes en lecture seule. EC2 reçoit une copie du répertoire de ressources
 plutôt qu'un montage de l'hôte. Les cibles bare locales et bare SSH n'acceptent
 pas de répertoires supplémentaires.
 
-Le stockage des attachements n'est pas le périmètre de récupération. Placez les
+Le stockage des pièces jointes n'est pas le périmètre de récupération. Placez les
 résultats durables dans l'espace de travail du projet de la session ou faites-en
 un push vers un dépôt avant l'arrêt. Consultez
 [Cibles conteneur](/fr/containers/) pour le comportement propre à chaque environnement d'exécution.
@@ -689,7 +689,7 @@ absent peut signifier que le navigateur l'a évincé ; une signature invalide pe
 Mjolnir a un seul domaine de confiance personnel pour la visionneuse ; il ne
 fournit ni rôles par utilisateur ni autorisation au niveau des sessions.
 
-Sans TLS de confiance, le serveur reste sur l'interface de bouclage. Avec la
+Sans TLS de confiance, le serveur reste sur l'adresse de bouclage. Avec la
 détection automatique de Tailscale, Mjolnir n'expose la visionneuse sur le
 tailnet qu'après avoir obtenu un certificat `ts.net` de confiance. Un service
 explicite hors bouclage exige à la fois un certificat TLS et une clé. Mjolnir

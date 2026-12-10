@@ -25,7 +25,7 @@ place d'un harness de code ; il est documenté dans [Agent ACP](/fr/acp-agent/).
 | --- | --- |
 | `mj` | Ouvrir le tableau de bord du terminal ou s'y rattacher. |
 | `mj --workspace <name>` | Ouvrir un espace de travail particulier. |
-| `mj app` | Ouvrir l'[application de bureau](/fr/desktop/). Lorsqu'elle n'est pas installée, télécharger son installateur pour cette version, le vérifier par rapport à la somme de contrôle de la version, puis l'ouvrir. |
+| `mj app` | Ouvrir l'[application de bureau](/fr/desktop/). Lorsqu'elle n'est pas installée, télécharger son programme d'installation pour cette version, le vérifier par rapport à la somme de contrôle de la version, puis l'ouvrir. |
 | `mj workspaces` | Ouvrir le gestionnaire d'espaces de travail dans le tableau de bord. |
 | `mj workspaces list [--json]` | Lister les espaces de travail sans terminal. |
 | `mj workspaces create <name> [--json]` | Créer un espace de travail, ou sélectionner celui qui porte déjà ce nom. |
@@ -789,7 +789,7 @@ de contrôle. `mj suspend` signale l'acceptation ; enchaînez avec
 `mj wait --session <id>` pour observer la fin de l'opération ou un échec
 signalé. Les sous-agents Mjolnir actifs d'une session sont arrêtés sans copie
 de récupération propre, et seule la session est suspendue. Lorsque certains
-d'entre eux n'ont pas rendu leur rapport, `mj suspend` affiche un
+d'entre eux n'ont pas rendu leur compte rendu, `mj suspend` affiche un
 avertissement sur la sortie d'erreur standard, comme
 `warning: 2 sub-agents have not handed back; suspending stops them`. Avec
 `--json`, la réponse transporte `stopped_subagents`,

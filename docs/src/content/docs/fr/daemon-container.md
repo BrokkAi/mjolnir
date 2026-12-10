@@ -108,5 +108,5 @@ démon sur l'hôte ; les deux stockages ne sont pas fusionnés automatiquement.
 
 - Docker avec un démon Linux joignable, y compris Docker Desktop sous macOS ou
   Windows.
-- Ou Podman sans privilèges root sous Linux.
+- Ou Podman sans root sous Linux.
 - Le moteur de conteneurs doit pouvoir télécharger depuis `ghcr.io`.

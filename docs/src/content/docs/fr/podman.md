@@ -25,7 +25,7 @@ container.
 
 Les nouveaux conteneurs de session s'exécutent avec l'uid et le gid `0:0` dans la correspondance
 sans root par défaut de Podman. L'uid 0 du conteneur correspond au compte qui exécute Mjolnir : les fichiers écrits
-dans les montages bind de l'hôte appartiennent donc à ce compte. Mjolnir définit `HOME=/home/hel` lors de la
+dans les montages liés de l'hôte appartiennent donc à ce compte. Mjolnir définit `HOME=/home/hel` lors de la
 création de ces conteneurs, ce qui correspond au répertoire personnel configuré de l'image de référence.
 Les identifiants et les profils des harness restent préparés sous
 `/var/lib/hel/profiles/<session>`. Mjolnir ne remappe pas les couches de l'image et n'en change pas le propriétaire.
@@ -104,8 +104,8 @@ remplacement ne commence. La source arrêtée est conservée jusqu'à ce que le 
 soit prêt. Un remplacement en échec conserve son stockage et son intention de récupération durable.
 
 L'opération prend en charge les conteneurs Podman/Docker détenus, locaux et SSH, dont
-l'espace de travail se trouve sur un volume inscriptible ou un montage bind. Un espace de travail stocké uniquement dans la
-couche du conteneur, des montages temporaires en copie à l'écriture, des conteneurs enfants empruntés et
+l'espace de travail se trouve sur un volume inscriptible ou un montage lié. Un espace de travail stocké uniquement dans la
+couche du conteneur, des montages temporaires en copie sur écriture, des conteneurs enfants empruntés et
 des paramètres de moteur non pris en charge produisent un refus de préservation avant l'arrêt du
 worker. En particulier, une session Docker par défaut dont l'espace de travail se trouve dans la
 couche du conteneur ne peut pas utiliser cette voie de mise à niveau. Les conteneurs Apple ne sont pas pris en charge.

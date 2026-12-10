@@ -49,7 +49,7 @@ Sur un profil sans choix mémorisé, **Créer** utilise Mjolnir par défaut
 lorsqu'il est disponible. Si Mjolnir n'est pas disponible, il utilise Natifs sur les harness qui ont
 leurs propres sous-agents et Aucun sur Antigravity. **Déplacer…** reprend
 par défaut le choix de délégation de la session.
-OpenCode ne permet pas d'orienter un tour en cours : le rapport d'un enfant atteint donc un parent OpenCode à la
+OpenCode ne permet pas de réorienter un tour en cours : le rapport d'un enfant atteint donc un parent OpenCode à la
 fin de son tour en cours, et non entre ses appels d'outils. Un OpenCode antérieur à 2.2.6
 (par exemple dans un conteneur construit à partir d'une image plus ancienne) charge ses outils MCP
 peu après sa connexion : le worker retient donc son premier prompt pendant 250 ms.
@@ -1003,7 +1003,7 @@ Mjolnir ajoute ensuite ses propres fichiers au répertoire personnel préparé :
 - pour une session Claude avec des sous-agents Mjolnir, ou pour un sous-agent Claude, le
   serveur MCP `mj-agents` dans `.claude.json`, et une règle d'autorisation dans
   `settings.json` pour chacun de ses outils, afin que Claude ne demande jamais rien avant qu'un
-  sous-agent ne rende son rapport ou qu'un parent n'en démarre ou n'en attende un ;
+  sous-agent ne rende son compte rendu ou qu'un parent n'en démarre ou n'en attende un ;
 - pour un profil Codex doté d'un [fichier de profil](#fichiers-de-profil-codex), ce fichier
   fusionné dans `config.toml` ;
 - pour un profil Codex doté d'un fournisseur personnalisé, le `models.json` généré et
@@ -1286,7 +1286,7 @@ avec des sommes de contrôle SHA-256 épinglées. Mjolnir lance l'adaptateur `mu
 en vérifiant sa somme de contrôle SHA-256. Linux et macOS, en x86-64 et ARM64, sont
 pris en charge. Le binaire Muse natif reste soumis à ses propres conditions en amont.
 OpenCode télécharge depuis npm le paquet OpenCode 2 épinglé pour la plateforme
-(`@opencode/cli-<platform>`), le même paquet que récupère l'installateur propre à OpenCode,
+(`@opencode/cli-<platform>`), le même paquet que récupère le programme d'installation propre à OpenCode,
 et le vérifie dans le processus. Linux et macOS, en x86-64 et ARM64, sont pris en charge.
 L'installation épinglée désactive la mise à jour automatique d'OpenCode afin qu'une session en cours d'exécution
 ne remplace jamais son propre binaire.
@@ -1332,7 +1332,7 @@ lorsque le volet a le focus. **Actualiser** lance la même actualisation que
 Un profil Codex sur un fournisseur qui ne publie aucun point d'accès de quota, et un profil
 DSH, affichent `API` au lieu d'une fenêtre, car ils sont facturés à l'usage. Un
 relevé indisponible est affiché comme une erreur pour ce profil ; il ne fait pas
-disparaître le profil. Le quota est indicatif, et non un ordonnanceur de contrôle d'admission. La création des sessions reste votre décision.
+disparaître le profil. Le quota est indicatif, et non un planificateur de contrôle d'admission. La création des sessions reste votre décision.
 
 Mjolnir peut utiliser un profil autre que Claude actuellement disponible pour un travail utilitaire
 interne comme le compactage de transcription, lorsque c'est approprié. Il ne déplace pas silencieusement

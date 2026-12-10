@@ -362,7 +362,7 @@ résolu.
 Un `bind` hors bouclage est rejeté sauf si les deux chemins TLS explicites sont
 présents. Lorsque la détection de Tailscale réussit, Mjolnir peut annoncer un
 écouteur sécurisé hors bouclage sans modifier le repli configuré sur
-l'interface de bouclage. Le TLS explicite l'emporte. Consultez
+l'adresse de bouclage. Le TLS explicite l'emporte. Consultez
 [Visionneuse web](/fr/web-viewer/) pour l'accès et la connexion.
 
 ## Gardien `[guardian]`
@@ -483,7 +483,7 @@ liste exactement ce que chaque requête envoie et où.
 Avec `enabled = false` :
 
 - Les workers ne classent pas les tours. Un tour se termine lorsque le harness
-  le termine. Un tour qui devient silencieux pendant que l'agent attend une
+  le termine. Un tour qui passe au repos pendant que l'agent attend une
   réponse reste **Au travail** jusqu'à ce que le harness signale la fin du tour,
   et, après une réponse, l'état de la session suit les propres rapports de
   tâches d'arrière-plan du harness.
@@ -571,7 +571,7 @@ Mjolnir intègre.
 Une session Claude, Codex, DSH ou OpenCode peut utiliser l'outil `spawn_worker` de Mjolnir. Créer et Déplacer proposent
 Natifs ou Mjolnir. Natifs utilise la délégation propre au harness. OpenCode reçoit les outils
 sous les noms `mj-agents_spawn` et ainsi de suite, apprend la fin des enfants à la fin de son tour (il n'a
-pas de pilotage en cours de tour), et perd son propre outil `subagent` sauf si le choix est Natifs. L'environnement
+pas de réorientation en cours de tour), et perd son propre outil `subagent` sauf si le choix est Natifs. L'environnement
 d'exécution de DSH a ses propres sous-agents : Mjolnir retire leurs plugins sauf si le
 choix est Natifs, si bien qu'une session Mjolnir ou Aucun n'a pas de second arbre de délégation. Mjolnir a besoin d'un
 choix simple (straightforward), configuré dans Paramètres → Sous-agents ou config.toml, ou d'une
@@ -688,15 +688,15 @@ passent en dernier.
 En cas d'égalité, le propre profil du parent l'emporte. `mj doctor` indique, pour chaque profil, d'où provient son quota
 et que les sous-agents peuvent l'utiliser.
 
-Un sous-agent termine sa tâche en remettant son rapport à la session qui l'a
+Un sous-agent termine sa tâche en rendant son compte rendu à la session qui l'a
 démarré. Suspendre cette session arrête ses sous-agents et les supprime, sans
 copie de récupération qui leur soit propre ; seule la session parente est
-enregistrée. Mjolnir avertit lorsqu'un sous-agent n'a pas encore remis son
-rapport, car le travail dont il n'a pas rendu compte est perdu. La conversation
+enregistrée. Mjolnir avertit lorsqu'un sous-agent n'a pas encore rendu son
+compte rendu, car le travail qu'il n'y a pas consigné est perdu. La conversation
 de chaque sous-agent arrêté reste consultable par recherche dans l'historique
 des sessions (`mj sessions --session <id>`). Lorsque le parent
 reprend, son agent est informé des sous-agents qui ont été arrêtés et de ceux
-qui avaient remis leur rapport, afin de pouvoir les relancer s'il a encore
+qui avaient rendu leur compte rendu, afin de pouvoir les relancer s'il a encore
 besoin de leur travail. Consultez
 [Sessions](/fr/sessions/#sous-agents-et-suspension).
 
@@ -1156,12 +1156,12 @@ jamais la validation du cache de Nx.
 
 Ces caches réutilisent des sorties terminées. Chaque outil gère sa propre
 rétention et son propre verrouillage ; les paramètres de taille et
-d'ordonnanceur de mbx ne limitent pas les caches natifs. Les caches de tâches
+de planificateur de mbx ne limitent pas les caches natifs. Les caches de tâches
 exigent des entrées et sorties correctement déclarées dans le dépôt. Les
 magasins de cache persistent lorsqu'une session est détruite. Les caches privés
 de dépendances Gradle ne sont pas partagés entre conteneurs.
 
-La table facultative `scheduler` contrôle l'ordonnanceur de compilateur partagé de mbx :
+La table facultative `scheduler` contrôle le planificateur de compilateur partagé de mbx :
 
 ```toml
 [machines.builder.build_cache.scheduler]
@@ -1177,7 +1177,7 @@ memory = "24GiB"
 mbx partage ce pool entre les compilations indépendantes de la machine. Le
 travail du compilateur utilise des autorisations selon sa demande de mémoire
 estimée, de sorte qu'une compilation peut utiliser plus d'une autorisation.
-Configurez les valeurs de l'ordonnanceur dans la configuration mbx de l'hôte ;
+Configurez les valeurs du planificateur dans la configuration mbx de l'hôte ;
 Mjolnir n'installe pas de mbx privé et ne crée pas de configuration de cache de
 repli.
 
@@ -1378,7 +1378,7 @@ EXAMPLE = "value"
 
 Tous les champs communs des conteneurs sont acceptés, et `workspace_storage`
 prend en charge les trois variantes Podman. Une cible Podman locale exécute
-Podman rootless sous Linux, y compris WSL2. Sous macOS, utilisez Docker ou Apple
+Podman sans root sous Linux, y compris WSL2. Sous macOS, utilisez Docker ou Apple
 container. Sur une machine SSH Linux, le conteneur et tout volume d'espace de
 travail se trouvent sur cet hôte, de sorte que les sources des répertoires
 supplémentaires sont des chemins sur cet hôte plutôt que sur le contrôleur. Elle
@@ -1548,7 +1548,7 @@ exécutez `mj daemon restart`.
 La recherche du worker vérifie `MJ_WORKER_BINARY`, `MJ_WORKER_DIR`, les workers
 empaquetés ou voisins, le compagnon natif `mj-worker` pour un environnement
 d'exécution bare sur cette machine, et enfin le repli vérifié par URL.
-L'installateur des versions publiées fournit déjà les deux architectures de
+Le programme d'installation des versions publiées fournit déjà les deux architectures de
 worker Linux portables prises en charge.
 
 Les variables de répertoire personnel des harness influencent la découverte
@@ -1565,7 +1565,7 @@ Les profils existants conservent leurs répertoires personnels configurés :
 | OpenCode | `XDG_CONFIG_HOME` (parent du répertoire personnel) | `~/.config/opencode` |
 | DSH | `DSH_ACP_DATA_DIR` | `~/.dsh` |
 
-L'installateur des versions publiées accepte séparément `MJOLNIR_INSTALL_DIR`
+Le programme d'installation des versions publiées accepte séparément `MJOLNIR_INSTALL_DIR`
 (préféré à `INSTALL_DIR`), `MJOLNIR_GITHUB_OWNER`, `MJOLNIR_VERSION`,
 `GITHUB_TOKEN` et `PROFILE`. Consultez [Installer Mjolnir](/fr/install/).
 

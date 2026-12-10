@@ -87,7 +87,7 @@ O Mjolnir deliberadamente não tenta ser nenhum dos itens a seguir:
   armazenamento de sessões. A interface web é um controle remoto pessoal com um
   único domínio de confiança de visualizador, não um sistema de autorização
   para uma equipe.
-- **Um escalonador.** O Mjolnir informa a capacidade dos destinos, mas não faz
+- **Um agendador.** O Mjolnir informa a capacidade dos destinos, mas não faz
   balanceamento de carga nem rejeita trabalho com base na utilização.
 - **Um gerenciador que modifica destinos no lugar.** Contêineres e instâncias
   descartáveis são reconstruídos a partir de arquivos de recuperação. Pacotes e
