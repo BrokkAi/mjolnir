@@ -246,7 +246,16 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
       const page = await getHistory(id);
       if (epochOf(id) !== epoch) return true;
       const endState = useSessionStore.getState();
-      const endOrdinal = rowOrdinal(selectSessionRow(endState, id));
+      const endRow = selectSessionRow(endState, id);
+      // Session resumed while stored history was in flight: discard the stale history page.
+      if (!startRow?.capabilities.open && endRow?.capabilities.open) {
+        if (!queued.has(id) && isReadable(endRow) && openConversationIds(get()).includes(id)) {
+          queued.set(id, { force: true });
+        }
+        if (!queued.has(id)) patch(id, { loading: false });
+        return true;
+      }
+      const endOrdinal = rowOrdinal(endRow);
       const stale =
         (endState.detailEpochs[id] ?? 0) !== startDetailEpoch ||
         (endOrdinal !== null && startOrdinal !== null && endOrdinal > startOrdinal);
@@ -276,6 +285,14 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
       return true;
     } catch (error) {
       if (epochOf(id) !== epoch) return true;
+      const endRow = selectSessionRow(useSessionStore.getState(), id);
+      if (!startRow?.capabilities.open && endRow?.capabilities.open) {
+        if (!queued.has(id) && isReadable(endRow) && openConversationIds(get()).includes(id)) {
+          queued.set(id, { force: true });
+        }
+        if (!queued.has(id)) patch(id, { loading: false });
+        return true;
+      }
       patch(id, { loading: false, error: error instanceof Error ? error.message : String(error) });
       return !(error instanceof ApiError && error.status === 401);
     }
@@ -297,6 +314,14 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
           : {},
       );
       if (epochOf(id) !== epoch) return true;
+      // Session stopped while the live conversation request was in flight: discard it.
+      if (isHistoryOnly(selectSessionRow(useSessionStore.getState(), id))) {
+        if (!queued.has(id) && openConversationIds(get()).includes(id)) {
+          queued.set(id, { force: true });
+        }
+        if (!queued.has(id)) patch(id, { loading: false });
+        return true;
+      }
       patch(id, current => applyTranscriptResponse(current, response));
       // After the cache holds this sequence, so recording it triggers no second fetch.
       useSessionStore
@@ -309,13 +334,17 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
         patch(id, { loading: false });
         return false;
       }
+      const endRow = selectSessionRow(useSessionStore.getState(), id);
+      if (isHistoryOnly(endRow)) {
+        return loadStoredHistory(id, epoch);
+      }
       if (error instanceof ApiError && error.status === 409) {
         patch(id, { loading: false, blocked: 'transitioning', error: null });
         return true;
       }
       if (error instanceof ApiError && error.status === 404) {
         // No live conversation, but the daemon may still hold stored history for it.
-        if (!cached.historyLoaded && selectSessionRow(useSessionStore.getState(), id)?.capabilities.read_history) {
+        if (!cached.historyLoaded && endRow?.capabilities.read_history) {
           return loadStoredHistory(id, epoch);
         }
         patch(id, { loading: false, blocked: 'unavailable', error: null });

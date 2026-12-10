@@ -84,3 +84,59 @@ it.each(['suspended', 'children'] as const)('ignores unrelated child invalidatio
   await waitFor(() => expect(firstPageCount).toBe(3));
   expect(secondPageCount).toBe(3);
 });
+
+it('lets an in-flight loadMore finish during a matching catalog update and then replays both pages', async () => {
+  useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
+  let releasePageTwo!: (response: Response) => void;
+  let pageTwoSignal: AbortSignal | undefined;
+  let firstCalls = 0;
+  let secondCalls = 0;
+  mockFetch({
+    '/api/v1/viewer/sessions': (url, init) => {
+      const pageCursor = new URL(url, 'http://localhost').searchParams.get('cursor');
+      if (!pageCursor) {
+        firstCalls++;
+        return jsonResponse({
+          sessions: [liveRow(firstCalls === 1 ? 'a1' : 'a2')],
+          total: 2,
+          has_more: true,
+          next_cursor: 'p2',
+        });
+      }
+      secondCalls++;
+      if (secondCalls === 1) {
+        pageTwoSignal = init?.signal ?? undefined;
+        return new Promise<Response>(resolve => {
+          releasePageTwo = resolve;
+        });
+      }
+      return jsonResponse({ sessions: [liveRow('b2')], total: 2, has_more: false });
+    },
+  });
+  const { result } = renderHook(() => useViewerSessionsPage({ scope: 'suspended' }));
+  await waitFor(() => expect(result.current.hasMore).toBe(true));
+
+  act(() => result.current.loadMore());
+  await waitFor(() => expect(secondCalls).toBe(1));
+
+  // Catalog invalidation arrives while page 2 is in flight: must NOT abort page 2.
+  act(() =>
+    useSessionStore.getState().applyFrame({
+      kind: 'delta',
+      from: cursor(1),
+      cursor: cursor(2),
+      metadata: { revision: 2, server_time_ms: 2, generated_at: 't2' },
+      sessions: [],
+      detail_changed: [],
+      interned: {},
+      suspended_sessions_changed: true,
+    }),
+  );
+  expect(pageTwoSignal?.aborted).toBe(false);
+  expect(firstCalls).toBe(1);
+
+  await act(async () => releasePageTwo(jsonResponse({ sessions: [liveRow('b1')], total: 2, has_more: false })));
+  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['a2', 'b2']));
+  expect(firstCalls).toBe(2);
+  expect(secondCalls).toBe(2);
+});

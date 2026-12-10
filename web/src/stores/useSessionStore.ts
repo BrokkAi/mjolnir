@@ -542,7 +542,9 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       for (const [id, row] of changes) {
         detailEpochs[id] = (detailEpochs[id] ?? 0) + 1;
         const held = sessionsById[id];
-        if (!held && row) membershipChanges.push(row);
+        if (!held && row && (row.subagent_parent_id || row.lifecycle === 'suspended' || row.capabilities.resume === true)) {
+          membershipChanges.push(row);
+        }
         if (held && !row) membershipChanges.push(held);
         if (!row) {
           if (held) sessionRemovalEpoch++;

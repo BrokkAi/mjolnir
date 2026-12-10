@@ -167,7 +167,10 @@ describe('session store: snapshot and stream frames', () => {
     expect(sessions().childCatalogEpochs['my-parent']).toBeUndefined();
     sessions().applyFrame(delta(2, 3, { suspended_sessions_changed: true }));
     expect(sessions().suspendedCatalogEpoch).toBe(start.suspendedCatalogEpoch + 1);
-    sessions().applySnapshot(snapshot([], { sequence: 4 }));
+    // Creating an unrelated live top-level session must not invalidate the suspended catalog.
+    sessions().applyFrame(delta(3, 4, { sessions: [['new-live', liveRow('new-live')]] }));
+    expect(sessions().suspendedCatalogEpoch).toBe(start.suspendedCatalogEpoch + 1);
+    sessions().applySnapshot(snapshot([], { sequence: 5 }));
     expect(sessions().suspendedCatalogEpoch).toBe(start.suspendedCatalogEpoch + 2);
   });
 
@@ -783,6 +786,46 @@ describe('conversation fetch gating', () => {
       expect(historyCalls).toBe(2);
       expect(transcripts().entries.c1.historyStale).toBe(false);
       expect(transcripts().entries.c1.olderItems.map(item => item.stable_id)).toEqual(['agent:5']);
+    });
+
+    it('discards an in-flight history response if the session resumes live and discards a live response if it stops', async () => {
+      sessions().applySnapshot(snapshot([stopped('c1')], { sequence: 1 }));
+      let releaseHistory!: (response: Response) => void;
+      net = mockFetch({
+        '/api/v1/sessions/c1/history': () =>
+          new Promise<Response>(resolve => {
+            releaseHistory = resolve;
+          }),
+        '/api/v1/conversations/c1': () => new Response('temporary outage', { status: 500 }),
+      });
+      const opening = transcripts().openConversation('c1');
+      // Session resumes while stored history is in flight, and the queued live fetch fails.
+      sessions().applyFrame(delta(1, 2, { sessions: [['c1', liveRow('c1')]] }));
+      releaseHistory(jsonResponse(page()));
+      await opening;
+      await flush();
+      expect(transcripts().entries.c1.historyLoaded).toBe(false);
+      expect(transcripts().entries.c1.olderItems).toEqual([]);
+      expect(transcripts().entries.c1.error).toBe('temporary outage');
+
+      // Reverse: live request in flight when session stops -> late live response is discarded and stored history loads.
+      sessions().applySnapshot(snapshot([liveRow('c2')], { sequence: 3 }));
+      let releaseLive!: (response: Response) => void;
+      net = mockFetch({
+        '/api/v1/conversations/c2': () =>
+          new Promise<Response>(resolve => {
+            releaseLive = resolve;
+          }),
+        '/api/v1/sessions/c2/history': () => jsonResponse(page()),
+      });
+      const openingLive = transcripts().openConversation('c2');
+      sessions().applyFrame(delta(3, 4, { sessions: [['c2', stopped('c2')]] }));
+      releaseLive(jsonResponse(transcript({ latest_seq: 9, entries: [entry(9, { stable_id: 'stale-live:9' })] })));
+      await openingLive;
+      await flush();
+      expect(transcripts().entries.c2.historyLoaded).toBe(true);
+      expect(transcripts().entries.c2.orderedIds).toEqual([]);
+      expect(transcripts().entries.c2.olderItems.map(item => item.stable_id)).toEqual(['user:1', 'agent:2']);
     });
 
     it('falls back to stored history when the live conversation answers 404', async () => {

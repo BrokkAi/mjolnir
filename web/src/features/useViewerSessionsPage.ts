@@ -50,6 +50,8 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
   const [refreshEpoch, setRefreshEpoch] = useState(0);
   const pagesLoaded = useRef(1);
   const failedReplay = useRef(false);
+  const pendingRefresh = useRef(false);
+  const observedScopeEpoch = useRef(scopeEpoch);
 
   const fetchPage = useCallback((cursor: string | undefined, request: AbortController, currentGeneration: number, replay = false) => {
     if (!params) return;
@@ -86,7 +88,12 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
       failedReplay.current = replay;
       setPage(previous => ({ ...(previous.queryKey === key ? previous : emptyPage(key)), loading: false, error: describeError(error), failedCursor: cursor }));
     }).finally(() => {
-      if (!request.signal.aborted && generation.current === currentGeneration) active.current = false;
+      if (request.signal.aborted || generation.current !== currentGeneration) return;
+      active.current = false;
+      if (pendingRefresh.current) {
+        pendingRefresh.current = false;
+        fetchPage(undefined, request, currentGeneration, true);
+      }
     });
   }, [key, params]);
 
@@ -94,6 +101,8 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
     controller.current?.abort();
     const currentGeneration = ++generation.current;
     active.current = false;
+    pendingRefresh.current = false;
+    observedScopeEpoch.current = scopeEpoch;
     const changed = previousKey.current !== key;
     previousKey.current = key;
     if (!enabled || !params) {
@@ -112,7 +121,19 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
     controller.current = request;
     fetchPage(undefined, request, currentGeneration, !changed);
     return () => { generation.current++; request.abort(); };
-  }, [key, enabled, params, scopeEpoch, refreshEpoch, fetchPage]);
+  }, [key, enabled, params, refreshEpoch, fetchPage]);
+
+  useEffect(() => {
+    if (observedScopeEpoch.current === scopeEpoch) return;
+    observedScopeEpoch.current = scopeEpoch;
+    const request = controller.current;
+    if (!enabled || !params || !request || request.signal.aborted) return;
+    if (active.current) {
+      pendingRefresh.current = true;
+      return;
+    }
+    fetchPage(undefined, request, generation.current, true);
+  }, [scopeEpoch, enabled, params, fetchPage]);
 
   const loadMore = useCallback(() => {
     const request = controller.current;

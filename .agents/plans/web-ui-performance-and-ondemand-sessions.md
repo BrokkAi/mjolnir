@@ -105,6 +105,10 @@ You can observe the improvement both by opening the web viewer against a large s
   Rationale: Closes all four Round-10 P2 findings from Reviewer 1 (Reviewer 2 was already clean).
   Date/Author: 2026-12-10 / Parent orchestrator (Round 10 review)
 
+- Decision: Guard in-flight `loadStoredHistory` and live `getConversation` responses/errors in `useTranscriptStore.ts` against session mode flips so a stale response never overwrites the new mode; avoid advancing `suspendedCatalogEpoch` when an unrelated live top-level session is created in `useSessionStore.ts`; and decouple background `scopeEpoch` invalidations in `useViewerSessionsPage.ts` from the active request controller so an in-flight `loadMore` or multi-page replay finishes before one coalesced follow-up refresh runs.
+  Rationale: Closes both Round-11 P2 findings from Reviewer 1 (Reviewer 2 remained clean).
+  Date/Author: 2026-12-10 / Parent orchestrator (Round 11 review)
+
 ## Outcomes & Retrospective
 
 All implementation milestones and Round 1–4 review refinements are complete and validated against Go tests (`store`, `server`, `daemon`), full web checks (`l10n`, `typecheck`, 34 Vitest files / 358 tests, production Vite bundle rebuild into `go/internal/server/data/web/dist`), and desktop `node:test` suites (10/10 passing; note `desktop/node_modules` could not install offline due to uncached `webcrypto-core-1.9.2`).
