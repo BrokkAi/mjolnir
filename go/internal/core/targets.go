@@ -1993,14 +1993,13 @@ func streamCommandWithStdin(
 	if isCancelled() {
 		return CommandOutput{}, errors.New("operation cancelled")
 	}
-	child, stdin, stdout, stderr, err := spawnTargetChild(process, true)
+	ownTree := !command.Detaches
+	child, stdin, stdout, stderr, err := spawnTargetChild(process, true, ownTree)
 	if err != nil {
 		return CommandOutput{}, fmt.Errorf("run %s for %s: %w", command.Program, command.Purpose, err)
 	}
-	var group *ProcessGroupGuard
-	if !command.Detaches {
-		group = NewProcessGroupGuard(child.pid())
-		defer group.Close()
+	if ownTree {
+		defer child.releaseTree()
 	}
 	// Reader goroutines keep the child's output pipes drained; a child that
 	// fills one while nobody reads would block instead of exiting.
@@ -2243,8 +2242,8 @@ func streamCommandWithStdin(
 				if drained && !writerFinished() && !groupKilled {
 					endReply()
 					groupKilled = true
-					if group != nil {
-						group.Kill()
+					if ownTree {
+						child.killTree()
 					}
 					// Unblock an input reader once stdin streaming has
 					// actually started; a refused SSH attempt before the
@@ -2686,9 +2685,12 @@ func cancellableCommand(command *CommandSpec) *exec.Cmd {
 	return process
 }
 
-// targetChild is a spawned command and the goroutine that reaps it.
+// targetChild is a spawned command and the goroutine that reaps it. tree
+// holds what the command starts when the caller owns it: on Unix the
+// command's process group, on Windows the job object it was started in.
 type targetChild struct {
 	process *exec.Cmd
+	tree    targetTree
 	exited  chan struct{}
 	state   *os.ProcessState
 	err     error
@@ -2696,16 +2698,17 @@ type targetChild struct {
 
 // spawnTargetChild starts process with piped stdout and stderr, and piped
 // stdin when stdin is true (otherwise the null device). It returns the
-// parent's ends of the pipes.
-func spawnTargetChild(process *exec.Cmd, stdin bool) (child *targetChild, input, stdout, stderr *os.File, err error) {
+// parent's ends of the pipes. With ownTree the caller stops whatever the
+// command starts, through child.killTree and child.releaseTree.
+func spawnTargetChild(process *exec.Cmd, stdin bool, ownTree bool) (child *targetChild, input, stdout, stderr *os.File, err error) {
 	var parentEnds, childEnds []*os.File
 	closeAll := func(files []*os.File) {
 		for _, file := range files {
 			file.Close()
 		}
 	}
-	pipe := func() (read, write *os.File, err error) {
-		read, write, err = os.Pipe()
+	pipe := func(open func() (*os.File, *os.File, error)) (read, write *os.File, err error) {
+		read, write, err = open()
 		if err == nil {
 			parentEnds = append(parentEnds, read, write)
 		}
@@ -2717,7 +2720,7 @@ func spawnTargetChild(process *exec.Cmd, stdin bool) (child *targetChild, input,
 	}
 	process.Stdin = nil
 	if stdin {
-		read, write, err := pipe()
+		read, write, err := pipe(os.Pipe)
 		if err != nil {
 			return fail(err)
 		}
@@ -2725,24 +2728,25 @@ func spawnTargetChild(process *exec.Cmd, stdin bool) (child *targetChild, input,
 		input = write
 		childEnds = append(childEnds, read)
 	}
-	stdoutRead, stdoutWrite, err := pipe()
+	stdoutRead, stdoutWrite, err := pipe(outputPipe)
 	if err != nil {
 		return fail(err)
 	}
-	stderrRead, stderrWrite, err := pipe()
+	stderrRead, stderrWrite, err := pipe(outputPipe)
 	if err != nil {
 		return fail(err)
 	}
 	process.Stdout = stdoutWrite
 	process.Stderr = stderrWrite
 	childEnds = append(childEnds, stdoutWrite, stderrWrite)
-	if err := SpawnChild(process); err != nil {
+	tree, err := startTargetProcess(process, ownTree)
+	if err != nil {
 		return fail(err)
 	}
 	// The child holds its own copies now; the parent's would keep the pipes
 	// open past the child's exit.
 	closeAll(childEnds)
-	child = &targetChild{process: process, exited: make(chan struct{})}
+	child = &targetChild{process: process, tree: tree, exited: make(chan struct{})}
 	go func() {
 		err := process.Wait()
 		child.state = process.ProcessState
@@ -3065,13 +3069,13 @@ func (e CancellableProcessExecutor) captureProcess(process *exec.Cmd, command *C
 	if err := e.checkCancelled(command.Purpose); err != nil {
 		return CommandOutput{}, err
 	}
-	child, _, stdout, stderr, err := spawnTargetChild(process, false)
+	ownTree := !command.Detaches && !command.preserveChildrenOnCancel
+	child, _, stdout, stderr, err := spawnTargetChild(process, false, ownTree)
 	if err != nil {
 		return CommandOutput{}, fmt.Errorf("run %s for %s: %w", command.Program, command.Purpose, err)
 	}
-	if !command.Detaches && !command.preserveChildrenOnCancel {
-		group := NewProcessGroupGuard(child.pid())
-		defer group.Close()
+	if ownTree {
+		defer child.releaseTree()
 	}
 	stdoutReader := pipeCollectorSpawnOutput(stdout, gate, output)
 	defer stdoutReader.close()

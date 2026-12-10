@@ -228,12 +228,6 @@ func GrantingAwsCli(dir string) string {
 // standInPrelude is what every stand-in program starts with: emit copies a
 // file to a stream byte for byte, and note appends a line to a file. Neither
 // goes through Python's text mode, which writes CRLF on Windows.
-//
-// On Windows the stand-in also ends when the process that started it does.
-// That process is the cmd.exe of StandInProgram, and it is the one a
-// cancelled command kills; without this the stand-in would outlive it and keep
-// the command's output pipes open, which the program it stands in for, one
-// process, cannot do.
 const standInPrelude = `import os, sys, time
 def emit(path, stream=sys.stdout):
     with open(path, "rb") as source:
@@ -242,16 +236,6 @@ def emit(path, stream=sys.stdout):
 def note(path, text):
     with open(path, "a", newline="\n") as log:
         log.write(text + "\n")
-if os.name == "nt":
-    import ctypes, threading
-    def end_with_launcher():
-        kernel32 = ctypes.windll.kernel32
-        kernel32.OpenProcess.restype = ctypes.c_void_p
-        kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-        synchronize, infinite = 0x00100000, 0xFFFFFFFF
-        kernel32.WaitForSingleObject(kernel32.OpenProcess(synchronize, False, os.getppid()), infinite)
-        os._exit(1)
-    threading.Thread(target=end_with_launcher, daemon=True).start()
 `
 
 // StandInProgram writes into directory a program called name that runs the
