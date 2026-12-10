@@ -9,6 +9,7 @@
 // (`label: () => t('Settings')`), never the translated string.
 
 import { useSyncExternalStore } from 'react';
+import { contextKey, countedForm, parseCatalog, translate, type Catalog, type CatalogFile } from './catalog';
 import { formatGo, type FormatArgument } from './format';
 
 export type { FormatArgument };
@@ -33,29 +34,6 @@ export const DETECTED: readonly Language[] = [];
 /** The last resolved language, so the first frame is drawn in it. */
 export const LANGUAGE_STORAGE_KEY = 'mj-language';
 
-/** Joins a context and a message into one catalog key, as gettext does. */
-const CONTEXT_SEPARATOR = '\u0004';
-
-type PluralCategory = 'zero' | 'one' | 'two' | 'few' | 'many' | 'other';
-type Forms = Partial<Record<PluralCategory, string>>;
-type Entry = string | Forms;
-
-/** A catalog as it is stored; see go/internal/l10n/catalog.go. */
-interface CatalogFile {
-  language: string;
-  name: string;
-  messages?: Record<string, Entry>;
-  contexts?: Record<string, Record<string, Entry>>;
-}
-
-interface Catalog {
-  language: Language;
-  messages: Map<string, string>;
-  /** The plural forms of each counted message, by its singular. */
-  forms: Map<string, Forms>;
-  plural: Intl.PluralRules;
-}
-
 // One lazily loaded chunk per language; source.json is the checker's.
 const catalogFiles = import.meta.glob<CatalogFile>(['./catalogs/*.json', '!./catalogs/source.json'], {
   import: 'default',
@@ -69,24 +47,6 @@ export function languages(): Language[] {
   return [ENGLISH, ...[...loaders.keys()].sort()];
 }
 
-function parseCatalog(file: CatalogFile): Catalog {
-  const catalog: Catalog = {
-    language: file.language,
-    messages: new Map(),
-    forms: new Map(),
-    plural: new Intl.PluralRules(file.language),
-  };
-  const add = (key: string, entry: Entry) => {
-    if (typeof entry === 'string') catalog.messages.set(key, entry);
-    else catalog.forms.set(key, entry);
-  };
-  for (const [message, entry] of Object.entries(file.messages ?? {})) add(message, entry);
-  for (const [context, messages] of Object.entries(file.contexts ?? {})) {
-    for (const [message, entry] of Object.entries(messages)) add(context + CONTEXT_SEPARATOR + message, entry);
-  }
-  return catalog;
-}
-
 /* -------------------------------------------------------------------------- */
 /* Translation                                                                */
 /* -------------------------------------------------------------------------- */
@@ -98,18 +58,14 @@ let shown: { language: Language; catalog: Catalog | null; locale: string } = {
   locale: ENGLISH,
 };
 
-function lookup(key: string, english: string): string {
-  return shown.catalog?.messages.get(key) || english;
-}
-
 /** The message in the active language. */
 export function t(message: string): string {
-  return lookup(message, message);
+  return translate(shown.catalog, message, message);
 }
 
 /** The message in the active language, as it reads in context: one English word that needs two translations. The context is never shown. */
 export function tc(context: string, message: string): string {
-  return lookup(context + CONTEXT_SEPARATOR + message, message);
+  return translate(shown.catalog, contextKey(context, message), message);
 }
 
 /** `fmt.Sprintf` with the translated format: `%s`, `%d`, `%%`, and `%[2]s` to reorder. */
@@ -129,15 +85,7 @@ export function tfc(context: string, format: string, ...args: FormatArgument[]):
  * is also in args: `tn(count, '%d file', '%d files', count)`.
  */
 export function tn(n: number, one: string, other: string, ...args: FormatArgument[]): string {
-  const count = Math.abs(n);
-  let form = count === 1 ? one : other;
-  const catalog = shown.catalog;
-  if (catalog) {
-    const forms = catalog.forms.get(one);
-    const translated = forms?.[catalog.plural.select(count) as PluralCategory] || forms?.other;
-    if (translated) form = translated;
-  }
-  return formatGo(form, args);
+  return formatGo(countedForm(shown.catalog, n, one, other), args);
 }
 
 /** The language t answers in. */

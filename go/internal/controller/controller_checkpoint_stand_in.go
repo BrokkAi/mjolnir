@@ -105,7 +105,12 @@ func LatchRelayTarget(relayRoot string, starts *string, release ReleaseSupport, 
 	if err != nil {
 		panic(fmt.Sprintf("locate the test binary: %v", err))
 	}
-	spec := core.NewCommandSpec("sh", []string{"-c", script, executable}).WithPurpose("test latch relay")
+	// A POSIX shell with grep: on Windows Git's, which PATH may not name.
+	shell, err := sessionruntime.POSIXShell()
+	if err != nil {
+		panic(fmt.Sprintf("find a POSIX shell for the latch relay: %v", err))
+	}
+	spec := core.NewCommandSpec(shell, []string{"-c", script, executable}).WithPurpose("test latch relay")
 	spec.Env[core.LatchRelayRoot] = relayRoot
 	if starts != nil {
 		spec.Env[core.LatchRelayStarts] = *starts
@@ -174,6 +179,19 @@ func CloseCutControllerWith(ctx context.Context, state core.SessionState, runnin
 
 // Rust: #[cfg(unix)]
 func CloseCutControllerForChild(ctx context.Context, state core.SessionState, running bool, relation *core.SubagentRecord) (Controller, *sessionruntime.SessionManagerChannels, *sessionruntime.ManagedSessionHandle) {
+	return closeCutController(ctx, state, running, relation, nil)
+}
+
+// CloseCutControllerPlaced is CloseCutControllerWith with the session placed
+// by place, which may also add the target template it names to the
+// configuration, before the session is first saved. The default placement is
+// a local bare worker root, which only a host that runs workers records
+// (core.HostRunsWorkers).
+func CloseCutControllerPlaced(ctx context.Context, state core.SessionState, running bool, place func(*core.SessionRecord, *core.Config)) (Controller, *sessionruntime.SessionManagerChannels, *sessionruntime.ManagedSessionHandle) {
+	return closeCutController(ctx, state, running, nil, place)
+}
+
+func closeCutController(ctx context.Context, state core.SessionState, running bool, relation *core.SubagentRecord, place func(*core.SessionRecord, *core.Config)) (Controller, *sessionruntime.SessionManagerChannels, *sessionruntime.ManagedSessionHandle) {
 	// The Rust fixture exits the process when a suspend hangs. A Go test
 	// binary runs many tests, so the watchdog also stops with the test's
 	// context.
@@ -209,21 +227,6 @@ func CloseCutControllerForChild(ctx context.Context, state core.SessionState, ru
 	}
 	checkpointArg := WriteCheckpointArchiveInput(archiveDirectory, core.LatchRelaySession, input)
 
-	session := store.CheckpointTestSession(core.LatchRelaySession)
-	session.State = state
-	session.TargetTemplateID = "removed-local"
-	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
-	session.TargetRuntime = &runtime
-	session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(dataDirectory, "workers", core.LatchRelaySession)}
-	session.Checkpoint = &checkpointArg
-	if relation != nil {
-		if err := store.SaveSubagentSession(&session, relation); err != nil {
-			panic(err)
-		}
-	} else if err := store.SaveSession(&session); err != nil {
-		panic(err)
-	}
-
 	config := core.DefaultConfig()
 	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileHome)
 	repositoryGithub := "example/project"
@@ -238,6 +241,24 @@ func CloseCutControllerForChild(ctx context.Context, state core.SessionState, ru
 			MbxNamespace: nil,
 		}},
 	})
+	session := store.CheckpointTestSession(core.LatchRelaySession)
+	session.State = state
+	session.TargetTemplateID = "removed-local"
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	session.TargetRuntime = &runtime
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(dataDirectory, "workers", core.LatchRelaySession)}
+	session.Checkpoint = &checkpointArg
+	if place != nil {
+		place(&session, &config)
+	}
+	if relation != nil {
+		if err := store.SaveSubagentSession(&session, relation); err != nil {
+			panic(err)
+		}
+	} else if err := store.SaveSession(&session); err != nil {
+		panic(err)
+	}
+
 	loaded, err := store.LoadState()
 	if err != nil {
 		panic(err)

@@ -8,6 +8,7 @@
 
 import { spawn } from 'node:child_process';
 import { readLines, type Fetch } from './daemon.ts';
+import { t, tf } from './l10n.ts';
 
 const SCRIPTS = 'https://raw.githubusercontent.com/BrokkAi/mjolnir/master';
 
@@ -43,10 +44,10 @@ export async function installMjolnir(
   let script: string;
   try {
     const response = await fetchImpl(command.url);
-    if (!response.ok) return `Could not download the Mjolnir installer (HTTP ${response.status} from ${command.url}).`;
+    if (!response.ok) return tf('Could not download the Mjolnir installer (HTTP %d from %s).', response.status, command.url);
     script = await response.text();
   } catch (error) {
-    return `Could not download the Mjolnir installer: ${error instanceof Error ? error.message : String(error)}`;
+    return tf('Could not download the Mjolnir installer: %s', error instanceof Error ? error.message : String(error));
   }
 
   return new Promise(resolve => {
@@ -61,10 +62,13 @@ export async function installMjolnir(
     // that prints while it still reads its own text can never block.
     readLines(child.stdout, emit);
     readLines(child.stderr, emit);
-    child.on('error', error => resolve(`Could not run ${command.program}: ${error.message}`));
+    child.on('error', error => resolve(tf('Could not run %s: %s', command.program, error.message)));
     child.on('close', code => {
       if (code === 0) resolve(null);
-      else resolve(`The Mjolnir installer failed (exit ${code ?? 'by signal'}).\n${tail.join('\n')}`.trim());
+      else {
+        const failed = code === null ? t('The Mjolnir installer was stopped by a signal.') : tf('The Mjolnir installer failed (exit %d).', code);
+        resolve(`${failed}\n${tail.join('\n')}`.trim());
+      }
     });
     // A shell that exited early closes its input; that is reported by `close`.
     child.stdin.on('error', () => undefined);

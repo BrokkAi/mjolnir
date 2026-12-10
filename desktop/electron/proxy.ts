@@ -7,6 +7,7 @@
 
 import type { Connections, Target } from './connections.ts';
 import type { Fetch } from './daemon.ts';
+import { t, tf } from './l10n.ts';
 
 /** Request headers that describe the renderer's own origin and must not reach the daemon. */
 const DROPPED_REQUEST_HEADERS = ['host', 'origin', 'referer', 'cookie', 'connection', 'content-length'];
@@ -21,7 +22,7 @@ function failure(status: number, error: string): Response {
 }
 
 function unreachable(connections: Connections): Response {
-  const reason = connections.state().error ?? 'The Mjolnir daemon is not reachable.';
+  const reason = connections.state().error ?? t('The Mjolnir daemon is not reachable.');
   return failure(502, reason);
 }
 
@@ -77,7 +78,7 @@ export async function forward(request: Request, connections: Connections, fetchI
     }
   } catch (error) {
     if (request.signal.aborted) throw error;
-    if (!connections.activeIsLocal) return failure(502, `Could not reach the daemon: ${error instanceof Error ? error.message : String(error)}`);
+    if (!connections.activeIsLocal) return failure(502, tf('Could not reach the daemon: %s', error instanceof Error ? error.message : String(error)));
     // Nothing answered at the local address: the daemon stopped, or restarted
     // on another port. Find (and if needed start) it, then try once more. A
     // connection that was never made delivered nothing, so this is safe for

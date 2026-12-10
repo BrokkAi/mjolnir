@@ -437,7 +437,10 @@ func (b MailboxEventBodyOperatorBack) MinimumRelayProtocol() uint32 {
 	return RelayOperatorAwayProtocol
 }
 
-func (MailboxEventBodyReviewVerdict) MinimumRelayProtocol() uint32 {
+func (b MailboxEventBodyReviewVerdict) MinimumRelayProtocol() uint32 {
+	if findings, ok := b.Verdict.(ReviewVerdictFindings); ok && findings.Evidence.Checkin != nil && *findings.Evidence.Checkin == ReviewCheckinTargetCard {
+		return RelayReviewCheckinCardProtocol
+	}
 	return RelayPushReviewProtocol
 }
 
@@ -1022,6 +1025,8 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 							break
 						}
 						footer = fmt.Sprintf("%s the user replies. Do not patch further or start a redesign on your own. Review the recurring findings across rounds. %s Report the evidence and options to the user (even if you judge a design rethink is required), ask for approval on how to proceed, and end your turn with that report (an answer to a question tool does not resume reviews).", prefix, options)
+					case ReviewCheckinTargetCard:
+						footer = fmt.Sprintf("%s the user answers a review check-in card. Freeze edits to the paused root and review recurring findings across rounds. %s Call `propose_decision` with `review_checkin: true` (and `review_root` if multiple roots are paused), concrete situation-specific options and trade-offs, recurring findings, evidence, and your recommendation. Continue independent work on other worktrees, subagents, or disjoint tasks while waiting.", prefix, options)
 					case ReviewCheckinTargetParent:
 						footer = fmt.Sprintf("%s your parent replies. Do not patch further or start a redesign on your own. Wait for or close any running workers. %s Summarize the recurring findings, evidence, and recommendation (even if you judge a design rethink is required), and call `handback` to check in with your parent agent for approval.", prefix, options)
 					}

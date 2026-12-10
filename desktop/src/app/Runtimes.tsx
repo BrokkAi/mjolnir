@@ -83,7 +83,7 @@ export function WhereSessionsRun({ onConnections }: { onConnections: () => void 
           {bridge && (
             <div className="flex items-center gap-1.5 text-[11px] text-muted">
               <span className="min-w-0 truncate">
-                {withElements(t('Mjolnir on %s'), <span className="text-fg">{active?.name ?? t('this computer')}</span>)}
+                {withElements(t('Mjolnir on %s'), <span className="text-fg">{active && !active.local ? active.name : t('this computer')}</span>)}
               </span>
               <button
                 type="button"
