@@ -6,6 +6,7 @@
 package store
 
 import (
+	"database/sql"
 	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -58,6 +59,48 @@ func recordDeliveryTargetLocked(id string) {
 		changedMailboxTargets.deliveryIDs = make(map[string]struct{})
 	}
 	changedMailboxTargets.deliveryIDs[id] = struct{}{}
+}
+
+// txMailboxTargets binds touched mailbox_outbox targets to an in-flight
+// transaction so callers emit NotifyMailboxTargetChanged for the actual rows
+// inserted (for example a parent receiving a forwarded child question) only
+// after Commit succeeds, and discard them on rollback or panic.
+var txMailboxTargets struct {
+	sync.Mutex
+	byTx map[*sql.Tx]map[string]struct{}
+}
+
+func trackTxMailboxTargets(tx *sql.Tx) func(committed *bool) {
+	txMailboxTargets.Lock()
+	if txMailboxTargets.byTx == nil {
+		txMailboxTargets.byTx = make(map[*sql.Tx]map[string]struct{})
+	}
+	txMailboxTargets.byTx[tx] = make(map[string]struct{})
+	txMailboxTargets.Unlock()
+	return func(committed *bool) {
+		txMailboxTargets.Lock()
+		targets := txMailboxTargets.byTx[tx]
+		delete(txMailboxTargets.byTx, tx)
+		txMailboxTargets.Unlock()
+		if committed == nil || !*committed {
+			return
+		}
+		for id := range targets {
+			NotifyMailboxTargetChanged(id)
+		}
+	}
+}
+
+func recordTxMailboxTarget(conn Queryer, targetSessionID string) {
+	tx, ok := conn.(*sql.Tx)
+	if !ok || targetSessionID == "" {
+		return
+	}
+	txMailboxTargets.Lock()
+	if targets, tracked := txMailboxTargets.byTx[tx]; tracked {
+		targets[targetSessionID] = struct{}{}
+	}
+	txMailboxTargets.Unlock()
 }
 
 // NotifyMailboxTargetChanged is called after committing a target's mailbox change.

@@ -529,4 +529,21 @@ func TestMailboxDeliveryWakeScopedToTargetsAndReadinessChanges(t *testing.T) {
 	if connected.deliveryChanged(turnDone) {
 		t.Fatal("non-readiness digest change should not wake delivery")
 	}
+
+	retries := map[string]core.RecipientDelivery{"stuck-b": {}, "stuck-a": {}}
+	if got, full, run := nextDeliveryQuery(true, false, false, nil, retries); !run || full || !slices.Equal(got, []string{"stuck-a", "stuck-b"}) {
+		t.Fatalf("retry timer query = (%v, %v, %v), want ([stuck-a stuck-b], false, true)", got, full, run)
+	}
+	if got, full, run := nextDeliveryQuery(true, false, true, nil, retries); !run || !full || got != nil {
+		t.Fatalf("retry timer after error = (%v, %v, %v), want (nil, true, true)", got, full, run)
+	}
+	if got, full, run := nextDeliveryQuery(false, true, false, []string{"a"}, retries); !run || !full || got != nil {
+		t.Fatalf("global wake query = (%v, %v, %v), want (nil, true, true)", got, full, run)
+	}
+	if got, full, run := nextDeliveryQuery(false, false, true, []string{"b", "a", "b"}, retries); !run || full || !slices.Equal(got, []string{"a", "b"}) {
+		t.Fatalf("targeted wake query = (%v, %v, %v), want ([a b], false, true)", got, full, run)
+	}
+	if got, full, run := nextDeliveryQuery(false, false, false, nil, retries); run || full || got != nil {
+		t.Fatalf("idle query = (%v, %v, %v), want (nil, false, false)", got, full, run)
+	}
 }

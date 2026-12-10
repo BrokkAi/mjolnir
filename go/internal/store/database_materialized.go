@@ -2785,6 +2785,8 @@ func installLiveSessionBaselineTo(path string, materialized *core.MaterializedSe
 		return false, err
 	}
 	defer tx.Rollback()
+	committed := false
+	defer trackTxMailboxTargets(tx)(&committed)
 	installed, err := installLiveSessionBaselineWith(tx, materialized, baseline, expectedGeneration)
 	if err != nil {
 		return false, err
@@ -2792,9 +2794,7 @@ func installLiveSessionBaselineTo(path string, materialized *core.MaterializedSe
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
-	if installed && len(materialized.PendingElicitations) != 0 {
-		NotifyMailboxTargetChanged(materialized.SessionID)
-	}
+	committed = true
 	return installed, nil
 }
 
@@ -3376,6 +3376,8 @@ func applyProjectionPageWith[T any](connection *Connection, sessionID string, ex
 	// Rolling back on failure leaves the projection at the frontier the relay
 	// last saw acknowledged.
 	defer transaction.Rollback()
+	committed := false
+	defer trackTxMailboxTargets(transaction)(&committed)
 	page, err := loadProjectionPage(transaction, sessionID, expectedGeneration)
 	if err != nil {
 		return zero, err
@@ -3390,26 +3392,15 @@ func applyProjectionPageWith[T any](connection *Connection, sessionID string, ex
 	if err := commitProjectionPage(page); err != nil {
 		return zero, err
 	}
+	committed = true
 	return filled, nil
 }
 
 func commitProjectionPage(page *ProjectionPage) error {
-	questions := false
-	for _, pending := range page.pendingEvents {
-		switch event := pending.event.(type) {
-		case core.ApiEventDataInputRequired:
-			questions = questions || event.Request != nil
-		case core.ApiEventDataInputResolved:
-			questions = true
-		}
+	if page.mailboxChanged {
+		recordTxMailboxTarget(page.transaction, page.sessionID)
 	}
-	if err := page.transaction.Commit(); err != nil {
-		return err
-	}
-	if questions || page.mailboxChanged {
-		NotifyMailboxTargetChanged(page.sessionID)
-	}
-	return nil
+	return page.transaction.Commit()
 }
 
 func loadProjectionPage(transaction *sql.Tx, sessionID string, expectedGeneration uint64) (*ProjectionPage, error) {

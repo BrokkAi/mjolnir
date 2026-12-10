@@ -1521,6 +1521,8 @@ func installAdoptedSessionWith(connection *Connection, expected core.SessionReco
 		return core.SessionRecord{}, err
 	}
 	defer tx.Rollback()
+	committed := false
+	defer trackTxMailboxTargets(tx)(&committed)
 	if cut != nil {
 		durable, present, err := generationIfPresentWith(tx, expected.ID)
 		if err != nil {
@@ -1604,9 +1606,7 @@ func installAdoptedSessionWith(connection *Connection, expected core.SessionReco
 	if err := tx.Commit(); err != nil {
 		return core.SessionRecord{}, err
 	}
-	if cut != nil && len(cut.Projection.PendingElicitations) != 0 {
-		NotifyMailboxTargetChanged(expected.ID)
-	}
+	committed = true
 	return *current, nil
 }
 

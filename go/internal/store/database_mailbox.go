@@ -517,6 +517,9 @@ func enqueueMailboxEventWithAttempt(conn Queryer, eventKey, targetSessionID, eve
 		return nil, err
 	}
 	inserted := changes == 1
+	if inserted {
+		recordTxMailboxTarget(conn, targetSessionID)
+	}
 	var existingTarget, existingJSON string
 	var existingWake bool
 	var existingFailure *string

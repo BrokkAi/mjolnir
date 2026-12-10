@@ -2494,3 +2494,66 @@ func TestDeliverableMailboxHandlesMalformedJSONTargetFilterAndPerTargetLimit(t *
 		t.Fatalf("prune stale subagent questions failed on malformed JSON: %v", err)
 	}
 }
+
+func TestForwardedChildQuestionBaselineWakesParentAndRollbackDiscardsTargets(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	parent := session("parent-live", "project")
+	parent.State = core.SessionStateRunning
+	child := session("child-live", "project")
+	child.State = core.SessionStateRunning
+	mailboxTestMust(t, SaveSessionTo(path, &parent))
+	mailboxTestMust(t, SaveSessionTo(path, &child))
+	conn, err := open(path)
+	mailboxTestMust(t, err)
+	defer conn.Close()
+	relation, err := json.Marshal(testSubagent(parent.ID, child.ID))
+	mailboxTestMust(t, err)
+	mailboxTestExec(t, conn, "INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES (?1,?2,'req',?3)",
+		child.ID, parent.ID, string(relation))
+
+	_ = DrainChangedMailboxTargets()
+	_, _ = DrainMailboxDeliveryWake()
+
+	// Rolled-back tracked transaction must not leak or emit notifications.
+	tx, err := conn.Begin()
+	mailboxTestMust(t, err)
+	committed := false
+	flush := trackTxMailboxTargets(tx)
+	recordTxMailboxTarget(tx, "rolled-back")
+	_ = tx.Rollback()
+	flush(&committed)
+	if targets, full := DrainMailboxDeliveryWake(); full || len(targets) != 0 {
+		t.Fatalf("rollback emitted delivery wake: targets=%v full=%v", targets, full)
+	}
+
+	digest := "1111111111111111111111111111111111111111111111111111111111111111"
+	req := core.ElicitationRequest{
+		ID:      "q-1",
+		Message: "Which branch?",
+		Fields:  []core.ElicitationField{},
+	}
+	mat := &core.MaterializedSession{
+		SessionID:           child.ID,
+		AppliedEventOrdinal: 1,
+		AppliedEventDigest:  digest,
+		Execution:           core.MaterializedExecutionStateRunning{},
+		Transcript:          []*core.TranscriptItem{},
+		QueuedPrompts:       []core.MaterializedQueuedPrompt{},
+		PendingElicitations: []core.ElicitationRequest{req},
+	}
+	baseline := &core.LiveSessionBaseline{
+		State: core.RelayOperationalState{SessionID: child.ID, LatestOrdinal: 1, LatestDigest: digest},
+	}
+	installed, err := installLiveSessionBaselineTo(path, mat, baseline, 0)
+	mailboxTestMust(t, err)
+	if !installed {
+		t.Fatal("expected live baseline install to succeed")
+	}
+	deliveryTargets, full := DrainMailboxDeliveryWake()
+	if full || fmt.Sprint(deliveryTargets) != "[parent-live]" {
+		t.Fatalf("delivery wake = (%v, %v), want ([parent-live], false)", deliveryTargets, full)
+	}
+	if reportTargets := DrainChangedMailboxTargets(); fmt.Sprint(reportTargets) != "[parent-live]" {
+		t.Fatalf("report wake = %v, want [parent-live]", reportTargets)
+	}
+}

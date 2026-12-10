@@ -629,6 +629,9 @@ func enqueueGithubEvent(tx Queryer, key string, target string, json string, wake
 		return false, err
 	}
 	changed, err := result.RowsAffected()
+	if err == nil && changed > 0 {
+		recordTxMailboxTarget(tx, target)
+	}
 	return changed > 0, err
 }
 

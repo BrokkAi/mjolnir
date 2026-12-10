@@ -398,21 +398,35 @@ func mailboxDeliveryRun(ctx context.Context, state *RuntimeState, sessions sessi
 		reconcileMailboxParents(ctx, state, stop, parents)
 		if delivery {
 			sweep.fired()
-			fullDelivery = true
 		}
-		if fullDelivery || len(deliveryTargets) > 0 {
-			queryTargets := deliveryTargets
-			if fullDelivery {
-				queryTargets = nil
-			}
+		if queryTargets, runFull, shouldRun := nextDeliveryQuery(delivery, fullDelivery, lastProcessErr != nil, deliveryTargets, retries); shouldRun {
 			if err := processPending(ctx, state, sessions, stop, retries, queryTargets, delivery); err != nil {
 				lastProcessErr = err
 				slog.Warn("mailbox outbox sweep failed; pending rows remain durable", "error", err)
-			} else if fullDelivery {
+			} else if runFull {
 				lastProcessErr = nil
 			}
 		}
 	}
+}
+
+// nextDeliveryQuery keeps routine retry timer ticks scoped to recipients with
+// retained retries, reserving the unscoped scan for global wakes and recovery
+// after a failed read.
+func nextDeliveryQuery(delivery, fullWake, hadErr bool, wakeTargets []string, retries map[string]core.RecipientDelivery) ([]string, bool, bool) {
+	if fullWake || (delivery && hadErr) {
+		return nil, true, true
+	}
+	targets := slices.Clone(wakeTargets)
+	if delivery {
+		for sessionID := range retries {
+			targets = append(targets, sessionID)
+		}
+	}
+	if len(targets) == 0 {
+		return nil, false, false
+	}
+	return slices.Compact(slices.Sorted(slices.Values(targets))), false, true
 }
 
 func reconcileMailboxParents(ctx context.Context, state *RuntimeState, stop context.Context, parents []string) {
