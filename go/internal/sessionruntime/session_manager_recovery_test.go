@@ -39,9 +39,19 @@ func recoverWorker(plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive boo
 // target, and a Windows controller has none of these programs itself.
 var recoveryShell = sync.OnceValues(POSIXShell)
 
+// recoveryPOSIXPath is value spelled with `/` when it is a path on this
+// machine, for the POSIX shell; any other value (a script, a format) is left
+// as it is, since its backslashes are escapes.
+func recoveryPOSIXPath(value string) string {
+	if runtime.GOOS == "windows" && filepath.IsAbs(value) {
+		return filepath.ToSlash(value)
+	}
+	return value
+}
+
 // recoverySpec is a command with a purpose, as the Rust tests build them. The
 // program is a POSIX one (sh, printf, touch, true, false): on Windows it runs
-// under recoveryShell, with paths in its arguments spelled with `/`.
+// under recoveryShell, with paths on this machine spelled with `/`.
 func recoverySpec(program string, purpose string, args ...string) core.CommandSpec {
 	if runtime.GOOS == "windows" {
 		shell, err := recoveryShell()
@@ -53,7 +63,7 @@ func recoverySpec(program string, purpose string, args ...string) core.CommandSp
 			posix = append(posix, "-c", `exec "$@"`, "recovery", program)
 		}
 		for _, arg := range args {
-			posix = append(posix, filepath.ToSlash(arg))
+			posix = append(posix, recoveryPOSIXPath(arg))
 		}
 		program, args = shell, posix
 	}
@@ -70,8 +80,7 @@ func withRecoveryEnv(spec core.CommandSpec, pairs ...string) core.CommandSpec {
 		env[key] = value
 	}
 	for index := 0; index+1 < len(pairs); index += 2 {
-		// The values are paths a POSIX shell reads (recoverySpec).
-		env[pairs[index]] = filepath.ToSlash(pairs[index+1])
+		env[pairs[index]] = recoveryPOSIXPath(pairs[index+1])
 	}
 	spec.Env = env
 	return spec
@@ -359,10 +368,6 @@ func TestRecoveryStartsAStoppedTargetBeforeProbingItsWorker(t *testing.T) {
 	directory := t.TempDir()
 	targetStarted := filepath.Join(directory, "target-started")
 	workerRestarted := filepath.Join(directory, "worker-restarted")
-	// The engine's inspection of the target in each state, in a file the
-	// stand-in prints. Passed through the environment, the JSON reached the
-	// Windows lane's MSYS shell altered (a stray `/` after it, run
-	// 48619644959); a file is read as written.
 	inspection := func(status string) string {
 		encoded, err := json.Marshal([]map[string]any{{
 			"Config": map[string]any{"Labels": map[string]string{
@@ -374,15 +379,11 @@ func TestRecoveryStartsAStoppedTargetBeforeProbingItsWorker(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		path := filepath.Join(directory, status+".json")
-		if err := os.WriteFile(path, append(encoded, '\n'), 0o666); err != nil {
-			t.Fatal(err)
-		}
-		return path
+		return string(encoded)
 	}
 	inspect := withRecoveryEnv(
 		recoverySpec("sh", "inspect test target", "-c",
-			`if [ -f "$MJ_TEST_TARGET_STARTED" ]; then cat -- "$MJ_TEST_RUNNING"; else cat -- "$MJ_TEST_EXITED"; fi`),
+			`if [ -f "$MJ_TEST_TARGET_STARTED" ]; then printf '%s\n' "$MJ_TEST_RUNNING"; else printf '%s\n' "$MJ_TEST_EXITED"; fi`),
 		"MJ_TEST_TARGET_STARTED", targetStarted,
 		"MJ_TEST_RUNNING", inspection("running"),
 		"MJ_TEST_EXITED", inspection("exited"))

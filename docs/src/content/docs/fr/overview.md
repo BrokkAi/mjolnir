@@ -75,7 +75,7 @@ Mjolnir ne cherche délibérément à être rien de ce qui suit :
 
 - **Un agent de code.** Il ne planifie pas le travail, ne modifie pas le code et
   ne choisit pas de modèle à votre place. C'est le rôle du harness configuré.
-- **Un installateur privilégié pour l'hôte.** Il n'installe pas Podman ou
+- **Un programme d'installation privilégié pour l'hôte.** Il n'installe pas Podman ou
   Docker, ne modifie pas les correspondances d'ID subordonnés, ne crée pas de
   réseau AWS et ne rend pas un hôte SSH joignable. `mj doctor` vérifie les
   prérequis et indique les corrections.
@@ -87,7 +87,7 @@ Mjolnir ne cherche délibérément à être rien de ce qui suit :
   stockage des sessions. L'interface web est une télécommande personnelle avec
   un seul domaine de confiance pour la visionneuse, et non un système
   d'autorisation pour une équipe.
-- **Un ordonnanceur.** Mjolnir indique la capacité des cibles, mais ne répartit
+- **Un planificateur.** Mjolnir indique la capacité des cibles, mais ne répartit
   pas la charge et ne refuse pas de travail en fonction de l'utilisation.
 - **Un gestionnaire de cibles sur place.** Les conteneurs et instances jetables
   sont reconstruits à partir des archives de récupération. Les paquets et

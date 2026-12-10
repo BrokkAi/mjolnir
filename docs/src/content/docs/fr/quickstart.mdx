@@ -261,7 +261,7 @@ Pour tout arrêter, suspendez ou détruisez d'abord chaque session, puis exécut
 
 Pour désinstaller ensuite :
 
-1. Supprimez les programmes. L'installateur des versions publiées a placé `mj`,
+1. Supprimez les programmes. Le programme d'installation des versions publiées a placé `mj`,
    `mj-voice-worker` et les fichiers `mj-worker*` dans `~/.local/bin` (ou
    `MJOLNIR_INSTALL_DIR`). Pour npm, exécutez `npm uninstall -g @brokkai/mjolnir`.
 2. Supprimez le répertoire de configuration : `~/.config/mjolnir` sous Linux, ou le
@@ -280,8 +280,8 @@ Pour désinstaller ensuite :
    avec les agents : `~/.local/share/sessionwiki` sous Linux, ou
    `~/Library/Application Support/sessionwiki` sous macOS. Il indexe aussi les
    sessions que vous avez exécutées en dehors de Mjolnir. Conservez-le si vous utilisez SessionWiki indépendamment.
-7. Supprimez le cache des sommes de contrôle de l'installateur : `~/.cache/mjolnir-installer`.
-8. Si vous avez laissé l'installateur modifier le fichier de profil de votre shell (par exemple
+7. Supprimez le cache des sommes de contrôle du programme d'installation : `~/.cache/mjolnir-installer`.
+8. Si vous avez laissé le programme d'installation modifier le fichier de profil de votre shell (par exemple
    `~/.bashrc`), supprimez les deux lignes qu'il a ajoutées : `# Added by mjolnir installer`
    et la ligne `export PATH=...` qui la suit.
 9. Mjolnir 2.21.0 et les versions antérieures laissaient des dossiers `projects/hel-<key>-<session>` dans
