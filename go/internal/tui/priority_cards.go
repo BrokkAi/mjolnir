@@ -12,7 +12,15 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
+
+// quickReplyLabel is the label in front of a card's Quick reply input, and the
+// columns it takes, which are the input's left edge.
+func quickReplyLabel() (string, int) {
+	label := l10n.T("Quick reply:") + " "
+	return label, chat.RawLine(label).Width()
+}
 
 // titleVisiblyShown reports whether a card header of availableWidth cells
 // leaves enough room past prefixWidth to display a readable portion of the
@@ -67,18 +75,18 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 		status, statusStyle := "", chat.Style{}
 		switch {
 		case card.Suspended:
-			status, statusStyle = decisionSuspendedTag, chat.Style{}.Foreground(palette.Warning)
+			status, statusStyle = l10n.T(decisionSuspendedTag), chat.Style{}.Foreground(palette.Warning)
 		case dashboard.sessionIsWorking(card.SessionID):
-			status, statusStyle = chat.ThemeGlyphs().Bullet+" working", chat.Style{}.Foreground(palette.SessionActivity)
+			status, statusStyle = chat.ThemeGlyphs().Bullet+" "+l10n.T("working"), chat.Style{}.Foreground(palette.SessionActivity)
 		}
 		statusWidth := cellWidth(status)
 		if statusWidth > 0 {
 			statusWidth = min(statusWidth+1, row.Dx())
 		}
-		badge := " DECISION "
+		badge := " " + l10n.T("DECISION") + " "
 		where := workspace
 		if card.IsReviewCheckin() {
-			badge = fmt.Sprintf(" Review check-in (round %d) ", card.ReviewRound)
+			badge = " " + l10n.F("Review check-in (round %d)", card.ReviewRound) + " "
 			if card.ReviewRoot != "" {
 				where = filepath.Base(card.ReviewRoot) + " · " + workspace
 			}
@@ -139,20 +147,21 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 		flight, inFlight := state.inFlight[card.DecisionID]
 		reply := dashboard.decisionReplyMut(card.DecisionID, card.SessionID)
 		canSend := !blocked && strings.TrimSpace(reply.editor.SingleLinePromptText()) != ""
-		sendLabel := " Send "
+		sendLabel := " " + l10n.T("Send") + " "
 		switch {
 		case inFlight && flight.done:
-			sendLabel = " Sent "
+			sendLabel = " " + l10n.T("Sent") + " "
 		case inFlight:
-			sendLabel = " Sending… "
+			sendLabel = " " + l10n.T("Sending…") + " "
 		}
 		sendWidth := min(chat.RawLine(sendLabel).Width(), row.Dx())
 		sendArea := uv.Rect(max(row.Max.X-sendWidth, 0), row.Min.Y, sendWidth, 1)
+		label, labelWidth := quickReplyLabel()
 		frame.RenderWidget(
-			chat.NewParagraph(chat.RawText("Quick reply: ")).WithStyle(chat.Muted()),
-			uv.Rect(row.Min.X, row.Min.Y, min(13, row.Dx()), 1),
+			chat.NewParagraph(chat.RawText(label)).WithStyle(chat.Muted()),
+			uv.Rect(row.Min.X, row.Min.Y, min(labelWidth, row.Dx()), 1),
 		)
-		input := uv.Rect(row.Min.X+13, row.Min.Y, max(sendArea.Min.X-(row.Min.X+14), 0), 1)
+		input := uv.Rect(row.Min.X+labelWidth, row.Min.Y, max(sendArea.Min.X-(row.Min.X+labelWidth+1), 0), 1)
 		reply.editor.DrawSingleLinePrompt(frame, input, active && c.focused && !dashboard.ModalOpen())
 		if input.Dx() > 0 && (!active || !c.focused) {
 			dashboard.surfaceForm.Register(c.cardReplyControl(entry), chat.ControlKindButton{}, input, true)
@@ -172,19 +181,19 @@ func (c *streamContext) addDecisionCard(stream *priorityStream, index int, entry
 		if _, choice, hasChoice := dashboard.selectedDecisionOption(card); hasChoice {
 			buttons = append(buttons, streamButton{
 				SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlConfirm},
-				fmt.Sprintf("Confirm option %d", choice+1), !blocked,
+				l10n.F("Confirm option %d", choice+1), !blocked,
 			})
 		}
 		if card.Suspended {
-			buttons = append(buttons, streamButton{SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlResume}, "Resume", true})
+			buttons = append(buttons, streamButton{SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlResume}, l10n.T("Resume"), true})
 		}
-		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationOpen), "Go to Session", true})
+		buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationOpen), l10n.T("Go to Session"), true})
 		if !card.IsReviewCheckin() {
-			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationClear), "Dismiss", !blocked})
+			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationClear), l10n.T("Dismiss"), !blocked})
 		}
 		// Only the Decisions inbox defers; Activity keeps the order.
 		if dashboard.PriorityTab() == PriorityTabDecisions {
-			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), "Skip", true})
+			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), l10n.T("Skip"), true})
 		}
 		c.drawButtons(frame, row, entry, buttons)
 	})
@@ -211,20 +220,22 @@ func (c *streamContext) notificationCardText(entry *NotificationEntry, active, i
 		}
 		for _, unsent := range reply.recoverable {
 			shown := strings.ReplaceAll(unsent.text, "\n", "⏎")
-			restore := "Alt+Enter restores; Enter sends restored text"
-			if unsent.text == reply.editor.SingleLinePromptText() {
-				restore = "Enter sends this text"
-			}
-			if unsent.error != nil {
-				messages = append(messages, fmt.Sprintf("Not sent: %s — %s; %s.", shown, *unsent.error, restore))
-			} else {
-				messages = append(messages, fmt.Sprintf("Saved draft: %s; %s.", shown, restore))
+			current := unsent.text == reply.editor.SingleLinePromptText()
+			switch {
+			case unsent.error != nil && current:
+				messages = append(messages, l10n.F("Not sent: %s — %s; Enter sends this text.", shown, *unsent.error))
+			case unsent.error != nil:
+				messages = append(messages, l10n.F("Not sent: %s — %s; Alt+Enter restores; Enter sends restored text.", shown, *unsent.error))
+			case current:
+				messages = append(messages, l10n.F("Saved draft: %s; Enter sends this text.", shown))
+			default:
+				messages = append(messages, l10n.F("Saved draft: %s; Alt+Enter restores; Enter sends restored text.", shown))
 			}
 		}
 		replyError = strings.Join(messages, "\n")
 	}
 	if errorText, ok := pane.errors[entry.sessionID]; ok {
-		text = fmt.Sprintf("Could not clear: %s\n%s", errorText, text)
+		text = l10n.F("Could not clear: %s", errorText) + "\n" + text
 	}
 	if replyError != "" {
 		text = fmt.Sprintf("%s\n%s", replyError, text)
@@ -234,22 +245,22 @@ func (c *streamContext) notificationCardText(entry *NotificationEntry, active, i
 	}
 	switch {
 	case !active:
-		text = fmt.Sprintf("%s\nClick this card, or move to it with Alt+[ and Alt+], to answer the form here; or use Go to Session.", text)
+		text += "\n" + l10n.T("Click this card, or move to it with Alt+[ and Alt+], to answer the form here; or use Go to Session.")
 	case pane.formErrors[sessionID] != "":
-		text = fmt.Sprintf("Could not load form: %s. Use Go to Session to answer it there.\n%s", pane.formErrors[sessionID], text)
+		text = l10n.F("Could not load form: %s. Use Go to Session to answer it there.", pane.formErrors[sessionID]) + "\n" + text
 	case c.activeChat == nil && dashboard.SessionFailed(sessionID):
 		// No attach will run for a failed session, so no attach error will
 		// arrive either; say why instead of loading forever.
-		text = fmt.Sprintf("Could not load form: %s\n%s", dashboard.sessionFailureText(sessionID), text)
+		text = l10n.F("Could not load form: %s", dashboard.sessionFailureText(sessionID)) + "\n" + text
 	case c.activeChat == nil && dashboard.PaneSessionIsSuspended(sessionID):
-		text = fmt.Sprintf("Could not load form: the session is suspended.\n%s", text)
+		text = l10n.T("Could not load form: the session is suspended.") + "\n" + text
 	case formOpen:
 		// The question comes first: it is what a cramped card must keep.
-		text = fmt.Sprintf("%s\nEnlarge this pane to answer here, or use Go to Session.", text)
+		text += "\n" + l10n.T("Enlarge this pane to answer here, or use Go to Session.")
 	case c.activeChat == nil:
-		text = fmt.Sprintf("Loading form…\n%s", text)
+		text = l10n.T("Loading form…") + "\n" + text
 	default:
-		text = fmt.Sprintf("Waiting for the session's form update…\n%s", text)
+		text = l10n.T("Waiting for the session's form update…") + "\n" + text
 	}
 	return text
 }
@@ -269,13 +280,13 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
 		now := uint64(max(c.now.Unix(), 0))
 		recencySeconds := entry.recency / 1_000
-		age := "age unknown"
+		age := l10n.T("age unknown")
 		if recencySeconds != 0 {
 			var elapsed uint64
 			if now > recencySeconds {
 				elapsed = now - recencySeconds
 			}
-			age = fmt.Sprintf("%ds ago", elapsed)
+			age = l10n.Count(elapsed, "%ds ago", "%ds ago", elapsed)
 		}
 		omitTitle := c.predecessorVisiblyTitled(index, chained)
 		prefix := entry.marker() + " "
@@ -337,10 +348,10 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 	// Decision Cards beside it. Inbox triage (clearing, ignoring) is gone.
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
 		buttons := []streamButton{
-			{c.notificationControl(entry, CommandIdNotificationOpen), "Go to Session", true},
+			{c.notificationControl(entry, CommandIdNotificationOpen), l10n.T("Go to Session"), true},
 		}
 		if dashboard.PriorityTab() == PriorityTabDecisions && dashboard.entryIsDecision(entry) {
-			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), "Skip", true})
+			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), l10n.T("Skip"), true})
 		}
 		c.drawButtons(frame, row, entry, buttons)
 	})
@@ -376,7 +387,7 @@ func (c *streamContext) addFormBlock(stream *priorityStream, index int, entry *N
 		message = card.Form.Message
 	}
 	lines := wrappedRows(message, c.width)
-	hint := chat.StyledLine("Scroll the form into view to answer it here, or use Go to Session.", chat.Muted())
+	hint := chat.StyledLine(l10n.T("Scroll the form into view to answer it here, or use Go to Session."), chat.Muted())
 	for offset := range height {
 		switch {
 		case offset == height-1:
@@ -465,18 +476,18 @@ func (c *streamContext) drawNotificationReply(
 	var sendLabel string
 	switch {
 	case pending != nil && !pending.card.equal(&currentCard):
-		sendLabel = " Sending earlier reply… "
+		sendLabel = " " + l10n.T("Sending earlier reply…") + " "
 	case pending != nil:
-		sendLabel = " Sending… "
+		sendLabel = " " + l10n.T("Sending…") + " "
 	case pendingCount > 0:
-		sendLabel = " Send (reply in flight) "
+		sendLabel = " " + l10n.T("Send (reply in flight)") + " "
 	default:
-		sendLabel = " Send "
+		sendLabel = " " + l10n.T("Send") + " "
 	}
 	canSend := pending == nil && strings.TrimSpace(text) != ""
 	sendWidth := min(chat.RawLine(sendLabel).Width(), row.Dx())
 	sendArea := uv.Rect(max(row.Max.X-sendWidth, 0), row.Min.Y, sendWidth, 1)
-	const restoreLabel = " Restore unsent "
+	restoreLabel := " " + l10n.T("Restore unsent") + " "
 	restoreWidth := 0
 	if restoring {
 		restoreWidth = min(chat.RawLine(restoreLabel).Width(), max(sendArea.Min.X-row.Min.X, 0))
@@ -489,14 +500,15 @@ func (c *streamContext) drawNotificationReply(
 			restoreArea,
 		)
 	}
+	label, labelWidth := quickReplyLabel()
 	frame.RenderWidget(
-		chat.NewParagraph(chat.RawText("Quick reply: ")).WithStyle(chat.Muted()),
-		uv.Rect(row.Min.X, row.Min.Y, min(13, row.Dx()), 1),
+		chat.NewParagraph(chat.RawText(label)).WithStyle(chat.Muted()),
+		uv.Rect(row.Min.X, row.Min.Y, min(labelWidth, row.Dx()), 1),
 	)
 	input := uv.Rect(
-		min(row.Min.X+13, restoreArea.Min.X),
+		min(row.Min.X+labelWidth, restoreArea.Min.X),
 		row.Min.Y,
-		max(restoreArea.Min.X-(row.Min.X+14), 0),
+		max(restoreArea.Min.X-(row.Min.X+labelWidth+1), 0),
 		1,
 	)
 	if reply != nil {
@@ -529,11 +541,14 @@ func (c *streamContext) drawMessageNavigation(
 		return row.Dx()
 	}
 	index := dashboard.selectedNotificationItem(entry)
-	position := fmt.Sprintf("%d of %d", index+1, entry.itemCount())
+	position := l10n.F("%d of %d", index+1, entry.itemCount())
+	positionWidth := chat.RawLine(position).Width()
 	right := row.Max.X
-	fullLabels := [2]string{" Next Alt+PgDn ", " Previous Alt+PgUp "}
-	fullWidth := len(fullLabels[0]) + len(fullLabels[1]) + len(position) + 1
-	labels := [2]string{" Next ", " Previous "}
+	next := l10n.Tc("notification message", "Next")
+	previous := l10n.Tc("notification message", "Previous")
+	fullLabels := [2]string{" " + next + " Alt+PgDn ", " " + previous + " Alt+PgUp "}
+	fullWidth := chat.RawLine(fullLabels[0]).Width() + chat.RawLine(fullLabels[1]).Width() + positionWidth + 1
+	labels := [2]string{" " + next + " ", " " + previous + " "}
 	if focused && row.Dx() >= headerWidth+fullWidth {
 		labels = fullLabels
 	}
@@ -544,8 +559,8 @@ func (c *streamContext) drawMessageNavigation(
 	}
 	for index, command := range buttons {
 		label := labels[index]
-		width := len(label)
-		if max(right-row.Min.X, 0) < width+len(position)+1 {
+		width := chat.RawLine(label).Width()
+		if max(right-row.Min.X, 0) < width+positionWidth+1 {
 			continue
 		}
 		right -= width
@@ -558,7 +573,7 @@ func (c *streamContext) drawMessageNavigation(
 		}
 		frame.RenderWidget(chat.NewParagraph(chat.RawText(label)).WithStyle(style), area)
 	}
-	width := min(len(position), right-row.Min.X)
+	width := min(positionWidth, right-row.Min.X)
 	right -= width
 	frame.RenderWidget(chat.NewParagraph(chat.RawText(position)).WithStyle(chat.Muted()), uv.Rect(right, row.Min.Y, width, 1))
 	return max(right-row.Min.X-1, 0)

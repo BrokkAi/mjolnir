@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -20,19 +19,6 @@ import (
 
 // TestMain pins what the fixtures take from the host before any test runs.
 func TestMain(m *testing.M) {
-	// The fixtures compare restored files byte for byte with what they
-	// wrote, so Git must not convert line endings on checkout. Git for
-	// Windows turns that conversion on in its system configuration.
-	count, _ := strconv.Atoi(os.Getenv("GIT_CONFIG_COUNT"))
-	for _, pair := range [][2]string{
-		{"GIT_CONFIG_KEY_" + strconv.Itoa(count), "core.autocrlf"},
-		{"GIT_CONFIG_VALUE_" + strconv.Itoa(count), "false"},
-		{"GIT_CONFIG_COUNT", strconv.Itoa(count + 1)},
-	} {
-		if err := os.Setenv(pair[0], pair[1]); err != nil {
-			panic(err)
-		}
-	}
 	if runtime.GOOS == "windows" {
 		// A Windows account's temporary directory can be spelled with an
 		// 8.3 name (`C:\Users\RUNNER~1\...`), while Git reports the long
@@ -77,6 +63,22 @@ func git(repository string, arguments ...string) []byte {
 // gitLine runs Git in repository and returns its trimmed standard output.
 func gitLine(repository string, arguments ...string) string {
 	return strings.TrimSpace(string(git(repository, arguments...)))
+}
+
+// checkedOut is content as Git checks it out at path in repository, through
+// the line-ending conversion and filters the host's and the repository's
+// configuration choose: Git for Windows, whose core.autocrlf is true, writes
+// an LF file with CRLF. A restore carries the bytes of a file Git reports as
+// changed; one Git reports unchanged it checks out, as a clone does.
+func checkedOut(t testing.TB, repository, path string, content []byte) string {
+	t.Helper()
+	command := exec.Command("git", "hash-object", "-w", "--no-filters", "--stdin")
+	command.Dir = repository
+	output, err := core.RunWithInput(command, content)
+	if err != nil || !output.Status.Success() {
+		t.Fatalf("store %s: %v %s", path, err, output.Stderr)
+	}
+	return string(git(repository, "cat-file", "--filters", "--path="+path, strings.TrimSpace(string(output.Stdout))))
 }
 
 // fixtureTreeWithEdit records a one-file edit as a fixture tree and

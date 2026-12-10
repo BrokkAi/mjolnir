@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -637,7 +638,7 @@ func (d *DashboardState) ServiceNotificationComposers(
 }
 
 func (d *DashboardState) ReportNotificationReplyFailure(sessionID, text, errorText, recovery string) {
-	d.SetFailureNotice(fmt.Sprintf(
+	d.SetFailureNotice(l10n.F(
 		"Quick reply to %s: %s. %s\nUnsent text:\n%s",
 		d.sessionNoticeName(sessionID), errorText, recovery, text,
 	))
@@ -660,7 +661,7 @@ func (d *DashboardState) NotificationReplyUnconfirmed(sessionID, commandID, erro
 	if index < 0 {
 		return false
 	}
-	message := fmt.Sprintf("Could not confirm the reply: %s; checking its status.", errorText)
+	message := l10n.F("Could not confirm the reply: %s; checking its status.", errorText)
 	reply.error = &message
 	text := reply.pending[index].text
 	d.revealNotificationReplyError(sessionID)
@@ -668,7 +669,7 @@ func (d *DashboardState) NotificationReplyUnconfirmed(sessionID, commandID, erro
 		sessionID,
 		text,
 		errorText,
-		"Admission is unconfirmed; checking its status. The text is kept in this notice.",
+		l10n.T("Admission is unconfirmed; checking its status. The text is kept in this notice."),
 	)
 	return true
 }
@@ -1762,13 +1763,13 @@ func (d *DashboardState) notificationItemText(session string, card *wiretypes.No
 		read = nil
 	}
 	if read != nil && read.status == TranscriptHydrationLoading {
-		return "loading…"
+		return l10n.T("loading…")
 	}
 	if read != nil && read.text != nil {
 		return *read.text
 	}
 	if _, ok := source.(NotificationReadSourceItem); ok {
-		return "message not available"
+		return l10n.T("message not available")
 	}
 	return core.NotificationMessagePlaceholder(item.Kind)
 }
@@ -1882,7 +1883,7 @@ func (d *DashboardState) activateNotification(gesture NotificationGesture) Dashb
 		}
 		commandID, err := client.NewCommandID("notification-reply")
 		if err != nil {
-			message := fmt.Sprintf("Could not send reply: %v", err)
+			message := l10n.F("Could not send reply: %v", err)
 			d.quickReplyMut(sessionID).keepUnsent(text, &message)
 			d.revealNotificationReplyError(sessionID)
 			return DashboardActionNone{}

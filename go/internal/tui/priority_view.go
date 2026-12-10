@@ -17,6 +17,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 const (
@@ -401,16 +402,16 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 			clearing++
 		}
 	}
-	clearingLabel := ""
+	name := l10n.F("Priority (%d)", waiting)
 	if clearing > 0 {
-		clearingLabel = " clearing…"
+		name = l10n.F("Priority (%d) clearing…", waiting)
 	}
 	// On the Decisions tab the title steps from decision to decision; stepStart
 	// is where its buttons begin, counted from the title's first cell, or -1.
 	stepStart := -1
-	title := fmt.Sprintf(" Priority (%d)%s ", waiting, clearingLabel)
+	title := " " + name + " "
 	if dashboard.PriorityTab() == PriorityTabDecisions && len(deck) > 0 {
-		lead := fmt.Sprintf(" Priority (%d)%s · ", waiting, clearingLabel)
+		lead := " " + name + " · "
 		if len(deck) > 1 {
 			stepStart = chat.RawLine(lead).Width()
 			title = fmt.Sprintf("%s‹ %d/%d › ", lead, active+1, len(deck))
@@ -441,7 +442,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	if context != nil {
 		if errorText, ok := pane.errors[deck[active].sessionID]; ok && context.activeChat != nil && context.activeChat.HasElicitation() {
 			block = block.WithTitleBottom(chat.StyledLine(
-				fmt.Sprintf(" Could not clear: %s ", errorText),
+				" "+l10n.F("Could not clear: %s", errorText)+" ",
 				chat.Style{}.Foreground(chat.ThemePalette().Error),
 			))
 		}
@@ -600,28 +601,31 @@ func registerPriorityText(frame *chat.Frame, dashboard *DashboardState, stream *
 // renderPriorityEmpty says why the stream is empty, and when only the tab
 // hides cards, how to see them.
 func renderPriorityEmpty(frame *chat.Frame, inner uv.Rectangle, dashboard *DashboardState, waiting int) {
-	lines := []chat.Line{chat.RawLine("Nothing needs you")}
+	lines := []chat.Line{chat.RawLine(l10n.T("Nothing needs you"))}
 	// With no live session the main area used to say how to start one, and
 	// a person who lands here has the same need.
 	if len(dashboard.orderedSessions()) == 0 {
 		create, hasCreate := dashboard.FirstKeyLabel(CommandIdNewSessionWizard)
 		sessions, hasSessions := dashboard.FirstKeyLabel(CommandIdResumeDialog)
-		advice := "Create a session, or find an existing one, from the buttons at the left."
+		advice := l10n.T("Create a session, or find an existing one, from the buttons at the left.")
 		if hasCreate && hasSessions {
-			advice = fmt.Sprintf("Press %s to create a session or %s to find one.", create, sessions)
+			advice = l10n.F("Press %s to create a session or %s to find one.", create, sessions)
 		}
-		lines = append(lines, chat.Line{}, chat.RawLine("No live session in this workspace."), chat.RawLine(advice))
+		lines = append(lines, chat.Line{}, chat.RawLine(l10n.T("No live session in this workspace.")), chat.RawLine(advice))
 	}
 	if dashboard.PriorityTab() == PriorityTabDecisions && waiting > 0 {
-		lines = []chat.Line{chat.RawLine("No decisions or questions are waiting")}
-		hint := "Other updates need you"
-		if waiting == 1 {
-			hint = "One other update needs you"
-		}
+		lines = []chat.Line{chat.RawLine(l10n.T("No decisions or questions are waiting"))}
+		// The count is of the other updates, which the sentence does not
+		// number: it picks the singular or the plural.
+		var hint string
 		if key, ok := dashboard.FirstKeyLabel(CommandIdPriorityFilter); ok {
-			hint += fmt.Sprintf("; choose Activity (%s) to see them.", key)
+			hint = l10n.Count(waiting,
+				"One other update needs you; choose Activity (%s) to see them.",
+				"Other updates need you; choose Activity (%s) to see them.", key)
 		} else {
-			hint += "; choose Activity to see them."
+			hint = l10n.Count(waiting,
+				"One other update needs you; choose Activity to see them.",
+				"Other updates need you; choose Activity to see them.")
 		}
 		lines = append(lines, chat.StyledLine(hint, chat.Muted()))
 	}
@@ -638,7 +642,7 @@ func (d *DashboardState) waitingChipLabel() string {
 	if count == 0 {
 		return ""
 	}
-	return fmt.Sprintf(" %d waiting ", count)
+	return " " + l10n.Count(count, "%d waiting", "%d waiting", count) + " "
 }
 
 // waitingChipReserve is the columns a conversation's title leaves clear for

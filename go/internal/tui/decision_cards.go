@@ -21,12 +21,15 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // decisionReplyKeyPrefix keys a card's quick-reply draft, so unsent text
 // survives switching between cards and republished cards.
 const decisionReplyKeyPrefix = "decision:"
 
+// The suspended hint is also an unavailable command's reason, so these stay
+// untyped: each place that draws one translates it.
 const (
 	decisionSuspendedHint = "Suspended — resume session to answer"
 	decisionSuspendedTag  = "Suspended — resume to answer"
@@ -365,7 +368,7 @@ func (d *DashboardState) activateDecision(gesture NotificationGesture, blank boo
 			return DashboardActionNone{}, true
 		}
 		if card.Suspended {
-			d.SetNotice(decisionSuspendedHint)
+			d.SetNotice(l10n.T(decisionSuspendedHint))
 			return DashboardActionNone{}, true
 		}
 		return d.submitDecision(card, core.DecisionResponseKindNote, "", gesture.text), true
@@ -375,7 +378,7 @@ func (d *DashboardState) activateDecision(gesture NotificationGesture, blank boo
 			return nil, false
 		}
 		if card.Suspended {
-			d.SetNotice(decisionSuspendedHint)
+			d.SetNotice(l10n.T(decisionSuspendedHint))
 			return DashboardActionNone{}, true
 		}
 		if chosen {
@@ -389,7 +392,7 @@ func (d *DashboardState) activateDecision(gesture NotificationGesture, blank boo
 			return DashboardActionNone{}, true
 		}
 		if card.Suspended {
-			d.SetNotice(decisionSuspendedHint)
+			d.SetNotice(l10n.T(decisionSuspendedHint))
 			return DashboardActionNone{}, true
 		}
 		return d.submitDecision(card, core.DecisionResponseKindDismiss, "", ""), true
@@ -420,7 +423,7 @@ func (d *DashboardState) submitDecision(
 	}
 	commandID, err := client.NewCommandID("decision-response")
 	if err != nil {
-		state.errors[card.DecisionID] = fmt.Sprintf("Could not send: %v", err)
+		state.errors[card.DecisionID] = l10n.F("Could not send: %v", err)
 		return DashboardActionNone{}
 	}
 	state.inFlight[card.DecisionID] = decisionInFlight{commandID: commandID, kind: kind, text: note}
@@ -498,9 +501,9 @@ func (d *DashboardState) DecisionResponseFinished(decisionID, commandID string, 
 func decisionFailureText(err error) string {
 	var api *client.HttpApiError
 	if errors.As(err, &api) && api.Status == http.StatusConflict {
-		return "Not sent — " + api.Message
+		return l10n.F("Not sent — %s", api.Message)
 	}
-	return "Not sent: " + err.Error()
+	return l10n.F("Not sent: %s", err.Error())
 }
 
 // decisionRow is one drawn row of a card's body. The control is on the
@@ -756,7 +759,7 @@ func (d *DashboardState) buildDecisionBody(card *core.DecisionCard, width int) [
 	}
 	if card.Recommendation != "" {
 		rows.add([]chat.Span{
-			chat.StyledSpan("Recommendation: ", chat.Muted()),
+			chat.StyledSpan(l10n.T("Recommendation:")+" ", chat.Muted()),
 			chat.RawSpan(card.Recommendation),
 		}, 0, nil)
 	}
@@ -803,7 +806,7 @@ func (d *DashboardState) buildDecisionBody(card *core.DecisionCard, width int) [
 			chat.StyledSpan(option.Label, labelStyle),
 		}
 		if option.Recommended {
-			spans = append(spans, chat.StyledSpan("  recommended", chat.Muted()))
+			spans = append(spans, chat.StyledSpan("  "+l10n.Tc("decision option", "recommended"), chat.Muted()))
 		}
 		rows.add(spans, 5, &SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlOption, Index: index})
 		if option.Consequence != "" {
@@ -812,7 +815,7 @@ func (d *DashboardState) buildDecisionBody(card *core.DecisionCard, width int) [
 	}
 	if len(card.ContextQA) > 0 {
 		rows.blank()
-		rows.text("Context", chat.Muted().Add(chat.ModifierBold), 0)
+		rows.text(l10n.T("Context"), chat.Muted().Add(chat.ModifierBold), 0)
 	}
 	for index, qa := range card.ContextQA {
 		open := state.expanded[card.DecisionID][decisionQAKey(card.ContextQA, index)]
@@ -837,18 +840,18 @@ func (d *DashboardState) buildDecisionBody(card *core.DecisionCard, width int) [
 
 func decisionAge(nowMs, createdMs int64) string {
 	if createdMs <= 0 {
-		return "age unknown"
+		return l10n.T("age unknown")
 	}
 	seconds := max((nowMs-createdMs)/1000, 0)
 	switch {
 	case seconds < 60:
-		return "just now"
+		return l10n.T("just now")
 	case seconds < 3600:
-		return fmt.Sprintf("%dm ago", seconds/60)
+		return l10n.Count(seconds/60, "%dm ago", "%dm ago", seconds/60)
 	case seconds < 86400:
-		return fmt.Sprintf("%dh ago", seconds/3600)
+		return l10n.Count(seconds/3600, "%dh ago", "%dh ago", seconds/3600)
 	default:
-		return fmt.Sprintf("%dd ago", seconds/86400)
+		return l10n.Count(seconds/86400, "%dd ago", "%dd ago", seconds/86400)
 	}
 }
 
@@ -862,35 +865,35 @@ func decisionStatusText(
 	state := &dashboard.notifications.decisions
 	switch {
 	case inFlight && flight.done:
-		return "Sent — waiting for the card to clear.", chat.Muted()
+		return l10n.T("Sent — waiting for the card to clear."), chat.Muted()
 	case inFlight && flight.kind == core.DecisionResponseKindDismiss:
-		return "Dismissing…", chat.Muted()
+		return l10n.T("Dismissing…"), chat.Muted()
 	case inFlight:
-		return "Sending your answer…", chat.Muted()
+		return l10n.T("Sending your answer…"), chat.Muted()
 	case state.errors[card.DecisionID] != "":
 		return state.errors[card.DecisionID], chat.Style{}.Foreground(palette.Error)
 	case card.Suspended:
-		return decisionSuspendedHint, chat.Style{}.Foreground(palette.Warning)
+		return l10n.T(decisionSuspendedHint), chat.Style{}.Foreground(palette.Warning)
 	}
 	if reply := state.replies[decisionReplyKeyPrefix+card.DecisionID]; reply != nil {
 		if _, restorable := reply.restoreCandidate(); restorable {
-			return "Unsent reply kept; Alt+Enter restores it.", chat.Muted()
+			return l10n.T("Unsent reply kept; Alt+Enter restores it."), chat.Muted()
 		}
 	}
 	if active && state.qaArmed {
-		return fmt.Sprintf("Context: press 1–%d to toggle, Esc to cancel.", len(card.ContextQA)), chat.Muted()
+		return l10n.F("Context: press 1–%d to toggle, Esc to cancel.", len(card.ContextQA)), chat.Muted()
 	}
 	if hasChoice {
 		_, index, _ := dashboard.selectedDecisionOption(card)
-		return fmt.Sprintf("Option %d chosen — Enter or Confirm sends it; Alt+%d clears.", index+1, index+1), chat.Muted()
+		return l10n.F("Option %d chosen — Enter or Confirm sends it; Alt+%d clears.", index+1, index+1), chat.Muted()
 	}
 	// The keys act on the active card, so only it advertises them.
 	if !active {
 		return "", chat.Muted()
 	}
-	hint := "Alt+1-9 choose option, Enter confirms"
+	hints := []string{l10n.T("Alt+1-9 choose option, Enter confirms")}
 	if len(card.ContextQA) > 0 {
-		hint += " · Alt+q 1-9 context"
+		hints = append(hints, l10n.T("Alt+q 1-9 context"))
 	}
-	return hint, chat.Muted()
+	return strings.Join(hints, " · "), chat.Muted()
 }
