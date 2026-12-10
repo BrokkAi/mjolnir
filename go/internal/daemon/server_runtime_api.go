@@ -6403,6 +6403,8 @@ func decisionProposalNote(out store.ProposeDecisionOutcome) string {
 			return "This review check-in card was already withdrawn; the review gate remains paused until a replacement card is proposed and answered."
 		}
 		return "This card was already withdrawn; propose a new card if a decision is still needed."
+	case core.DecisionCardStatusOpen:
+		// The card still waits: the note below says where.
 	}
 	if out.Card.IsReviewCheckin() {
 		if out.OperatorAway {

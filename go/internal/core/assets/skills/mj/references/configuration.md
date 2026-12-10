@@ -1192,7 +1192,7 @@ work when Git is older.
 | `memory` | string | no | unset (no template override) | Runtime memory value, for example `"32g"`. Per-session selection can override it. See the size precedence below. |
 | `memory_hard_limit` | boolean | no | false on Docker and Podman, true on Apple containers and Nitro | Require a known budget with sufficient RAM to start a container. Nitro uses a fixed memory pool and requires this setting to stay enabled. |
 | `environment` | table of strings or references | no | empty | Environment placed inside the target container. Values take the same forms as a profile's; see [Secrets](#secrets-secretstoml). Keys cannot be blank or contain `=`. |
-| `workspace_storage` | table | no | `{ kind = "podman-volume" }` | Podman accepts all variants. Docker and Apple Container reject non-default variants. |
+| `workspace_storage` | table | no | `{ kind = "podman-volume" }` | Podman accepts all variants. Docker and Apple container reject non-default variants. |
 
 A session's container size comes from the first of these that applies: a size
 given for that session (a flag or the size picker), the bundle's `cpus` and
@@ -1210,9 +1210,9 @@ target values become container environment variables.
 Pull-policy behavior:
 
 - `auto` starts from an existing image and pulls only when absent. The daemon
-  refreshes eligible moving tags for Podman, Docker, and Apple Container in the background.
+  refreshes eligible moving tags for Podman, Docker, and Apple container in the background.
   Versioned tags, digest references, and local images remain pinned or cached.
-  Apple Container resolves `auto` during provisioning.
+  Apple container resolves `auto` during provisioning.
 - `always` and `newer` request a launch-time refresh; Docker treats `newer` like
   `always` because it has no distinct newer-only mode.
 - `missing` pulls only when no local copy exists.

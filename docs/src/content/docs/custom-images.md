@@ -121,7 +121,7 @@ remain staged under `/var/lib/hel/profiles/<session>`. Uploaded workers and
 profiles are owned by the container's configured user before their permissions
 are restricted. Existing containers keep their recorded image user and HOME
 when resumed; Podman exec inherits both from the container configuration.
-Docker and Apple Container continue to run as the image's configured user; on
+Docker and Apple container continue to run as the image's configured user; on
 those engines, that user needs write access to `/workspace` and `/var/lib/hel`.
 
 Images need `chown` and `stat -c '%u:%g'` (GNU coreutils and BusyBox both
@@ -134,7 +134,7 @@ owners.
 
 Nothing in the container contract requires either, but the reference image bakes
 both in for consistent availability. This avoids depending on runtime package
-installation, which may be unavailable with Docker or Apple Container's
+installation, which may be unavailable with Docker or Apple container's
 configured image user.
 
 Playwright's Chromium needs a set of X11, GTK, and font shared libraries that
