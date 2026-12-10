@@ -120,6 +120,11 @@ func (d *DashboardState) openChildWorkspace(parentID string, kind core.SubagentK
 		return
 	}
 	d.switchChildScope(&ChildWorkspace{ParentID: parentID, Kind: kind})
+	// A virtual workspace has no Priority row to return to, so Priority
+	// gives way to the session the workspace selects.
+	if d.ViewingPriority() {
+		d.ShowSession()
+	}
 	// The pane now lists a different set of rows; the parent list's scroll
 	// position means nothing here.
 	d.sessionsScroll = 0

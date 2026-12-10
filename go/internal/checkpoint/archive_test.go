@@ -2014,7 +2014,7 @@ const (
 func TestReviewRefsRoundTripWithNonCommitTipsAndRestoreConflicts(t *testing.T) {
 	for _, metadataOnly := range []bool{false, true} {
 		for _, tagged := range []bool{false, true} {
-			directory := reviewRefTempDir(t)
+			directory := t.TempDir()
 			origin := filepath.Join(directory, "origin")
 			initializeRepository(t, origin)
 			commitFile(t, origin, "tracked", []byte("base\n"), "base")
@@ -2122,7 +2122,7 @@ func TestReviewRefsRoundTripWithNonCommitTipsAndRestoreConflicts(t *testing.T) {
 }
 
 func TestSessionStartsAndExplicitReviewBasesFollowWorktreeNames(t *testing.T) {
-	directory := reviewRefTempDir(t)
+	directory := t.TempDir()
 	origin := filepath.Join(directory, "origin")
 	initializeRepository(t, origin)
 	commitFile(t, origin, "tracked", []byte("base\n"), "base")
@@ -2234,7 +2234,7 @@ func TestAMetadataOnlyCaptureWithoutReviewRefsNeverRestoresContents(t *testing.T
 // Hard-won: 0c78ec89f: capture and restore migrated, copied or wrote review baseline pins in the user's repository.
 func TestCaptureAndRestoreLeaveARepositorysOldReviewPinsAlone(t *testing.T) {
 	for _, metadataOnly := range []bool{false, true} {
-		directory := reviewRefTempDir(t)
+		directory := t.TempDir()
 		origin := filepath.Join(directory, "origin")
 		initializeRepository(t, origin)
 		commitFile(t, origin, "tracked", []byte("base\n"), "base")
@@ -2323,7 +2323,7 @@ func TestCaptureAndRestoreLeaveARepositorysOldReviewPinsAlone(t *testing.T) {
 
 // Hard-won: 0c78ec89f: an old checkpoint that carried a review baseline pin must still restore without writing it.
 func TestAnOldCheckpointCarryingAReviewBaselinePinRestoresWithoutIt(t *testing.T) {
-	directory := reviewRefTempDir(t)
+	directory := t.TempDir()
 	origin := filepath.Join(directory, "origin")
 	initializeRepository(t, origin)
 	commitFile(t, origin, "tracked", []byte("base\n"), "base")
@@ -2591,13 +2591,11 @@ func TestNestedWorktreeCheckpointNamesTheDirectoryAndExplicitScratchExclusion(t 
 	message := err.Error()
 	for _, text := range []string{
 		"nested Git repository directory",
-		filepath.ToSlash(filepath.Join(source, nested)),
+		filepath.Join(source, filepath.FromSlash(nested)),
 		".git/info/exclude",
 		"preserve its work separately",
 	} {
-		// Compared with one separator: on Windows the message names the
-		// directory as Git's top level (`C:/...`) with the path pushed onto it.
-		if !strings.Contains(filepath.ToSlash(message), text) {
+		if !strings.Contains(message, text) {
 			t.Fatalf("%q missing from %s", text, message)
 		}
 	}

@@ -118,11 +118,41 @@ func (SystemGit) RunToFile(repository string, command *GitCommand, output *os.Fi
 	return GitOutput{Status: result.Status.ExitCode(), Stdout: result.Stdout, Stderr: result.Stderr}, nil
 }
 
+// hostGitArguments is arguments with the configuration every Git started on
+// this host needs. Git for Windows refuses a path longer than Windows'
+// MAX_PATH of 260 characters unless core.longpaths is set, which its
+// installer leaves unset, and a checkout under a user's profile reaches it:
+// a session-start ref is 156 characters below .git, and `git stash apply`
+// first tries a revision range of two object names as a file name. Git
+// passes -c settings on to the Git commands it starts itself.
+func hostGitArguments(arguments []string) []string {
+	if runtime.GOOS != "windows" {
+		return arguments
+	}
+	return append([]string{"-c", "core.longpaths=true"}, arguments...)
+}
+
+// hostGitEnvironment is the process environment with what every Git started
+// on this host needs. Git for Windows runs its shell scripts, such as
+// `git submodule`, and hooks through MSYS sh, and quotes an argument for it
+// only around whitespace and \ " { ' ? * ~ (compat/mingw.c,
+// quote_arg_msys2). The MSYS2 runtime expands an unquoted argument started
+// by a native program as a glob, so `[` in a path made a pattern:
+// `git submodule update -- 'sub[0]'` initialized the module at sub0. Its
+// noglob option turns the expansion off.
+func hostGitEnvironment() []string {
+	environment := os.Environ()
+	if runtime.GOOS != "windows" {
+		return environment
+	}
+	return append(environment, "MSYS="+strings.TrimSpace(os.Getenv("MSYS")+" noglob"))
+}
+
 func prepareGitCommand(repository string, command *GitCommand) *exec.Cmd {
-	process := exec.Command("git", command.Arguments...)
+	process := exec.Command("git", hostGitArguments(command.Arguments)...)
 	process.Dir = repository
 	// Later entries win in os/exec, as later `Command::env` calls do in Rust.
-	process.Env = os.Environ()
+	process.Env = hostGitEnvironment()
 	for _, pair := range NonInteractiveGitEnv {
 		process.Env = append(process.Env, pair[0]+"="+pair[1])
 	}
@@ -3679,7 +3709,9 @@ func isNestedRepository(source string, metadata fs.FileInfo) (bool, error) {
 }
 
 func appendWorktreeEntry(builder *tar.Writer, repository string, relative string, metadata fs.FileInfo, kind worktreeTar) error {
-	source := gitJoin(repository, relative)
+	// Git spells the top level and the relative path with /; in the host's
+	// own separator the path the messages name has one kind on Windows.
+	source := filepath.FromSlash(gitJoin(repository, relative))
 	mode := metadata.Mode()
 	switch {
 	case mode&fs.ModeSymlink != 0:

@@ -367,11 +367,6 @@
         "internal/tui/decision_cards.go"
       ]
     },
-    "Answer this request in the session.": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
     "Any running turn will be interrupted.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -517,17 +512,6 @@
     "Cleanup failures warn about remaining resources; the session is still removed.": {
       "in": [
         "internal/tui/dialogs_render.go"
-      ]
-    },
-    "Clear & Next": {
-      "in": [
-        "internal/tui/actions.go",
-        "internal/tui/priority_cards.go"
-      ]
-    },
-    "Clear & Next in the Priority view.": {
-      "in": [
-        "internal/tui/actions.go"
       ]
     },
     "Clear the unread marker on every session in this workspace at once; questions, failures, and unreachable sessions stay flagged.": {
@@ -815,11 +799,17 @@
     },
     "Dismiss": {
       "in": [
+        "internal/tui/actions.go",
         "internal/tui/dialogs_render.go",
         "internal/tui/priority_cards.go"
       ]
     },
     "Dismiss notification": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Dismiss this Decision Card without selecting an option.": {
       "in": [
         "internal/tui/actions.go"
       ]
@@ -992,8 +982,7 @@
     },
     "Ignore Session": {
       "in": [
-        "internal/tui/actions.go",
-        "internal/tui/priority_cards.go"
+        "internal/tui/actions.go"
       ]
     },
     "Ignore and Suspend omits untracked nested Git repositories from the recovery copy.": {
@@ -1262,7 +1251,7 @@
         "internal/tui/actions.go"
       ]
     },
-    "No decisions are waiting": {
+    "No decisions or questions are waiting": {
       "in": [
         "internal/tui/priority_view.go"
       ]
@@ -1850,6 +1839,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Retired: was to ignore all notifications from a session.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
     "Retry": {
       "in": [
         "internal/tui/dialogs.go",
@@ -2137,11 +2131,6 @@
       "in": [
         "internal/tui/actions.go",
         "internal/tui/priority_cards.go"
-      ]
-    },
-    "Skip this card and ignore all notifications from its session.": {
-      "in": [
-        "internal/tui/actions.go"
       ]
     },
     "Some queued work may already have been accepted; only retry on this exact destination.": {
@@ -2729,11 +2718,6 @@
     "message not available": {
       "in": [
         "internal/tui/notifications_pane.go"
-      ]
-    },
-    "next": {
-      "in": [
-        "internal/tui/actions.go"
       ]
     },
     "next (%s%d)": {
