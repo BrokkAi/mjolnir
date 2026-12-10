@@ -223,8 +223,8 @@
       "other": "%d questions en attente"
     },
     "%d queued": {
-      "one": "%d en attente",
-      "other": "%d en attente"
+      "one": "%d en file d'attente",
+      "other": "%d en file d'attente"
     },
     "%d queued command": {
       "one": "%d commande en file d'attente",
@@ -312,7 +312,7 @@
       "one": "%d au travail",
       "other": "%d au travail"
     },
-    "%d%% share": "%d %% du total",
+    "%d%% share": "%d %% de part",
     "%dd": "%d j",
     "%dd ago": {
       "one": "il y a %d j",
@@ -702,7 +702,7 @@
     },
     "Earlier messages": "Messages précédents",
     "Effort": "Effort",
-    "Elicitation": "Question",
+    "Elicitation": "Élicitation",
     "Email": "E-mail",
     "Enable plan mode": "Activer le mode plan",
     "Enable the oracle tool": "Activer l'outil oracle",
@@ -761,7 +761,7 @@
     "From %s / %s to %s / %s.": "De %s / %s vers %s / %s.",
     "Full detail": "Détail complet",
     "Full output is unavailable": "La sortie complète est indisponible",
-    "Git has no complete commit author on this host, so sessions may be unable to commit. Set one below.": "Git n'a pas d'auteur de commit complet sur cet hôte : les sessions risquent de ne pas pouvoir faire de commit. Définissez-en un ci-dessous.",
+    "Git has no complete commit author on this host, so sessions may be unable to commit. Set one below.": "Git n'a pas d'auteur de commit complet sur cet hôte : les sessions risquent de ne pas pouvoir commiter. Définissez-en un ci-dessous.",
     "Git identity": "Identité Git",
     "Git identity saved.": "Identité Git enregistrée.",
     "Git start point": "Point de départ Git",
@@ -1018,7 +1018,7 @@
     "Open settings": "Ouvrir les paramètres",
     "Open targets": "Ouvrir Cibles",
     "Open usage": "Ouvrir Utilisation",
-    "Operator away is on. New questions are skipped once so the agent can keep moving; they still wait here for you.": "L'absence de l'opérateur est activée. Les nouvelles questions sont ignorées une fois pour que l'agent puisse avancer ; elles vous attendent toujours ici.",
+    "Operator away is on. New questions are skipped once so the agent can keep moving; they still wait here for you.": "Le mode Opérateur absent est activé. Les nouvelles questions sont ignorées une fois pour que l'agent puisse avancer ; elles vous attendent toujours ici.",
     "Options": "Options",
     "Or open the address on any device and type the code.": "Ou ouvrez l'adresse sur n'importe quel appareil et saisissez le code.",
     "Oracle": "Oracle",
@@ -1223,7 +1223,7 @@
     "Session suspension requested.": "Suspension de la session demandée.",
     "Session title": "Titre de la session",
     "Sessions": "Sessions",
-    "Sessions commit as this host's global Git author.": "Les sessions font leurs commits avec l'auteur Git global de cet hôte.",
+    "Sessions commit as this host's global Git author.": "Les sessions commitent avec l'auteur Git global de cet hôte.",
     "Sessions run on this computer or on any machine you can SSH to, directly or in its Podman or Docker. Adding a machine lists what it can run here; Detect runtimes adds one installed since.": "Les sessions s'exécutent sur cet ordinateur ou sur toute machine accessible en SSH, directement ou dans son Podman ou son Docker. Ajouter une machine liste ici ce qu'elle peut exécuter ; Détecter les environnements d'exécution ajoute ceux installés depuis.",
     "Sessions run on this computer. They can also run on any computer you can SSH to, or you can use Mjolnir that is already running on another computer.": "Les sessions s'exécutent sur cet ordinateur. Elles peuvent aussi s'exécuter sur tout ordinateur auquel vous pouvez vous connecter en SSH, ou vous pouvez utiliser Mjolnir déjà en cours d'exécution sur un autre ordinateur.",
     "Settings": "Paramètres",
@@ -1331,7 +1331,7 @@
     "Sync index": "Synchroniser l'index",
     "Sync started.": "Synchronisation démarrée.",
     "System": "Système",
-    "Tank / Share": "Solde / part",
+    "Tank / Share": "Réservoir / part",
     "Target": "Cible",
     "Target image %s": "Image cible %s",
     "Target the session runs on": "Cible sur laquelle la session s'exécute",
@@ -1538,7 +1538,7 @@
     "connected": "connecté",
     "deleted": "supprimé",
     "destination default": "valeur par défaut de la destination",
-    "detached": "détachée",
+    "detached": "HEAD détachée",
     "dry in %dd %dh": "à sec dans %dj %dh",
     "dry in %dh %dm": "à sec dans %dh %dmin",
     "dry now": "à sec maintenant",

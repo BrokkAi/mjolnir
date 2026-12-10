@@ -1,15 +1,14 @@
 import type { CostUsdTicks, ModelUsageEstimate, SessionUsageReport, ViewerProfile } from '../../api/types';
 import { activeLocale, t, tc, tf } from '../../l10n';
 
-/** An amount in US dollars as the active language writes one: `$3.00`, `3,00 $US`. */
+/** An amount in US dollars: the dollar sign first, then the active language's decimal mark (`$3.00`, `$3,00`). */
 export function usd(dollars: number, digits = 2): string {
-  return dollars.toLocaleString(activeLocale(), {
-    style: 'currency',
-    currency: 'USD',
+  const amount = dollars.toLocaleString(activeLocale(), {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
     useGrouping: false,
   });
+  return `$${amount}`;
 }
 
 export const ticks = (cost: CostUsdTicks) => 'Ok' in cost ? cost.Ok : 0;
