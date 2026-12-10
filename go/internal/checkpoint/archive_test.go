@@ -2014,7 +2014,7 @@ const (
 func TestReviewRefsRoundTripWithNonCommitTipsAndRestoreConflicts(t *testing.T) {
 	for _, metadataOnly := range []bool{false, true} {
 		for _, tagged := range []bool{false, true} {
-			directory := reviewRefTempDir(t)
+			directory := t.TempDir()
 			origin := filepath.Join(directory, "origin")
 			initializeRepository(t, origin)
 			commitFile(t, origin, "tracked", []byte("base\n"), "base")
@@ -2122,7 +2122,7 @@ func TestReviewRefsRoundTripWithNonCommitTipsAndRestoreConflicts(t *testing.T) {
 }
 
 func TestSessionStartsAndExplicitReviewBasesFollowWorktreeNames(t *testing.T) {
-	directory := reviewRefTempDir(t)
+	directory := t.TempDir()
 	origin := filepath.Join(directory, "origin")
 	initializeRepository(t, origin)
 	commitFile(t, origin, "tracked", []byte("base\n"), "base")
@@ -2234,7 +2234,7 @@ func TestAMetadataOnlyCaptureWithoutReviewRefsNeverRestoresContents(t *testing.T
 // Hard-won: 0c78ec89f: capture and restore migrated, copied or wrote review baseline pins in the user's repository.
 func TestCaptureAndRestoreLeaveARepositorysOldReviewPinsAlone(t *testing.T) {
 	for _, metadataOnly := range []bool{false, true} {
-		directory := reviewRefTempDir(t)
+		directory := t.TempDir()
 		origin := filepath.Join(directory, "origin")
 		initializeRepository(t, origin)
 		commitFile(t, origin, "tracked", []byte("base\n"), "base")
@@ -2323,7 +2323,7 @@ func TestCaptureAndRestoreLeaveARepositorysOldReviewPinsAlone(t *testing.T) {
 
 // Hard-won: 0c78ec89f: an old checkpoint that carried a review baseline pin must still restore without writing it.
 func TestAnOldCheckpointCarryingAReviewBaselinePinRestoresWithoutIt(t *testing.T) {
-	directory := reviewRefTempDir(t)
+	directory := t.TempDir()
 	origin := filepath.Join(directory, "origin")
 	initializeRepository(t, origin)
 	commitFile(t, origin, "tracked", []byte("base\n"), "base")

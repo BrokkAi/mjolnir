@@ -118,8 +118,22 @@ func (SystemGit) RunToFile(repository string, command *GitCommand, output *os.Fi
 	return GitOutput{Status: result.Status.ExitCode(), Stdout: result.Stdout, Stderr: result.Stderr}, nil
 }
 
+// hostGitArguments is arguments with the configuration every Git started on
+// this host needs. Git for Windows refuses a path longer than Windows'
+// MAX_PATH of 260 characters unless core.longpaths is set, which its
+// installer leaves unset, and a checkout under a user's profile reaches it:
+// a session-start ref is 156 characters below .git, and `git stash apply`
+// first tries a revision range of two object names as a file name. Git
+// passes -c settings on to the Git commands it starts itself.
+func hostGitArguments(arguments []string) []string {
+	if runtime.GOOS != "windows" {
+		return arguments
+	}
+	return append([]string{"-c", "core.longpaths=true"}, arguments...)
+}
+
 func prepareGitCommand(repository string, command *GitCommand) *exec.Cmd {
-	process := exec.Command("git", command.Arguments...)
+	process := exec.Command("git", hostGitArguments(command.Arguments)...)
 	process.Dir = repository
 	// Later entries win in os/exec, as later `Command::env` calls do in Rust.
 	process.Env = os.Environ()
