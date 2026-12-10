@@ -472,11 +472,12 @@ func shortFailureReason(reason string) string {
 
 // SeedFromSession is the review's task and user messages from the session
 // transcript: the latest user prompt is the task, and every user message since
-// the last context boundary is intent. Nothing the primary agent wrote is
-// included. The declined findings for the captured repositories are added when
-// the review starts.
+// the last context boundary is intent. Delivered decision responses quote the
+// agent-written card for reference; only the selection and note are user-authored.
+// Declined findings for captured repositories are added when the review starts.
 func SeedFromSession(session *core.MaterializedSession) core.TurnReviewSeed {
 	task := ""
+	latestDecision := ""
 	userMessages := []core.UserMessage{}
 	var contextStart uint64
 	for _, item := range session.Transcript {
@@ -487,6 +488,14 @@ func SeedFromSession(session *core.MaterializedSession) core.TurnReviewSeed {
 	for _, item := range session.Transcript {
 		if contextStart != 0 && item.Position <= contextStart {
 			continue
+		}
+		if msg, ok := item.Body.(core.TranscriptBodyMessage); ok && msg.Event != nil && msg.Event.IsDecisionResponse() {
+			if raw, ok := msg.Event.MessageText(); ok {
+				if text := strings.TrimSpace(raw); text != "" {
+					userMessages = append(userMessages, core.UserMessagePrompt(text))
+					latestDecision = text
+				}
+			}
 		}
 		user, isUser := item.Body.(core.TranscriptBodyUser)
 		if !isUser {
@@ -505,6 +514,9 @@ func SeedFromSession(session *core.MaterializedSession) core.TurnReviewSeed {
 		// current steering prompt from an earlier requirement. `task`
 		// separately identifies the latest outer prompt.
 		userMessages = append(userMessages, core.UserMessagePrompt(text))
+	}
+	if task == "" {
+		task = latestDecision
 	}
 	return core.TurnReviewSeed{
 		Task:         task,

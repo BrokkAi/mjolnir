@@ -1290,7 +1290,7 @@ func SpecificHelp(path []string) (string, bool) {
 	case last == "subtle":
 		return "Optional. Work needing judgment. Use a smarter model or higher effort than Straightforward.", true
 	case last == "oracle":
-		return "For read-only tricky questions that the primary agent isn't sure about.", true
+		return "Optional. Read-only advisor for hard questions, and consulted for a second opinion when before-push review pauses at a check-in.", true
 	case last == "build_cache":
 		return "Share build caches on Linux: mbx for Rust/C/C++, native caches for Go, Gradle, Turbo, Nx and Bazel.", true
 	case last == "tools_directory":
@@ -1368,3 +1368,7 @@ func PathKindOf(path []string) (PathKind, bool) {
 	}
 	return 0, false
 }
+
+// ReviewWithoutOracleWarning explains that default before-push review will
+// skip the advisory oracle check-in until a [[subagents.oracle]] model is set.
+const ReviewWithoutOracleWarning = "Before-push review is enabled by default without a [[subagents.oracle]] model, so review check-in pauses will skip the oracle second opinion (individual sessions can override either setting)."
