@@ -74,7 +74,7 @@ diminua o valor de `version` manualmente.
 
 ## Um clone bare não contém minhas alterações locais
 
-Quando **Criar cópia de trabalho isolada** está marcada para uma nova sessão
+Quando **Criar uma cópia de trabalho isolada** está marcada para uma nova sessão
 bare, o Mjolnir cria um clone independente. As alterações da origem não entram
 nesse clone. Se você esperava ver arquivos sem commit do diretório
 selecionado, inspecione-os lá, na cópia de trabalho selecionada no destino
@@ -87,7 +87,7 @@ git -C <project-directory> status --short --untracked-files=all
 Para um clone baseado em rede, faça commit e push do trabalho e selecione a
 branch que o contém; o padrão é a branch padrão do remoto. Para trabalhar
 diretamente no diretório selecionado, com as alterações atuais dele, desmarque
-**Criar cópia de trabalho isolada** na revisão final. Consulte
+**Criar uma cópia de trabalho isolada** na revisão final. Consulte
 [Destinos](/pt-br/targets/#ambientes-de-execução-bare) e [Espaços de trabalho e
 bundles](/pt-br/workspaces-bundles/).
 
@@ -254,7 +254,7 @@ Depois, siga o resultado específico do destino:
   e se `host.idMappings.uidmap` cobre os IDs 0 e 1 do contêiner; depois, siga
   [Podman para o Mjolnir](/pt-br/podman/). Para sessões em contêiner no macOS,
   use o Docker ou o Apple container.
-- **Docker:** a CLI precisa alcançar um daemon Linux. Os anexos copy-on-write
+- **Docker:** a CLI precisa alcançar um daemon Linux. Os anexos de cópia na gravação
   precisam de suporte funcional a OverlayFS no host do sistema de arquivos do
   daemon. Execute `docker info` e siga [Docker para o Mjolnir](/pt-br/docker/).
 - **Apple container:** o controlador precisa ser um Apple silicon com macOS 26
@@ -284,13 +284,13 @@ de contêiner personalizadas](/pt-br/custom-images/).
 ### Um diretório anexado ficou somente leitura
 
 Isso é esperado quando o Mjolnir detecta um sistema de arquivos que não pode
-hospedar com segurança a sobreposição copy-on-write dele, incluindo NFS, SMB,
+hospedar com segurança a sobreposição de cópia na gravação dele, incluindo NFS, SMB,
 FUSE, sistemas de arquivos da família FAT e um OverlayFS já em camadas. O aviso
 de inicialização indica o sistema de arquivos detectado.
 
 Mova a origem para um sistema de arquivos Linux local compatível se precisar de
 escrita, ou mantenha-a somente leitura e grave os resultados no espaço de
-trabalho da sessão. Um anexo copy-on-write gravável nunca grava de volta na
+trabalho da sessão. Um anexo de cópia na gravação gravável nunca grava de volta na
 origem original. Consulte [Destinos de contêiner](/pt-br/containers/).
 
 ## O visualizador web está indisponível
