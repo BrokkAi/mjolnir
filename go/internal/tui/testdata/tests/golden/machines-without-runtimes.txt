@@ -304,7 +304,7 @@ Enter open · / searc                                                           
 │                     │                                                                                              │                     │
 │                     │ dev@builder.example.test answered. Added its runtimes: builder, builder-docker.              │                     │
 │                     │ Save to use them.                                                                            │                     │
-│                     │ Not usable there: Podman. Detect runtimes on the Runtimes page says why.                     │                     │
+│                     │ Not available there: Podman. Detect runtimes on the Runtimes page says why.                  │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ───────────────────╮
