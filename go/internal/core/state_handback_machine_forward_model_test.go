@@ -280,6 +280,7 @@ func (m forwardModel) Key(s fwdState) string { return modelKey(s) }
 func (m forwardModel) ValueKey(s fwdState) any { return s }
 
 func TestStoppedChildDoesNotReceiveForwardedQuestions(t *testing.T) {
+	t.Parallel()
 	model := forwardModel{ignoreState: false, ignorePrune: false}
 	modelAssertAcyclic(t, model)
 	checker := modelCheck(model, 0)
@@ -289,6 +290,7 @@ func TestStoppedChildDoesNotReceiveForwardedQuestions(t *testing.T) {
 }
 
 func TestStoppedChildReceivesForwardedQuestionMutant(t *testing.T) {
+	t.Parallel()
 	checker := modelCheck(forwardModel{ignoreState: true, ignorePrune: false}, 0)
 	hbAssertFaultWitnesses(t, checker)
 	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
@@ -296,6 +298,7 @@ func TestStoppedChildReceivesForwardedQuestionMutant(t *testing.T) {
 }
 
 func TestStaleQuestionIsNotPrunedMutant(t *testing.T) {
+	t.Parallel()
 	checker := modelCheck(forwardModel{ignoreState: false, ignorePrune: true}, 0)
 	hbAssertFaultWitnesses(t, checker)
 	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
