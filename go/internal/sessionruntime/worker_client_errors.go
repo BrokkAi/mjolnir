@@ -86,21 +86,11 @@ func (e *RelayEventVerificationError) Error() string {
 func (e *RelayEventVerificationError) Unwrap() error { return e.Err }
 
 // RelayEventVerificationFailure extracts the verification error from err's
-// chain. An UnreadableHistoryAwaitingIdle classifies the same way: the
-// worker's history holds events this daemon cannot verify, and the worker
-// is only waiting for quiescence before it can be stepped past them.
+// chain.
 func RelayEventVerificationFailure(err error) (*RelayEventVerificationError, bool) {
 	var failure *RelayEventVerificationError
 	if errors.As(err, &failure) {
 		return failure, true
-	}
-	var awaiting *UnreadableHistoryAwaitingIdle
-	if errors.As(err, &awaiting) {
-		return &RelayEventVerificationError{Err: err}, true
-	}
-	var awaitingValue UnreadableHistoryAwaitingIdle
-	if errors.As(err, &awaitingValue) {
-		return &RelayEventVerificationError{Err: err}, true
 	}
 	return nil, false
 }
@@ -108,7 +98,7 @@ func RelayEventVerificationFailure(err error) (*RelayEventVerificationError, boo
 // withVerificationObservation records the hello build and Status state a
 // connect already obtained on err's verification failure, so the actor
 // publishes them rather than re-deriving them. An error with no underlying
-// verification failure (not even an awaiting-idle refusal) passes through.
+// verification failure passes through.
 func withVerificationObservation(err error, workerBuild *string, operational *core.RelayOperationalState) error {
 	failure, ok := RelayEventVerificationFailure(err)
 	if !ok {
@@ -126,22 +116,6 @@ func withVerificationObservation(err error, workerBuild *string, operational *co
 	}
 	return failure
 }
-
-// UnreadableHistoryAwaitingIdle is Milestone 1's refusal: the worker's
-// journal holds events no current daemon can verify, it named a cursor past
-// them, and cutting past them needs a quiescent worker it does not yet have.
-// It classifies as a verification failure (see
-// RelayEventVerificationFailure) until the cut lands.
-type UnreadableHistoryAwaitingIdle struct{ Err error }
-
-func (e UnreadableHistoryAwaitingIdle) Error() string {
-	if e.Err != nil {
-		return e.Err.Error()
-	}
-	return "worker history is unreadable and awaits an idle worker"
-}
-
-func (e UnreadableHistoryAwaitingIdle) Unwrap() error { return e.Err }
 
 // LiveBaselineUnsupported is a capability refusal, contextualized differently
 // for tracked and orphan workers.

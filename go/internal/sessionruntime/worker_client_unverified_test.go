@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -143,37 +142,6 @@ func TestDecodeAttachmentWrapsVerificationFailures(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "frontier does not match") {
 		t.Fatalf("message text changed: %v", err)
-	}
-}
-
-func TestVerificationDetectorClassifiesAwaitingIdle(t *testing.T) {
-	cause := errors.New("worker is not quiescent")
-	for name, err := range map[string]error{
-		"value":   fmt.Errorf("step past unreadable history: %w", UnreadableHistoryAwaitingIdle{Err: cause}),
-		"pointer": errors.Join(errors.New("step past unreadable history"), &UnreadableHistoryAwaitingIdle{Err: cause}),
-	} {
-		if _, ok := RelayEventVerificationFailure(err); !ok {
-			t.Fatalf("%s: awaiting-idle must classify as verification", name)
-		}
-		build := "old-build"
-		state := core.RelayOperationalState{SessionID: "session-1"}
-		wrapped := withVerificationObservation(err, &build, &state)
-		failure, ok := RelayEventVerificationFailure(wrapped)
-		if !ok || failure.WorkerBuild == nil || *failure.WorkerBuild != build || failure.Operational == nil {
-			t.Fatalf("%s: observation not carried: %+v", name, failure)
-		}
-		var awaiting UnreadableHistoryAwaitingIdle
-		var awaitingPtr *UnreadableHistoryAwaitingIdle
-		if !errors.As(wrapped, &awaiting) && !errors.As(wrapped, &awaitingPtr) {
-			t.Fatalf("%s: awaiting-idle type lost under the verification wrap", name)
-		}
-	}
-	plain := errors.New("connection refused")
-	if _, ok := RelayEventVerificationFailure(plain); ok {
-		t.Fatal("a plain transport error must not classify as verification")
-	}
-	if got := withVerificationObservation(plain, nil, nil); got != plain {
-		t.Fatalf("non-verification errors pass through untouched: %v", got)
 	}
 }
 

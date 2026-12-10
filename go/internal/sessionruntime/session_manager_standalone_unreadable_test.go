@@ -1,124 +1,28 @@
 //go:build unix
 
-// Milestone 1 of .agents/plans/replace-unverifiable-workers.md (part C):
-// a daemon attached to a Go worker whose newest journal event fails the
-// worker's own digest check (the synthetic Rust-float fixture below stands
-// in for the owner's event 5236) steps past the damage from a live
-// baseline cut instead of repairing from below it forever.
+// Part C of .agents/plans/replace-unverifiable-workers.md (narrow skip):
+// a daemon synced to the event before the damage, attached to a real Go
+// DurableRelay whose next event fails the worker's own digest check (the
+// synthetic Rust-float fixture below stands in for the owner's event
+// 5236), tombstones exactly that event through the normal projection
+// path and then applies the following events normally.
 
 package sessionruntime
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"path/filepath"
-	"strings"
 	"testing"
-
-	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
-
-// unreadableHistoryPeer serves a real DurableRelay over a duplex client,
-// answering live-baseline downloads itself: the in-process Handle path
-// refuses those ("requires its owning connection"), while the real worker
-// runtime holds BeginLiveBaseline until the worker is quiescent, streaming
-// Waiting payloads naming its blockers. The peer mirrors that runtime:
-// when LiveSessionBaseline refuses, it answers Begin with one Waiting
-// payload naming a blocker and then serves the client's next request —
-// the cut cancels its attempt on that first Waiting, exactly as it
-// abandons a real worker's held wait.
-func unreadableHistoryPeer(t *testing.T, relay *lockedRelay) (*RelayClient, <-chan struct{}) {
-	t.Helper()
-	controller, peerConn := bufferedDuplex(t)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		reader := bufio.NewReader(peerConn)
-		var download *core.FrozenSnapshotDownload
-		for {
-			line, err := reader.ReadBytes('\n')
-			if err != nil {
-				return
-			}
-			var request core.RelayRequestEnvelope
-			if err := json.Unmarshal(line, &request); err != nil {
-				t.Errorf("decode relay request: %v", err)
-				return
-			}
-			relay.mu.Lock()
-			var response core.RelayResponseEnvelope
-			ok := func(payload core.RelayResponsePayload) {
-				response = core.RelayResponseEnvelope{
-					RequestID:       request.RequestID,
-					ProtocolVersion: request.ProtocolVersion,
-					Body:            core.RelayResponseBodyOk{Payload: payload},
-				}
-			}
-			switch req := request.Request.(type) {
-			case core.RelayRequestBeginLiveBaseline:
-				_ = req
-				cut, err := relay.relay.LiveSessionBaseline()
-				if err != nil {
-					// Busy, as a real worker's held wait reports it: one
-					// Waiting payload naming a blocker, then this peer
-					// serves whatever request comes next on the wire.
-					ok(core.RelayResponsePayloadLiveBaselineWaiting{Blockers: []string{"the worker's current turn to finish"}})
-					break
-				}
-				payload, err := core.LiveBaselineReply(request.Request, &cut, &download, request.RequestID, request.ProtocolVersion)
-				if err != nil {
-					response = core.RelayResponseEnvelope{
-						RequestID:       request.RequestID,
-						ProtocolVersion: request.ProtocolVersion,
-						Body:            core.RelayResponseBodyError{Error: core.NewRelayProtocolError(core.RelayErrorCodeInvalidRequest, err.Error(), false, nil)},
-					}
-					break
-				}
-				ok(payload)
-			case core.RelayRequestReadLiveBaselinePage, core.RelayRequestAbortLiveBaseline:
-				payload, err := core.LiveBaselineReply(request.Request, nil, &download, request.RequestID, request.ProtocolVersion)
-				if err != nil {
-					response = core.RelayResponseEnvelope{
-						RequestID:       request.RequestID,
-						ProtocolVersion: request.ProtocolVersion,
-						Body:            core.RelayResponseBodyError{Error: core.NewRelayProtocolError(core.RelayErrorCodeInvalidRequest, err.Error(), false, nil)},
-					}
-					break
-				}
-				ok(payload)
-			case core.RelayRequestSetOperatorAway:
-				ok(core.RelayResponsePayloadStatus{State: relay.relay.OperationalState()})
-			default:
-				response = relay.relay.Handle(request)
-			}
-			relay.mu.Unlock()
-			if err := core.WriteRelayFrame(peerConn, response); err != nil {
-				return
-			}
-		}
-	}()
-	return duplexRelayClient(controller, core.LeasedRelaySession), done
-}
-
-func recordRelayObservation(t *testing.T, relay *lockedRelay, observation core.RelayObservation) uint64 {
-	t.Helper()
-	relay.mu.Lock()
-	defer relay.mu.Unlock()
-	ordinal, err := relay.relay.RecordObservation(observation)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ordinal
-}
 
 // rustFloatDecimal is how Go encodes the fixture's quota probability;
 // rustFloatExponent is how Rust encoded it in the incident journal. The
@@ -232,7 +136,8 @@ func rewriteRelayEventAsRustFloat(t *testing.T, root string, ordinal uint64) str
 // rewriteLockedRelayEvent shuts the shared relay down, rewrites the event
 // as the Rust-float fixture, reopens the same root, swaps it into the
 // locked relay the peer serves, and proves an attach from the previous
-// cursor now refuses with the unreadable_history flag.
+// cursor now refuses with the unreadable_history flag naming the damaged
+// event itself. Returns the damaged event's stored digest.
 func rewriteLockedRelayEvent(t *testing.T, relay *lockedRelay, root string, ordinal uint64, previousDigest string) string {
 	t.Helper()
 	relay.mu.Lock()
@@ -259,15 +164,15 @@ func rewriteLockedRelayEvent(t *testing.T, relay *lockedRelay, root string, ordi
 		t.Fatalf("fixture attach = %#v, want a Desynchronized refusal", response.Body)
 	}
 	detail, isDetail := failure.Error.Detail.(core.RelayErrorDetailDesynchronized)
-	if !isDetail || !detail.UnreadableHistory || detail.EarliestAvailable != ordinal {
-		t.Fatalf("fixture refusal detail = %#v", failure.Error.Detail)
+	if !isDetail || !detail.UnreadableHistory || detail.EarliestAvailable != ordinal || detail.EarliestDigest != digest {
+		t.Fatalf("fixture refusal detail = %#v, want unreadable event %d at its stored digest", failure.Error.Detail, ordinal)
 	}
 	return digest
 }
 
-func openUnreadableHistoryConnection(t *testing.T, locked *lockedRelay, root string) *StandaloneSession {
+func openSkippedHistoryConnection(t *testing.T, locked *lockedRelay, root string) *StandaloneSession {
 	t.Helper()
-	client, _ := unreadableHistoryPeer(t, locked)
+	client, _ := relayRecordingPeer(t, locked, nil, nil)
 	target := LeasedRelayTarget(root)
 	connection, err := connectStandaloneInner(context.Background(), &target, client, nil)
 	if err != nil {
@@ -277,15 +182,42 @@ func openUnreadableHistoryConnection(t *testing.T, locked *lockedRelay, root str
 	return connection
 }
 
-func skippedNotice(t *testing.T, items []*core.TranscriptItem) *core.TranscriptItem {
+// setupSkippedHistorySession installs an isolated store and a real relay
+// with two readable warning events, and connects a daemon session synced
+// to ordinal 2.
+func setupSkippedHistorySession(t *testing.T) (context.Context, *lockedRelay, string, *StandaloneSession) {
 	t.Helper()
+	writer := store.InstallIsolatedTestWriter()
+	t.Cleanup(func() { _ = writer.Shutdown() })
+	RegisterLeasedRelaySession()
+	empty := core.MaterializedSessionEmpty(core.LeasedRelaySession)
+	if err := store.SaveMaterializedSession(&empty); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	opened, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked := &lockedRelay{relay: opened}
+	locked.record(t, "before damage")
+	locked.record(t, "second event")
+	connection := openSkippedHistoryConnection(t, locked, root)
+	if connection.Materialized.AppliedEventOrdinal != 2 {
+		t.Fatalf("connected at ordinal %d, want 2", connection.Materialized.AppliedEventOrdinal)
+	}
+	return context.Background(), locked, root, connection
+}
+
+func skippedNotice(t *testing.T, items []*core.TranscriptItem, ordinal uint64) *core.TranscriptItem {
+	t.Helper()
+	wantID := fmt.Sprintf("system:unreadable-history-skipped:%d", ordinal)
 	for _, item := range items {
-		if len(item.StableID) >= len("system:unreadable-history-skipped:") &&
-			item.StableID[:len("system:unreadable-history-skipped:")] == "system:unreadable-history-skipped:" {
+		if item.StableID == wantID {
 			return item
 		}
 	}
-	t.Fatalf("no skipped-events notice in %d items", len(items))
+	t.Fatalf("no skipped-events notice for event %d in %d items", ordinal, len(items))
 	return nil
 }
 
@@ -298,174 +230,130 @@ func systemItemText(t *testing.T, item *core.TranscriptItem) string {
 	return body.Text
 }
 
-// A daemon synced to the event before the damage cuts past the unreadable
-// event from the worker's live baseline: the cursor lands on the worker
-// frontier, the earlier transcript survives, the notice names the skipped
-// ordinal, and a second sync is a no-op.
-func TestSyncCutsPastUnreadableHistory(t *testing.T) {
-	if !isolatedProjectionChild(t, "MJ_TEST_UNREADABLE_HISTORY_CUT_CHILD") {
+func hasSystemText(items []*core.TranscriptItem, text string) bool {
+	for _, item := range items {
+		if body, ok := item.Body.(core.TranscriptBodySystem); ok && body.Text == text {
+			return true
+		}
+	}
+	return false
+}
+
+func relayFrontierLocked(t *testing.T, locked *lockedRelay) (uint64, string, uint64) {
+	t.Helper()
+	locked.mu.Lock()
+	defer locked.mu.Unlock()
+	return locked.relay.LatestOrdinal(), locked.relay.LatestDigest(), locked.relay.AcknowledgedThrough()
+}
+
+// A daemon synced to event 2 steps over unreadable event 3 with a visible
+// notice, applies the normal event 4 after it in the same sync, and acks
+// the frontier; a second sync is a no-op.
+func TestSyncSkipsUnreadableHistoryEvent(t *testing.T) {
+	if !isolatedProjectionChild(t, "MJ_TEST_UNREADABLE_HISTORY_SKIP_CHILD") {
 		return
 	}
-	ctx := context.Background()
-	writer := store.InstallIsolatedTestWriter()
-	defer func() { _ = writer.Shutdown() }()
-	RegisterLeasedRelaySession()
-	empty := core.MaterializedSessionEmpty(core.LeasedRelaySession)
-	if err := store.SaveMaterializedSession(&empty); err != nil {
-		t.Fatal(err)
-	}
-	root := t.TempDir()
-	opened, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	locked := &lockedRelay{relay: opened}
-	if _, err := opened.RecordObservation(core.RelayObservationWarning{Message: "before damage"}); err != nil {
-		t.Fatal(err)
-	}
-	recordRelayObservation(t, locked, core.RelayObservationWarning{Message: "second event"})
-	connection := openUnreadableHistoryConnection(t, locked, root)
-	if connection.Materialized.AppliedEventOrdinal != 2 {
-		t.Fatalf("connected at ordinal %d, want 2", connection.Materialized.AppliedEventOrdinal)
-	}
+	ctx, locked, root, connection := setupSkippedHistorySession(t)
 	previousDigest := connection.Materialized.AppliedEventDigest
-	recordRelayObservation(t, locked, core.RelayObservationWarning{Message: "placeholder"})
+	locked.record(t, "placeholder")
 	digest := rewriteLockedRelayEvent(t, locked, root, 3, previousDigest)
+	locked.record(t, "after damage")
+	frontierOrdinal, frontierDigest, _ := relayFrontierLocked(t, locked)
+	if frontierOrdinal != 4 || frontierDigest == digest {
+		t.Fatalf("frontier = %d/%s, want the normal event 4 past damaged digest %s", frontierOrdinal, frontierDigest, digest)
+	}
 
 	changed, err := connection.SyncInPlace(ctx)
 	if err != nil {
 		t.Fatalf("sync past unreadable history: %v", err)
 	}
 	if !changed {
-		t.Fatal("the cut sync must report a change")
+		t.Fatal("the skip sync must report a change")
 	}
-	if connection.Materialized.AppliedEventOrdinal != 3 || connection.Materialized.AppliedEventDigest != digest {
-		t.Fatalf("projection cursor = %d/%s, want 3/%s", connection.Materialized.AppliedEventOrdinal, connection.Materialized.AppliedEventDigest, digest)
+	if connection.Materialized.AppliedEventOrdinal != 4 || connection.Materialized.AppliedEventDigest != frontierDigest {
+		t.Fatalf("projection cursor = %d/%s, want 4/%s", connection.Materialized.AppliedEventOrdinal, connection.Materialized.AppliedEventDigest, frontierDigest)
 	}
 	stored, err := store.LoadMaterializedSession(core.LeasedRelaySession)
 	if err != nil || stored == nil {
 		t.Fatalf("load stored projection: %v, %v", stored, err)
 	}
-	notice := skippedNotice(t, stored.Transcript)
-	if notice.StableID != "system:unreadable-history-skipped:3-3" || notice.Position != 3 {
-		t.Fatalf("notice = %+v", notice)
+	notice := skippedNotice(t, stored.Transcript, 3)
+	if notice.Position != 3 {
+		t.Fatalf("notice = %+v, want position 3", notice)
 	}
 	if text := systemItemText(t, notice); text != "1 event (3) could not be verified and was skipped" {
 		t.Fatalf("notice text = %q", text)
 	}
-	kept := false
-	for _, item := range stored.Transcript {
-		if text, ok := item.Body.(core.TranscriptBodySystem); ok && text.Text == "warning: before damage" {
-			kept = true
-		}
-	}
-	if !kept {
+	if !hasSystemText(stored.Transcript, "warning: before damage") {
 		t.Fatal("the pre-damage transcript item was not kept")
 	}
+	if !hasSystemText(stored.Transcript, "warning: after damage") {
+		t.Fatal("the post-damage event was not applied")
+	}
+	if _, _, acknowledged := relayFrontierLocked(t, locked); acknowledged != 4 {
+		t.Fatalf("worker acknowledged through %d, want 4 (normal ack path)", acknowledged)
+	}
+
 	changed, err = connection.SyncInPlace(ctx)
 	if err != nil {
 		t.Fatalf("second sync: %v", err)
 	}
 	if changed {
-		t.Fatal("a second sync after the cut must be a no-op")
+		t.Fatal("a second sync after the skip must be a no-op")
 	}
 }
 
-// While the worker still owns a running turn the cut waits: sync returns
-// UnreadableHistoryAwaitingIdle and the stored projection is untouched.
-// Once the turn completes, the same sync lands the cut, closes the turn
-// the projection still showed active, and names the whole skipped range.
-func TestUnreadableHistoryCutWaitsForIdleAndClosesActiveTurn(t *testing.T) {
-	if !isolatedProjectionChild(t, "MJ_TEST_UNREADABLE_HISTORY_BUSY_CHILD") {
+// Several damaged events in a row are skipped one per sync-loop iteration,
+// each with its own notice, and the readable event after them applies.
+func TestSyncSkipsConsecutiveUnreadableHistoryEvents(t *testing.T) {
+	if !isolatedProjectionChild(t, "MJ_TEST_UNREADABLE_HISTORY_SKIP_CONSECUTIVE_CHILD") {
 		return
 	}
-	ctx := context.Background()
-	writer := store.InstallIsolatedTestWriter()
-	defer func() { _ = writer.Shutdown() }()
-	RegisterLeasedRelaySession()
-	empty := core.MaterializedSessionEmpty(core.LeasedRelaySession)
-	if err := store.SaveMaterializedSession(&empty); err != nil {
-		t.Fatal(err)
-	}
-	root := t.TempDir()
-	opened, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	locked := &lockedRelay{relay: opened}
-	recordRelayObservation(t, locked, core.RelayObservationWarning{Message: "before damage"})
-	recordRelayObservation(t, locked, core.RelayObservationWarning{Message: "second event"})
-	prompt := core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{{
-		Kind: acpschema.ContentBlockKindText,
-		Text: &acpschema.TextContent{Text: "work"},
-	}}}
-	recordRelayObservation(t, locked, core.RelayObservationCommandQueued{CommandID: "busy-prompt", Command: prompt, CreatedAtMs: 10})
-	recordRelayObservation(t, locked, core.RelayObservationCommandStarted{CommandID: "busy-prompt", StartedAtMs: 11})
-	connection := openUnreadableHistoryConnection(t, locked, root)
-	if connection.Materialized.AppliedEventOrdinal != 4 {
-		t.Fatalf("connected at ordinal %d, want 4", connection.Materialized.AppliedEventOrdinal)
-	}
-	if connection.Materialized.ActiveTurn == nil || connection.Materialized.ActiveTurn.CommandID != "busy-prompt" {
-		t.Fatalf("active turn = %+v, want busy-prompt", connection.Materialized.ActiveTurn)
-	}
+	ctx, locked, root, connection := setupSkippedHistorySession(t)
 	previousDigest := connection.Materialized.AppliedEventDigest
-	recordRelayObservation(t, locked, core.RelayObservationWarning{Message: "placeholder"})
-	rewriteLockedRelayEvent(t, locked, root, 5, previousDigest)
-
-	_, err = connection.SyncInPlace(ctx)
-	var awaiting UnreadableHistoryAwaitingIdle
-	if !errors.As(err, &awaiting) {
-		t.Fatalf("busy sync error = %v, want UnreadableHistoryAwaitingIdle", err)
+	locked.record(t, "placeholder")
+	digest3 := rewriteLockedRelayEvent(t, locked, root, 3, previousDigest)
+	locked.record(t, "placeholder")
+	rewriteLockedRelayEvent(t, locked, root, 4, digest3)
+	locked.record(t, "after damage")
+	frontierOrdinal, frontierDigest, _ := relayFrontierLocked(t, locked)
+	if frontierOrdinal != 5 {
+		t.Fatalf("frontier = %d, want 5", frontierOrdinal)
 	}
-	if !strings.Contains(awaiting.Error(), "the worker's current turn to finish") {
-		t.Fatalf("awaiting-idle error = %q, want the worker's named blocker", awaiting.Error())
+
+	changed, err := connection.SyncInPlace(ctx)
+	if err != nil {
+		t.Fatalf("sync past consecutive unreadable history: %v", err)
+	}
+	if !changed {
+		t.Fatal("the skip sync must report a change")
+	}
+	if connection.Materialized.AppliedEventOrdinal != 5 || connection.Materialized.AppliedEventDigest != frontierDigest {
+		t.Fatalf("projection cursor = %d/%s, want 5/%s", connection.Materialized.AppliedEventOrdinal, connection.Materialized.AppliedEventDigest, frontierDigest)
 	}
 	stored, err := store.LoadMaterializedSession(core.LeasedRelaySession)
-	if err != nil || stored == nil || stored.AppliedEventOrdinal != 4 {
-		t.Fatalf("busy sync rewrote the projection: %+v, %v", stored, err)
-	}
-
-	kind := core.RelayCommandKindPrompt
-	recordRelayObservation(t, locked, core.RelayObservationCommandCompleted{
-		CommandID: "busy-prompt",
-		Command:   &kind,
-		Outcome:   core.RelayCommandOutcomePrompt{StopReason: "end_turn"},
-	})
-	locked.mu.Lock()
-	frontierDigest := locked.relay.LatestDigest()
-	locked.mu.Unlock()
-
-	// The cancelled baseline attempt abandons the client that carried it
-	// (in production that is the disposable bulk client; this duplex
-	// client has no separate bulk connection, so it shares the fate).
-	// The actor drops such a connection and reconnects, so the idle retry
-	// arrives on a fresh connection here.
-	reconnected := openUnreadableHistoryConnection(t, locked, root)
-	connection = reconnected
-	if connection.Materialized.AppliedEventOrdinal != 6 || connection.Materialized.AppliedEventDigest != frontierDigest {
-		t.Fatalf("projection cursor = %d/%s, want 6/%s", connection.Materialized.AppliedEventOrdinal, connection.Materialized.AppliedEventDigest, frontierDigest)
-	}
-	if connection.Materialized.ActiveTurn != nil {
-		t.Fatalf("active turn = %+v, want closed", connection.Materialized.ActiveTurn)
-	}
-	outcome := connection.Materialized.LastTurnOutcome
-	if outcome == nil || outcome.CommandID != "busy-prompt" || outcome.CompletedOrdinal != 6 {
-		t.Fatalf("turn outcome = %+v, want busy-prompt interrupted at 6", outcome)
-	}
-	if interrupted, ok := outcome.Outcome.(core.TurnOutcomeKindInterrupted); !ok {
-		t.Fatalf("turn outcome kind = %#v, want interrupted", outcome.Outcome)
-	} else if interrupted.Message != "outcome unknown: the turn's completion was among the skipped events" {
-		t.Fatalf("turn outcome message = %q, want the unknown-outcome wording", interrupted.Message)
-	}
-	stored, err = store.LoadMaterializedSession(core.LeasedRelaySession)
 	if err != nil || stored == nil {
 		t.Fatalf("load stored projection: %v, %v", stored, err)
 	}
-	notice := skippedNotice(t, stored.Transcript)
-	if notice.StableID != "system:unreadable-history-skipped:5-6" || notice.Position != 6 {
-		t.Fatalf("notice = %+v", notice)
+	for _, ordinal := range []uint64{3, 4} {
+		notice := skippedNotice(t, stored.Transcript, ordinal)
+		want := fmt.Sprintf("1 event (%d) could not be verified and was skipped", ordinal)
+		if notice.Position != ordinal || systemItemText(t, notice) != want {
+			t.Fatalf("notice %d = %+v %q, want position %d text %q", ordinal, notice, systemItemText(t, notice), ordinal, want)
+		}
 	}
-	if text := systemItemText(t, notice); text != "2 events (5\u20136) could not be verified and were skipped" {
-		t.Fatalf("notice text = %q", text)
+	if !hasSystemText(stored.Transcript, "warning: after damage") {
+		t.Fatal("the post-damage event was not applied")
+	}
+	if _, _, acknowledged := relayFrontierLocked(t, locked); acknowledged != 5 {
+		t.Fatalf("worker acknowledged through %d, want 5", acknowledged)
+	}
+
+	changed, err = connection.SyncInPlace(ctx)
+	if err != nil {
+		t.Fatalf("second sync: %v", err)
+	}
+	if changed {
+		t.Fatal("a second sync after the skips must be a no-op")
 	}
 }

@@ -5,6 +5,7 @@ package worker
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -1681,7 +1682,7 @@ func TestDualEngineDifferentialSessionLifecycleMatchesExactDigestsAndState(t *te
 }
 
 func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
-	for _, corruption := range []string{"json", "payload", "metadata", "gap", "link", "latest", "missing_frontier"} {
+	for _, corruption := range []string{"json", "metadata", "gap", "link", "latest", "missing_frontier"} {
 		root := t.TempDir()
 		relay := dbMust(DurableRelayOpen(root, "corrupt-test", "test"))
 		for index := 1; index <= 4; index++ {
@@ -1691,10 +1692,6 @@ func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
 		switch corruption {
 		case "json":
 			dbExec(relay.db.conn, "UPDATE outbox_events SET payload = x'ff' WHERE ordinal = 2")
-		case "payload":
-			event := events[1]
-			event.Observation = core.RelayObservationWarning{Message: "tampered"}
-			dbExec(relay.db.conn, "UPDATE outbox_events SET payload = ?1 WHERE ordinal = 2", dbMust(core.SerdeJSON(event)))
 		case "link":
 			event := events[1]
 			event.Format = core.RelayEventFormatV1
@@ -1761,7 +1758,7 @@ func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
 		if !errors.As(attachErr, &corrupt) {
 			t.Fatalf("%s: %v is not an unreadable outbox", corruption, attachErr)
 		}
-		refusal := dbMust(relay.desynchronizedAfterUnreadableOutbox(0, core.RelayEventGenesisDigest, corrupt.recoverAfter, corrupt.detail))
+		refusal := dbMust(relay.desynchronizedAfterUnreadableOutbox(0, core.RelayEventGenesisDigest, corrupt))
 		refusalDetail, isDetail := refusal.Detail.(core.RelayErrorDetailDesynchronized)
 		if !isDetail || refusalDetail.EarliestAvailable != expected.Ordinal || refusalDetail.EarliestDigest != expected.Digest {
 			t.Fatalf("%s: refusal detail %#v", corruption, refusal.Detail)
@@ -1801,6 +1798,129 @@ func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
 			t.Fatalf("reopened attach must still offer recovery cursor: %s: %#v", corruption, reopenedAttach.Body)
 		}
 		reopened.Shutdown()
+	}
+}
+
+// rustFloatAssessmentObservation is the observation shape of the
+// Rust-written event that wedged three sessions on 2026-12-10: a turn
+// assessment whose quota probability Rust's formatter writes in exponent
+// form below 1e-5, where Go's digest encoder writes decimal form.
+func rustFloatAssessmentObservation() core.RelayObservationTurnAssessmentUpdated {
+	assessment := core.TurnAssessmentPending("turn-1", 2, 1000, core.CompletionEvidenceBounded("end_turn", nil))
+	quota := 6.640116052643908e-06
+	assessment.Glide = &core.Probabilities{
+		Input:          core.Distribution[core.Input]{Probabilities: core.Input{None: 1}},
+		Failure:        core.Distribution[core.Failure]{Probabilities: core.Failure{None: 1 - quota, Quota: quota}},
+		Work:           core.Distribution[core.Work]{Probabilities: core.Work{Finished: 1}},
+		Background:     core.Distribution[core.Background]{Probabilities: core.Background{Unneeded: 1}},
+		TurnState:      core.Distribution[core.TurnState]{Probabilities: core.TurnState{Finished: 1}},
+		PermissionVeto: core.Distribution[core.PermissionVeto]{Probabilities: core.PermissionVeto{NoRequest: 1}},
+	}
+	return core.RelayObservationTurnAssessmentUpdated{Assessment: assessment}
+}
+
+// One self-invalid event (the Rust-float fixture) mid-page: the readable
+// prefix before it is served as a normal page, an attach whose first
+// event is the damaged one refuses naming its ordinal and stored digest,
+// and attaching after it with that digest serves the rest.
+func TestUnreadableOutboxSelfInvalidEventServesPrefixAndNamesDamage(t *testing.T) {
+	root := t.TempDir()
+	relay := dbMust(DurableRelayOpen(root, "skip-test", "test"))
+	defer relay.Shutdown()
+	for index := 1; index <= 4; index++ {
+		dbMust(relay.RecordObservation(core.RelayObservationWarning{Message: fmt.Sprintf("event %d", index)}))
+	}
+	events := dbMust(relay.db.recentOutboxEvents(4))
+
+	damaged := events[2]
+	damaged.Observation = rustFloatAssessmentObservation()
+	const (
+		decimalForm  = "0.000006640116052643908"
+		exponentForm = "6.640116052643908e-6"
+	)
+	var digestPayload []byte
+	var domain []byte
+	switch damaged.Format {
+	case core.RelayEventFormatV2:
+		digestPayload = dbMust(core.SerdeJSON(struct {
+			Ordinal      uint64  `json:"ordinal"`
+			RecordedAtMs int64   `json:"recorded_at_ms"`
+			CommandID    *string `json:"command_id,omitempty"`
+			Observation  any     `json:"observation"`
+		}{Ordinal: damaged.Ordinal, RecordedAtMs: damaged.RecordedAtMs, CommandID: damaged.CommandID, Observation: damaged.Observation}))
+		domain = core.RelayEventDigestDomainV2
+	case core.RelayEventFormatV1:
+		digestPayload = dbMust(core.SerdeJSON(struct {
+			Ordinal        uint64  `json:"ordinal"`
+			PreviousDigest string  `json:"previous_digest"`
+			RecordedAtMs   int64   `json:"recorded_at_ms"`
+			CommandID      *string `json:"command_id,omitempty"`
+			Observation    any     `json:"observation"`
+		}{Ordinal: damaged.Ordinal, PreviousDigest: damaged.PreviousDigest, RecordedAtMs: damaged.RecordedAtMs, CommandID: damaged.CommandID, Observation: damaged.Observation}))
+		domain = core.RelayEventDigestDomain
+	default:
+		t.Fatalf("unexpected fixture format %d", damaged.Format)
+	}
+	rewritten := bytes.Replace(digestPayload, []byte(decimalForm), []byte(exponentForm), 1)
+	if bytes.Equal(rewritten, digestPayload) {
+		t.Fatalf("digest payload carries no decimal float to rewrite: %s", digestPayload)
+	}
+	hash := sha256.New()
+	hash.Write(domain)
+	hash.Write(rewritten)
+	damaged.Digest = core.LowerHex(hash.Sum(nil))
+	if err := core.ValidateRelayEventSelf(&damaged); err == nil {
+		t.Fatal("fixture must fail Go self-validation")
+	}
+	payload := bytes.Replace(dbMust(core.SerdeJSON(&damaged)), []byte(decimalForm), []byte(exponentForm), 1)
+	dbExec(relay.db.conn, "UPDATE outbox_events SET payload = ?1, digest = ?2 WHERE ordinal = 3", payload, damaged.Digest)
+
+	attach := func(afterOrdinal uint64, afterDigest string) core.RelayResponseEnvelope {
+		return relay.Handle(core.RelayRequestEnvelope{
+			RequestID:       "attach",
+			ProtocolVersion: core.RelayProtocolVersion,
+			Request:         core.RelayRequestAttach{AfterOrdinal: afterOrdinal, AfterDigest: afterDigest},
+		})
+	}
+	attached := func(response core.RelayResponseEnvelope) core.RelayResponsePayloadAttached {
+		t.Helper()
+		body, isOk := response.Body.(core.RelayResponseBodyOk)
+		if !isOk {
+			t.Fatalf("attach = %#v, want OK", response.Body)
+		}
+		payload, isAttached := body.Payload.(core.RelayResponsePayloadAttached)
+		if !isAttached {
+			t.Fatalf("attach payload = %#v, want Attached", body.Payload)
+		}
+		return payload
+	}
+
+	// The readable prefix before the damage is a normal page ending at
+	// the last good event.
+	prefix := attached(attach(events[0].Ordinal, events[0].Digest))
+	if len(prefix.Events) != 1 || prefix.Events[0].Ordinal != 2 ||
+		prefix.ThroughOrdinal != 2 || prefix.ThroughDigest != events[1].Digest {
+		t.Fatalf("prefix page events=%d through=%d/%s, want [2] through 2", len(prefix.Events), prefix.ThroughOrdinal, prefix.ThroughDigest)
+	}
+
+	// The damaged event first after the cursor: the refusal names it by
+	// its ordinal and stored row digest.
+	response := attach(events[1].Ordinal, events[1].Digest)
+	failure, isError := response.Body.(core.RelayResponseBodyError)
+	if !isError || failure.Error.Code != core.RelayErrorCodeDesynchronized || failure.Error.Retryable {
+		t.Fatalf("damaged-first attach = %#v, want a non-retryable Desynchronized refusal", response.Body)
+	}
+	detail, isDetail := failure.Error.Detail.(core.RelayErrorDetailDesynchronized)
+	if !isDetail || !detail.UnreadableHistory || detail.EarliestAvailable != 3 ||
+		detail.EarliestDigest != damaged.Digest || detail.Latest != 4 {
+		t.Fatalf("refusal detail = %#v, want unreadable event 3 at its stored digest", failure.Error.Detail)
+	}
+
+	// Attaching after the damaged event with its stored digest works.
+	rest := attached(attach(3, damaged.Digest))
+	if len(rest.Events) != 1 || rest.Events[0].Ordinal != 4 ||
+		rest.ThroughOrdinal != 4 || rest.ThroughDigest != events[3].Digest {
+		t.Fatalf("post-damage page events=%d through=%d/%s, want [4] through 4", len(rest.Events), rest.ThroughOrdinal, rest.ThroughDigest)
 	}
 }
 

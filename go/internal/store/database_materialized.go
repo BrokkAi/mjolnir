@@ -2693,32 +2693,7 @@ func InstallLiveSessionBaseline(materialized *core.MaterializedSession, baseline
 	})
 }
 
-// InstallLiveSessionBaselineOverHistory installs one current-state cut over
-// history the worker has flagged unreadable, where InstallLiveSessionBaseline
-// refuses. It commits exactly what that install commits (materialized
-// session, steering, native agents and native replay phases, pending
-// questions and the mailbox notification), in one transaction, but only
-// when the stored applied cursor still equals previous and the cut's
-// frontier is above it. A generation mismatch is a
-// ProjectionSupersededError; a cursor mismatch refuses without installing
-// (false, nil), as the before-history install refuses a projection that
-// already has history.
-func InstallLiveSessionBaselineOverHistory(materialized *core.MaterializedSession, baseline core.LiveSessionBaseline, expectedGeneration uint64, previous core.RelayCursor) (bool, error) {
-	materializedCopy := *materialized
-	return submitDatabaseWrite("install_live_session_baseline_over_history", func(*Connection) (bool, error) {
-		return installLiveSessionBaselineOverHistoryTo(DatabasePath(), &materializedCopy, &baseline, expectedGeneration, previous)
-	})
-}
-
 func installLiveSessionBaselineTo(path string, materialized *core.MaterializedSession, baseline *core.LiveSessionBaseline, expectedGeneration uint64) (bool, error) {
-	return installLiveSessionBaselineGuardedTo(path, materialized, baseline, expectedGeneration, liveBaselineInstallGuard{})
-}
-
-func installLiveSessionBaselineOverHistoryTo(path string, materialized *core.MaterializedSession, baseline *core.LiveSessionBaseline, expectedGeneration uint64, previous core.RelayCursor) (bool, error) {
-	return installLiveSessionBaselineGuardedTo(path, materialized, baseline, expectedGeneration, liveBaselineInstallGuard{overHistory: true, previous: previous})
-}
-
-func installLiveSessionBaselineGuardedTo(path string, materialized *core.MaterializedSession, baseline *core.LiveSessionBaseline, expectedGeneration uint64, guard liveBaselineInstallGuard) (bool, error) {
 	connection, err := open(path)
 	if err != nil {
 		return false, err
@@ -2729,7 +2704,7 @@ func installLiveSessionBaselineGuardedTo(path string, materialized *core.Materia
 		return false, err
 	}
 	defer tx.Rollback()
-	installed, err := installLiveSessionBaselineWithGuard(tx, materialized, baseline, expectedGeneration, guard)
+	installed, err := installLiveSessionBaselineWith(tx, materialized, baseline, expectedGeneration)
 	if err != nil {
 		return false, err
 	}
@@ -2742,20 +2717,7 @@ func installLiveSessionBaselineGuardedTo(path string, materialized *core.Materia
 	return installed, nil
 }
 
-// liveBaselineInstallGuard is the history condition a live-baseline install
-// requires: either no applied history yet (adoption), or exactly the
-// expected previous cursor with the cut above it (stepping past unreadable
-// history).
-type liveBaselineInstallGuard struct {
-	overHistory bool
-	previous    core.RelayCursor
-}
-
 func installLiveSessionBaselineWith(tx *sql.Tx, materialized *core.MaterializedSession, baseline *core.LiveSessionBaseline, expectedGeneration uint64) (bool, error) {
-	return installLiveSessionBaselineWithGuard(tx, materialized, baseline, expectedGeneration, liveBaselineInstallGuard{})
-}
-
-func installLiveSessionBaselineWithGuard(tx *sql.Tx, materialized *core.MaterializedSession, baseline *core.LiveSessionBaseline, expectedGeneration uint64, guard liveBaselineInstallGuard) (bool, error) {
 	durable, _, err := generationIfPresentWith(tx, materialized.SessionID)
 	if err != nil {
 		return false, err
@@ -2783,37 +2745,14 @@ func installLiveSessionBaselineWithGuard(tx *sql.Tx, materialized *core.Material
 		return false, fmt.Errorf("unknown session %s", materialized.SessionID)
 	}
 	var frontier uint64
-	var frontierDigest string
-	err = tx.QueryRow("SELECT applied_event_ordinal, applied_event_digest FROM materialized_sessions WHERE session_id=?1", materialized.SessionID).Scan(&frontier, &frontierDigest)
+	err = tx.QueryRow("SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id=?1", materialized.SessionID).Scan(&frontier)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
-	if errors.Is(err, sql.ErrNoRows) {
-		// No projection row yet: the stored cursor is the genesis cursor an
-		// empty projection carries.
-		frontier, frontierDigest = 0, core.RelayEventGenesisDigest
-	}
-	if guard.overHistory {
-		stored := core.RelayCursor{Ordinal: frontier, Digest: frontierDigest}
-		if stored != guard.previous || materialized.AppliedEventOrdinal <= guard.previous.Ordinal {
-			return false, nil
-		}
-	} else if frontier > 0 {
+	if err == nil && frontier > 0 {
 		return false, nil
 	}
 	cursor := core.RelayCursor{Ordinal: baseline.State.LatestOrdinal, Digest: baseline.State.LatestDigest}
-	if guard.overHistory {
-		// The cut skips any replay commit/disconnect the worker journal
-		// held, so reconcile the persisted replay phase with the baseline
-		// here: drop the old marker and staging rows first. A baseline
-		// replay then reopens staging below (replace, not merge); none
-		// leaves later updates routing to the committed generation the
-		// seeding below installs. The before-history install opens no
-		// replay to reconcile and is unchanged.
-		if err := clearNativeAgentReplayStaging(tx, materialized.SessionID); err != nil {
-			return false, err
-		}
-	}
 	if err := seedAdoptedNativeAgents(tx, materialized.SessionID, baseline.State.NativeAgents, &cursor, 0); err != nil {
 		return false, err
 	}
