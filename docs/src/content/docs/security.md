@@ -49,12 +49,23 @@ it contains a title, body, and session link for the browser to display. See
 
 Voice dictation captures microphone audio on the client: the terminal uses
 `mj-voice-worker`, and the desktop app and Web UI record in the page. The
-client uploads the WAV to the daemon when you finish, which sends it
-to Codex transcription using a daemon Codex profile signed in with a ChatGPT
-account. The returned text goes into the prompt. Audio therefore leaves the
-client and daemon for that service; transcription is not a local engine. A
-recording you discard is never uploaded.
-See [Voice dictation](/terminal-surface/#voice-dictation).
+client uploads the WAV to the daemon when you finish, and the returned text
+goes into the prompt. A recording you discard is never uploaded.
+
+Where the daemon sends the recording depends on what it has, in this order.
+With a Codex profile signed in with a ChatGPT account, it goes to ChatGPT's
+transcription service under that login. Otherwise, with a Codex profile that
+authenticates with an OpenAI API key, it goes to OpenAI's transcription API
+under that key; a key for any other service is never used. Otherwise the
+daemon transcribes on its own machine and the recording goes nowhere else.
+
+That local speech engine is not part of Mjolnir. The first dictation that
+needs it downloads the sherpa-onnx engine and a Whisper model from GitHub
+Releases, about 250 MB, and runs them only after each file matches a SHA-256
+digest pinned in the Mjolnir build. The download request carries no audio and
+no session content. The files stay in Mjolnir's cache directory, under
+`speech/`; deleting that directory makes the next dictation download them
+again. See [Voice dictation](/terminal-surface/#voice-dictation).
 
 [GitHub Watch](/github-watch/) describes GitHub API polling for watched issues and pull requests.
 
@@ -534,9 +545,11 @@ A signed-in viewer is you. Besides prompts, lifecycle commands and Settings, it
 can read the Web UI's address, six-digit code and QR login URL (the desktop
 app's **Open on your phone**), and it can open a shell in a live session's
 working directory on that session's target (the desktop app's terminal). On a
-bare local or SSH target that shell runs as your account there. The daemon
-ends the shell when the viewer closes it, when the session stops, or when the
-daemon itself stops.
+bare local or SSH target that shell runs as your account there. The session's
+worker runs the shell, with the worker's own environment, and keeps the last
+megabyte of its output for a viewer that attaches later; none of it enters the
+transcript. The shell ends when a viewer ends it or the session stops, not
+when the viewer disconnects.
 
 The personal Web UI is enabled by default. `mj daemon status` prints its
 URL and a six-digit login code. The code is exchanged for a signed session

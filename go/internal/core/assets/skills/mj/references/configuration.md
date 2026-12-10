@@ -9,8 +9,9 @@ machines, projects, runtime overrides, and interface options. The command
 palette (**prefix+:**) also provides **Manage agent profiles**, **Add
 machine**, **Manage machines**, and **Manage runtimes**. **Add machine** asks
 for the SSH destination of another computer (`user@host`, or a `Host` from the
-SSH configuration), names the machine after the host, and on save adds the
-runtimes found there. No setup command or file editing is required. **Detect
+SSH configuration), names the machine after the host, asks it what it can run,
+and adds the runtimes found there; its page shows why when it does not answer,
+and **Test** asks again. No setup command or file editing is required. **Detect
 profiles** on the **Agent Profiles** page can import existing agent accounts
 for review.
 

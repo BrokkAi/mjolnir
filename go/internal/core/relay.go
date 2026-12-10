@@ -346,7 +346,10 @@ const (
 	// RelaySyncRepositoryBorrowedProtocol: SyncRepository.borrowed carries
 	// the daemon's owns-environment decision per repository (#1873).
 	RelaySyncRepositoryBorrowedProtocol uint32 = 114
-	RelayProtocolVersion                uint32 = RelaySyncRepositoryBorrowedProtocol
+	// RelaySessionTerminalProtocol: the worker hosts the session terminal, a
+	// shell a viewer holds open in the session's working directory.
+	RelaySessionTerminalProtocol uint32 = 115
+	RelayProtocolVersion         uint32 = RelaySessionTerminalProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

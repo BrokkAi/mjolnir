@@ -801,7 +801,18 @@ func (d *DashboardState) applySetupInteraction(dialog *SetupDialog, interaction 
 			chat.TextFieldApply(editor.input.text(), edit.Edit)
 		}
 	case activates(SetupControlField, SetupControlApply):
-		dialog.notice = setupErrorNotice(dialog.applyEditor())
+		addingMachine := dialog.editor != nil && dialog.editor.adding && slices.Equal(dialog.editor.path, []string{"machines"})
+		err := dialog.applyEditor()
+		dialog.notice = setupErrorNotice(err)
+		// A machine just added is asked at once what it can run: that it
+		// answers is the first thing its page should say.
+		if machineID, ok := dialog.machinePage(); ok && addingMachine && err == nil {
+			action = dialog.beginMachineCheck(machineID)
+		}
+	case activates(SetupControlCheckMachine):
+		if machineID, ok := dialog.machinePage(); ok {
+			action = dialog.beginMachineCheck(machineID)
+		}
 	case activates(SetupControlManagedSetup):
 		dialog.beginManagedSetup()
 	case activates(SetupControlManagedContinue) && dialog.managedSetup != nil:

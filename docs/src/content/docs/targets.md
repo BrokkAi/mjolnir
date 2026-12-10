@@ -24,7 +24,9 @@ lists where a session can run:
 - on the dashboard's Targets pane, at the right of its heading row, and in
   the menu under its title (**Add machine…**);
 - on the target step of the new-session, Resume and Move wizards
-  (**Add machine…**);
+  (**Add machine…**), and, when a wizard skips that step because there is
+  only one runtime, on the step it lands on instead, beside a line that says
+  where the session runs;
 - in the command palette (**Add machine**);
 - in the Web UI and desktop app, on the Targets page and under the target list
   of New session.
@@ -35,19 +37,27 @@ user. The connection is plain OpenSSH, so keys, ports and jump hosts come from
 your SSH configuration; the machine's page in **Settings → Machines** also has
 a key file and extra SSH arguments.
 
-When you save, Mjolnir asks the machine what it can run, with one SSH call, and
-adds a runtime for each thing it finds: a bare worker, and Podman, Docker or
-Apple container where one is installed. The new runtimes appear in the Targets
-pane and in the wizards, and a wizard you left to add the machine opens again.
-A machine that does not answer is named with the reason and the fix, for
-example installing your public key with `ssh-copy-id`.
+Mjolnir asks the machine what it can run as soon as you enter the destination,
+with one SSH call, and the machine's page shows the answer under its settings.
+A machine that answers gets a runtime for each thing found there: a bare
+worker, and Podman, Docker or Apple container where one is installed. A
+machine that does not answer is named with the reason and the fix, for example
+installing your public key with `ssh-copy-id`; **Test** on its page asks again
+once you have fixed it.
+
+Save, and the new runtimes appear in the Targets pane and in the wizards. A
+wizard you left to add the machine opens again on its target step. A machine
+saved before it answered is asked again in the background, and a notice says
+what it runs or why it runs nothing.
 
 ## Use another runtime on this computer
 
 Install Podman or Docker (or Apple container on Apple-silicon macOS 26).
 Mjolnir finds the engine at its next check and lists a runtime for it; nothing
-needs configuring. **prefix+s Settings → Runtimes** changes a runtime's image,
-size and permissions, and turns one off.
+needs configuring. Until then the new-session wizard says that no container
+engine was found here and that installing one is all it takes. **prefix+s
+Settings → Runtimes** changes a runtime's image, size and permissions, and
+turns one off.
 
 ## What Mjolnir checks
 
@@ -62,7 +72,8 @@ arrives the picker shows the last one, and the list changes only when an
 answer does. A runtime that is gone, such as Docker that stopped or a host that
 did not answer, is left out and named under the list with the reason and the
 fix; a standard local runtime whose engine was never installed is left out
-without a word. A machine that still has no runtime says why in Settings, in
+without a line of its own, and when none of them is installed one line says
+so. A machine that still has no runtime says why in Settings, in
 the picker and in `mj doctor`. Launching still checks the runtime, so one that
 disappears after the last check is refused with its reason.
 

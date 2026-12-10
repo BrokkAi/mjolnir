@@ -551,6 +551,71 @@ func TestLocalStoragePathsFollowMbxCacheAndTargetRootResolution(t *testing.T) {
 		"/env/cache", pathJoin("/env/cache", "views"))
 }
 
+func TestLocalStoragePathsForEnvUsesProvidedEnvironmentAndRespectsIncludeDefault(t *testing.T) {
+	skipOnWindows(t, "LocalStoragePathsForEnv is Unix-only")
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	var configBase, cacheBase string
+	if runtime.GOOS == "darwin" {
+		configBase = filepath.Join(home, "Library", "Application Support")
+		cacheBase = filepath.Join(home, "Library", "Caches")
+	} else {
+		configBase = filepath.Join(home, ".config")
+		cacheBase = filepath.Join(home, ".cache")
+	}
+	env := map[string]string{"HOME": home}
+	if runtime.GOOS != "darwin" {
+		env["XDG_CONFIG_HOME"] = "relative/config"
+		env["XDG_CACHE_HOME"] = "relative/cache"
+	}
+	t.Setenv("MBX_CACHE_DIR", "/process/cache/ignored")
+	t.Setenv("MBX_TARGET_ROOT", "/process/targets/ignored")
+
+	got, err := LocalStoragePathsForEnv(env, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("unconfigured env without includeDefault = %q, want empty", got)
+	}
+
+	got, err = LocalStoragePathsForEnv(env, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDefault := []string{filepath.Join(cacheBase, "mbx"), filepath.Join(cacheBase, "mbx", "targets")}
+	if !slices.Equal(got, wantDefault) {
+		t.Fatalf("default env = %q, want %q", got, wantDefault)
+	}
+
+	configPath := filepath.Join(configBase, "mbx", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, []byte("cache_dir = \"/opt/mbx-cache\"\n[target]\nroot = \"views\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = LocalStoragePathsForEnv(env, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantConfig := []string{"/opt/mbx-cache", "/opt/mbx-cache/views"}
+	if !slices.Equal(got, wantConfig) {
+		t.Fatalf("configured env = %q, want %q", got, wantConfig)
+	}
+
+	env["MBX_CACHE_DIR"] = "/override/cache"
+	env["MBX_TARGET_ROOT"] = "/override/targets"
+	got, err = LocalStoragePathsForEnv(env, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOverride := []string{"/override/cache", "/override/targets"}
+	if !slices.Equal(got, wantOverride) {
+		t.Fatalf("override env = %q, want %q", got, wantOverride)
+	}
+}
+
 // Hard-won: ecab42fb: non-login SSH PATH hid cargo-installed mbx and selected the wrong cache store
 func TestACargoInstalledMbxOffThePathIsQueriedWhereItWasFound(t *testing.T) {
 	skipOnWindows(t, "#1293: mbx cache host paths and Linux-host checks assume a Unix controller")

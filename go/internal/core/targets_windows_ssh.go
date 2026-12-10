@@ -182,18 +182,39 @@ func WindowsDirectCommandLine(args []string) (string, error) {
 // It fails when the line would exceed WindowsCmdMaxChars.
 func PowershellEncodedCommand(script string) (string, error) {
 	full := "$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; " + script
-	units := utf16.Encode([]rune(full))
-	utf16le := make([]byte, 0, len(units)*2)
-	for _, unit := range units {
-		utf16le = append(utf16le, byte(unit), byte(unit>>8))
-	}
 	line := "powershell.exe -NoProfile -NonInteractive -InputFormat None -OutputFormat Text -EncodedCommand " +
-		base64.StdEncoding.EncodeToString(utf16le)
+		powershellEncoded(full)
 	if len(line) > WindowsCmdMaxChars {
 		return "", fmt.Errorf("PowerShell command line is %d characters, over cmd.exe's limit of %d; shorten the script",
 			len(line), WindowsCmdMaxChars)
 	}
 	return line, nil
+}
+
+// powershellEncoded is script as PowerShell's `-EncodedCommand` takes it:
+// base64 of its UTF-16LE text.
+func powershellEncoded(script string) string {
+	units := utf16.Encode([]rune(script))
+	utf16le := make([]byte, 0, len(units)*2)
+	for _, unit := range units {
+		utf16le = append(utf16le, byte(unit), byte(unit>>8))
+	}
+	return base64.StdEncoding.EncodeToString(utf16le)
+}
+
+// WindowsTerminalShell is the words that start an interactive PowerShell in
+// cwd, for a pseudo-terminal: what a Windows worker runs as the session
+// terminal, where a POSIX worker runs a login shell. cwd may be relative to
+// the profile directory, as the paths of an SSH bare session are. A
+// directory that cannot be entered leaves the shell in the profile directory
+// with PowerShell's own error on the screen.
+func WindowsTerminalShell(cwd string) ([]string, error) {
+	directory, err := PowershellLiteral(cwd)
+	if err != nil {
+		return nil, err
+	}
+	script := "Set-Location -LiteralPath $HOME; Set-Location -LiteralPath " + directory
+	return []string{"powershell.exe", "-NoLogo", "-NoExit", "-EncodedCommand", powershellEncoded(script)}, nil
 }
 
 // DecodePowershellCommand is the script a PowershellEncodedCommand line

@@ -241,6 +241,36 @@ func (v *TranscriptionProfile) UnmarshalJSON(data []byte) error {
 	return wiretypes.DaemonDecodeStruct(data, (*plain)(v), false)
 }
 
+// TranscriptionStatus is what would transcribe a recording now.
+type TranscriptionStatus struct {
+	// Backend is one of the TranscriptionBackend values.
+	Backend string `json:"backend"`
+	// LocalEngine is one of the LocalSpeechEngine values when Backend is the
+	// local engine, and empty otherwise.
+	LocalEngine string `json:"local_engine"`
+	// DownloadBytes is what the first local transcription downloads, while
+	// the engine is not installed.
+	DownloadBytes uint64 `json:"download_bytes"`
+	// Reason says why nothing can transcribe, when Backend is none.
+	Reason string `json:"reason"`
+}
+
+const (
+	// TranscriptionBackendChatGPT is a Codex profile's ChatGPT login.
+	TranscriptionBackendChatGPT = "chatgpt"
+	// TranscriptionBackendOpenAIKey is a Codex profile's OpenAI API key.
+	TranscriptionBackendOpenAIKey = "openai_api_key"
+	// TranscriptionBackendLocal is the speech engine on the daemon's machine.
+	TranscriptionBackendLocal = "local"
+	// TranscriptionBackendNone is a daemon that cannot transcribe.
+	TranscriptionBackendNone = "none"
+
+	LocalSpeechEngineInstalled  = "installed"
+	LocalSpeechEngineInstalling = "installing"
+	// LocalSpeechEngineMissing: the next transcription downloads it.
+	LocalSpeechEngineMissing = "missing"
+)
+
 type TranscriptionResponse struct {
 	Text string `json:"text"`
 }

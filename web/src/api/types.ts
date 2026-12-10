@@ -2113,3 +2113,18 @@ export type WebViewerAccess =
     }
   | { Failed: { address: string; message: string; port_conflict: boolean } }
   | { Unavailable: string };
+
+/**
+ * What the daemon would transcribe a recording with (`client.TranscriptionStatus`):
+ * a Codex profile's ChatGPT login, a Codex profile's OpenAI API key, or the
+ * speech engine it runs on its own machine, which it downloads the first time.
+ */
+export interface TranscriptionStatus {
+  backend: 'chatgpt' | 'openai_api_key' | 'local' | 'none';
+  /** For the local backend; empty otherwise. `missing` means the next transcription downloads it. */
+  local_engine: 'installed' | 'installing' | 'missing' | '';
+  /** Size of that download, while the local engine is not installed. */
+  download_bytes: number;
+  /** Why nothing can transcribe, for the backend `none`. */
+  reason: string;
+}

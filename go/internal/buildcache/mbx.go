@@ -26,6 +26,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1099,11 +1100,18 @@ func readLocalStorageConfig(path string) (*string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("inspect %s: %w", path, err)
 	}
-	data, err := os.ReadFile(path)
+	info, err := os.Stat(path)
 	if err != nil {
 		if meta.Mode()&os.ModeSymlink != 0 && os.IsNotExist(err) {
 			return nil, fmt.Errorf("read %s: dangling symlink: %w", path, err)
 		}
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("read %s: not a regular file", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	if !utf8.Valid(data) {
@@ -1148,27 +1156,102 @@ func parseStorageConfig(text string) (mbxStorageConfig, error) {
 	return config, nil
 }
 func LocalStoragePaths() ([]string, error) {
+	configDir, configErr := os.UserConfigDir()
+	cacheDir, cacheErr := os.UserCacheDir()
+	return localStoragePaths(configDir, configErr == nil, cacheDir, cacheErr == nil, os.Getenv, true)
+}
+
+// LocalStoragePathsForEnv resolves the local directories mbx uses for its cache
+// and managed targets from environment, using the same precedence as
+// LocalStoragePaths without consulting the current process environment. When
+// includeDefault is false, it returns nil unless MBX_CACHE_DIR or
+// MBX_TARGET_ROOT is non-empty or the user's mbx/config.toml exists. Returns
+// nil on Windows.
+func LocalStoragePathsForEnv(environment map[string]string, includeDefault bool) ([]string, error) {
+	if runtime.GOOS == "windows" {
+		return nil, nil
+	}
+	configDir, hasConfigDir := userConfigDirFromEnv(environment)
+	cacheDir, hasCacheDir := userCacheDirFromEnv(environment)
+	return localStoragePaths(configDir, hasConfigDir, cacheDir, hasCacheDir, func(name string) string {
+		return environment[name]
+	}, includeDefault)
+}
+
+// LocalStorageConfigPathForEnv returns the mbx configuration file path derived
+// from environment using the same Unix lookup rules as LocalStoragePathsForEnv.
+// Returns false on Windows or when environment supplies no absolute config base.
+func LocalStorageConfigPathForEnv(environment map[string]string) (string, bool) {
+	if runtime.GOOS == "windows" {
+		return "", false
+	}
+	configDir, hasConfigDir := userConfigDirFromEnv(environment)
+	if !hasConfigDir {
+		return "", false
+	}
+	return pathJoin(configDir, "mbx/config.toml"), true
+}
+
+func userConfigDirFromEnv(environment map[string]string) (string, bool) {
+	if runtime.GOOS == "darwin" {
+		if home := environment["HOME"]; filepath.IsAbs(home) {
+			return pathJoin(home, "Library/Application Support"), true
+		}
+		return "", false
+	}
+	if xdg := environment["XDG_CONFIG_HOME"]; filepath.IsAbs(xdg) {
+		return xdg, true
+	}
+	if home := environment["HOME"]; filepath.IsAbs(home) {
+		return pathJoin(home, ".config"), true
+	}
+	return "", false
+}
+
+func userCacheDirFromEnv(environment map[string]string) (string, bool) {
+	if runtime.GOOS == "darwin" {
+		if home := environment["HOME"]; filepath.IsAbs(home) {
+			return pathJoin(home, "Library/Caches"), true
+		}
+		return "", false
+	}
+	if xdg := environment["XDG_CACHE_HOME"]; filepath.IsAbs(xdg) {
+		return xdg, true
+	}
+	if home := environment["HOME"]; filepath.IsAbs(home) {
+		return pathJoin(home, ".cache"), true
+	}
+	return "", false
+}
+
+func localStoragePaths(configDir string, hasConfigDir bool, cacheDir string, hasCacheDir bool, getenv func(string) string, includeDefault bool) ([]string, error) {
 	var configFile *string
 	configPath := "<unavailable>"
-	if directory, err := os.UserConfigDir(); err == nil {
-		configPath = pathJoin(directory, "mbx/config.toml")
+	if hasConfigDir {
+		configPath = pathJoin(configDir, "mbx/config.toml")
+		var err error
 		configFile, err = readLocalStorageConfig(configPath)
 		if err != nil {
 			return nil, err
 		}
 	}
 	nonEmpty := func(name string) *string {
-		if value := os.Getenv(name); value != "" {
+		if value := getenv(name); value != "" {
 			return &value
 		}
 		return nil
 	}
+	cacheOverride := nonEmpty("MBX_CACHE_DIR")
+	targetRootOverride := nonEmpty("MBX_TARGET_ROOT")
+	if !includeDefault && cacheOverride == nil && targetRootOverride == nil && configFile == nil {
+		return nil, nil
+	}
 	var defaultCache *string
-	if directory, err := os.UserCacheDir(); err == nil {
-		cache := pathJoin(directory, "mbx")
+	if hasCacheDir {
+		cache := pathJoin(cacheDir, "mbx")
 		defaultCache = &cache
 	}
-	paths, err := resolveLocalStoragePaths(nonEmpty("MBX_CACHE_DIR"), nonEmpty("MBX_TARGET_ROOT"), configFile, defaultCache)
+	paths, err := resolveLocalStoragePaths(cacheOverride, targetRootOverride, configFile, defaultCache)
 	if err != nil {
 		return nil, fmt.Errorf("resolve mbx config %s: %w", configPath, err)
 	}

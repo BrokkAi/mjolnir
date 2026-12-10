@@ -18,10 +18,12 @@ interface FrameMessage {
  * The drawer under the conversation: a shell in the focused session's working
  * directory, on the session's own target.
  *
- * Each session whose terminal was opened has one frame, and the daemon ends a
- * shell when its frame goes away. So the frames stay mounted while the drawer
- * is closed or another session is shown: only the trash button, or the session
- * stopping, ends a shell.
+ * Each session whose terminal was opened has one frame. The shell itself
+ * belongs to the session's worker: it is still there after this window, or
+ * the daemon, restarts, and the frame attaches to it again. The frames stay
+ * mounted while the drawer is closed or another session is shown, so each
+ * keeps its screen; only the trash button, or the session stopping, ends a
+ * shell.
  */
 export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
   const visible = useDesktop(state => state.terminalOpen);
@@ -39,7 +41,8 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
     if (visible && sessionId && live) openTerminal(sessionId);
   }, [visible, sessionId, live, openTerminal]);
 
-  // A session that stopped or was destroyed took its shell with it.
+  // A session that stopped or was destroyed took its worker, and so its
+  // shell, with it; the frame has nothing left to end.
   const stopped = terminals.filter(id => !running(id)).join('\n');
   useEffect(() => {
     for (const id of stopped ? stopped.split('\n') : []) endTerminal(id);
@@ -52,10 +55,23 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
       else if (event.data.event === 'focus') bridge?.setTerminalFocus(true);
       else if (event.data.event === 'blur') bridge?.setTerminalFocus(false);
       else if (event.data.event === 'input') noteFrameActivity();
+      // The frame ended its shell, which the trash button asked it to do.
+      // The drawer closes with it; opening it again starts a new shell.
+      else if (event.data.event === 'ended' && typeof event.data.sessionId === 'string') {
+        endTerminal(event.data.sessionId);
+        set({ terminalOpen: false });
+      }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [set]);
+  }, [set, endTerminal]);
+
+  // A frame that is removed while it has the keyboard never says it lost it,
+  // and the window's shortcuts would stay suspended for it.
+  const mounted = terminals.join('\n');
+  useEffect(() => {
+    if (!(document.activeElement instanceof HTMLIFrameElement)) bridge?.setTerminalFocus(false);
+  }, [mounted]);
 
   // Showing the drawer, or another session's shell in it, hands that shell the
   // keyboard; hiding it takes the keyboard back for the window.
@@ -106,7 +122,14 @@ export function TerminalDrawer({ sessionId }: { sessionId: string | null }) {
           </span>
         )}
         <span className="ml-auto flex items-center gap-1">
-          {hasShell && <IconButton title="End this shell" onClick={() => sessionId && endTerminal(sessionId)}><Trash2 size={14} /></IconButton>}
+          {hasShell && (
+            <IconButton
+              title="End this shell"
+              onClick={() => sessionId && frames.current.get(sessionId)?.contentWindow?.postMessage({ source: 'mj-desktop', command: 'end' }, window.location.origin)}
+            >
+              <Trash2 size={14} />
+            </IconButton>
+          )}
           <IconButton title="Hide the terminal (Ctrl `)" onClick={() => set({ terminalOpen: false })}><X size={14} /></IconButton>
         </span>
       </header>

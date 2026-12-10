@@ -255,6 +255,16 @@ func (d *SetupDialog) previewBuildCacheAction() DashboardAction {
 		// only report that ssh cannot resolve an empty name.
 		return DashboardActionNone{}
 	}
+	// A machine being asked what it runs is asked about its cache once it
+	// has answered, and one that did not answer is not asked again: its
+	// page already says why, and a second failed connection would only say
+	// it in the cache's words.
+	if d.checkingMachine != nil && *d.checkingMachine == machineID {
+		return DashboardActionNone{}
+	}
+	if _, unreachable := d.machineUnreachable(machineID); unreachable {
+		return DashboardActionNone{}
+	}
 	d.buildCachePreviews[machineID] = BuildCachePreviewState{
 		key:                 setupValueClone(key),
 		result:              BuildCachePreviewResultResolving{},

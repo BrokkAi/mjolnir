@@ -61,6 +61,7 @@ const (
 	setupControlKindManagedContinue
 	setupControlKindSignIn
 	setupControlKindInstallMbx
+	setupControlKindCheckMachine
 	setupControlKindSave
 	setupControlKindCancel
 )
@@ -101,8 +102,10 @@ var (
 	SetupControlManagedContinue = SetupControl{kind: setupControlKindManagedContinue}
 	SetupControlSignIn          = SetupControl{kind: setupControlKindSignIn}
 	SetupControlInstallMbx      = SetupControl{kind: setupControlKindInstallMbx}
-	SetupControlSave            = SetupControl{kind: setupControlKindSave}
-	SetupControlCancel          = SetupControl{kind: setupControlKindCancel}
+	// SetupControlCheckMachine asks the open machine what it can run.
+	SetupControlCheckMachine = SetupControl{kind: setupControlKindCheckMachine}
+	SetupControlSave         = SetupControl{kind: setupControlKindSave}
+	SetupControlCancel       = SetupControl{kind: setupControlKindCancel}
 )
 
 // IsRow reports whether the control is a Row, and its id.
@@ -430,6 +433,12 @@ type SetupDialog struct {
 	// archiveSpacePreview is what the Session History page's archive window
 	// would reclaim, keyed by the number of days it was measured for.
 	archiveSpacePreview *ArchiveSpacePreviewState
+	// machineChecks is what each machine answered when this Settings last
+	// asked it what it runs (setup_machine_check.go).
+	machineChecks map[string]machineCheck
+	// checkingMachine is the machine being asked, when the detection in
+	// flight is one machine's own check rather than Detect runtimes.
+	checkingMachine *string
 	// mbxInstall is the machine-wide mbx install in flight, if settings
 	// initiated one.
 	mbxInstall      *MbxInstallState

@@ -34,7 +34,7 @@
 ╰───────────────────                                                                                                    ───────────────────╯
 Enter open · / searc                                                                                                     : / ? palette
 
-=== the destination names the machine and fills in its host and user (140x34) ===
+=== the destination names the machine, and the machine is asked what it can run (140x34) ===
 ╭ Workspaces ───────                                                                                                    ───────────────────╮
 │ default                                                                                                                                  │
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
@@ -43,14 +43,14 @@ Enter open · / searc                                                           
 │○ Priority           │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │hel ───────────────  │ Type                              SSH host ▾                                        Remove   │                     │
-│› ■ ACP pretty name  │ SSH host                          builder.example.test                                       │                     │
+│› ■ ACP pretty name  │ SSH host                          builder.example.test                              Test     │                     │
 │  Stopped  podman    │ SSH username                      dev                                                        │                     │
 │  │ No messages yet  │ SSH key file                      Default                                                    │                     │
 │  │                  │   SSH arguments                   0 entries  ›                                               │                     │
 │                     │ Workspace directory for bare runti.local/share/mjolnir/workspaces                            │                     │
 │                     │   Build caches                    Enabled by default · automatic budget  ›                   │                     │
 │                     │                                                                                              │                     │
-│                     │                                                                                              │                     │
+│                     │ Asking dev@builder.example.test what it can run…                                             │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -64,7 +64,43 @@ Enter open · / searc                                                           
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │                                                                                              │                     │
-│                     │ Resolving the build cache defaults on the machine…                                           │                     │
+│                     │                                                                                              │                     │
+│                     │   Back     Save and Close                                                                    │                     │
+│                     ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──────────────────────────────────────────╯                     │
+╰───────────────────                                                                                                    ───────────────────╯
+Enter open · / searc                                                                                                     : / ? palette
+
+=== a machine that refuses the connection says why and how to fix it (140x34) ===
+╭ Workspaces ───────                                                                                                    ───────────────────╮
+│ default                                                                                                                                  │
+╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
+╭ Sessions ─────────  │ Settings › Machines › builder                                                                │                     │
+│ Create   Open   Fi  │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                     │
+│○ Priority           │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│hel ───────────────  │ Type                              SSH host ▾                                        Remove   │                     │
+│› ■ ACP pretty name  │ SSH host                          builder.example.test                              Test     │                     │
+│  Stopped  podman    │ SSH username                      dev                                                        │                     │
+│  │ No messages yet  │ SSH key file                      Default                                                    │                     │
+│  │                  │   SSH arguments                   0 entries  ›                                               │                     │
+│                     │ Workspace directory for bare runti.local/share/mjolnir/workspaces                            │                     │
+│                     │   Build caches                    Enabled by default · automatic budget  ›                   │                     │
+│                     │                                                                                              │                     │
+│                     │ SSH to dev@builder.example.test failed. `ssh dev@builder.example.test true`                  │                     │
+│                     │ failed: Permission denied (publickey). Install your public key on the host with              │                     │
+│                     │ `ssh-copy-id dev@builder.example.test`.                                                      │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ───────────────────╮
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ──────────── ▁   ▄ ╮
+│                     │                                                                                              │         Add machine │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ──────────── ▁   ▄ ╮
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
 │                     │   Back     Save and Close                                                                    │                     │
 │                     ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──────────────────────────────────────────╯                     │
 ╰───────────────────                                                                                                    ───────────────────╯
@@ -83,9 +119,9 @@ Enter open · / searc                                                           
 │  Stopped  podman    │ Check that nas is up.                                                                        │                     │
 │  │ No messages yet  │   local                           1 setting  ›                                               │                     │
 │  │                  │   builder                         No runtime  ›                                              │                     │
-│                     │ Save it; opening New session then finds what it can run and adds those                       │                     │
-│                     │ runtimes.                                                                                    │                     │
-│                     │                                                                                              │                     │
+│                     │ SSH to builder failed. `ssh dev@builder.example.test true` failed:                           │                     │
+│                     │ Permission denied (publickey). Install your public key on the host with                      │                     │
+│                     │ `ssh-copy-id dev@builder.example.test`.                                                      │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -245,6 +281,78 @@ Enter open · / searc                                                           
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
+│                     │   Back     Save and Close                                                                    │                     │
+│                     ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──────────────────────────────────────────╯                     │
+╰───────────────────                                                                                                    ───────────────────╯
+Enter open · / searc                                                                                                     : / ? palette
+
+=== the machine's page says what it answered and what was added (140x34) ===
+╭ Workspaces ───────                                                                                                    ───────────────────╮
+│ default                                                                                                                                  │
+╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
+╭ Sessions ─────────  │ Settings › Machines › builder                                                                │                     │
+│ Create   Open   Fi  │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                     │
+│○ Priority           │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│hel ───────────────  │ Type                              SSH host ▾                                        Remove   │                     │
+│› ■ ACP pretty name  │ SSH host                          builder.example.test                              Test     │                     │
+│  Stopped  podman    │ SSH username                      dev                                                        │                     │
+│  │ No messages yet  │ SSH key file                      Default                                                    │                     │
+│  │                  │   SSH arguments                   0 entries  ›                                               │                     │
+│                     │ Workspace directory for bare runti.local/share/mjolnir/workspaces                            │                     │
+│                     │   Build caches                    Enabled by default · automatic budget  ›                   │                     │
+│                     │                                                                                              │                     │
+│                     │ dev@builder.example.test answered. Added its runtimes: builder, builder-docker.              │                     │
+│                     │ Save to use them.                                                                            │                     │
+│                     │ Not usable there: Podman. Detect runtimes on the Runtimes page says why.                     │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ───────────────────╮
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ──────────── ▁   ▄ ╮
+│                     │                                                                                              │         Add machine │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ──────────── ▁   ▄ ╮
+│                     │                                                                                              │                     │
+│                     │ Resolving the build cache defaults on the machine…                                           │                     │
+│                     │   Back     Save and Close                                                                    │                     │
+│                     ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──────────────────────────────────────────╯                     │
+╰───────────────────                                                                                                    ───────────────────╯
+Enter open · / searc                                                                                                     : / ? palette
+
+=== Test asks again and adds nothing twice (140x34) ===
+╭ Workspaces ───────                                                                                                    ───────────────────╮
+│ default                                                                                                                                  │
+╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
+╭ Sessions ─────────  │ Settings › Machines › builder                                                                │                     │
+│ Create   Open   Fi  │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                     │
+│○ Priority           │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│hel ───────────────  │ Type                              SSH host ▾                                        Remove   │                     │
+│› ■ ACP pretty name  │ SSH host                          builder.example.test                              Test     │                     │
+│  Stopped  podman    │ SSH username                      dev                                                        │                     │
+│  │ No messages yet  │ SSH key file                      Default                                                    │                     │
+│  │                  │   SSH arguments                   0 entries  ›                                               │                     │
+│                     │ Workspace directory for bare runti.local/share/mjolnir/workspaces                            │                     │
+│                     │   Build caches                    Enabled by default · automatic budget  ›                   │                     │
+│                     │                                                                                              │                     │
+│                     │ dev@builder.example.test answered. Its runtimes: builder, builder-docker.                    │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ───────────────────╮
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ──────────── ▁   ▄ ╮
+│                     │                                                                                              │         Add machine │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ──────────── ▁   ▄ ╮
+│                     │                                                                                              │                     │
+│                     │ Resolving the build cache defaults on the machine…                                           │                     │
 │                     │   Back     Save and Close                                                                    │                     │
 │                     ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──────────────────────────────────────────╯                     │
 ╰───────────────────                                                                                                    ───────────────────╯

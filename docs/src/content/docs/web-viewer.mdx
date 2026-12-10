@@ -132,8 +132,9 @@ composer.
 The microphone button dictates into the composer: press it, speak, and press it
 again to insert the text at the cursor. The browser asks for the microphone the
 first time, and offers the button only on a secure page (HTTPS, or the daemon's
-own computer). The daemon transcribes through a Codex profile signed in with a
-ChatGPT account.
+own computer). The daemon transcribes with a Codex profile's ChatGPT login or
+OpenAI API key, or with a speech engine it downloads once and runs on its own
+machine; see [What transcribes](/terminal-surface/#what-transcribes).
 
 The conversation header opens session information and the changed-file diff.
 Its sub-agent and reviewer sheet has **Sub-agents (n)** and **Reviewers (n)**

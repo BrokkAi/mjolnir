@@ -705,7 +705,11 @@ func (w *NewWizard) DeclareExtraStep(dashboard *DashboardState, form *chat.Dialo
 		for index := range min(len(w.projectHistory), 5) {
 			form.DeclareWithEnabled(WizardControlRecentProject(index), chat.ControlKindButton{}, true)
 		}
-		declareWizardButtons(form, w.HasBack(), true)
+		if dashboard.offersAddMachine(w) {
+			declareWizardButtons(form, w.HasBack(), true, WizardControlAddMachine)
+		} else {
+			declareWizardButtons(form, w.HasBack(), true)
+		}
 	case WizardStepNewBundle:
 		w.declareProjectControls(form)
 	default:
