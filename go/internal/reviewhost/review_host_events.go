@@ -530,9 +530,12 @@ type OperationRequestReserveCaptured struct {
 }
 
 // OperationRequestDeclineFindings records the declined findings of the
-// selected verdict, and answers with the save's acknowledgement.
+// selected verdict, and answers with the save's acknowledgement. HeadCommits
+// are the commits the override's recapture reported, so a same-tree amend
+// updates the chain's recorded head.
 type OperationRequestDeclineFindings struct {
-	Overrides []core.ReviewOverride
+	Overrides   []core.ReviewOverride
+	HeadCommits map[string]string
 }
 
 // OperationRequestFinishOverride: the override's ref is recorded: retire the
@@ -738,6 +741,10 @@ type Prepared struct {
 	BriefSkipped *string
 	// Captured is the committed work captured before choosing reviewers.
 	Captured []core.RepoDelta
+	// Landed maps each root the worker reported landed on the remote default
+	// branch to the head commit the controller asked it to check. Empty for a
+	// worker that predates landing detection.
+	Landed map[string]string
 	// Background keeps recovery copies and worker upgrades off the session
 	// from preparation until the review closes; moved into the review's slot.
 	// nil when nothing is held.
@@ -771,11 +778,21 @@ type PendingOpen struct {
 	Cancel   *async.CancellationToken
 	Driver   *review.TurnReviewDriver
 	Requests []core.ReviewRequest
+	// Landed names the roots whose review chain and declined-finding coverage
+	// clear once this review's durable marker is saved. Kept off owner.Part
+	// until PersistenceCompletionOpen succeeds (and overlaid in Compose) so a
+	// failed open needs no rollback.
+	Landed          []string
+	WaitingCheckins []HostEvent
 }
 
 // release is Rust dropping a PendingOpen whose review did not open: the
 // prepared review's background hold is released.
 func (p *PendingOpen) release() {
+	for _, event := range p.WaitingCheckins {
+		dropHostEvent(event)
+	}
+	p.WaitingCheckins = nil
 	p.Prepared.release()
 }
 

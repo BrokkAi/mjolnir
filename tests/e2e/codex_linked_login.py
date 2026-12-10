@@ -409,6 +409,11 @@ def warm_up(lab, server, name):
         f"{name} sent no authenticated request with the original login before rotation: {seen}")
 
 
+def last_refresh(document):
+    """The login's `last_refresh`, to the second: Codex writes sub-second digits the fixture does not."""
+    return time.strptime(document["last_refresh"][:19], "%Y-%m-%dT%H:%M:%S")
+
+
 def linked_refresh_survives(launcher):
     """Check 1, and the lock location (check 4a), and the reload (check 2)."""
     def body(lab):
@@ -427,7 +432,12 @@ def linked_refresh_survives(launcher):
         assert lab.endpoint.requests == [("refresh-0", "accepted")], lab.endpoint.requests
         assert_link_intact(lab, first_home)
         assert lab.stored() == "refresh-rotated-1", lab.stored()
-        print("  check 1: link survives; profile file was replaced, preserving the old inode")
+        # Mjolnir orders Codex logins by last_refresh (credential freshness): a commit that rotates
+        # the tokens but keeps the old timestamp would lose to the copy it replaced (#1827).
+        before = last_refresh(json.loads(original))
+        after = last_refresh(json.loads(lab.login.read_text()))
+        assert after > before, f"last_refresh did not advance on commit: {before} then {after}"
+        print("  check 1: link survives; profile file was replaced, preserving the old inode; last_refresh advanced")
 
         lock = lab.profile / "auth.json.lock"
         assert lock.exists(), f"no commit lock next to the resolved target; profile has {sorted(os.listdir(lab.profile))}"
@@ -581,6 +591,11 @@ def main():
     NODE_BIN = resolve_node()
     probe = subprocess.run([str(launcher), "--version"], capture_output=True, text=True, env=child_env())
     assert probe.returncode == 0, f"codex --version failed: {probe.stderr.strip()[-400:]}"
+    # The manifests can be right while `.bin/codex` runs another installation (#1827).
+    pinned = json.loads((REPO / "go/internal/harnessinstall/assets/harnesses/codex/package.json")
+                        .read_text())["dependencies"]["@openai/codex"]
+    assert re.search(rf"(?<![\d.]){re.escape(pinned)}(?![\d.])", probe.stdout), (
+        f"codex --version reports {probe.stdout.strip()!r}, pinned {pinned}")
     print(f"codex: {probe.stdout.strip()} ({root.name})")
     linked_refresh_survives(launcher)
     concurrent_refresh(launcher)

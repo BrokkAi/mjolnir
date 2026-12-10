@@ -145,3 +145,63 @@ func TestReviewChainSupervisorCheckinSkipsCardBackedRoots(t *testing.T) {
 		t.Fatal("answer did not clear gate metadata")
 	}
 }
+
+func TestReviewChainHeadsRoundTripAndRecordOnlyTheLatestReview(t *testing.T) {
+	var legacy TurnReviewState
+	if err := json.Unmarshal([]byte(`{
+		"declined_findings": [],
+		"review_chains": {"/a": {"round": 1, "checked_in_round": 0}}
+	}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if head := legacy.ReviewChains["/a"].LastHeadCommit; head != nil {
+		t.Fatalf("a row saved before heads has none, got %q", *head)
+	}
+	encoded, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "last_head_commit") {
+		t.Fatalf("a nil head is omitted: %s", encoded)
+	}
+
+	reviewID := "review-1"
+	legacy.RecordFindingsRound([]string{"/a"}, reviewID)
+	legacy.RecordChainHeads(map[string]string{"/a": "aaaa111", "/b": "bbbb222"}, &reviewID)
+	chain := legacy.ReviewChains["/a"]
+	if chain.LastHeadCommit == nil || *chain.LastHeadCommit != "aaaa111" {
+		t.Fatalf("the matching review records its head: %+v", chain)
+	}
+	if _, tracked := legacy.ReviewChains["/b"]; tracked {
+		t.Fatal("a root without a chain gains none")
+	}
+	encoded, err = json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored TurnReviewState
+	if err := json.Unmarshal(encoded, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if head := restored.ReviewChains["/a"].LastHeadCommit; head == nil || *head != "aaaa111" {
+		t.Fatalf("the head survives a round trip: %s", encoded)
+	}
+
+	// An already superseded replay leaves the newer round's head alone.
+	other := "review-2"
+	legacy.RecordChainHeads(map[string]string{"/a": "stale999"}, &other)
+	if got := *legacy.ReviewChains["/a"].LastHeadCommit; got != "aaaa111" {
+		t.Fatalf("a superseded replay recorded %q", got)
+	}
+	// An override recaptures a same-tree amend without a review id and may
+	// always refresh the head.
+	legacy.RecordChainHeads(map[string]string{"/a": "cccc333"}, nil)
+	if got := *legacy.ReviewChains["/a"].LastHeadCommit; got != "cccc333" {
+		t.Fatalf("an override recorded %q", got)
+	}
+	// An empty head is not a landing candidate.
+	legacy.RecordChainHeads(map[string]string{"/a": ""}, nil)
+	if got := *legacy.ReviewChains["/a"].LastHeadCommit; got != "cccc333" {
+		t.Fatalf("an empty head replaced the commit with %q", got)
+	}
+}

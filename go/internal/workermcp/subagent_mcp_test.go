@@ -293,8 +293,24 @@ func TestObservationsAreReadOnly(t *testing.T) {
 			readOnly = append(readOnly, subagentText(tool, "name"))
 		}
 	}
-	if !slices.Equal(readOnly, []string{"list_agents", "fetch", "propose_decision", "append_decision_context", "withdraw_decision"}) {
+	if !slices.Equal(readOnly, []string{"list_agents", "fetch", "read_remote", "propose_decision", "append_decision_context", "withdraw_decision"}) {
 		t.Fatal(readOnly)
+	}
+}
+
+func TestCloseToolOffersAnOptionalDryRun(t *testing.T) {
+	tool := subagentToolNamed(subagentToolDefinitions(), "close")
+	if tool == nil {
+		t.Fatal("no close tool")
+	}
+	if got := subagentValue(tool, "inputSchema", "properties", "dry_run", "type"); got != "boolean" {
+		t.Fatalf("close dry_run type = %v, want boolean", got)
+	}
+	if !subagentEqualJSON(subagentValue(tool, "inputSchema", "required"), `["child_session_id"]`) {
+		t.Fatalf("close required = %v, want only child_session_id", subagentValue(tool, "inputSchema", "required"))
+	}
+	if description := subagentDescription(t, "close"); !strings.Contains(description, "dry_run") {
+		t.Fatalf("the close description does not mention dry_run: %s", description)
 	}
 }
 
@@ -518,7 +534,7 @@ func TestDelegationServersNoLongerCarryReviewToolsOrGuidance(t *testing.T) {
 			t.Fatal(initialize)
 		}
 		names := subagentListedNames(tools)
-		for _, name := range []string{"send_message", "fetch"} {
+		for _, name := range []string{"send_message", "fetch", "read_remote"} {
 			if !slices.Contains(names, name) {
 				t.Fatalf("%s lacks %s", role, name)
 			}
@@ -620,22 +636,26 @@ func TestInitializeAndToolListDeliverConciseParentAndChildContracts(t *testing.T
 			if !subagentEqualJSON(subagentValue(fetch, "inputSchema", "required"), `["session_id","path"]`) || subagentValue(fetch, "annotations", "readOnlyHint") != true {
 				t.Fatal(fetch)
 			}
+			readRemote := subagentListedTool(tools, "read_remote")
+			if !subagentEqualJSON(subagentValue(readRemote, "inputSchema", "required"), `["session_id","path"]`) || subagentValue(readRemote, "annotations", "readOnlyHint") != true {
+				t.Fatal(readRemote)
+			}
 			names := subagentListedNames(tools)
 			switch role {
 			case core.SubagentMcpRoleFetchOnly:
-				if !slices.Equal(names, []string{"fetch", "send_message"}) {
+				if !slices.Equal(names, []string{"fetch", "read_remote", "send_message"}) {
 					t.Fatal(names)
 				}
 			case core.SubagentMcpRoleChild:
-				if !slices.Equal(names, []string{"handback", "fetch", "send_message"}) {
+				if !slices.Equal(names, []string{"handback", "fetch", "read_remote", "send_message"}) {
 					t.Fatal(names)
 				}
 			case core.SubagentMcpRoleMessageOnly:
-				if !slices.Equal(names, []string{"send_message", "fetch", "propose_decision", "append_decision_context", "withdraw_decision"}) {
+				if !slices.Equal(names, []string{"send_message", "fetch", "read_remote", "propose_decision", "append_decision_context", "withdraw_decision"}) {
 					t.Fatal(names)
 				}
 				sendMessage := tools[0]
-				if !subagentEqualJSON(subagentValue(sendMessage, "inputSchema", "required"), `["session_id","message"]`) || subagentValue(sendMessage, "inputSchema", "additionalProperties") != false {
+				if !subagentEqualJSON(subagentValue(sendMessage, "inputSchema", "required"), `["message"]`) || subagentValue(sendMessage, "inputSchema", "additionalProperties") != false {
 					t.Fatal(sendMessage)
 				}
 				description := subagentText(sendMessage, "description")
@@ -680,7 +700,7 @@ func TestInitializeAndToolListDeliverConciseParentAndChildContracts(t *testing.T
 					t.Fatal(names)
 				}
 				sendMessage := subagentListedTool(tools, "send_message")
-				if !subagentEqualJSON(subagentValue(sendMessage, "inputSchema", "required"), `["session_id","message"]`) || subagentValue(sendMessage, "inputSchema", "additionalProperties") != false {
+				if !subagentEqualJSON(subagentValue(sendMessage, "inputSchema", "required"), `["message"]`) || subagentValue(sendMessage, "inputSchema", "additionalProperties") != false {
 					t.Fatal(sendMessage)
 				}
 				description := subagentText(sendMessage, "description")
@@ -692,6 +712,8 @@ func TestInitializeAndToolListDeliverConciseParentAndChildContracts(t *testing.T
 					"idle recipient wakes",
 					"queues a turn",
 					"full session ID",
+					"`session_ids`",
+					"check every entry in `results`",
 				} {
 					if !strings.Contains(description, behavior) {
 						t.Fatal(description)
@@ -711,6 +733,34 @@ func TestSendMessageRejectsTheOldPublicTargetName(t *testing.T) {
 		ProgressSilent(time.Second), time.Second)
 	if err == nil || err.Error() != "unknown parameter `child_session_id`; use `session_id`" {
 		t.Fatal(err)
+	}
+}
+
+func TestSendMessageRejectsInvalidRecipientSelections(t *testing.T) {
+	tests := []struct {
+		name string
+		args string
+		want string
+	}{
+		{"both fields", `"session_id":"one","session_ids":["one"],"message":"hello"`, "pass either `session_id` or `session_ids`, not both"},
+		{"neither field", `"message":"hello"`, "missing field `session_id` (or `session_ids` for several recipients)"},
+		{"empty list", `"session_ids":[],"message":"hello"`, "`session_ids` cannot be empty"},
+		{"empty entry", `"session_ids":[""],"message":"hello"`, "`session_ids` cannot contain an empty ID"},
+		{"case insensitive prefix duplicate", `"session_ids":["ABCDEF12","abcdef1234"],"message":"hello"`, "`session_ids` entries \"ABCDEF12\" and \"abcdef1234\" overlap: one is a prefix of the other, so they name the same session or the shorter one is ambiguous. Nothing was sent; drop one or lengthen the shorter prefix"},
+		{"exact duplicate", `"session_ids":["ABCDEF12","ABCDEF12"],"message":"hello"`, "`session_ids` entries \"ABCDEF12\" and \"ABCDEF12\" overlap: one is a prefix of the other, so they name the same session or the shorter one is ambiguous. Nothing was sent; drop one or lengthen the shorter prefix"},
+		{"overlap between distant entries", `"session_ids":["abcdef1234","99999999","abcdef1299","ABCDEF12"],"message":"hello"`, "`session_ids` entries \"abcdef1234\" and \"ABCDEF12\" overlap: one is a prefix of the other, so they name the same session or the shorter one is ambiguous. Nothing was sent; drop one or lengthen the shorter prefix"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// A missing socket makes any attempted exchange return a different
+			// error; these invalid calls must fail validation first.
+			_, _, err := subagentCallWithBudget(filepath.Join(t.TempDir(), "unused.sock"), nil,
+				core.SubagentMcpRoleParent, `{"name":"send_message","arguments":{`+tt.args+`}}`,
+				ProgressSilent(time.Second), time.Second)
+			if err == nil || err.Error() != tt.want {
+				t.Fatalf("error=%v, want %q", err, tt.want)
+			}
+		})
 	}
 }
 
@@ -853,7 +903,7 @@ func TestTheModelsAnswerIsThePayloadItselfNotTheResultEnvelope(t *testing.T) {
 
 func TestAChildGetsHandbackAndCommonToolsWithoutDelegation(t *testing.T) {
 	tools := childToolDefinitions()
-	if names := subagentToolNames(tools); !slices.Equal(names, []string{"handback", "fetch", "send_message"}) {
+	if names := subagentToolNames(tools); !slices.Equal(names, []string{"handback", "fetch", "read_remote", "send_message"}) {
 		t.Fatal(names)
 	}
 	if !subagentEqualJSON(subagentValue(tools[0], "inputSchema", "required"), `["message"]`) {

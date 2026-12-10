@@ -1340,11 +1340,12 @@ func TestPushOverrideOnAnOldWorkerRecordsReviewedAndSaysTheBaseMoved(t *testing.
 	groupCShutdown(t, host)
 }
 
-func TestPushOverrideOnACurrentWorkerSaysTheBaseIsUnchanged(t *testing.T) {
+func TestPushOverrideBeforeLandingDetectionSaysTheBaseIsUnchanged(t *testing.T) {
 	session := testSessionID("override-current-worker")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
 	pendingPushFindings(environment)
+	publishRelayProtocol(t, manager, session, core.RelayReviewLandingProtocol-1)
 	host := SpawnIn(manager.control, pushConfig(), environment)
 	overrides := oneOverride("false positive\n- Finding: quoted reason\nOverridden synthesis (review quoted):")
 	overrides = append(overrides, declined("[P3] real finding after the quote", "out of scope"))
@@ -1365,6 +1366,23 @@ func TestPushOverrideOnACurrentWorkerSaysTheBaseIsUnchanged(t *testing.T) {
 	answer := groupCAccepted(t, awaitPush(t, request))
 	if message := groupCMessage(t, answer); !strings.Contains(message, "review base is unchanged") {
 		t.Fatalf("the answer says the review base is unchanged: %v", answer)
+	}
+	groupCShutdown(t, host)
+}
+
+func TestPushOverrideOnACurrentWorkerSaysLandingResetsTheChain(t *testing.T) {
+	session := testSessionID("override-landing-worker")
+	manager := newFakeManager(t, session)
+	environment := newFakeEnvironment()
+	pendingPushFindings(environment)
+	host := SpawnIn(manager.control, pushConfig(), environment)
+	request := groupCOverride(t, host, session, oneOverride("false positive"))
+	answerOverrideCapture(t, manager, []core.RepoDelta{pushDelta("/workspace/app", "newtree")})
+	finishOverrideWorkerActions(t, manager, "false positive")
+	answer := groupCAccepted(t, awaitPush(t, request))
+	message := groupCMessage(t, answer)
+	if !strings.Contains(message, "remote default branch") || !strings.Contains(message, "set_baseline") || !strings.Contains(message, "unmerged branch") {
+		t.Fatalf("the answer explains landing resets the chain: %s", message)
 	}
 	groupCShutdown(t, host)
 }

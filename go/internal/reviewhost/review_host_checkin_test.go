@@ -1,6 +1,8 @@
 package reviewhost
 
 import (
+	"errors"
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"strings"
 	"testing"
 	"time"
@@ -371,4 +373,58 @@ func TestRetainSessionsDoesNotCancelUnrelatedSessionOpenedDuringCheckinSave(t *t
 			t.Fatalf("revived session A gate remained armed: %#v", got)
 		}
 	})
+}
+
+func TestFailedLandingOpenReplaysCheckinApproval(t *testing.T) {
+	for _, kind := range []string{"supervisor", "card", "root"} {
+		t.Run(kind, func(t *testing.T) {
+			session, root, card := "session", "/repo", "card"
+			chain := core.ReviewChainState{Round: 3}
+			if kind == "card" {
+				chain.CheckinDecisionID = &card
+			}
+			key := ReviewKey{SessionID: session, ReviewID: "pending"}
+			pending := &PendingOpen{Landed: []string{root}, Cancel: async.NewCancellationToken()}
+			lane := async.NewUnbounded[PersistenceRequest]()
+			state := &HostState{StartupReady: true, Shared: &HostShared{}, Environment: newFakeEnvironment(), Config: pushConfig(), Persistence: lane,
+				ReviewState: map[string]*SessionReviews{session: {Part: core.TurnReviewState{ReviewChains: map[string]core.ReviewChainState{root: chain}}}}, PendingOpen: map[ReviewKey]*PendingOpen{key: pending}}
+			var event HostEvent
+			switch kind {
+			case "supervisor":
+				event = HostEventRecordSupervisorCheckin{SessionID: session}
+			case "root":
+				reply, _ := async.NewOneshot[error]()
+				event = HostEventRecordRootCheckin{SessionID: session, Root: root, Round: 3, Reply: reply}
+			case "card":
+				reply, _ := async.NewOneshot[async.Result[store.RespondDecisionOutcome]]()
+				event = HostEventRespondReviewCheckin{In: store.RespondDecisionInput{SessionID: session, DecisionID: card}, Root: root, Round: 3, Reply: reply}
+			}
+			state.Handle(t.Context(), event)
+			if len(pending.WaitingCheckins) != 1 || !lane.IsEmpty() {
+				t.Fatal("approval did not wait for landing")
+			}
+			state.Handle(t.Context(), HostEventStateSaved{SessionID: session, Completion: PersistenceCompletionOpen{ReviewID: key.ReviewID}, Result: errors.New("disk failure")})
+			var saved *PersistenceRequestSaveRootCheckin
+			for !lane.IsEmpty() {
+				next, _, _ := lane.TryRecv()
+				if request, ok := next.(PersistenceRequestSaveRootCheckin); ok {
+					saved = &request
+				}
+			}
+			if saved == nil || saved.State == nil {
+				t.Fatal("approval was not replayed with a review state")
+			}
+			if kind == "supervisor" {
+				if len(saved.SupervisorRoots) != 1 || saved.SupervisorRoots[0] != root {
+					t.Fatalf("missing supervisor approval: %#v", saved)
+				}
+			} else if got := saved.State.ReviewChains[root]; got.IsArmed() {
+				t.Fatalf("approval lost: %#v", got)
+			}
+			state.Handle(t.Context(), HostEventRootCheckinSaved{SessionID: session, Root: root, Round: 3, DecisionID: saved.DecisionID, Supervisor: saved.Supervisor, SupervisorRoots: saved.SupervisorRoots, Changed: saved.Changed, Response: saved.Response, Reply: saved.Reply})
+			if got := state.ReviewState[session].Part.ReviewChains[root]; got.IsArmed() {
+				t.Fatalf("committed approval not applied: %#v", got)
+			}
+		})
+	}
 }

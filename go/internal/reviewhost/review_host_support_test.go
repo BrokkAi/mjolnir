@@ -545,12 +545,7 @@ func cloneTurnReviewState(state core.TurnReviewState) core.TurnReviewState {
 	cloned := core.TurnReviewState{
 		DeclinedFindings: cloneDeclined(state.DeclinedFindings),
 		PushFindings:     clonePushFindings(state.PushFindings),
-	}
-	if state.ReviewChains != nil {
-		cloned.ReviewChains = make(map[string]core.ReviewChainState, len(state.ReviewChains))
-		for root, chain := range state.ReviewChains {
-			cloned.ReviewChains[root] = chain
-		}
+		ReviewChains:     cloneReviewChains(state.ReviewChains),
 	}
 	for _, open := range state.OpenReviews {
 		cloned.OpenReviews = append(cloned.OpenReviews, cloneOpenReview(open))

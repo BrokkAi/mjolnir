@@ -1,0 +1,20 @@
+version: "2"
+
+linters:
+  # golangci-lint's standard set: errcheck, govet, ineffassign, staticcheck
+  # and unused.
+  default: standard
+  enable:
+    # The exhaustiveness checks of scripts/sumcheck, with the same settings:
+    # a default case stands for Rust's `_` arm.
+    - exhaustive
+    - gochecksumtype
+  settings:
+    exhaustive:
+      default-signifies-exhaustive: true
+    gochecksumtype:
+      default-signifies-exhaustive: true
+
+formatters:
+  enable:
+    - gofmt

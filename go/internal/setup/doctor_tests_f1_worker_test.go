@@ -17,10 +17,15 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
+// The ready engine is Docker, whose built-in target every platform has; macOS
+// has no built-in `podman` target (core.Config.WithLocalTargets), so a ready
+// Podman would prove nothing there. The unavailable Podman is the built-in
+// target that needs no worker on Linux and Windows; on macOS that is
+// `apple-container`, which has no engine check here.
 func TestWorkerChecksCoverABuiltInTargetWhoseEngineIsReady(t *testing.T) {
-	podman := doctorCheckReady("runtime.podman", "Rootless Podman", "Podman 5.7.0 has a valid rootless UID map.")
-	docker := doctorCheckUnsupported("runtime.docker", "Docker", "Docker is not available, so the built-in `docker` target is marked unavailable.")
-	engines := []*DoctorCheck{&podman, &docker}
+	docker := doctorCheckReady("runtime.docker", "Docker", "Docker 28.1.1 is connected to a Linux daemon.")
+	podman := doctorCheckUnsupported("runtime.podman", "Rootless Podman", "Podman is not installed.")
+	engines := []*DoctorCheck{&docker, &podman}
 
 	defaults := core.DefaultConfig()
 	offered := offeredTargets(&defaults, engines)
@@ -29,7 +34,7 @@ func TestWorkerChecksCoverABuiltInTargetWhoseEngineIsReady(t *testing.T) {
 	for _, check := range workerBinaryChecks(configStatus{Value: &offered}) {
 		ids = append(ids, check.ID)
 	}
-	if !slices.Equal(ids, []string{"worker.podman"}) {
+	if !slices.Equal(ids, []string{"worker.docker"}) {
 		t.Fatalf("ids = %q", ids)
 	}
 	architectures := containerWorkerArchitectures(configStatus{Value: &offered})

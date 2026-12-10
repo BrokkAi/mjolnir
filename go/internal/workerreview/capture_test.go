@@ -1555,3 +1555,160 @@ func TestStackedOverrideBaselineStaysStackedAndCannotHideFullBaseline(t *testing
 		t.Fatal("a later review base was found")
 	}
 }
+
+func TestCommitLandedOnRemoteDefaultTracksDirectAndMergedPushes(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	start := testsGit(root, "rev-parse", "HEAD")
+	earlier := pushTestCommit(t, root, "earlier")
+	landed := pushTestCommit(t, root, "landed")
+	testsGit(root, "push", "-q", "origin", "main")
+	// Re-reviewing HEAD right after pushing (when capture falls back to the
+	// session-start base) still includes the landed commit, so declines stay.
+	sameHead := pushTestCaptureWithMode(t, root, start, ReviewBaseModeAuto)
+	if ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, landed, sameHead); err != nil || ok {
+		t.Fatalf("a capture still containing the landed commit must not reset it: %v %v", ok, err)
+	}
+	// Re-reviewing an ancestor of the landed commit from session start also keeps declines.
+	earlierCapture := PushCapture{Base: PushBaseSessionStart{Commit: start}, HeadCommit: earlier}
+	if ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, landed, earlierCapture); err != nil || ok {
+		t.Fatalf("a capture covering an ancestor of the landed commit must not reset it: %v %v", ok, err)
+	}
+	// Once HEAD moves past the landed commit, capture excludes it and resets.
+	pushTestCommit(t, root, "after")
+	afterCapture := pushTestCaptureWithMode(t, root, start, ReviewBaseModeAuto)
+	if ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, landed, afterCapture); err != nil || !ok {
+		t.Fatalf("a landed commit excluded by the next capture resets: %v %v", ok, err)
+	}
+	// A merge pushed to the default branch contains the merged commit.
+	testsGit(root, "checkout", "-qb", "feature")
+	feature := pushTestCommit(t, root, "feature")
+	testsGit(root, "push", "-q", "origin", "feature")
+	testsGit(root, "checkout", "-q", "main")
+	testsGit(root, "merge", "-q", "--no-ff", "-m", "merge feature", "feature")
+	testsGit(root, "push", "-q", "origin", "main")
+	pushTestCommit(t, root, "after merge")
+	afterMerge := pushTestCaptureWithMode(t, root, start, ReviewBaseModeAuto)
+	if ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, feature, afterMerge); err != nil || !ok {
+		t.Fatalf("a merged commit excluded by the next capture resets: %v %v", ok, err)
+	}
+	// Continuing on the merged feature branch with a new commit also resets.
+	testsGit(root, "checkout", "-q", "feature")
+	pushTestCommit(t, root, "next on feature")
+	nextOnFeature := pushTestCaptureWithMode(t, root, start, ReviewBaseModeAuto)
+	if ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, feature, nextOnFeature); err != nil || !ok {
+		t.Fatalf("a merged commit excluded on its own branch resets: %v %v", ok, err)
+	}
+	// A sibling commit B sharing commit `earlier` with `landed` (both already on
+	// origin/main) must not reset when capture falls back to `start` before
+	// `earlier`, because the diff still includes `earlier`.
+	testsGit(root, "checkout", "-qb", "sibling", earlier)
+	if err := os.WriteFile(filepath.Join(root, "sibling.txt"), []byte("sibling\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	testsGit(root, "add", "sibling.txt")
+	testsGit(root, "commit", "-qm", "sibling")
+	sibling := testsGit(root, "rev-parse", "HEAD")
+	testsGit(root, "checkout", "-q", "main")
+	testsGit(root, "merge", "-q", "--no-ff", "-m", "merge sibling", "sibling")
+	testsGit(root, "push", "-q", "origin", "main")
+	testsGit(root, "checkout", "-q", sibling)
+	siblingCapture := pushTestCaptureWithMode(t, root, start, ReviewBaseModeAuto)
+	if ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, landed, siblingCapture); err != nil || ok {
+		t.Fatalf("a merged sibling sharing commits after base must not reset: %v %v", ok, err)
+	}
+	// Adding a new commit on top of sibling advances the base to sibling
+	// (which contains `earlier`), so the next capture resets cleanly.
+	pushTestCommit(t, root, "after sibling")
+	afterSibling := pushTestCaptureWithMode(t, root, start, ReviewBaseModeAuto)
+	if ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, landed, afterSibling); err != nil || !ok {
+		t.Fatalf("a new commit past the merged sibling resets: %v %v", ok, err)
+	}
+}
+
+func TestCommitLandedOnRemoteDefaultIgnoresFeatureBranchPushes(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	start := testsGit(root, "rev-parse", "HEAD")
+	testsGit(root, "checkout", "-qb", "feature")
+	feature := pushTestCommit(t, root, "feature only")
+	testsGit(root, "push", "-q", "origin", "feature")
+	// Someone else advances the default branch with unrelated history.
+	testsGit(root, "checkout", "-q", "main")
+	pushTestCommit(t, root, "unrelated")
+	testsGit(root, "push", "-q", "origin", "main")
+	next := pushTestCommit(t, root, "next unrelated")
+	capture := PushCapture{Base: PushBaseMergeBase{Commit: start}, HeadCommit: next}
+	if ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, feature, capture); err != nil || ok {
+		t.Fatalf("a feature-branch push has not landed on the default branch: %v %v", ok, err)
+	}
+}
+
+func TestCommitLandedOnRemoteDefaultRequiresConfirmedOriginHead(t *testing.T) {
+	// A local-only repository with refs/heads/main has no origin/HEAD.
+	local := t.TempDir()
+	testsGit(local, "init", "-q", "-b", "main")
+	testsGit(local, "config", "user.name", "Review Test")
+	testsGit(local, "config", "user.email", "review@example.test")
+	commit := pushTestCommit(t, local, "local only")
+	afterLocal := pushTestCommit(t, local, "after local")
+	localCapture := PushCapture{Base: PushBaseMergeBase{Commit: commit}, HeadCommit: afterLocal}
+	if ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, local, commit, localCapture); err != nil || ok {
+		t.Fatalf("a local refs/heads/main is not a remote landing: %v %v", ok, err)
+	}
+	// When origin/HEAD is unset, pushing to origin/main must not be guessed as
+	// landing on the remote's default branch (e.g. a trunk-default repository).
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	testsGit(root, "remote", "set-head", "origin", "-d")
+	onMain := pushTestCommit(t, root, "on main without origin HEAD")
+	testsGit(root, "push", "-q", "origin", "main")
+	afterMain := pushTestCommit(t, root, "after main")
+	mainCapture := PushCapture{Base: PushBaseMergeBase{Commit: onMain}, HeadCommit: afterMain}
+	if ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, onMain, mainCapture); err != nil || ok {
+		t.Fatalf("unset origin/HEAD must not guess origin/main: %v %v", ok, err)
+	}
+}
+
+func TestCommitLandedOnRemoteDefaultRejectsInvalidRevisions(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	head := testsGit(root, "rev-parse", "HEAD")
+	capture := PushCapture{Base: PushBaseMergeBase{Commit: head}, HeadCommit: head}
+	for _, revision := range []string{"", "--all", strings.Repeat("0", 40)} {
+		ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, revision, capture)
+		if err != nil || ok {
+			t.Fatalf("%q is not a landed commit: %v %v", revision, ok, err)
+		}
+	}
+}
+
+func TestCommitLandedOnRemoteDefaultFollowsANonStandardRemoteHead(t *testing.T) {
+	temp := t.TempDir()
+	origin := filepath.Join(temp, "origin.git")
+	root := filepath.Join(temp, "checkout")
+	if err := os.Mkdir(origin, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	testsGit(origin, "init", "--bare", "-q", "-b", "develop")
+	testsGit(temp, "clone", "-q", origin, root)
+	testsGit(root, "config", "user.name", "Review Test")
+	testsGit(root, "config", "user.email", "review@example.test")
+	start := pushTestCommit(t, root, "start")
+	commit := pushTestCommit(t, root, "base")
+	testsGit(root, "push", "-q", "origin", "develop")
+	testsGit(root, "remote", "set-head", "origin", "develop")
+	pushTestCommit(t, root, "after develop")
+	developCapture := pushTestCaptureWithMode(t, root, start, ReviewBaseModeAuto)
+	if ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, commit, developCapture); err != nil || !ok {
+		t.Fatalf("origin/develop is the default branch: %v %v", ok, err)
+	}
+	testsGit(root, "checkout", "-qb", "main")
+	other := pushTestCommit(t, root, "not the default")
+	testsGit(root, "push", "-q", "origin", "main")
+	afterOther := pushTestCommit(t, root, "after main")
+	otherCapture := PushCapture{Base: PushBaseMergeBase{Commit: other}, HeadCommit: afterOther}
+	if ok, err := CommitLandedOnRemoteDefault(checkpoint.SystemGit{}, root, other, otherCapture); err != nil || ok {
+		t.Fatalf("origin/main is not this remote's default branch: %v %v", ok, err)
+	}
+}

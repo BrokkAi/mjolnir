@@ -423,7 +423,10 @@ func FetchSessionPath(path string, roots []string, temp bool, mode FetchMode, pa
 	return fetched, err
 }
 
-func fetchSessionPath(path string, roots []string, temp bool, mode FetchMode, payload *os.File) (*FetchedPath, error) {
+// resolveFetchPath resolves path after symlinks and accepts it only inside
+// one of roots or, when temp is set, inside this machine's temporary
+// directory. It returns the resolved path and its display form.
+func resolveFetchPath(path string, roots []string, temp bool) (string, string, error) {
 	allowed := slices.Clone(roots)
 	if temp {
 		allowed = append(allowed, os.TempDir())
@@ -449,26 +452,33 @@ func fetchSessionPath(path string, roots []string, temp bool, mode FetchMode, pa
 			continue
 		}
 		if err != nil {
-			return nil, SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", root, err)}
+			return "", "", SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", root, err)}
 		}
 		resolvedRoots = append(resolvedRoots, resolved)
 	}
 	resolved, err := core.Canonicalize(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, SessionExportErrorRefused(fmt.Sprintf("%s does not exist on the session's target", path))
+		return "", "", SessionExportErrorRefused(fmt.Sprintf("%s does not exist on the session's target", path))
 	}
 	if err != nil {
-		return nil, SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", path, err)}
+		return "", "", SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", path, err)}
 	}
 	if !slices.ContainsFunc(resolvedRoots, func(root string) bool { return archivePathStartsWith(resolved, root) }) {
-		return nil, SessionExportErrorRefused(fmt.Sprintf("%s is outside the directories a session shares: %s",
+		return "", "", SessionExportErrorRefused(fmt.Sprintf("%s is outside the directories a session shares: %s",
 			path, strings.Join(allowed, ", ")))
+	}
+	return resolved, strings.ToValidUTF8(resolved, "�"), nil
+}
+
+func fetchSessionPath(path string, roots []string, temp bool, mode FetchMode, payload *os.File) (*FetchedPath, error) {
+	resolved, display, err := resolveFetchPath(path, roots, temp)
+	if err != nil {
+		return nil, err
 	}
 	info, err := os.Stat(resolved)
 	if err != nil {
 		return nil, SessionExportErrorFailed{fmt.Errorf("inspect %s: %w", resolved, err)}
 	}
-	display := strings.ToValidUTF8(resolved, "�")
 	var kind FetchedKind
 	switch {
 	case mode == FetchModeListing:
@@ -500,6 +510,264 @@ func fetchSessionPath(path string, roots []string, temp bool, mode FetchMode, pa
 		return nil, SessionExportErrorFailed{err}
 	}
 	return fetched, nil
+}
+
+// Per-call caps for ReadSessionLines, matching read_file's page size: at
+// most 800 lines and 46,080 bytes of content in one call.
+const (
+	ReadLinesMaxLines = 800
+	ReadLinesMaxBytes = 46_080
+)
+
+// ReadLinesResult is the bounded text slice ReadSessionLines returns.
+// StartLine and EndLine are the first and last lines with returned bytes;
+// when no bytes are returned StartLine is the requested start line and
+// EndLine is one before it. When Truncated, NextStartLine and
+// NextByteOffset continue the requested range with no gap or overlap:
+// call again with start_line=NextStartLine and byte_offset=NextByteOffset
+// and the same end_line.
+type ReadLinesResult struct {
+	Path           string  `json:"path"`
+	TotalLines     uint64  `json:"total_lines"`
+	StartLine      uint64  `json:"start_line"`
+	EndLine        uint64  `json:"end_line"`
+	Content        string  `json:"content"`
+	Truncated      bool    `json:"truncated"`
+	NextStartLine  *uint64 `json:"next_start_line,omitempty"`
+	NextByteOffset *uint64 `json:"next_byte_offset,omitempty"`
+}
+
+// ReadSessionLines streams one text file inside roots (or temp) once and
+// returns the requested line range, sliced here so only the slice crosses
+// to the caller. Lines are 1-based and inclusive; a nil startLine means 1
+// and a nil endLine means the end of the file. ByteOffset bytes are
+// skipped from the start of the start line, for continuing a
+// byte-truncated read. Memory stays bounded by the caps while every line
+// is counted for TotalLines. A refusal is a SessionExportErrorRefused; any
+// other failure is a SessionExportErrorFailed.
+func ReadSessionLines(path string, roots []string, temp bool, startLine, endLine *uint64, byteOffset uint64) (ReadLinesResult, error) {
+	start := uint64(1)
+	if startLine != nil {
+		start = *startLine
+	}
+	if start == 0 {
+		return ReadLinesResult{}, SessionExportErrorRefused("start_line is 1-based; it must be at least 1")
+	}
+	end := ^uint64(0)
+	if endLine != nil {
+		end = *endLine
+		if end < start {
+			return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("end_line %d is before start_line %d", end, start))
+		}
+	}
+	resolved, display, err := resolveFetchPath(path, roots, temp)
+	if err != nil {
+		return ReadLinesResult{}, err
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return ReadLinesResult{}, SessionExportErrorFailed{fmt.Errorf("inspect %s: %w", resolved, err)}
+	}
+	if info.IsDir() {
+		return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("%s is a directory; use fetch with ls=true to list it, or fetch to copy it", display))
+	}
+	if !info.Mode().IsRegular() {
+		return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("%s is neither a regular file nor a directory", display))
+	}
+	file, err := os.Open(resolved)
+	if err != nil {
+		return ReadLinesResult{}, SessionExportErrorFailed{fmt.Errorf("open %s: %w", display, err)}
+	}
+	defer func() { _ = file.Close() }()
+
+	var content []byte
+	var (
+		completedLines uint64
+		lineNum        uint64 = 1
+		offsetInLine   uint64
+		lineHasBytes   bool
+		startLineBytes uint64
+		returnedLines  uint64
+		lineCounted    bool
+		firstReturned  uint64
+		lastReturned   uint64
+		lastLineBytes  uint64
+		cutLine        uint64
+		cutOffset      uint64
+		cutSet         bool
+		text           utf8Stream
+	)
+	binary := SessionExportErrorRefused(fmt.Sprintf("%s is a binary file; use fetch to copy it", display))
+	reader := bufio.NewReaderSize(file, 32*1024)
+	for {
+		segment, readErr := reader.ReadSlice('\n')
+		lineComplete := false
+		if len(segment) > 0 {
+			// The whole file is streamed anyway, so it is text only when
+			// all of it has no NUL and is valid UTF-8, whatever page the
+			// caller asked for.
+			if bytes.IndexByte(segment, 0) >= 0 {
+				return ReadLinesResult{}, binary
+			}
+			if !text.feed(segment) {
+				return ReadLinesResult{}, binary
+			}
+			skip := uint64(0)
+			if lineNum == start && offsetInLine < byteOffset {
+				skip = min(byteOffset-offsetInLine, uint64(len(segment)))
+			}
+			wanted := segment[skip:]
+			wantedStart := offsetInLine + skip
+			if len(wanted) > 0 && lineNum >= start && lineNum <= end && !cutSet {
+				switch {
+				case !lineCounted && returnedLines >= ReadLinesMaxLines:
+					cutLine, cutOffset, cutSet = lineNum, wantedStart, true
+				default:
+					take := min(uint64(len(wanted)), ReadLinesMaxBytes-uint64(len(content)))
+					if take > 0 {
+						content = append(content, wanted[:take]...)
+						if !lineCounted {
+							lineCounted = true
+							returnedLines++
+							if firstReturned == 0 {
+								firstReturned = lineNum
+							}
+						}
+						if lineNum == lastReturned {
+							lastLineBytes += take
+						} else {
+							lastReturned, lastLineBytes = lineNum, take
+						}
+					}
+					if uint64(len(wanted)) > take {
+						cutLine, cutOffset, cutSet = lineNum, wantedStart+take, true
+					}
+				}
+			}
+			offsetInLine += uint64(len(segment))
+			lineHasBytes = true
+			lineComplete = !errors.Is(readErr, bufio.ErrBufferFull) && segment[len(segment)-1] == '\n'
+		}
+		if lineComplete {
+			if lineNum == start {
+				startLineBytes = offsetInLine
+			}
+			completedLines++
+			lineNum++
+			offsetInLine = 0
+			lineHasBytes = false
+			lineCounted = false
+		}
+		if readErr != nil && !errors.Is(readErr, bufio.ErrBufferFull) {
+			if !errors.Is(readErr, io.EOF) {
+				return ReadLinesResult{}, SessionExportErrorFailed{fmt.Errorf("read %s: %w", display, readErr)}
+			}
+			break
+		}
+	}
+	if text.carried > 0 {
+		// The file ends inside a UTF-8 character.
+		return ReadLinesResult{}, binary
+	}
+	totalLines := completedLines
+	if lineHasBytes {
+		totalLines++
+		if lineNum == start {
+			startLineBytes = offsetInLine
+		}
+	}
+	if start > max(totalLines, 1) {
+		return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("start_line %d is past the end of the file (total_lines=%d)", start, totalLines))
+	}
+	if byteOffset > startLineBytes {
+		return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("byte_offset %d is past the end of line %d, which has %d bytes", byteOffset, start, startLineBytes))
+	}
+	if cutSet {
+		if complete := completeRunes(content); complete < len(content) {
+			trimmed := uint64(len(content) - complete)
+			content = content[:complete]
+			cutOffset -= trimmed
+			lastLineBytes -= trimmed
+			if lastLineBytes == 0 {
+				// The trimmed line contributed only the incomplete
+				// rune; the previous returned line is now the last.
+				lastReturned--
+				if lastReturned < firstReturned {
+					firstReturned, lastReturned = 0, 0
+				}
+			}
+		}
+	}
+	if byteOffset > 0 && len(content) > 0 && !utf8.RuneStart(content[0]) {
+		return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("byte_offset %d falls inside a UTF-8 character of line %d", byteOffset, start))
+	}
+	result := ReadLinesResult{
+		Path:       display,
+		TotalLines: totalLines,
+		StartLine:  start,
+		EndLine:    start - 1,
+		Content:    string(content),
+		Truncated:  cutSet,
+	}
+	if len(content) > 0 {
+		result.StartLine = firstReturned
+		result.EndLine = lastReturned
+	}
+	if cutSet {
+		nextStart, nextOffset := cutLine, cutOffset
+		result.NextStartLine = &nextStart
+		result.NextByteOffset = &nextOffset
+	}
+	return result, nil
+}
+
+// utf8Stream checks that a stream fed in segments is valid UTF-8 without
+// copying the segments: only the one to three bytes of a character split
+// between two segments are carried.
+type utf8Stream struct {
+	carry   [utf8.UTFMax]byte
+	carried int
+}
+
+// feed reports whether segment continues the stream as valid UTF-8.
+func (u *utf8Stream) feed(segment []byte) bool {
+	if u.carried > 0 {
+		var head [utf8.UTFMax]byte
+		n := copy(head[:], u.carry[:u.carried])
+		n += copy(head[n:], segment)
+		if !utf8.FullRune(head[:n]) {
+			// The segment ended before the character did.
+			u.carry, u.carried = head, n
+			return true
+		}
+		r, size := utf8.DecodeRune(head[:n])
+		if r == utf8.RuneError && size == 1 {
+			return false
+		}
+		segment = segment[size-u.carried:]
+		u.carried = 0
+	}
+	complete := completeRunes(segment)
+	if !utf8.Valid(segment[:complete]) {
+		return false
+	}
+	u.carried = copy(u.carry[:], segment[complete:])
+	return true
+}
+
+// completeRunes is the length of content without a trailing UTF-8
+// character that the end cuts in half. Invalid bytes count as complete, so
+// a later utf8.Valid still sees them.
+func completeRunes(content []byte) int {
+	for back := 1; back <= utf8.UTFMax && back <= len(content); back++ {
+		if start := len(content) - back; utf8.RuneStart(content[start]) {
+			if utf8.FullRune(content[start:]) {
+				return len(content)
+			}
+			return start
+		}
+	}
+	return len(content)
 }
 
 // listPath writes a SessionListing of path as JSON.

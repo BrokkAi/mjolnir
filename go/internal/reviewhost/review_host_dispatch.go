@@ -22,6 +22,17 @@ func (s *HostState) Handle(ctx context.Context, event HostEvent) bool {
 	if s.deferDuringRootCheckin(event) {
 		return false
 	}
+	var waiting []HostEvent
+	if saved, ok := event.(HostEventStateSaved); ok {
+		if open, ok := saved.Completion.(PersistenceCompletionOpen); ok {
+			if pending := s.PendingOpen[ReviewKey{SessionID: saved.SessionID, ReviewID: open.ReviewID}]; pending != nil {
+				waiting, pending.WaitingCheckins = pending.WaitingCheckins, nil
+			}
+		}
+	}
+	if s.deferDuringLandingOpen(event) {
+		return false
+	}
 	if closed, isClose := event.(HostEventChildClosed); isClose {
 		// Rust's host loop reads the close tasks beside its events and hands
 		// each to `child_closed` directly, outside `handle`.
@@ -48,7 +59,37 @@ func (s *HostState) Handle(ctx context.Context, event HostEvent) bool {
 		}
 	}
 
+	for i, next := range waiting {
+		if s.Handle(ctx, next) {
+			for _, rest := range waiting[i+1:] {
+				refuseShuttingDown(rest)
+			}
+			return true
+		}
+	}
 	return stopped
+}
+
+// deferDuringLandingOpen waits for the durable landing decision before answering a gate.
+func (s *HostState) deferDuringLandingOpen(event HostEvent) bool {
+	var session string
+	switch e := event.(type) {
+	case HostEventRespondReviewCheckin:
+		session = e.In.SessionID
+	case HostEventRecordRootCheckin:
+		session = e.SessionID
+	case HostEventRecordSupervisorCheckin:
+		session = e.SessionID
+	default:
+		return false
+	}
+	for _, key := range sortedKeys(s.PendingOpen) {
+		if pending := s.PendingOpen[key]; key.SessionID == session && len(pending.Landed) > 0 {
+			pending.WaitingCheckins = append(pending.WaitingCheckins, event)
+			return true
+		}
+	}
+	return false
 }
 
 // deferDuringRootCheckin serializes changes to a session with the candidate

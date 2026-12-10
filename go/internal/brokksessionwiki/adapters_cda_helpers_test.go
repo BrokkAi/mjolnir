@@ -26,6 +26,20 @@ func cdaJSON(t testing.TB, value any) string {
 	return string(data)
 }
 
+// onDiskTempDir is t.TempDir spelled as on disk. An adapter canonicalizes its
+// root (CanonicalizeAsRecorded), so its keys, scopes, files and the session
+// ids hashed from keys use that spelling. macOS's temporary directory is
+// under /var, a symlink to /private/var, so a test that compares those with
+// paths it built from the raw t.TempDir must start from the canonical one.
+func onDiskTempDir(t testing.TB) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 // cdaWriteFile writes data to path, creating its directory.
 func cdaWriteFile(t testing.TB, path, data string) {
 	t.Helper()

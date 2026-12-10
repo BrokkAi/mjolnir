@@ -576,7 +576,7 @@ func TestKimiModifiedAtIsMetadataOnlyAndIgnoresSharedIndexActivity(t *testing.T)
 }
 
 func TestKimiScopeUsesCanonicalHomeAndNeverSwallowsNeighborHome(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := onDiskTempDir(t)
 	a := filepath.Join(tmp, "a")
 	ab := filepath.Join(tmp, "ab")
 	kgMkdirAll(t, filepath.Join(a, "sessions"))

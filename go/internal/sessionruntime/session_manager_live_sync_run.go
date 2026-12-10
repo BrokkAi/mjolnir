@@ -228,6 +228,16 @@ func runLiveSyncInner(ctx context.Context, target *sessiontypes.RelaySessionTarg
 				return nil, fmt.Errorf("final live sync could not capture repository %s: %s", core.RustDebugString(capture.ID), failed.Error)
 			}
 		}
+		for _, capture := range git {
+			if _, isBorrowed := capture.Capture.(core.GitCaptureBorrowed); isBorrowed {
+				requested := slices.IndexFunc(repositories, func(repository core.SyncRepository) bool {
+					return repository.ID == capture.ID && repository.Borrowed
+				})
+				if requested < 0 {
+					return nil, fmt.Errorf("final live sync repository %s was reported as borrowed, but it was not requested as borrowed", core.RustDebugString(capture.ID))
+				}
+			}
+		}
 	}
 	checkpointMetadata, err := store.LoadSessionCheckpoint(sessionID)
 	if err != nil {
