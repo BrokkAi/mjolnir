@@ -326,7 +326,7 @@ func (p *originDeltaProbe) EndResumableWork(string) error {
 
 func (p *originDeltaProbe) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
 
-func TestCutCheckedQuiescenceHandoffYieldsAdmissionAndPreservesPending(t *testing.T) {
+func TestCutCheckedQuiescenceHandoffYieldsAdmissionAndPreservesPending(t *testing.T) { //nolint:tparallel // the child runs serially with process-global state; only its parent runs subtests in parallel
 	const child = "MJ_TEST_CUT_HANDOFF_CHILD"
 	if !originDeltaChild(t, child, []string{"rpc", "confirm", "invalid", "readmission", "user_empty", "user_recorded"}, nil) {
 		return
@@ -529,7 +529,7 @@ func (p *originDeltaCancelProbe) CancellationRequestedWithoutDeadline() bool {
 
 func (p *originDeltaCancelProbe) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
 
-func TestQuotaCancelledUnrequestedStopRestoresTheLiveSession(t *testing.T) {
+func TestQuotaCancelledUnrequestedStopRestoresTheLiveSession(t *testing.T) { //nolint:tparallel // the child runs serially with process-global state; only its parent runs subtests in parallel
 	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_QUOTA_UNREQUESTED_CANCEL_CHILD"
 	if !originDeltaChild(t, child, []string{"1"}, func(test *targets.IsolatedTest, root string) {

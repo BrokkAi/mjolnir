@@ -118,7 +118,7 @@ func TestRecoveredParkedMoveSubmitsSavedQuotaContinuationBeforeCompletion(t *tes
 	teRecoveredParkedMoveCase(t, ParkedMoveCaseRecoveredQuota)
 }
 
-func TestMoveOutcomeMissingSessionReturnsError(t *testing.T) {
+func TestMoveOutcomeMissingSessionReturnsError(t *testing.T) { //nolint:tparallel // the child runs serially with process-global state; only its parent runs subtests in parallel
 	if !teInChild(t, "MJ_MOVE_MISSING_OUTCOME_CHILD", []string{"1"}, func(test *targets.IsolatedTest, root string, value string) {
 		// `isolated_test_child` gives the child the test worker binary.
 		test.Env("MJ_WORKER_BINARY", core.TestWorkerExecutable())
@@ -378,7 +378,7 @@ func teSourceStopRemoteProbeCase(t *testing.T, restart bool) {
 	})
 }
 
-func TestLegacyCancelledSourceStopSettlesDeadAndLiveWorkers(t *testing.T) {
+func TestLegacyCancelledSourceStopSettlesDeadAndLiveWorkers(t *testing.T) { //nolint:tparallel // the child runs serially with process-global state; only its parent runs subtests in parallel
 	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_LEGACY_CANCELLED_SOURCE"
 	if !teInChild(t, child, []string{"dead", "live"}, func(test *targets.IsolatedTest, root string, value string) {

@@ -95,11 +95,12 @@ func (e *closingChildClosingExecutor) NotifyNotice(message string) {
 }
 
 // Hard-won: #1565: a sub-agent whose turn never settled after cancellation could not be suspended and was left in error with its worker running
-func TestClosingAChildRecoversATurnThatNeverSettlesAfterCancellation(t *testing.T) {
+func TestClosingAChildRecoversATurnThatNeverSettlesAfterCancellation(t *testing.T) { //nolint:tparallel // the child runs serially with process-global state; only its parent runs subtests in parallel
 	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_UNSETTLED_CHILD_CLOSE"
 	caseName, inChild := os.LookupEnv(child)
 	if !inChild {
+		t.Parallel()
 		testName := t.Name()
 		for _, name := range []string{"reject", "commit"} {
 			t.Run(name, func(t *testing.T) {

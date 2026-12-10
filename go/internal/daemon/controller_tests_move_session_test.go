@@ -570,10 +570,11 @@ func TestRecoverySettlesAStartedReloadOnAWorkerOlderThanStagedReload(t *testing.
 // leave the record naming the source with nothing left to settle it.
 //
 // Hard-won: #1673: the orphaned-hold sweep released a started reload's hold and left the worker on the destination while the record named the source.
-func TestReconnectReleasesAStartedHoldOnlyAfterItsMoveSettledTheRecord(t *testing.T) {
+func TestReconnectReleasesAStartedHoldOnlyAfterItsMoveSettledTheRecord(t *testing.T) { //nolint:tparallel // the defer runs only in the serial child; the parent runs parallel subtests
 	skipLocalBareOnWindows(t)
 	const marker = "MJ_ORPHANED_HOLD_CHILD"
 	if _, isChild := os.LookupEnv(marker); !isChild {
+		t.Parallel()
 		testName := t.Name()
 		for _, reloadStarted := range []string{"no", "yes", "failed-unsettled", "failed-fence-absent", "failed-settled"} {
 			t.Run(reloadStarted, func(t *testing.T) {
@@ -1261,10 +1262,11 @@ func moveSessionNoDelegation(t *testing.T, requestID string) bool {
 // Hard-won: dd56c0341: foreground Move blocked the result delivery its mutation drain needed.
 // Hard-won: 05b7a7f89: review holds blocked replies and legacy wait retirement discarded delivery state.
 // Hard-won: #1562: a Move drain held handoff admission while waiting on paused delivery.
-func TestInPlaceMoveDrainsTheQueueOfANativeSource(t *testing.T) {
+func TestInPlaceMoveDrainsTheQueueOfANativeSource(t *testing.T) { //nolint:tparallel // the defer runs only in the serial child; the parent runs parallel subtests
 	skipLocalBareOnWindows(t)
 	const marker = "MJ_MOVE_NATIVE_DRAIN_CHILD"
 	if _, isChild := os.LookupEnv(marker); !isChild {
+		t.Parallel()
 		testName := t.Name()
 		for _, mode := range []string{"complete", "cancel", "handoff"} {
 			t.Run(mode, func(t *testing.T) {

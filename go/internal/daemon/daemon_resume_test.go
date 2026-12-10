@@ -156,7 +156,7 @@ func TestForceDestructionCancelsATeardownThatOutlivesTheWait(t *testing.T) {
 			close(started)
 			for !cancelled.Load() {
 				select {
-				case <-time.After(100 * time.Millisecond):
+				case <-time.After(5 * time.Millisecond):
 				case <-ctx.Done():
 					return nil, ctx.Err()
 				}
