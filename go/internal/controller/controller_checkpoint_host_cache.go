@@ -45,8 +45,10 @@ const hostStagingSHA256Prefix = "staging:"
 // Portable remote SHA-256: reads the file named by `$p` and leaves its
 // lowercase digest in `$actual`, exiting 45 when neither `sha256sum` nor
 // `shasum` exists. Shared by cache verification and suspend promotion so the
-// two never disagree on how a host hashes a file.
-const portableSHA256Snippet = "if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum -- \"$p\" | awk '{print $1}'); elif command -v shasum >/dev/null 2>&1; then actual=$(shasum -a 256 -- \"$p\" | awk '{print $1}'); else exit 45; fi; actual=$(printf '%s' \"$actual\" | tr 'A-F' 'a-f'); "
+// two never disagree on how a host hashes a file. The file is read on stdin,
+// so the output names no file that `sha256sum` would escape (a backslash or
+// newline in it prefixes the digest with a backslash).
+const portableSHA256Snippet = "if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum <\"$p\" | awk '{print $1}'); elif command -v shasum >/dev/null 2>&1; then actual=$(shasum -a 256 <\"$p\" | awk '{print $1}'); else exit 45; fi; actual=$(printf '%s' \"$actual\" | tr 'A-F' 'a-f'); "
 
 // Normalized host identity for `host_snapshot_cache.host`.
 //

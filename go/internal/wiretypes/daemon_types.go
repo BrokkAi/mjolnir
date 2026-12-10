@@ -98,6 +98,7 @@ func (v *RuntimeSessionView) UnmarshalJSON(data []byte) error {
 type RuntimeMaterializedSession struct {
 	Execution           core.MaterializedExecutionState
 	LastActivityAtMs    *int64
+	LastAgentTextAtMs   *int64
 	QueuedPrompts       []core.QueuedPrompt
 	PendingElicitations []core.ElicitationRequest
 }

@@ -247,8 +247,9 @@ func LoadMaterializedSessionSummary(sessionID string) (*core.MaterializedSession
 // MaterializedActivity is one session's durable activity watermark and
 // execution state: Rust's `(Option<i64>, MaterializedExecutionState)`.
 type MaterializedActivity struct {
-	LastActivityAtMs *int64
-	Execution        core.MaterializedExecutionState
+	LastActivityAtMs  *int64
+	LastAgentTextAtMs *int64
+	Execution         core.MaterializedExecutionState
 }
 
 // LoadMaterializedActivity loads durable activity for every materialized
@@ -285,12 +286,13 @@ func loadMaterializedActivityFrom(path string) (map[string]MaterializedActivity,
 	type stored struct {
 		sessionID          string
 		lastActivityAtMs   *int64
+		lastAgentTextAtMs  *int64
 		executionState     string
 		runningStartedAtMs *int64
 	}
 	var rows []stored
 	err = func() error {
-		result, err := connection.Query(`SELECT session_id, last_activity_at_ms, execution_state, running_started_at_ms
+		result, err := connection.Query(`SELECT session_id, last_activity_at_ms, last_agent_text_at_ms, execution_state, running_started_at_ms
          FROM materialized_sessions`)
 		if err != nil {
 			return err
@@ -298,7 +300,7 @@ func loadMaterializedActivityFrom(path string) (map[string]MaterializedActivity,
 		defer result.Close()
 		for result.Next() {
 			var row stored
-			if err := result.Scan(&row.sessionID, &row.lastActivityAtMs, &row.executionState, &row.runningStartedAtMs); err != nil {
+			if err := result.Scan(&row.sessionID, &row.lastActivityAtMs, &row.lastAgentTextAtMs, &row.executionState, &row.runningStartedAtMs); err != nil {
 				return err
 			}
 			rows = append(rows, row)
@@ -314,7 +316,7 @@ func loadMaterializedActivityFrom(path string) (map[string]MaterializedActivity,
 		if err != nil {
 			return nil, err
 		}
-		activity[row.sessionID] = MaterializedActivity{LastActivityAtMs: row.lastActivityAtMs, Execution: execution}
+		activity[row.sessionID] = MaterializedActivity{LastActivityAtMs: row.lastActivityAtMs, LastAgentTextAtMs: row.lastAgentTextAtMs, Execution: execution}
 	}
 	return activity, nil
 }
@@ -418,19 +420,12 @@ func readMaterializedUnreadOrdinals(connection Queryer, sessionID string) ([]uin
            AND latest_content_event_ordinal IS NOT NULL
            AND EXISTS (
                SELECT 1 FROM json_each(
-                   CASE
-                       WHEN latest_content_event_ordinal IS NOT NULL
-                           AND json_valid(body_json)
-                       THEN body_json
-                       ELSE '{}'
-                   END,
-                   '$.chunks'
+                   CASE WHEN latest_content_event_ordinal IS NOT NULL AND json_valid(body_json)
+                        THEN body_json ELSE '{}' END, '$.chunks'
                ) AS chunk
                WHERE json_extract(chunk.value, '$.content.type') IS NOT NULL
-                 AND (
-                     json_extract(chunk.value, '$.content.type') <> 'text'
-                     OR trim(coalesce(json_extract(chunk.value, '$.content.text'), '')) <> ''
-                 )
+                 AND (json_extract(chunk.value, '$.content.type') <> 'text'
+                      OR trim(coalesce(json_extract(chunk.value, '$.content.text'), '')) <> '')
            )
          ORDER BY position, stable_id`, sessionID)
 	if err != nil {
@@ -1787,6 +1782,7 @@ func materializedFromFields(sessionID string, fields *materializedSessionFields,
 		AppliedEventOrdinal: fields.appliedEventOrdinal,
 		AppliedEventDigest:  fields.appliedEventDigest,
 		LastActivityAtMs:    fields.lastActivityAtMs,
+		LastAgentTextAtMs:   fields.lastAgentTextAtMs,
 		Execution:           fields.execution,
 		SessionTitle:        fields.sessionTitle,
 		Configuration:       fields.configuration,
@@ -2375,6 +2371,7 @@ type materializedSessionFields struct {
 	appliedEventOrdinal uint64
 	appliedEventDigest  string
 	lastActivityAtMs    *int64
+	lastAgentTextAtMs   *int64
 	execution           core.MaterializedExecutionState
 	sessionTitle        *string
 	configuration       core.SessionConfiguration
@@ -2389,11 +2386,11 @@ func readMaterializedSessionFields(connection Queryer, sessionID string) (*mater
 	var execution, configurationJSON, pendingElicitationsJSON string
 	var runningStartedAtMs *int64
 	var activeTurnJSON, lastTurnOutcomeJSON, lastCommandResultJSON *string
-	err := connection.QueryRow(`SELECT applied_event_ordinal, applied_event_digest, last_activity_at_ms,
+	err := connection.QueryRow(`SELECT applied_event_ordinal, applied_event_digest, last_activity_at_ms, last_agent_text_at_ms,
                     execution_state, running_started_at_ms, session_title, configuration_json,
                     pending_elicitations_json, active_turn_json, last_turn_outcome_json, last_command_result_json
              FROM materialized_sessions WHERE session_id = ?1`, sessionID).
-		Scan(&fields.appliedEventOrdinal, &fields.appliedEventDigest, &fields.lastActivityAtMs, &execution,
+		Scan(&fields.appliedEventOrdinal, &fields.appliedEventDigest, &fields.lastActivityAtMs, &fields.lastAgentTextAtMs, &execution,
 			&runningStartedAtMs, &fields.sessionTitle, &configurationJSON, &pendingElicitationsJSON,
 			&activeTurnJSON, &lastTurnOutcomeJSON, &lastCommandResultJSON)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -3020,6 +3017,9 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 			return 0, err
 		}
 	}
+	if text := mutation.LastAgentTextAtMs; text != nil && (p.pending.LastAgentTextAtMs == nil || *text > *p.pending.LastAgentTextAtMs) {
+		p.pending.LastAgentTextAtMs = text
+	}
 	if activityAtMs := mutation.LastActivityAtMs; activityAtMs != nil {
 		latest := *activityAtMs
 		if p.pending.LastActivityAtMs != nil {
@@ -3341,12 +3341,13 @@ func (p *ProjectionPage) Flush() error {
                      WHEN last_activity_at_ms IS NULL OR last_activity_at_ms < ?2 THEN ?2
                      ELSE last_activity_at_ms
                  END,
+                 last_agent_text_at_ms = CASE WHEN ?5 IS NULL THEN last_agent_text_at_ms WHEN last_agent_text_at_ms IS NULL OR last_agent_text_at_ms < ?5 THEN ?5 ELSE last_agent_text_at_ms END,
                  applied_event_ordinal = ?3,
                  applied_event_digest = ?4,
                  input_required_event_frontier = max(input_required_event_frontier, ?3),
                  operator_away_event_frontier = max(operator_away_event_frontier, ?3)
              WHERE session_id = ?1`,
-		sessionID, p.pending.LastActivityAtMs, p.appliedOrdinal, p.appliedDigest)
+		sessionID, p.pending.LastActivityAtMs, p.appliedOrdinal, p.appliedDigest, p.pending.LastAgentTextAtMs)
 	return err
 }
 

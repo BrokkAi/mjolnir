@@ -172,7 +172,7 @@ func finishMoveQueueAdmissionWith(connection *Connection, operation *core.MoveOp
 
 // AcceptMoveOperation records the person's requests atomically with
 // acceptance of the Move intent.
-func AcceptMoveOperation(operation *core.MoveOperation) error {
+func AcceptMoveOperation(operation *core.MoveOperation, newMove bool) error {
 	_, err := submitDatabaseWrite("accept Move", func(connection *Connection) (struct{}, error) {
 		tx, err := connection.Begin()
 		if err != nil {
@@ -184,6 +184,16 @@ func AcceptMoveOperation(operation *core.MoveOperation) error {
 		}
 		if err := updateMoveRequests(tx, &operation.Selection); err != nil {
 			return struct{}{}, err
+		}
+		if newMove && !operation.InPlace {
+			report, err := loadSubagentReportWith(tx, operation.Selection.SessionID)
+			if err != nil {
+				return struct{}{}, err
+			}
+			operation.SourceReport = &core.MoveSourceReport{}
+			if report != nil {
+				operation.SourceReport.Directory = report.ReportDir
+			}
 		}
 		if err := saveMoveOperationWith(tx, operation); err != nil {
 			return struct{}{}, err

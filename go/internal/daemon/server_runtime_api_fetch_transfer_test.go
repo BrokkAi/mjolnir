@@ -93,26 +93,38 @@ func TestRemoteFetchCompressesTheReadAndOnlyAFileStore(t *testing.T) {
 	})
 }
 
-// runSameHostScript runs the same-host script on this machine, with `TMPDIR`
-// pointing at `scratch` so the test can see what the script leaves behind.
+// runSameHostScript runs the same-host script on this machine, which plays the
+// SSH host, with `TMPDIR` pointing at `scratch` so the test can see what the
+// script leaves behind.
 func runSameHostScript(t *testing.T, source string, destination string, scratch string) core.ProcessOutput {
 	t.Helper()
 	return runSameHostScriptWithPath(t, source, destination, scratch, nil)
 }
 
-// runSameHostScriptWithPath is [`runSameHostScript`] with `PATH` replaced, to
-// model a host without perl.
+// runSameHostScriptWithPath is [`runSameHostScript`] with `PATH` replaced by
+// the directory path, to model a host without perl.
+//
+// The script runs where an SSH host runs it, in a POSIX shell
+// (core.POSIXShell), and paths on this machine reach it spelled
+// with `/`. The shell sets `PATH` itself: Git for Windows' `sh` puts its own
+// tools, perl among them, ahead of the `PATH` it inherits, and the shell
+// spells the directory as its `PATH` needs it.
 func runSameHostScriptWithPath(t *testing.T, source string, destination string, scratch string, path *string) core.ProcessOutput {
 	t.Helper()
-	shell := func(body string) []string { return []string{"sh", "-c", body, "w"} }
-	script := sameHostFetchScript(shell(source), shell(destination))
-	command := exec.Command("/bin/sh", "-c", script)
-	environment := os.Environ()
-	if path != nil {
-		environment = slices.DeleteFunc(environment, func(entry string) bool { return strings.HasPrefix(entry, "PATH=") })
-		environment = append(environment, "PATH="+*path)
+	shell, err := core.POSIXShell()
+	if err != nil {
+		t.Fatal(err)
 	}
-	command.Env = append(environment, "TMPDIR="+scratch, "MJ_TEST_SCRATCH="+scratch)
+	sh := func(body string) []string { return []string{"sh", "-c", body, "w"} }
+	script := sameHostFetchScript(sh(source), sh(destination))
+	arguments := []string{"-c", script, "mj-same-host-fetch"}
+	if path != nil {
+		arguments = []string{"-c", "PATH=$(cd -- \"$1\" && pwd) || exit 1\nexport PATH\n" + script,
+			"mj-same-host-fetch", filepath.ToSlash(*path)}
+	}
+	command := exec.Command(shell, arguments...)
+	scratch = filepath.ToSlash(scratch)
+	command.Env = append(os.Environ(), "TMPDIR="+scratch, "MJ_TEST_SCRATCH="+scratch)
 	output, err := core.RunWithInput(command, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -127,7 +139,7 @@ func sameHostSourceOf(kind string, length *uint64, payload string) string {
 	if length != nil {
 		lengthMember = fmt.Sprintf(`,"length":%d`, *length)
 	}
-	return fmt.Sprintf(`printf '%%s\n' '{"kind":"%s","path":"/w/it'\''s ünï.bin"%s}'; cat '%s'`, kind, lengthMember, payload)
+	return fmt.Sprintf(`printf '%%s\n' '{"kind":"%s","path":"/w/it'\''s ünï.bin"%s}'; cat '%s'`, kind, lengthMember, filepath.ToSlash(payload))
 }
 
 // sameHostStore is a destination that keeps its stdin and arguments where the

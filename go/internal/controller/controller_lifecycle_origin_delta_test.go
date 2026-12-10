@@ -44,15 +44,19 @@ func originDeltaChild(t *testing.T, marker string, values []string, configure fu
 	if _, ok := os.LookupEnv(marker); ok {
 		return true
 	}
+	testName := t.Name()
 	for _, value := range values {
-		root := t.TempDir()
-		test := targets.NewIsolatedTest(targets.TestName("controller::lifecycle::origin_delta::tests", t.Name())).
-			Env(marker, value).
-			IsolatedStore(root)
-		if configure != nil {
-			configure(test, root)
-		}
-		runIsolatedChild(t, test)
+		t.Run(value, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			test := targets.NewIsolatedTest(targets.TestName("controller::lifecycle::origin_delta::tests", testName)).
+				Env(marker, value).
+				IsolatedStore(root)
+			if configure != nil {
+				configure(test, root)
+			}
+			runIsolatedChild(t, test)
+		})
 	}
 	return false
 }
@@ -322,7 +326,8 @@ func (p *originDeltaProbe) EndResumableWork(string) error {
 
 func (p *originDeltaProbe) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
 
-func TestCutCheckedQuiescenceHandoffYieldsAdmissionAndPreservesPending(t *testing.T) {
+func TestCutCheckedQuiescenceHandoffYieldsAdmissionAndPreservesPending(t *testing.T) { //nolint:tparallel // the child runs serially with process-global state; only its parent runs subtests in parallel
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_CUT_HANDOFF_CHILD"
 	if !originDeltaChild(t, child, []string{"rpc", "confirm", "invalid", "readmission", "user_empty", "user_recorded"}, nil) {
 		return
@@ -525,7 +530,7 @@ func (p *originDeltaCancelProbe) CancellationRequestedWithoutDeadline() bool {
 
 func (p *originDeltaCancelProbe) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
 
-func TestQuotaCancelledUnrequestedStopRestoresTheLiveSession(t *testing.T) {
+func TestQuotaCancelledUnrequestedStopRestoresTheLiveSession(t *testing.T) { //nolint:tparallel // the child runs serially with process-global state; only its parent runs subtests in parallel
 	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_QUOTA_UNREQUESTED_CANCEL_CHILD"
 	if !originDeltaChild(t, child, []string{"1"}, func(test *targets.IsolatedTest, root string) {

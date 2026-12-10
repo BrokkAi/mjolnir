@@ -1,3 +1,8 @@
+//go:build !race
+
+// The canary compiles with CGO_ENABLED=0 and default flags, bypassing race
+// caches. It runs in the static CI job and every non-race lane.
+
 package chat
 
 import (

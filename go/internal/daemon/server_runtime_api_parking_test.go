@@ -20,17 +20,19 @@ import (
 // API mailbox, wake and child-report tests.
 type parkingTestExports struct {
 	ExportRuntime
-	mu             sync.Mutex
-	records        map[string]core.SessionRecord
-	checkins       []string
-	closeRequests  [][3]string
-	unparks        atomic.Int64
-	unparkFailure  error
-	deferUnpark    atomic.Bool
-	awaitingReview atomic.Bool
-	reviewUnknown  atomic.Bool
-	reviewCalls    atomic.Int64
-	protocol       uint32
+	mu                sync.Mutex
+	records           map[string]core.SessionRecord
+	checkins          []string
+	closeRequests     [][3]string
+	unparks           atomic.Int64
+	holds             map[string]int
+	unparkWithoutHold atomic.Bool
+	unparkFailure     error
+	deferUnpark       atomic.Bool
+	awaitingReview    atomic.Bool
+	reviewUnknown     atomic.Bool
+	reviewCalls       atomic.Int64
+	protocol          uint32
 }
 
 func newParkingTestExports(state core.SessionState, failure error, modern bool) *parkingTestExports {
@@ -72,7 +74,21 @@ func (e *parkingTestExports) ChildParkSnapshot(id string) (core.SessionRecord, c
 	r, ok := e.SessionRecord(id)
 	return r, core.ChildLifeOf(r.State, false, false), false, ok
 }
+func (e *parkingTestExports) HoldChildInput(id string) func() {
+	e.mu.Lock()
+	if e.holds == nil {
+		e.holds = make(map[string]int)
+	}
+	e.holds[id]++
+	e.mu.Unlock()
+	return func() { e.mu.Lock(); defer e.mu.Unlock(); e.holds[id]-- }
+}
 func (e *parkingTestExports) UnparkSubagent(_ context.Context, id string) error {
+	e.mu.Lock()
+	if e.holds[id] == 0 {
+		e.unparkWithoutHold.Store(true)
+	}
+	e.mu.Unlock()
 	e.unparks.Add(1)
 	if e.deferUnpark.Swap(false) {
 		return core.RefusalPrecondition("a daemon upgrade handoff is waiting").WithCode(core.HandoffRefusalCode)

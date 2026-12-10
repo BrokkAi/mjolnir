@@ -17,7 +17,7 @@ export const isSubagentSession = (row: SessionRow): boolean => Boolean(row.subag
 export function attentionSessions(rows: Iterable<SessionRow>): SessionRow[] {
   const result: SessionRow[] = [];
   for (const row of rows) {
-    if (row.detail !== false && row.notifications_ignored === true) continue;
+    if (row.notifications_ignored === true) continue;
     if (row.notification_card) {
       result.push(row);
       continue;
@@ -38,7 +38,7 @@ export function attentionCount(
   const byId = new Map(all.map(row => [row.id, row]));
   for (const card of cards ?? []) {
     const row = byId.get(card.session_id);
-    if (card.status === 'open' && row && (card.kind === 'review_checkin' || row.detail === false || row.notifications_ignored !== true)) ids.add(row.id);
+    if (card.status === 'open' && row && (card.kind === 'review_checkin' || row.notifications_ignored !== true)) ids.add(row.id);
   }
   return ids.size + (launchFailures?.length ?? 0);
 }

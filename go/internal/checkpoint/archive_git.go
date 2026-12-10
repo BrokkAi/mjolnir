@@ -6,6 +6,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -96,11 +97,24 @@ var NonInteractiveGitEnv = [2][2]string{
 }
 
 // SystemGit runs the host's `git` executable.
-type SystemGit struct{}
+//
+// With a Context, each command runs in its own process group, and ending the
+// Context kills that group (Git and any helper it started) and reaps it
+// before the call returns with the Context's error. A zero SystemGit is not
+// cancellable and leaves Git in the caller's process group.
+type SystemGit struct {
+	Context context.Context
+}
 
-func (SystemGit) Run(repository string, command *GitCommand) (GitOutput, error) {
+func (g SystemGit) Run(repository string, command *GitCommand) (GitOutput, error) {
 	process := prepareGitCommand(repository, command)
-	output, err := core.RunWithInput(process, command.Stdin)
+	var output core.ProcessOutput
+	var err error
+	if g.Context != nil {
+		output, err = core.CaptureWithInput(g.Context, process, command.Stdin)
+	} else {
+		output, err = core.RunWithInput(process, command.Stdin)
+	}
 	if err != nil {
 		return GitOutput{}, fmt.Errorf("run git in %s: %w", repository, err)
 	}
@@ -109,9 +123,15 @@ func (SystemGit) Run(repository string, command *GitCommand) (GitOutput, error) 
 
 // RunToFile runs Git with its stdout written directly to output. The caller
 // keeps owning output.
-func (SystemGit) RunToFile(repository string, command *GitCommand, output *os.File) (GitOutput, error) {
+func (g SystemGit) RunToFile(repository string, command *GitCommand, output *os.File) (GitOutput, error) {
 	process := prepareGitCommand(repository, command)
-	result, err := core.RunWithInputToFile(process, command.Stdin, output)
+	var result core.ProcessOutput
+	var err error
+	if g.Context != nil {
+		result, err = core.CaptureWithInputToFile(g.Context, process, command.Stdin, output)
+	} else {
+		result, err = core.RunWithInputToFile(process, command.Stdin, output)
+	}
 	if err != nil {
 		return GitOutput{}, fmt.Errorf("run git in %s: %w", repository, err)
 	}
@@ -973,14 +993,15 @@ func scratchIndexCreate(runner GitCommandRunner, repository string) (*scratchInd
 	// as a corrupt index.
 	path := index.Name()
 	_ = index.Close()
-	_ = os.Remove(path)
+	removeTemporaryGitIndex(path)
 	return &scratchIndex{path: path}, nil
 }
 
-// close removes the scratch index file, if Git wrote one. A failure is
-// ignored, as Rust's TempPath drop ignores it.
+// close removes the scratch index and its sidecars, if Git wrote any. Owners
+// defer it after Git calls return, so a killed process group is already
+// reaped. A failure is ignored, as Rust's TempPath drop ignores it.
 func (s *scratchIndex) close() {
-	_ = os.Remove(s.path)
+	removeTemporaryGitIndex(s.path)
 }
 
 func (s *scratchIndex) env() [][2]string {

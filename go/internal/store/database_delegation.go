@@ -863,10 +863,11 @@ func LoadReportMail(parent, child string) (*ReportMail, error) {
 	return nil, nil
 }
 
-// ChildHasUndeliveredMail reports whether the parent has put a message
-// (subagent-message-<request>) into the child's mailbox that the child's
-// worker has not accepted yet. A park that stopped the worker under it would
-// drop the child's next task.
+// ChildHasUndeliveredMail reports whether the child's mailbox holds an event
+// its worker has not accepted yet that would start it again: the parent's
+// message (subagent-message-<request>) or any other event that unparks it,
+// such as a peer's session message. A park that stopped the worker under it
+// would drop the child's next task, or stop a child that event just woke.
 func ChildHasUndeliveredMail(child string) (bool, error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {
@@ -876,7 +877,7 @@ func ChildHasUndeliveredMail(child string) (bool, error) {
 	var undelivered bool
 	err = connection.QueryRow(`SELECT EXISTS(SELECT 1 FROM mailbox_outbox
          WHERE target_session_id=?1 AND accepted_at IS NULL
-           AND event_key LIKE 'subagent-message-%')`, child).Scan(&undelivered)
+           AND (unpark=1 OR event_key LIKE 'subagent-message-%'))`, child).Scan(&undelivered)
 	return undelivered, err
 }
 

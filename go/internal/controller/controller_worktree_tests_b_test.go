@@ -810,7 +810,11 @@ func TestOriginSeededCloneRestoresAndRetiresAfterSourceRepositoryDeletion(t *tes
 
 	// Verify SSH managed clone origin-delta resume seeds the empty clone via
 	// the remote executor and delegates snapshot unpacking to target-side
-	// `restore_repositories` (rather than refusing non-local targets).
+	// `restore_repositories` (rather than refusing non-local targets). This
+	// machine plays the SSH host: its scripts run in a POSIX shell, and the
+	// SSH worktree's paths are spelled with `/`, as a POSIX host's are.
+	targetShell, err := core.POSIXShell()
+	requireNoError(t, err)
 	localSSHShim := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		if command.Program != "ssh" {
 			t.Errorf("expected ssh command: %+v", command)
@@ -819,12 +823,13 @@ func TestOriginSeededCloneRestoresAndRetiresAfterSourceRepositoryDeletion(t *tes
 			panic("ssh command carries remote shell script")
 		}
 		script := command.Args[len(command.Args)-1]
-		shell := core.NewCommandSpec("/bin/sh", []string{"-c", script})
+		shell := core.NewCommandSpec(targetShell, []string{"-c", script})
 		return core.ProcessExecutor{}.Execute(&shell)
 	}}
 	sshCloneRoot := filepath.Join(temp, "ssh-clone-root")
 	sshWorktree := worktree
-	sshWorktree.WorktreeRoot = sshCloneRoot
+	sshWorktree.SourceRepository = filepath.ToSlash(worktree.SourceRepository)
+	sshWorktree.WorktreeRoot = filepath.ToSlash(sshCloneRoot)
 	sshWorktree.Target = core.ManagedWorktreeTargetSsh{Destination: "remote-box", SSHArgs: []string{}}
 	sshOutcome, err := restoreManagedCloneOriginDelta(localSSHShim, &sshWorktree, archivePath, &verified.Manifest)
 	requireNoError(t, err)

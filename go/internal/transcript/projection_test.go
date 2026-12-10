@@ -769,7 +769,7 @@ func TestGoldenMailboxDeliveryTranscript(t *testing.T) {
 
 	// A wake starts an autonomous turn, with no invented local user prompt.
 	projectionApplyObservation(t, &session, projectionStarted("mailbox-wake-mixed-events", 700))
-	projectionApplyObservation(t, &session, projectionUntaggedAgentChunk("Working on the delivered messages."))
+	projectionApplyObservation(t, &session, projectionUntaggedAgentChunk("Working on the delivered "))
 	// Hook acknowledgments can carry a batch, and a replay must retain each
 	// original position rather than append another copy.
 	hookMessages := []core.MailboxEvent{
@@ -792,7 +792,9 @@ func TestGoldenMailboxDeliveryTranscript(t *testing.T) {
 	delivered := projectionHookDelivery(hookMessages, "PostToolUse", "batch-lease")
 	projectionApplyObservation(t, &session, delivered)
 	projectionApplyObservation(t, &session, delivered)
-	projectionApplyObservation(t, &session, projectionUntaggedAgentChunk("Responding after delivery."))
+	// A delivery mid-stream does not split the agent's message: the rest of
+	// it joins the same row, and the delivered rows follow the message.
+	projectionApplyObservation(t, &session, projectionUntaggedAgentChunk("messages."))
 
 	question, err := core.ElicitationRequestFromACPParams("away-question", json.RawMessage(`{
 		"mode":"form", "sessionId":"session", "message":"Claude Code requests permission:\ntouch afk-created.txt",
@@ -1807,6 +1809,9 @@ func TestACancelOfATurnTheHarnessStartedEndsItAsInterrupted(t *testing.T) {
 func TestStreamedChunksAreOneUnreadLogicalAgentMessage(t *testing.T) {
 	session := core.MaterializedSessionEmpty("session-1")
 	projectionApplyObservation(t, &session, projectionAgentChunk("hel", "answer-1"))
+	if session.LastAgentTextAtMs == nil || *session.LastAgentTextAtMs != 100 {
+		t.Fatalf("first text watermark = %v", session.LastAgentTextAtMs)
+	}
 	if latest := session.Transcript[0].LatestContentEventOrdinal; latest == nil || *latest != 1 {
 		t.Fatalf("latest content ordinal = %v", latest)
 	}
@@ -1815,6 +1820,9 @@ func TestStreamedChunksAreOneUnreadLogicalAgentMessage(t *testing.T) {
 	}
 
 	projectionApplyObservation(t, &session, projectionAgentChunk("lo", "answer-1"))
+	if session.LastAgentTextAtMs == nil || *session.LastAgentTextAtMs != 200 {
+		t.Fatalf("appended text watermark = %v", session.LastAgentTextAtMs)
+	}
 	if session.UnreadAgentMessagesAfter(0) != 1 || session.UnreadAgentMessagesAfter(1) != 1 {
 		t.Fatal("unread agent messages after the second chunk")
 	}
@@ -1830,6 +1838,10 @@ func TestStreamedChunksAreOneUnreadLogicalAgentMessage(t *testing.T) {
 	}
 
 	projectionApplyObservation(t, &session, projectionPromptCompleted("prompt-1", "end_turn"))
+	// Closing the stream changes the item but carries no text.
+	if session.LastAgentTextAtMs == nil || *session.LastAgentTextAtMs != 200 {
+		t.Fatalf("text watermark after the turn closed = %v", session.LastAgentTextAtMs)
+	}
 	if latest := session.Transcript[0].LatestContentEventOrdinal; latest == nil || *latest != 2 {
 		t.Fatalf("latest content ordinal = %v", latest)
 	}
@@ -2742,6 +2754,7 @@ func TestCanonicalRoundTripPreservesCursorAndLogicalPositions(t *testing.T) {
 	session.AppliedEventDigest = strings.Repeat("a", 64)
 	activity := int64(40)
 	session.LastActivityAtMs = &activity
+	session.LastAgentTextAtMs = &activity
 	title := "Build it"
 	session.SessionTitle = &title
 	exitCode := uint32(0)

@@ -928,6 +928,21 @@ func recordSubagentReportDirRows(connection Queryer, childSessionID string, repo
 	return err
 }
 
+// Legacy moves lack a saved pointer; recover only an unambiguous report.
+func reconcileSubagentReportDir(connection Queryer, childSessionID, environmentID string) error {
+	_, err := connection.Exec(`UPDATE subagent_handbacks AS h SET report_dir = (
+		SELECT min(r.report_dir) FROM environment_reports r
+		WHERE r.environment_id=?2 AND r.child_session_id=?1
+	) WHERE h.child_session_id=?1
+	AND NOT EXISTS (
+		SELECT 1 FROM environment_reports r
+		WHERE r.environment_id=?2 AND r.child_session_id=?1 AND r.report_dir=h.report_dir
+	)
+	AND (SELECT count(DISTINCT r.report_dir) FROM environment_reports r
+		WHERE r.environment_id=?2 AND r.child_session_id=?1) = 1`, childSessionID, environmentID)
+	return err
+}
+
 // RecordSubagentPrompt records that the parent gave a child a prompt,
 // accepted at ordinal. It is recorded only for a sub-agent child, and never
 // moves backwards.
@@ -1510,6 +1525,27 @@ func saveResumedSessionInEnvironmentTo(path string, session *core.SessionRecord,
 		}
 		if _, err := tx.Exec("UPDATE environment_bindings SET environment_id=?2 WHERE session_id=?1", session.ID, *environmentID); err != nil {
 			return err
+		}
+		// The durable Move owns its source pointer. Read it under the same
+		// transaction as the binding so every rollback and settlement agrees.
+		operation, err := loadMoveOperationWith(tx, session.ID)
+		if err != nil {
+			return err
+		}
+		if operation != nil && !operation.IsResolved() && !operation.InPlace {
+			sourceID, err := environmentOptionalString(tx, "SELECT source_environment_id FROM session_moves WHERE session_id=?1", session.ID)
+			if err != nil {
+				return err
+			}
+			if sourceID != nil && *sourceID == *environmentID {
+				if operation.SourceReport != nil {
+					if _, err := tx.Exec("UPDATE subagent_handbacks SET report_dir=?2 WHERE child_session_id=?1", session.ID, operation.SourceReport.Directory); err != nil {
+						return err
+					}
+				} else if err := reconcileSubagentReportDir(tx, session.ID, *environmentID); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	if err := updateLifecycleFields(tx, session); err != nil {
@@ -3776,7 +3812,17 @@ func deleteSessionInTx(tx *Transaction, sessionID string) error {
 	if err := core.ValidateID("session", sessionID); err != nil {
 		return err
 	}
-	_, err := tx.Exec("DELETE FROM sessions WHERE session_id = ?1", sessionID)
+	return deleteSessionRowsInTx(tx, sessionID)
+}
+
+func deleteSessionRowsInTx(tx *Transaction, sessionID string) error {
+	if _, err := tx.Exec("DELETE FROM sessions WHERE session_id = ?1", sessionID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM startup_steps WHERE session_id = ?1", sessionID); err != nil {
+		return err
+	}
+	_, err := tx.Exec("DELETE FROM subagent_handbacks WHERE child_session_id = ?1", sessionID)
 	return err
 }
 

@@ -213,11 +213,15 @@ type ExportRuntime interface {
 	// Stop an idle child's worker and keep everything else, once its parent
 	// has been told its turn ended (#1161).
 	// (Rust provides a default body.)
-	ParkSubagent(ctx context.Context, sessionID string) (core.ParkOutcome, error)
+	ParkSubagent(ctx context.Context, sessionID string, completedOrdinal uint64) (core.ParkOutcome, error)
 	// Start a parked child's worker again. A child that is not parked needs
 	// nothing.
 	// (Rust provides a default body.)
 	UnparkSubagent(ctx context.Context, sessionID string) error
+	// Hold the child's park off while input for it is routed, from before
+	// any wake until the input is in its outbox or worker; call the result
+	// to release. A backend without a daemon parks nothing.
+	HoldChildInput(sessionID string) func()
 	// Refresh the daemon's shared workspace feed before a new workspace is
 	// returned to callers. Test backends without a daemon have no feed.
 	// (Rust provides a default body.)
@@ -594,8 +598,8 @@ func (r *RuntimeState) CloseSubagent(ctx context.Context, sessionID string) erro
 }
 
 // Rust: `ExportRuntime::park_subagent`.
-func (r *RuntimeState) ParkSubagent2(ctx context.Context, sessionID string) (core.ParkOutcome, error) {
-	return r.ParkSubagent(ctx, sessionID)
+func (r *RuntimeState) ParkSubagent2(ctx context.Context, sessionID string, completedOrdinal uint64) (core.ParkOutcome, error) {
+	return r.ParkSubagent(ctx, sessionID, completedOrdinal)
 }
 
 // Rust: `ExportRuntime::unpark_subagent`.
@@ -3090,8 +3094,8 @@ func (a *ApiBackend) ParkWaitsForParentTurn(ctx context.Context, parentSessionID
 
 // Return the worker's atomic idle reservation outcome. The coordinator
 // retains a busy park separately from the already delivered notice.
-func (a *ApiBackend) ParkSubagent(ctx context.Context, childSessionID string) (core.ParkOutcome, error) {
-	return a.exports.ParkSubagent(ctx, childSessionID)
+func (a *ApiBackend) ParkSubagent(ctx context.Context, childSessionID string, completedOrdinal uint64) (core.ParkOutcome, error) {
+	return a.exports.ParkSubagent(ctx, childSessionID, completedOrdinal)
 }
 
 // Refuse an export that needs the target when the session no longer has
