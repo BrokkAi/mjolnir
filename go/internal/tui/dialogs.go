@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 const importStallWarningAfter = 10 * time.Second
@@ -251,15 +252,6 @@ const (
 	ConfigEntryKindTarget
 )
 
-func (k ConfigEntryKind) label() string {
-	switch k {
-	case ConfigEntryKindTarget:
-		return "target"
-	default:
-		return "profile"
-	}
-}
-
 // ConfigIdEditor renames a profile or target id.
 type ConfigIdEditor struct {
 	// returnTo is the target actions dialog the rename was opened from, which
@@ -289,6 +281,9 @@ type targetTestResult struct {
 	targetID string
 	// failure is the error text; nil when the target was ready.
 	failure *string
+	// cancelled marks a test the person cancelled; it then names no target
+	// and has no failure.
+	cancelled bool
 }
 
 // TargetActionsDialog lists the configured targets with rename, test and
@@ -348,8 +343,8 @@ func (d *WebDialog) Clone() WebDialog {
 func (d *WebDialog) buttonRows() [][]chat.ButtonSpec[DialogControl] {
 	if d.confirmStop != nil {
 		return [][]chat.ButtonSpec[DialogControl]{{
-			{ID: DialogControlWebCancelStop, Label: "Cancel", Enabled: true},
-			{ID: DialogControlWebConfirmStop, Label: "Stop and retry", Enabled: true},
+			{ID: DialogControlWebCancelStop, Label: l10n.T("Cancel"), Enabled: true},
+			{ID: DialogControlWebConfirmStop, Label: l10n.T("Stop and retry"), Enabled: true},
 		}}
 	}
 	if d.loading || d.failedAddress == nil {
@@ -358,24 +353,24 @@ func (d *WebDialog) buttonRows() [][]chat.ButtonSpec[DialogControl] {
 		return [][]chat.ButtonSpec[DialogControl]{nil}
 	}
 	rows := [][]chat.ButtonSpec[DialogControl]{{
-		{ID: DialogControlWebAnotherPort, Label: "Use another port", Enabled: !d.inspecting},
-		{ID: DialogControlWebRetry, Label: "Retry", Enabled: !d.inspecting},
+		{ID: DialogControlWebAnotherPort, Label: l10n.T("Use another port"), Enabled: !d.inspecting},
+		{ID: DialogControlWebRetry, Label: l10n.T("Retry"), Enabled: !d.inspecting},
 	}}
 	if d.listenerIndex >= 0 && d.listenerIndex < len(d.listeners) {
 		process := d.listeners[d.listenerIndex]
 		buttons := []chat.ButtonSpec[DialogControl]{{
 			ID:      DialogControlWebStop,
-			Label:   "Stop server…",
+			Label:   l10n.T("Stop server…"),
 			Enabled: process.StopDisabledReason == nil,
 		}}
 		if len(d.listeners) > 1 {
-			buttons = append(buttons, chat.ButtonSpec[DialogControl]{ID: DialogControlWebNextProcess, Label: "Next process", Enabled: true})
+			buttons = append(buttons, chat.ButtonSpec[DialogControl]{ID: DialogControlWebNextProcess, Label: l10n.T("Next process"), Enabled: true})
 		}
 		rows = append(rows, buttons)
 	}
 	var footer []chat.ButtonSpec[DialogControl]
 	if d.portConflict {
-		footer = append(footer, chat.ButtonSpec[DialogControl]{ID: DialogControlWebInspect, Label: "Inspect port", Enabled: !d.inspecting})
+		footer = append(footer, chat.ButtonSpec[DialogControl]{ID: DialogControlWebInspect, Label: l10n.T("Inspect port"), Enabled: !d.inspecting})
 	}
 	rows = append(rows, footer)
 	return rows
@@ -889,7 +884,7 @@ func (d *DashboardState) ApplyWebListeners(processes []client.WebListenerProcess
 	if err == nil {
 		dialog.inspectionMessage = nil
 		if len(processes) == 0 {
-			message := "No visible listener was found. It may have exited, or your account may not have permission to inspect it. Retry or use another port."
+			message := l10n.T("No visible listener was found. It may have exited, or your account may not have permission to inspect it. Retry or use another port.")
 			dialog.inspectionMessage = &message
 		}
 		dialog.listeners = processes
@@ -1056,8 +1051,7 @@ func (d *DashboardState) cancelTargetTest() DashboardAction {
 	}
 	dialog := mode.TargetActionsDialog
 	dialog.testing = nil
-	cancelled := "cancelled"
-	dialog.result = &targetTestResult{targetID: "Target test", failure: &cancelled}
+	dialog.result = &targetTestResult{cancelled: true}
 	syncTargetActionsForm(dialog)
 	return DashboardActionCancelTargetTest{}
 }
@@ -1161,7 +1155,7 @@ func (d *DashboardState) handleTextPromptEvent(form *chat.Dialog[DialogControl],
 }
 
 func (d *DashboardState) handleConfigIDEvent(event tea.Msg, editor ConfigIdEditor) DashboardAction {
-	outcome := d.handleTextPromptEvent(&editor.form, &editor.value, event, "Configuration ID cannot be empty.")
+	outcome := d.handleTextPromptEvent(&editor.form, &editor.value, event, l10n.T("Configuration ID cannot be empty."))
 	switch outcome {
 	case TextPromptOutcomeCancel:
 		// This editor can be reached from the target actions dialog, which
@@ -1257,7 +1251,7 @@ func (d *DashboardState) handleRepositoryOriginEvent(event tea.Msg, dialog Repos
 			d.CancelModal()
 		case DialogControlField, DialogControlPrimary:
 			if strings.TrimSpace(dialog.replacement.Value()) == "" {
-				message := "Enter the repository's new origin."
+				message := l10n.T("Enter the repository's new origin.")
 				dialog.error = &message
 				dialog.form.Focus(DialogControlField)
 				d.mode = ModeRepositoryOrigin{&dialog}
@@ -1295,7 +1289,7 @@ func (d *DashboardState) handleRepositoryOriginEvent(event tea.Msg, dialog Repos
 // replaces it now, with the dialog's own first sentence, while the details
 // stay in the dialog.
 func (d *DashboardState) ShowLaunchFailure(message string, retry DashboardAction) {
-	d.SetFailureNotice("The session could not start.")
+	d.SetFailureNotice(l10n.T("The session could not start."))
 	previous := d.mode
 	dialog := newConfirmDialog(ConfirmationLaunchFailed{Error: message, Retry: retry, Previous: previous})
 	d.mode = ModeConfirm{&dialog}
@@ -1305,7 +1299,7 @@ func (d *DashboardState) ShowLaunchFailure(message string, retry DashboardAction
 // dismissed. The footer gets only a short failure line; the details stay in
 // the dialog.
 func (d *DashboardState) ShowImportFailure(message string) {
-	d.SetFailureNotice("The session import failed.")
+	d.SetFailureNotice(l10n.T("The session import failed."))
 	previous := d.mode
 	dialog := newConfirmDialog(ConfirmationImportFailed{Error: message, Previous: previous})
 	d.mode = ModeConfirm{&dialog}
@@ -1341,7 +1335,7 @@ func (d *DashboardState) ShowImportProgress(sessionTitle string) {
 		cancellable:  true,
 		sessionTitle: sessionTitle,
 		step:         1,
-		message:      "Locating native session…",
+		message:      l10n.T("Locating native session…"),
 		lastUpdated:  time.Now(),
 		form:         dialogForm([]DialogControl{DialogControlCancel}, DialogControlCancel),
 	}}
@@ -1350,7 +1344,7 @@ func (d *DashboardState) ShowImportProgress(sessionTitle string) {
 func (d *DashboardState) ShowImportUpload() {
 	if progress := importProgressMut(&d.mode); progress != nil {
 		progress.cancellable = true
-		progress.message = "Uploading archive…"
+		progress.message = l10n.T("Uploading archive…")
 		progress.lastUpdated = time.Now()
 		shown := progress.Clone()
 		d.mode = ModeImporting{&shown}
@@ -1360,7 +1354,7 @@ func (d *DashboardState) ShowImportUpload() {
 func (d *DashboardState) ShowImportRegistration() {
 	if progress := importProgressMut(&d.mode); progress != nil {
 		progress.cancellable = false
-		progress.message = "Registering on the daemon — cannot be cancelled."
+		progress.message = l10n.T("Registering on the daemon — cannot be cancelled.")
 		progress.lastUpdated = time.Now()
 		// An upload-cancel confirmation cannot outlive that upload phase.
 		shown := progress.Clone()
@@ -1700,7 +1694,7 @@ func (d *DashboardState) handleChangedFilesEvent(event tea.Msg, dialog ChangedFi
 }
 
 func (d *DashboardState) handleRenameEvent(event tea.Msg, editor RenameEditor) DashboardAction {
-	outcome := d.handleTextPromptEvent(&editor.form, &editor.title, event, "Session name cannot be empty.")
+	outcome := d.handleTextPromptEvent(&editor.form, &editor.title, event, l10n.T("Session name cannot be empty."))
 	switch outcome {
 	case TextPromptOutcomeCancel:
 		d.CancelModal()
@@ -2208,7 +2202,7 @@ func selectSessionCpuReportRow(dialog *SessionCpuReportDialog, group *MachineRep
 func (d *DashboardState) ShowContainerUpgradePreview(preview core.ContainerUpgradePreview, upgradeOnly bool) {
 	if !preview.Available {
 		if upgradeOnly {
-			d.SetNotice("The container already uses the selected image.")
+			d.SetNotice(l10n.T("The container already uses the selected image."))
 		} else {
 			d.ShowNormalRestart(preview.SessionID)
 		}
