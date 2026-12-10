@@ -6420,9 +6420,11 @@ func TestCodexDecisionResponseDrainsViaHookWhenSteeringUnavailable(t *testing.T)
 		name              string
 		queueFollowUp     bool
 		automaticSteering bool
+		reserveBaseline   bool
 	}{
 		{name: "queued_followup_prompt", queueFollowUp: true, automaticSteering: true},
 		{name: "automatic_steering_disabled", queueFollowUp: false, automaticSteering: false},
+		{name: "live_baseline_waiting", queueFollowUp: false, automaticSteering: true, reserveBaseline: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			temp := t.TempDir()
@@ -6438,10 +6440,23 @@ func TestCodexDecisionResponseDrainsViaHookWhenSteeringUnavailable(t *testing.T)
 			if tc.queueFollowUp {
 				queuePrompt(t, relay, "followup-prompt", "follow up")
 			}
+			if tc.reserveBaseline {
+				cut := relay.ReserveLiveBaseline()
+				defer cut.Close()
+			}
 
 			card := core.DecisionCard{DecisionID: "dec_hook", Headline: "Proceed?", Options: []core.DecisionOption{{ID: "yes", Label: "Yes", Consequence: "Continues"}}}
 			decision := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindOption, "yes", "", 1)
 			submitRelay(relay, "deliver-decision-hook", core.RelayCommandDeliverMailboxEvent{Event: decision})
+
+			if tc.reserveBaseline {
+				if claims := rtMust(relay.ClaimPendingCommands(true)); len(claims) != 0 {
+					t.Fatalf("live-baseline wait must not steer or queue decision wake: %#v", claims)
+				}
+				if len(relay.snapshot.QueuedPrompts) != 0 {
+					t.Fatalf("live-baseline wait moved decision into QueuedPrompts: %#v", relay.snapshot.QueuedPrompts)
+				}
+			}
 
 			gate := relay.drainGateSnapshot()
 			if gate.reserveCodexSteerable {

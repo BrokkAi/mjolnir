@@ -2079,9 +2079,6 @@ func (r *DurableRelay) ClaimPendingCommandsWithCheckpointLimit(acpSessionConfigu
 // without being asked. It goes through admission like an Escape steer, so
 // the journal and every client see the same steering operation.
 func (r *DurableRelay) submitAutomaticSteer() error {
-	if r.pendingParkedMove != nil || r.liveBaselinePending() || r.snapshot.InPlaceMoveHold != nil {
-		return nil
-	}
 	activePromptID, queuedPromptID, ok := r.automaticSteerTarget()
 	if !ok {
 		return nil
@@ -2130,17 +2127,25 @@ func (r *DurableRelay) automaticSteerTarget() (activePromptID, queuedPromptID st
 // events through its prompt queue, and automatic steering can reach the turn
 // now.
 func (r *DurableRelay) acpCanSteerMailboxWake() bool {
-	if r.steeringDeliveryMode != SteeringDeliveryModeAcpWithMailbox ||
-		r.snapshot.InPlaceMoveHold != nil || len(r.snapshot.QueuedPrompts) != 0 {
+	if r.steeringDeliveryMode != SteeringDeliveryModeAcpWithMailbox || len(r.snapshot.QueuedPrompts) != 0 {
 		return false
 	}
 	return r.automaticSteerActivePrompt()
 }
 
 // automaticSteerActivePrompt is whether the relay may steer the running
-// prompt on its own now. The dispatch machine decides in three steps, and the
-// relay's own facts (a queued checkpoint, a pending close) join each step.
+// prompt on its own now. It is the single predicate shared by automatic
+// steer submission, mailbox wake steering, and PostToolUse hook reservation,
+// covering turn-end waits (parked moves, live baselines, in-place move holds,
+// and uninterruptible turns) alongside the dispatch machine's own guards.
 func (r *DurableRelay) automaticSteerActivePrompt() bool {
+	if r.snapshot.ActivePrompt == nil ||
+		r.pendingParkedMove != nil ||
+		r.liveBaselinePending() ||
+		r.snapshot.InPlaceMoveHold != nil ||
+		r.resolveTurnInterruptCommand() == nil {
+		return false
+	}
 	machine := core.DispatchMachineBorrowed(&r.snapshot)
 	cheap := dispatchLastEffect(core.DispatchStep(&machine, core.DispatchEventAutomaticSteer{Context: core.AutomaticSteerContext{
 		Enabled:        r.automaticSteering,
@@ -3146,8 +3151,7 @@ func (r *DurableRelay) codexSteerableSteering() bool {
 // hook when steering cannot currently take it (for example while a follow-up
 // prompt is queued).
 func (r *DurableRelay) codexCanSteerMailboxWake() bool {
-	if !r.codexSteerableSteering() ||
-		r.snapshot.InPlaceMoveHold != nil || len(r.snapshot.QueuedPrompts) != 0 {
+	if !r.codexSteerableSteering() || len(r.snapshot.QueuedPrompts) != 0 {
 		return false
 	}
 	return r.automaticSteerActivePrompt()
