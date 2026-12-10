@@ -1,17 +1,19 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Connections, type Persisted } from '../electron/connections.ts';
-import { parseApiInfo, parseViewerCode, DaemonError } from '../electron/daemon.ts';
+import { Connections, type ConnectionState, type Persisted } from '../electron/connections.ts';
 import { forward } from '../electron/proxy.ts';
 import { installMjolnir } from '../electron/installer.ts';
 import { fakeMj, startFakeDaemon } from './fake-daemon.ts';
 
-async function setup(code = '111111') {
+async function setup(code = '111111', options: { notices?: string[]; predatesLocalSignIn?: boolean } = {}) {
   const daemon = await startFakeDaemon(code);
+  daemon.predatesLocalSignIn = options.predatesLocalSignIn ?? false;
   const mj = await fakeMj();
-  await mj.point(daemon);
+  await mj.point(daemon, options.notices);
   let saved: Persisted = { activeId: null, remotes: [] };
-  const connections = new Connections({
+  // Every state the window would be sent, in order.
+  const seen: ConnectionState[] = [];
+  const connections: Connections = new Connections({
     fetch: (url, init) => fetch(url, init),
     findLocal: async () => mj.command,
     env: process.env,
@@ -19,28 +21,59 @@ async function setup(code = '111111') {
     save: async state => {
       saved = structuredClone(state);
     },
+    onChange: () => seen.push(connections.state()),
   });
-  await connections.start();
+  const started = connections.start();
+  if (!options.notices) await started;
   const call = (path: string, init?: RequestInit) =>
     forward(new Request('mj://app' + path, init), connections, (url, options) => fetch(url, options));
-  return { daemon, mj, connections, call, saved: () => saved };
+  return { daemon, mj, connections, call, saved: () => saved, seen, started };
 }
 
-// What `mj daemon status` prints; captured from a real build at 3.0.0. The
-// app reads the viewer code from this line and nothing else.
-const STATUS =
-  'Mjolnir daemon 30037 (version 3.0.0+551f7959, committed 2026-12-09 10:47:40 UTC, built 2026-12-09 10:52:07 UTC) started 2026-12-09T10:52:43Z; 0 attached clients; web viewer http://127.0.0.1:38739/; viewer code 756652; local only because Tailscale HTTPS is unavailable: tailscale CLI not found in PATH or the macOS app bundle\n';
-
-test('reads the viewer code from the daemon status line', () => {
-  assert.equal(parseViewerCode(STATUS), '756652');
-  assert.equal(parseApiInfo('{\n  "base_url": "http://127.0.0.1:42335/api/v1"\n}\n'), 'http://127.0.0.1:42335');
+// The app used to sign in with the code `mj daemon status` prints, which it
+// prints only once the Web UI's own listener is up. It now waits only for
+// `mj`, which waits for the daemon, and what `mj` reports meanwhile reaches
+// the window as it is printed.
+// Hard-won: 64dba26f1: a daemon whose Web UI was still starting or could not start left the app on "Not connected" for good.
+test('while mj waits for the daemon the window hears what it reports, then the app is signed in', async () => {
+  const notice = 'Mjolnir daemon 4242 has been starting for 30s; still waiting.';
+  const { daemon, mj, connections, seen, started } = await setup('222222', { notices: [notice] });
+  try {
+    const deadline = Date.now() + 10_000;
+    while (!seen.some(state => state.progress?.detail === notice)) {
+      assert.ok(Date.now() < deadline, `the notice never reached the window: ${JSON.stringify(seen)}`);
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    // Still waiting: nothing is signed in yet, and no failure is shown.
+    assert.equal(daemon.signIns, 0);
+    assert.equal(connections.state().error, null);
+    await mj.point(daemon);
+    await started;
+    await connections.settled();
+    assert.equal(daemon.signIns, 1);
+    const last = connections.state();
+    assert.equal(last.progress, null);
+    assert.equal(last.error, null);
+    assert.deepEqual([...new Set(seen.map(state => state.progress?.step ?? 'done'))], ['finding', 'daemon', 'signing-in', 'done']);
+  } finally {
+    await daemon.close();
+  }
 });
 
-test('a daemon without a viewer is reported with what it printed, not as a missing code', () => {
-  assert.throws(
-    () => parseViewerCode('Mjolnir daemon 9 (version 3.0.0) started now; 0 attached clients; web viewer disabled\n'),
-    (error: unknown) => error instanceof DaemonError && error.message.includes('web viewer disabled'),
-  );
+// A desktop app that updated itself past the `mj` on the computer meets a
+// daemon without the local sign-in. That is not a dead end: the window offers
+// to update Mjolnir.
+test('a daemon older than the app is reported as outdated, not as a failure to connect', async () => {
+  const { daemon, connections } = await setup('333333', { predatesLocalSignIn: true });
+  try {
+    const state = connections.state();
+    assert.equal(state.outdated, true);
+    assert.equal(state.notInstalled, false);
+    assert.match(state.error ?? '', /older than this app/);
+    assert.equal(daemon.signIns, 0);
+  } finally {
+    await daemon.close();
+  }
 });
 
 test('signs in to the local daemon and keeps the session away from the renderer', async () => {
