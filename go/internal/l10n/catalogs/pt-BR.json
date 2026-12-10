@@ -13,6 +13,15 @@
     "attached directories": {
       "none": "nenhum"
     },
+    "changed file": {
+      "added": "adicionado",
+      "conflict": "conflito",
+      "copied": "copiado",
+      "deleted": "excluído",
+      "modified": "modificado",
+      "new": "novo",
+      "renamed": "renomeado"
+    },
     "command source": {
       "agent": "agente"
     },
@@ -37,8 +46,32 @@
     "last active time": {
       "unknown": "desconhecida"
     },
+    "launch stage": {
+      "Boot": "Inicializar",
+      "Clone": "Clonar",
+      "Compact": "Compactar",
+      "Provision": "Provisionar",
+      "Restore": "Restaurar",
+      "Start": "Iniciar",
+      "Sync": "Sincronizar",
+      "Verify": "Verificar"
+    },
     "model": {
       "None": "Nenhum"
+    },
+    "month": {
+      "April": "abril",
+      "August": "agosto",
+      "December": "dezembro",
+      "February": "fevereiro",
+      "January": "janeiro",
+      "July": "julho",
+      "June": "junho",
+      "March": "março",
+      "May": "maio",
+      "November": "novembro",
+      "October": "outubro",
+      "September": "setembro"
     },
     "month abbreviation": {
       "Apr": "abr",
@@ -53,6 +86,13 @@
       "Nov": "nov",
       "Oct": "out",
       "Sep": "set"
+    },
+    "native agent state": {
+      "completed": "concluído",
+      "disconnected": "desconectado",
+      "failed": "com falha",
+      "interrupted": "interrompido",
+      "working": "trabalhando"
     },
     "notification message": {
       "Next": "Próxima",
@@ -69,6 +109,10 @@
     "profiles": {
       "none configured": "nenhum configurado"
     },
+    "quota": {
+      "idle": "ocioso",
+      "n/a": "n/d"
+    },
     "quota period": {
       "Month": "Mês",
       "week": "semana"
@@ -78,6 +122,12 @@
     },
     "quota window": {
       "ready": "pronta"
+    },
+    "quoted title": {
+      "\"%s\"": "\"%s\""
+    },
+    "refresh age": {
+      "unknown": "desconhecido"
     },
     "resume dialog tab": {
       "Archived": "Arquivadas",
@@ -98,6 +148,14 @@
       "not idle": "não ociosas",
       "working": "trabalhando"
     },
+    "session operation": {
+      "Destroying": "Destruição",
+      "Moving": "Movimentação",
+      "Resuming": "Retomada",
+      "Starting": "Início",
+      "Stopping": "Parada",
+      "Suspending": "Suspensão"
+    },
     "settings conflict": {
       "Setup": "Configurações"
     },
@@ -112,6 +170,10 @@
       "check": "verif",
       "refresh": "atualiz."
     },
+    "storage condition": {
+      " full": " cheio",
+      " low": " quase cheio"
+    },
     "sub-agent policy": {
       "Native": "Nativos",
       "None": "Nenhum"
@@ -124,6 +186,18 @@
     },
     "targets": {
       "none configured": "nenhum configurado"
+    },
+    "theme": {
+      "Auto": "Automático",
+      "Colorblind Dark": "Daltônico escuro",
+      "Colorblind Light": "Daltônico claro",
+      "High Contrast": "Alto contraste",
+      "High Contrast Light": "Alto contraste claro",
+      "Light": "Claro",
+      "Midnight": "Meia-noite",
+      "Monochrome": "Monocromático",
+      "Terminal Dark": "Terminal escuro",
+      "Terminal Light": "Terminal claro"
     },
     "tool status": {
       "done": "concluído",
@@ -139,6 +213,15 @@
     },
     "usage filter": {
       "All": "Todos"
+    },
+    "weekday": {
+      "Friday": "sexta-feira",
+      "Monday": "segunda-feira",
+      "Saturday": "sábado",
+      "Sunday": "domingo",
+      "Thursday": "quinta-feira",
+      "Tuesday": "terça-feira",
+      "Wednesday": "quarta-feira"
     },
     "weekday abbreviation": {
       "Fri": "sex",
@@ -192,6 +275,7 @@
     " Suspend while working? ": " Suspender durante o trabalho? ",
     " Suspension could not complete ": " Não foi possível concluir a suspensão ",
     " Testing %s": " Testando %s",
+    " That is a large history; consider pushing first.": " É um histórico grande; considere fazer push primeiro.",
     " Upgrade container and restart? ": " Fazer upgrade do contêiner e reiniciar? ",
     " Upgrade mbx? ": " Fazer upgrade do mbx? ",
     " values · ↑/↓ select · Tab/Enter accept ": " valores · ↑/↓ selecionar · Tab/Enter aceitar ",
@@ -200,6 +284,12 @@
     " ↑/↓ move · Enter apply/open · Tab moves · Esc back ": " ↑/↓ mover · Enter aplicar/abrir · Tab próximo campo · Esc voltar ",
     " ↑/↓ scroll · PgUp/PgDn · Home/End · Esc back ": " ↑/↓ rolar · PgUp/PgDn · Home/End · Esc voltar ",
     "%.0f%% left": "%.0f%% restante",
+    "%.1f KB": "%.1f KB",
+    "%.1f MB": "%.1f MB",
+    "%.1fG": "%.1fG",
+    "%.1fK": "%.1fK",
+    "%.1fM": "%.1fM",
+    "%.1fT": "%.1fT",
     "%3d%% share": "%3d%% do total",
     "%[1]s %[2]s %[3]d %[4]s": "%[1]s %[3]d %[2]s %[4]s",
     "%d (default)": "%d (padrão)",
@@ -208,11 +298,20 @@
       "one": "%d CPU",
       "other": "%d CPUs"
     },
+    "%d VM": {
+      "one": "%d VM",
+      "other": "%d VMs"
+    },
     "%d builds, %d compilations from cache, %s of compiler time saved, %s cloned": "%d builds, %d compilações do cache, %s de tempo de compilação economizado, %s clonados",
     "%d command": {
       "one": "%d comando",
       "other": "%d comandos"
     },
+    "%d commit not on %s travels in the checkpoint.": {
+      "one": "%d commit que não está em %s vai no ponto de controle.",
+      "other": "%d commits que não estão em %s vão no ponto de controle."
+    },
+    "%d cores on %s": "%d núcleos em %s",
     "%d day ago": {
       "one": "há %d dia",
       "other": "há %d dias"
@@ -262,6 +361,7 @@
       "one": "há %d minuto",
       "other": "há %d minutos"
     },
+    "%d more": "mais %d",
     "%d mount": {
       "one": "%d montagem",
       "other": "%d montagens"
@@ -294,6 +394,10 @@
       "other": "%d configurações"
     },
     "%d shell commands active\nOldest: %s\nRunning · %s": "%d comandos de shell ativos\nO mais antigo: %s\nEm execução · %s",
+    "%d staged, %d unstaged, and %d untracked file (%s) will be copied into the container. Ignored files such as build output, .env, and node_modules will not.": {
+      "one": "Arquivos que serão copiados para o contêiner: preparados %d, não preparados %d, não rastreados %d (%s). Arquivos ignorados, como resultados de compilação, .env e node_modules, não serão copiados.",
+      "other": "Arquivos que serão copiados para o contêiner: preparados %d, não preparados %d, não rastreados %d (%s). Arquivos ignorados, como resultados de compilação, .env e node_modules, não serão copiados."
+    },
     "%d sub · %d/%d": "%d sub · %d/%d",
     "%d sub-agent has a turn running.": {
       "one": "%d subagente tem um turno em andamento.",
@@ -336,6 +440,7 @@
       "one": "%d. %s (%d item)",
       "other": "%d. %s (%d itens)"
     },
+    "%dB": "%dB",
     "%dd": "%d d",
     "%dd %dh": "%d d %d h",
     "%dd ago": {
@@ -382,6 +487,7 @@
     "%s GB, mj setting": "%s GB, configuração do mj",
     "%s GiB memory": "%s GiB de memória",
     "%s ago": "há %s",
+    "%s and %s": "%s e %s",
     "%s answered, but nothing on it can run a session.": "%s respondeu, mas nada nela pode executar uma sessão.",
     "%s answered. Added its runtimes: %s. Save to use them.": "%s respondeu. Os ambientes de execução dela foram adicionados: %s. Salve para usá-los.",
     "%s answered. Its runtimes: %s.": "%s respondeu. Ambientes de execução dela: %s.",
@@ -408,6 +514,7 @@
     "%s runs %s.": "%s executa %s.",
     "%s set the %s pane to %s.": "%s definiu o painel %s como %s.",
     "%s staged %s. Review and press Save to keep, or Esc to discard.": "%s preparou %s. Revise e pressione Salvar para manter, ou Esc para descartar.",
+    "%s stays on this machine and will no longer track this session. Edits made in the container do not come back automatically; push the branch or move the session back.": "%s fica nesta máquina e deixará de acompanhar esta sessão. As edições feitas no contêiner não voltam automaticamente; faça push do branch ou mova a sessão de volta.",
     "%s stopped: %s": "%s parada: %s",
     "%s then Delete session removes it for good.": "%s e depois “Destruir a sessão” a remove de vez.",
     "%s to cancel %s": "%s para cancelar: %s",
@@ -423,6 +530,7 @@
     "%s · sidebar %s": "%s · barra lateral %s",
     "%s%s hourly / %s%s recent": "%s%s por hora / %s%s recente",
     "%s, +%d more": "%s, +%d outros",
+    "%s, or %s": "%s ou %s",
     "%s, pending: %s": "%s, pendentes: %s",
     "%s. A review is open now.": "%s. Há uma revisão aberta agora.",
     "%s: %s": "%s: %s",
@@ -456,6 +564,7 @@
     "A file attachment failed; remove its marker or attach it again": "Um anexo de arquivo falhou; remova o marcador ou anexe-o novamente",
     "A file upload was interrupted. Re-attach the file to retry.": "O envio de um arquivo foi interrompido. Anexe o arquivo novamente para tentar de novo.",
     "A hidden value is not where Settings left it. Reopen Settings.": "Um valor oculto não está onde as Configurações o deixaram. Reabra as Configurações.",
+    "A live container on this host has no recorded size, so the RAM left is unknown; it will still start.": "Um contêiner ativo neste host não tem tamanho registrado, então a RAM restante é desconhecida; mesmo assim vai iniciar.",
     "A plan-mode transition is still in progress": "Uma transição do modo de planejamento ainda está em andamento",
     "A prompt can contain at most %d files": "Um prompt pode conter no máximo %d arquivos",
     "A prompt can contain at most %d images": "Um prompt pode conter no máximo %d imagens",
@@ -530,6 +639,7 @@
     "Ask for approvals": "Pedir aprovações",
     "Ask session to fix": "Pedir à sessão para corrigir",
     "Asking %s what it can run…": "Perguntando a %s o que pode executar…",
+    "Asks for more RAM than the %s GiB left on this host; it will still start.": "Pede mais RAM do que os %s GiB restantes neste host; mesmo assim vai iniciar.",
     "Assistant: ": "Assistente: ",
     "At most three reviewers are allowed.": "São permitidos no máximo três revisores.",
     "Attach host directory:": "Anexar diretório do host:",
@@ -578,6 +688,7 @@
     "Cancel turn": "Cancelar o turno",
     "Cancel turn and apply queued prompt": "Cancelar o turno e aplicar o prompt na fila",
     "Cancellation failed: %s": "O cancelamento falhou: %s",
+    "Cancelled Move without a sealed checkpoint": "Movimentação cancelada sem ponto de controle selado",
     "Cancelling dictation…": "Cancelando o ditado…",
     "Cannot import": "Não é possível importar",
     "Cannot import: %s": "Não é possível importar: %s",
@@ -606,6 +717,7 @@
     "Checkout": "Cópia de trabalho",
     "Checkout folder": "Pasta da cópia de trabalho",
     "Checkpoint origin: %s": "Origem do ponto de controle: %s",
+    "Checkpointing": "Criando ponto de controle",
     "Choose 1–3 reviewers for automatic review.": "Escolha de 1 a 3 revisores para a revisão automática.",
     "Choose Create session from Commands to start.": "Escolha Criar sessão em Comandos para começar.",
     "Choose a model for %s entry %d, or remove it.": "Escolha um modelo para a entrada %[2]d de %[1]s ou remova-a.",
@@ -618,6 +730,7 @@
     "Choose the profile, project, target, and mounts in the full wizard.": "Escolher o perfil, o projeto, o destino e as montagens no assistente completo.",
     "Claude Pro, Max, Team, or an Anthropic API key": "Claude Pro, Max, Team ou uma chave de API da Anthropic",
     "Claude permission mode": "Modo de permissão do Claude",
+    "Clean cache": "Limpar o cache",
     "Cleanup failures warn about remaining resources; the session is still removed.": "Falhas na limpeza alertam sobre recursos restantes; a sessão é removida mesmo assim.",
     "Clear the unread marker on every session in this workspace at once; questions, failures, and unreachable sessions stay flagged.": "Limpar de uma vez o marcador de não lido de todas as sessões deste espaço de trabalho; perguntas, falhas e sessões inacessíveis continuam sinalizadas.",
     "Click this card, or move to it with Alt+[ and Alt+], to answer the form here; or use Go to Session.": "Clique neste cartão, ou vá até ele com Alt+[ e Alt+], para responder ao formulário aqui; ou use Ir para a sessão.",
@@ -626,10 +739,13 @@
     "Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Enter all": "Clique/←→ hora · Ctrl alternar · Shift intervalo · Ctrl+Shift adicionar · Enter tudo",
     "Clipboard read already in progress…": "Leitura da área de transferência já em andamento…",
     "Clipboard: %s paste text/image (Ctrl-Alt-V if intercepted by your terminal) · Backspace/Delete remove image markers\n\nAvailable commands:\n!<command> — run a Bash command in this session [mj]\n%s": "Área de transferência: %s colar texto/imagem (Ctrl-Alt-V se o seu terminal interceptar) · Backspace/Delete remover marcadores de imagem\n\nComandos disponíveis:\n!<comando> — executar um comando Bash nesta sessão [mj]\n%s",
+    "Clone %s (default branch %s) into %s on branch %s; push to %s.": "Clonar %s (branch padrão %s) em %s no branch %s; push para %s.",
+    "Clone %s (default branch %s) into %s on branch a detached head; push to %s.": "Clonar %s (branch padrão %s) em %s em um HEAD desanexado; push para %s.",
     "Clone of %s": "Clone de %s",
     "Close": "Fechar",
     "Close pane": "Fechar o painel",
     "Close this window to come back.": "Feche esta janela para voltar.",
+    "Closing": "Fechando",
     "Code Review": "Revisão de código",
     "Codex only: the name of a profile file in the account directory, such as ds for ds.config.toml, layered over config.toml like codex -p ds.": "Somente Codex: o nome de um arquivo de perfil no diretório da conta, como ds para ds.config.toml, aplicado sobre o config.toml como codex -p ds.",
     "Codex profile": "Perfil do Codex",
@@ -663,6 +779,7 @@
     "Container image": "Imagem do contêiner",
     "Container settings": "Configurações do contêiner",
     "Container size and mounts apply to container targets only.": "O tamanho e as montagens do contêiner se aplicam apenas a destinos com contêiner.",
+    "Container upgrade pending; waiting for accepted work": "Upgrade do contêiner pendente; aguardando o trabalho aceito",
     "Container upgrade reattaches the existing workspace and build cache mounts.": "O upgrade do contêiner reconecta as montagens existentes do espaço de trabalho e do cache de compilação.",
     "Containerized sessions": "Sessões em contêiner",
     "Content": "Conteúdo",
@@ -764,6 +881,7 @@
     "Destroy": "Destruir",
     "Destroy session": "Destruir a sessão",
     "Destroy session…": "Destruir a sessão…",
+    "DestroyedWithDataLoss": "Destruída com perda de dados",
     "Destroying": "Destruição",
     "Destroy…": "Destruir…",
     "Detach from this terminal": "Desconectar deste terminal",
@@ -782,6 +900,7 @@
     "Dictation is unavailable: %v": "O ditado está indisponível: %v",
     "Dictation worker stopped: %v": "O processo de ditado parou: %v",
     "Directories the daemon container sees, beside your home, Mjolnir's data and settings, and /tmp. Add local projects kept elsewhere.": "Diretórios que o contêiner do daemon vê, além da sua pasta pessoal, dos dados e configurações do Mjolnir e de /tmp. Adicione projetos locais guardados em outro lugar.",
+    "Dirty submodule": "Submódulo com alterações",
     "Disabled": "Desativado",
     "Disabled profile %s.": "Perfil %s desativado.",
     "Discard": "Descartar",
@@ -800,6 +919,7 @@
     "Discard unsaved changes?": "Descartar as alterações não salvas?",
     "Discard workspace Git changes and save session history only?": "Descartar as alterações do Git no espaço de trabalho e salvar apenas o histórico da sessão?",
     "Discarded pending build-cache edits for %s: this machine's mbx installation owns its budgets and directory. Mjolnir does not modify them.": "Edições pendentes do cache de compilação descartadas para %s: a instalação do mbx desta máquina gerencia seus próprios orçamentos e seu diretório. O Mjolnir não os modifica.",
+    "Disconnected": "Desconectada",
     "Discovering available subagent models. Unset models remain None until you choose one.": "Descobrindo os modelos de subagentes disponíveis. Modelos não definidos continuam como Nenhum até você escolher um.",
     "Discovering efforts…": "Descobrindo os esforços…",
     "Discovery: %s": "Descoberta: %s",
@@ -891,6 +1011,7 @@
     "Expand quota pool": "Expandir o pool de cota",
     "Expose NVIDIA GPUs to the container: \"all\" or comma-separated device IDs (for example \"0,1\"). Leave blank to disable.": "Expor as GPUs NVIDIA ao contêiner: \"all\" ou IDs de dispositivo separados por vírgula (por exemplo, \"0,1\"). Deixe em branco para desativar.",
     "External / untracked": "Externo / não rastreado",
+    "External worktrees & Git state": "Árvores de trabalho externas & estado do Git",
     "Extra host directories": "Diretórios adicionais do host",
     "Fable reset due, awaiting reading": "redefinição do Fable pendente, aguardando leitura",
     "Fable resets %s": "Redefinição do Fable: %s",
@@ -901,6 +1022,7 @@
     "File attachments are unavailable in this input field": "Anexos de arquivo não estão disponíveis neste campo",
     "Files inside them will not be recoverable after suspension removes the environment.": "Os arquivos dentro deles não poderão ser recuperados depois que a suspensão remover o ambiente.",
     "Finding your agents…": "Procurando seus agentes…",
+    "Findings": "Apontamentos",
     "Finished": "Concluído",
     "Finishing dictation… click the microphone again to cancel": "Finalizando o ditado… clique no microfone novamente para cancelar",
     "First-run settings": "Configurações da primeira execução",
@@ -932,6 +1054,7 @@
     "Git identity saved: %s <%s>": "Identidade do Git salva: %s <%s>",
     "Git on this host has no commit author, so sessions cannot commit. Mjolnir saves this to your global Git configuration.": "O Git neste host não tem autor de commit, então as sessões não podem fazer commit. O Mjolnir salva isso na sua configuração global do Git.",
     "Git on this host has no commit author, so sessions cannot commit; start a new session to set one.": "O Git neste host não tem autor de commit, então as sessões não podem fazer commit; inicie uma nova sessão para definir um.",
+    "Git operation in progress": "Operação do Git em andamento",
     "GitHub events": "Eventos do GitHub",
     "Give the selected session your own title.": "Dar um título próprio à sessão selecionada.",
     "Go AFK": "Ficar ausente",
@@ -947,7 +1070,9 @@
     "Guardian (native + Wolf)": "Guardian (nativo + Wolf)",
     "Guardian review model": "Modelo de revisão do Guardian",
     "Guardian stats: %s": "Estatísticas do Guardian: %s",
+    "HOST / FLEET": "HOST / FROTA",
     "Harness default": "Padrão do harness",
+    "Hidden tracked edits": "Edições rastreadas ocultas",
     "History failed · Sync:": "Falha no histórico · Sincronização:",
     "History index is from a newer version": "O índice do histórico é de uma versão mais recente",
     "History unavailable: %v": "Histórico indisponível: %v",
@@ -966,6 +1091,7 @@
     "Image paste is unavailable while searching history": "Colar imagens não está disponível durante a pesquisa no histórico",
     "Import": "Importar",
     "Importable sessions · newest first": "Sessões importáveis · mais recentes primeiro",
+    "Important update": "Atualização importante",
     "Importing": "Importação",
     "Importing session · progress %d/%s": "Importando a sessão · progresso %d/%s",
     "In Sessions, %s opens its actions: Dismiss notification or Destroy session.": "Em Sessões, %s abre as ações dela: Dispensar a notificação ou Destruir a sessão.",
@@ -983,8 +1109,10 @@
     "Inspect the port to see which process is using it.": "Inspecione a porta para ver qual processo a está usando.",
     "Inspecting listener": "Inspecionando o processo que escuta",
     "Install mbx": "Instalar o mbx",
+    "Installing %s": "Instalando %s",
     "Installing mbx on %s…": "Instalando o mbx em %s…",
     "Installing mbx…": "Instalando o mbx…",
+    "Intent-to-add files": "Arquivos marcados como intent-to-add",
     "Interface": "Interface",
     "Interrupt & suspend": "Interromper & suspender",
     "Interrupt all": "Interromper tudo",
@@ -997,6 +1125,8 @@
     "Item %d": "Item %d",
     "Its transcript is readable either way; opening it changes nothing.": "A transcrição dela pode ser lida de qualquer forma; abri-la não muda nada.",
     "Its transcript is still readable.": "A transcrição dela ainda pode ser lida.",
+    "Jan 2 15:04": "2 de Jan 15:04",
+    "Jan 2, 2006": "2 de Jan de 2006",
     "Jev (hosted service)": "Jev (serviço hospedado)",
     "Jump to the session that most needs a person: a failure first, then a question, then unread activity, in any workspace.": "Ir para a sessão que mais precisa de uma pessoa: primeiro uma falha, depois uma pergunta, depois atividade não lida, em qualquer espaço de trabalho.",
     "Keep editing": "Continuar editando",
@@ -1050,6 +1180,7 @@
     "Locating native session…": "Localizando a sessão nativa…",
     "Looking for installed agents…": "Procurando agentes instalados…",
     "Looking for usable runtimes on every machine…": "Procurando ambientes de execução utilizáveis em cada máquina…",
+    "Lost": "Perdida",
     "MCP Servers": "Servidores MCP",
     "Machine": "Máquina",
     "Machine %s already connects to %s.": "A máquina %s já se conecta a %s.",
@@ -1068,10 +1199,15 @@
     "Maximum concurrent children": "Máximo de sessões filhas simultâneas",
     "Memory (GiB):": "Memória (GiB):",
     "Memory limit": "Limite de memória",
+    "Message from %s": "Mensagem de %s",
+    "Message from external source": "Mensagem de uma fonte externa",
+    "Message from the user": "Mensagem do usuário",
+    "Message from your parent agent": "Mensagem do seu agente pai",
     "Message the agent, or / for commands": "Escrever para o agente, ou / para comandos",
     "Meta account through Muse Code's own `muse acp` server; container use is supported": "Conta Meta pelo servidor `muse acp` do próprio Muse Code; o uso em contêiner é compatível",
     "Meta account through the muse-acp bridge; container use is supported": "Conta Meta pela ponte muse-acp; o uso em contêiner é compatível",
     "MiniMax OAuth login": "Login OAuth da MiniMax",
+    "Missing Git origin": "Origem do Git ausente",
     "Mj-managed build cache (mbx)": "Cache de compilação gerenciado pelo mj (mbx)",
     "Mjolnir guardian": "Guardian do Mjolnir",
     "Mjolnir never destroys a harness's own session.": "O Mjolnir nunca destrói a sessão própria de um harness.",
@@ -1099,6 +1235,7 @@
     "Native tool cache directory": "Diretório do cache de ferramentas nativas",
     "Needs config repair": "Configuração a reparar",
     "Never": "Nunca",
+    "Never pull": "Nunca baixar",
     "New login shells will pick up the PATH change.": "Novos shells de login vão aplicar a alteração do PATH.",
     "New sessions use these defaults and the new Jev setting; running sessions follow it after their next resume or restart. Web listener changes apply on its next start.": "As novas sessões usam estes padrões e a nova configuração do Jev; as sessões em execução passam a segui-la após a próxima retomada ou reinício. As alterações do servidor web se aplicam na próxima inicialização.",
     "New sessions use these defaults. Web listener changes apply on its next start.": "As novas sessões usam estes padrões. As alterações do servidor web se aplicam na próxima inicialização.",
@@ -1221,8 +1358,12 @@
     "Optional. Use your own Fastino quota instead of the shared Jev limits. Enter a key, { from_secret = \"NAME\" }, or { from_env = \"NAME\" }. Sessions use it when started or resumed after saving.": "Opcional. Usar sua própria cota do Fastino em vez dos limites compartilhados do Jev. Digite uma chave, { from_secret = \"NAME\" } ou { from_env = \"NAME\" }. As sessões a usam quando iniciadas ou retomadas depois de salvar.",
     "Optional. Work needing judgment. Use a smarter model or higher effort than Straightforward.": "Opcional. Trabalho que exige julgamento. Use um modelo mais inteligente ou um esforço maior que em Simples.",
     "Oracle": "Oráculo",
+    "Oracles": "Oráculos",
+    "Orchestrators": "Orquestradores",
     "Organize": "Organizar",
+    "Origin depends on clone": "A origem depende do clone",
     "Other": "Outros",
+    "Other subagents": "Outros subagentes",
     "Other viewers and dashboards using that server will be disconnected. Mjolnir will request a graceful stop, then retry this port.": "Outros visualizadores e dashboards que usam esse servidor serão desconectados. O Mjolnir solicitará uma parada controlada e depois tentará esta porta novamente.",
     "Output rows under each inline tool call: the first and last lines, with a count of the rest. 0 hides output.": "Linhas de saída sob cada chamada de ferramenta exibida com a saída: as primeiras e últimas linhas, com a contagem do resto. 0 oculta a saída.",
     "Outside filter": "Fora do filtro",
@@ -1247,6 +1388,7 @@
     "Podman": "Podman",
     "Podman container": "Contêiner Podman",
     "Prefix key": "Tecla de prefixo",
+    "Preparing %s: %s": "Preparando %s: %s",
     "Preparing files before queueing the prompt…": "Preparando os arquivos antes de enfileirar o prompt…",
     "Preparing images before queueing the prompt…": "Preparando as imagens antes de enfileirar o prompt…",
     "Preparing the move before queueing the prompt…": "Preparando a movimentação antes de enfileirar o prompt…",
@@ -1261,6 +1403,7 @@
     "Previous session needing you": "Sessão anterior que precisa de você",
     "Previous workspace": "Espaço de trabalho anterior",
     "Previously confirmed workspace discard and operation consent is preserved.": "O descarte do espaço de trabalho e o consentimento das operações já confirmados são mantidos.",
+    "Primary agents": "Agentes principais",
     "Primary and orchestrator": "Principal e orquestrador",
     "Priority": "Prioridade",
     "Priority (%d)": "Prioridade (%d)",
@@ -1281,9 +1424,16 @@
     "Projects can contain one or more repositories. Choose the main repository where the agent starts.": "Projetos podem conter um ou mais repositórios. Escolha o repositório principal onde o agente começa.",
     "Prompts that failed with the previous launch are not resent.": "As mensagens que falharam na inicialização anterior não são reenviadas.",
     "Provider": "Provedor",
+    "Provisioning": "Em preparação",
     "Public DNS name": "Nome DNS público",
     "Public IP address": "Endereço IP público",
     "Publication status unknown": "Status de publicação desconhecido",
+    "Pull every launch": "Baixar a cada inicialização",
+    "Pull if missing": "Baixar se estiver ausente",
+    "Pull if missing at launch; refresh :latest in background": "Baixar se estiver ausente na inicialização; atualizar :latest em segundo plano",
+    "Pull image": "Baixar a imagem",
+    "Pull only if missing": "Baixar somente se estiver ausente",
+    "Pull when the registry is newer": "Baixar quando o registro for mais recente",
     "Pursuing goal": "Perseguindo o objetivo",
     "Push: %s": "Push: %s",
     "Put the keyboard on the workspace tabs.": "Colocar o teclado nas abas dos espaços de trabalho.",
@@ -1310,6 +1460,7 @@
     "Recover": "Recuperar",
     "Recover repairs the existing environment, or restores its recovery copy if absent.": "Recuperar repara o ambiente existente ou, se ele não existir, restaura a cópia de recuperação.",
     "Recovering draft · Esc closes this dialog": "Recuperando o rascunho · Esc fecha esta caixa de diálogo",
+    "Recovery copy": "Cópia de recuperação",
     "Recovery copy %s old": "Cópia de recuperação feita há %s",
     "Recovery copy failed: %s": "A cópia de recuperação falhou: %s",
     "Recovery unavailable": "Recuperação indisponível",
@@ -1322,6 +1473,8 @@
     "Remembered directories": "Diretórios lembrados",
     "Remove": "Remover",
     "Remove %d": "Remover %d",
+    "Remove container": "Remover o contêiner",
+    "Remove container storage": "Remover o armazenamento do contêiner",
     "Remove failed files or wait for attachments to finish": "Remova os arquivos com falha ou aguarde a conclusão dos anexos",
     "Remove failed images or wait for attachments to finish": "Remova as imagens com falha ou aguarde a conclusão dos anexos",
     "Remove queued prompt": "Remover o prompt da fila",
@@ -1389,7 +1542,9 @@
     "Retry move keeps the failed destination and queue choice.": "Tentar mover novamente mantém o destino que falhou e a escolha da fila.",
     "Retry queued prompt": "Tentar novamente o prompt na fila",
     "Retry suspension": "Tentar suspender novamente",
-    "Review check-in (round %d)": "Ponto de controle da revisão (rodada %d)",
+    "Review check-in (round %d)": "Consulta da revisão (rodada %d)",
+    "Review complete": "Revisão concluída",
+    "Review failed": "Falha na revisão",
     "Review permission requests using the local classifier and utility/ACP review path.": "Revisar as solicitações de permissão com o classificador local e a revisão utility/ACP.",
     "Review runs before push when reviewers are set.": "A revisão é executada antes do push quando há revisores definidos.",
     "Review the settings draft before checking a machine: %s": "Revise o rascunho de configurações antes de verificar uma máquina: %s",
@@ -1408,6 +1563,7 @@
     "Reviewers for code review before push. With no reviewers, review is off.": "Revisores para a revisão de código antes do push. Sem revisores, a revisão fica desligada.",
     "Reviewers will be configured automatically after profile discovery. Choose Add reviewer to set them now.": "Os revisores serão configurados automaticamente após a descoberta dos perfis. Escolha Adicionar revisor para defini-los agora.",
     "Reviewers · %s": "Revisores · %s",
+    "Reviewing": "Revisando",
     "Rich transcript rendering enabled": "Renderização rica da transcrição ativada",
     "Right": "Direita",
     "Ring the terminal bell": "Tocar o sino do terminal",
@@ -1415,6 +1571,7 @@
     "Role changes on timeline": "Mudanças de função na linha do tempo",
     "Run": "Executar",
     "Run in": "Executar em",
+    "Running": "Em execução",
     "Running sessions follow the new Jev setting after their next resume or restart.": "As sessões em execução passam a seguir a nova configuração do Jev após a próxima retomada ou reinício.",
     "Runtimes": "Ambientes de execução",
     "SESSION": "SESSÃO",
@@ -1540,6 +1697,7 @@
     "Show the previous message on this notification card.": "Mostrar a mensagem anterior neste cartão de notificação.",
     "Show the selected agent's conversation (read-only).": "Mostrar a conversa do agente selecionado (somente leitura).",
     "Show the selected session's conversation and type in it.": "Mostrar a conversa da sessão selecionada e digitar nela.",
+    "Shut down agent": "Desligar o agente",
     "Sign in": "Entrar",
     "Sign-in failed for %s: %s": "O login em %s falhou: %s",
     "Sign-in to %s was cancelled.": "O login em %s foi cancelado.",
@@ -1560,6 +1718,7 @@
     "Starting a review…": "Iniciando uma revisão…",
     "Starting microphone… click it again to transcribe": "Iniciando o microfone… clique novamente para transcrever",
     "Starting web viewer": "Iniciando o visualizador web",
+    "StartupCleanup": "Limpeza após falha",
     "Status": "Status",
     "Stdio MCP servers every new session receives, in every harness. Running sessions keep the servers they started with.": "Servidores MCP stdio que toda nova sessão recebe, em qualquer harness. Sessões em execução mantêm os servidores com que começaram.",
     "Steering": "Redirecionamento",
@@ -1572,16 +1731,23 @@
     "Stop ignoring": "Parar de ignorar",
     "Stop or delete a running session from the Sessions pane.": "Pare ou exclua uma sessão em execução pelo painel Sessões.",
     "Stop server…": "Parar o servidor…",
+    "Stop target": "Parar o destino",
     "Stop the agent's running turn, as Esc does in the composer. The session keeps running.": "Parar o turno em execução do agente, como Esc faz na caixa de mensagem. A sessão continua em execução.",
     "Stop the background daemon and start one from this build, then report which build came up.": "Parar o daemon em segundo plano e iniciar um a partir desta compilação, depois informar qual compilação entrou no ar.",
     "Stop the launch, resume, or stop the selected session is in the middle of.": "Cancelar a inicialização, a retomada ou a parada em andamento na sessão selecionada.",
     "Stop the running turn of the selected session and of every sub-agent under it, after you confirm. The sessions keep running.": "Parar o turno em execução da sessão selecionada e de todos os subagentes abaixo dela, depois da sua confirmação. As sessões continuam em execução.",
     "Stop this Mjolnir server?": "Parar este servidor do Mjolnir?",
+    "Stopped": "Parada",
     "Stopped sub-agent": "Subagente parado",
     "Stopping": "Parada",
     "Storage directory": "Diretório de armazenamento",
     "Storage helper command": "Comando auxiliar de armazenamento",
     "Straightforward": "Simples",
+    "Straightforward subagents": "Subagentes simples",
+    "Sub-agent %s has not handed back; suspending stops it": {
+      "one": "O subagente %s não devolveu o trabalho; suspender o interrompe",
+      "other": "Os subagentes %s não devolveram o trabalho; suspender os interrompe"
+    },
     "Sub-agent question": "Pergunta do subagente",
     "Sub-agents": "Subagentes",
     "Sub-agents included · profile filters turns · + partial · ░ unpriced · base rates": "Subagentes incluídos · o perfil filtra os turnos · + parcial · ░ sem preço · tarifas base",
@@ -1592,6 +1758,7 @@
       "other": "Enviar com %d perguntas sem resposta?"
     },
     "Subtle": "Sutil",
+    "Subtle subagents": "Subagentes sutis",
     "Suspend": "Suspender",
     "Suspend %d session and stop their sub-agents.": {
       "one": "Suspender %d sessão e parar os subagentes dela.",
@@ -1607,6 +1774,8 @@
     "Suspended — resume session to answer": "Suspensa — retome a sessão para responder",
     "Suspended — resume to answer": "Suspensa — retome para responder",
     "Suspending": "Suspensão",
+    "Suspending also suspends %d children with their own environments and drops their untracked files.": "Suspender também suspende %d filhos com seus próprios ambientes e descarta os arquivos não rastreados deles.",
+    "Suspending also suspends one child with its own environment and drops that child's untracked files.": "Suspender também suspende um filho com seu próprio ambiente e descarta os arquivos não rastreados dele.",
     "Suspending ends that turn, saves a recovery copy, and frees the target.": "Suspender encerra esse turno, salva uma cópia de recuperação e libera o destino.",
     "Suspending sessions · Esc returns to the dashboard": "Suspendendo as sessões · Esc volta para o dashboard",
     "Suspending…": "Suspendendo…",
@@ -1622,6 +1791,7 @@
     "Switch to workspace by number": "Ir para o espaço de trabalho pelo número",
     "Symbols": "Símbolos",
     "TARGET": "DESTINO",
+    "TARGETS": "DESTINOS",
     "TLS certificate file": "Arquivo do certificado TLS",
     "TLS private key file": "Arquivo da chave privada TLS",
     "Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions": "Tab controles · ↑/↓ escolher · Space alternar · Enter responder · Alt+←/→ perguntas",
@@ -1749,6 +1919,7 @@
     "Tool output lines": "Linhas de saída das ferramentas",
     "Total %s · %s · estimated API USD": "Total %s · %s · USD de API estimados",
     "Total cache budget (GB)": "Orçamento total do cache (GB)",
+    "Tracked .mj/keep files": "Arquivos .mj/keep rastreados",
     "Transcript · hit %d/%d": "Transcrição · resultado %d/%d",
     "Transcript · no hits": "Transcrição · nenhum resultado",
     "Transition · %s": "Transição · %s",
@@ -1761,6 +1932,7 @@
     "Type to keep only the sessions whose name, project, profile, or target matches. The letters b, w, i, d, I, and a keep only blocked, working, idle, done, or not idle sessions, or all of them.": "Digitar para manter apenas as sessões cujo nome, projeto, perfil ou destino corresponde. As letras b, w, i, d, I e a mantêm apenas as sessões bloqueadas, trabalhando, ociosas, concluídas ou não ociosas, ou todas elas.",
     "Unanswered questions": "Perguntas sem resposta",
     "Unattributed profile": "Perfil não atribuído",
+    "Unclassified subagents": "Subagentes não classificados",
     "Unknown": "Desconhecido",
     "Unknown model": "Modelo desconhecido",
     "Unknown, host mbx config": "Desconhecido, configuração do mbx do host",
@@ -1769,6 +1941,8 @@
     "Unpublished work in recovery copy": "Trabalho não publicado na cópia de recuperação",
     "Unreachable": "Inacessível",
     "Unsent reply kept; Alt+Enter restores it.": "Resposta não enviada guardada; Alt+Enter a restaura.",
+    "Untracked items": "Itens não rastreados",
+    "Untracked submodule registration": "Registro de submódulo não rastreado",
     "Up to %d at once": "Até %d ao mesmo tempo",
     "Up/Down selects target · Tab selects action · Esc closes": "Up/Down seleciona o destino · Tab seleciona a ação · Esc fecha",
     "Up/Down/PgUp/PgDn: scroll | Esc: return": "Up/Down/PgUp/PgDn: rolar | Esc: voltar",
@@ -1796,10 +1970,15 @@
     "WORKSPACE": "ESPAÇO DE TRABALHO",
     "Wait for active work to finish and retry, or interrupt it and suspend now.": "Aguarde o trabalho ativo terminar e tente novamente, ou interrompa-o e suspenda agora.",
     "Wait this long before notifying, so a question the agent answers itself stays quiet.": "Esperar esse tempo antes de notificar, para que uma pergunta que o próprio agente responde fique em silêncio.",
+    "Waiting for a start slot": "Aguardando uma vaga para iniciar",
+    "Waiting for an SSH connection to open": "Aguardando a abertura de uma conexão SSH",
+    "Waiting for another image pull": "Aguardando outro download de imagem",
+    "Waiting for shared target content": "Aguardando o conteúdo compartilhado do destino",
     "Waiting for target readings.": "Aguardando as leituras dos destinos.",
     "Waiting for the daemon to confirm your return": "Aguardando o daemon confirmar o seu retorno",
     "Waiting for the session's form update…": "Aguardando a atualização do formulário da sessão…",
     "Waiting for you:": "Aguardando você:",
+    "Waiting for your input": "Aguardando sua resposta",
     "Walk the sessions that need a person in the other direction.": "Percorrer no sentido contrário as sessões que precisam de uma pessoa.",
     "Watcher": "Monitoramento",
     "Web Access": "Acesso web",
@@ -1875,6 +2054,7 @@
     "attachment cancelled": "anexo cancelado",
     "auto-AFK after %d min": "ausente automaticamente após %d min",
     "automatic budget": "orçamento automático",
+    "availability unknown": "disponibilidade desconhecida",
     "blocked by other limit": "bloqueado por outro limite",
     "browse": "navegar",
     "build cache": "cache de compilação",
@@ -1901,11 +2081,13 @@
     "container": "contêiner",
     "controlled by parent": "controlado pelo principal",
     "create": "criar",
+    "credential expired": "credenciais expiradas",
     "current profile": "perfil atual",
     "current target": "destino atual",
     "d: dismiss notification": "d: dispensar a notificação",
     "data lost": "dados perdidos",
     "detach": "desconectar",
+    "direct host-to-host (or daemon stream fallback)": "direta de host para host (ou fluxo pelo daemon como alternativa)",
     "disk full": "disco cheio",
     "disk low": "disco quase cheio",
     "dry in %dd %dh": "esgotado em %dd %dh",
@@ -1937,6 +2119,8 @@
     "local Docker": "Docker local",
     "local Podman": "Podman local",
     "local bare": "local sem contêiner",
+    "login expired": "login expirado",
+    "login required": "login necessário",
     "lost": "perdida",
     "lost without a verified checkpoint": "perdida sem um ponto de controle verificado",
     "managed target lost: %s": "destino gerenciado perdido: %s",
@@ -1958,6 +2142,7 @@
     "no CPU data yet": "ainda sem dados de CPU",
     "no checkpoint · %s": "sem ponto de controle · %s",
     "no desktop clipboard is reachable: run Hel in a Wayland session with wl-clipboard installed, or an X11 session with xclip installed": "nenhuma área de transferência da área de trabalho está acessível: execute o Hel em uma sessão Wayland com o wl-clipboard instalado, ou em uma sessão X11 com o xclip instalado",
+    "no hosts": "nenhum host",
     "no match": "nenhuma correspondência",
     "no mbx on the host": "sem mbx no host",
     "no turn is running": "nenhum turno está em execução",
@@ -1992,6 +2177,8 @@
     "queued config %d: %s": "configuração na fila %d: %s",
     "queued file %d: %s": "arquivo na fila %d: %s",
     "queued image %d: %s": "imagem na fila %d: %s",
+    "quota check refused · next in %d min": "verificação de cota recusada · próxima em %d min",
+    "rate limited": "limite de solicitações atingido",
     "raw source": "fonte bruta",
     "read": "lido",
     "read attachment %s: %s": "não foi possível ler o anexo %s: %s",
@@ -2008,10 +2195,12 @@
     "restore": "restaurar",
     "resume the existing goal": "retomar o objetivo existente",
     "retry Move to recover the retained environment": "tente Mover de novo para recuperar o ambiente preservado",
+    "reusable": "reutilizável",
     "reverse-i-search [%s]: ": "busca reversa [%s]: ",
     "review committed work now, or report how review is configured": "revisar agora o trabalho com commit, ou informar como a revisão está configurada",
     "review runs before push when reviewers are set in Settings › Code Review": "a revisão é executada antes do push quando há revisores definidos em Configurações › Revisão de código",
     "s: stop": "s: parar",
+    "same-host pipe": "pipe no mesmo host",
     "scanning %d/%d": "verificando %d/%d",
     "scanning…": "verificando…",
     "scope": "escopo",
@@ -2029,8 +2218,12 @@
     "sessions": "sessões",
     "settings": "configurações",
     "show available Mjolnir and agent commands": "mostrar os comandos disponíveis do Mjolnir e do agente",
+    "signed in": "conectado",
+    "signed out": "desconectado",
     "skip": "pular",
     "slack · ~%d%% unused": "folga · ~%d%% sem uso",
+    "stale: %s": "desatualizado: %s",
+    "stale: sampled %s": "desatualizado: medido %s",
     "start a new conversation and clear pending mail, keeping workspace and history": "iniciar uma nova conversa e limpar as mensagens pendentes, mantendo o espaço de trabalho e o histórico",
     "steers next": "redirecionar com o próximo",
     "straightforward": "simples",

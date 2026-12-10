@@ -79,9 +79,11 @@ var allowedDirectImports = map[string][]string{
 		"internal/core",
 	},
 	// wiretypes holds the pure wire types and serde helpers that store and
-	// client share; it must stay free of transport and storage code.
+	// client share; it must stay free of transport and storage code. Its
+	// display labels translate through l10n, a leaf that core imports too.
 	"internal/wiretypes": {
 		"internal/core",
+		"internal/l10n",
 	},
 	"internal/daemonfeed": {
 		"internal/async",

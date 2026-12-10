@@ -33,6 +33,43 @@
         ]
       }
     },
+    "changed file": {
+      "added": {
+        "in": [
+          "internal/core/local_git.go"
+        ]
+      },
+      "conflict": {
+        "in": [
+          "internal/core/local_git.go"
+        ]
+      },
+      "copied": {
+        "in": [
+          "internal/core/local_git.go"
+        ]
+      },
+      "deleted": {
+        "in": [
+          "internal/core/local_git.go"
+        ]
+      },
+      "modified": {
+        "in": [
+          "internal/core/local_git.go"
+        ]
+      },
+      "new": {
+        "in": [
+          "internal/core/local_git.go"
+        ]
+      },
+      "renamed": {
+        "in": [
+          "internal/core/local_git.go"
+        ]
+      }
+    },
     "command source": {
       "agent": {
         "in": [
@@ -89,6 +126,48 @@
         ]
       }
     },
+    "launch stage": {
+      "Boot": {
+        "in": [
+          "internal/core/targets.go"
+        ]
+      },
+      "Clone": {
+        "in": [
+          "internal/core/targets.go"
+        ]
+      },
+      "Compact": {
+        "in": [
+          "internal/core/targets.go"
+        ]
+      },
+      "Provision": {
+        "in": [
+          "internal/core/targets.go"
+        ]
+      },
+      "Restore": {
+        "in": [
+          "internal/core/targets.go"
+        ]
+      },
+      "Start": {
+        "in": [
+          "internal/core/targets.go"
+        ]
+      },
+      "Sync": {
+        "in": [
+          "internal/core/targets.go"
+        ]
+      },
+      "Verify": {
+        "in": [
+          "internal/core/targets.go"
+        ]
+      }
+    },
     "model": {
       "None": {
         "in": [
@@ -96,65 +175,166 @@
         ]
       }
     },
+    "month": {
+      "April": {
+        "in": [
+          "internal/core/text.go"
+        ]
+      },
+      "August": {
+        "in": [
+          "internal/core/text.go"
+        ]
+      },
+      "December": {
+        "in": [
+          "internal/core/text.go"
+        ]
+      },
+      "February": {
+        "in": [
+          "internal/core/text.go"
+        ]
+      },
+      "January": {
+        "in": [
+          "internal/core/text.go"
+        ]
+      },
+      "July": {
+        "in": [
+          "internal/core/text.go"
+        ]
+      },
+      "June": {
+        "in": [
+          "internal/core/text.go"
+        ]
+      },
+      "March": {
+        "in": [
+          "internal/core/text.go"
+        ]
+      },
+      "May": {
+        "in": [
+          "internal/core/text.go"
+        ]
+      },
+      "November": {
+        "in": [
+          "internal/core/text.go"
+        ]
+      },
+      "October": {
+        "in": [
+          "internal/core/text.go"
+        ]
+      },
+      "September": {
+        "in": [
+          "internal/core/text.go"
+        ]
+      }
+    },
     "month abbreviation": {
       "Apr": {
         "in": [
+          "internal/core/text.go",
           "internal/tui/session_usage_report.go"
         ]
       },
       "Aug": {
         "in": [
+          "internal/core/text.go",
           "internal/tui/session_usage_report.go"
         ]
       },
       "Dec": {
         "in": [
+          "internal/core/text.go",
           "internal/tui/session_usage_report.go"
         ]
       },
       "Feb": {
         "in": [
+          "internal/core/text.go",
           "internal/tui/session_usage_report.go"
         ]
       },
       "Jan": {
         "in": [
+          "internal/core/text.go",
           "internal/tui/session_usage_report.go"
         ]
       },
       "Jul": {
         "in": [
+          "internal/core/text.go",
           "internal/tui/session_usage_report.go"
         ]
       },
       "Jun": {
         "in": [
+          "internal/core/text.go",
           "internal/tui/session_usage_report.go"
         ]
       },
       "Mar": {
         "in": [
+          "internal/core/text.go",
           "internal/tui/session_usage_report.go"
         ]
       },
       "May": {
         "in": [
+          "internal/core/text.go",
           "internal/tui/session_usage_report.go"
         ]
       },
       "Nov": {
         "in": [
+          "internal/core/text.go",
           "internal/tui/session_usage_report.go"
         ]
       },
       "Oct": {
         "in": [
+          "internal/core/text.go",
           "internal/tui/session_usage_report.go"
         ]
       },
       "Sep": {
         "in": [
+          "internal/core/text.go",
           "internal/tui/session_usage_report.go"
+        ]
+      }
+    },
+    "native agent state": {
+      "completed": {
+        "in": [
+          "internal/core/native_agent.go"
+        ]
+      },
+      "disconnected": {
+        "in": [
+          "internal/core/native_agent.go"
+        ]
+      },
+      "failed": {
+        "in": [
+          "internal/core/native_agent.go"
+        ]
+      },
+      "interrupted": {
+        "in": [
+          "internal/core/native_agent.go"
+        ]
+      },
+      "working": {
+        "in": [
+          "internal/core/native_agent.go"
         ]
       }
     },
@@ -201,6 +381,18 @@
         ]
       }
     },
+    "quota": {
+      "idle": {
+        "in": [
+          "internal/wiretypes/quota.go"
+        ]
+      },
+      "n/a": {
+        "in": [
+          "internal/wiretypes/quota.go"
+        ]
+      }
+    },
     "quota period": {
       "Month": {
         "in": [
@@ -224,6 +416,20 @@
       "ready": {
         "in": [
           "internal/tui/render_quotas.go"
+        ]
+      }
+    },
+    "quoted title": {
+      "\"%s\"": {
+        "in": [
+          "internal/core/subagent.go"
+        ]
+      }
+    },
+    "refresh age": {
+      "unknown": {
+        "in": [
+          "internal/core/text.go"
         ]
       }
     },
@@ -290,6 +496,38 @@
         ]
       }
     },
+    "session operation": {
+      "Destroying": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "Moving": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "Resuming": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "Starting": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "Stopping": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "Suspending": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      }
+    },
     "settings conflict": {
       "Setup": {
         "in": [
@@ -328,6 +566,18 @@
         ]
       }
     },
+    "storage condition": {
+      " full": {
+        "in": [
+          "internal/core/targets_capacity_report.go"
+        ]
+      },
+      " low": {
+        "in": [
+          "internal/core/targets_capacity_report.go"
+        ]
+      }
+    },
     "sub-agent policy": {
       "Native": {
         "in": [
@@ -358,6 +608,58 @@
       "none configured": {
         "in": [
           "internal/tui/render_quotas.go"
+        ]
+      }
+    },
+    "theme": {
+      "Auto": {
+        "in": [
+          "internal/core/config_ui.go"
+        ]
+      },
+      "Colorblind Dark": {
+        "in": [
+          "internal/core/config_ui.go"
+        ]
+      },
+      "Colorblind Light": {
+        "in": [
+          "internal/core/config_ui.go"
+        ]
+      },
+      "High Contrast": {
+        "in": [
+          "internal/core/config_ui.go"
+        ]
+      },
+      "High Contrast Light": {
+        "in": [
+          "internal/core/config_ui.go"
+        ]
+      },
+      "Light": {
+        "in": [
+          "internal/core/config_ui.go"
+        ]
+      },
+      "Midnight": {
+        "in": [
+          "internal/core/config_ui.go"
+        ]
+      },
+      "Monochrome": {
+        "in": [
+          "internal/core/config_ui.go"
+        ]
+      },
+      "Terminal Dark": {
+        "in": [
+          "internal/core/config_ui.go"
+        ]
+      },
+      "Terminal Light": {
+        "in": [
+          "internal/core/config_ui.go"
         ]
       }
     },
@@ -412,39 +714,83 @@
         ]
       }
     },
+    "weekday": {
+      "Friday": {
+        "in": [
+          "internal/core/text.go"
+        ]
+      },
+      "Monday": {
+        "in": [
+          "internal/core/text.go"
+        ]
+      },
+      "Saturday": {
+        "in": [
+          "internal/core/text.go"
+        ]
+      },
+      "Sunday": {
+        "in": [
+          "internal/core/text.go"
+        ]
+      },
+      "Thursday": {
+        "in": [
+          "internal/core/text.go"
+        ]
+      },
+      "Tuesday": {
+        "in": [
+          "internal/core/text.go"
+        ]
+      },
+      "Wednesday": {
+        "in": [
+          "internal/core/text.go"
+        ]
+      }
+    },
     "weekday abbreviation": {
       "Fri": {
         "in": [
+          "internal/core/text.go",
           "internal/tui/session_usage_report.go"
         ]
       },
       "Mon": {
         "in": [
+          "internal/core/text.go",
           "internal/tui/session_usage_report.go"
         ]
       },
       "Sat": {
         "in": [
+          "internal/core/text.go",
           "internal/tui/session_usage_report.go"
         ]
       },
       "Sun": {
         "in": [
+          "internal/core/text.go",
           "internal/tui/session_usage_report.go"
         ]
       },
       "Thu": {
         "in": [
+          "internal/core/text.go",
           "internal/tui/session_usage_report.go"
         ]
       },
       "Tue": {
         "in": [
+          "internal/core/text.go",
           "internal/tui/session_usage_report.go"
         ]
       },
       "Wed": {
         "in": [
+          "internal/core/text.go",
           "internal/tui/session_usage_report.go"
         ]
       }
@@ -609,6 +955,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    " That is a large history; consider pushing first.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
     " Upgrade container and restart? ": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -650,6 +1001,36 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "%.1f KB": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
+    "%.1f MB": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
+    "%.1fG": {
+      "in": [
+        "internal/core/text.go"
+      ]
+    },
+    "%.1fK": {
+      "in": [
+        "internal/core/text.go"
+      ]
+    },
+    "%.1fM": {
+      "in": [
+        "internal/core/text.go"
+      ]
+    },
+    "%.1fT": {
+      "in": [
+        "internal/core/text.go"
+      ]
+    },
     "%3d%% share": {
       "in": [
         "internal/tui/session_usage_report.go"
@@ -676,6 +1057,12 @@
       ],
       "other": "%d CPUs"
     },
+    "%d VM": {
+      "in": [
+        "internal/core/targets_capacity_report.go"
+      ],
+      "other": "%d VMs"
+    },
     "%d builds, %d compilations from cache, %s of compiler time saved, %s cloned": {
       "in": [
         "internal/tui/setup_previews.go"
@@ -686,6 +1073,17 @@
         "internal/tui/palette.go"
       ],
       "other": "%d commands"
+    },
+    "%d commit not on %s travels in the checkpoint.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ],
+      "other": "%d commits not on %s travel in the checkpoint."
+    },
+    "%d cores on %s": {
+      "in": [
+        "internal/core/targets_capacity_report.go"
+      ]
     },
     "%d day ago": {
       "in": [
@@ -764,6 +1162,11 @@
       ],
       "other": "%d minutes ago"
     },
+    "%d more": {
+      "in": [
+        "internal/core/subagent.go"
+      ]
+    },
     "%d mount": {
       "in": [
         "internal/tui/palette.go"
@@ -827,6 +1230,12 @@
       "in": [
         "internal/chat/chat_transcript.go"
       ]
+    },
+    "%d staged, %d unstaged, and %d untracked file (%s) will be copied into the container. Ignored files such as build output, .env, and node_modules will not.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ],
+      "other": "%d staged, %d unstaged, and %d untracked files (%s) will be copied into the container. Ignored files such as build output, .env, and node_modules will not."
     },
     "%d sub · %d/%d": {
       "in": [
@@ -899,6 +1308,11 @@
       ],
       "other": "%d. %s (%d items)"
     },
+    "%dB": {
+      "in": [
+        "internal/core/text.go"
+      ]
+    },
     "%dd": {
       "in": [
         "internal/tui/render_sessions.go"
@@ -933,6 +1347,7 @@
     },
     "%dh ago": {
       "in": [
+        "internal/core/text.go",
         "internal/tui/decision_cards.go"
       ],
       "other": "%dh ago"
@@ -952,6 +1367,7 @@
     },
     "%dm ago": {
       "in": [
+        "internal/core/text.go",
         "internal/tui/decision_cards.go"
       ],
       "other": "%dm ago"
@@ -965,6 +1381,7 @@
     },
     "%ds ago": {
       "in": [
+        "internal/core/text.go",
         "internal/tui/priority_cards.go"
       ],
       "other": "%ds ago"
@@ -976,6 +1393,7 @@
     },
     "%s %s free of %s%s": {
       "in": [
+        "internal/core/targets_capacity_report.go",
         "internal/tui/render_capacity.go"
       ]
     },
@@ -1063,6 +1481,11 @@
     "%s ago": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "%s and %s": {
+      "in": [
+        "internal/core/subagent.go"
       ]
     },
     "%s answered, but nothing on it can run a session.": {
@@ -1195,6 +1618,11 @@
         "internal/tui/ui_requests.go"
       ]
     },
+    "%s stays on this machine and will no longer track this session. Edits made in the container do not come back automatically; push the branch or move the session back.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
     "%s stopped: %s": {
       "in": [
         "internal/tui/dashboard_sessions.go"
@@ -1254,6 +1682,11 @@
     "%s, +%d more": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "%s, or %s": {
+      "in": [
+        "internal/core/config_harness.go"
       ]
     },
     "%s, pending: %s": {
@@ -1381,6 +1814,11 @@
     "A hidden value is not where Settings left it. Reopen Settings.": {
       "in": [
         "internal/client/settings_hidden.go"
+      ]
+    },
+    "A live container on this host has no recorded size, so the RAM left is unknown; it will still start.": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "A plan-mode transition is still in progress": {
@@ -1752,6 +2190,11 @@
         "internal/client/settings_machine_check.go"
       ]
     },
+    "Asks for more RAM than the %s GiB left on this host; it will still start.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "Assistant: ": {
       "in": [
         "internal/tui/resume.go"
@@ -1991,6 +2434,11 @@
         "internal/chat/chat.go"
       ]
     },
+    "Cancelled Move without a sealed checkpoint": {
+      "in": [
+        "internal/core/suspend_consent.go"
+      ]
+    },
     "Cancelling dictation…": {
       "in": [
         "internal/chat/chat_active_dispatch.go"
@@ -2133,6 +2581,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Checkpointing": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "Choose 1–3 reviewers for automatic review.": {
       "in": [
         "internal/tui/setup_events.go"
@@ -2193,6 +2646,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Clean cache": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
     "Cleanup failures warn about remaining resources; the session is still removed.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -2233,6 +2691,16 @@
         "internal/chat/chat_autocomplete.go"
       ]
     },
+    "Clone %s (default branch %s) into %s on branch %s; push to %s.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
+    "Clone %s (default branch %s) into %s on branch a detached head; push to %s.": {
+      "in": [
+        "internal/core/state_session_move.go"
+      ]
+    },
     "Clone of %s": {
       "in": [
         "internal/tui/palette.go"
@@ -2252,6 +2720,11 @@
     "Close this window to come back.": {
       "in": [
         "internal/tui/operator_away.go"
+      ]
+    },
+    "Closing": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "Code Review": {
@@ -2417,6 +2890,11 @@
     "Container size and mounts apply to container targets only.": {
       "in": [
         "internal/tui/dialogs_container.go"
+      ]
+    },
+    "Container upgrade pending; waiting for accepted work": {
+      "in": [
+        "internal/core/targets.go"
       ]
     },
     "Container upgrade reattaches the existing workspace and build cache mounts.": {
@@ -2920,8 +3398,14 @@
         "internal/tui/actions.go"
       ]
     },
+    "DestroyedWithDataLoss": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "Destroying": {
       "in": [
+        "internal/core/state.go",
         "internal/tui/lib.go"
       ]
     },
@@ -3013,6 +3497,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Dirty submodule": {
+      "in": [
+        "internal/core/suspend_consent.go"
+      ]
+    },
     "Disabled": {
       "in": [
         "internal/client/settings_page.go"
@@ -3074,6 +3563,11 @@
     "Discarded pending build-cache edits for %s: this machine's mbx installation owns its budgets and directory. Mjolnir does not modify them.": {
       "in": [
         "internal/tui/setup_previews.go"
+      ]
+    },
+    "Disconnected": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "Discovering available subagent models. Unset models remain None until you choose one.": {
@@ -3479,6 +3973,7 @@
     "Error": {
       "in": [
         "internal/chat/chat_transcript_render.go",
+        "internal/core/state.go",
         "internal/tui/render_sessions.go"
       ]
     },
@@ -3538,6 +4033,11 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "External worktrees & Git state": {
+      "in": [
+        "internal/core/suspend_consent.go"
+      ]
+    },
     "Extra host directories": {
       "in": [
         "internal/client/settings_schema.go"
@@ -3586,6 +4086,11 @@
     "Finding your agents…": {
       "in": [
         "internal/tui/welcome.go"
+      ]
+    },
+    "Findings": {
+      "in": [
+        "internal/wiretypes/review.go"
       ]
     },
     "Finished": {
@@ -3743,6 +4248,11 @@
         "internal/tui/dialogs_git_identity.go"
       ]
     },
+    "Git operation in progress": {
+      "in": [
+        "internal/core/suspend_consent.go"
+      ]
+    },
     "GitHub events": {
       "in": [
         "internal/client/settings_schema.go"
@@ -3819,9 +4329,19 @@
         "internal/tui/setup_render.go"
       ]
     },
+    "HOST / FLEET": {
+      "in": [
+        "internal/core/targets_capacity_report.go"
+      ]
+    },
     "Harness default": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Hidden tracked edits": {
+      "in": [
+        "internal/core/suspend_consent.go"
       ]
     },
     "History failed · Sync:": {
@@ -3914,6 +4434,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "Important update": {
+      "in": [
+        "internal/core/notification_message.go"
+      ]
+    },
     "Importing": {
       "in": [
         "internal/tui/lib.go"
@@ -4000,6 +4525,11 @@
         "internal/tui/setup_previews.go"
       ]
     },
+    "Installing %s": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
     "Installing mbx on %s…": {
       "in": [
         "internal/tui/setup_results.go"
@@ -4008,6 +4538,11 @@
     "Installing mbx…": {
       "in": [
         "internal/tui/setup_previews.go"
+      ]
+    },
+    "Intent-to-add files": {
+      "in": [
+        "internal/core/suspend_consent.go"
       ]
     },
     "Interface": {
@@ -4070,6 +4605,16 @@
     "Its transcript is still readable.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Jan 2 15:04": {
+      "in": [
+        "internal/tui/workspaces.go"
+      ]
+    },
+    "Jan 2, 2006": {
+      "in": [
+        "internal/tui/resume.go"
       ]
     },
     "Jev (hosted service)": {
@@ -4324,6 +4869,11 @@
         "internal/tui/setup_events.go"
       ]
     },
+    "Lost": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "MCP Servers": {
       "in": [
         "internal/client/settings_schema.go"
@@ -4415,6 +4965,26 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Message from %s": {
+      "in": [
+        "internal/core/mailbox.go"
+      ]
+    },
+    "Message from external source": {
+      "in": [
+        "internal/core/mailbox.go"
+      ]
+    },
+    "Message from the user": {
+      "in": [
+        "internal/core/mailbox.go"
+      ]
+    },
+    "Message from your parent agent": {
+      "in": [
+        "internal/core/mailbox.go"
+      ]
+    },
     "Message the agent, or / for commands": {
       "in": [
         "internal/chat/chat_active_render.go"
@@ -4433,6 +5003,11 @@
     "MiniMax OAuth login": {
       "in": [
         "internal/tui/setup_render.go"
+      ]
+    },
+    "Missing Git origin": {
+      "in": [
+        "internal/core/suspend_consent.go"
       ]
     },
     "Mj-managed build cache (mbx)": {
@@ -4570,6 +5145,11 @@
       "in": [
         "internal/client/settings_schema.go",
         "internal/tui/setup_form.go"
+      ]
+    },
+    "Never pull": {
+      "in": [
+        "internal/core/targets.go"
       ]
     },
     "New login shells will pick up the PATH change.": {
@@ -5162,14 +5742,34 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Oracles": {
+      "in": [
+        "internal/core/usage_report.go"
+      ]
+    },
+    "Orchestrators": {
+      "in": [
+        "internal/core/usage_report.go"
+      ]
+    },
     "Organize": {
       "in": [
         "internal/tui/palette.go"
       ]
     },
+    "Origin depends on clone": {
+      "in": [
+        "internal/core/suspend_consent.go"
+      ]
+    },
     "Other": {
       "in": [
         "internal/client/settings_page.go"
+      ]
+    },
+    "Other subagents": {
+      "in": [
+        "internal/core/usage_report.go"
       ]
     },
     "Other viewers and dashboards using that server will be disconnected. Mjolnir will request a graceful stop, then retry this port.": {
@@ -5224,6 +5824,7 @@
     },
     "Parked": {
       "in": [
+        "internal/core/state.go",
         "internal/tui/render_sessions.go"
       ]
     },
@@ -5291,6 +5892,11 @@
     "Prefix key": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Preparing %s: %s": {
+      "in": [
+        "internal/core/targets.go"
       ]
     },
     "Preparing files before queueing the prompt…": {
@@ -5362,6 +5968,11 @@
     "Previously confirmed workspace discard and operation consent is preserved.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Primary agents": {
+      "in": [
+        "internal/core/usage_report.go"
       ]
     },
     "Primary and orchestrator": {
@@ -5466,6 +6077,11 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "Provisioning": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "Public DNS name": {
       "in": [
         "internal/client/settings_schema.go"
@@ -5479,6 +6095,36 @@
     "Publication status unknown": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "Pull every launch": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
+    "Pull if missing": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
+    "Pull if missing at launch; refresh :latest in background": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
+    "Pull image": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
+    "Pull only if missing": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
+    "Pull when the registry is newer": {
+      "in": [
+        "internal/core/targets.go"
       ]
     },
     "Pursuing goal": {
@@ -5504,7 +6150,8 @@
     "Question": {
       "in": [
         "internal/chat/chat_transcript_render.go",
-        "internal/tui/render_sessions.go"
+        "internal/tui/render_sessions.go",
+        "internal/wiretypes/review.go"
       ]
     },
     "Question %d/%d · %d unanswered": {
@@ -5614,6 +6261,11 @@
         "internal/tui/workspaces.go"
       ]
     },
+    "Recovery copy": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
     "Recovery copy %s old": {
       "in": [
         "internal/tui/render_sessions.go"
@@ -5674,6 +6326,16 @@
     "Remove %d": {
       "in": [
         "internal/tui/setup_render.go"
+      ]
+    },
+    "Remove container": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
+    "Remove container storage": {
+      "in": [
+        "internal/core/targets.go"
       ]
     },
     "Remove failed files or wait for attachments to finish": {
@@ -6008,6 +6670,16 @@
         "internal/tui/priority_cards.go"
       ]
     },
+    "Review complete": {
+      "in": [
+        "internal/wiretypes/review.go"
+      ]
+    },
+    "Review failed": {
+      "in": [
+        "internal/wiretypes/review.go"
+      ]
+    },
     "Review permission requests using the local classifier and utility/ACP review path.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -6080,7 +6752,8 @@
     },
     "Reviewers": {
       "in": [
-        "internal/chat/chat_active_render.go"
+        "internal/chat/chat_active_render.go",
+        "internal/core/usage_report.go"
       ]
     },
     "Reviewers for code review before push. With no reviewers, review is off.": {
@@ -6096,6 +6769,11 @@
     "Reviewers · %s": {
       "in": [
         "internal/tui/workspaces.go"
+      ]
+    },
+    "Reviewing": {
+      "in": [
+        "internal/wiretypes/review.go"
       ]
     },
     "Rich transcript rendering enabled": {
@@ -6131,6 +6809,11 @@
     "Run in": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Running": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "Running sessions follow the new Jev setting after their next resume or restart.": {
@@ -6747,6 +7430,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Shut down agent": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
     "Sign in": {
       "in": [
         "internal/tui/setup_form.go"
@@ -6849,6 +7537,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "StartupCleanup": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "Status": {
       "in": [
         "internal/tui/combined.go"
@@ -6909,6 +7602,11 @@
         "internal/tui/dialogs.go"
       ]
     },
+    "Stop target": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
     "Stop the agent's running turn, as Esc does in the composer. The session keeps running.": {
       "in": [
         "internal/tui/actions.go"
@@ -6932,6 +7630,11 @@
     "Stop this Mjolnir server?": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Stopped": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "Stopped sub-agent": {
@@ -6958,6 +7661,17 @@
       "in": [
         "internal/client/settings_schema.go"
       ]
+    },
+    "Straightforward subagents": {
+      "in": [
+        "internal/core/usage_report.go"
+      ]
+    },
+    "Sub-agent %s has not handed back; suspending stops it": {
+      "in": [
+        "internal/core/subagent.go"
+      ],
+      "other": "Sub-agents %s have not handed back; suspending stops them"
     },
     "Sub-agent question": {
       "in": [
@@ -6995,6 +7709,11 @@
     "Subtle": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Subtle subagents": {
+      "in": [
+        "internal/core/usage_report.go"
       ]
     },
     "Suspend": {
@@ -7056,6 +7775,16 @@
     "Suspending": {
       "in": [
         "internal/tui/lib.go"
+      ]
+    },
+    "Suspending also suspends %d children with their own environments and drops their untracked files.": {
+      "in": [
+        "internal/core/suspend_consent.go"
+      ]
+    },
+    "Suspending also suspends one child with its own environment and drops that child's untracked files.": {
+      "in": [
+        "internal/core/suspend_consent.go"
       ]
     },
     "Suspending ends that turn, saves a recovery copy, and frees the target.": {
@@ -7131,6 +7860,11 @@
     "TARGET": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "TARGETS": {
+      "in": [
+        "internal/core/targets_capacity_report.go"
       ]
     },
     "TLS certificate file": {
@@ -7767,6 +8501,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Tracked .mj/keep files": {
+      "in": [
+        "internal/core/suspend_consent.go"
+      ]
+    },
     "Transcript · hit %d/%d": {
       "in": [
         "internal/tui/resume.go"
@@ -7827,6 +8566,11 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "Unclassified subagents": {
+      "in": [
+        "internal/core/usage_report.go"
+      ]
+    },
     "Unknown": {
       "in": [
         "internal/client/settings_schema.go",
@@ -7867,6 +8611,16 @@
     "Unsent reply kept; Alt+Enter restores it.": {
       "in": [
         "internal/tui/decision_cards.go"
+      ]
+    },
+    "Untracked items": {
+      "in": [
+        "internal/core/suspend_consent.go"
+      ]
+    },
+    "Untracked submodule registration": {
+      "in": [
+        "internal/core/suspend_consent.go"
       ]
     },
     "Up to %d at once": {
@@ -8008,6 +8762,26 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Waiting for a start slot": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
+    "Waiting for an SSH connection to open": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
+    "Waiting for another image pull": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
+    "Waiting for shared target content": {
+      "in": [
+        "internal/core/targets.go"
+      ]
+    },
     "Waiting for target readings.": {
       "in": [
         "internal/tui/render_capacity.go"
@@ -8026,6 +8800,11 @@
     "Waiting for you:": {
       "in": [
         "internal/tui/operator_away.go"
+      ]
+    },
+    "Waiting for your input": {
+      "in": [
+        "internal/core/notification_message.go"
       ]
     },
     "Walk the sessions that need a person in the other direction.": {
@@ -8380,6 +9159,11 @@
         "internal/client/settings_page.go"
       ]
     },
+    "availability unknown": {
+      "in": [
+        "internal/core/native_agent.go"
+      ]
+    },
     "blocked by other limit": {
       "in": [
         "internal/tui/render_quotas.go"
@@ -8513,6 +9297,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "credential expired": {
+      "in": [
+        "internal/core/credentials.go"
+      ]
+    },
     "current profile": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -8536,6 +9325,11 @@
     "detach": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "direct host-to-host (or daemon stream fallback)": {
+      "in": [
+        "internal/core/state_session_move.go"
       ]
     },
     "disk full": {
@@ -8696,6 +9490,16 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "login expired": {
+      "in": [
+        "internal/wiretypes/quota.go"
+      ]
+    },
+    "login required": {
+      "in": [
+        "internal/wiretypes/quota.go"
+      ]
+    },
     "lost": {
       "in": [
         "internal/tui/resume.go"
@@ -8800,6 +9604,11 @@
     "no desktop clipboard is reachable: run Hel in a Wayland session with wl-clipboard installed, or an X11 session with xclip installed": {
       "in": [
         "internal/chat/clipboard.go"
+      ]
+    },
+    "no hosts": {
+      "in": [
+        "internal/core/targets_capacity_report.go"
       ]
     },
     "no match": {
@@ -8974,6 +9783,16 @@
         "internal/chat/chat.go"
       ]
     },
+    "quota check refused · next in %d min": {
+      "in": [
+        "internal/wiretypes/quota.go"
+      ]
+    },
+    "rate limited": {
+      "in": [
+        "internal/wiretypes/quota.go"
+      ]
+    },
     "raw source": {
       "in": [
         "internal/chat/chat_transcript_render.go"
@@ -9057,6 +9876,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "reusable": {
+      "in": [
+        "internal/core/native_agent.go"
+      ]
+    },
     "reverse-i-search [%s]: ": {
       "in": [
         "internal/chat/chat_history.go"
@@ -9075,6 +9899,11 @@
     "s: stop": {
       "in": [
         "internal/tui/native_agents.go"
+      ]
+    },
+    "same-host pipe": {
+      "in": [
+        "internal/core/state_session_move.go"
       ]
     },
     "scanning %d/%d": {
@@ -9170,6 +9999,16 @@
         "internal/chat/chat_autocomplete.go"
       ]
     },
+    "signed in": {
+      "in": [
+        "internal/core/credentials.go"
+      ]
+    },
+    "signed out": {
+      "in": [
+        "internal/core/credentials.go"
+      ]
+    },
     "skip": {
       "in": [
         "internal/tui/actions.go"
@@ -9178,6 +10017,16 @@
     "slack · ~%d%% unused": {
       "in": [
         "internal/tui/session_usage_report.go"
+      ]
+    },
+    "stale: %s": {
+      "in": [
+        "internal/core/targets_capacity_report.go"
+      ]
+    },
+    "stale: sampled %s": {
+      "in": [
+        "internal/core/targets_capacity_report.go"
       ]
     },
     "start a new conversation and clear pending mail, keeping workspace and history": {
@@ -9322,11 +10171,14 @@
     },
     "unavailable": {
       "in": [
+        "internal/core/native_agent.go",
+        "internal/core/targets_capacity_report.go",
         "internal/tui/dashboard_sessions.go",
         "internal/tui/render_capacity.go",
         "internal/tui/render_quota_pools.go",
         "internal/tui/render_quotas.go",
-        "internal/tui/resume.go"
+        "internal/tui/resume.go",
+        "internal/wiretypes/quota.go"
       ]
     },
     "unavailable: %s": {

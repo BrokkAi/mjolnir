@@ -624,3 +624,20 @@ func TestMailboxDeliveryWakeScopedToTargetsAndReadinessChanges(t *testing.T) {
 		t.Fatalf("clearing child handback queue woke parents %v, want [%s]", parents, parent.ID)
 	}
 }
+
+func TestReviewCheckinCardProtocolFallsBackToRenderedText(t *testing.T) {
+	target := core.ReviewCheckinTargetCard
+	round := uint32(3)
+	event := core.MailboxEvent{Body: core.MailboxEventBodyReviewVerdict{Repository: "/repo", Verdict: core.ReviewVerdictFindings{Synthesis: "finding", Evidence: core.ReviewPassEvidence{ChainRound: &round, Checkin: &target}}}}
+	old := event
+	prepareReviewOrReport(&old, core.RelayReviewCheckinCardProtocol-1)
+	plain, ok := old.Body.(core.MailboxEventBodyPlainText)
+	if !ok || !strings.Contains(plain.Text, "propose_decision") {
+		t.Fatalf("legacy delivery: %#v", old.Body)
+	}
+	current := event
+	prepareReviewOrReport(&current, core.RelayReviewCheckinCardProtocol)
+	if plain, ok := current.Body.(core.MailboxEventBodyPlainText); !ok || !strings.Contains(plain.Text, "propose_decision") {
+		t.Fatalf("current delivery: %#v", current.Body)
+	}
+}

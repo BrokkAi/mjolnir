@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // SubagentPolicyMode is the "mode" tag of a SubagentPolicy.
@@ -2717,20 +2718,19 @@ func SuspendWarning(notHandedBack int) (string, bool) {
 
 // SuspendWarningNaming is the same warning naming the children by their
 // listed titles, for a person choosing whether to suspend: up to three by
-// name, then how many more. The API keeps SuspendWarning's count.
+// name, then how many more. The API keeps SuspendWarning's count; only the
+// terminal shows this one, in the interface's language.
 func SuspendWarningNaming(titles []string) (string, bool) {
-	switch len(titles) {
-	case 0:
+	if len(titles) == 0 {
 		return "", false
-	case 1:
-		return "Sub-agent " + QuotedTitles(titles) + " has not handed back; suspending stops it", true
 	}
-	return "Sub-agents " + QuotedTitles(titles) + " have not handed back; suspending stops them", true
+	return l10n.Count(len(titles), "Sub-agent %s has not handed back; suspending stops it",
+		"Sub-agents %s have not handed back; suspending stops them", QuotedTitles(titles)), true
 }
 
 // QuotedTitles puts titles in quotes, in a sentence: "a", "a" and "b",
 // "a", "b" and "c". Past three, the rest are counted: "a", "b", "c" and 2
-// more.
+// more. Only the terminal shows it, in the interface's language.
 func QuotedTitles(titles []string) string {
 	const named = 3
 	var quoted []string
@@ -2738,11 +2738,11 @@ func QuotedTitles(titles []string) string {
 		if i == named {
 			break
 		}
-		quoted = append(quoted, "\""+title+"\"")
+		quoted = append(quoted, l10n.Fc("quoted title", "\"%s\"", title))
 	}
 	var last string
 	if len(titles) > named {
-		last = fmt.Sprintf("%d more", len(titles)-named)
+		last = l10n.F("%d more", len(titles)-named)
 	} else {
 		if len(quoted) == 0 {
 			return ""
@@ -2753,7 +2753,7 @@ func QuotedTitles(titles []string) string {
 	if len(quoted) == 0 {
 		return last
 	}
-	return strings.Join(quoted, ", ") + " and " + last
+	return l10n.F("%s and %s", strings.Join(quoted, ", "), last)
 }
 
 // HasHandedBack reports whether a child had handed back its report for the
