@@ -1,0 +1,286 @@
+---
+title: Aplicativo para desktop
+description: Uma janela de desktop para o Mjolnir com uma caixa de entrada ordenada por atenção, sessões lado a lado, um terminal no espaço de trabalho de cada sessão, ditado e um painel para alterações, revisão e subagentes.
+sourceHash: "c0404c18b984"
+---
+
+import { Image } from 'astro:assets';
+import changesShot from '../../../assets/screenshots/desktop-changes.png';
+import agentsShot from '../../../assets/screenshots/desktop-agents.png';
+import splitShot from '../../../assets/screenshots/desktop-split.png';
+
+O Mjolnir Desktop é uma janela para o mesmo daemon, as mesmas sessões e as mesmas
+conversas do dashboard do terminal e da [interface web](/pt-br/web-viewer/). Ele é
+organizado para uma tela larga: todas as sessões em uma barra lateral, ordenadas
+pelo que precisa de você, a conversa no meio e as alterações, a revisão e os
+subagentes da sessão ao lado dela.
+
+<figure class="shot">
+  <a class="shot__zoom" href={changesShot.src} aria-label="Abrir a captura de tela em tamanho real do Mjolnir Desktop">
+    <Image src={changesShot} alt="Mjolnir Desktop com a caixa de entrada de sessões à esquerda, uma conversa no meio e o diff da sessão com números de linha à direita" />
+  </a>
+</figure>
+
+O aplicativo não executa agentes por conta própria. As sessões ficam no daemon e
+nos workers dele, portanto fechar a janela não para nada, e o terminal, a interface
+web e o aplicativo para desktop podem estar todos abertos na mesma sessão.
+
+## Instalar
+
+Há dois caminhos de entrada, e qualquer um deles instala tanto o aplicativo quanto o
+Mjolnir.
+
+**Você já tem o Mjolnir.** Execute:
+
+```console
+mj app
+```
+
+Ele abre o aplicativo para desktop. Na primeira vez, ele baixa o instalador da sua
+versão do `mj`, confere-o com a soma de verificação publicada com a versão e o abre.
+No Linux, é só isso; no macOS e no Windows, conclua o instalador e execute `mj app`
+novamente. O aplicativo aberto usa o mesmo `mj`, e a mesma `--instance`, que você
+executou.
+
+**Você está começando pelo aplicativo.** Baixe um dos instaladores abaixo e abra-o.
+Se o Mjolnir não estiver no computador, o aplicativo oferece instalá-lo com o próprio
+[instalador](/pt-br/install/) do Mjolnir e depois se conecta.
+
+Os instaladores são anexados a cada [versão no GitHub](https://github.com/BrokkAi/mjolnir/releases),
+a partir da primeira versão posterior à 3.1.0:
+
+| Sistema | Arquivo |
+| --- | --- |
+| macOS | `Mjolnir-Desktop-<version>-mac-arm64.dmg` (Apple silicon) ou `-mac-x64.dmg` (Intel) |
+| Windows | `Mjolnir-Desktop-<version>-win-x64.exe` |
+| Linux | `Mjolnir-Desktop-<version>-linux-x86_64.AppImage` ou `-linux-amd64.deb` |
+
+No Windows, o aplicativo instala a [prévia nativa para Windows](/pt-br/install/#windows-nativo-prévia)
+do Mjolnir; você também pode se conectar a um daemon em outra máquina.
+
+No Windows e com o AppImage para Linux, o aplicativo baixa as novas versões em
+segundo plano e as instala quando você o fecha. O pacote `.deb` e os builds para
+macOS que não são assinados não se atualizam sozinhos: instale o arquivo mais novo
+sobre o antigo.
+
+## Conectar
+
+Ao iniciar, o aplicativo procura o comando `mj` neste computador, inicia o daemon se
+ele não estiver em execução e faz login. Não há nada a configurar. Enquanto espera, a
+janela diz em qual etapa está e quanto tempo ela levou, e mostra o que o `mj`
+informa, como um daemon que ainda está iniciando ou um upgrade pelo qual ele está
+esperando. A primeira inicialização, e a primeira depois de uma atualização, podem
+levar um minuto enquanto o daemon atualiza os dados dele.
+
+Se não houver `mj`, o aplicativo oferece instalá-lo. Se o `mj` encontrado for mais
+antigo que o aplicativo, ele oferece atualizá-lo.
+
+Neste computador, o aplicativo faz login pelo endereço local do próprio daemon com a
+credencial que `mj daemon endpoint` imprime, não com o código de seis dígitos,
+portanto ele não precisa da [interface web](/pt-br/web-viewer/): ele se conecta mesmo
+quando a interface web ainda está iniciando, está desativada ou não consegue escutar
+porque a porta dela está ocupada.
+
+Ele procura o `mj` no seu `PATH` e nos diretórios que os instaladores usam
+(`~/.local/bin`, `~/.cargo/bin`, Homebrew e
+`%LOCALAPPDATA%\Programs\Mjolnir\bin`). Defina `MJ_BIN` como o caminho completo do
+`mj` para usar outro; o `mj app` o define para você. Inicie o aplicativo com
+`--instance <name>`, ou execute `mj --instance <name> app`, para usar uma
+[instância](/pt-br/cli-reference/) isolada.
+
+Se o daemon reiniciar, por exemplo para um upgrade, a barra de status mostra
+**reconectando** e o aplicativo o encontra novamente sozinho.
+
+### Mjolnir em outro computador
+
+**Trocar…** em **Onde as sessões são executadas**, na barra lateral, o nome da
+conexão na barra de status e **Trocar para o Mjolnir em outro computador…**, na
+janela vazia e na paleta de comandos, abrem **Mjolnir em outros computadores**.
+Adicione o endereço do visualizador web desse Mjolnir, como o endereço do Tailscale
+dele descrito em [Daemon via SSH](/pt-br/daemon-ssh/), e conecte-se. O aplicativo
+então pede o código do visualizador dele, que `mj daemon status` imprime nesse
+computador.
+
+Uma janela mostra um Mjolnir por vez. Um único Mjolnir já gerencia as sessões em
+todos os [destinos](/pt-br/targets/) que conhece, portanto as sessões locais, em
+contêiner, via SSH e no EC2 aparecem juntas. Para executar as sessões deste Mjolnir
+em outro computador, adicione esse computador; veja abaixo.
+
+### Onde as sessões são executadas
+
+A parte inferior da barra lateral, **Onde as sessões são executadas**, lista cada
+ambiente de execução pela máquina em que ele é executado, começando por este
+computador, cada um com um ponto que indica se ele pode receber uma sessão agora; um
+ambiente de execução que não pode diz o motivo quando você aponta para ele.
+**Adicionar máquina** pede o endereço SSH de outro computador e depois o que ele
+consegue executar; **Detectar ambientes de execução** pergunta a este computador e a
+cada máquina o que eles executam agora e adiciona o que for novo. A janela vazia
+também oferece **Adicionar máquina…**, e a paleta de comandos tem os dois.
+
+## A janela
+
+**Caixa de entrada.** A barra lateral lista todas as sessões, na ordem **Precisa de
+você**, **Não lidas**, **Trabalhando**, **Silenciosas** e **Suspensas**. Em vez
+disso, ela pode agrupar por projeto ou por destino. Os subagentes e os revisores
+ficam sob a sessão pai e permanecem recolhidos até que um deles precise de você. A
+caixa de filtro pesquisa títulos, projetos e a última linha.
+
+**Conversa.** A transcrição, as chamadas de ferramenta, as perguntas e a caixa de
+mensagem são as mesmas da interface web, incluindo anexos, modo de plano, modelo e
+esforço, prompts na fila e direcionamento. Comece uma linha com `!` para executar um
+comando de shell no espaço de trabalho da sessão.
+
+**Ditado.** O botão de microfone na caixa de mensagem grava o que você diz;
+pressione-o novamente e o texto é inserido onde está o cursor. `Ctrl`/`⌘`
+`Shift` `M` faz o mesmo pelo teclado, e o **×** ao lado do temporizador descarta a
+gravação. O daemon transcreve com o login do ChatGPT ou a chave de API da OpenAI de
+um perfil do Codex, quando tem um, e, caso contrário, com um mecanismo de fala na
+própria máquina dele, que o primeiro ditado baixa (cerca de 250 MB); a caixa de
+mensagem informa isso enquanto espera. Consulte
+[O que faz a transcrição](/pt-br/terminal-surface/#what-transcribes) e
+[Segurança](/pt-br/security/) para saber para onde vai o áudio.
+
+**Painel lateral.** Quatro abas descrevem a sessão que você está vendo:
+
+- **Alterações**: o diff da árvore de trabalho, um bloco recolhível por arquivo, com
+  números de linha. Ele é recarregado quando um turno termina.
+- **Revisão**: o estado e o veredito da [revisão de código](/pt-br/turn-review/) da
+  sessão, os revisores dela e um botão para iniciar uma.
+- **Agentes**: a sessão pai com os subagentes e os revisores dela.
+- **Informações**: onde a sessão é executada, a branch, a base e o ponto de controle
+  dela.
+
+<figure class="shot">
+  <a class="shot__zoom" href={agentsShot.src} aria-label="Abrir a captura de tela em tamanho real dos subagentes">
+    <Image src={agentsShot} alt="Uma sessão cujos dois subagentes aparecem aninhados sob ela na barra lateral e listados na aba Agentes do painel lateral" />
+  </a>
+</figure>
+
+**Terminal.** `Ctrl` `` ` ``, ou o botão de terminal na barra de título, abre um
+shell abaixo da conversa. Ele começa no diretório de trabalho da sessão, no próprio
+destino da sessão: dentro do contêiner, para uma sessão em contêiner, ou no host
+remoto, para uma sessão SSH ou EC2. Em um destino Windows, ele é o PowerShell. Cada
+sessão tem um único shell, portanto trocar de sessão troca de terminal. O botão de
+lixeira o encerra.
+
+Enquanto o terminal está com o teclado, as teclas são do shell: `Ctrl` `D`,
+`Ctrl` `B` e as demais chegam a ele em vez de acionar os atalhos da janela. Copiar e
+colar são `Ctrl` `Shift` `C` e `Ctrl` `Shift` `V` (`⌘` `C` e `⌘` `V` no
+macOS).
+
+O shell pertence à sessão, não a esta janela. Oculte a gaveta, feche o aplicativo ou
+reinicie o daemon, e ele continua em execução quando você voltar, com a saída recente
+na tela. Uma segunda janela na mesma sessão mostra o mesmo shell. O Mjolnir não faz upgrade do worker de uma sessão por conta própria enquanto o shell
+dela está aberto, portanto um upgrade também não o encerra.
+
+O shell termina quando você o encerra e quando a sessão para: uma suspensão, uma
+movimentação para outro destino ou outra conta, uma destruição ou uma reinicialização
+do worker que você solicitar. Enquanto um comando está em execução no terminal, uma
+suspensão ou uma movimentação informa isso e espera, como acontece com um comando
+`!`; um shell parado no prompt não as impede. Um job iniciado com `nohup` sobrevive
+ao shell, como sobreviveria a uma janela de terminal fechada, até a sessão parar.
+
+**Visualização dividida.** Clique com Alt em uma sessão, ou use o botão de divisão na
+linha dela, para abri-la ao lado da atual. As duas continuam ativas.
+
+<figure class="shot">
+  <a class="shot__zoom" href={splitShot.src} aria-label="Abrir a captura de tela em tamanho real da visualização dividida">
+    <Image src={splitShot} alt="Duas conversas lado a lado, com o painel de alterações mostrando o diff da sessão em foco" />
+  </a>
+</figure>
+
+**Ações da sessão.** Cada sessão tem um menu **…**: na linha dela na barra lateral,
+quando o ponteiro está sobre ela, e na conversa dela. Clicar com o botão direito em
+uma linha abre o mesmo menu. Ele inicia uma revisão, dispensa a notificação da sessão
+ou ignora as notificações dela, faz push dos commits da sessão para uma branch, move
+a sessão para outro destino e a renomeia, reinicia, suspende ou destrói. O menu de
+uma linha age sobre a sessão dessa linha sem abri-la, para que você possa percorrer a
+caixa de entrada pela barra lateral; ele também abre a sessão ao lado da atual,
+mostra as alterações dela e a retoma quando está suspensa. Cada ação só aparece
+quando o daemon diz que a sessão pode executá-la.
+
+**Todo o resto.** Nova sessão, Retomar, Notificações, Destinos, Cota, Uso e
+Configurações são as telas da interface web, abertas pela barra de título ou pela
+paleta de comandos.
+
+## Abrir no celular
+
+**Celular**, na barra de título, e **Abrir no celular**, na barra de status, mostram
+como acessar as mesmas sessões a partir de um celular pela
+[interface web](/pt-br/web-viewer/). Quando o daemon serve a interface web por HTTPS,
+a janela mostra um QR code: escaneá-lo com a câmera do celular abre a interface web
+já com login feito. O endereço e o código de seis dígitos aparecem ao lado dele para
+qualquer outro dispositivo.
+
+Quando a interface web só pode ser acessada a partir deste computador, a janela diz
+por quê e leva a [Acessar pelo Tailscale](/pt-br/web-viewer/#reach-it-through-tailscale),
+que é a forma mais rápida de mudar isso.
+
+O QR code é uma credencial: qualquer pessoa que o escanear pode operar as suas
+sessões. Consulte
+[Autenticação do visualizador web](/pt-br/security/#autenticação-e-transporte-do-visualizador-web).
+
+## Teclado
+
+| Teclas | Ação |
+| --- | --- |
+| `Ctrl`/`⌘` `K` | Paleta de comandos: ir para uma sessão ou executar um comando |
+| `J` / `K` | Sessão seguinte e anterior na barra lateral |
+| `N` | Nova sessão |
+| `.` | Menu de ações da sessão que você está vendo |
+| `Shift` `F10` ou a tecla de menu | Menu de ações da linha da barra lateral que está com o foco do teclado (Windows e Linux) |
+| `Ctrl`/`⌘` `B` | Mostrar ou ocultar a barra lateral |
+| `Ctrl`/`⌘` `D` | Mostrar ou ocultar o painel lateral |
+| `Ctrl`/`⌘` `\` | Ativar ou desativar a visualização dividida |
+| `Ctrl` `` ` `` | Mostrar ou ocultar o terminal |
+| `Ctrl`/`⌘` `Shift` `M` | Iniciar ou parar o ditado |
+| `Ctrl`/`⌘` `,` | Configurações |
+| `Ctrl`/`⌘` `/` | Esta lista, no aplicativo |
+| `Ctrl`/`⌘` `L` | Ficar ausente |
+| `Esc` | Fechar uma tela e voltar para a conversa |
+
+As teclas de uma só letra valem quando o cursor não está em um campo de texto. O
+botão **?** à direita da barra de título mostra a mesma lista.
+
+## Ficar ausente
+
+**Ficar ausente**, na barra de título (ou `Ctrl`/`⌘` `L`, ou a paleta de comandos),
+avisa aos seus agentes que você está ausente: um agente que faz uma pergunta ou
+precisa de permissão é instruído a fazer primeiro outro trabalho útil e, se perguntar
+de novo, a solicitação aguarda por você. Enquanto você está ausente, uma tela cobre a
+janela e lista as sessões que aguardam por você, seja qual for a forma como o modo
+ausente foi ativado: por esta janela, por outro cliente, por `mj daemon afk on` ou
+pela [ausência automática](/pt-br/notifications/#ficar-ausente). Pressione `Enter` ou
+`Esc`, ou clique em **Voltei**, para retornar. Qualquer tecla ou clique na janela
+conta como atividade para a ausência automática.
+
+## Notificações
+
+Quando uma sessão passa a precisar de você enquanto a janela está em segundo plano, o
+aplicativo mostra uma notificação do sistema; clicar nela abre essa sessão. No macOS
+e nos desktops Linux compatíveis, o selo do dock conta as sessões que precisam de
+você. As sessões configuradas com **Ignorar notificações** ficam de fora dos dois.
+
+## O que ele ainda não faz
+
+- O terminal precisa que o worker da sessão seja de um build que o tenha. Uma sessão
+  iniciada antes disso mantém o worker mais antigo até a próxima vez em que ficar
+  ociosa; a gaveta informa isso, e o terminal funciona depois que o worker é
+  substituído.
+- Botões de commit e de pull request não estão integrados. Peça ao agente ou faça
+  push de uma branch pelo menu **…**.
+- Um daemon por janela: as sessões de vários daemons não são reunidas em uma única
+  caixa de entrada.
+- Os builds para macOS não são assinados pela Apple até que a assinatura seja
+  configurada para o projeto. Até lá, o macOS recusa a primeira abertura; permita-a em
+  **Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo Assim**.
+
+## Privacidade e segurança
+
+O aplicativo se comunica apenas com o daemon ao qual você o conecta e com o GitHub,
+para verificar as próprias atualizações. Ele usa o microfone apenas enquanto você
+dita e envia a gravação apenas para esse daemon. Ele mantém a sessão de visualizador no processo principal do aplicativo; a
+página que renderiza a interface nunca vê um endereço ou uma credencial do daemon. A
+sessão de um daemon remoto é armazenada criptografada com o repositório de chaves do
+sistema operacional. Consulte os [limites de segurança](/pt-br/security/) para saber
+o que um visualizador com login pode fazer.
