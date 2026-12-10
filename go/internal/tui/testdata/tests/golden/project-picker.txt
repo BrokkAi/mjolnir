@@ -1522,8 +1522,8 @@ action: None
 │                           │ › /work/newer                                                                    │                           │
 │                           │   /work/older                                                                    │                           │
 │                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
+│                           │ Runs on localhost, the only runtime available. Choose Add machine… to run        │                           │
+│                           │ sessions on another computer.                                                    │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │  ─────────────────────────╯
@@ -1531,7 +1531,7 @@ action: None
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │  ─────────────────────────╯
-│                           │   Cancel     Back     Next                                                       │  ────────────────── ▁   ▄ ╮
+│                           │   Cancel     Back     Add machine…     Next                                      │  ────────────────── ▁   ▄ ╮
 │                           ╰──────────────────────────────────────────────────────────────────────────────────╯               Add machine │
 │                                                                                                                 ─────────────────────────╯
 │                                                                                                                 ────────────────── ▁   ▄ ╮
@@ -1563,8 +1563,8 @@ action: None
 │                           │ › /work/newer                                                                    │                           │
 │                           │   /work/older                                                                    │                           │
 │                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
+│                           │ Runs on localhost, the only runtime available. Choose Add machine… to run        │                           │
+│                           │ sessions on another computer.                                                    │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │  ─────────────────────────╯
@@ -1572,7 +1572,7 @@ action: None
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │  ─────────────────────────╯
-│                           │   Cancel     Back     Next                                                       │  ────────────────── ▁   ▄ ╮
+│                           │   Cancel     Back     Add machine…     Next                                      │  ────────────────── ▁   ▄ ╮
 │                           ╰──────────────────────────────────────────────────────────────────────────────────╯               Add machine │
 │                                                                                                                 ─────────────────────────╯
 │                                                                                                                 ────────────────── ▁   ▄ ╮
@@ -1602,8 +1602,8 @@ action: None
 │                           │   /work/newer                                                                    │                           │
 │                           │ › /work/older                                                                    │                           │
 │                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
+│                           │ Runs on localhost, the only runtime available. Choose Add machine… to run        │                           │
+│                           │ sessions on another computer.                                                    │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
@@ -1613,7 +1613,7 @@ action: None
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │  ─────────────────────────╯
-│                           │   Cancel     Back     Next                                                       │  ────────────────── ▁   ▄ ╮
+│                           │   Cancel     Back     Add machine…     Next                                      │  ────────────────── ▁   ▄ ╮
 │                           ╰──────────────────────────────────────────────────────────────────────────────────╯               Add machine │
 │                                                                                                                 ─────────────────────────╯
 │                                                                                                                 ────────────────── ▁   ▄ ╮

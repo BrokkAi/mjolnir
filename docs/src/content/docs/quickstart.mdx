@@ -139,7 +139,9 @@ on the dashboard. The full new-session wizard walks through:
 
 When only one target is available and it has no size to set, such as
 `localhost` on a host without Podman or Docker, the wizard chooses it and skips
-step 2. The review still shows the target.
+step 2. The step it lands on says where the session runs, that installing
+Podman or Docker adds a container runtime, and has **Add machine…** for
+running on another computer. The review still shows the target.
 
 <figure class="shot">
   <a class="shot__zoom" href={shotNewSession.src} aria-label="Open the full-size screenshot: new-session profile selection">
