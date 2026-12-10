@@ -2453,14 +2453,14 @@ func TestDaemonPresenceKeepsWaitingWhenAPollReconnectsBeforeWithdrawal(t *testin
 	}
 }
 
-// A claimed mutating request survives a worker restart, is never
-// withdrawn, and its outcome-unknown answer transfers the caller receipt
-// so the reply retires once the daemon acknowledges it.
+// A claimed request survives a worker restart, is never withdrawn, and its
+// outcome-unknown answer transfers the caller receipt so the reply retires
+// once the daemon acknowledges it.
 func TestDaemonPresenceNeverWithdrawsAClaimedRequestAndRetiresItsReceipt(t *testing.T) {
 	directory := t.TempDir()
 	endpoint, err := SubagentEndpointOpen(directory)
 	subagentsMust(t, err)
-	_, err = endpoint.enqueue(subagentsSpawnRequest("claimed"))
+	_, err = endpoint.enqueue(subagentsTestRequest("claimed"))
 	subagentsMust(t, err)
 	claims, err := endpoint.claimRequests([]string{"claimed"})
 	subagentsMust(t, err)
@@ -2482,7 +2482,7 @@ func TestDaemonPresenceNeverWithdrawsAClaimedRequestAndRetiresItsReceipt(t *test
 	endpoint.presence = presence
 	clock.advance(45 * time.Second)
 
-	served, client := subagentsStartCall(t, endpoint, subagentsSpawnRequest("claimed"))
+	served, client := subagentsStartCall(t, endpoint, subagentsTestRequest("claimed"))
 	reply := subagentsReadReply(t, client, clock)
 	subagentsJoin(t, served)
 	if reply["accepted"] != true || reply["acknowledgment_required"] != false {
@@ -2510,7 +2510,7 @@ func TestDaemonPresenceNeverWithdrawsAClaimedRequestAndRetiresItsReceipt(t *test
 	if len(notice.BlockedTools) != 0 {
 		t.Fatalf("blocked tools = %q", notice.BlockedTools)
 	}
-	if !slices.Equal(notice.UnknownOutcomeTools, []string{"spawn_worker"}) {
+	if !slices.Equal(notice.UnknownOutcomeTools, []string{"list_agents"}) {
 		t.Fatalf("unknown-outcome tools = %q", notice.UnknownOutcomeTools)
 	}
 	if !notice.NeedsSubagentQueue {
@@ -2551,211 +2551,12 @@ func TestDaemonPresenceNeverWithdrawsAClaimedRequestAndRetiresItsReceipt(t *test
 	if !ok {
 		t.Fatal("the return wake is plain text")
 	}
-	if !strings.Contains(plain.Text, "spawn_worker") || !strings.Contains(plain.Text, "outcome is unknown") {
+	if !strings.Contains(plain.Text, "list_agents") || !strings.Contains(plain.Text, "outcome is unknown") {
 		t.Fatal(plain.Text)
 	}
 	daemonQueueResumed(presence, reconnected.ConnectionID(), true, relay, wake)
 	if subagentsWoken(wake) {
 		t.Fatal("a second drain pokes nothing")
-	}
-}
-
-// A claimed list_agents call gets the retryable daemon-unavailable answer
-// once the grace expires: withdrawing it cannot lose a side effect. No
-// queue entry remains for it (the claiming daemon may exit without
-// completing) and a late completion is dropped; the return wake says it
-// can be retried, and the next call is not blocked.
-func TestDaemonPresenceWithdrawsAClaimedListAgents(t *testing.T) {
-	directory := t.TempDir()
-	endpoint, err := SubagentEndpointOpen(directory)
-	subagentsMust(t, err)
-	_, err = endpoint.enqueue(subagentsTestRequest("claimed-list"))
-	subagentsMust(t, err)
-	claims, err := endpoint.claimRequests([]string{"claimed-list"})
-	subagentsMust(t, err)
-	if !slices.Equal(claims.claimed, []string{"claimed-list"}) {
-		t.Fatalf("%+v", claims)
-	}
-	endpoint, err = SubagentEndpointOpen(directory)
-	subagentsMust(t, err)
-	relay := subagentsTestRelay(t, directory)
-	endpoint.relay = relay
-	clock := newPausedClock()
-	presence := openDaemonPresenceOn(directory, 45*time.Second, clock)
-	endpoint.presence = presence
-	clock.advance(45 * time.Second)
-
-	served, client := subagentsStartCall(t, endpoint, subagentsTestRequest("claimed-list"))
-	reply := subagentsReadReply(t, client, clock)
-	subagentsJoin(t, served)
-	if reply["accepted"] != false || reply["acknowledgment_required"] != false {
-		t.Fatalf("%v", reply)
-	}
-	payload := subagentsRefusalPayload(t, reply)
-	if payload["status"] != "daemon_unavailable" || payload["accepted"] != false ||
-		payload["tool"] != "list_agents" || payload["claimed"] != nil {
-		t.Fatalf("%v", payload)
-	}
-	queued, _ := endpoint.snapshot()
-	if slices.ContainsFunc(queued, func(request core.SubagentToolRequest) bool { return request.RequestID == "claimed-list" }) {
-		t.Fatal("a claimed list_agents is withdrawn like an unclaimed request")
-	}
-	endpoint.state.mu.Lock()
-	_, claimed := endpoint.state.state.claimedRequests["claimed-list"]
-	_, answered := endpoint.state.state.answeredWithoutAck["claimed-list"]
-	_, completed := endpoint.state.state.completions["claimed-list"]
-	endpoint.state.mu.Unlock()
-	if claimed || answered || completed {
-		t.Fatalf("claimed %v, answered %v, completed %v", claimed, answered, completed)
-	}
-	// The withdrawal is durable: a restarted worker holds no entry for
-	// the request either, so nothing accumulates across restarts.
-	reopened, err := SubagentEndpointOpen(directory)
-	subagentsMust(t, err)
-	reopened.state.mu.Lock()
-	_, requested := reopened.state.state.requests["claimed-list"]
-	_, claimed = reopened.state.state.claimedRequests["claimed-list"]
-	_, answered = reopened.state.state.answeredWithoutAck["claimed-list"]
-	_, completed = reopened.state.state.completions["claimed-list"]
-	reopened.state.mu.Unlock()
-	if requested || claimed || answered || completed {
-		t.Fatalf("persisted requested %v, claimed %v, answered %v, completed %v", requested, claimed, answered, completed)
-	}
-	// Like any withdrawn call, it arms the return notice its answer
-	// promises.
-	if notice := readDaemonReturnNotice(t, filepath.Join(directory, DaemonReturnNoticeFile)); !slices.Equal(notice.BlockedTools, []string{"list_agents"}) {
-		t.Fatalf("blocked tools = %q", notice.BlockedTools)
-	}
-
-	// A daemon that collected the request before stopping may still post
-	// its result late: the queue no longer knows the ID and no waiter
-	// remains, so the completion is dropped instead of stored — no reply
-	// body, no receipt, no admission slot.
-	delivered, err := endpoint.Complete(subagentsTestDone("claimed-list"))
-	subagentsMust(t, err)
-	if delivered {
-		t.Fatal("the late result has no waiter to leak into")
-	}
-	subagentsMust(t, endpoint.acknowledgeReplies([]string{"claimed-list"}, false))
-	if _, err := os.Stat(endpoint.resultPath("claimed-list")); err == nil {
-		t.Fatal("a dropped completion writes no reply body")
-	}
-	endpoint.state.mu.Lock()
-	_, acknowledged := endpoint.state.state.callerAcknowledged["claimed-list"]
-	_, stillAnswered := endpoint.state.state.answeredWithoutAck["claimed-list"]
-	_, stillClaimed := endpoint.state.state.claimedRequests["claimed-list"]
-	_, stillCompleted := endpoint.state.state.completions["claimed-list"]
-	endpoint.state.mu.Unlock()
-	if acknowledged || stillAnswered || stillClaimed || stillCompleted {
-		t.Fatalf("acknowledged %v, answered %v, claimed %v, completed %v", acknowledged, stillAnswered, stillClaimed, stillCompleted)
-	}
-
-	wake := newDispatchWakeChannel()
-	reconnected := presence.connect()
-	daemonQueueResumed(presence, reconnected.ConnectionID(), true, relay, wake)
-	if !subagentsWoken(wake) {
-		t.Fatal("the return wake tells the caller it can retry")
-	}
-	if returned := subagentsReturnedEvents(relay); len(returned) != 1 {
-		t.Fatalf("returned wakes = %d", len(returned))
-	}
-
-	// The next call is admitted and completes normally.
-	served, client = subagentsStartCall(t, endpoint, subagentsTestRequest("next-list"))
-	subagentsWaitQueued(endpoint, "next-list")
-	_, err = endpoint.Complete(subagentsTestDone("next-list"))
-	subagentsMust(t, err)
-	reply = subagentsReadReply(t, client, clock)
-	subagentsJoin(t, served)
-	if subagentsGet(reply, "result", "request_id") != "next-list" {
-		t.Fatalf("%v", reply)
-	}
-	if returned := subagentsReturnedEvents(relay); len(returned) != 1 {
-		t.Fatalf("returned wakes = %d", len(returned))
-	}
-}
-
-// A claimed content fetch stays outcome-unknown: it writes to the
-// caller's target, so withdrawing it would let a retry race the original
-// transfer and publish different bytes to the same path.
-func TestDaemonPresenceNeverWithdrawsAClaimedContentFetch(t *testing.T) {
-	directory := t.TempDir()
-	endpoint, err := SubagentEndpointOpen(directory)
-	subagentsMust(t, err)
-	request := core.SubagentToolRequest{RequestID: "claimed-fetch", CreatedAtMs: 1, Action: core.SubagentToolActionFetch{SessionID: "child", Path: "notes.md"}}
-	_, err = endpoint.enqueue(request)
-	subagentsMust(t, err)
-	claims, err := endpoint.claimRequests([]string{"claimed-fetch"})
-	subagentsMust(t, err)
-	if !slices.Equal(claims.claimed, []string{"claimed-fetch"}) {
-		t.Fatalf("%+v", claims)
-	}
-	clock := newPausedClock()
-	presence := openDaemonPresenceOn(directory, 45*time.Second, clock)
-	endpoint.presence = presence
-	clock.advance(45 * time.Second)
-
-	served, client := subagentsStartCall(t, endpoint, request)
-	reply := subagentsReadReply(t, client, clock)
-	subagentsJoin(t, served)
-	if reply["accepted"] != true || reply["acknowledgment_required"] != false {
-		t.Fatalf("%v", reply)
-	}
-	payload := subagentsRefusalPayload(t, reply)
-	if payload["status"] != "daemon_unavailable_outcome_unknown" || payload["accepted"] != true ||
-		payload["claimed"] != true || payload["tool"] != "fetch" {
-		t.Fatalf("%v", payload)
-	}
-	endpoint.state.mu.Lock()
-	state := &endpoint.state.state
-	_, requested := state.requests["claimed-fetch"]
-	_, claimed := state.claimedRequests["claimed-fetch"]
-	_, answered := state.answeredWithoutAck["claimed-fetch"]
-	endpoint.state.mu.Unlock()
-	if !requested || !claimed || !answered {
-		t.Fatalf("requested %v, claimed %v, answered %v", requested, claimed, answered)
-	}
-	notice := readDaemonReturnNotice(t, filepath.Join(directory, DaemonReturnNoticeFile))
-	if !slices.Equal(notice.UnknownOutcomeTools, []string{"fetch"}) {
-		t.Fatalf("unknown-outcome tools = %q", notice.UnknownOutcomeTools)
-	}
-}
-
-// A claimed listing-mode fetch is withdrawn like list_agents: it only
-// reads a directory listing.
-func TestDaemonPresenceWithdrawsAClaimedListingFetch(t *testing.T) {
-	directory := t.TempDir()
-	endpoint, err := SubagentEndpointOpen(directory)
-	subagentsMust(t, err)
-	request := core.SubagentToolRequest{RequestID: "claimed-listing-fetch", CreatedAtMs: 1, Action: core.SubagentToolActionFetch{SessionID: "child", Path: ".", Ls: true}}
-	_, err = endpoint.enqueue(request)
-	subagentsMust(t, err)
-	claims, err := endpoint.claimRequests([]string{"claimed-listing-fetch"})
-	subagentsMust(t, err)
-	if !slices.Equal(claims.claimed, []string{"claimed-listing-fetch"}) {
-		t.Fatalf("%+v", claims)
-	}
-	clock := newPausedClock()
-	presence := openDaemonPresenceOn(directory, 45*time.Second, clock)
-	endpoint.presence = presence
-	clock.advance(45 * time.Second)
-
-	reply, err := endpoint.answerUnavailable("claimed-listing-fetch", "fetch", presence)
-	subagentsMust(t, err)
-	if _, ok := reply.(unavailableReplyWithdrawn); !ok {
-		t.Fatalf("%#v", reply)
-	}
-	endpoint.state.mu.Lock()
-	state := &endpoint.state.state
-	_, requested := state.requests["claimed-listing-fetch"]
-	_, claimed := state.claimedRequests["claimed-listing-fetch"]
-	_, answered := state.answeredWithoutAck["claimed-listing-fetch"]
-	endpoint.state.mu.Unlock()
-	if requested || claimed || answered {
-		t.Fatalf("requested %v, claimed %v, answered %v", requested, claimed, answered)
-	}
-	if notice := readDaemonReturnNotice(t, filepath.Join(directory, DaemonReturnNoticeFile)); !slices.Equal(notice.BlockedTools, []string{"fetch"}) {
-		t.Fatalf("blocked tools = %q", notice.BlockedTools)
 	}
 }
 
