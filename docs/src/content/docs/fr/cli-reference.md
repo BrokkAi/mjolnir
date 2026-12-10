@@ -205,7 +205,7 @@ mj move-sources --session <id> [--cleanup <operation-id> --yes]
 Le déplacement conserve la session logique, l'espace de travail, la
 transcription et l'état récupérable des dépôts tout en reconstruisant son
 environnement d'exécution. Au moins l'un des éléments `--target`, `--profile`
-ou la taille du conteneur est requis ; un sélecteur omis conserve sa valeur
+ou la taille du conteneur est obligatoire ; un sélecteur omis conserve sa valeur
 actuelle. La destination doit satisfaire les mêmes vérifications de
 compatibilité que la reprise.
 Un déplacement d'un harness à un autre crée une note de passation de taille
@@ -230,7 +230,7 @@ intégrante de la sélection fixe de l'espace de travail, et `--clear-resources`
 abandonne le dimensionnement hérité au lieu de le conserver.
 
 La taille d'un conteneur de destination provient, dans l'ordre : de
-`--cpus N --memory-gib G` (les deux sont requis ensemble), de la taille de la
+`--cpus N --memory-gib G` (les deux sont obligatoires ensemble), de la taille de la
 source, ou de la taille mémorisée pour l'hôte de destination, et à défaut des
 mêmes 4 CPU et 8 GiB que ceux dont part `mj new`. Une source sans taille — une
 session bare déplacée dans un conteneur — obtient donc un conteneur

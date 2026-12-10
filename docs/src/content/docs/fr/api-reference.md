@@ -1754,11 +1754,11 @@ Tous les chemins ci-dessous sont relatifs à `/api/v1`. Ces routes acceptent l'a
 | `POST /workspaces/{id}/touch` | Marque l'espace de travail comme récemment utilisé ; renvoie 204. |
 | `POST /workspaces/{id}/close` | Suspend les sessions membres et ferme l'espace de travail, en renvoyant 204 une fois la fermeture terminée (ou une erreur si la suspension d'une session membre échoue). |
 | `DELETE /workspaces/{id}/close` | Annule une fermeture en cours ; renvoie 204. |
-| `GET /workspaces/drafts` | Authentification du terminal requise. Renvoie les groupes de brouillons des espaces de travail. |
-| `POST /workspaces/{id}/drafts/discard` | Authentification du terminal requise. Le JSON `{"draft_id":null}` abandonne tous les brouillons détachés de l'espace de travail ; fournissez un ID pour n'en abandonner qu'un. Renvoie `{"count":N}`. |
-| `GET /drafts/{id}` | Authentification du terminal requise. Renvoie `session_id`, `text` et une `revision` nullable. |
-| `PUT /sessions/{id}/terminal-draft` | Authentification du terminal requise. Champs JSON `client_id`, `owner_pid`, `revision` et `draft` ; renvoie 204. |
-| `POST /sessions/{id}/read-receipt` | Authentification du terminal requise. Champs JSON `client_id`, `workspace_id` et `through` ; renvoie `{"ordinal":N}`. Consultez [notifications](/fr/notifications/). |
+| `GET /workspaces/drafts` | Authentification du terminal obligatoire. Renvoie les groupes de brouillons des espaces de travail. |
+| `POST /workspaces/{id}/drafts/discard` | Authentification du terminal obligatoire. Le JSON `{"draft_id":null}` abandonne tous les brouillons détachés de l'espace de travail ; fournissez un ID pour n'en abandonner qu'un. Renvoie `{"count":N}`. |
+| `GET /drafts/{id}` | Authentification du terminal obligatoire. Renvoie `session_id`, `text` et une `revision` nullable. |
+| `PUT /sessions/{id}/terminal-draft` | Authentification du terminal obligatoire. Champs JSON `client_id`, `owner_pid`, `revision` et `draft` ; renvoie 204. |
+| `POST /sessions/{id}/read-receipt` | Authentification du terminal obligatoire. Champs JSON `client_id`, `workspace_id` et `through` ; renvoie `{"ordinal":N}`. Consultez [notifications](/fr/notifications/). |
 | `GET /profiles/login-errors` | Renvoie les erreurs de connexion des profils. |
 | `GET /profiles/{id}/subagent-options` | Requête `model` facultative ; renvoie les options de modèle et d'effort des sous-agents pour un profil. |
 | `GET /wiki/search` | `q` et `limit` facultatifs ; renvoie une page de recherche dans l'index de l'historique. |
