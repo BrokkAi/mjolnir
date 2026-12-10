@@ -2005,3 +2005,14 @@ func TestRelayDBLoadsMailboxPendingWithoutReleasedFinishedKeys(t *testing.T) {
 		t.Fatalf("unexpected released keys: %v", loaded.ReleasedFinishedKeys)
 	}
 }
+
+// withoutRelayCommitVerify checks the final commit once after a bulk fill.
+func withoutRelayCommitVerify(db *relayDB, fn func()) {
+	previous := db.skipVerify
+	db.skipVerify = true
+	defer func() { db.skipVerify = previous }()
+	fn()
+	if relayDBVerifyCommits && !previous {
+		db.verifyCommittedSnapshot(db.committedSnapshot())
+	}
+}

@@ -358,9 +358,17 @@ const eligibilityNote = "Mjolnir does not substitute another model, effort, or l
 // SubagentOptions are choices before a parent session exists, using the
 // same eligibility as spawn.
 type SubagentOptions struct {
-	Models      []SessionConfigChoice `json:"models"`
-	Efforts     []SessionConfigChoice `json:"efforts"`
-	Unavailable []string              `json:"unavailable"`
+	Models  []SessionConfigChoice `json:"models"`
+	Efforts []SessionConfigChoice `json:"efforts"`
+	// Unavailable is one English sentence for each profile that could not
+	// contribute. Pending and Failed say which kind each is, so no reader
+	// looks for words in the sentences: Pending names the profiles whose
+	// discovery has not finished, Failed holds the sentences of those whose
+	// discovery failed. Both are absent from the wire when empty, so readers
+	// that predate them still decode the value.
+	Unavailable []string `json:"unavailable"`
+	Pending     []string `json:"pending,omitempty"`
+	Failed      []string `json:"failed,omitempty"`
 }
 
 func (o *SubagentOptions) UnmarshalJSON(data []byte) error {
@@ -1876,7 +1884,7 @@ const SubagentHandbackReminderText = "[handback reminder] Your turn ended withou
 // instructions and the handback tool description, so the three cannot
 // drift apart.
 var HandbackReportRules = fmt.Sprintf(
-	"Your parent reads your report, at most %d characters for workers or %d for oracles and reviewers: outcome, changed files, evidence paths, mechanical fixes, what needs a decision, and failures. For each failing test give its name, a one-line reason and the path of its log. Put longer logs, tables and findings in your report directory; list their paths instead of copying them into the report. Keep text evidence here, not build outputs, binaries or downloads. Handback is refused above the directory's byte limit. Fix compile, lint and format errors and tests your changes break; list each fix in one report line. Complete the assigned outcome within the parent's agreed design and constraints. Resolve routine implementation details and perform necessary supporting work, including edits and tests in files or artifacts not named explicitly. Named files are starting pointers unless explicitly declared an ownership boundary. Respect read-only assignments, explicit exclusions, and other agents' ownership; do not overwrite concurrent changes. Ask the parent before changing agreed behavior or design, introducing an unapproved public or persisted contract change, crossing an ownership boundary, or taking an action outside delegated authority. Changes already required by the assignment, including contract or epoch changes, need no duplicate approval. Report unrelated baseline failures and continue independent assigned work. When blocked on a parent decision, hand back the question and decisive evidence. The parent owns consequential design decisions and final acceptance. A question you ask is sent to your parent and closed right away; its answer arrives as a message.",
+	"Your parent reads your report, at most %d characters for workers or %d for oracles and reviewers: outcome, changed files, evidence paths, mechanical fixes, what needs a decision, and failures. For each failing test give its name, a one-line reason and the path of its log. Put longer logs, tables and findings in your report directory; list their paths instead. Keep text evidence here, not build outputs, binaries or downloads. Handback is refused above the directory's byte limit. Fix compile, lint and format errors and tests your changes break; list each fix in one report line. Complete the assigned outcome within the parent's agreed design and constraints. Resolve routine implementation details and perform necessary supporting work, including edits and tests in files not named. Named files are starting pointers unless explicitly declared an ownership boundary. Respect read-only assignments, explicit exclusions, and other agents' ownership; do not overwrite concurrent changes. Ask the parent before changing agreed behavior or design, introducing an unapproved public or persisted contract change, crossing an ownership boundary, or taking an action outside delegated authority. Changes already required by the assignment, including contract or epoch changes, need no duplicate approval. Report unrelated baseline failures and continue independent assigned work. Send your parent no progress updates; each costs it a turn. When blocked on a parent decision, hand back the question and decisive evidence. The parent owns consequential design decisions and final acceptance. A question you ask is sent to your parent and closed right away; its answer arrives as a message.",
 	SubagentKindWorker.MaxHandbackChars(),
 	SubagentKindOracle.MaxHandbackChars(),
 )

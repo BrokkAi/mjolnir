@@ -4281,8 +4281,22 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 			switch envelope.Request.(type) {
 			case core.RelayRequestPrepareSync, core.RelayRequestReadSyncRange, core.RelayRequestReleaseSync:
 				operation := core.RelayRequestMethodName(envelope.Request)
-				response := liveSyncResponse(relay, envelope, &liveSync)
+				response, interrupted := liveSyncResponse(ctx, relay, envelope, &liveSync, frames)
 				releaseMutation()
+				// Aborted: Rust drops the preparation at its await.
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if interrupted != nil {
+					ended, err := interrupted.disconnected()
+					if err != nil {
+						return err
+					}
+					if ended {
+						return nil
+					}
+					return errors.New("protocol error: received a request before the prepare_sync response")
+				}
 				if err := writeLoggedResponse(writer, &response, sessionID, operation); err != nil {
 					return err
 				}

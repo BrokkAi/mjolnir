@@ -34,6 +34,13 @@ func supportsWorkerIntegrations() bool {
 	return runtime.GOOS != "windows"
 }
 
+// supportsToolCache is whether the worker points build tools at its shared
+// caches (toolCachePrepare) and links the build cache configuration: Unix
+// workers only, because both assume POSIX launchers and symlinks (#1293).
+func supportsToolCache() bool {
+	return runtime.GOOS != "windows"
+}
+
 // RecordStartupStep records which startup step this worker is on, in
 // `worker-startup.json` in the worker root.
 //

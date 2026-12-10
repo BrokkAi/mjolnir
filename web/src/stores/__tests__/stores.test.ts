@@ -153,7 +153,7 @@ describe('session store: snapshot and stream frames', () => {
   it('overlays a changed summary row on the detail row instead of dropping back to a summary', async () => {
     sessions().applySnapshot(snapshot([summaryRow('s1')], { sequence: 1 }));
     mockFetch({
-      '/api/v1/sessions/s1/row': () => jsonResponse({ revision: 1, row: liveRow('s1', { title: 'Detailed' }) }),
+      '/api/v1/sessions/s1/row': () => jsonResponse({ revision: 1, row: liveRow('s1', { title: 'Detailed', notifications_ignored: true }) }),
     });
     await sessions().ensureSessionDetail('s1');
 
@@ -163,6 +163,7 @@ describe('session store: snapshot and stream frames', () => {
     const row = sessions().sessionsById.s1;
     expect(row.detail).toBeUndefined();
     expect(row.title).toBe('Renamed');
+    expect(row.notifications_ignored).toBe(false);
     expect('queued_prompt_count' in row).toBe(false);
     expect(sessions().staleDetailIds.s1).toBe(true);
   });

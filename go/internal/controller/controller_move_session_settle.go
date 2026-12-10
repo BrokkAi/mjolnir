@@ -70,9 +70,6 @@ func (c *Controller) applyInPlaceDestination(operation *core.MoveOperation) erro
 		cloned := *policy
 		session.Subagents = &cloned
 	}
-	if oracle := operation.Selection.Oracle; oracle != nil {
-		session.Oracle = *oracle
-	}
 	if choice := operation.Selection.OracleChoice; choice != nil {
 		cloned := *choice
 		session.OracleChoice = &cloned

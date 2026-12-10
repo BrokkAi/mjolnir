@@ -446,7 +446,6 @@ func equalOptionalString(value *string, expected string) bool {
 
 func (r *RuntimeState) prepareQuotaMove(ctx context.Context, sessionID string, profileID string, quota *core.QuotaRecovery) (core.MoveSessionRequest, error) {
 	preparation, err := r.prepareMoveSessionFor(ctx, core.MoveSelection{
-		Oracle:                  nil,
 		OracleChoice:            nil,
 		SessionID:               sessionID,
 		ProfileID:               &profileID,

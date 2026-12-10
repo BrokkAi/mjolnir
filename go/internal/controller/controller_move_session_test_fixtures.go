@@ -169,7 +169,6 @@ func SourceRecoveryOperation(session *core.SessionRecord) core.MoveOperation {
 		SourceCheckpointOnly:         false,
 		OperationID:                  "move-source-recovery",
 		Selection: core.MoveSelection{
-			Oracle:                  nil,
 			OracleChoice:            nil,
 			Subagents:               nil,
 			Consent:                 core.SuspendConsent{},
@@ -665,7 +664,6 @@ func InPlaceOperation(controller *Controller, destinationProfile string) core.Mo
 	}
 	additionalMounts := []core.AdditionalMount{}
 	selection := core.MoveSelection{
-		Oracle:                  nil,
 		OracleChoice:            nil,
 		Subagents:               nil,
 		Consent:                 core.SuspendConsent{},

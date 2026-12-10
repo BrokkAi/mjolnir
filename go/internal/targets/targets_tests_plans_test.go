@@ -446,7 +446,6 @@ func assertSecretOnlyInSensitiveStdin(t *testing.T, command *core.CommandSpec, s
 
 // Hard-won: 15867df0: GitHub tokens were exposed in container argv.
 func TestContainerSecretIsStreamedWithoutEnteringLocalCommandArguments(t *testing.T) {
-	skipOnWindows(t, "#1297: runs sh, du or touch on the controller")
 	secret := "github-token-that-must-not-reach-argv"
 	target := containerTarget(core.TargetsTargetTemplateLocalPodman,
 		containerTemplate("ubuntu:24.04", core.ImagePullPolicyAuto, []string{"--env", "GH_TOKEN"}, core.TargetsPodmanWorkspaceStorage{}))
@@ -986,7 +985,6 @@ func TestFilesystemProbeAnswersPositionallyAndReachesThePodmanHost(t *testing.T)
 // Hard-won: #1330: a `%` in a macOS mount point cut the mount point short and lost its filesystem.
 // Hard-won: #1330: macOS `/bin/sh`, bash 3.2, could not parse the probe's `case` patterns inside `$(...)`.
 func TestMacosFilesystemProbeReadsAwkwardMountPointsFromDfAndMount(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	bin := t.TempDir()
 	core.InstallFakeCommand(bin, "uname", "echo Darwin\n")
 	core.InstallFakeCommand(bin, "mount", `cat <<'EOF'
@@ -1048,7 +1046,6 @@ esac
 // The probe asks the host's own tools, whose output differs by platform:
 // macOS `stat` cannot name a filesystem, so there it reads `df` and `mount`.
 func TestFilesystemProbeNamesThisHostsFilesystemsInOrder(t *testing.T) {
-	skipOnWindows(t, "Unix only")
 	root := t.TempDir()
 	spaced := filepath.Join(root, "a directory with spaces")
 	if err := os.Mkdir(spaced, 0o755); err != nil {

@@ -205,6 +205,15 @@ func restorePre145ReviewColumns(t testing.TB, connection *Connection) {
              ALTER TABLE turn_review_state DROP COLUMN open_reviews;`)
 }
 
+// restorePre192AgentTextWatermark rewinds revision 192: the agent text
+// watermark column. Does nothing to a store that already has that shape.
+func restorePre192AgentTextWatermark(t testing.TB, connection *Connection) {
+	t.Helper()
+	if schemaTestExists(t, connection, "SELECT 1 FROM pragma_table_info('materialized_sessions') WHERE name='last_agent_text_at_ms'") {
+		schemaTestExec(t, connection, "ALTER TABLE materialized_sessions DROP COLUMN last_agent_text_at_ms;")
+	}
+}
+
 // restorePre191SubagentReportMarks rewinds revision 191: the report counters
 // and every trigger that moves them. Does nothing to a store that already has
 // that shape.
@@ -229,6 +238,7 @@ func restorePre190ReviewCheckinCards(t testing.TB, connection *Connection) {
 
 func restorePre189DecisionCards(t testing.TB, connection *Connection) {
 	t.Helper()
+	restorePre192AgentTextWatermark(t, connection)
 	if !schemaTestExists(t, connection, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='decision_cards'") {
 		return
 	}
@@ -1844,12 +1854,12 @@ func TestRecentRevisionsUpgradeDirectlyAndPreserveUserData(t *testing.T) {
 		revision := strconv.FormatInt(revisionNumber, 10)
 		directory := t.TempDir()
 		path := filepath.Join(directory, "mj.sqlite3")
+		copyStoreTemplate(t, path, true)
 		connection := schemaTestOpen(t, path)
 		// Building the store as it stood at `revision` is fixture work
 		// that only this process reads. Flushed, it is one disk flush per
 		// historical step for every revision.
 		schemaTestExec(t, connection, "PRAGMA synchronous = OFF;")
-		schemaTestMust(t, createLegacyBaselineSchema(connection))
 		schemaTestExec(t, connection, `INSERT INTO session_contexts(session_id,bundle_id,created_at) VALUES ('old-session', 'project', '2026-01-01T00:00:00Z');
                  INSERT INTO sessions(session_id, title, harness_kind, last_profile,
                      target_template_id, state, updated_at, native_session_id)
@@ -2808,6 +2818,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 	if version < finishedPinRevision {
 		schemaTestExecWhenColumn(t, connection, "mailbox_delivery_state", "pin_id", "ALTER TABLE mailbox_delivery_state DROP COLUMN pin_id")
 	}
+	if version < agentTextWatermarkRevision {
+		restorePre192AgentTextWatermark(t, connection)
+	}
 	if version < subagentReportMarksRevision {
 		restorePre191SubagentReportMarks(t, connection)
 	}
@@ -3130,17 +3143,10 @@ func TestOracleMigrationEnablesExistingSessionsAndPersistsOverride(t *testing.T)
 	connection = schemaTestWriter(t, path)
 	schemaTestMustFail(t, schemaTestState(t, connection).ensureSupportedBy(110), "a revision-110 build")
 	schemaTestMust(t, connection.Close())
-	if !schemaTestSession(t, schemaTestLoadState(t, path), "existing").Oracle {
-		t.Fatal("an existing session lost its oracle")
-	}
 	effort := "high"
-	record.Oracle = false
 	record.OracleChoice = &core.SubagentChoice{Model: "advisor", Effort: &effort}
 	schemaTestSaveSession(t, path, record)
 	loaded := schemaTestSession(t, schemaTestLoadState(t, path), "existing")
-	if loaded.Oracle {
-		t.Fatal("the oracle override was lost")
-	}
 	if !reflect.DeepEqual(loaded.OracleChoice, record.OracleChoice) {
 		t.Fatalf("oracle choice %#v", loaded.OracleChoice)
 	}
@@ -5180,10 +5186,6 @@ func TestIdleReaderPoolSweepsDeletedTempStores(t *testing.T) {
 }
 
 func TestOpenReaderBootstrapsMissingAndUnmigratedTestStoreThenPools(t *testing.T) {
-	previous := testsAllowUnpooledReaders
-	testsAllowUnpooledReaders = false
-	t.Cleanup(func() { testsAllowUnpooledReaders = previous })
-
 	missingPath := filepath.Join(t.TempDir(), "nested", "mj.sqlite3")
 	t.Cleanup(func() { discardIdleReaders(missingPath) })
 	first, err := openReader(missingPath)
@@ -5388,6 +5390,7 @@ func TestFinishedPinForwardMigration(t *testing.T) {
 	record := session("legacy-finish-pin", "project")
 	schemaTestMust(t, SaveSessionTo(path, &record))
 	schemaTestExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms) VALUES ('legacy-finish-pin','subagent-finished-old',4,0)")
+	schemaTestExec(t, connection, "INSERT INTO materialized_sessions(session_id,last_agent_text_at_ms) VALUES ('legacy-finish-pin',42) ON CONFLICT(session_id) DO UPDATE SET last_agent_text_at_ms=42")
 	stampSchemaVersion(t, path, finishedPinRevision-1)
 	connection.Close()
 	migrated := schemaTestWriter(t, path)
@@ -5403,5 +5406,8 @@ func TestFinishedPinForwardMigration(t *testing.T) {
 	schemaTestRow(t, migrated, "SELECT accepted_ordinal,pin_id FROM mailbox_delivery_state WHERE session_id='legacy-finish-pin'", nil, &accepted, &pin)
 	if accepted != 4 || pin.Valid {
 		t.Fatalf("legacy receipt = %d, %v", accepted, pin)
+	}
+	if got := schemaTestInt(t, migrated, "SELECT last_agent_text_at_ms FROM materialized_sessions WHERE session_id='legacy-finish-pin'"); got != 42 {
+		t.Fatalf("watermark = %d", got)
 	}
 }

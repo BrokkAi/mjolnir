@@ -101,6 +101,12 @@ type PreparedDelegation struct {
 	// to target.
 	TurnTarget *string        `json:"turn_target"`
 	Spawn      *PreparedSpawn `json:"spawn"`
+	// ExecutionResumed is whether an earlier execution of this request had
+	// already started, so its effect may have happened. DelegationDelivering
+	// reports it; it is never stored.
+	ExecutionResumed bool `json:"-"`
+	// HandbackJournalChecked is local to this execution and never stored.
+	HandbackJournalChecked bool `json:"-"`
 }
 
 // UnmarshalJSON requires request, as serde does.
@@ -262,13 +268,34 @@ func PrepareDelegation(parent string, prepared PreparedDelegation) (PreparedDele
 	})
 }
 
-func DelegationDelivering(parent, request string) error {
-	_, err := submitDatabaseWrite("deliver delegation effect", func(connection *Connection) (struct{}, error) {
-		_, err := connection.Exec("UPDATE delegation_effects SET phase='delivering' WHERE parent_session_id=?1 AND request_id=?2 AND result_json IS NULL",
-			parent, request)
-		return struct{}{}, err
+// DelegationDelivering marks a request as executing and reports whether an
+// earlier execution had already marked it, in which case that execution's
+// effect may have happened.
+func DelegationDelivering(parent, request string) (bool, error) {
+	return submitDatabaseWrite("deliver delegation effect", func(connection *Connection) (bool, error) {
+		transaction, err := connection.Begin()
+		if err != nil {
+			return false, err
+		}
+		defer transaction.Rollback()
+		var phase string
+		err = transaction.QueryRow("SELECT phase FROM delegation_effects WHERE parent_session_id=?1 AND request_id=?2 AND result_json IS NULL",
+			parent, request).Scan(&phase)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if _, err := transaction.Exec("UPDATE delegation_effects SET phase='delivering' WHERE parent_session_id=?1 AND request_id=?2 AND result_json IS NULL",
+			parent, request); err != nil {
+			return false, err
+		}
+		if err := transaction.Commit(); err != nil {
+			return false, err
+		}
+		return phase == "delivering", nil
 	})
-	return err
 }
 
 func RecordDelegationResult(parent string, result core.SubagentToolResult) error {
@@ -836,10 +863,11 @@ func LoadReportMail(parent, child string) (*ReportMail, error) {
 	return nil, nil
 }
 
-// ChildHasUndeliveredMail reports whether the parent has put a message
-// (subagent-message-<request>) into the child's mailbox that the child's
-// worker has not accepted yet. A park that stopped the worker under it would
-// drop the child's next task.
+// ChildHasUndeliveredMail reports whether the child's mailbox holds an event
+// its worker has not accepted yet that would start it again: the parent's
+// message (subagent-message-<request>) or any other event that unparks it,
+// such as a peer's session message. A park that stopped the worker under it
+// would drop the child's next task, or stop a child that event just woke.
 func ChildHasUndeliveredMail(child string) (bool, error) {
 	connection, err := openReader(DatabasePath())
 	if err != nil {
@@ -849,7 +877,7 @@ func ChildHasUndeliveredMail(child string) (bool, error) {
 	var undelivered bool
 	err = connection.QueryRow(`SELECT EXISTS(SELECT 1 FROM mailbox_outbox
          WHERE target_session_id=?1 AND accepted_at IS NULL
-           AND event_key LIKE 'subagent-message-%')`, child).Scan(&undelivered)
+           AND (unpark=1 OR event_key LIKE 'subagent-message-%'))`, child).Scan(&undelivered)
 	return undelivered, err
 }
 

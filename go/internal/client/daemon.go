@@ -1184,7 +1184,6 @@ type CreateSessionRequest struct {
 	// read under its old name, `mjolnir_subagents`, through
 	// core.DeserializeOptionalPolicy.
 	Subagents    *core.SubagentPolicy `json:"subagents" serde:"default"`
-	Oracle       *bool                `json:"oracle,omitempty" serde:"default"`
 	OracleChoice *core.SubagentChoice `json:"oracle_choice,omitempty" serde:"default"`
 	// Review: omitted (nil) follows `[review]`.
 	Review core.SessionReview `json:"review,omitempty" serde:"default"`

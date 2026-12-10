@@ -211,8 +211,8 @@ esac
 					AdditionalMounts:        nil,
 					ResourceAllocation:      nil,
 					Subagents:               nil,
-					Oracle:                  nil,
-					OracleChoice:            nil,
+
+					OracleChoice: nil,
 				},
 				SourceProfileID:             source.LastProfile,
 				SourceTargetTemplateID:      source.TargetTemplateID,

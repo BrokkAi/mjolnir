@@ -153,7 +153,7 @@ func TestALongUnavailableTitleKeepsItsMarker(t *testing.T) {
 			resumeNewerThanTheCheckpoint,
 		)
 		reason := "missing Git repo"
-		session.UnavailableReason = &reason
+		session.UnavailableReason, session.MissingGitRepo = &reason, true
 		openResumeDialog(dashboard, 1, []ImportProfileOption{resumeCodexProfile([]ImportSessionOption{session})})
 		resumeSwitchToImport(t, dashboard)
 		rendered := strings.Join(drawn(dashboard, width, 34), "\n")
@@ -172,7 +172,7 @@ func TestUnavailableImportExplainsWhyAndCopiesItsIDWithoutClosing(t *testing.T) 
 			dashboard := resumeNewDashboard(config(), resumeStateWith(nil))
 			session := resumeNative("native-unavailable", "Unavailable", resumeNewerThanTheCheckpoint)
 			unavailable := reason
-			session.UnavailableReason = &unavailable
+			session.UnavailableReason, session.MissingGitRepo = &unavailable, reason == "missing Git repo"
 			openResumeDialog(dashboard, 1, []ImportProfileOption{resumeCodexProfile([]ImportSessionOption{
 				session,
 				resumeNative("native-ready", "Ready", 1),

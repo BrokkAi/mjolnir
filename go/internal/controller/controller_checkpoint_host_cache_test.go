@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"io"
 	"os"
 	"path/filepath"
@@ -96,7 +95,7 @@ func (l *localSSH) shellCommand(command *core.CommandSpec) core.CommandSpec {
 	line := command.Args[len(command.Args)-1]
 	// A login starts in `$HOME`; the shims directory comes first on PATH.
 	// PATH is set in the script, where `$HOME` is already spelled as the
-	// shell spells it (on Windows, Git's MSYS shell; sessionruntime.POSIXShell).
+	// shell spells it (on Windows, Git's MSYS shell; core.POSIXShell).
 	shell := core.NewCommandSpec(hostCacheShell(), []string{"-c",
 		"export PATH=\"$HOME/shims:/usr/bin:/bin\" && cd \"$HOME\" && " + line})
 	shell.Env = map[string]string{"HOME": l.home}
@@ -105,28 +104,35 @@ func (l *localSSH) shellCommand(command *core.CommandSpec) core.CommandSpec {
 
 // hostCacheShell is the stand-in host's POSIX shell.
 func hostCacheShell() string {
-	shell, err := sessionruntime.POSIXShell()
+	shell, err := core.POSIXShell()
 	if err != nil {
 		panic(err)
 	}
 	return shell
 }
 
-// hostPath is where a path the stand-in host reports lies on this machine.
-// On Unix the host is this machine. On Windows it is Git's MSYS shell, which
-// spells paths its own way (`%TEMP%` is its `/tmp`), so the shell says.
+// hostPath is where a path the stand-in host reports lies on this machine
+// (core.POSIXShellPathOnHost).
 func (l *localSSH) hostPath(t *testing.T, path string) string {
 	t.Helper()
-	if runtime.GOOS != "windows" {
-		return path
-	}
-	command := core.NewCommandSpec(hostCacheShell(), []string{"-c", `cygpath -w -- "$1"`, "host-path", path})
-	output, err := core.ProcessExecutor{}.Execute(&command)
+	local, err := core.POSIXShellPathOnHost(path)
+	requireNoError(t, err)
+	return local
+}
+
+// remoteHome is the stand-in host's HOME as the host spells it, which an SSH
+// login reports and a promotion may already know (on Windows, Git's MSYS
+// shell spells %TEMP% as /tmp).
+func (l *localSSH) remoteHome(t *testing.T) string {
+	t.Helper()
+	spec := core.NewCommandSpec("ssh", []string{"fixture", `printf %s "$HOME"`})
+	shell := l.shellCommand(&spec)
+	output, err := core.ProcessExecutor{}.Execute(&shell)
 	requireNoError(t, err)
 	if output.Status != 0 {
-		t.Fatalf("cygpath %q: %s", path, output.Stderr)
+		t.Fatalf("read the stand-in host's HOME: %s", output.Stderr)
 	}
-	return strings.TrimSpace(string(output.Stdout))
+	return string(output.Stdout)
 }
 
 // hostModeChecked is whether the stand-in host keeps POSIX file modes. A real
@@ -294,6 +300,7 @@ func TestPromotingRetainedStagingSendsNoArchiveBytesAndReusesTheKnownHome(t *tes
 	}
 	installIsolatedWriter(t)
 	home := t.TempDir()
+	remoteHome := newLocalSSH(home).remoteHome(t)
 	writeShim(t, home, "sync", "touch \"$HOME/sync-called\"\nexit 1")
 	staging, data, sha := stageOnHost(t, home, "sess-1", "op-1")
 	locator := hostCacheContainerLocator()
@@ -313,7 +320,7 @@ func TestPromotingRetainedStagingSendsNoArchiveBytesAndReusesTheKnownHome(t *tes
 		Locator:         locator,
 		SourceHostPath:  staging,
 		RemoveSource:    true,
-		KnownRemoteHome: &home,
+		KnownRemoteHome: &remoteHome,
 		SHA256:          sha,
 		StagingRowID:    &rowID,
 	}, executor)
@@ -414,6 +421,7 @@ func TestPromotionCopiesThenRenamesWhenStagingIsOnAnotherFilesystem(t *testing.T
 	}
 	installIsolatedWriter(t)
 	home := t.TempDir()
+	remoteHome := newLocalSSH(home).remoteHome(t)
 	// `ln` across filesystems fails with EXDEV; the shim fails the same way.
 	writeShim(t, home, "ln", "echo 'ln: Invalid cross-device link' >&2\nexit 1")
 	staging, data, sha := stageOnHost(t, home, "sess-x", "op-x")
@@ -427,7 +435,7 @@ func TestPromotionCopiesThenRenamesWhenStagingIsOnAnotherFilesystem(t *testing.T
 			Locator:         locator,
 			SourceHostPath:  source,
 			RemoveSource:    true,
-			KnownRemoteHome: &home,
+			KnownRemoteHome: &remoteHome,
 			SHA256:          sha,
 			StagingRowID:    &row,
 		}
@@ -497,6 +505,7 @@ func TestPromotionOfTamperedStagingFailsVisiblyWithoutUploadingOrCaching(t *test
 	}
 	installIsolatedWriter(t)
 	home := t.TempDir()
+	remoteHome := newLocalSSH(home).remoteHome(t)
 	staging, data, sha := stageOnHost(t, home, "sess-t", "op-t")
 	locator := hostCacheContainerLocator()
 	executor := newLocalSSH(home)
@@ -510,7 +519,7 @@ func TestPromotionOfTamperedStagingFailsVisiblyWithoutUploadingOrCaching(t *test
 		Locator:         locator,
 		SourceHostPath:  staging,
 		RemoveSource:    true,
-		KnownRemoteHome: &home,
+		KnownRemoteHome: &remoteHome,
 		SHA256:          sha,
 		StagingRowID:    &rowID,
 	}, executor)
@@ -541,6 +550,7 @@ func TestInterruptedPromotionLeavesAStagingRowThatDestroyAndExpiryReap(t *testin
 	}
 	installIsolatedWriter(t)
 	home := t.TempDir()
+	remoteHome := newLocalSSH(home).remoteHome(t)
 	staging, _, sha := stageOnHost(t, home, "sess-c", "op-c")
 	locator := hostCacheContainerLocator()
 	down := newLocalSSH(home)
@@ -557,7 +567,7 @@ func TestInterruptedPromotionLeavesAStagingRowThatDestroyAndExpiryReap(t *testin
 		Locator:         locator,
 		SourceHostPath:  staging,
 		RemoveSource:    true,
-		KnownRemoteHome: &home,
+		KnownRemoteHome: &remoteHome,
 		SHA256:          sha,
 		StagingRowID:    &rowID,
 	}, down)
@@ -855,6 +865,7 @@ func TestRecordingAStagingRowWakesTheExpiryTaskAndAmbiguousFailuresKeepCacheRows
 	}
 	installIsolatedWriter(t)
 	home := t.TempDir()
+	remoteHome := newLocalSSH(home).remoteHome(t)
 	locator := hostCacheContainerLocator()
 
 	// Recording wakes a task that is sleeping on an empty table.
@@ -878,7 +889,7 @@ func TestRecordingAStagingRowWakesTheExpiryTaskAndAmbiguousFailuresKeepCacheRows
 			Locator:         locator,
 			SourceHostPath:  staging,
 			RemoveSource:    false,
-			KnownRemoteHome: &home,
+			KnownRemoteHome: &remoteHome,
 			SHA256:          sha,
 			StagingRowID:    nil,
 		}, executor)

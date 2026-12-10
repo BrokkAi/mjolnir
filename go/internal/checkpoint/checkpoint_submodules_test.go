@@ -236,6 +236,7 @@ func TestAnEmptyRegularFileAtGitModulesIsIgnoredButNothingElseNotADirectoryIs(t 
 		return inspection.admin(admin, false)
 	}
 	t.Run("empty read-only file", func(t *testing.T) {
+		t.Parallel()
 		err := inspect(t, func(modules string) {
 			if err := os.WriteFile(modules, nil, 0o444); err != nil {
 				t.Fatal(err)
@@ -246,6 +247,7 @@ func TestAnEmptyRegularFileAtGitModulesIsIgnoredButNothingElseNotADirectoryIs(t 
 		}
 	})
 	t.Run("non-empty file", func(t *testing.T) {
+		t.Parallel()
 		err := inspect(t, func(modules string) {
 			if err := os.WriteFile(modules, []byte("x"), 0o644); err != nil {
 				t.Fatal(err)
@@ -256,6 +258,7 @@ func TestAnEmptyRegularFileAtGitModulesIsIgnoredButNothingElseNotADirectoryIs(t 
 		}
 	})
 	t.Run("symlink to an empty file", func(t *testing.T) {
+		t.Parallel()
 		err := inspect(t, func(modules string) {
 			target := modules + ".target"
 			if err := os.WriteFile(target, nil, 0o444); err != nil {
@@ -270,6 +273,7 @@ func TestAnEmptyRegularFileAtGitModulesIsIgnoredButNothingElseNotADirectoryIs(t 
 		}
 	})
 	t.Run("empty file at worktrees", func(t *testing.T) {
+		t.Parallel()
 		admin := t.TempDir()
 		if err := os.WriteFile(filepath.Join(admin, "worktrees"), nil, 0o444); err != nil {
 			t.Fatal(err)

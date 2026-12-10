@@ -34,9 +34,6 @@ func TestTargetPathsKeepPosixSeparatorsOnAWindowsController(t *testing.T) {
 
 // Rust: the `normalize_tests` module, cfg(unix).
 func TestDotDotCannotMakeAnOutsidePathLookInside(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only, as in Rust")
-	}
 	for _, row := range [][2]string{
 		{"/cache/./a/../targets", "/cache/targets"},
 		{"/cache/../../x", "/x"},
@@ -102,9 +99,6 @@ func TestWindowsTargetPathsAreReadTheSameOnEveryController(t *testing.T) {
 // mount source or cache directory stays a POSIX path on a Linux controller;
 // only a project path may be a Windows drive path.
 func TestADrivePathIsAbsoluteOnlyForAProject(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only, as in Rust")
-	}
 	for _, path := range []string{"C:/work", `C:\work`, `C:\`} {
 		if IsAbsoluteOnHostOrTarget(path) {
 			t.Errorf("%q is absolute on the host or target", path)

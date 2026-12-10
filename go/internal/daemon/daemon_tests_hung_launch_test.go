@@ -152,7 +152,7 @@ func TestHungLaunchCommandsLeaveTheDaemonServingAndEndWhenCancelled(t *testing.T
 	create := func(title string) client.CreateSessionRequest {
 		worktree := false
 		return client.CreateSessionRequest{
-			Oracle:                nil,
+
 			OracleChoice:          nil,
 			RememberLaunchChoices: true,
 			RememberContainerSize: true,

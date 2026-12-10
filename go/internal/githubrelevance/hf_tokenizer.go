@@ -17,10 +17,12 @@ package githubrelevance
 
 import (
 	"bytes"
+	"cmp"
 	"container/heap"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -184,7 +186,7 @@ func (t *hfBPETokenizer) tokenToID(token string) (uint32, bool) {
 	if id, ok := t.addedIDs[token]; ok {
 		return id, true
 	}
-	id, ok := t.model.vocab[token]
+	id, ok := t.model.lookupVocab(token)
 	return id, ok
 }
 
@@ -766,11 +768,30 @@ func parseHFPostProcessor(data json.RawMessage) (*hfTemplateProcessing, error) {
 	return &hfTemplateProcessing{single: single, pair: pair}, nil
 }
 
-// hfBPE is the BPE model without dropout.
+type hfVocabEntry struct {
+	off    uint32
+	length uint32
+	id     uint32
+}
+
+type hfMergeEntry struct {
+	pair  uint64
+	rank  uint32
+	newID uint32
+}
+
+func hfMergePair(a, b uint32) uint64 {
+	return uint64(a)<<32 | uint64(b)
+}
+
+// hfBPE is the BPE model without dropout. Vocab and merges are packed into
+// sorted pointer-free slices instead of Go maps because Wolf's 17.5 MB
+// tokenizer.json otherwise retained ~37 MB of map tables in the daemon heap.
 type hfBPE struct {
-	vocab map[string]uint32
+	vocabData string
+	vocab     []hfVocabEntry
 	// merges is the MergeMap: a pair's rank and the id it merges into.
-	merges                  map[[2]uint32]hfMergeTarget
+	merges                  []hfMergeEntry
 	unkToken                *string
 	continuingSubwordPrefix *string
 	endOfWordSuffix         *string
@@ -779,9 +800,24 @@ type hfBPE struct {
 	ignoreMerges            bool
 }
 
-type hfMergeTarget struct {
-	rank  int
-	newID uint32
+func (m *hfBPE) lookupVocab(token string) (uint32, bool) {
+	index, found := slices.BinarySearchFunc(m.vocab, token, func(entry hfVocabEntry, target string) int {
+		return cmp.Compare(m.vocabData[entry.off:entry.off+entry.length], target)
+	})
+	if !found {
+		return 0, false
+	}
+	return m.vocab[index].id, true
+}
+
+func (m *hfBPE) lookupMerge(a, b uint32) (hfMergeEntry, bool) {
+	index, found := slices.BinarySearchFunc(m.merges, hfMergePair(a, b), func(entry hfMergeEntry, target uint64) int {
+		return cmp.Compare(entry.pair, target)
+	})
+	if !found {
+		return hfMergeEntry{}, false
+	}
+	return m.merges[index], true
 }
 
 func parseHFBPE(data json.RawMessage) (*hfBPE, error) {
@@ -810,29 +846,41 @@ func parseHFBPE(data json.RawMessage) (*hfBPE, error) {
 	if err != nil {
 		return nil, err
 	}
-	model := &hfBPE{
-		vocab:                   definition.Vocab,
-		merges:                  make(map[[2]uint32]hfMergeTarget, len(merges)),
-		unkToken:                definition.UnkToken,
-		continuingSubwordPrefix: definition.ContinuingSubwordPrefix,
-		endOfWordSuffix:         definition.EndOfWordSuffix,
-		fuseUnk:                 definition.FuseUnk,
-		byteFallback:            definition.ByteFallback,
-		ignoreMerges:            definition.IgnoreMerges,
+	if uint64(len(merges)) > math.MaxUint32 {
+		return nil, errors.New("tokenizer merge table exceeds uint32 range")
 	}
-	if model.vocab == nil {
-		model.vocab = map[string]uint32{}
+	keys := make([]string, 0, len(definition.Vocab))
+	var totalBytes uint64
+	for token := range definition.Vocab {
+		keys = append(keys, token)
+		totalBytes += uint64(len(token))
+		if totalBytes > math.MaxUint32 {
+			return nil, errors.New("tokenizer vocabulary exceeds uint32 byte range")
+		}
+	}
+	slices.Sort(keys)
+	var vocabBuf strings.Builder
+	vocabBuf.Grow(int(totalBytes))
+	vocab := make([]hfVocabEntry, len(keys))
+	for i, token := range keys {
+		vocab[i] = hfVocabEntry{
+			off:    uint32(vocabBuf.Len()),
+			length: uint32(len(token)),
+			id:     definition.Vocab[token],
+		}
+		vocabBuf.WriteString(token)
 	}
 	prefixLength := 0
-	if model.continuingSubwordPrefix != nil {
-		prefixLength = len(*model.continuingSubwordPrefix)
+	if definition.ContinuingSubwordPrefix != nil {
+		prefixLength = len(*definition.ContinuingSubwordPrefix)
 	}
+	mergeEntries := make([]hfMergeEntry, len(merges))
 	for rank, merge := range merges {
-		a, ok := model.vocab[merge[0]]
+		a, ok := definition.Vocab[merge[0]]
 		if !ok {
 			return nil, fmt.Errorf("Token `%s` out of vocabulary", merge[0])
 		}
-		b, ok := model.vocab[merge[1]]
+		b, ok := definition.Vocab[merge[1]]
 		if !ok {
 			return nil, fmt.Errorf("Token `%s` out of vocabulary", merge[1])
 		}
@@ -840,15 +888,42 @@ func parseHFBPE(data json.RawMessage) (*hfBPE, error) {
 			return nil, fmt.Errorf("Token `%s` out of vocabulary", merge[1])
 		}
 		merged := merge[0] + merge[1][prefixLength:]
-		newID, ok := model.vocab[merged]
+		newID, ok := definition.Vocab[merged]
 		if !ok {
 			return nil, fmt.Errorf("Token `%s` out of vocabulary", merged)
 		}
-		// A repeated pair keeps its last rank, as collecting into a map
-		// does.
-		model.merges[[2]uint32{a, b}] = hfMergeTarget{rank: rank, newID: newID}
+		mergeEntries[rank] = hfMergeEntry{pair: hfMergePair(a, b), rank: uint32(rank), newID: newID}
 	}
-	return model, nil
+	if len(mergeEntries) > 1 {
+		slices.SortFunc(mergeEntries, func(a, b hfMergeEntry) int {
+			if c := cmp.Compare(a.pair, b.pair); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.rank, b.rank)
+		})
+		// A repeated pair keeps its last rank, as collecting into a map does.
+		write := 0
+		for _, entry := range mergeEntries[1:] {
+			if entry.pair != mergeEntries[write].pair {
+				write++
+			}
+			mergeEntries[write] = entry
+		}
+		if write+1 < len(mergeEntries) {
+			mergeEntries = slices.Clone(mergeEntries[:write+1])
+		}
+	}
+	return &hfBPE{
+		vocabData:               vocabBuf.String(),
+		vocab:                   vocab,
+		merges:                  mergeEntries,
+		unkToken:                definition.UnkToken,
+		continuingSubwordPrefix: definition.ContinuingSubwordPrefix,
+		endOfWordSuffix:         definition.EndOfWordSuffix,
+		fuseUnk:                 definition.FuseUnk,
+		byteFallback:            definition.ByteFallback,
+		ignoreMerges:            definition.IgnoreMerges,
+	}, nil
 }
 
 // parseHFMerges reads the merges as pairs, or as the legacy "a b" lines.
@@ -886,7 +961,7 @@ func (m *hfBPE) tokenize(sequence string) ([]uint32, error) {
 		return nil, nil
 	}
 	if m.ignoreMerges {
-		if id, ok := m.vocab[sequence]; ok {
+		if id, ok := m.lookupVocab(sequence); ok {
 			return []uint32{id}, nil
 		}
 	}
@@ -938,7 +1013,7 @@ func (m *hfBPE) mergeWord(word string) ([]hfSymbol, error) {
 		if i == len(word) && m.endOfWordSuffix != nil {
 			s += *m.endOfWordSuffix
 		}
-		if id, ok := m.vocab[s]; ok {
+		if id, ok := m.lookupVocab(s); ok {
 			if unk != nil {
 				add(unk.id, unk.len)
 				unk = nil
@@ -949,7 +1024,7 @@ func (m *hfBPE) mergeWord(word string) ([]hfSymbol, error) {
 		if m.byteFallback {
 			fallback := make([]uint32, 0, len(s))
 			for j := 0; j < len(s); j++ {
-				id, ok := m.vocab[fmt.Sprintf("<0x%02X>", s[j])]
+				id, ok := m.lookupVocab(fmt.Sprintf("<0x%02X>", s[j]))
 				if !ok {
 					fallback = nil
 					break
@@ -964,7 +1039,7 @@ func (m *hfBPE) mergeWord(word string) ([]hfSymbol, error) {
 			}
 		}
 		if m.unkToken != nil {
-			unkID, ok := m.vocab[*m.unkToken]
+			unkID, ok := m.lookupVocab(*m.unkToken)
 			switch {
 			case unk != nil && m.fuseUnk:
 				unk.len += byteLength
@@ -992,7 +1067,7 @@ func (m *hfBPE) mergeWord(word string) ([]hfSymbol, error) {
 // hfMerge is a pending merge of the symbol at pos with its next one.
 type hfMerge struct {
 	pos   int
-	rank  int
+	rank  uint32
 	newID uint32
 }
 
@@ -1020,7 +1095,7 @@ func (q *hfMergeQueue) Pop() any {
 func (m *hfBPE) mergeAll(symbols []hfSymbol) {
 	queue := make(hfMergeQueue, 0, len(symbols))
 	for index := 0; index+1 < len(symbols); index++ {
-		if target, ok := m.merges[[2]uint32{symbols[index].id, symbols[index+1].id}]; ok {
+		if target, ok := m.lookupMerge(symbols[index].id, symbols[index+1].id); ok {
 			queue = append(queue, hfMerge{pos: index, rank: target.rank, newID: target.newID})
 		}
 	}
@@ -1033,7 +1108,7 @@ func (m *hfBPE) mergeAll(symbols []hfSymbol) {
 		nextPos := symbols[top.pos].next
 		right := symbols[nextPos]
 		// Skip an expired queue entry.
-		target, ok := m.merges[[2]uint32{symbols[top.pos].id, right.id}]
+		target, ok := m.lookupMerge(symbols[top.pos].id, right.id)
 		if !ok || target.newID != top.newID {
 			continue
 		}
@@ -1046,12 +1121,12 @@ func (m *hfBPE) mergeAll(symbols []hfSymbol) {
 		}
 		current := symbols[top.pos]
 		if current.prev >= 0 {
-			if target, ok := m.merges[[2]uint32{symbols[current.prev].id, current.id}]; ok {
+			if target, ok := m.lookupMerge(symbols[current.prev].id, current.id); ok {
 				heap.Push(&queue, hfMerge{pos: current.prev, rank: target.rank, newID: target.newID})
 			}
 		}
 		if next := current.next; next > -1 && next < len(symbols) {
-			if target, ok := m.merges[[2]uint32{current.id, symbols[next].id}]; ok {
+			if target, ok := m.lookupMerge(current.id, symbols[next].id); ok {
 				heap.Push(&queue, hfMerge{pos: top.pos, rank: target.rank, newID: target.newID})
 			}
 		}

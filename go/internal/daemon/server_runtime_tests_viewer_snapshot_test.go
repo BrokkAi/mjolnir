@@ -177,8 +177,9 @@ func TestPhoneSnapshotProjectsCapabilityGatedAndAgentCommandsWithProvenance(t *t
 		operational["session-1"] = current
 	}
 	lastActivity := int64(7_777)
+	lastText := int64(6_000)
 	materializedActivity := map[string]wiretypes.RuntimeMaterializedSession{
-		"session-1": {LastActivityAtMs: &lastActivity, Execution: core.MaterializedExecutionStateIdle{}},
+		"session-1": {LastActivityAtMs: &lastActivity, LastAgentTextAtMs: &lastText, Execution: core.MaterializedExecutionStateIdle{}},
 	}
 	project := func(operational map[string]core.SharedSnapshot[core.RelayOperationalState]) server.ViewerSnapshot {
 		views := viewerTestViews()
@@ -193,6 +194,9 @@ func TestPhoneSnapshotProjectsCapabilityGatedAndAgentCommandsWithProvenance(t *t
 	}
 	if session.LastActivityAtMs == nil || *session.LastActivityAtMs != 7_777 {
 		t.Fatalf("last activity = %v, want 7777", session.LastActivityAtMs)
+	}
+	if session.LastAgentTextAtMs == nil || *session.LastAgentTextAtMs != 6_000 {
+		t.Fatalf("last agent text = %v, want 6000", session.LastAgentTextAtMs)
 	}
 	wantDetails := &server.ViewerActivityDetails{Kind: core.ApiActivityKindIdle}
 	if !reflect.DeepEqual(session.ActivityDetails, wantDetails) {

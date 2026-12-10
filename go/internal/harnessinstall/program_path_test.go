@@ -45,9 +45,6 @@ func TestFindsAnExeByItsBareName(t *testing.T) {
 }
 
 func TestExecutableSearchSkipsFilesWithoutAnExecuteBit(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only")
-	}
 	plain := t.TempDir()
 	runnable := t.TempDir()
 	if err := os.WriteFile(filepath.Join(plain, "tool"), nil, 0o644); err != nil {

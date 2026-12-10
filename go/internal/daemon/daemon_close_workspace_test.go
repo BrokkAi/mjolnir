@@ -15,7 +15,7 @@ import (
 // values Rust's `None`, `false` and empty give.
 func runtimeTestSession(id string, workspaceID string, state core.SessionState) core.SessionRecord {
 	return core.SessionRecord{
-		Oracle:           true,
+
 		ID:               id,
 		WorkspaceID:      workspaceID,
 		Title:            id,

@@ -50,7 +50,6 @@ func (e *oracleTestExports) SpawnSubagent(ctx context.Context, request sessionty
 	e.muOracle.Unlock()
 	relation := core.SubagentRecord{Kind: request.Kind, ChildSessionID: id, ParentSessionID: request.ParentSessionID, TaskName: request.TaskName, ProfileID: request.ProfileID, Model: request.Model, Effort: request.Effort, WorkingDirectory: request.WorkingDirectory, InitialPrompt: request.InitialPrompt, RequestKey: request.RequestKey, CreatedAt: "2026-09-24T00:00:00Z", HandbackTool: true}
 	session := apiParentRecord(id, request.ProfileID)
-	session.Oracle = false
 	session.OracleChoice = nil
 	if err := store.SaveSubagentSession(&session, &relation); err != nil {
 		return core.SubagentRecord{}, err

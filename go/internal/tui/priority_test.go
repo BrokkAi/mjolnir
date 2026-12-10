@@ -171,7 +171,7 @@ func TestPriorityDrawsEveryCardInFullAndTheViewportIsAWindowOfTheStream(t *testi
 		t.Fatalf("%d cards with buttons and %d Quick replies:\n%s", cards, count(tall, "Quick reply:"), strings.Join(tall, "\n"))
 	}
 	short := newRatatuiTestTerminal(100, 12).drawPriority(dashboard, map[string]*chat.ActiveChat{})
-	if !anyLineContains(short, "Question body for waiter 24?") || !anyLineContains(short, "▼") {
+	if !anyLineContains(short, "Question body for waiter 24?") || !anyLineContains(short, "▐") {
 		t.Fatalf("a short viewport shows the head of the same stream, with a mark for what is below:\n%s", strings.Join(short, "\n"))
 	}
 }
@@ -986,7 +986,7 @@ func TestTheDecisionsTabStepsFromGroupToGroupAndScrollsToTheTarget(t *testing.T)
 	terminal := newRatatuiTestTerminal(100, 24)
 	chats := map[string]*chat.ActiveChat{}
 	lines := terminal.drawPriority(dashboard, chats)
-	if !strings.Contains(lines[0], "‹ 1/3 ›") || !anyLineContains(lines, "Decider d1 · ") {
+	if !strings.Contains(lines[1], "‹ 1/3 ›") || !anyLineContains(lines, "Decider d1 · ") {
 		t.Fatalf("no steps in the title, or no group header:\n%s", strings.Join(lines, "\n"))
 	}
 	if groups := strings.Count(strings.Join(lines, "\n"), "Decider d2 ("); groups > 1 {
@@ -1010,7 +1010,7 @@ func TestTheDecisionsTabStepsFromGroupToGroupAndScrollsToTheTarget(t *testing.T)
 		t.Fatalf("› selected %q", head())
 	}
 	click(1)
-	if head() != "dec_b" || !anyLineContains(lines, "Decider d2 · hel (1)") || !strings.Contains(lines[0], "‹ 3/3 ›") {
+	if head() != "dec_b" || !anyLineContains(lines, "Decider d2 · hel (1)") || !strings.Contains(lines[1], "‹ 3/3 ›") {
 		t.Fatalf("› selected %q and brought its group into view:\n%s", head(), strings.Join(lines, "\n"))
 	}
 	if _, ok := dashboard.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlStep, Index: 1}); !ok || dashboard.surfaceForm.IsEnabled(SurfaceControlPriority{Kind: priorityControlStep, Index: 1}) {
@@ -1476,8 +1476,8 @@ func TestScrollingTheActiveCardOffScreenMovesTheKeyboardToACardInView(t *testing
 	}
 	deck := dashboard.priorityDeck()
 	index := slices.IndexFunc(deck, func(entry NotificationEntry) bool { return entry.decisionID() == head })
-	if want := fmt.Sprintf("‹ %d/4 ›", index+1); !strings.Contains(lines[0], want) {
-		t.Fatalf("the title says %q, want %s", lines[0], want)
+	if want := fmt.Sprintf("‹ %d/4 ›", index+1); !strings.Contains(lines[1], want) {
+		t.Fatalf("the title says %q, want %s", lines[1], want)
 	}
 	action := dashboard.HandleKey(key(tea.KeyEnter))
 	if _, confirmed := action.(DashboardActionRespondDecision); confirmed {
@@ -1651,7 +1651,7 @@ func inlineFormStream(t *testing.T, message string) (*DashboardState, map[string
 	dashboard.SetNotificationCards(&cards)
 	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
-	terminal := newRatatuiTestTerminal(120, 44)
+	terminal := newRatatuiTestTerminal(120, 54)
 	terminal.drawCombined(dashboard, chats)
 	if dashboard.notifications.formArea == nil {
 		t.Fatal("the form is not live")
@@ -1773,9 +1773,9 @@ func TestNeighbouringCardsStaySelectableBesideALiveInlineForm(t *testing.T) {
 
 	// Scrolled until the form is clipped, it is no surface, and the neighbour
 	// is still the stream's.
-	terminal = newRatatuiTestTerminal(120, 14)
+	terminal = newRatatuiTestTerminal(120, 20)
 	terminal.drawCombined(dashboard, chats)
-	for range 12 {
+	for range 100 {
 		dashboard.scrollNotification(1)
 		lines = terminal.drawCombined(dashboard, chats)
 		if anyLineContains(lines, "Click this card") {
@@ -2289,9 +2289,9 @@ func TestPriorityActivityChainsAdjacentSameSessionCardsWithoutHR(t *testing.T) {
 	// the topmost visible card in the chain shows the session title while later
 	// visible cards in that chain stay chained without repeating it.
 	dashboard.focusPriorityCard(priorityCardKey{sessionID: "d1", decisionID: "dec_2"})
-	drawn(dashboard, 120, 32)
+	drawn(dashboard, 120, 34)
 	dashboard.HandleKey(altKey(']')) // reveal q1 below dec_2 while dec_1's header stays above the viewport
-	shortLines := drawn(dashboard, 120, 32)
+	shortLines := drawn(dashboard, 120, 34)
 	scrolledHeaderRow, scrolledNotifRow := -1, -1
 	for row := dashboard.notificationsArea.Min.Y + 1; row < dashboard.notificationsArea.Max.Y-1; row++ {
 		inner := paneText(shortLines[row])
@@ -2354,7 +2354,7 @@ func TestPriorityActivityChainsAdjacentSameSessionCardsWithoutHR(t *testing.T) {
 
 	// Decisions tab also omits horizontal rules and separates session groups with whitespace.
 	dashboard.SetPriorityTab(PriorityTabDecisions)
-	decLines := drawn(dashboard, 120, 60)
+	decLines := drawn(dashboard, 120, 64)
 	var billingGroupRow = -1
 	for row := dashboard.notificationsArea.Min.Y + 1; row < dashboard.notificationsArea.Max.Y-1; row++ {
 		inner := paneText(decLines[row])
@@ -3047,5 +3047,124 @@ func TestPriorityReviewerSubmissionStaysClosedAcrossProjectionSwitch(t *testing.
 	terminal.drawCombined(dashboard, chats)
 	if dashboard.ElicitationSubmissions().HasAnswered() {
 		t.Fatal("answered marker should be pruned once every projection clears")
+	}
+}
+
+func TestPriorityScrollbarPointerAndInteriorTabs(t *testing.T) {
+	d := priorityDashboard()
+	d.SetDecisionCards([]core.DecisionCard{decisionAt("dec_a", "d1", 50), decisionAt("dec_b", "d2", 40), decisionAt("dec_c", "d1", 30)})
+	d.SetPriorityTab(PriorityTabDecisions)
+	terminal := newRatatuiTestTerminal(100, 14)
+	chats := map[string]*chat.ActiveChat{}
+	lines := terminal.drawPriority(d, chats)
+	if !strings.Contains(lines[0], "╭ Priority ") || strings.Contains(lines[0], "(") || !strings.Contains(lines[1], "‹ 1/3 ›") {
+		t.Fatalf("unexpected header: %q %q", lines[0], lines[1])
+	}
+	for _, index := range []int{0, 1} {
+		rect, ok := d.surfaceForm.ControlArea(SurfaceControlPriority{Kind: priorityControlFilter, Index: index})
+		if !ok || rect.Min.Y != 1 {
+			t.Fatalf("tab %d: %v %v", index, rect, ok)
+		}
+	}
+	geometry, ok := d.notifications.scrollbar.Geometry()
+	if !ok || geometry.MaxScroll == 0 {
+		t.Fatal("missing scrollbar")
+	}
+	at := uv.Pos(geometry.Track.Min.X, geometry.Thumb.Min.Y)
+	down := mouseAt(leftButtonDown, at)
+	if !d.ComponentHandlesMouse(down) {
+		t.Fatal("track not claimed")
+	}
+	d.HandleMouse(down)
+	if !d.ComponentPointerCaptured() {
+		t.Fatal("drag not captured")
+	}
+	for _, y := range []int{geometry.Track.Min.Y + geometry.Track.Dy()/2, geometry.Track.Max.Y - 1} {
+		d.HandleMouse(mouseAt(tea.MouseMotionMsg{Button: tea.MouseLeft}, uv.Pos(at.X, y)))
+		terminal.drawPriority(d, chats)
+	}
+	geometry, _ = d.notifications.scrollbar.Geometry()
+	if d.notifications.priority.current().scroll != geometry.MaxScroll {
+		t.Fatalf("bottom: %d / %d", d.notifications.priority.current().scroll, geometry.MaxScroll)
+	}
+	d.HandleMouse(mouseAt(tea.MouseMotionMsg{Button: tea.MouseLeft}, uv.Pos(at.X, geometry.Track.Min.Y)))
+	terminal.drawPriority(d, chats)
+	if d.notifications.priority.current().scroll != 0 {
+		t.Fatalf("top: %d", d.notifications.priority.current().scroll)
+	}
+	d.HandleMouse(mouseAt(leftButtonUp, at))
+	if d.ComponentPointerCaptured() {
+		t.Fatal("release retained capture")
+	}
+	d.HandleMouse(down)
+	d.SetPriorityTab(PriorityTabActivity)
+	if d.notifications.scrollbar.IsDragging() {
+		t.Fatal("tab change retained drag")
+	}
+	terminal.drawPriority(d, chats)
+	geometry, ok = d.notifications.scrollbar.Geometry()
+	if !ok {
+		t.Fatal("activity scrollbar missing")
+	}
+	trackEnd := uv.Pos(geometry.Track.Min.X, geometry.Track.Max.Y-1)
+	d.HandleMouse(mouseAt(leftButtonDown, trackEnd))
+	terminal.drawPriority(d, chats)
+	if d.notifications.priority.current().scroll == 0 || !d.ComponentPointerCaptured() {
+		t.Fatal("track click did not seek and capture")
+	}
+	d.HandleMouse(mouseAt(leftButtonUp, trackEnd))
+	newRatatuiTestTerminal(100, 200).drawPriority(d, chats)
+	if _, ok := d.notifications.scrollbar.Geometry(); ok {
+		t.Fatal("fitting content retains scrollbar")
+	}
+	terminal.drawPriority(d, chats)
+	d.ShowSession()
+	terminal.drawCombined(d, chats)
+	if _, ok := d.notifications.scrollbar.Geometry(); ok {
+		t.Fatal("hidden priority retains scrollbar")
+	}
+}
+
+func TestPriorityScrollbarStaysAtBottomWhenSeekingExpandsInlineForm(t *testing.T) {
+	d := priorityDashboard()
+	d.SetDecisionCards([]core.DecisionCard{decisionAt("dec_top", "d1", 100)})
+	var cards core.SnapshotMap[string, wiretypes.NotificationCard]
+	chats := map[string]*chat.ActiveChat{}
+	for _, spec := range []struct {
+		id    string
+		since int64
+	}{{"q1", 50}, {"q2", 40}} {
+		request := question(spec.id)
+		mutableSessionDetail(d, spec.id).pendingElicitations = []core.ElicitationRequest{request}
+		form := wiretypes.CardFormElicitation(&request, spec.since)
+		cards.Insert(spec.id, wiretypes.NotificationCard{SinceMs: spec.since, Badge: core.NotificationKindNeedsInput, Form: &form})
+		chats[spec.id], _ = formChat(spec.id, request)
+	}
+	d.SetNotificationCards(&cards)
+	d.SetPriorityTab(PriorityTabDecisions)
+
+	terminal := newRatatuiTestTerminal(100, 14)
+	terminal.drawPriority(d, chats)
+	before, ok := d.notifications.scrollbar.Geometry()
+	if !ok || before.MaxScroll == 0 {
+		t.Fatal("missing initial scrollbar")
+	}
+
+	at := uv.Pos(before.Track.Min.X, before.Thumb.Min.Y)
+	d.HandleMouse(mouseAt(leftButtonDown, at))
+	d.HandleMouse(mouseAt(tea.MouseMotionMsg{Button: tea.MouseLeft}, uv.Pos(at.X, before.Track.Max.Y-1)))
+	terminal.drawPriority(d, chats)
+	after, ok := d.notifications.scrollbar.Geometry()
+	if !ok {
+		t.Fatal("missing scrollbar after drag")
+	}
+	if after.MaxScroll <= before.MaxScroll {
+		t.Fatalf("expected inline form activation to grow maxScroll: before=%d after=%d", before.MaxScroll, after.MaxScroll)
+	}
+	if got := d.notifications.priority.current().scroll; got != after.MaxScroll {
+		t.Fatalf("scroll = %d, want bottom %d after inline form expansion", got, after.MaxScroll)
+	}
+	if after.Thumb.Max.Y != after.Track.Max.Y {
+		t.Fatalf("thumb bottom = %d, want track bottom %d", after.Thumb.Max.Y, after.Track.Max.Y)
 	}
 }
