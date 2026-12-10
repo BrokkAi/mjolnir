@@ -4,6 +4,7 @@ import { getPromptHistory } from '../../api/client';
 import type { PromptHistoryScope } from '../../api/types';
 import { OverlaySheet } from './OverlaySheet';
 import { describeError } from './format';
+import { t, tc, tf } from '../../l10n';
 
 /**
  * Previously submitted prompts, scoped to this session, its project or
@@ -16,10 +17,10 @@ export interface PromptHistoryModalProps {
   onPick: (text: string) => void;
 }
 
-const SCOPES: { id: PromptHistoryScope; label: string }[] = [
-  { id: 'session', label: 'Session' },
-  { id: 'project', label: 'Project' },
-  { id: 'all', label: 'All' },
+const SCOPES: { id: PromptHistoryScope; label: () => string }[] = [
+  { id: 'session', label: () => t('Session') },
+  { id: 'project', label: () => t('Project') },
+  { id: 'all', label: () => tc('prompt history scope', 'All') },
 ];
 
 export function PromptHistoryModal({ sessionId, onClose, onPick }: PromptHistoryModalProps) {
@@ -63,8 +64,13 @@ export function PromptHistoryModal({ sessionId, onClose, onPick }: PromptHistory
   }, [sessionId, scope, query]);
 
   return (
-    <OverlaySheet title="Prompt history" subtitle="Pick a prompt to put back in the composer" onClose={onClose} testId="prompt-history">
-      <div className="mb-3 flex gap-1 rounded-lg border border-line bg-surface p-0.5" role="tablist" aria-label="Prompt history scope">
+    <OverlaySheet
+      title={t('Prompt history')}
+      subtitle={t('Pick a prompt to put back in the composer')}
+      onClose={onClose}
+      testId="prompt-history"
+    >
+      <div className="mb-3 flex gap-1 rounded-lg border border-line bg-surface p-0.5" role="tablist" aria-label={t('Prompt history scope')}>
         {SCOPES.map(item => (
           <button
             key={item.id}
@@ -76,7 +82,7 @@ export function PromptHistoryModal({ sessionId, onClose, onPick }: PromptHistory
               scope === item.id ? 'bg-raised text-fg' : 'text-muted hover:text-fg'
             }`}
           >
-            {item.label}
+            {item.label()}
           </button>
         ))}
       </div>
@@ -86,19 +92,19 @@ export function PromptHistoryModal({ sessionId, onClose, onPick }: PromptHistory
           type="search"
           value={query}
           onChange={event => setQuery(event.target.value)}
-          placeholder="Search prompts"
-          aria-label="Search prompts"
+          placeholder={t('Search prompts')}
+          aria-label={t('Search prompts')}
           className="min-w-0 flex-1 bg-transparent text-[13px] text-fg outline-none placeholder:text-muted"
         />
         {loading && <LoaderCircle className="size-3.5 shrink-0 animate-spin text-muted" aria-hidden />}
       </label>
       {error && (
         <p role="alert" className="mb-2 rounded-md border border-danger/40 bg-danger/10 px-2.5 py-1.5 text-xs text-danger">
-          Could not load prompt history: {error}
+          {tf('Could not load prompt history: %s', error)}
         </p>
       )}
       {!loading && !error && entries.length === 0 && (
-        <p className="py-6 text-center text-sm text-muted">No prompts found.</p>
+        <p className="py-6 text-center text-sm text-muted">{t('No prompts found.')}</p>
       )}
       <ul className="divide-y divide-line/60 overflow-hidden rounded-lg border border-line">
         {entries.map((entry, index) => (
@@ -116,7 +122,7 @@ export function PromptHistoryModal({ sessionId, onClose, onPick }: PromptHistory
           </li>
         ))}
       </ul>
-      {truncated && <p className="mt-2 text-[11px] text-muted">Older prompts are not shown.</p>}
+      {truncated && <p className="mt-2 text-[11px] text-muted">{t('Older prompts are not shown.')}</p>}
     </OverlaySheet>
   );
 }

@@ -28,6 +28,7 @@ const (
 )
 
 func TestPurgePackReaderMatchesGitObjectIDsAndInPackDeltas(t *testing.T) {
+	t.Parallel()
 	known := []byte(purgeKnownCommit)
 	if got := gitObjectID("commit", known, false); got != purgeKnownCommitSha {
 		t.Fatalf("sha1 = %s", got)
@@ -89,6 +90,7 @@ func TestPurgePackReaderMatchesGitObjectIDsAndInPackDeltas(t *testing.T) {
 }
 
 func TestPurgePackReaderSkipsADeltaWhoseBaseIsOutsideThePack(t *testing.T) {
+	t.Parallel()
 	threeParents := purgeCommitWithParents(3, "holds untracked")
 	pack := purgePackHeader(1)
 	pack = purgePushRefDelta(t, pack, bytes.Repeat([]byte{0xab}, 20), []byte(purgeKnownCommit), threeParents)
@@ -103,6 +105,7 @@ func TestPurgePackReaderSkipsADeltaWhoseBaseIsOutsideThePack(t *testing.T) {
 }
 
 func TestPurgePackReaderDiscardsALargeBlobInBoundedChunks(t *testing.T) {
+	t.Parallel()
 	blob := bytes.Repeat([]byte{'x'}, 200*1024)
 	pack := purgePackHeader(2)
 	pack = purgePushRaw(t, pack, 1, []byte(purgeKnownCommit))
@@ -126,6 +129,7 @@ func TestPurgePackReaderDiscardsALargeBlobInBoundedChunks(t *testing.T) {
 }
 
 func TestPurgePackReaderRejectsATruncatedBundle(t *testing.T) {
+	t.Parallel()
 	_, err := commitParentCounts([]byte("# v2 git bundle\n\nPACK"))
 	if err == nil {
 		t.Fatal("a truncated bundle was read")
