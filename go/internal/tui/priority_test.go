@@ -2032,6 +2032,48 @@ func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
 	if !strings.Contains(stackedOut, "ACP pretty name") || !strings.Contains(stackedOut, "Idle  podman  codex-1") {
 		t.Fatalf("Priority gap clipped compact session status line at 60x19 stacked minimum:\n%s", stackedOut)
 	}
+	// With two compact sessions in the same project, the stacked minimum reserves
+	// four list rows (project heading, first session title+status, second session
+	// clickable title). The optional spacer must yield so the second session stays
+	// visible and clickable, and appear once one more row is available.
+	first := runningSession()
+	first.UpdatedAt = "2026-08-09T01:00:00Z"
+	second := runningSession()
+	second.ID = "sess-2"
+	secondTitle := "Second stacked session"
+	second.Title = secondTitle
+	second.ACPSessionTitle = &secondTitle
+	second.UpdatedAt = "2026-08-09T00:59:00Z"
+	twoState := core.StateState{Version: core.StateVersion}
+	twoState.EnvironmentOwners.Insert(first.ID, first.ID)
+	twoState.EnvironmentOwners.Insert(second.ID, second.ID)
+	twoState.Sessions.Insert(first.ID, first)
+	twoState.Sessions.Insert(second.ID, second)
+	stackedTwo := NewDashboardState(config(), twoState, map[string]wiretypes.ProfileQuota{})
+	publishFixtureVerdicts(stackedTwo)
+	serveAttention(stackedTwo, []string{first.ID, second.ID}, core.SessionAttentionIdle)
+	stackedTwo.SetPaneSize(SupportPaneTargets, core.PaneSizeMinimized)
+	stackedTwo.SetPaneSize(SupportPaneQuota, core.PaneSizeMinimized)
+	stackedTwoMin := strings.Join(drawn(stackedTwo, 60, 20), "\n")
+	if strings.Contains(stackedTwoMin, "Terminal too small") {
+		t.Fatalf("two-session stacked minimum broke:\n%s", stackedTwoMin)
+	}
+	if !strings.Contains(stackedTwoMin, "ACP pretty name") || !strings.Contains(stackedTwoMin, "Idle  podman") || !strings.Contains(stackedTwoMin, "Second stacked session") {
+		t.Fatalf("Priority gap clipped second compact session at 60x20 stacked minimum:\n%s", stackedTwoMin)
+	}
+	if len(stackedTwo.sessionRowAreas) < 2 {
+		t.Fatalf("60x20 stacked minimum left %d clickable session hitboxes, want at least 2", len(stackedTwo.sessionRowAreas))
+	}
+	stackedTwoRoom := strings.Join(drawn(stackedTwo, 60, 30), "\n")
+	if !strings.Contains(stackedTwoRoom, "Second stacked session") {
+		t.Fatalf("60x30 stacked layout lost second compact session:\n%s", stackedTwoRoom)
+	}
+	if stackedTwo.priorityRowArea == nil || len(stackedTwo.projectHeadingAreas) == 0 {
+		t.Fatal("60x30 stacked layout missing Priority or project heading areas")
+	}
+	if gap := stackedTwo.projectHeadingAreas[0].Second.Min.Y - stackedTwo.priorityRowArea.Max.Y; gap != 1 {
+		t.Fatalf("60x30 stacked layout gap between Priority and heading = %d, want 1", gap)
+	}
 	// Empty-state instructions keep all their lines before the optional gap is drawn:
 	// a 6-row empty Sessions pane shows both "No sessions yet" and its guidance.
 	empty := NewDashboardState(config(), core.NewStateState(), map[string]wiretypes.ProfileQuota{})

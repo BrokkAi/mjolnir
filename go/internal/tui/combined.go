@@ -590,8 +590,12 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	_, syncing := dashboard.sessionsSyncLabel()
 	dimensions := [3]supportPaneDimensions{
 		{pane: SupportPaneSessions, dimensions: PaneDimensions{
-			minimized: minimizedSessionRows(area.Dy(), sessionsLayout.minimizedContentHeight()) +
-				sessionActionsHeight + priorityRowHeight + combinedFlag(syncing) + 2,
+			minimized: sessionsMinimumHeight(
+				priorityRowHeight,
+				0,
+				syncing,
+				minimizedSessionRows(area.Dy(), sessionsLayout.minimizedContentHeight()),
+			),
 			full:        sessionsLayout.contentHeight(dashboard.prioritySidebarRows(false)) + 2 + combinedFlag(syncing),
 			standardCap: area.Dy() / 3,
 		}},
@@ -680,7 +684,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 		// shrinks below its own minimum, and Sessions' minimum frame always wins.
 		contentWidth := max(sidebarArea.Dx()-2, 0)
 		_, hasSyncLine := dashboard.sessionsSyncLine(contentWidth)
-		minListRows := sessionsMinimumListRows(dashboard, &sessionsLayout, dashboard.SessionsMinimized(), *dashboard.sessionsFilter.Get() != nil, contentWidth)
+		minListRows := sessionsMinimumListRows(dashboard, &sessionsLayout, *dashboard.sessionsFilter.Get() != nil, contentWidth, area.Dy())
 		sessionsFloor := sessionsMinimumHeight(dashboard.prioritySidebarHeight(), priorityRowSpacing, hasSyncLine, minListRows)
 		workspaceHeight = min(
 			min(workspaceTarget, max(max(sidebarHeight-sessionsFloor, 0), paneMinimum)),
