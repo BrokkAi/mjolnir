@@ -101,6 +101,10 @@ You can observe the improvement both by opening the web viewer against a large s
   Rationale: Selected by the user on the Round-9 design check-in (`dec_4fbb82b575d4b4143f7b4e64ad511b4e`). Net code reduction across 9 files eliminating all three recurring defect families structurally.
   Date/Author: 2026-12-10 / User decision + Parent orchestrator (Round 9 check-in)
 
+- Decision: Apply server-owned suspended search consistently to live-retained suspended rows in `desktop/Sidebar.tsx`, queue an immediate replacement read in `loadStoredHistory` when an open session changes during its initial history fetch, scope `useRetainedSessionDetail` error callbacks with effect cancellation so route switches never leak an earlier session's error, and narrow `desktop/TerminalDrawer.tsx` subscriptions to only its focused session and mounted terminal IDs.
+  Rationale: Closes all four Round-10 P2 findings from Reviewer 1 (Reviewer 2 was already clean).
+  Date/Author: 2026-12-10 / Parent orchestrator (Round 10 review)
+
 ## Outcomes & Retrospective
 
 All implementation milestones and Round 1–4 review refinements are complete and validated against Go tests (`store`, `server`, `daemon`), full web checks (`l10n`, `typecheck`, 34 Vitest files / 358 tests, production Vite bundle rebuild into `go/internal/server/data/web/dist`), and desktop `node:test` suites (10/10 passing; note `desktop/node_modules` could not install offline due to uncached `webcrypto-core-1.9.2`).

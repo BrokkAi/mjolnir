@@ -34,11 +34,16 @@ const ATTENTION_GROUPS: { key: string; label: () => string; match: (row: Session
 
 function buildGroups(tree: Tree, groupBy: GroupBy, filter: string, meta: SnapshotMetadata | null, serverMatched: ReadonlySet<string>): Group[] {
   const needle = filter.trim().toLowerCase();
-  const matches = (row: SessionRow): boolean =>
-    !needle ||
-    serverMatched.has(row.id) ||
-    [row.title, projectOf(row), snippet(row), row.target_id].some(text => text.toLowerCase().includes(needle)) ||
-    tree.childrenOf(row.id).some(matches);
+  const isSuspendedCatalogRow = (row: SessionRow): boolean =>
+    !row.subagent_parent_id && (row.lifecycle === 'suspended' || row.capabilities.resume === true);
+  const matches = (row: SessionRow): boolean => {
+    if (!needle) return true;
+    if (isSuspendedCatalogRow(row)) return serverMatched.has(row.id);
+    return (
+      [row.title, projectOf(row), snippet(row), row.target_id].some(text => text.toLowerCase().includes(needle)) ||
+      tree.childrenOf(row.id).some(matches)
+    );
+  };
   const roots = tree.roots
     .filter(matches)
     .sort(

@@ -245,7 +245,11 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
     try {
       const page = await getHistory(id);
       if (epochOf(id) !== epoch) return true;
-      const stale = (useSessionStore.getState().detailEpochs[id] ?? 0) !== startDetailEpoch;
+      const endState = useSessionStore.getState();
+      const endOrdinal = rowOrdinal(selectSessionRow(endState, id));
+      const stale =
+        (endState.detailEpochs[id] ?? 0) !== startDetailEpoch ||
+        (endOrdinal !== null && startOrdinal !== null && endOrdinal > startOrdinal);
       patch(id, current => ({
         ...current,
         olderItems: page.items,
@@ -266,6 +270,9 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
         error: null,
         blocked: null,
       }));
+      if (stale && !queued.has(id) && openConversationIds(get()).includes(id)) {
+        queued.set(id, { force: true });
+      }
       return true;
     } catch (error) {
       if (epochOf(id) !== epoch) return true;

@@ -158,32 +158,49 @@ export function useRetainedSessionDetail(
 
   useEffect(() => {
     if (!id) return;
+    let cancelled = false;
     const release = retainSessionDetail(id);
     const state = useSessionStore.getState();
     const liveRow = state.sessionsById[id];
     if (!liveRow || liveRow.detail === false || state.staleDetailIds[id]) {
-      void state.ensureSessionDetail(id).catch(error => onErrorRef.current?.(error));
+      void state.ensureSessionDetail(id).catch(error => {
+        if (!cancelled) onErrorRef.current?.(error);
+      });
     }
-    return release;
+    return () => {
+      cancelled = true;
+      release();
+    };
   }, [id]);
 
   useEffect(() => {
     const removed = prior.current.id === id && prior.current.inLive && !inLive;
     prior.current = { id, inLive };
-    if (removed && id) {
-      void useSessionStore
-        .getState()
-        .ensureSessionDetail(id, { force: true })
-        .catch(error => onErrorRef.current?.(error));
-    }
+    if (!removed || !id) return;
+    let cancelled = false;
+    void useSessionStore
+      .getState()
+      .ensureSessionDetail(id, { force: true })
+      .catch(error => {
+        if (!cancelled) onErrorRef.current?.(error);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [id, inLive]);
 
   useEffect(() => {
     if (!id || !needsDetail) return;
+    let cancelled = false;
     void useSessionStore
       .getState()
       .ensureSessionDetail(id)
-      .catch(error => onErrorRef.current?.(error));
+      .catch(error => {
+        if (!cancelled) onErrorRef.current?.(error);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [id, needsDetail]);
 }
 /** Wait before reading a row again after the stream moved it mid-fetch; one timer per session. */

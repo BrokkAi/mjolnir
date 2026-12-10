@@ -740,6 +740,51 @@ describe('conversation fetch gating', () => {
       transcripts().unwatchConversation('split');
     });
 
+    it('immediately retries stored history when the session updates while the initial history read is in flight', async () => {
+      sessions().applySnapshot(snapshot([liveRow('main')], { sequence: 1 }));
+      let ordinal = 2;
+      let historyCalls = 0;
+      let releaseFirst!: (response: Response) => void;
+      net = mockFetch({
+        '/api/v1/sessions/c1/row': () => jsonResponse({ row: { ...stopped('c1'), latest_event_ordinal: ordinal } }),
+        '/api/v1/sessions/c1/history': () => {
+          historyCalls += 1;
+          if (historyCalls === 1) {
+            return new Promise<Response>(resolve => {
+              releaseFirst = resolve;
+            });
+          }
+          return jsonResponse({
+            items: [{ stable_id: 'agent:5', position: 5, role: 'agent', text: 'latest turn' }],
+            before: null,
+            frontier: 5,
+          });
+        },
+      });
+      await sessions().ensureSessionDetail('c1');
+      const opening = transcripts().openConversation('c1');
+      expect(historyCalls).toBe(1);
+
+      // While the first history request is still in flight, c1 changes and its detail refreshes first.
+      ordinal = 5;
+      sessions().applyFrame(delta(1, 2, { detail_changed: ['c1'] }));
+      await sessions().ensureSessionDetail('c1');
+
+      // When the initial history response arrives, it must queue and run the replacement read.
+      releaseFirst(
+        jsonResponse({
+          items: [{ stable_id: 'agent:2', position: 2, role: 'agent', text: 'older turn' }],
+          before: null,
+          frontier: 2,
+        }),
+      );
+      await opening;
+      await flush();
+      expect(historyCalls).toBe(2);
+      expect(transcripts().entries.c1.historyStale).toBe(false);
+      expect(transcripts().entries.c1.olderItems.map(item => item.stable_id)).toEqual(['agent:5']);
+    });
+
     it('falls back to stored history when the live conversation answers 404', async () => {
       const row = liveRow('c2');
       sessions().applySnapshot(
