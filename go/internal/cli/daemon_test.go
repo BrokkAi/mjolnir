@@ -1137,6 +1137,16 @@ func TestConfigureHostDaemonEnvironmentForwardsPprofAddr(t *testing.T) {
 			t.Fatalf("expected MJ_DAEMON_PPROF_ADDR to be dropped, got %q", entry)
 		}
 	}
+	if _, present := serviceEnvironment(login, true, "/run/user/1")["MJ_DAEMON_PPROF_ADDR"]; present {
+		t.Fatal("serviceEnvironment(found=true) kept login MJ_DAEMON_PPROF_ADDR")
+	}
+	if _, present := serviceEnvironment(nil, false, "/run/user/1")["MJ_DAEMON_PPROF_ADDR"]; present {
+		t.Fatal("serviceEnvironment(found=false) kept empty caller MJ_DAEMON_PPROF_ADDR")
+	}
+	t.Setenv("MJ_DAEMON_PPROF_ADDR", "127.0.0.1:6061")
+	if got := serviceEnvironment(nil, false, "/run/user/1")["MJ_DAEMON_PPROF_ADDR"]; got != "127.0.0.1:6061" {
+		t.Fatalf("serviceEnvironment(found=false) = %q, want 127.0.0.1:6061", got)
+	}
 }
 
 // Hard-won: 2be31d67: restart stopped the old daemon before discovering the replacement config was invalid.

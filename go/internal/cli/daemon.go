@@ -1518,14 +1518,17 @@ func serviceEnvironment(loginEnvironment map[string]string, found bool, runtimeD
 	environment := map[string]string{}
 	if found {
 		maps.Copy(environment, loginEnvironment)
+		delete(environment, "MJ_DAEMON_PPROF_ADDR")
 	} else {
 		for _, entry := range os.Environ() {
 			if name, value, ok := strings.Cut(entry, "="); ok {
 				environment[name] = value
 			}
 		}
+		if environment["MJ_DAEMON_PPROF_ADDR"] == "" {
+			delete(environment, "MJ_DAEMON_PPROF_ADDR")
+		}
 	}
-	delete(environment, "MJ_DAEMON_PPROF_ADDR")
 	environment["XDG_RUNTIME_DIR"] = runtimeDir
 	environment["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + runtimeDir + "/bus"
 	return environment

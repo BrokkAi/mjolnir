@@ -338,8 +338,8 @@ func TestWaiterServiceKeepsValuesOutOfArgumentsAndUsesClientInode(t *testing.T) 
 	if instanceSet {
 		names = append(names, "MJ_INSTANCE")
 	}
-	_, pprofSet := os.LookupEnv("MJ_DAEMON_PPROF_ADDR")
-	if pprofSet && os.Getenv("MJ_DAEMON_PPROF_ADDR") != "" {
+	names = slices.DeleteFunc(names, func(name string) bool { return name == "MJ_DAEMON_PPROF_ADDR" })
+	if os.Getenv("MJ_DAEMON_PPROF_ADDR") != "" {
 		names = append(names, "MJ_DAEMON_PPROF_ADDR")
 	}
 	slices.Sort(names)
