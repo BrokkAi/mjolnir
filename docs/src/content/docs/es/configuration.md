@@ -1551,7 +1551,7 @@ Defínelas en el entorno que inicia el daemon y luego ejecuta
 | `MJ_WORKER_SHA256` | Digest hexadecimal de 64 caracteres obligatorio para `MJ_WORKER_URL`. |
 | `MJ_VOICE_WORKER` | Ruta del programa auxiliar de dictado local. |
 | `MJ_INSTANCE` | Nombre de la instancia; mismo efecto que `--instance`. |
-| `MJ_SSH_CONTROL_MASTER` | Define `0` para desactivar el uso compartido de conexiones SSH (ControlMaster) con fines de diagnóstico. Mjolnir averigua cuántas sesiones lleva cada conexión compartida a partir del rechazo del servidor y no tiene ningún ajuste para ello; consulta la [guía de SSH](/es/ssh/#sharing-connections-per-host). |
+| `MJ_SSH_CONTROL_MASTER` | Define `0` para desactivar el uso compartido de conexiones SSH (ControlMaster) con fines de diagnóstico. Mjolnir averigua cuántas sesiones lleva cada conexión compartida a partir del rechazo del servidor y no tiene ningún ajuste para ello; consulta la [guía de SSH](/es/ssh/#compartir-conexiones-por-host). |
 | `MJ_DEV_RESTART_STALE_DAEMON` | Cuando se define con cualquier valor, un cliente reinicia un daemon en ejecución cuyo ejecutable se reemplazó, o cuyos workers de desarrollo cambiaron, desde que arrancó, salvo que la compilación del daemon sea más reciente que la del cliente. Para copias de trabajo de desarrollo. |
 | `MJ_TURN_STALL_TIMEOUT_MS` | Milisegundos de silencio del harness, sin ninguna llamada a herramienta abierta, tras los cuales el worker termina el turno con el motivo `harness_inactive`. Desactivado salvo que se defina con un valor positivo. |
 | `MJ_TURN_TOOL_STALL_TIMEOUT_MS` | Milisegundos que puede ejecutarse una llamada a herramienta antes de que el worker termine el turno de la misma forma. Desactivado salvo que se defina con un valor positivo. |
