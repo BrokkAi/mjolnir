@@ -59,7 +59,10 @@ Install Podman or Docker (or Apple container on Apple-silicon macOS 26).
 Mjolnir finds the engine at its next check and lists a runtime for it; nothing
 needs configuring. Until then the new-session wizard and the Targets page say
 that no container engine was found here and that installing one is all it
-takes. **prefix+s
+takes. **Detect runtimes** asks this computer and every machine at once, adds
+what each now runs, and says why it left anything out. It is on **Settings →
+Runtimes** in the terminal and the Web UI, and in the Web UI and desktop app
+also on the Targets page and under New session's target list. **prefix+s
 Settings → Runtimes** changes a runtime's image, size and permissions, and
 turns one off.
 

@@ -201,6 +201,9 @@ export function CommandPalette({ onConnections }: { onConnections: () => void })
       { id: 'target', label: 'Group sessions by target', run: () => set({ groupBy: 'target' }) },
       { id: 'priority', label: 'Open priority', run: () => navigate({ name: 'priority' }) },
       { id: 'targets', label: 'Open targets', run: () => navigate({ name: 'targets' }) },
+      // Settings offers the way back to the screen these were chosen from.
+      { id: 'add-machine', label: 'Add machine…', run: () => useUiStore.getState().addMachine(useUiStore.getState().route) },
+      { id: 'detect-runtimes', label: 'Detect runtimes…', run: () => useUiStore.getState().detectRuntimes(useUiStore.getState().route) },
       { id: 'quota', label: 'Open quota', run: () => navigate({ name: 'quota' }) },
       { id: 'usage', label: 'Open usage', run: () => navigate({ name: 'usage' }) },
       { id: 'settings', label: 'Open settings', hint: shortcutKeys('settings'), run: () => navigate({ name: 'settings', path: [] }) },

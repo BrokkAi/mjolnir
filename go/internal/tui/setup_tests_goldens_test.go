@@ -164,7 +164,7 @@ func TestGoldenSettingsRoot(t *testing.T) {
 	fmt.Fprintf(&output, "saved theme: %s\n", savedConfig.Theme.Label())
 	appendSetupState(&output, "active theme before save acknowledgement", themed, 100, 30)
 	fmt.Fprintf(&output, "%s\n", setupRenderedThemeColors(t, themed, core.UiThemeMidnight))
-	themed.SetupSaved(saved.Generation, savedConfig, nil)
+	themed.SetupSaved(saved.Generation, savedConfig, false, nil)
 	appendSetupState(&output, "Light theme after save acknowledgement", themed, 100, 30)
 	fmt.Fprintf(&output, "%s\n", setupRenderedThemeColors(t, themed, core.UiThemeLight))
 	themed.BeginSetup()
@@ -212,7 +212,7 @@ func TestGoldenSettingsRoot(t *testing.T) {
 		themed.HandleKey(key(tea.KeyTab))
 		saved, savedConfig := setupSave(t, themed, "Settings save")
 		fmt.Fprintf(&output, "saved theme: %s\n", savedConfig.Theme.Label())
-		themed.SetupSaved(saved.Generation, savedConfig, nil)
+		themed.SetupSaved(saved.Generation, savedConfig, false, nil)
 		fmt.Fprintf(&output, "%s after save acknowledgement: %s\n", target.Label(),
 			setupRenderedThemeColors(t, themed, chat.Resolve(target, false, chat.TerminalBackground()).Theme))
 		themed.BeginSetup()
@@ -278,7 +278,7 @@ func TestGoldenBuildCache(t *testing.T) {
 		t.Fatalf("machine settings: %v", err)
 	}
 	fmt.Fprintf(&output, "saved machine.local: %s\n", setupValueDisplay(machine))
-	savedSize.SetupSaved(save.Generation, saved, nil)
+	savedSize.SetupSaved(save.Generation, saved, false, nil)
 	savedSize.BeginSetup()
 	for _, name := range cachePath {
 		setupChooseByKeyboard(t, savedSize, name)
@@ -719,6 +719,12 @@ func TestGoldenGlobalSubagentDiscoveryAndSave(t *testing.T) {
 	if !saved.Subagents.IsConfigured() || saved.Subagents.Subtle[0].Model != "smarter" || saved.Subagents.Oracle[0].Model != "smarter" {
 		t.Fatalf("subagents = %#v", saved.Subagents)
 	}
+	// Exercise the warning without changing the golden's dialog flow.
+	warningDashboard := setupAt(t, "subagents")
+	warningDashboard.SetupSaved(setupDialog(t, warningDashboard).generation, saved, true, nil)
+	if notice, _ := warningDashboard.Notice(); !strings.HasPrefix(notice, "Saved — Before-push review is enabled by default") {
+		t.Fatalf("missing leading warning: %s", notice)
+	}
 	dialog.saving = false
 	dialog.path = []string{"subagents"}
 	setupValueInsert(&dialog.draft, []string{"subagents"}, "straightforward", []any{})
@@ -744,7 +750,7 @@ func TestGoldenGlobalSubagentDiscoveryAndSave(t *testing.T) {
 	if validation == nil {
 		t.Fatal("a cleared straightforward choice validates")
 	}
-	dashboard.SetupSaved(save.Generation, core.Config{}, errors.New(validation.Error()))
+	dashboard.SetupSaved(save.Generation, core.Config{}, false, errors.New(validation.Error()))
 	dialog = setupDialog(t, dashboard)
 	if !slices.Equal(dialog.path, []string{"subagents"}) {
 		t.Fatalf("path = %v", dialog.path)

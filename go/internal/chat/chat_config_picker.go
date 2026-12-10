@@ -5,7 +5,6 @@
 package chat
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
@@ -14,6 +13,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 type configControl int
@@ -83,7 +83,7 @@ func configPickerNewOptions(options []schema.SessionConfigOption, dialog bool) *
 	if len(items) == 0 {
 		return nil
 	}
-	picker := newConfigPicker("Session settings", nil, nil, dialog, items)
+	picker := newConfigPicker(l10n.T("Session settings"), nil, nil, dialog, items)
 	return &picker
 }
 
@@ -210,7 +210,7 @@ func (p *configPicker) displayTitle() string {
 	if p.filter.IsEmpty() {
 		return p.title
 	}
-	return p.title + ": " + p.filter.Value()
+	return l10n.F("%s: %s", p.title, p.filter.Value())
 }
 
 func configOptionKey(option *schema.SessionConfigOption) string {
@@ -260,7 +260,7 @@ func (c *ChatState) configKeyUserSettable(key string) bool {
 }
 
 func (c *ChatState) policyConfigNotice() string {
-	return "The target's permission policy sets this setting; use /plan to switch to Plan mode"
+	return l10n.T("The target's permission policy sets this setting; use /plan to switch to Plan mode")
 }
 
 func (c *ChatState) advertisedConfigValues(key string) []core.SessionConfigChoice {
@@ -349,11 +349,11 @@ func (c *ChatState) promptConfigChipAt(column int, row int) (string, bool) {
 
 func (c *ChatState) openPromptConfigPicker(key string) {
 	if c.workerClosing() {
-		c.SetNotice("The worker is closing; this configuration change was not sent")
+		c.SetNotice(l10n.T("The worker is closing; this configuration change was not sent"))
 		return
 	}
 	if !c.openConfigPicker(key) {
-		c.SetNotice(fmt.Sprintf("The agent does not advertise %s values; usage: /%s <value>", key, key))
+		c.SetNotice(l10n.F("The agent does not advertise %s values; usage: /%s <value>", key, key))
 	}
 }
 
@@ -441,7 +441,7 @@ func (c *ChatState) applyConfigPickerSelection() ChatAction {
 	switch item := selection.(type) {
 	case configPickerItemOption:
 		if !c.openConfigPickerWithPresentation(item.key, dialog) {
-			c.SetNotice(fmt.Sprintf("The agent no longer advertises values for %s; this configuration change was not sent", item.key))
+			c.SetNotice(l10n.F("The agent no longer advertises values for %s; this configuration change was not sent", item.key))
 		}
 		return ChatActionNone{}
 	case configPickerItemValue:
@@ -449,11 +449,11 @@ func (c *ChatState) applyConfigPickerSelection() ChatAction {
 	}
 	c.configPicker = nil
 	if c.workerClosing() {
-		c.SetNotice("The worker is closing; this configuration change was not sent")
+		c.SetNotice(l10n.T("The worker is closing; this configuration change was not sent"))
 		return ChatActionNone{}
 	}
 	if !slices.ContainsFunc(c.configValues(key), func(choice core.SessionConfigChoice) bool { return choice.Value == value }) {
-		c.SetNotice(fmt.Sprintf("The agent no longer advertises %s value %s; this configuration change was not sent", key, value))
+		c.SetNotice(l10n.F("The agent no longer advertises %s value %s; this configuration change was not sent", key, value))
 		return ChatActionNone{}
 	}
 	return ChatActionSetConfig{Key: key, Value: value}
@@ -482,7 +482,7 @@ func renderConfigPicker(frame *Frame, area uv.Rectangle, chat *ChatState) (uv.Re
 		return renderConfigDialog(frame, area, picker, rows), true
 	}
 	title := " " + picker.displayTitle() + " "
-	width := len("No matches")
+	width := displayWidth(l10n.T("No matches"))
 	if len(rows) > 0 {
 		width = 0
 		for _, row := range rows {
@@ -503,7 +503,7 @@ func renderConfigPicker(frame *Frame, area uv.Rectangle, chat *ChatState) (uv.Re
 	picker.form.Declare(configControlFilter, ControlKindTextField{})
 	ChoiceListRender(frame, inner, rows, selected, &picker.form, configControlValues)
 	if len(rows) == 0 {
-		frame.RenderWidget(NewParagraph(RawText("No matches")).WithStyle(Muted()), inner)
+		frame.RenderWidget(NewParagraph(RawText(l10n.T("No matches"))).WithStyle(Muted()), inner)
 	}
 	picker.form.EndFrame(configControlValues)
 	return outer, true
@@ -519,15 +519,16 @@ func renderConfigDialog(frame *Frame, area uv.Rectangle, picker *configPicker, r
 	title := LineFrom(StyledSpan(" "+picker.displayTitle()+" ", Title(true)))
 	frame.RenderWidget(Panel(true).
 		WithTitle(title).
-		WithTitleBottom(LineFrom(StyledSpan(" Esc close ", Muted())).RightAligned()), popup)
+		WithTitleBottom(LineFrom(StyledSpan(" Esc "+l10n.T("close")+" ", Muted())).RightAligned()), popup)
 
 	picker.form.BeginFrame()
 	picker.form.Declare(configControlFilter, ControlKindTextField{})
 	ChoiceListRender(frame, chunks[0], rows, picker.selected(), &picker.form, configControlValues)
 	if len(rows) == 0 {
-		frame.RenderWidget(NewParagraph(RawText("No matches")).WithStyle(Muted()), chunks[0])
+		frame.RenderWidget(NewParagraph(RawText(l10n.T("No matches"))).WithStyle(Muted()), chunks[0])
 	}
-	frame.RenderWidget(NewParagraph(RawText(" type to filter · ↑/↓ select · Enter choose ")).WithStyle(Muted()), chunks[1])
+	hints := " " + l10n.T("type to filter") + " · ↑/↓ " + l10n.T("select") + " · Enter " + l10n.T("choose") + " "
+	frame.RenderWidget(NewParagraph(RawText(hints)).WithStyle(Muted()), chunks[1])
 	picker.area = popup
 	picker.form.EndFrame(configControlValues)
 	return popup

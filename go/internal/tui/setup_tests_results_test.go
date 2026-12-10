@@ -26,7 +26,7 @@ func TestResultsFromAClosedSetupDoNotChangeTheNewDraft(t *testing.T) {
 	detected.Targets = maps.Clone(detected.Targets)
 	detected.Targets["stale-discovery"] = core.TargetTemplateLocalBare{}
 	dashboard.SetupDiscovered(old, setupDetection(DetectScopeRuntimes, detected), nil)
-	dashboard.SetupSaved(old, *dashboard.config.Get(), nil)
+	dashboard.SetupSaved(old, *dashboard.config.Get(), false, nil)
 	dialog := setupDialog(t, dashboard)
 	if dialog.generation != fresh {
 		t.Fatalf("generation = %d, want %d", dialog.generation, fresh)

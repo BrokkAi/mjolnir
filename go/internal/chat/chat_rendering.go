@@ -24,6 +24,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // voiceButtonGlyph is the microphone glyph in the symbol set in force, so a
@@ -366,7 +367,7 @@ func (w *markdownWriter) renderTable(table tableState) {
 			})
 		}
 		for column, value := range row {
-			label := fmt.Sprintf("Column %d", column+1)
+			label := l10n.F("Column %d", column+1)
 			if column < len(header) && header[column] != "" {
 				label = header[column]
 			}
@@ -487,9 +488,9 @@ func markdownLines(source string, bodyStyle, accentStyle Style, width int) []log
 				writer.quoteDepth++
 			case markdownTagCodeBlock:
 				writer.finishBlock()
-				language := "code"
+				language := l10n.T("code")
 				if event.fenced && event.text != "" {
-					language = "code · " + event.text
+					language = l10n.F("code · %s", event.text)
 				}
 				writer.lines = append(writer.lines, logicalLine{
 					line: LineFrom(StyledSpan(language, Style{}.Foreground(ThemePalette().Muted).Add(ModifierBold))),

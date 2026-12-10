@@ -101,6 +101,8 @@ describe('SettingsView live settings', () => {
   });
 
   it('serializes an edit caused by blur before a save click', async () => {
+    api.saveSettings.mockImplementation(async (_original: JsonValue, d: JsonValue, path: string[]) => ({ original: d, draft: d, page: page(path), warnings: ['Oracle warning.'] }));
+    useUiStore.setState({ toasts: [] });
     render(<SettingsView path={[]} />);
     const input = await screen.findByRole('textbox', { name: 'Name' });
     await changeName('changed');
@@ -116,6 +118,8 @@ describe('SettingsView live settings', () => {
     await act(async () => finish({ draft: draft('latest'), page: page([], 'latest') }));
     await waitFor(() => expect(api.saveSettings).toHaveBeenCalledTimes(1));
     expect(api.saveSettings.mock.calls[0][1]).toEqual(draft('latest'));
+    await screen.findByText('Settings saved. Oracle warning.');
+    expect(useUiStore.getState().toasts).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'info', text: 'Settings saved. Oracle warning.' })]));
   });
 
   it('shows a refusal beside its field and keeps the rejected text', async () => {

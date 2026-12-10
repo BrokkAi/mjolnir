@@ -31,6 +31,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -879,9 +880,9 @@ func cachedEntryLines(entries []core.ChatEntry, cache *TranscriptRenderCache, in
 				notice, hasNotice := "", false
 				switch detail := cache.toolDetail(entry).(type) {
 				case HydratedToolDetailLoading:
-					notice, hasNotice = "Loading tool details…", true
+					notice, hasNotice = l10n.T("Loading tool details…"), true
 				case HydratedToolDetailUnavailable:
-					notice, hasNotice = "Tool details unavailable: "+detail.Reason, true
+					notice, hasNotice = l10n.F("Tool details unavailable: %s", detail.Reason), true
 				default:
 				}
 				if hasNotice {
@@ -1645,9 +1646,9 @@ func (s *ChatState) activeTerminalFallback() (core.ChatEntry, bool) {
 	command := compactTerminalCommand(oldest.Command)
 	var text string
 	if len(unclaimed) == 1 {
-		text = fmt.Sprintf("%s\nRunning · %s", command, elapsed)
+		text = l10n.F("%s\nRunning · %s", command, elapsed)
 	} else {
-		text = fmt.Sprintf("%d shell commands active\nOldest: %s\nRunning · %s", len(unclaimed), command, elapsed)
+		text = l10n.F("%d shell commands active\nOldest: %s\nRunning · %s", len(unclaimed), command, elapsed)
 	}
 	return core.ChatEntryTool(s.latestSeq, text, nil, core.ToolStatusRunning), true
 }

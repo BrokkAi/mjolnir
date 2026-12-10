@@ -19,6 +19,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -115,32 +116,32 @@ func transcriptTitle(chat *ChatState, nowEpochSeconds uint64) Line {
 	switch {
 	case chat.headerTarget == "" || chat.headerProfile == "":
 		if hasReviewActivity {
-			summary = "Conversation" + separator + reviewActivity
+			summary = l10n.T("Conversation") + separator + reviewActivity
 		} else {
-			summary = "Conversation"
+			summary = l10n.T("Conversation")
 		}
 	case hasReviewActivity:
 		columns := []string{chat.headerTarget}
 		if len(chat.queuedPrompts) > 0 {
-			columns = append(columns, fmt.Sprintf("[Q %d]", len(chat.queuedPrompts)))
+			columns = append(columns, l10n.F("[Q %d]", len(chat.queuedPrompts)))
 		}
 		columns = append(columns, "["+reviewActivity+"]", chat.headerProfile)
 		summary = strings.Join(columns, "  ")
 	default:
 		columns := []string{chat.headerTarget}
 		if len(chat.queuedPrompts) > 0 {
-			columns = append(columns, fmt.Sprintf("[Q %d]", len(chat.queuedPrompts)))
+			columns = append(columns, l10n.F("[Q %d]", len(chat.queuedPrompts)))
 		}
 		var activity string
 		switch {
 		case !chat.activityReachable:
-			activity = "Unreachable"
+			activity = l10n.T("Unreachable")
 		case chat.phase == core.WorkerPhaseClosed:
-			activity = "Agent ended"
+			activity = l10n.T("Agent ended")
 		case chat.phase == core.WorkerPhaseClosing:
-			activity = "Agent shutdown"
+			activity = l10n.T("Agent shutdown")
 		case len(chat.pendingElicitations) > 0:
-			activity = "Question"
+			activity = l10n.T("Question")
 		default:
 			activity = chat.sessionActivity.DisplayClock(
 				nowEpochSeconds,
@@ -163,18 +164,13 @@ func transcriptTitle(chat *ChatState, nowEpochSeconds uint64) Line {
 	var suffix string
 	switch anchor := chat.anchor.(type) {
 	case TranscriptAnchorRestoring:
-		suffix = separator + "Loading… "
+		suffix = separator + l10n.T("Loading…") + " "
 	case TranscriptAnchorRow:
-		suffix = fmt.Sprintf(
-			"%smessage %d of %d%sEnd to follow ",
-			separator,
-			transcriptSaturatingAdd(anchor.Entry, 1),
-			len(chat.entries),
-			separator,
-		)
+		suffix = separator + l10n.F("message %d of %d", transcriptSaturatingAdd(anchor.Entry, 1), len(chat.entries)) +
+			separator + l10n.T("End to follow") + " "
 	default:
 		if chat.renderMode == client.TranscriptRenderModeRaw {
-			suffix = separator + "raw source "
+			suffix = separator + l10n.T("raw source") + " "
 		} else {
 			suffix = " "
 		}
@@ -254,9 +250,9 @@ func RenderAgentMessageHead(source string, width int, maximumLines int) []Line {
 }
 
 func emptyTranscriptRow(loading bool) Line {
-	text := "No messages yet — send a prompt to begin."
+	text := l10n.T("No messages yet — send a prompt to begin.")
 	if loading {
-		text = "Loading…"
+		text = l10n.T("Loading…")
 	}
 	return Line{Spans: []Span{{
 		Content: text,
@@ -394,18 +390,19 @@ func inlineToolRows(entry *core.ChatEntry, width int, outputLines int, copies *[
 		command += " " + ThemeGlyphs().Ellipsis
 	}
 	header := []Span{StyledSpan(glyph+" ", statusStyle.Add(ModifierBold))}
-	if label == client.ToolAwaitingApproval {
+	// The row names its state where the call waits on a person.
+	if entry.AwaitingApproval && !entry.EndedAfterInterrupt {
 		header = append(header, StyledSpan(label+": ", statusStyle))
 	} else if presentation != nil && presentation.ToolKind == acp.ToolKindExecute {
 		status := core.ToolStatusPending
 		if entry.ToolStatus != nil {
 			status = *entry.ToolStatus
 		}
-		verb := "Running "
+		verb := l10n.Tc("shell command", "Running")
 		if status == core.ToolStatusCompleted || status == core.ToolStatusFailed {
-			verb = "Ran "
+			verb = l10n.Tc("shell command", "Ran")
 		}
-		header = append(header, StyledSpan(verb, Style{}.Add(ModifierBold)))
+		header = append(header, StyledSpan(verb+" ", Style{}.Add(ModifierBold)))
 	}
 	header = append(header, RawSpan(command))
 	rows, _, headerCopies := wrapStyledLineForCopy(Line{Spans: header}, width, roleGutterWidth)
@@ -448,7 +445,7 @@ func inlineOutput(entry *core.ChatEntry, limit int) []string {
 		lines = append(lines, rustStrLines(strings.Trim(output, "\n"))...)
 	}
 	if failed && entry.ToolError != nil {
-		lines = append(lines, rustStrLines("Error: "+*entry.ToolError)...)
+		lines = append(lines, rustStrLines(l10n.F("Error: %s", *entry.ToolError))...)
 	}
 	if len(lines) <= limit {
 		return lines
@@ -461,7 +458,8 @@ func inlineOutput(entry *core.ChatEntry, limit int) []string {
 	tail := kept - head
 	omitted := len(lines) - kept
 	shown := slices.Clone(lines[:head])
-	shown = append(shown, fmt.Sprintf("%s +%d lines", ThemeGlyphs().Ellipsis, omitted))
+	// omitted is at least two: a call longer than limit keeps limit-1 rows.
+	shown = append(shown, l10n.Count(omitted, "%s +%d line", "%s +%d lines", ThemeGlyphs().Ellipsis, omitted))
 	shown = append(shown, lines[len(lines)-tail:]...)
 	return shown
 }
@@ -863,7 +861,7 @@ func entryLogicalLines(entry *core.ChatEntry, mode client.TranscriptRenderMode, 
 			}
 		}
 		if entry.LeadingOmitted {
-			title = "[… earlier content omitted …]\n" + title
+			title = l10n.T("[… earlier content omitted …]") + "\n" + title
 		}
 		// With one copy of the command, preserve its literal shell syntax.
 		var lines []logicalLine
@@ -893,13 +891,13 @@ func entryLogicalLines(entry *core.ChatEntry, mode client.TranscriptRenderMode, 
 			input = &text
 		}
 		if input != nil {
-			lines = append(lines, rawLines("Input arguments\n"+*input, visual.bodyStyle)...)
+			lines = append(lines, rawLines(l10n.T("Input arguments")+"\n"+*input, visual.bodyStyle)...)
 		}
 		if details := strings.Join(toolDetails(entry), "\n"); details != "" {
 			lines = append(lines, markdownLines(details, visual.bodyStyle, visual.headerStyle, width)...)
 		}
 		if entry.ToolError != nil {
-			toolError := "Error\n" + core.SanitizeTerminalText(*entry.ToolError)
+			toolError := l10n.T("Error") + "\n" + core.SanitizeTerminalText(*entry.ToolError)
 			lines = append(lines, rawLines(toolError, visual.bodyStyle)...)
 		}
 		lines = append(lines, toolPatchLines(entry, visual.bodyStyle)...)
@@ -997,10 +995,10 @@ func entryBodySource(entry *core.ChatEntry, mode client.TranscriptRenderMode, ex
 	details := toolDetails(entry)
 	if mode == client.TranscriptRenderModeRaw && entry.ToolInput != nil {
 		input := core.SanitizeTerminalText(toolInputPretty(entry.ToolInput))
-		details = slices.Insert(details, 0, "Input arguments\n"+input)
+		details = slices.Insert(details, 0, l10n.T("Input arguments")+"\n"+input)
 	}
 	if mode == client.TranscriptRenderModeRaw && entry.ToolError != nil {
-		details = append(details, "Error\n"+core.SanitizeTerminalText(*entry.ToolError))
+		details = append(details, l10n.T("Error")+"\n"+core.SanitizeTerminalText(*entry.ToolError))
 	}
 	text := entry.Text
 	if entry.Role == core.ChatRoleTool {
@@ -1031,7 +1029,7 @@ func entryBodySource(entry *core.ChatEntry, mode client.TranscriptRenderMode, ex
 		source = text
 	}
 	if entry.LeadingOmitted {
-		source = "[… earlier content omitted …]\n" + source
+		source = l10n.T("[… earlier content omitted …]") + "\n" + source
 	}
 	return source
 }
@@ -1099,7 +1097,7 @@ func entryVisual(entry *core.ChatEntry) EntryVisual {
 		style := Style{}.Foreground(palette.Accent)
 		return EntryVisual{
 			glyph:       roleGlyph(entry),
-			label:       "Agent",
+			label:       l10n.Tc("transcript role", "Agent"),
 			headerStyle: style,
 			bodyStyle:   Style{},
 			railStyle:   Style{}.Foreground(palette.Border),
@@ -1120,7 +1118,7 @@ func entryVisual(entry *core.ChatEntry) EntryVisual {
 		style := Style{}.Foreground(palette.Muted).Add(ModifierItalic)
 		return EntryVisual{
 			glyph:       roleGlyph(entry),
-			label:       "Thinking",
+			label:       l10n.Tc("transcript role", "Thinking"),
 			headerStyle: style,
 			bodyStyle:   style,
 			railStyle:   Style{}.Foreground(palette.Border),
@@ -1137,7 +1135,7 @@ func entryVisual(entry *core.ChatEntry) EntryVisual {
 		}
 		return EntryVisual{
 			glyph:       roleGlyph(entry),
-			label:       "Tool" + ThemeGlyphs().FooterSeparator + label,
+			label:       l10n.Tc("transcript role", "Tool") + ThemeGlyphs().FooterSeparator + label,
 			headerStyle: style,
 			bodyStyle:   bodyStyle,
 			railStyle:   Style{}.Foreground(palette.Border),
@@ -1146,7 +1144,7 @@ func entryVisual(entry *core.ChatEntry) EntryVisual {
 		style := Style{}.Foreground(palette.Secondary)
 		return EntryVisual{
 			glyph:       roleGlyph(entry),
-			label:       "Plan",
+			label:       l10n.Tc("transcript role", "Plan"),
 			headerStyle: style,
 			bodyStyle:   Style{},
 			railStyle:   style,
@@ -1155,7 +1153,7 @@ func entryVisual(entry *core.ChatEntry) EntryVisual {
 		style := Style{}.Foreground(palette.Secondary)
 		return EntryVisual{
 			glyph:       roleGlyph(entry),
-			label:       "Proposed plan",
+			label:       l10n.Tc("transcript role", "Proposed plan"),
 			headerStyle: style,
 			bodyStyle:   Style{},
 			railStyle:   style,
@@ -1175,11 +1173,11 @@ func entryVisual(entry *core.ChatEntry) EntryVisual {
 func toolPresentation(status core.ToolStatus) (string, string, Style) {
 	switch status {
 	case core.ToolStatusCompleted:
-		return ThemeGlyphs().Check, "done", Style{}.Foreground(ThemePalette().Muted)
+		return ThemeGlyphs().Check, l10n.Tc("tool status", "done"), Style{}.Foreground(ThemePalette().Muted)
 	case core.ToolStatusFailed:
-		return strings.TrimSpace(ThemeGlyphs().Failed), "failed", Style{}.Foreground(ThemePalette().Error)
+		return strings.TrimSpace(ThemeGlyphs().Failed), l10n.Tc("tool status", "failed"), Style{}.Foreground(ThemePalette().Error)
 	default:
-		return ThemeGlyphs().Running, "running", Style{}.Foreground(ThemePalette().Warning)
+		return ThemeGlyphs().Running, l10n.Tc("tool status", "running"), Style{}.Foreground(ThemePalette().Warning)
 	}
 }
 

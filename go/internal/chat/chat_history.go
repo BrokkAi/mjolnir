@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // historyLookahead is how many matches the search keeps fetched beyond the
@@ -156,10 +157,10 @@ func (c *ChatState) DispatchComposerRequests(
 			switch request.request.(type) {
 			case ChatDaemonRequestRecordAbandonedPrompt, ChatDaemonRequestStartTurnReview:
 				if persistence == nil {
-					c.SetNotice("This editor cannot reach the Mjolnir daemon; the text remains in Prompt history")
+					c.SetNotice(l10n.T("This editor cannot reach the Mjolnir daemon; the text remains in Prompt history"))
 				} else if err := persistence.Send(request.request); err != nil {
 					slog.Warn("composer request could not be queued for the daemon", "error", err)
-					c.SetNotice("The Mjolnir daemon is not reachable; the text remains in Prompt history")
+					c.SetNotice(l10n.T("The Mjolnir daemon is not reachable; the text remains in Prompt history"))
 				}
 			default:
 				panic(fmt.Sprintf("unhandled composer daemon request %T", request.request))
@@ -319,7 +320,7 @@ func (c *ChatState) applyHistorySearchResults(generation uint64, page core.Promp
 		c.setInputPayload(original)
 		c.inputCursor = originalCursor
 		c.historySearch = nil
-		c.SetNotice(fmt.Sprintf("History unavailable: %v", err))
+		c.SetNotice(l10n.F("History unavailable: %v", err))
 		c.updateAutocomplete()
 		return
 	}
@@ -344,7 +345,7 @@ func chatStateResolveHistorySearchRequest(
 	session client.SessionHandle,
 ) (core.PromptHistoryPage, error) {
 	if request.bundleID == nil {
-		return core.PromptHistoryPage{}, errors.New("this chat has no project to search")
+		return core.PromptHistoryPage{}, errors.New(l10n.T("this chat has no project to search"))
 	}
 	return session.SearchPrompts(ctx, *request.bundleID, request.scope, request.query, request.after, request.limit)
 }
@@ -465,7 +466,7 @@ func (c *ChatState) navigationHistory() []string {
 func (c *ChatState) moveHistory(delta int) {
 	history := c.navigationHistory()
 	if c.bundleID != nil && c.sessionHistoryError != nil {
-		c.SetNotice(fmt.Sprintf("History unavailable: %s", *c.sessionHistoryError))
+		c.SetNotice(l10n.F("History unavailable: %v", *c.sessionHistoryError))
 	}
 	if len(history) == 0 {
 		return
@@ -510,12 +511,17 @@ func (c *ChatState) moveHistory(delta int) {
 func historyScopeName(scope core.HistoryScope) string {
 	switch scope {
 	case core.HistoryScopeSession:
-		return "session"
+		return l10n.T("session")
 	case core.HistoryScopeProject:
-		return "project"
+		return l10n.T("project")
 	default:
-		return "all projects"
+		return l10n.T("all projects")
 	}
+}
+
+// historySearchPrompt is the search's label up to where the query starts.
+func historySearchPrompt(scope core.HistoryScope) string {
+	return l10n.F("reverse-i-search [%s]: ", historyScopeName(scope))
 }
 
 // historySearchStatus is the shared status text for the conversation footer
@@ -523,31 +529,32 @@ func historyScopeName(scope core.HistoryScope) string {
 // compact field does not reimplement search modes.
 func historySearchStatus(search *historySearch) (string, string) {
 	queryChars := utf8.RuneCountInString(search.query.Value())
+	scope := " · Alt-R " + l10n.T("scope")
+	cancel := " · Esc " + l10n.T("cancel")
 	switch {
 	case search.unavailable != nil:
-		return "unavailable: " + *search.unavailable, ""
+		return l10n.F("unavailable: %s", *search.unavailable), ""
 	case queryChars > 0 && queryChars < core.MinHistoryQueryChars:
-		return fmt.Sprintf("type %d+ characters", core.MinHistoryQueryChars), " · Alt-R scope · Esc cancel"
+		return l10n.F("type %d+ characters", core.MinHistoryQueryChars), scope + cancel
 	case queryChars > 0 && len(search.matches) == 0:
 		if search.fetching {
-			return "searching…", ""
+			return l10n.T("searching…"), ""
 		}
-		return "no match", ""
+		return l10n.T("no match"), ""
 	case search.selected != nil:
 		more := ""
 		if search.moreMayFollow() {
 			more = "+"
 		}
 		return fmt.Sprintf("%d/%d%s", *search.selected+1, len(search.matches), more),
-			" · Enter accept · Esc cancel · Alt-R scope"
+			" · Enter " + l10n.T("accept") + cancel + scope
 	}
-	return "type to search", " · Alt-R scope · Esc cancel"
+	return l10n.T("type to search"), scope + cancel
 }
 
 func historySearchFooter(search *historySearch) string {
 	status, hints := historySearchStatus(search)
-	return fmt.Sprintf("reverse-i-search [%s]: %s  %s%s",
-		historyScopeName(search.scope), search.query.String(), status, hints)
+	return historySearchPrompt(search.scope) + search.query.String() + "  " + status + hints
 }
 
 func highlightedInputLines(input string, query string) []Line {
