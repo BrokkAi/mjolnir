@@ -1,7 +1,7 @@
 ---
 title: Destinos de contêiner
 description: Configurar um destino de contêiner descartável para o Mjolnir e iniciar sua primeira sessão isolada.
-sourceHash: "9557b0affffb"
+sourceHash: "df00f2853e2b"
 ---
 
 ## O que os destinos de contêiner oferecem
@@ -263,12 +263,6 @@ para o usuário. Você pode remover `~/.cache/mjolnir/git/mirrors` enquanto
 nenhuma inicialização o estiver atualizando; não remova o diretório `sessions`
 enquanto houver contêineres gerenciados em execução.
 
-Em seguida, ele mostra um resumo do que está prestes a gravar e pede que você
-confirme antes de gravar o `config.toml`. Depois que você confirma, ele executa
-um teste de fumaça: cria um contêiner descartável a partir da imagem
-configurada, executa nele um comando trivial e o remove, para provar que o
-ambiente de execução realmente funciona antes que você inicie uma sessão real.
-
 ## Verificar com `mj doctor`
 
 ```console
@@ -318,10 +312,6 @@ desmarcado para manter o padrão anterior:
 | `m` | Adiciona 50% de memória |
 | `r` | Volta à base de 4 CPUs/8 GiB |
 
-O assistente termina em uma tela de revisão em que você pode adicionar, editar
-ou remover diretórios anexados antes da inicialização. Cada diretório anexado
-tem um modo de acesso:
-
 O Mjolnir também mostra quanto de CPU e de RAM resta depois de contabilizar
 todos os contêineres ativos no host físico e uma reserva para o sistema
 operacional do host. Uma alocação excessiva de CPU gera um aviso, e a
@@ -331,6 +321,10 @@ memória reservada por contêineres ociosos. Somente os destinos `container` da
 Apple recusam a alocação excessiva de RAM, porque as VMs deles não devolvem ao
 macOS a memória liberada. Criar, retomar e mover usam a mesma política. O
 Mjolnir não para sessões automaticamente.
+
+O assistente termina em uma tela de revisão em que você pode adicionar, editar
+ou remover diretórios anexados antes da inicialização. Cada diretório anexado
+tem um modo de acesso:
 
 | Modo | Efeito |
 | --- | --- |
@@ -364,7 +358,7 @@ evita copiar camadas da imagem e alterar a propriedade delas. Os contêineres
 existentes mantêm o usuário e o HOME registrados quando foram criados; o Podman
 exec usa esses padrões salvos quando uma sessão legada parada é retomada, e a
 mesma inclusão absoluta da configuração do Git se aplica. O Docker e o Apple
-Container mantêm o comportamento existente de usuário da imagem.
+container mantêm o comportamento existente de usuário da imagem.
 
 ## Cache de compilação (mbx)
 
@@ -379,8 +373,9 @@ primeira.
 O Mjolnir ativa isso para uma sessão quando todas as condições a seguir são
 atendidas:
 
-- O destino é Podman ou Docker, local ou via SSH. O `container` da Apple, os
-  destinos bare e os destinos EC2 nunca recebem um cache de compilação.
+- O destino é Podman ou Docker, local ou via SSH, incluindo o destino Podman de
+  um host EC2 criado com `mj ec2 create`. O `container` da Apple e os destinos
+  bare nunca recebem um cache de compilação.
 - O repositório principal tem um `Cargo.toml` na raiz. Um workspace do Cargo em
   um subdiretório não é detectado.
 - O diretório de cache resolvido está em um sistema de arquivos compatível com
@@ -429,7 +424,7 @@ default = "mold@2.42.1"
 ### Configurações
 
 O cache fica ativado por padrão onde é compatível. Configure-o em
-**Máquinas → [máquina] → Cache de compilação (mbx)** nas Configurações, ou
+**Máquinas → [máquina] → Caches de compilação** nas Configurações, ou
 pesquise por **mbx**, **cache** ou **cache de compilação**. Cada máquina
 controla o cache compartilhado pelos ambientes de execução de contêiner dela:
 
