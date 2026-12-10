@@ -173,7 +173,6 @@ type ViewerSnapshot struct {
 	// LastSubagentPolicies is read through `core.DeserializePolicyMap` and
 	// also accepts the older member name `last_subagent_policy`.
 	LastSubagentPolicies    map[string]core.SubagentPolicy `json:"last_subagent_policies" serde:"default"`
-	LastOracleChoices       map[string]bool                `json:"last_oracle_choices,omitempty" serde:"default"`
 	OracleConfigured        bool                           `json:"oracle_configured" serde:"default"`
 	OrchestratorsConfigured bool                           `json:"orchestrators_configured" serde:"default"`
 	PrimaryConfigured       bool                           `json:"primary_configured" serde:"default"`
@@ -490,7 +489,6 @@ func ViewerSnapshotFromConfigRecords(
 		row := ViewerSession{
 			Attention:                 core.SessionAttentionUnknown,
 			NotificationsIgnored:      session.NotificationsIgnored,
-			Oracle:                    session.Oracle,
 			OracleChoice:              cloneSubagentChoice(session.OracleChoice),
 			Subagents:                 subagents,
 			At:                        start.At,
@@ -660,7 +658,6 @@ func ViewerSnapshotFromConfigRecords(
 	}
 	return ViewerSnapshot{
 		LastSubagentPolicies:    maps.Clone(state.LastSubagentPolicies),
-		LastOracleChoices:       maps.Clone(state.LastOracleChoices),
 		OracleConfigured:        config.Subagents.OracleConfigured(),
 		OrchestratorsConfigured: config.OrchestratorsConfigured(),
 		PrimaryConfigured:       config.Subagents.PrimaryConfigured(),
@@ -731,7 +728,6 @@ type ViewerSession struct {
 	// attention still renders.
 	NotificationsIgnored bool `json:"notifications_ignored,omitempty" serde:"default"`
 	// Oracle defaults to true when absent (`oracle_default_enabled`).
-	Oracle        bool                 `json:"oracle" serde:"default"`
 	OracleChoice  *core.SubagentChoice `json:"oracle_choice,omitempty" serde:"default"`
 	ReviewTrigger core.ReviewTrigger   `json:"review_trigger" serde:"default"`
 	ReviewCount   int                  `json:"review_count" serde:"default"`
@@ -942,15 +938,12 @@ type ViewerSession struct {
 	Capabilities      ViewerSessionCapabilities `json:"capabilities"`
 }
 
-func oracleDefaultEnabled() bool { return true }
-
 // UnmarshalJSON reads a row as serde's derived Deserialize does
-// (deny_unknown_fields): an absent `oracle` is true, an absent `attention` is
+// (deny_unknown_fields): an absent `attention` is
 // unknown and an absent `chat_phase` is idle.
 func (s *ViewerSession) UnmarshalJSON(data []byte) error {
 	type plain ViewerSession
 	decoded := plain{
-		Oracle:    oracleDefaultEnabled(),
 		Attention: core.SessionAttentionUnknown,
 		ChatPhase: ViewerChatPhaseIdle,
 	}

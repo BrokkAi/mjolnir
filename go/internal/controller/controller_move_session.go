@@ -612,8 +612,7 @@ func sealedSelectionDifference(retained *core.MoveSelection, requested *core.Mov
 	if !prepareOptionalPolicyEqual(retained.Subagents, requested.Subagents) {
 		parts = append(parts, "sub-agent policy (send the one the Move was sealed with)")
 	}
-	if !moveOptionalBoolEqual(retained.Oracle, requested.Oracle) ||
-		!prepareChoiceEqual(retained.OracleChoice, requested.OracleChoice) {
+	if !prepareChoiceEqual(retained.OracleChoice, requested.OracleChoice) {
 		parts = append(parts, "oracle choice (send the one the Move was sealed with)")
 	}
 	if retained.SessionID != requested.SessionID || len(parts) == 0 {

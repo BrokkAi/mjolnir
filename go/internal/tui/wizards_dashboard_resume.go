@@ -133,20 +133,12 @@ func (d *DashboardState) startMovePreparation(wizard *ResumeWizard, profileID st
 	wizard.preparing = true
 	wizard.preparationError = nil
 	subagents := wizard.subagentChange(d)
-	var oracle *bool
-	if wizard.subagentChoiceApplies(d) && wizard.subagents.oracleAvailable() {
-		if record := d.SessionRecord(wizard.sessionID); record != nil && record.Oracle != wizard.subagents.oracle {
-			enabled := wizard.subagents.oracle
-			oracle = &enabled
-		}
-	}
 	queue := core.ResumeQueueDispositionStart
 	if wizard.discardQueue {
 		queue = core.ResumeQueueDispositionDiscard
 	}
 	action := DashboardActionMoveSession{
 		Subagents:               subagents,
-		Oracle:                  oracle,
 		Consent:                 core.SuspendConsent{},
 		SessionID:               wizard.sessionID,
 		ProfileID:               profileID,
@@ -226,7 +218,6 @@ func (d *DashboardState) preflightResumeSessionAction(wizard *ResumeWizard, prof
 		}
 		action := DashboardActionMoveSession{
 			Subagents:               selection.Subagents,
-			Oracle:                  selection.Oracle,
 			OracleChoice:            selection.OracleChoice,
 			Consent:                 selection.Consent,
 			SkipKeepPaths:           slices.Clone(selection.SkipKeepPaths),

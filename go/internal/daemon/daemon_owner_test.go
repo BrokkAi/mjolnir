@@ -31,7 +31,7 @@ func init() { core.EnableTestFixtures() }
 // record in `state` of `workspace`.
 func ownerTestSession(id, workspaceID string, state core.SessionState) core.SessionRecord {
 	return core.SessionRecord{
-		Oracle:           true,
+
 		ID:               id,
 		WorkspaceID:      workspaceID,
 		Title:            id,

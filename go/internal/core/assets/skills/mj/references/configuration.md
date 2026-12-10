@@ -607,14 +607,10 @@ its matching model flag; `adaptive` and combining an override with `native` or
 four per-type flags. `none` (CLI only) gives a session no
 delegation tools, whatever its harness.
 
-`mj new` and `mj move` take `--oracle enabled|disabled` and `--subagent-oracle M`
-(with optional `--subagent-oracle-effort E`, which requires the model and rejects
-`adaptive`). The model flag implies `enabled` and is refused with
-`--oracle disabled`; none of them needs `--subagents mjolnir`. `mj new` without
-`--oracle` uses the choice last made for the profile, starting enabled; `mj move`
-without it retains the session's choice, and turning the oracle off keeps its
-model override. Asking for the oracle when no model is configured or given starts
-or moves the session with the oracle off and a notice.
+When `[subagents].oracle` is configured, every workspace-owning session gets
+the read-only oracle automatically, independently of delegation policy.
+`--subagent-oracle M` overrides the oracle model for this session; the optional
+`--subagent-oracle-effort E` requires the model and rejects `adaptive`.
 
 | Field | TOML type | Required | Default | Validation and behavior |
 | --- | --- | --- | --- | --- |

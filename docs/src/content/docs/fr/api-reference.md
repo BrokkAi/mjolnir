@@ -555,14 +555,7 @@ Un déplacement peut modifier explicitement la politique ; l'omettre la
 conserve. Les anciennes politiques `none` et les sessions enfants restent
 lisibles. Les valeurs par défaut par profil sont ignorées.
 
-`oracle` (booléen) et `oracle_choice` (`{"model": "...", "effort": "..."}`)
-définissent l'oracle en lecture seule de la session lors de la création et du
-déplacement, indépendamment de `subagents`. À la création, un `oracle` omis
-utilise le dernier choix fait pour le profil, et un `oracle_choice` implique
-`true`. Lors d'un déplacement, l'omission conserve les valeurs de la session,
-et `oracle: false` conserve le remplacement. Une demande explicite sans modèle
-d'oracle configuré ni fourni crée ou déplace la session avec l'oracle désactivé
-et un avis.
+`oracle_choice` (`{"model": "...", "effort": "..."}`) permet de remplacer facultativement le modèle de l'oracle en lecture seule de la session lors de la création et du déplacement. Lorsque `[subagents].oracle` est configuré, toutes les sessions qui possèdent un espace de travail reçoivent automatiquement l'oracle. Lors d'un déplacement, l'omission conserve le remplacement du modèle de la session.
 
 `POST /api/v1/sessions/{session_id}/subagents` démarre un enfant avec
 `task_name` et `instructions`. Le `task_type` facultatif vaut `straightforward`

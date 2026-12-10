@@ -10,7 +10,6 @@ import {
   type MoveSelection,
   type ResumeQueueDisposition,
   type RoutePreview,
-  type SubagentChoice,
   type SubagentPolicy,
   type SessionResourceAllocation,
 } from '../../api/types';
@@ -88,9 +87,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const [memoryText, setMemoryText] = useState('');
   const [mounts, setMounts] = useState<AdditionalMount[]>([]);
   const [subagentMode, setSubagentMode] = useState<SubagentMode>('native');
-  const [oracleEnabled, setOracleEnabled] = useState(false);
-  const [oracleModel, setOracleModel] = useState('');
-  const [oracleEffort, setOracleEffort] = useState('');
 
   const [preparation, setPreparation] = useState<MovePreparation | null>(null);
   const [preparing, setPreparing] = useState(false);
@@ -135,9 +131,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     );
     setMounts((detail.additional_mounts ?? []).map(normalizeMountAccess));
     setSubagentMode(normalizeSubagents(detail.subagents));
-    setOracleEnabled(detail.oracle !== false);
-    setOracleModel(detail.oracle_choice?.model ?? '');
-    setOracleEffort(detail.oracle_choice?.effort ?? '');
     setQueueChoice('discard');
   }, [detail, meta]);
 
@@ -224,9 +217,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       } else {
         subagents = { mode: 'native' };
       }
-      const choice: SubagentChoice | null = oracleModel
-        ? { model: oracleModel, ...(oracleEffort ? { effort: oracleEffort } : {}) }
-        : null;
       return {
         session_id: sessionId,
         profile_id: profileId || null,
@@ -235,8 +225,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         additional_mounts: mounts.length ? mounts.map(serializeAdditionalMount) : null,
         resource_allocation: allocation,
         subagents,
-        oracle: oracleEnabled,
-        oracle_choice: oracleEnabled ? choice : null,
         skip_keep_paths: skip,
       };
     },
@@ -250,9 +238,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       allocation,
       subagentMode,
       detail,
-      oracleEnabled,
-      oracleModel,
-      oracleEffort,
     ],
   );
 
@@ -359,9 +344,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     !mountsIncomplete;
   const canConfirm = Boolean(preparation) && !preparing && !moving && (!preparation?.active || acknowledge);
 
-  const capabilityChoices = meta?.profile_capabilities?.profiles?.[profileId]?.choices;
-  const oracleModels = capabilityChoices?.status === 'ready' ? capabilityChoices.value.models : [];
-  const oracleEfforts = capabilityChoices?.status === 'ready' ? capabilityChoices.value.efforts : [];
   const compatibleTargets = useMemo(() => {
     const ids = [
       ...(detail?.compatible_resume_targets ?? []),
@@ -427,8 +409,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                   value={profileId}
                   onChange={event => {
                     setProfileId(event.target.value);
-                    setOracleModel('');
-                    setOracleEffort('');
                     invalidate();
                   }}
                   className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
@@ -558,59 +538,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                   <option value="none">None</option>
                 </select>
               </label>
-              <div className="flex flex-col gap-1">
-                <label className="flex items-center gap-2 text-sm text-fg">
-                  <input
-                    type="checkbox"
-                    checked={oracleEnabled}
-                    onChange={event => {
-                      setOracleEnabled(event.target.checked);
-                      invalidate();
-                    }}
-                  />
-                  Enable the oracle tool
-                </label>
-                {oracleEnabled && (
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <label className="flex flex-col gap-1 text-xs text-muted">
-                      <span>Oracle model</span>
-                      <select
-                        value={oracleModel}
-                        onChange={event => {
-                          setOracleModel(event.target.value);
-                          invalidate();
-                        }}
-                        className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
-                      >
-                        <option value="">Profile default</option>
-                        {oracleModels.map(choice => (
-                          <option key={choice.value} value={choice.value}>
-                            {choice.name || choice.value}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="flex flex-col gap-1 text-xs text-muted">
-                      <span>Oracle effort</span>
-                      <select
-                        value={oracleEffort}
-                        onChange={event => {
-                          setOracleEffort(event.target.value);
-                          invalidate();
-                        }}
-                        className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
-                      >
-                        <option value="">Profile default</option>
-                        {oracleEfforts.map(choice => (
-                          <option key={choice.value} value={choice.value}>
-                            {choice.name || choice.value}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-                )}
-              </div>
             </div>
 
             {prepareError && (

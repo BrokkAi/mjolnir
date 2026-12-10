@@ -291,9 +291,9 @@ func wzDebug(action DashboardAction) string {
 			wzDebugString(action.TargetTemplateID), wzDebugMounts(action.AdditionalMounts),
 			wzDebugAllocation(action.ResourceAllocation), action.DiscardQueue)
 	case DashboardActionCreateSession:
-		return fmt.Sprintf("CreateSession { remember_container_size: %t, create_managed_worktree: %s, subagents: %s, oracle: %s, oracle_choice: %s, review: %s, workspace_id: %s, profile_id: %s, provider: %s, bundle_id: %s, project_directory: %s, target_template_id: %s, additional_mounts: %s, resource_allocation: %s, carried: CarriedLaunchSettings { no_project_memory: %t, no_github_events: %t, no_github_credentials: %t, note: %s } }",
+		return fmt.Sprintf("CreateSession { remember_container_size: %t, create_managed_worktree: %s, subagents: %s, oracle_choice: %s, review: %s, workspace_id: %s, profile_id: %s, provider: %s, bundle_id: %s, project_directory: %s, target_template_id: %s, additional_mounts: %s, resource_allocation: %s, carried: CarriedLaunchSettings { no_project_memory: %t, no_github_events: %t, no_github_credentials: %t, note: %s } }",
 			action.RememberContainerSize, wzDebugOptionBool(action.CreateManagedWorktree),
-			wzDebugOption(action.Subagents, wzDebugPolicy), wzDebugOptionBool(action.Oracle),
+			wzDebugOption(action.Subagents, wzDebugPolicy),
 			wzDebugOption(action.OracleChoice, wzDebugChoice),
 			wzDebugOption(action.Review, func(review core.SessionReview) string { return fmt.Sprintf("%+v", review) }),
 			wzDebugString(action.WorkspaceID), wzDebugString(action.ProfileID),
@@ -304,8 +304,8 @@ func wzDebug(action DashboardAction) string {
 			action.Carried.NoGithubEvents, action.Carried.NoGithubCredentials,
 			wzDebugOption(action.Carried.Note, wzDebugString))
 	case DashboardActionMoveSession:
-		return fmt.Sprintf("MoveSession { subagents: %s, oracle: %s, oracle_choice: %s, consent: %s, skip_keep_paths: %s, session_id: %s, profile_id: %s, target_template_id: %s, additional_mounts: %s, resource_allocation: %s, clear_resource_allocation: %t, preparation_request_id: %s, queue: %s }",
-			wzDebugOption(action.Subagents, wzDebugPolicy), wzDebugOptionBool(action.Oracle),
+		return fmt.Sprintf("MoveSession { subagents: %s, oracle_choice: %s, consent: %s, skip_keep_paths: %s, session_id: %s, profile_id: %s, target_template_id: %s, additional_mounts: %s, resource_allocation: %s, clear_resource_allocation: %t, preparation_request_id: %s, queue: %s }",
+			wzDebugOption(action.Subagents, wzDebugPolicy),
 			wzDebugOption(action.OracleChoice, wzDebugChoice),
 			wzDebugConsent(action.Consent), wzDebugStrings(action.SkipKeepPaths),
 			wzDebugString(action.SessionID), wzDebugString(action.ProfileID),
@@ -1748,10 +1748,6 @@ func TestNewSessionProfileStepGroupsByProviderWithPredictedProfiles(t *testing.T
 		state.LastSubagentPolicies = map[string]core.SubagentPolicy{}
 	}
 	openAIKey, _ := core.QuotaProviderOpenAI{}.LaunchPreferenceKey()
-	if state.LastOracleChoices == nil {
-		state.LastOracleChoices = map[string]bool{}
-	}
-	state.LastOracleChoices[openAIKey] = false
 	state.LastSubagentPolicies[openAIKey] = remembered
 	state.LastSubagentPolicies["claude-1"] = core.SubagentPolicy{Mode: core.SubagentPolicyNone}
 	state.LastSubagentPolicies[""] = core.SubagentPolicy{Mode: core.SubagentPolicyNone}
@@ -1779,7 +1775,7 @@ func TestNewSessionProfileStepGroupsByProviderWithPredictedProfiles(t *testing.T
 	dashboard.quotaProviders.settle()
 	readyOpenNewWizard(dashboard)
 	if create, ok := dashboard.createSessionActionWithoutClosing(newWizard(dashboard)).(DashboardActionCreateSession); !ok ||
-		create.ProfileID != "" || create.Subagents != nil || create.Oracle != nil {
+		create.ProfileID != "" || create.Subagents != nil {
 		t.Fatalf("Auto Primary submits its own defaults: %#v", create)
 	}
 
@@ -1911,14 +1907,11 @@ func TestNewSessionProfileStepGroupsByProviderWithPredictedProfiles(t *testing.T
 	if selected := newWizard(dashboard).subagents.selected(); !wzEqual(selected, remembered) {
 		t.Fatalf("delegation %s, want the remembered one", wzDebugPolicy(selected))
 	}
-	if newWizard(dashboard).subagents.oracle {
-		t.Fatal("Oracle is on, want the provider's remembered off")
-	}
 	action := dashboard.createSessionActionWithoutClosing(newWizard(dashboard))
 	create, ok := action.(DashboardActionCreateSession)
 	if !ok || create.ProfileID != "codex-1" || create.Provider == nil ||
 		!wzEqual(*create.Provider, core.QuotaProvider(core.QuotaProviderOpenAI{})) ||
-		create.Subagents != nil || create.Oracle != nil {
+		create.Subagents != nil {
 		t.Fatalf("action %s, want codex-1 leaving its provider's defaults to admission", wzDebug(action))
 	}
 }
@@ -6296,49 +6289,6 @@ func wzPolicyIs(t testing.TB, policy, want core.SubagentPolicy) {
 	}
 }
 
-func TestOracleChoiceStaysAvailableWhenDelegationIsNone(t *testing.T) {
-	configuration := config()
-	configuration.Subagents.Oracle = []core.SubagentChoice{{Model: "advisor"}}
-	draft := newSubagentDraft(wzPolicyNone)
-	profile := slices.Sorted(maps.Keys(configuration.Profiles))[0]
-	draft.updateChoices(profile, &configuration)
-	if !draft.oracleAvailable() {
-		t.Fatal("the oracle is available")
-	}
-	if changed, ok := draft.apply(wzCommit(WizardControlOracle, 1)); !ok || !changed {
-		t.Fatalf("the oracle commit applies: changed %t, handled %t", changed, ok)
-	}
-	if draft.oracle {
-		t.Fatal("the commit turns the oracle off")
-	}
-	wzPolicyIs(t, draft.policy, wzPolicyNone)
-	var overrideChoice *core.SubagentChoice
-	if n := len(configuration.Subagents.Oracle); n > 0 {
-		last := configuration.Subagents.Oracle[n-1]
-		overrideChoice = &last
-		configuration.Subagents.Oracle = configuration.Subagents.Oracle[:n-1]
-	}
-	overrideDraft := newSubagentDraft(wzPolicyNone).withOracle(true, overrideChoice)
-	overrideDraft.updateChoices(profile, &configuration)
-	if !overrideDraft.oracleAvailable() {
-		t.Fatal("the session's own oracle choice keeps it available")
-	}
-	configuration.Subagents.Oracle = nil
-	if overrideDraft.oracleChoice != nil {
-		configuration.Subagents.Oracle = []core.SubagentChoice{*overrideDraft.oracleChoice}
-	}
-	state := core.NewStateState()
-	if state.LastOracleChoices == nil {
-		state.LastOracleChoices = map[string]bool{}
-	}
-	state.LastOracleChoices[profile] = false
-	dashboard := wzNewDashboard(configuration, state)
-	dashboard.beginNewWizard()
-	if newWizard(dashboard).subagents.oracle {
-		t.Fatal("the remembered off choice is kept")
-	}
-}
-
 // wzRememberPolicy records policy as the last delegation choice for
 // profile.
 func wzRememberPolicy(dashboard *DashboardState, profile string, policy core.SubagentPolicy) {
@@ -6687,7 +6637,6 @@ func TestNewSessionLikeAChildInAManagedWorktreeIsTopLevelWithItsOwnWorktree(t *t
 	// Mjolnir delegation with no sub-agent model configured, and an oracle
 	// with no oracle model: the copy cannot keep either.
 	parent.Subagents = wzPtr(wzPolicyMjolnir)
-	parent.Oracle = true
 	parent.Review = wzPtr(core.SessionReview(core.SessionReviewOff{}))
 	parent.NoGithubCredentials = true
 	worktreeRoot := *parent.ProjectDirectory
@@ -6697,7 +6646,6 @@ func TestNewSessionLikeAChildInAManagedWorktreeIsTopLevelWithItsOwnWorktree(t *t
 	child.ProjectDirectory = parent.ProjectDirectory
 	child.ManagedWorktree = nil
 	child.Subagents = wzPtr(wzPolicyNone)
-	child.Oracle = false
 	child.Review = nil
 	child.NoGithubCredentials = true
 	// Size overrides are a container's; a bare runtime has none to carry.
@@ -6741,9 +6689,6 @@ func TestNewSessionLikeAChildInAManagedWorktreeIsTopLevelWithItsOwnWorktree(t *t
 		t.Fatalf("note %q", note)
 	}
 	if !strings.Contains(note, "Sub-agents: Mjolnir is not available") || !strings.Contains(note, "so this session uses Native.") {
-		t.Fatalf("note %q", note)
-	}
-	if !strings.Contains(note, "Oracle is not available") || !strings.Contains(note, "starts without it.") {
 		t.Fatalf("note %q", note)
 	}
 
@@ -6905,9 +6850,6 @@ func TestBorrowedSubagentMoveKeepsTargetAndSkipsTargetEdits(t *testing.T) {
 		if !orchestrator {
 			if move.Subagents != nil {
 				t.Fatalf("subagents %#v", *move.Subagents)
-			}
-			if move.Oracle != nil {
-				t.Fatalf("oracle %v", *move.Oracle)
 			}
 		}
 		pressBack(t, dashboard)

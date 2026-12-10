@@ -81,7 +81,6 @@ const (
 	WizardControlMountHistory
 	WizardControlReviewAttachments
 	WizardControlSubagents
-	WizardControlOracle
 	WizardControlOrchestrators
 	WizardControlCreateManagedWorktree
 	WizardControlDiscardQueue
@@ -520,10 +519,7 @@ func wizardSubagentDraftsEqual(left, right *SubagentDraft) bool {
 	if left == nil || right == nil {
 		return left == nil && right == nil
 	}
-	return left.oracle == right.oracle &&
-		wizardSubagentChoicesEqual(left.oracleChoice, right.oracleChoice) &&
-		left.oracleConfigured == right.oracleConfigured &&
-		left.orchestratorsConfigured == right.orchestratorsConfigured &&
+	return left.orchestratorsConfigured == right.orchestratorsConfigured &&
 		wizardSubagentPoliciesEqual(&left.policy, &right.policy) &&
 		wizardOptionalSubagentPoliciesEqual(left.chosenPolicy, right.chosenPolicy) &&
 		wizardOptionalSubagentPoliciesEqual(left.lastMjolnirPolicy, right.lastMjolnirPolicy) &&
@@ -531,8 +527,7 @@ func wizardSubagentDraftsEqual(left, right *SubagentDraft) bool {
 		reflect.DeepEqual(left.discovery, right.discovery) &&
 		wizardOptionalEqual(left.harness, right.harness) &&
 		wizardOptionalStringsEqual(left.profileID, right.profileID) &&
-		wizardOptionalStringsEqual(left.providerKey, right.providerKey) &&
-		left.oracleEdited == right.oracleEdited
+		wizardOptionalStringsEqual(left.providerKey, right.providerKey)
 }
 
 func wizardSubagentChoicesEqual(left, right *core.SubagentChoice) bool {

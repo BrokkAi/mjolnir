@@ -162,7 +162,7 @@ pour la session de cette ligne et sans déplacer la sélection :
 - **Copier l'ID de session**, la même copie que ci-dessus.
 - **Nouvelle session avec ces paramètres** démarre immédiatement une nouvelle session de premier niveau,
   sans boîte de dialogue, en reprenant le profil, l'environnement d'exécution, l'espace de travail, le projet,
-  les répertoires attachés, les choix de délégation et d'oracle, le réglage de relecture, les refus de GitHub
+  les répertoires attachés, la délégation et le remplacement de modèle d'oracle, le réglage de relecture, les refus de GitHub
   et de la mémoire du projet, et la taille du conteneur de la session. Elle laisse de côté le
   titre, la conversation, le lien vers le parent et tout arbre de travail géré, pour lequel elle
   en demande un nouveau. Un modèle ou un effort choisi dans la session n'est pas

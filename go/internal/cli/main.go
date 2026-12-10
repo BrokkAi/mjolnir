@@ -347,8 +347,6 @@ type moveArgs struct {
 	// none (no delegation tools). Omit to retain the session's policy, or
 	// the recorded policy when retrying a sealed Move.
 	subagents *string
-	// oracle is oracle availability for this session: enabled or disabled.
-	oracle *string
 	// orchestrators enables orchestrators (requires Mjolnir delegation).
 	orchestrators bool
 	// subagentStraightforward overrides the configured model for
@@ -421,7 +419,6 @@ func (args *moveArgs) bind(cmd *cobra.Command, run func() error) {
 	meta := clapOf(cmd)
 	meta.flag(&args.cancel, "cancel", "Cancel a dormant Move whose lifecycle is no longer running. A Move that already released dispatch finishes rather than cancelling", conflictsWith("destination"))
 	meta.option("subagents", "Destination delegation policy: native, mjolnir, or none (no delegation tools). Omit to retain the session's policy, or the recorded policy when retrying a sealed Move", storeOptional(&args.subagents))
-	meta.option("oracle", "Oracle availability for this session", storeOptional(&args.oracle), possibleValues("enabled", "disabled"))
 	meta.flag(&args.orchestrators, "orchestrators", "Enable orchestrators (requires Mjolnir delegation)")
 	meta.option("subagent_straightforward", "Override the configured model for straightforward Mjolnir sub-agents", storeOptional(&args.subagentStraightforward))
 	meta.option("subagent_straightforward_effort", "Override straightforward sub-agent effort (requires --subagent-straightforward)", storeOptional(&args.subagentStraightforwardEffort))
@@ -1553,17 +1550,9 @@ func moveSession(ctx context.Context, args moveArgs) error {
 	if err != nil {
 		return err
 	}
-	oracleChoice, err := oracleOverride(args.subagentOracle, args.subagentOracleEffort, args.oracle)
+	oracleChoice, err := oracleOverride(args.subagentOracle, args.subagentOracleEffort)
 	if err != nil {
 		return err
-	}
-	var oracleEnabled *bool
-	if args.oracle != nil {
-		enabled := *args.oracle == "enabled"
-		oracleEnabled = &enabled
-	} else if oracleChoice != nil {
-		enabled := true
-		oracleEnabled = &enabled
 	}
 	if !args.yes && !args.dryRun && !stdinAndStdoutAreTerminals() {
 		err := errors.New("non-interactive moves require --yes")
@@ -1603,7 +1592,6 @@ func moveSession(ctx context.Context, args moveArgs) error {
 	sizedByFlags := resourceAllocation != nil
 	selection := core.MoveSelection{
 		Subagents:    subagents,
-		Oracle:       oracleEnabled,
 		OracleChoice: oracleChoice,
 		Consent: core.SuspendConsent{
 			WithoutCheckpoint:   false,

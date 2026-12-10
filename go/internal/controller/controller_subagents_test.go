@@ -613,9 +613,6 @@ func TestRegisterSubagentEnforcesOrchestratorAndDepthTwoRules(t *testing.T) {
 	if owns, known := controller.State.OwnsEnvironment(sup.ChildSessionID); !known || owns {
 		t.Fatalf("owns = %v, known = %v", owns, known)
 	}
-	if controller.State.Sessions.Index(sup.ChildSessionID).Oracle {
-		t.Fatal("the orchestrator may consult an oracle")
-	}
 	if controller.State.Sessions.Index(sup.ChildSessionID).OracleChoice != nil {
 		t.Fatal("the orchestrator has an oracle choice")
 	}

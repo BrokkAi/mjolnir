@@ -58,8 +58,8 @@ func TestBareDestinationExplicitSizingStillRefuses(t *testing.T) {
 		Consent:                 core.SuspendConsent{},
 		SkipKeepPaths:           []string{},
 		Subagents:               nil,
-		Oracle:                  nil,
-		OracleChoice:            nil,
+
+		OracleChoice: nil,
 	}
 	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
 	_, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, core.ProcessExecutor{}, nil)
@@ -174,8 +174,8 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 		AdditionalMounts:        nil,
 		ResourceAllocation:      nil,
 		Subagents:               nil,
-		Oracle:                  nil,
-		OracleChoice:            nil,
+
+		OracleChoice: nil,
 	}
 	preparation, err := controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor, nil)
 	requireNoError(t, err)
@@ -199,15 +199,12 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 		if !prepared.InPlace {
 			t.Fatalf("a sub-agent in state %v must move in place", state)
 		}
-		oracle := !session.Oracle
-		selection.Oracle = &oracle
+		selection.OracleChoice = &core.SubagentChoice{Model: "other"}
 		_, err = controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor, nil)
-		if err == nil {
-			t.Fatalf("a sub-agent in state %v changed its oracle", state)
+		if err == nil || !strings.Contains(taOuterMessage(err), "cannot change delegation or oracle") {
+			t.Fatalf("a sub-agent changed its oracle choice: %v", err)
 		}
-		if !strings.Contains(taOuterMessage(err), "cannot change delegation or oracle") {
-			t.Fatalf("%s", alternateErrorText(err))
-		}
+
 	}
 
 	other, err := core.UnmarshalTargetTemplateJSON([]byte(`{"kind":"local-podman"}`))

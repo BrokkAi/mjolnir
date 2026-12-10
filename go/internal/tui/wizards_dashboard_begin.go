@@ -262,7 +262,7 @@ func (d *DashboardState) beginResumeInWorkspace(sessionID string, workspaceID st
 	if session.Subagents != nil {
 		policy = *session.Subagents
 	}
-	delegation := newSubagentDraft(policy).withOracle(session.Oracle, wizardClonedChoice(session.OracleChoice))
+	delegation := newSubagentDraft(policy)
 	d.mode = ModeResume{&ResumeWizard{
 		subagents:   &delegation,
 		sessionID:   session.ID,
@@ -387,7 +387,7 @@ func (d *DashboardState) beginMoveOf(session core.SessionRecord) DashboardAction
 	if session.Subagents != nil {
 		policy = *session.Subagents
 	}
-	delegation := newSubagentDraft(policy).withOracle(session.Oracle, wizardClonedChoice(session.OracleChoice))
+	delegation := newSubagentDraft(policy)
 	workspaceID := ""
 	if active := d.activeWorkspaceID.Get(); *active != nil {
 		workspaceID = **active

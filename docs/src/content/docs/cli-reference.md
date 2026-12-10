@@ -188,7 +188,6 @@ mj move --session <id> [--target <target-id>] [--profile <profile-id>]
         [--subagents native|mjolnir|none] [--orchestrators]
         [--subagent-straightforward <model>] [--subagent-straightforward-effort <effort>]
         [--subagent-subtle <model>] [--subagent-subtle-effort <effort>]
-        [--oracle enabled|disabled]
         [--subagent-oracle <model>] [--subagent-oracle-effort <effort>]
 mj move-sources --session <id> [--cleanup <operation-id> --yes]
 ```
@@ -239,14 +238,11 @@ the session's override. `--subagents none` removes delegation tools entirely;
 every session accepts it. A retry of a sealed
 Move retains its recorded policy; an explicit different policy is refused.
 
-`--oracle enabled|disabled` turns the session's oracle on or off, and
-`--subagent-oracle M` overrides the oracle model for this session and implies
-`enabled`; neither depends on the delegation policy. `--subagent-oracle-effort`
-requires `--subagent-oracle`, and `adaptive` is invalid. Omitted flags retain the
-session's choice, and turning the oracle off keeps its model override. Combining
-`--subagent-oracle` with `--oracle disabled` is refused. When you ask for the
-oracle but no model is configured or given, the Move still runs with the oracle
-off and says so.
+When `[subagents].oracle` is configured, every workspace-owning session gets
+the read-only oracle automatically, independently of its delegation policy.
+`--subagent-oracle M` overrides the oracle model for this session.
+`--subagent-oracle-effort` requires `--subagent-oracle`, and `adaptive` is
+invalid.
 
 A session that works in a bare checkout on an SSH host cannot move to
 another machine. Its working tree is the checkout itself, so `--target` is
@@ -336,7 +332,6 @@ mj new (--workspace <name> | --workspace-id <id>) [--profile <id>] [--target <id
        [--model <name>] [--effort <name>] [--subagents native|mjolnir|none] [--orchestrators]
        [--subagent-straightforward <model>] [--subagent-straightforward-effort <effort>]
        [--subagent-subtle <model>] [--subagent-subtle-effort <effort>]
-       [--oracle enabled|disabled]
        [--subagent-oracle <model>] [--subagent-oracle-effort <effort>]
        [--review <off|push>] [--reviewer MODEL[:EFFORT]]...
        [--ignore-notifications]
@@ -454,15 +449,11 @@ mj new --workspace eval --bundle product --target builder \
   task type field and every child uses the straightforward choice. See the
   [sub-agent task types](/profiles/) for how parents route work.
   Mjolnir chooses an enabled profile offering its model and effort by quota.
-- `mj new --oracle enabled|disabled` chooses whether the session may consult
-  the oracle, a read-only advisor behind the `ask_oracle` tool. It works with
-  any delegation policy and any harness. Omitted uses the choice last made for
-  the profile, which starts enabled. The oracle needs a model in
-  `[subagents.oracle]` or a session override. `--subagent-oracle M` overrides the
-  model for this session and implies `enabled`; `--subagent-oracle-effort`
-  requires it, and `adaptive` is invalid. Combining `--subagent-oracle` with
-  `--oracle disabled` is refused. When you ask for the oracle without a model,
-  the session starts with the oracle off and says so.
+- When `[subagents].oracle` is configured, every workspace-owning session
+  automatically gets the read-only advisor behind `ask_oracle`, regardless of
+  delegation policy or harness. `--subagent-oracle M` overrides its model for
+  this session; `--subagent-oracle-effort` requires it, and `adaptive` is
+  invalid.
 - `mj new --review off|push` sets the session's review mode, overriding
   `[review]`. `mj import <harness>` takes the same option for the session it
   adopts. Repeat `--reviewer MODEL[:EFFORT]` up to three times to choose reviewers. See

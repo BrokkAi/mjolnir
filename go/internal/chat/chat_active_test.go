@@ -1024,9 +1024,9 @@ const contextTestWorkspace = "workspace-for-chat-session-context-tests"
 
 func contextSessionRecord(id, workspaceID string) core.SessionRecord {
 	return core.SessionRecord{
-		PublishedMirrorAtMs:       nil,
-		OracleChoice:              nil,
-		Oracle:                    true,
+		PublishedMirrorAtMs: nil,
+		OracleChoice:        nil,
+
 		NotificationsIgnored:      false,
 		ID:                        id,
 		WorkspaceID:               workspaceID,

@@ -83,8 +83,8 @@ func sampleCurrentOp(phase core.MovePhase) core.MoveOperation {
 			AdditionalMounts:        nil,
 			ResourceAllocation:      nil,
 			Subagents:               nil,
-			Oracle:                  nil,
-			OracleChoice:            nil,
+
+			OracleChoice: nil,
 		},
 		SourceProfileID:             "p1",
 		SourceTargetTemplateID:      "local",

@@ -617,8 +617,8 @@ Quando `[[subagents.primary]]` está configurado, o `mj new` sem opções (sem
 principais configuradas.
 `[[subagents.oracle]]` é opcional e independente das outras categorias: ele
 pode ser definido sem a escolha simples. Ele indica o consultor somente leitura
-por trás da ferramenta `ask_oracle`, oferecida a todas as sessões de nível
-superior, qualquer que seja a escolha de delegação delas. As antigas tabelas
+por trás da ferramenta `ask_oracle`, oferecida automaticamente a todas as sessões proprietárias de um espaço de
+trabalho, qualquer que seja a escolha de delegação delas. As antigas tabelas
 singulares `[subagents.<category>]` ainda são carregadas como listas de 1
 elemento, e as chaves removidas `[subagents.yolo.*]` / `use_same_on_all_targets`
 são ignoradas no carregamento e omitidas ao salvar.
@@ -662,15 +662,7 @@ flags descontinuadas `--subagent-model` e `--subagent-effort` falham com uma
 orientação para usar as quatro flags por tipo. `none` (somente na CLI) não dá a
 uma sessão nenhuma ferramenta de delegação, qualquer que seja o harness dela.
 
-`mj new` e `mj move` aceitam `--oracle enabled|disabled` e
-`--subagent-oracle M` (com o `--subagent-oracle-effort E` opcional, que exige o
-modelo e rejeita `adaptive`). A flag de modelo implica `enabled` e é recusada
-com `--oracle disabled`; nenhuma delas precisa de `--subagents mjolnir`. O
-`mj new` sem `--oracle` usa a última escolha feita para o perfil, começando
-ativado; o `mj move` sem ela mantém a escolha da sessão, e desativar o oráculo
-mantém a substituição de modelo dele. Pedir o oráculo quando nenhum modelo está
-configurado nem é fornecido inicia ou move a sessão com o oráculo desativado e
-um aviso.
+Quando `[subagents].oracle` está configurado, todas as sessões que possuem um espaço de trabalho recebem automaticamente o oráculo somente leitura, independentemente da política de delegação. `--subagent-oracle M` substitui o modelo do oráculo nesta sessão; `--subagent-oracle-effort E` é opcional, exige o modelo e rejeita `adaptive`.
 
 | Campo | Tipo TOML | Obrigatório | Padrão | Validação e comportamento |
 | --- | --- | --- | --- | --- |

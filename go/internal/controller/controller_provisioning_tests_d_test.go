@@ -219,7 +219,6 @@ func TestManagedCheckoutOverlapsPayloadAndFinishesBeforeFailedLaunchCleanup(t *t
 	createManagedWorktree := true
 	record.CreateManagedWorktree = &createManagedWorktree
 	record.NoProjectMemory = true
-	record.Oracle = false
 	requireNoError(t, store.SaveSession(&record))
 	controller, err := ControllerLoad()
 	requireNoError(t, err)

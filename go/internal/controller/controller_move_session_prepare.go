@@ -10,7 +10,6 @@ import (
 	"os"
 	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -61,14 +60,8 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		if selection.Subagents == nil {
 			selection.Subagents = prepareClonePolicy(retained.Selection.Subagents)
 		}
-		if selection.Oracle == nil {
-			selection.Oracle = retained.Selection.Oracle
-		}
 		if selection.OracleChoice == nil {
 			selection.OracleChoice = prepareCloneChoice(retained.Selection.OracleChoice)
-		}
-		if retained.Selection.Oracle == nil && selection.Oracle != nil && *selection.Oracle == source.Oracle {
-			selection.Oracle = nil
 		}
 		if retained.Selection.OracleChoice == nil && prepareChoiceEqual(selection.OracleChoice, source.OracleChoice) {
 			selection.OracleChoice = nil
@@ -168,8 +161,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		if selection.Subagents == nil {
 			selection.Subagents = prepareClonePolicy(sealed.Subagents)
 		}
-		if selection.Oracle == nil && selection.OracleChoice == nil {
-			selection.Oracle = sealed.Oracle
+		if selection.OracleChoice == nil {
 			selection.OracleChoice = prepareCloneChoice(sealed.OracleChoice)
 		}
 		if !core.MatchesMoveRetrySelection(retained, &selection) {
@@ -199,31 +191,12 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if nonOrchestrator {
 		sourcePolicy := prepareUnwrapOrDefaultPolicy(source.Subagents)
 		unchanged := (selection.Subagents == nil || preparePolicyEqual(*selection.Subagents, sourcePolicy)) &&
-			(selection.Oracle == nil || *selection.Oracle == source.Oracle) &&
 			(selection.OracleChoice == nil || (source.OracleChoice != nil && reflect.DeepEqual(*selection.OracleChoice, *source.OracleChoice)))
 		if !unchanged {
 			return none, core.RefusalPrecondition("sub-agent sessions cannot change delegation or oracle settings")
 		}
 		selection.Subagents = nil
-		selection.Oracle = nil
 		selection.OracleChoice = nil
-	}
-	requestedOracle := source.Oracle
-	if selection.Oracle != nil {
-		requestedOracle = *selection.Oracle
-	}
-	explicitOracle := (selection.Oracle != nil && *selection.Oracle) || selection.OracleChoice != nil
-	if requestedOracle && explicitOracle {
-		choice := selection.OracleChoice
-		if choice == nil {
-			choice = source.OracleChoice
-		}
-		if (choice == nil || strings.TrimSpace(choice.Model) == "") && !c.Config.Subagents.OracleConfigured() {
-			off := false
-			selection.Oracle = &off
-			selection.OracleChoice = nil
-			executor.NotifyNotice(core.OracleUnavailableNotice)
-		}
 	}
 	policy := moveSubagentPolicy(source, &selection)
 	// An unchanged delegation policy on the same target mode has already

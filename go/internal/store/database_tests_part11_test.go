@@ -261,23 +261,22 @@ func TestTheParkedStateMigrationKeepsEverySessionAndRefusesOlderBuilds(t *testin
 	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(database)), "old-session").State, core.SessionStateParked)
 }
 
-func TestOracleChoiceAndProfilePreferenceSurviveReopenAndRename(t *testing.T) {
+func TestOracleChoiceSurvivesLegacyDisabledSessionAndRename(t *testing.T) {
 	path := dtDatabase(t, "oracle-choice.sqlite3")
 	record := session("advisor-parent", "project")
-	record.Oracle = false
 	record.OracleChoice = &core.SubagentChoice{Model: "advisor", Effort: dtPtr("high")}
 	dtOK(t, saveNewSessionTo(path, &record, nil, true, false))
+	connection := dtOpen(t, path)
+	dtExec(t, connection, "UPDATE sessions SET oracle = 0 WHERE session_id = ?1", record.ID)
+	dtExec(t, connection, "INSERT INTO oracle_preference(profile_id, enabled) VALUES(?1, 0)", record.LastProfile)
+	dtOK(t, connection.Close())
 	state := dtMust(LoadStateFrom(path))
-	choice, ok := state.LastOracleChoices[record.LastProfile]
-	dtTrue(t, ok && !choice)
-	dtTrue(t, !dtSessionOf(state, record.ID).Oracle)
-	dtEqual(t, dtSessionOf(state, record.ID).OracleChoice, record.OracleChoice)
+	loaded := dtSessionOf(state, record.ID)
+	dtEqual(t, loaded.OracleChoice, record.OracleChoice)
+	choices := core.DefaultSubagentConfig()
+	dtEqual(t, loaded.EffectiveOracle(&choices), []core.SubagentChoice{*record.OracleChoice})
 	dtMust(renameProfileReferencesAt(path, record.LastProfile, "renamed"))
-	renamed := dtMust(LoadStateFrom(path))
-	choice, ok = renamed.LastOracleChoices["renamed"]
-	dtTrue(t, ok && !choice)
-	_, present := renamed.LastOracleChoices[record.LastProfile]
-	dtTrue(t, !present)
+	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(path)), record.ID).OracleChoice, record.OracleChoice)
 }
 
 func dtMjolnirPolicy(orchestrators bool) core.SubagentPolicy {
@@ -483,22 +482,17 @@ func TestCommittedProfilePreferencesTrackInsertOverwriteRenameRollbackAndDelete(
 	// launch commits. Its session keeps that policy and the saved value wins.
 	inherited := session("profile-choice-inherited", "project")
 	inherited.Subagents = dtPtr(none)
-	inherited.Oracle = !second.Oracle
 	saved, err := SaveNewSessionWithPreferences(&inherited, nil, NewSessionPreferences{
 		RememberLaunchChoices: true,
 		RememberContainerSize: false,
 		SubagentPolicy:        SubagentPreferenceWriteIfAbsent,
-		ReplaceOracle:         false,
 		PreferenceKey:         dtPtr("codex"),
 	})
 	dtOK(t, err)
 	dtTrue(t, !saved.SubagentPolicy)
-	dtTrue(t, !saved.Oracle)
 	snapshot := committed().State
 	dtEqual(t, snapshot.Sessions.GetShared(inherited.ID).Subagents, inherited.Subagents)
-	dtEqual(t, snapshot.Sessions.GetShared(inherited.ID).Oracle, inherited.Oracle)
 	dtEqual(t, dtRememberedPolicy(snapshot, "codex"), &native)
-	dtEqual(t, snapshot.LastOracleChoices["codex"], second.Oracle)
 
 	dtMust(RenameProfileReferences("codex", "codex-renamed"))
 	dtEqual(t, dtRememberedPolicy(committed().State, "codex-renamed"), &native)
