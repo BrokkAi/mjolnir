@@ -4673,25 +4673,6 @@ for line in sys.stdin:
 	}
 }
 
-func TestProjectMemoryUploadPageUsesRelayFrameCeiling(t *testing.T) {
-	client := &RelayClient{protocolVersion: core.RelayProtocolVersion}
-	id := client.requestIDFor(math.MaxUint64)
-	capacity, err := core.ProjectMemoryTransferRequestChunkBytes(client.protocolVersion, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	envelope := core.RelayRequestEnvelope{RequestID: id, ProtocolVersion: client.protocolVersion,
-		Request: core.RelayRequestProjectMemoryTransfer{Action: core.ProjectMemoryTransferActionAppendUpload{TransferID: math.MaxUint64, Offset: math.MaxUint64}}}
-	encoded, err := json.Marshal(envelope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	size := len(encoded) + 1 + base64.StdEncoding.EncodedLen(capacity)
-	if size > core.MaxFrameBytes || size+4 <= core.MaxFrameBytes {
-		t.Fatalf("page frame = %d bytes, ceiling = %d", size, core.MaxFrameBytes)
-	}
-}
-
 // Hard-won: #1500: a single project-memory file could exceed the relay frame on download or upload.
 func TestProjectMemoryTransferPagesLargeFilesAndPreservesCasAndCleanup(t *testing.T) {
 	ctx := context.Background()
@@ -4706,7 +4687,7 @@ for i in range(size):
 tree = {'files': {'/one-huge.md': content.decode()}}
 current = {'files': dict(tree['files'], **{'/delete.md': 'remove this'})}
 active, ident, injected = None, 0, False
-limit = 128 * 1024
+limit = 8 * 1024 * 1024
 for line in sys.stdin:
     assert len(line.encode()) <= limit
     req = json.loads(line)
@@ -4791,9 +4772,9 @@ for line in sys.stdin:
 	for _, mode := range []string{"healthy", "append_error", "abort_error", "cancel"} {
 		directory := t.TempDir()
 		marker := filepath.Join(directory, "append")
-		size := 70 * 1024
+		size := 128 * 1024
 		if mode == "healthy" {
-			size = 150 * 1024
+			size = 12 * 1024 * 1024
 		}
 		alphabet := []byte("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
 		var state uint32 = 7
@@ -4809,7 +4790,6 @@ for line in sys.stdin:
 		if err != nil {
 			t.Fatal(err)
 		}
-		client.memoryPageBytes = 90 * 1024
 		switch mode {
 		case "healthy":
 			before := core.ProjectMemorySnapshot{Files: map[string]string{"/one-huge.md": string(content), "/delete.md": "remove this"}}

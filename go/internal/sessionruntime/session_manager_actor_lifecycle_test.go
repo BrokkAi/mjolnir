@@ -63,7 +63,8 @@ func TestSuppressedRecoveryPreservesHelloBackoff(t *testing.T) {
 			}),
 		},
 	}
-	actor := smStartActorWithReconnect(t, target, 500*time.Millisecond)
+	var failures atomic.Int64
+	actor := smStartActorWithSyncObserver(t, target, 500*time.Millisecond, 0, 0, nil, func() { failures.Add(1) })
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for {
@@ -74,6 +75,9 @@ func TestSuppressedRecoveryPreservesHelloBackoff(t *testing.T) {
 			break
 		}
 	}
+	// A published error precedes recovery evaluation. Wait until the second
+	// failed tick has finished suppression before inspecting its backoff.
+	smEventually(t, 10*time.Second, "the second failure finishes recovery evaluation", func() bool { return failures.Load() >= 2 })
 	// Recovery suppression must retain the actor and its two-interval delay.
 	time.Sleep(250 * time.Millisecond)
 	select {
@@ -351,9 +355,12 @@ func TestWorkerLossWarnsOnceUntilReachableAndWarnsOnTheNextLoss(t *testing.T) {
 		return matched
 	}
 	smEventually(t, 10*time.Second, "the worker loss was reported", func() bool { return len(warnings()) > 0 })
+	// The stand-in logs the first request and exits on an unreachable worker,
+	// so each reconnect contributes exactly one line. The third new request
+	// starts only after the actor has handled the preceding two failures.
 	beforeRetries := smRelayRequestsLogged(root)
-	smEventually(t, 10*time.Second, "the unreachable worker was retried twice", func() bool {
-		return smRelayRequestsLogged(root) >= beforeRetries+2
+	smEventually(t, 10*time.Second, "two reconnect failures were handled", func() bool {
+		return smRelayRequestsLogged(root) >= beforeRetries+3
 	})
 	if got := warnings(); len(got) != 1 {
 		t.Fatalf("warnings = %v, want one", got)

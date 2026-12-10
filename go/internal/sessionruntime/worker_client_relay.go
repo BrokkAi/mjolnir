@@ -1058,9 +1058,6 @@ func (c *RelayClient) uploadProjectMemoryBytes(ctx context.Context, kind core.Pr
 	if err != nil {
 		return nil, err
 	}
-	if c.memoryPageBytes > 0 {
-		chunkBytes = min(chunkBytes, c.memoryPageBytes)
-	}
 	begun, err := c.beginMemoryTransfer(ctx, core.ProjectMemoryTransferActionBeginUpload{Kind: kind, TotalBytes: uint64(len(bytes))})
 	if ctx.Err() != nil {
 		return nil, errMemoryCancelled

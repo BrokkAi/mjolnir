@@ -104,10 +104,10 @@ func smStartActorWithReconnect(t *testing.T, target sessiontypes.RelaySessionTar
 }
 
 func smStartActorWithCadence(t *testing.T, target sessiontypes.RelaySessionTarget, interval, poll, quiet time.Duration) *smActorChannels {
-	return smStartActorWithSyncObserver(t, target, interval, poll, quiet, nil)
+	return smStartActorWithSyncObserver(t, target, interval, poll, quiet, nil, nil)
 }
 
-func smStartActorWithSyncObserver(t *testing.T, target sessiontypes.RelaySessionTarget, interval, poll, quiet time.Duration, onSyncCompleted func()) *smActorChannels {
+func smStartActorWithSyncObserver(t *testing.T, target sessiontypes.RelaySessionTarget, interval, poll, quiet time.Duration, onSyncCompleted, onTickFailed func()) *smActorChannels {
 	t.Helper()
 	commandsTx, commandsRx := async.NewMpsc[ActorCommand](4)
 	releases := async.NewUnbounded[ReturnedConnection]()
@@ -123,6 +123,7 @@ func smStartActorWithSyncObserver(t *testing.T, target sessiontypes.RelaySession
 		queue := NewActorCommandQueue(commandsRx, target.SessionID)
 		actor := newSessionActor(ctx, target, queue, releases, retirementRx, viewTx, updatesTx, recoveryRx)
 		actor.onSyncCompleted = onSyncCompleted
+		actor.onTickFailed = onTickFailed
 		actor.reconnectInterval = interval
 		actor.pollInterval = poll
 		actor.quietPollInterval = quiet
@@ -701,7 +702,7 @@ func TestAQuietSessionStopsPollingItsWorkerUntilWorkIsInFlight(t *testing.T) {
 	target := LeasedRelayTarget(relayRoot)
 	target.Spec.Env[core.RelaySessionConfigured] = "1"
 	var completed atomic.Int64
-	actor := smStartActorWithSyncObserver(t, target, 0, 37500*time.Microsecond, 500*time.Millisecond, func() { completed.Add(1) })
+	actor := smStartActorWithSyncObserver(t, target, 0, 37500*time.Microsecond, 500*time.Millisecond, func() { completed.Add(1) }, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	views := actor.view

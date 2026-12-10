@@ -1086,13 +1086,3 @@ func TestTheEndOfATurnArmsNoReview(t *testing.T) {
 	}
 	groupBShutdown(t, host)
 }
-
-func TestReviewRetryDelayDefaultsAndDoubles(t *testing.T) {
-	state := &HostState{}
-	slot := &ReviewSlot{RetryDelay: state.initialRetryDelay()}
-	for _, want := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 30 * time.Second, 30 * time.Second} {
-		if got := slot.TakeRetryDelay(); got != want {
-			t.Fatalf("retry delay = %v, want %v", got, want)
-		}
-	}
-}

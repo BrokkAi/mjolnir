@@ -406,6 +406,7 @@ func (evAborted) isActorEvent()       {}
 // reads or writes any of it.
 type sessionActor struct {
 	onSyncCompleted   func()
+	onTickFailed      func()
 	reconnectInterval time.Duration
 	pollInterval      time.Duration
 	quietPollInterval time.Duration
@@ -1291,7 +1292,11 @@ func (a *sessionActor) handleTick() (stop bool) {
 		}
 		return false
 	}
-	return a.tickFailed(tick.err)
+	stop = a.tickFailed(tick.err)
+	if a.onTickFailed != nil {
+		a.onTickFailed()
+	}
+	return stop
 }
 
 // tickSync is what one tick's sync produced.

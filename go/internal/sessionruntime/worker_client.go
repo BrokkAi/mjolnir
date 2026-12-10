@@ -148,12 +148,10 @@ func drainProxyStderr(ctx context.Context, errors targets.ProxyReader, purpose s
 // actor, the lease holder it was handed to, or the task that opened it. Its
 // calls are strictly sequential, so it holds no lock.
 type RelayClient struct {
-	// memoryPageBytes optionally limits raw upload pages; zero uses the protocol maximum.
-	memoryPageBytes int
-	bulkSpec        *core.CommandSpec
-	child           *targets.ProxyChild
-	input           targets.ProxyWriter
-	output          *bufio.Reader
+	bulkSpec *core.CommandSpec
+	child    *targets.ProxyChild
+	input    targets.ProxyWriter
+	output   *bufio.Reader
 	// outputCloser closes the reader output wraps: dropping the proxy's
 	// stdout, which Rust does by dropping the client. Go adds it because a
 	// bufio.Reader cannot close what it reads.
