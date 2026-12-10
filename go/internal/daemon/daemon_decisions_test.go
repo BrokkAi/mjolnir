@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 
@@ -998,5 +999,101 @@ func TestReviewCheckinAwayNoteKeepsGatePaused(t *testing.T) {
 	note := decisionProposalNote(store.ProposeDecisionOutcome{Card: core.DecisionCard{Kind: core.DecisionCardKindReviewCheckin}, OperatorAway: true})
 	if !strings.Contains(note, "stay blocked") || strings.Contains(note, "withdraw_decision") || strings.Contains(note, "proceed") {
 		t.Fatalf("away note: %s", note)
+	}
+}
+
+func TestReviewCheckinProtocolGatingAcrossUpgradeHandoff(t *testing.T) {
+	const child = "MJ_TEST_REVIEW_CHECKIN_PROTOCOL_GATE"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("mj_daemon::decision::tests", t.Name())).Env(child, "1").Env("MJ_INSTANCE", "review-checkin-protocol-test").IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("checkin-protocol")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"lead-new", "lead-old", "lead-unknown"} {
+		lead := runtimeTestSession(id, workspace.ID, core.SessionStateRunning)
+		if err = store.SaveSession(&lead); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runtime := testRuntimeStateLoadingTheStore(t)
+	publishProtocol := func(sessionID string, protocol *uint32) {
+		view := readyStartupView()
+		operational := *view.Snapshot.Operational.Get()
+		operational.RelayProtocolVersion = protocol
+		view.Snapshot.Operational = core.NewSharedSnapshot(operational)
+		withOwner(runtime, func(owner *runtimeStateOwner) struct{} {
+			owner.publishView(sessionID, view)
+			return struct{}{}
+		})
+	}
+	newProto := core.RelayReviewCheckinCardProtocol
+	oldProto := core.RelayReviewCheckinCardProtocol - 1
+	publishProtocol("lead-new", &newProto)
+	publishProtocol("lead-old", &oldProto)
+	publishProtocol("lead-unknown", nil)
+
+	env := &ControllerEnvironment{runtimeField: new(async.OnceLock[*RuntimeState])}
+	env.runtimeField.Set(runtime)
+	for _, tc := range []struct {
+		sessionID string
+		want      core.ReviewCheckinTarget
+	}{
+		{"lead-new", core.ReviewCheckinTargetCard},
+		{"lead-old", core.ReviewCheckinTargetUser},
+		{"lead-unknown", core.ReviewCheckinTargetUser},
+	} {
+		var review core.TurnReviewState
+		for _, id := range []string{"one", "two", "three"} {
+			review.RecordFindingsRound([]string{"/repo"}, id)
+		}
+		round := uint32(3)
+		checkin := core.ReviewCheckinTargetUser
+		event := core.MailboxEvent{
+			Key:    "push-review:" + tc.sessionID + ":three:/repo",
+			Source: "review",
+			Wake:   true,
+			Body: core.MailboxEventBodyReviewVerdict{
+				ReviewID:   "three",
+				Repository: "/repo",
+				Verdict:    core.ReviewVerdictFindings{Synthesis: "finding", Evidence: core.ReviewPassEvidence{ChainRound: &round, Checkin: &checkin}},
+			},
+		}
+		chains, err := env.DeliverVerdict(tc.sessionID, "three", &review, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.sessionID, err)
+		}
+		chain := chains["/repo"]
+		if !chain.IsArmed() || chain.CheckinTarget == nil || *chain.CheckinTarget != tc.want {
+			t.Fatalf("%s: chain = %#v, want target %q", tc.sessionID, chain, tc.want)
+		}
+	}
+
+	// An older worker (or one with unknown protocol during upgrade handoff) must
+	// not be able to withdraw an open pre-upgrade check-in card that it cannot
+	// replace with a bespoke review_checkin proposal, while a protocol-116 worker can.
+	propose := func(sessionID, reqID string) core.DecisionCard {
+		t.Helper()
+		out, err := runtime.ProposeDecision(t.Context(), store.ProposeDecisionInput{
+			SessionID: sessionID,
+			RequestID: reqID,
+			Proposal:  core.DecisionProposalInput{Headline: "Check in", ReviewCheckin: true, Options: []core.DecisionOption{{ID: "a", Label: "A"}}},
+		})
+		if err != nil {
+			t.Fatalf("%s propose: %v", sessionID, err)
+		}
+		return out.Card
+	}
+	newCard := propose("lead-new", "new-card")
+	oldCard := propose("lead-old", "old-card")
+	if _, err := runtime.WithdrawDecision(t.Context(), "lead-old", oldCard.DecisionID); err == nil {
+		t.Fatal("legacy worker withdrew an open review check-in card")
+	}
+	withdrawn, err := runtime.WithdrawDecision(t.Context(), "lead-new", newCard.DecisionID)
+	if err != nil || withdrawn.Status != "withdrawn" {
+		t.Fatalf("new worker withdraw: %#v, %v", withdrawn, err)
 	}
 }

@@ -430,11 +430,14 @@ func validateReviewProfile(sessionID string, session *core.SessionRecord, profil
 }
 
 func (c *ControllerEnvironment) DeliverVerdict(sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent) (map[string]core.ReviewChainState, error) {
-	changed, chains, err := store.DeliverReviewVerdict(sessionID, reviewID, state, resolution, events)
-	if err == nil && changed {
-		if r, ok := c.runtimeField.Get(); ok && r != nil {
-			r.publishRevision()
-		}
+	supportsCard := true
+	r, hasRuntime := c.runtimeField.Get()
+	if hasRuntime && r != nil {
+		supportsCard = r.sessionSupportsReviewCheckinCard(sessionID)
+	}
+	changed, chains, err := store.DeliverReviewVerdict(sessionID, reviewID, state, resolution, events, supportsCard)
+	if err == nil && changed && hasRuntime && r != nil {
+		r.publishRevision()
 	}
 	return chains, err
 }

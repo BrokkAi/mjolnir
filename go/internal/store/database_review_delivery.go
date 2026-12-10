@@ -80,9 +80,9 @@ type reviewDeliveryResult struct {
 	chains  map[string]core.ReviewChainState
 }
 
-func DeliverReviewVerdict(sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent) (bool, map[string]core.ReviewChainState, error) {
+func DeliverReviewVerdict(sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent, supportsCheckinCard bool) (bool, map[string]core.ReviewChainState, error) {
 	result, err := submitDatabaseWrite("deliver review verdict", func(conn *Connection) (reviewDeliveryResult, error) {
-		return deliverReviewVerdictWith(conn, sessionID, reviewID, state, resolution, events)
+		return deliverReviewVerdictWith(conn, sessionID, reviewID, state, resolution, events, supportsCheckinCard)
 	})
 	if err == nil {
 		NotifyMailboxTargetChanged(sessionID)
@@ -93,7 +93,7 @@ func DeliverReviewVerdict(sessionID, reviewID string, state *core.TurnReviewStat
 	return result.changed, result.chains, err
 }
 
-func deliverReviewVerdictWith(conn *Connection, sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent) (reviewDeliveryResult, error) {
+func deliverReviewVerdictWith(conn *Connection, sessionID, reviewID string, state *core.TurnReviewState, resolution core.FinishedReviewResolution, events []core.MailboxEvent, supportsCheckinCard bool) (reviewDeliveryResult, error) {
 	var result reviewDeliveryResult
 	tx, err := conn.BeginWith(TransactionImmediate)
 	if err != nil {
@@ -123,9 +123,9 @@ func deliverReviewVerdictWith(conn *Connection, sessionID, reviewID string, stat
 				} else {
 					target := core.ReviewCheckinTargetUser
 					findings.Evidence.CheckinDecisionIDs = nil
-					if subagent == nil {
+					if subagent == nil && supportsCheckinCard {
 						target = core.ReviewCheckinTargetCard
-					} else if subagent.HandbackTool {
+					} else if subagent != nil && subagent.HandbackTool {
 						target = core.ReviewCheckinTargetParent
 					}
 					var cardID *string

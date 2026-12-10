@@ -12,10 +12,10 @@ import (
 
 func TestDeliverReviewVerdictAtomicAndRouting(t *testing.T) {
 	for _, tc := range []struct {
-		name                  string
-		child, handback, fail bool
+		name                             string
+		child, handback, fail, legacyWkr bool
 	}{
-		{name: "lead"}, {name: "handback", child: true, handback: true}, {name: "child without handback", child: true}, {name: "rollback", fail: true},
+		{name: "lead"}, {name: "lead on legacy worker", legacyWkr: true}, {name: "handback", child: true, handback: true}, {name: "child without handback", child: true}, {name: "rollback", fail: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "review.sqlite")
@@ -56,7 +56,7 @@ func TestDeliverReviewVerdictAtomicAndRouting(t *testing.T) {
 			target := core.ReviewCheckinTargetUser
 			verdict := core.ReviewVerdictFindings{Synthesis: "finding", Evidence: core.ReviewPassEvidence{ChainRound: &round, Checkin: &target}}
 			event := core.MailboxEvent{Key: "test-verdict", Source: "review", Wake: true, Body: core.MailboxEventBodyReviewVerdict{ReviewID: "three", Repository: "/repo", Verdict: verdict}}
-			result, err := deliverReviewVerdictWith(conn, "lead", "three", &state, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event})
+			result, err := deliverReviewVerdictWith(conn, "lead", "three", &state, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event}, !tc.legacyWkr)
 			if tc.fail {
 				if err == nil {
 					t.Fatal("expected delivery failure")
@@ -93,7 +93,7 @@ func TestDeliverReviewVerdictAtomicAndRouting(t *testing.T) {
 			body := out.Body.(core.MailboxEventBodyReviewVerdict)
 			evidence := body.Verdict.(core.ReviewVerdictFindings).Evidence
 			wantTarget := core.ReviewCheckinTargetUser
-			if !tc.child {
+			if !tc.child && !tc.legacyWkr {
 				wantTarget = core.ReviewCheckinTargetCard
 			}
 			if tc.handback {
@@ -110,14 +110,14 @@ func TestDeliverReviewVerdictAtomicAndRouting(t *testing.T) {
 			if chain.CheckinTarget == nil || *chain.CheckinTarget != wantTarget || chain.CheckinDecisionID != nil {
 				t.Fatalf("stored gate metadata: %#v", chain)
 			}
-			if !tc.child {
+			if wantTarget == core.ReviewCheckinTargetCard {
 				cleared, err := commitSupervisorCheckinWith(conn, "lead", &saved)
 				if err != nil || len(cleared) != 0 {
 					t.Fatalf("card gate cleared by chat: %v %v", cleared, err)
 				}
 			}
 			rendered := core.RenderMailboxEvent(&out)
-			if tc.child && !tc.handback {
+			if wantTarget == core.ReviewCheckinTargetUser {
 				if strings.Contains(rendered, "handback") || strings.Contains(rendered, "propose_decision") || !strings.Contains(rendered, "end your turn") {
 					t.Fatalf("incorrect direct-reply verdict: %s", rendered)
 				}
@@ -251,7 +251,7 @@ func TestDeliverReviewVerdictReconcilesLegacyOutbox(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = deliverReviewVerdictWith(conn, "lead", reviewID, &candidate, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event}); err != nil {
+			if _, err = deliverReviewVerdictWith(conn, "lead", reviewID, &candidate, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event}, true); err != nil {
 				t.Fatal(err)
 			}
 			var stored string
@@ -299,7 +299,7 @@ func TestReviewVerdictArmsWithoutCreatingCardAtEveryCheckin(t *testing.T) {
 			state := core.TurnReviewState{ReviewChains: map[string]core.ReviewChainState{"/repo": {Round: round, CheckedInRound: round - 3}}}
 			verdict := core.ReviewVerdictFindings{Synthesis: "finding", Evidence: core.ReviewPassEvidence{ChainRound: &round, Checkin: &target}}
 			event := core.MailboxEvent{Key: "verdict", Source: "review", Wake: true, Body: core.MailboxEventBodyReviewVerdict{ReviewID: "review", Repository: "/repo", Verdict: verdict}}
-			result, err := deliverReviewVerdictWith(conn, "lead", "review", &state, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event})
+			result, err := deliverReviewVerdictWith(conn, "lead", "review", &state, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event}, true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -338,7 +338,7 @@ func TestReplayedLegacyVerdictPreservesCurrentCardGate(t *testing.T) {
 	}
 	id := "dec_replacement"
 	state := core.TurnReviewState{ReviewChains: map[string]core.ReviewChainState{"/repo": {Round: 3, CheckinTarget: &cardTarget, CheckinDecisionID: &id}}}
-	if _, err := deliverReviewVerdictWith(conn, "lead", "review", &state, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event}); err != nil {
+	if _, err := deliverReviewVerdictWith(conn, "lead", "review", &state, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event}, true); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := turnReviewStateIn(path, "lead")
