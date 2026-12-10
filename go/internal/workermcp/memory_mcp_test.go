@@ -27,18 +27,25 @@ func unixStreamPair(t *testing.T) (net.Conn, halfCloseConn) {
 	t.Helper()
 	listener := listenLocal(t, filepath.Join(core.ShortTempDir(t), "pair.sock"))
 	defer listener.Close()
-	accepted := make(chan net.Conn, 1)
+	type acceptResult struct {
+		conn net.Conn
+		err  error
+	}
+	accepted := make(chan acceptResult, 1)
 	go func() {
 		conn, err := listener.Accept()
-		if err == nil {
-			accepted <- conn
-		}
+		accepted <- acceptResult{conn, err}
 	}()
 	client, err := core.ConnectLocalStream(listener.guard.Path())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return <-accepted, client.(halfCloseConn)
+	result := <-accepted
+	if result.err != nil {
+		client.Close()
+		t.Fatal(result.err)
+	}
+	return result.conn, client.(halfCloseConn)
 }
 
 func memoryMCPSend(t *testing.T, stream net.Conn, id uint64, method string) {

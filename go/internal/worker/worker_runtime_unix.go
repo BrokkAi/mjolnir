@@ -490,7 +490,7 @@ func (s *sharedSubagents) ensureEndpoint(runtime *core.Runtime, root string, rel
 			s.endpoint = opened
 			endpoint = opened
 		}
-		if serveSocket && s.guard == nil {
+		if serveSocket && workerIntegrationRegistrationsReady() && s.guard == nil {
 			guard, err := subagentsServe(runtime, root, endpoint)
 			if err != nil {
 				return nil, err
@@ -863,8 +863,10 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		return nil, err
 	}
 	unpublished = nil
-	if err := publishGitSetup(root, setup.gitSetup); err != nil {
-		return nil, err
+	if workerIntegrationRegistrationsReady() {
+		if err := publishGitSetup(root, setup.gitSetup); err != nil {
+			return nil, err
+		}
 	}
 	workerExecutable, err := os.Executable()
 	if err != nil {
@@ -889,7 +891,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		}
 	}()
 	var subagents *SubagentEndpoint
-	if setup.subagentRole != nil || config.GithubSubscribe {
+	if workerIntegrationRegistrationsReady() && (setup.subagentRole != nil || config.GithubSubscribe) {
 		subagents, err = setup.sharedSubagents.ensureEndpoint(setup.runtime, root, relay, config.SubagentKind, config.HandbackTool, setup.subagentRole != nil, nil)
 		if err != nil {
 			return nil, err
@@ -898,9 +900,11 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		return nil, err
 	}
 	utilMCPActive := false
-	utilMCPActive, err = controller.reconcile(config.Harness, setup.sessionEnvironment, config.GithubSubscribe, subagents)
-	if err != nil {
-		return nil, err
+	if workerIntegrationRegistrationsReady() {
+		utilMCPActive, err = controller.reconcile(config.Harness, setup.sessionEnvironment, config.GithubSubscribe, subagents)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	var acpActivity core.AcpActivityClock
@@ -1813,6 +1817,11 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	// The daemon owns its launch config, as Rust's takes it by value; the
 	// caller's maps stay untouched.
 	config.TargetEnvironment = maps.Clone(config.TargetEnvironment)
+	if !workerIntegrationRegistrationsReady() && config.ProjectMemory != nil {
+		memory := *config.ProjectMemory
+		memory.HistorySocket = nil
+		config.ProjectMemory = &memory
+	}
 	delete(config.TargetEnvironment, core.SessionNitroMbxEnv)
 	if key, ok := config.TargetEnvironment[core.FastinoKeyEnvironment]; ok {
 		delete(config.TargetEnvironment, core.FastinoKeyEnvironment)

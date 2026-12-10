@@ -14,7 +14,7 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/9f349803de056c639c9da6c792711633/recon.md`, not checked in); plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/dba2eb3b72e9353b7820ed909f8a6de9/windows-tools-review.md` of that session's clone).
-- [ ] Milestone 1: transport clients and native path helpers updated; Linux and Windows MCP, mailbox and path tests pass. Remaining: port applicable worker endpoint fixtures and finish milestone validation. One local transport on every platform for the MCP stdio client, the history client, the mailbox hook and the root-owner probe; `supportsWorkerIntegrations()` removed; endpoint and mailbox test fixtures ported so they run natively on Windows.
+- [ ] Milestone 1: transport clients and native path helpers updated; Windows integrations remain gated pending Milestone 2; Linux and Windows MCP, mailbox and path tests pass. Remaining: port applicable worker endpoint fixtures and finish milestone validation. One local transport on every platform for the MCP stdio client, the history client, the mailbox hook and the root-owner probe; `supportsWorkerIntegrations()` removed; endpoint and mailbox test fixtures ported so they run natively on Windows.
 - [ ] Milestone 2: live check pending managed-harness Milestone 2 on master; target-aware staging of MCP registrations and hooks for Windows (root `hel.exe` path, Windows paths, no POSIX shell); the launch gates removed. Live check waits for the managed-harness track's Milestone 2 on `master`.
 - [ ] Milestone 3: children (create, park, wake, close and clean up), session messages, `mj-util` including its monitor, and mailbox delivery, end to end on `minastirith`.
 - [ ] Milestone 4: reviewer capture, pre-push review gate, and our own Windows path matching for the Git sandbox and `gh` rules; enforcement checked against the pinned harnesses; hook tests ported to Windows.
@@ -35,6 +35,10 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision: ship the transport and path work as a clean subset with Windows integrations gated until Milestone 2 supplies Windows registrations. Windows path comparison is case-insensitive; per-directory Windows case sensitivity is a stated limitation tracked by #1969.
+  Reconsideration pending: folded path comparisons also affect Git sandbox authorization in case-sensitive directories; do not ship them until the user decides.
+  Date/Author: 2026-12-10, user after the round 3 design check-in.
 
 - Decision: move the worker path-helper fix and its native Windows test into Milestone 1. Use filepath rules on the worker, with Windows-only case folding; retain backslash as a normal Unix filename character. The managed-harness track also depends on these helpers.
   The cross-platform regression lives in the previously unassigned `go/internal/worker/worker_runtime_paths_test.go`. Components preserve `..` and leading `.`, following Rust path semantics; they do not resolve parents. Windows comparisons fold case without changing stored components.

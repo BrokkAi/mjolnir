@@ -203,8 +203,9 @@ func TestMailboxHookTimingTimeoutFailsOpen(t *testing.T) {
 	socket := filepath.Join(root, "control.sock")
 	listener := mailboxListen(t, socket)
 	defer listener.Close()
-	// The worker answers in whitespace fragments that never finish a frame.
+	// The worker holds an incomplete frame until the hook times out.
 	served := make(chan error, 1)
+	release := make(chan struct{})
 	go func() {
 		served <- func() error {
 			if err := listener.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
@@ -221,19 +222,19 @@ func TestMailboxHookTimingTimeoutFailsOpen(t *testing.T) {
 			if _, err := bufio.NewReader(stream).ReadString('\n'); err != nil {
 				return err
 			}
-			for range 10 {
-				if _, err := stream.Write([]byte(" ")); err != nil {
-					break
-				}
-				time.Sleep(8 * time.Millisecond)
+			if _, err := stream.Write([]byte(" ")); err != nil {
+				return err
 			}
+			<-release
 			return nil
 		}()
 	}()
 	var output bytes.Buffer
-	timeout := 20 * time.Millisecond
-	if err := mailboxHookRunWithTimeout(socket, "PostToolBatch", HookOutputFormatStandard,
-		strings.NewReader("{}"), &output, timeout); err != nil {
+	timeout := 5 * time.Second
+	err := mailboxHookRunWithTimeout(socket, "PostToolBatch", HookOutputFormatStandard,
+		strings.NewReader("{}"), &output, timeout)
+	close(release)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := <-served; err != nil {

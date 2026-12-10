@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func TestWorkerRuntimeWindowsPaths(t *testing.T) {
@@ -78,4 +80,20 @@ func TestWorkerRuntimeWindowsPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 
+}
+
+func TestWindowsIntegrationRegistrationsStayDisabled(t *testing.T) {
+	if workerIntegrationRegistrationsReady() {
+		t.Fatal("Windows integrations must stay gated until staging is ready")
+	}
+	if got := launchUtilMcpSocket(`C:\worker`, core.HarnessKindKimi, true, false); got != nil {
+		t.Fatalf("utility socket = %#v", got)
+	}
+	role := core.SubagentMcpRoleChild
+	if got := launchSubagentMcpSocket(`C:\worker`, &core.WorkerLaunchConfig{}, &role, false); got != nil {
+		t.Fatalf("subagent socket = %#v", got)
+	}
+	if got := projectHistoryMCP(&LaunchSpec{ProjectMemory: &core.ProjectMemoryLaunchConfig{}}); got != nil {
+		t.Fatalf("history MCP = %#v", got)
+	}
 }
