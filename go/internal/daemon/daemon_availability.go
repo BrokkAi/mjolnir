@@ -98,12 +98,19 @@ func (r *RuntimeState) requestAvailabilityCheck() error {
 }
 
 func run(ctx context.Context, state *RuntimeState, cancellation context.Context) error {
+	requested := notifySignals(cancellation, state.availabilityRequested)
+	gained := notifySignals(cancellation, state.machineGained)
 	for {
-		if cancellation.Err() != nil {
+		select {
+		case <-cancellation.Done():
 			return nil
-		}
-		if err := state.availabilityRequested.Notified(cancellation); err != nil {
-			return nil
+		case <-requested:
+		case <-gained:
+			// The configuration gained a machine (installConfig): ask it what
+			// it runs, as a picker opening would.
+			if err := state.requestAvailabilityCheck(); err != nil {
+				slog.Debug("a new machine waits for the next availability check", "error", err)
+			}
 		}
 		for cancellation.Err() == nil && state.startAvailabilityCheck() {
 			cancelled := new(atomic.Bool)
@@ -369,12 +376,19 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 	if pathSet {
 		path = &pathValue
 	}
+	// Whether a local container engine is installed, decided over every
+	// local container runtime below: none of them, and at least one.
+	localContainers, localEngineInstalled := 0, false
 	for _, id := range slices.Sorted(maps.Keys(config.Targets)) {
 		target := config.Targets[id]
 		engine := localEngineName(target)
 		installedMissing := engines.runtimeMissing(target, path)
 		if installedMissing {
 			projection.UninstalledEngines[id] = struct{}{}
+		}
+		if engine != nil {
+			localContainers++
+			localEngineInstalled = localEngineInstalled || !installedMissing
 		}
 		var finding targetFinding
 		if refusal, refused := target.LaunchRefusal(); refused {
@@ -435,6 +449,7 @@ func project(report *setup.AvailabilityReport, config *core.Config, engines *ins
 		}
 		projection.Targets[id] = verdict
 	}
+	projection.NoContainerEngine = localContainers > 0 && !localEngineInstalled
 	for _, machine := range slices.Sorted(maps.Keys(unreachable)) {
 		group := unreachable[machine]
 		brief := fmt.Sprintf("%s; not listing %s.", sshFailure(&machine, group.answeredNothing), strings.Join(group.ids, ", "))

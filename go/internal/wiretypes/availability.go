@@ -174,6 +174,11 @@ type RuntimeAvailability struct {
 	// UninstalledEngines is the local engines whose command is absent
 	// regardless of the last probe.
 	UninstalledEngines SortedStringSet `json:"uninstalled_engines"`
+	// NoContainerEngine is whether this computer has local container
+	// runtimes and the engine of none of them is installed: a container is
+	// one install away, which every surface says where it lists runtimes.
+	// An older daemon omits it, which reads as false.
+	NoContainerEngine bool `json:"no_container_engine,omitempty"`
 }
 
 func (v RuntimeAvailability) MarshalJSON() ([]byte, error) {
