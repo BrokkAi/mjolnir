@@ -88,6 +88,8 @@ const connections = new Connections({
   env: process.env,
   load: loadConnections,
   save: saveConnections,
+  // The window draws where finding the daemon has got to while it waits.
+  onChange: () => send('mj:connection-state', connections.state()),
 });
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -302,6 +304,8 @@ function registerIpc(): void {
     await connections.settled();
     return connections.state();
   });
+  // What is known now, without waiting for a discovery in flight.
+  ipcMain.handle('mj:state-now', () => connections.state());
   ipcMain.handle('mj:select', async (_event, id: unknown) => {
     if (typeof id !== 'string') return;
     await connections.select(id);

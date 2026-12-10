@@ -255,6 +255,7 @@ type surfaceNotice struct {
 }
 
 type RuntimeState struct {
+	mailboxWake      mailboxReconcileWake
 	launchID         *string
 	attachmentsField async.Mutex[map[string]attachment]
 	phoneStatusField async.Mutex[client.WebViewerStatus]

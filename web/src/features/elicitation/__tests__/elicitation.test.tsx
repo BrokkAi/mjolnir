@@ -52,7 +52,7 @@ beforeEach(() => {
   sessionStorage.clear();
   setViewport(true);
   useSessionStore.getState().handleSignedOut();
-  useUiStore.setState({ layers: [] });
+  useUiStore.setState({ layers: [], elicitationSubmissions: {} });
 });
 
 afterEach(() => {
@@ -161,6 +161,80 @@ describe('elicitation rendering', () => {
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
     expect(screen.getByLabelText(/Name/)).toHaveValue('Grace');
     expect(document.body.className).toBe('');
+  });
+
+  it('does not auto-open on a phone when autoOpenPhone is false, until Answer is tapped', async () => {
+    setViewport(false);
+    const elicitation = request([
+      { id: 'name', title: 'Name', kind: 'text', required: true },
+    ]);
+    mockFetch({});
+    render(<ElicitationHost session={sessionFor(elicitation)} autoOpenPhone={false} />);
+
+    expect(screen.getByTestId('elicitation-dock')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByLabelText(/Name/)).toBeInTheDocument();
+  });
+
+  it('closes an open modal sheet when the published requestId changes to a newer request', async () => {
+    setViewport(false);
+    const first = request(
+      [{ id: 'choice', title: 'Approve', kind: 'single_select', required: true, options: [{ value: 'yes', title: 'Allow' }] }],
+      { id: 'perm-1', message: 'Run git status?' },
+    );
+    const second = request(
+      [{ id: 'choice', title: 'Approve', kind: 'single_select', required: true, options: [{ value: 'yes', title: 'Allow' }] }],
+      { id: 'perm-2', message: 'Run rm -rf /tmp/demo?' },
+    );
+    mockFetch({});
+    const view = render(
+      <ElicitationHost
+        session={liveRow('s1', { pending_elicitations: [first] })}
+        autoOpenPhone={false}
+        requestId="perm-1"
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent('Run git status?');
+
+    // A second request arrives and becomes the published request while perm-1 is still pending.
+    view.rerender(
+      <ElicitationHost
+        session={liveRow('s1', { pending_elicitations: [first, second] })}
+        autoOpenPhone={false}
+        requestId="perm-2"
+      />,
+    );
+
+    // The sheet closes instead of swapping perm-2 under the operator's open modal.
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByTestId('elicitation-dock')).toHaveTextContent('Run rm -rf /tmp/demo?');
+  });
+
+  it('auto-opens the second already-queued request on a phone after submitting the first', async () => {
+    setViewport(false);
+    const first = request(
+      [{ id: 'choice', title: 'Approve', kind: 'single_select', required: false, options: [{ value: 'yes', title: 'Allow' }] }],
+      { id: 'q1', message: 'First question?' },
+    );
+    const second = request(
+      [{ id: 'choice', title: 'Approve', kind: 'single_select', required: false, options: [{ value: 'yes', title: 'Allow' }] }],
+      { id: 'q2', message: 'Second question?' },
+    );
+    mockFetch({
+      '/api/v1/actions': () => new Response(null, { status: 202 }),
+    });
+    render(<ElicitationHost session={liveRow('s1', { pending_elicitations: [first, second] })} />);
+
+    expect(await screen.findByRole('dialog')).toHaveTextContent('First question?');
+    fireEvent.click(screen.getByRole('radio', { name: /Allow/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+
+    await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent('Second question?'));
   });
 });
 
@@ -421,7 +495,7 @@ describe('elicitation validation and payloads', () => {
       '/api/v1/actions': () => new Response(null, { status: 202 }),
     });
     render(
-      <ElicitationHost session={sessionFor(request([{ id: 'name', title: 'Name', kind: 'text', required: false }]))} />,
+      <ElicitationHost session={sessionFor(request([{ id: 'name', title: 'Name', kind: 'text', required: false }], { id: 'e2' }))} />,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));

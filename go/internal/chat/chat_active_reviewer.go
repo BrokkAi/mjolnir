@@ -63,7 +63,7 @@ func (c *ActiveChat) surfaceReviewerElicitations() {
 	c.reconcileReviewerElicitation(pending)
 	for _, question := range pending {
 		role, request := question.Role, question.Request
-		if c.reviewerAnswerPending(role, &request) {
+		if c.reviewerAnswerSubmitted(role, &request) {
 			continue
 		}
 		// A reviewer's plan decision is the reviewer proposing work, not the

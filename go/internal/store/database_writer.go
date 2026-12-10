@@ -110,7 +110,8 @@ func databaseWriterRun[T any](w *DatabaseWriter, label string, conn *Connection,
 	}
 	beginOperation(w.path)
 	value, operationErr := operation(conn)
-	next, err := finishOperation(conn, previous, sessionsRootFor(w.path))
+	var wakes committedMailboxWakes
+	next, err := finishOperation(conn, previous, sessionsRootFor(w.path), &wakes)
 	if err != nil {
 		detail := fmt.Sprintf("database publication failed after %s; a commit may have occurred, do not replay this mutation: %v", label, err)
 		w.committed.SendReplace(CommittedPublication{Err: detail})
@@ -118,6 +119,7 @@ func databaseWriterRun[T any](w *DatabaseWriter, label string, conn *Connection,
 	}
 	if next != nil {
 		w.committed.SendReplace(CommittedPublication{State: next})
+		wakes.emit()
 	}
 	return value, operationErr
 }

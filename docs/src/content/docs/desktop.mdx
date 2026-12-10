@@ -64,8 +64,18 @@ old one.
 
 When it starts, the app looks for the `mj` command on this computer, starts
 the daemon if it is not running, and signs in. There is nothing to configure.
-If there is no `mj`, it offers to
-install it.
+While it waits, the window says which step it is on and how long it has
+taken, and shows what `mj` reports, such as a daemon that is still starting or
+an upgrade it is waiting for. The first start, and the first after an update,
+can take a minute while the daemon brings its data up to date.
+
+If there is no `mj`, the app offers to install it. If the `mj` it finds is
+older than the app, it offers to update it.
+
+On this computer the app signs in through the daemon's own local address with
+the credential `mj daemon endpoint` prints, not the six-digit code, so it does
+not need the [Web UI](/web-viewer/): it connects even when the Web UI is still
+starting, is turned off, or cannot listen because its port is taken.
 
 It looks for `mj` on your `PATH` and in the directories the installers use
 (`~/.local/bin`, `~/.cargo/bin`, Homebrew, and

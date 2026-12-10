@@ -322,15 +322,18 @@ func prewarmSpawn(state *RuntimeState, cancellation context.Context) *core.JoinH
 		}
 		for {
 			config := WithConfigOf(state, func(config *core.Config) core.Config { return *config })
-			records := state.sessionRecords()
-			reviewers := withOwner(state, func(owner *runtimeStateOwner) map[string]struct{} {
-				reviewers := map[string]struct{}{}
-				for id, child := range owner.controller().State.Subagents.All() {
-					if child.Kind == core.SubagentKindReviewer {
-						reviewers[id] = struct{}{}
+			records := withOwner(state, func(owner *runtimeStateOwner) core.SnapshotMap[string, core.SessionRecord] {
+				running := core.NewSnapshotMap[string, core.SessionRecord]()
+				for id := range owner.indexes.running.All() {
+					child := owner.controller().State.Subagents.GetShared(id)
+					if child != nil && child.Kind == core.SubagentKindReviewer {
+						continue
+					}
+					if session, ok := owner.controller().State.Sessions.Get(id); ok {
+						running.Insert(id, session)
 					}
 				}
-				return reviewers
+				return running
 			})
 			// Every profile a reviewer may be given: the enabled ones. This
 			// depends on the configuration alone and does no I/O here; a
@@ -343,7 +346,7 @@ func prewarmSpawn(state *RuntimeState, cancellation context.Context) *core.JoinH
 			}
 			fingerprint := strings.Join(homes, ",")
 			now := time.Now()
-			plans := planHosts(&records, reviewers, &known, fingerprint, now,
+			plans := planHosts(&records, nil, &known, fingerprint, now,
 				workerstaging.ProfileUploadGeneration,
 				func(session *core.SessionRecord) (core.SshTarget, bool) {
 					if session.Target == nil {

@@ -4447,3 +4447,166 @@ func TestFeedbackBarDoesNotRenderTerminalControls(t *testing.T) {
 		t.Fatalf("the frame carries a control character: %q", text)
 	}
 }
+
+func TestAcknowledgedElicitationStaysClosedUntilProjectionRemovesIt(t *testing.T) {
+	makePerm := func(id, message string) core.ElicitationRequest {
+		return core.ElicitationRequest{
+			ID:      id,
+			Message: message,
+			Fields: []core.ElicitationField{{
+				ID:       "confirm",
+				Title:    "Confirm",
+				Required: true,
+				Kind:     core.ElicitationFieldKindBoolean{},
+			}},
+		}
+	}
+	req := makePerm("perm-1", "Allow git push?")
+	state := activeTestSnapshotChat()
+	state.syncElicitation([]core.ElicitationRequest{req})
+	active := &ActiveChat{ChatState: state}
+	if !active.SelectElicitationRequest(req.ID) || !active.HasElicitation() {
+		t.Fatal("expected initial pending permission to open")
+	}
+
+	// Simulate submitting the permission and receiving a successful answer
+	// result before the pending projection catches up and removes perm-1.
+	active.elicitation = nil
+	active.operationFeedback["answer:"+req.ID] = "Sending answer…"
+	delete(active.operationFeedback, "answer:"+req.ID)
+	applyChatRemoteResult(active.ChatState, chatRemoteResultRespondElicitation{Request: req})
+
+	// While pendingElicitations still contains perm-1, neither SelectElicitationRequest
+	// nor a stale syncElicitation may reopen the already-answered permission.
+	if active.SelectElicitationRequest(req.ID) || active.HasElicitation() {
+		t.Fatal("acknowledged primary permission must stay closed while pending projection is stale")
+	}
+	active.syncElicitation([]core.ElicitationRequest{req})
+	if active.HasElicitation() {
+		t.Fatal("stale pending projection must not reopen acknowledged permission")
+	}
+
+	// Once the projection confirms removal, the answered marker is pruned.
+	active.syncElicitation(nil)
+	if active.elicitationSubmissions.HasAnswered() {
+		t.Fatalf("expected answered marker pruned after removal, got %#v", active.elicitationSubmissions)
+	}
+
+	// Plan-review answer whose revision follow-up delivery is unconfirmed still
+	// answered the elicitation and must keep it closed while projection lags.
+	planReq := makePerm("plan-review-1", "Approve plan?")
+	active.syncElicitation([]core.ElicitationRequest{planReq})
+	if !active.SelectElicitationRequest(planReq.ID) || !active.HasElicitation() {
+		t.Fatal("expected plan review elicitation to open")
+	}
+	active.elicitation = nil
+	applyChatRemoteResult(active.ChatState, chatRemoteResultFollowupUnconfirmed{
+		CommandID:   "plan-review-" + planReq.ID + "-feedback",
+		FeedbackKey: "answer:" + planReq.ID,
+		PlanCommand: false,
+		Error:       "delivery unconfirmed",
+	})
+	if active.SelectElicitationRequest(planReq.ID) || active.HasElicitation() {
+		t.Fatal("acknowledged plan review with unconfirmed follow-up must stay closed while pending projection lags")
+	}
+	active.syncElicitation([]core.ElicitationRequest{planReq})
+	if active.HasElicitation() {
+		t.Fatal("stale pending projection must not reopen plan review after unconfirmed follow-up")
+	}
+	active.syncElicitation(nil)
+	if active.elicitationSubmissions.HasAnswered() {
+		t.Fatalf("expected plan review answered marker pruned after removal, got %#v", active.elicitationSubmissions)
+	}
+
+	// Same guarantee for reviewer permissions acknowledged before review views drop them.
+	reviewerRole := "reviewer-child"
+	reviewerReq := makePerm("rev-perm-1", "Allow reviewer read?")
+	reviewView := wiretypes.RuntimeReviewView{
+		ChildSessionID: &reviewerRole,
+		SessionID:      "session-1",
+		ReviewID:       "rev-1",
+		Phase:          core.TurnReviewPhaseRunning{},
+		Roles:          []core.RoleStatus{{Role: "reviewer", ChildSessionID: &reviewerRole}},
+		Questions:      []wiretypes.ReviewerQuestion{{Role: reviewerRole, Request: reviewerReq}},
+	}
+	active.ApplyReviewViews([]wiretypes.RuntimeReviewView{reviewView})
+	prefixedID := "review." + reviewerRole + "." + reviewerReq.ID
+	if !active.SelectElicitationRequest(prefixedID) || !active.HasElicitation() {
+		t.Fatal("expected reviewer permission to open")
+	}
+	draft := active.elicitationDraft()
+	active.elicitation = nil
+	active.elicitationIsReviewers = false
+	active.elicitationRole = nil
+	applyChatRemoteResult(active.ChatState, chatRemoteResultReviewerAnswer{
+		Role:      reviewerRole,
+		RequestID: reviewerReq.ID,
+		Draft:     draft,
+	})
+
+	if active.SelectElicitationRequest(prefixedID) || active.HasElicitation() {
+		t.Fatal("acknowledged reviewer permission must stay closed while review projection is stale")
+	}
+	active.ApplyReviewViews([]wiretypes.RuntimeReviewView{reviewView})
+	if active.HasElicitation() {
+		t.Fatal("stale review projection must not reopen acknowledged reviewer permission")
+	}
+	reviewView.Questions = nil
+	active.ApplyReviewViews([]wiretypes.RuntimeReviewView{reviewView})
+	if active.elicitationSubmissions.HasAnswered() {
+		t.Fatalf("expected reviewer answered marker pruned after removal, got %#v", active.elicitationSubmissions)
+	}
+
+	// Shared dashboard submissions keep a reviewer permission closed across both
+	// the reviewed parent and the reviewer child's own raw projection while in
+	// flight and after acknowledgement, even if the parent clears first.
+	shared := NewSharedElicitationSubmissions()
+	parentState := activeTestSnapshotChat()
+	parentChat := &ActiveChat{ChatState: parentState}
+	parentChat.ShareElicitationSubmissions(shared)
+	childWorker := snapshot()
+	childWorker.SessionID = reviewerRole
+	childState := NewChatState(&childWorker, nil)
+	childChat := &ActiveChat{ChatState: childState}
+	childChat.ShareElicitationSubmissions(shared)
+
+	parentChat.ApplyReviewViews([]wiretypes.RuntimeReviewView{{
+		ChildSessionID: &reviewerRole,
+		SessionID:      parentChat.sessionID,
+		ReviewID:       "rev-shared",
+		Phase:          core.TurnReviewPhaseRunning{},
+		Roles:          []core.RoleStatus{{Role: "reviewer", ChildSessionID: &reviewerRole}},
+		Questions:      []wiretypes.ReviewerQuestion{{Role: reviewerRole, Request: reviewerReq}},
+	}})
+	childChat.syncElicitation([]core.ElicitationRequest{reviewerReq})
+	if !childChat.HasElicitation() {
+		t.Fatal("expected reviewer child to initially hold raw permission")
+	}
+
+	// Mark pending via the reviewed parent; child immediately sees it as submitted.
+	canonical := CanonicalElicitationKey(parentChat.sessionID, prefixedID)
+	shared.MarkPending(canonical, parentChat.ChatState)
+	if childChat.SelectElicitationRequest(prefixedID) || childChat.HasElicitation() {
+		t.Fatal("in-flight reviewer answer on parent must close child projection")
+	}
+
+	// Acknowledge on parent and clear parent review metadata while child lags.
+	applyChatRemoteResult(parentChat.ChatState, chatRemoteResultReviewerAnswer{
+		Role:      reviewerRole,
+		RequestID: reviewerReq.ID,
+	})
+	parentChat.ApplyReviewViews([]wiretypes.RuntimeReviewView{{
+		ChildSessionID: &reviewerRole,
+		SessionID:      parentChat.sessionID,
+		ReviewID:       "rev-shared",
+		Phase:          core.TurnReviewPhaseRunning{},
+		Roles:          []core.RoleStatus{{Role: "reviewer", ChildSessionID: &reviewerRole}},
+	}})
+	if childChat.SelectElicitationRequest(prefixedID) || childChat.HasElicitation() {
+		t.Fatal("acknowledged reviewer answer must remain closed on child even after parent review clears")
+	}
+	childChat.syncElicitation([]core.ElicitationRequest{reviewerReq})
+	if childChat.HasElicitation() {
+		t.Fatal("stale child sync must not reopen acknowledged reviewer permission")
+	}
+}

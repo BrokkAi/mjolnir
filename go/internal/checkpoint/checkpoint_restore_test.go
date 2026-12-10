@@ -486,7 +486,7 @@ func checkpointSha256Hex(text string) string {
 
 // Hard-won: 32a2ba2bf: raw checkpoints bundled full history and blocked shared-checkout resumes.
 func TestRawCheckpointRestoresReviewRefsAndDeclaresTheNewSchema(t *testing.T) {
-	temp := reviewRefTempDir(t)
+	temp := t.TempDir()
 	spec, _ := checkpointFixture(t, temp)
 	spec.Repositories[0].Capture = CheckpointRepositoryCapture{Mode: CheckpointRepositoryCaptureMetadataOnly}
 	source := filepath.Join(spec.WorkspaceRoot, "app")
