@@ -107,6 +107,9 @@ To see it working: install the build, and the three stuck sessions on the owner'
   Date/Author: 2026-12-10, review-fix implementer.
 
 
+- Decision (review round 13): the new `unverified_events` view error kind advances the client-daemon protocol (`client.ProtocolVersion`, +1 over the SshHostBare revision). Older clients reject unknown `ViewError` kinds, so one affected session would otherwise make their whole runtime feed undecodable; with the bump they get the existing incompatibility error and upgrade instruction instead.
+  Date/Author: 2026-12-10, parent.
+
 ## Outcomes & Retrospective
 
 The observed failure, a Go daemon unable to verify Rust-written float text, was fixed upstream at its root (575d22a43) and the stuck sessions recovered on that build. This work ships what still matters after that fix: a worker whose events the daemon cannot verify is shown as `unverified_events` and replaced with the current build once idle, without syncing; an older Go worker that refuses its own history is replaced the same way; and a journal row that genuinely fails its own digest is skipped with a visible notice instead of leaving the session stuck. The live-baseline cut was abandoned after three review rounds of reconciliation findings in favour of the narrow skip, whose stated cost is that a skipped event's own effects (transcript, questions, steering) are lost. Lesson: an approach that replaces derived state wholesale has to reconcile every table derived from it; routing the exception through the normal event path let the existing store code keep those tables consistent.
