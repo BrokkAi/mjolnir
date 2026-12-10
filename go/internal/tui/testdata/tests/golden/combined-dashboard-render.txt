@@ -151,7 +151,7 @@ layout: sessions=Rect { x: 0, y: 3, width: 53, height: 27 }; transcript=Rect { x
 │  │                                                ││┃ Question line 11                                                                                       │
 │                                                   ││┃ Question line 12                                                                                       │
 │                                                   ││┃ Quick reply:                                                                                     Send  │
-│                                                   ││┃  Go to Session   Clear & Next   Ignore Session                                                         │
+│                                                   ││┃  Go to Session                                                                                         │
 │                                                   │╰─────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                                   │╭ Targets ▾ ─────────────────────────────────────────────────────────────────────────────────── ▁   ▄   □ ╮
 │                                                   ││  Host / fleet  Targets     CPU          RAM                                                 Add machine ▐
@@ -1533,13 +1533,13 @@ action: GoLaunch { recipe: GoRecipe { profile_id: "codex-1", target_id: "podman"
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
 
 === notification form attaches in the background (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (1) ────────────────────────────────── Activity (1)   Decisions (0) ╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (1) ────────────────────────────────── Activity (1)   Decisions (1) ╮
 │ default ?1                         ≡ ││┃ ? ACP pretty name · hel · <age>                                      1 of 1 │
 ╰──────────────────────────────────────╯│┃ Loading form…                                                               │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ Choose a path                                                               │
-│ Create   Open   Filter: _____________││┃  Go to Session   Clear & Next   Ignore Session                              │
+│ Create   Open   Filter: _____________││┃  Go to Session                                                              │
 │› ? Priority                 1 session││                                                                              │
-│  <age>     ACP pretty name           ││                                                                              │
+│  <age>     ACP pretty name  1 open   ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  ? ACP pretty name                 ⋯ ││                                                                              │
@@ -1579,23 +1579,23 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?1) · b panes · : / ? palette
 
 === compact form attachment status (120x8) ===
-╭ Priority (1) ────────────────────────────────────────────────────────────────────────── Activity (1)   Decisions (0) ╮
+╭ Priority (1) ────────────────────────────────────────────────────────────────────────── Activity (1)   Decisions (1) ╮
 │┃ ? ACP pretty name · hel · <age>                                                                              1 of 1 │
 │┃ Loading form…                                                                                                       │
 │┃ Choose a path                                                                                                       │
-│┃  Go to Session   Clear & Next   Ignore Session                                                                      │
+│┃  Go to Session                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 === notification form attachment fails visibly (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (1) ────────────────────────────────── Activity (1)   Decisions (0) ╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (1) ────────────────────────────────── Activity (1)   Decisions (1) ╮
 │ default ?1                         ≡ ││┃ ? ACP pretty name · hel · <age>                                      1 of 1 │
 ╰──────────────────────────────────────╯│┃ Could not load form: Worker unavailable. Use Go to Session to answer it     │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ there.                                                                      │
 │ Create   Open   Filter: _____________││┃ Choose a path                                                               │
-│› ? Priority                 1 session││┃  Go to Session   Clear & Next   Ignore Session                              │
-│  <age>     ACP pretty name           ││                                                                              │
+│› ? Priority                 1 session││┃  Go to Session                                                              │
+│  <age>     ACP pretty name  1 open   ││                                                                              │
 │                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │  ? ACP pretty name                 ⋯ ││                                                                              │
@@ -1635,30 +1635,30 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sess
 Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sessions · o next (?1) · b panes · : / ? palette
 
 === compact form attachment status (120x8) ===
-╭ Priority (1) ────────────────────────────────────────────────────────────────────────── Activity (1)   Decisions (0) ╮
+╭ Priority (1) ────────────────────────────────────────────────────────────────────────── Activity (1)   Decisions (1) ╮
 │┃ ? ACP pretty name · hel · <age>                                                                              1 of 1 │
 │┃ Could not load form: Worker unavailable. Use Go to Session to answer it there.                                      │
 │┃ Choose a path                                                                                                       │
-│┃  Go to Session   Clear & Next   Ignore Session                                                                      │
+│┃  Go to Session                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 
 === notification and conversation share an inline form (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (1) ────────────────────────────────── Activity (1)   Decisions (0) ╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (1) ────────────────────────────────── Activity (1)   Decisions (1) ╮
 │ default ?1                         ≡ ││┃ ? ACP pretty name · hel · <age>                                      1 of 1 │
 ╰──────────────────────────────────────╯│┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ │Which deployment path should be used?                                    │ │
 │ Create   Open   Filter: _____________││┃ │Keep the question visible on short terminals.                            │ │
 │› ? Priority                 1 session││┃ │                                                                         │ │
-│  <age>     ACP pretty name           ││┃ │Choose a path                                                            │ │
+│  <age>     ACP pretty name  1 open   ││┃ │Choose a path                                                            │ │
 │                                      ││┃ │                                                                         │ │
 │hel ──────────────────────────────────││┃ │>                                                                        │ │
 │  ? ACP pretty name                 ⋯ ││┃ │  Answer & Next     Previous     Cancel                                  │ │
 │  Question  podman  codex-1           ││┃ │                                                                         │ │
 │  │ Choose a path                     ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
 │  │                                   ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
-│                                      ││┃  Go to Session   Clear & Next   Ignore Session                              │
+│                                      ││┃  Go to Session                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -1691,20 +1691,20 @@ Alt+g session · Alt+↑ scroll · Alt+a view · Tab pane │ ctrl+b then g sess
 Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes · q detach · u web · : / ? palette
 
 === inline form keeps dismissal failure visible (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (1) ────────────────────────────────── Activity (1)   Decisions (0) ╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (1) ────────────────────────────────── Activity (1)   Decisions (1) ╮
 │ default ?1                         ≡ ││┃ ? ACP pretty name · hel · age unknown                2 of 2 Previous  Next  │
 ╰──────────────────────────────────────╯│┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ │Which deployment path should be used?                                    │ │
 │ Create   Open   Filter: _____________││┃ │Keep the question visible on short terminals.                            │ │
 │› ? Priority                 1 session││┃ │                                                                         │ │
-│  <age>       ACP pretty name         ││┃ │Choose a path                                                            │ │
+│  <age>       ACP pretty name  1 open ││┃ │Choose a path                                                            │ │
 │                                      ││┃ │                                                                         │ │
 │hel ──────────────────────────────────││┃ │>                                                                        │ │
 │  ? ACP pretty name                 ⋯ ││┃ │  Answer & Next     Previous     Cancel                                  │ │
 │  Question  podman  codex-1           ││┃ │                                                                         │ │
 │  │ Choose a path                     ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
 │  │                                   ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
-│                                      ││┃  Go to Session   Clear & Next   Ignore Session                              │
+│                                      ││┃  Go to Session                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -1737,15 +1737,15 @@ Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes
 Could not dismiss 1 notification: permission denied
 
 === short priority form keeps the dashboard usable (120x21) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (1) ────────────────────────────────── Activity (1)   Decisions (0) ╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (1) ────────────────────────────────── Activity (1)   Decisions (1) ╮
 │ default ?1                         ≡ ││┃ ? ACP pretty name · hel · <age>                                      1 of 1 │
 ╰──────────────────────────────────────╯│┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ │Which deployment path should be used?                                    │ │
 │ Create   Open   Filter: _____________││┃ │>                                                                        │ │
 │› ? Priority                 1 session││┃ │  Answer & Next     Previous     Cancel                                  │ │
-│  <age>     ACP pretty name           ││┃ │Text 1–1/4 · PgUp/PgDn or wheel scroll · Space toggle · Enter answer · Al│ │
+│  <age>     ACP pretty name  1 open   ││┃ │Text 1–1/4 · PgUp/PgDn or wheel scroll · Space toggle · Enter answer · Al│ │
 │                                      ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
-│hel ──────────────────────────────────││┃  Go to Session   Clear & Next   Ignore Session                              │
+│hel ──────────────────────────────────││┃  Go to Session                                                              │
 │  ? ACP pretty name                 ⋯ ││                                                                              │
 │  Question  podman  codex-1           ││                                                                              │
 │  │ Choose a path                     │╰──────────────────────────────────────────────────────────────────────────────╯
@@ -1760,18 +1760,18 @@ Could not dismiss 1 notification: permission denied
 Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes · q detach · u web · : / ? palette
 
 === short priority form keeps the dashboard usable (120x25) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (1) ────────────────────────────────── Activity (1)   Decisions (0) ╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (1) ────────────────────────────────── Activity (1)   Decisions (1) ╮
 │ default ?1                         ≡ ││┃ ? ACP pretty name · hel · <age>                                      1 of 1 │
 ╰──────────────────────────────────────╯│┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ │Which deployment path should be used?                                    │ │
 │ Create   Open   Filter: _____________││┃ │Keep the question visible on short terminals.                            │ │
 │› ? Priority                 1 session││┃ │                                                                         │ │
-│  <age>     ACP pretty name           ││┃ │>                                                                        │ │
+│  <age>     ACP pretty name  1 open   ││┃ │>                                                                        │ │
 │                                      ││┃ │  Answer & Next     Previous     Cancel                                  │ │
 │hel ──────────────────────────────────││┃ │                                                                         │ │
 │  ? ACP pretty name                 ⋯ ││┃ │Text 1–2/4 · PgUp/PgDn or wheel scroll · Space toggle · Enter answer · Al│ │
 │  Question  podman  codex-1           ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
-│  │ Choose a path                     ││┃  Go to Session   Clear & Next   Ignore Session                              │
+│  │ Choose a path                     ││┃  Go to Session                                                              │
 │  │                                   ││                                                                              │
 │                                      ││                                                                              │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
@@ -1787,20 +1787,20 @@ Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes
 Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes · q detach · u web · : / ? palette
 
 === standard priority form keeps its question readable (120x31) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (1) ────────────────────────────────── Activity (1)   Decisions (0) ╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (1) ────────────────────────────────── Activity (1)   Decisions (1) ╮
 │ default ?1                         ≡ ││┃ ? ACP pretty name · hel · <age>                                      1 of 1 │
 ╰──────────────────────────────────────╯│┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ │Which deployment path should be used?                                    │ │
 │ Create   Open   Filter: _____________││┃ │Keep the question visible on short terminals.                            │ │
 │› ? Priority                 1 session││┃ │                                                                         │ │
-│  <age>     ACP pretty name           ││┃ │Choose a path                                                            │ │
+│  <age>     ACP pretty name  1 open   ││┃ │Choose a path                                                            │ │
 │                                      ││┃ │                                                                         │ │
 │hel ──────────────────────────────────││┃ │>                                                                        │ │
 │  ? ACP pretty name                 ⋯ ││┃ │  Answer & Next     Previous     Cancel                                  │ │
 │  Question  podman  codex-1           ││┃ │                                                                         │ │
 │  │ Choose a path                     ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
 │  │                                   ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
-│                                      ││┃  Go to Session   Clear & Next   Ignore Session                              │
+│                                      ││┃  Go to Session                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -1820,20 +1820,20 @@ Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes
 Alt+g session · Alt+a view │ ctrl+b then g sessions · o next (?1) · b panes · q detach · u web · : / ? palette
 
 === standard priority form keeps its question readable (120x39) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (1) ────────────────────────────────── Activity (1)   Decisions (0) ╮
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Priority (1) ────────────────────────────────── Activity (1)   Decisions (1) ╮
 │ default ?1                         ≡ ││┃ ? ACP pretty name · hel · <age>                                      1 of 1 │
 ╰──────────────────────────────────────╯│┃ ╭ × Question 1/1 · 1 unanswered ──────────────────────────────────────────╮ │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│┃ │Which deployment path should be used?                                    │ │
 │ Create   Open   Filter: _____________││┃ │Keep the question visible on short terminals.                            │ │
 │› ? Priority                 1 session││┃ │                                                                         │ │
-│  <age>     ACP pretty name           ││┃ │Choose a path                                                            │ │
+│  <age>     ACP pretty name  1 open   ││┃ │Choose a path                                                            │ │
 │                                      ││┃ │                                                                         │ │
 │hel ──────────────────────────────────││┃ │>                                                                        │ │
 │  ? ACP pretty name                 ⋯ ││┃ │  Answer & Next     Previous     Cancel                                  │ │
 │  Question  podman  codex-1           ││┃ │                                                                         │ │
 │  │ Choose a path                     ││┃ │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questio│ │
 │  │                                   ││┃ ╰─────────────────────────────────────────────────────────────────────────╯ │
-│                                      ││┃  Go to Session   Clear & Next   Ignore Session                              │
+│                                      ││┃  Go to Session                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
