@@ -75,6 +75,44 @@
         ]
       }
     },
+    "oracle": {
+      "disabled": {
+        "in": [
+          "internal/tui/wizards_subagents.go"
+        ]
+      },
+      "enabled": {
+        "in": [
+          "internal/tui/wizards_subagents.go"
+        ]
+      }
+    },
+    "project source": {
+      "Recent": {
+        "in": [
+          "internal/tui/wizards_projects.go"
+        ]
+      }
+    },
+    "push destinations": {
+      "none": {
+        "in": [
+          "internal/tui/wizards_render.go"
+        ]
+      }
+    },
+    "repository role": {
+      "Also": {
+        "in": [
+          "internal/tui/wizards_projects.go"
+        ]
+      },
+      "Main": {
+        "in": [
+          "internal/tui/wizards_projects.go"
+        ]
+      }
+    },
     "resume dialog tab": {
       "Archived": {
         "in": [
@@ -153,12 +191,14 @@
     "sub-agent policy": {
       "Native": {
         "in": [
-          "internal/tui/palette.go"
+          "internal/tui/palette.go",
+          "internal/tui/wizards_subagents.go"
         ]
       },
       "None": {
         "in": [
-          "internal/tui/palette.go"
+          "internal/tui/palette.go",
+          "internal/tui/wizards_subagents.go"
         ]
       }
     },
@@ -225,6 +265,11 @@
         "internal/tui/setup_render.go"
       ]
     },
+    "  %s: fetch %s @ %s; push %s": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "  Fix: %s": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -239,6 +284,11 @@
     " %s cancels test": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    " Access ": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     " Apply container settings and restart? ": {
@@ -311,6 +361,31 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    " Move · %s ": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    " New session · %s choose a project ": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    " New session · %s profile ": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    " New session · %s review ": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    " New session · %s target ": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     " Restart agent ": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -324,6 +399,16 @@
     " Restart while working? ": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    " Restore · %s ": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    " Resume · %s ": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     " Session failed ": {
@@ -366,11 +451,22 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    " Values ": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     " values · ↑/↓ select · Tab/Enter accept ": {
       "in": [
         "internal/tui/review_settings.go",
         "internal/tui/setup_render.go"
       ]
+    },
+    " · %d attachment": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ],
+      "other": " · %d attachments"
     },
     " · %d of %d working": {
       "in": [
@@ -392,6 +488,12 @@
         "internal/tui/palette.go"
       ],
       "other": "%d CPUs"
+    },
+    "%d CPU · %s GiB RAM left": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ],
+      "other": "%d CPUs · %s GiB RAM left"
     },
     "%d builds, %d compilations from cache, %s of compiler time saved, %s cloned": {
       "in": [
@@ -550,6 +652,12 @@
       ],
       "other": "%d were left out; Detection results says why."
     },
+    "%d working sub-agent will be stopped; the session is told which when it resumes.": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ],
+      "other": "%d working sub-agents will be stopped; the session is told which when it resumes."
+    },
     "%d. %s (%d items)": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -643,6 +751,16 @@
       ],
       "other": "%s +%d lines"
     },
+    "%s Checking the Git identity on this host before choosing new settings…": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "%s Choose the settings for the new session.": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
     "%s GB, host mbx config": {
       "in": [
         "internal/tui/setup_previews.go"
@@ -678,6 +796,11 @@
         "internal/tui/palette.go"
       ]
     },
+    "%s confirm": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "%s could not be read as an image: %v": {
       "in": [
         "internal/chat/chat_attachments.go"
@@ -691,6 +814,11 @@
     "%s has an incompatible value": {
       "in": [
         "internal/chat/chat_elicitation.go"
+      ]
+    },
+    "%s is already an attached directory destination.": {
+      "in": [
+        "internal/tui/wizards.go"
       ]
     },
     "%s is required": {
@@ -718,9 +846,24 @@
         "internal/chat/chat_elicitation.go"
       ]
     },
+    "%s new target": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "%s profile (cross-harness supported)": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "%s quits": {
       "in": [
         "internal/tui/combined.go"
+      ]
+    },
+    "%s review": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "%s runs %s.": {
@@ -748,6 +891,12 @@
         "internal/chat/chat_active.go"
       ]
     },
+    "%s · %d repository": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ],
+      "other": "%s · %d repositories"
+    },
     "%s · %d review · Local %d%% · Stage 2 %d%% · %s": {
       "in": [
         "internal/tui/setup_render.go"
@@ -772,12 +921,19 @@
     "%s: %s": {
       "in": [
         "internal/chat/chat_config_picker.go",
-        "internal/chat/chat_input_state.go"
+        "internal/chat/chat_input_state.go",
+        "internal/tui/wizards_render.go",
+        "internal/tui/wizards_subagents.go"
       ]
     },
     "%s: %s → %s": {
       "in": [
         "internal/tui/review_settings.go"
+      ]
+    },
+    "%s: %s, %s": {
+      "in": [
+        "internal/tui/wizards_subagents.go"
       ]
     },
     "%s: ready": {
@@ -796,11 +952,41 @@
         "internal/chat/chat.go"
       ]
     },
+    "(lossy: text-only transcript)": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "(primary)": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "(reused)": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "(the repository mj was started in)": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "(unavailable)": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "*[… %d message omitted …]*": {
       "in": [
         "internal/tui/resume.go"
       ],
       "other": "*[… %d messages omitted …]*"
+    },
+    "+%d more": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
     },
     ".mj/keep/ size: %d bytes (not saved on suspend)": {
       "in": [
@@ -831,6 +1017,11 @@
     "/plan is only available while the agent is idle": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "5H": {
+      "in": [
+        "internal/tui/wizards_picker.go"
       ]
     },
     "64 MiB image input": {
@@ -874,6 +1065,31 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Absolute project directory on the remote machine:": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "Absolute project directory on this machine:": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "Access:": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "Active work will be interrupted; the session is restored into a fresh environment.": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "Active work will be interrupted; the session keeps its environment.": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "Activity": {
       "in": [
         "internal/tui/priority.go"
@@ -900,6 +1116,21 @@
         "internal/tui/actions.go"
       ]
     },
+    "Add attached directory": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "Add directory": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "Add directory…": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "Add machine": {
       "in": [
         "internal/tui/actions.go",
@@ -907,9 +1138,19 @@
         "internal/tui/setup_render.go"
       ]
     },
+    "Add machine…": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "Add or edit agent accounts, harnesses, and environment settings.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Add repository": {
+      "in": [
+        "internal/tui/wizards_projects.go"
       ]
     },
     "Add reviewer": {
@@ -920,6 +1161,11 @@
     "Address: %s": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Add…": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "Adjusted reviewer efforts: %s": {
@@ -947,6 +1193,11 @@
       "in": [
         "internal/chat/chat_active_render.go",
         "internal/chat/chat_transcript_render.go"
+      ]
+    },
+    "Already attached:": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "Already have an account? Choose Continue and add it in Settings (%s).": {
@@ -1007,7 +1258,18 @@
     },
     "Apple container": {
       "in": [
-        "internal/tui/dialogs_render.go"
+        "internal/tui/dialogs_render.go",
+        "internal/tui/wizards.go"
+      ]
+    },
+    "Apple container mounts copy-on-write attachments read-only. Read-write is available.": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "Apple container over SSH": {
+      "in": [
+        "internal/tui/wizards.go"
       ]
     },
     "Application failed: %s": {
@@ -1041,6 +1303,11 @@
         "internal/chat/chat_remote.go"
       ]
     },
+    "Archived session:": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "Archived sessions · newest first": {
       "in": [
         "internal/tui/resume.go"
@@ -1061,6 +1328,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "Attached directories:": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "Attachment failed: %s": {
       "in": [
         "internal/chat/chat_input_state.go"
@@ -1069,6 +1341,21 @@
     "Attention: %d": {
       "in": [
         "internal/tui/render_sessions.go"
+      ]
+    },
+    "Auto": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "Auto (%s)": {
+      "in": [
+        "internal/tui/wizards.go"
+      ]
+    },
+    "Auto (Primary)": {
+      "in": [
+        "internal/tui/wizards.go"
       ]
     },
     "Auto: %s (terminal background #%02x%02x%02x)": {
@@ -1101,6 +1388,9 @@
         "internal/tui/dialogs_render.go",
         "internal/tui/review_settings.go",
         "internal/tui/setup_form.go",
+        "internal/tui/wizards_picker.go",
+        "internal/tui/wizards_projects.go",
+        "internal/tui/wizards_render.go",
         "internal/tui/workspaces.go"
       ]
     },
@@ -1136,13 +1426,30 @@
     },
     "CPU": {
       "in": [
-        "internal/tui/palette.go"
+        "internal/tui/palette.go",
+        "internal/tui/wizards_picker.go"
       ]
     },
     "CPU by session": {
       "in": [
         "internal/tui/actions.go",
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "CPU exceeds this host's %d CPU.": {
+      "in": [
+        "internal/tui/wizards_resources.go"
+      ],
+      "other": "CPU exceeds this host's %d CPUs."
+    },
+    "CPU must be a positive whole number.": {
+      "in": [
+        "internal/tui/wizards_resources.go"
+      ]
+    },
+    "CPU must be at least %d.": {
+      "in": [
+        "internal/tui/wizards_resources.go"
       ]
     },
     "Cancel": {
@@ -1152,6 +1459,10 @@
         "internal/tui/dialogs_render.go",
         "internal/tui/resume.go",
         "internal/tui/review_settings.go",
+        "internal/tui/wizards_dashboard.go",
+        "internal/tui/wizards_picker.go",
+        "internal/tui/wizards_projects.go",
+        "internal/tui/wizards_render.go",
         "internal/tui/workspaces.go"
       ]
     },
@@ -1270,9 +1581,15 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Checking move destination…": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "Checking prerequisites…": {
       "in": [
-        "internal/tui/welcome.go"
+        "internal/tui/welcome.go",
+        "internal/tui/wizards_render.go"
       ]
     },
     "Checking quota": {
@@ -1325,6 +1642,16 @@
         "internal/tui/actions.go"
       ]
     },
+    "Choose a project": {
+      "in": [
+        "internal/tui/wizards_projects.go"
+      ]
+    },
+    "Choose a project to get started.": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "Choose an agent to set up.": {
       "in": [
         "internal/tui/setup_draft.go"
@@ -1343,6 +1670,11 @@
     "Choose at most 3 reviewers.": {
       "in": [
         "internal/tui/review_settings.go"
+      ]
+    },
+    "Choose or type a directory on the controller.": {
+      "in": [
+        "internal/tui/wizards_dashboard.go"
       ]
     },
     "Choose the profile, project, target, and mounts in the full wizard.": {
@@ -1433,6 +1765,11 @@
     "Completing…": {
       "in": [
         "internal/chat/components.go"
+      ]
+    },
+    "Compute:": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "Configuration ID cannot be empty.": {
@@ -1682,6 +2019,11 @@
         "internal/chat/chat_active_io.go"
       ]
     },
+    "Could not remove project: %s": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
     "Could not resolve the build cache defaults: %s": {
       "in": [
         "internal/tui/setup_results.go"
@@ -1702,6 +2044,11 @@
         "internal/tui/setup_results.go"
       ]
     },
+    "Could not select profile: %s": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
     "Could not send reply: %v": {
       "in": [
         "internal/tui/notifications_pane.go"
@@ -1717,11 +2064,22 @@
         "internal/tui/setup_previews.go"
       ]
     },
+    "Could not use project: %s": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
     "Create": {
       "in": [
         "internal/tui/setup_form.go",
         "internal/tui/setup_render.go",
+        "internal/tui/wizards_render.go",
         "internal/tui/workspaces.go"
+      ]
+    },
+    "Create a separate session-owned clone on the selected or default branch.": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "Create a session to start building.": {
@@ -1741,7 +2099,8 @@
     },
     "Create isolated checkout": {
       "in": [
-        "internal/tui/dialogs_render.go"
+        "internal/tui/dialogs_render.go",
+        "internal/tui/wizards_render.go"
       ]
     },
     "Create new work or open a session.": {
@@ -1757,6 +2116,11 @@
     "Created %s. Next, Mjolnir prepares it and opens sign-in.": {
       "in": [
         "internal/tui/setup_draft.go"
+      ]
+    },
+    "Creating session": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "Ctrl+] cancels · Ctrl+Q quits": {
@@ -1777,6 +2141,11 @@
     "Current profile ID: %s": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Current project · %s": {
+      "in": [
+        "internal/tui/wizards_projects.go"
       ]
     },
     "Current stage: %s": {
@@ -1863,6 +2232,11 @@
     "Delivery unconfirmed: preparing images…": {
       "in": [
         "internal/chat/chat_submissions.go"
+      ]
+    },
+    "Destination:": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "Destroy": {
@@ -1965,6 +2339,18 @@
       ],
       "other": "Discard %d files and continue"
     },
+    "Discard %d queued command after move": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ],
+      "other": "Discard %d queued commands after move"
+    },
+    "Discard %d queued command on resume": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ],
+      "other": "Discard %d queued commands on resume"
+    },
     "Discard %d saved draft and any unsent composer text.": {
       "in": [
         "internal/tui/workspaces.go"
@@ -2053,6 +2439,16 @@
         "internal/tui/decision_cards.go"
       ]
     },
+    "Docker over SSH": {
+      "in": [
+        "internal/tui/wizards.go"
+      ]
+    },
+    "Docker uses session-owned OverlayFS volumes on the Docker host; read-only skips the overlay.": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "Double-click/Enter opens": {
       "in": [
         "internal/chat/components_dialog.go"
@@ -2065,7 +2461,13 @@
     },
     "EC2 Nitro sandbox": {
       "in": [
-        "internal/tui/dialogs_render.go"
+        "internal/tui/dialogs_render.go",
+        "internal/tui/wizards.go"
+      ]
+    },
+    "EC2 directories stream as tar.gz through one SSH connection into the destination.": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "Earlier messages": {
@@ -2207,7 +2609,8 @@
     "Error: %s": {
       "in": [
         "internal/chat/chat_transcript_render.go",
-        "internal/tui/dialogs_render.go"
+        "internal/tui/dialogs_render.go",
+        "internal/tui/wizards_render.go"
       ]
     },
     "Esc back": {
@@ -2260,6 +2663,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Filled in with the repository mj was started in.": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "Finding your agents…": {
       "in": [
         "internal/tui/welcome.go"
@@ -2288,6 +2696,11 @@
     "Fix:": {
       "in": [
         "internal/tui/setup_report.go"
+      ]
+    },
+    "Fixed/default destination resources will replace the source sizing.": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "Fixing safe blockers…": {
@@ -2328,6 +2741,11 @@
     "Fold project": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Git URL, GitHub owner/repo, or local path. HTTP credentials are removed.": {
+      "in": [
+        "internal/tui/wizards_projects.go"
       ]
     },
     "Git checkouts are clean.": {
@@ -2371,6 +2789,11 @@
         "internal/tui/setup_render.go"
       ]
     },
+    "HARNESS": {
+      "in": [
+        "internal/tui/wizards_picker.go"
+      ]
+    },
     "History failed · Sync:": {
       "in": [
         "internal/tui/resume.go"
@@ -2385,6 +2808,17 @@
       "in": [
         "internal/chat/chat_history.go"
       ]
+    },
+    "Host totals unavailable; resource limits cannot be checked.": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "Host: %d CPU · %s GiB RAM · committed; %s": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ],
+      "other": "Host: %d CPUs · %s GiB RAM · committed; %s"
     },
     "Hourly": {
       "in": [
@@ -2549,6 +2983,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "KIND": {
+      "in": [
+        "internal/tui/wizards_picker.go"
+      ]
+    },
     "Keep editing": {
       "in": [
         "internal/chat/components_dialog_core.go",
@@ -2661,6 +3100,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "Loading projects…": {
+      "in": [
+        "internal/tui/wizards_projects.go"
+      ]
+    },
     "Loading review models…": {
       "in": [
         "internal/tui/review_settings.go"
@@ -2726,6 +3170,21 @@
         "internal/tui/setup_events.go"
       ]
     },
+    "Lossy: text only; tool calls + reasoning dropped.": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "MEM (GiB)": {
+      "in": [
+        "internal/tui/wizards_picker.go"
+      ]
+    },
+    "MEM must be a positive number of GiB (up to 30 decimal places).": {
+      "in": [
+        "internal/tui/wizards_resources.go"
+      ]
+    },
     "Machine %s has no runtime: %s": {
       "in": [
         "internal/tui/setup_results.go"
@@ -2734,6 +3193,11 @@
     "Machines": {
       "in": [
         "internal/tui/setup_form.go"
+      ]
+    },
+    "Make main": {
+      "in": [
+        "internal/tui/wizards_projects.go"
       ]
     },
     "Manage agent profiles": {
@@ -2791,6 +3255,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "Mjolnir sub-agents need a Claude, Codex, DSH, or OpenCode profile": {
+      "in": [
+        "internal/tui/wizards_subagents.go"
+      ]
+    },
     "Mjolnir will permanently destroy the recovery archive and session record.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -2811,9 +3280,24 @@
         "internal/tui/setup_schema.go"
       ]
     },
+    "Move": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "Move failed at destination %s / %s.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Move is unavailable now: %s.": {
+      "in": [
+        "internal/tui/wizards_dashboard_targets.go"
+      ]
+    },
+    "Move needs a profile and a target template.": {
+      "in": [
+        "internal/tui/wizards_dashboard_begin.go"
       ]
     },
     "Move needs recovery at destination %s / %s.": {
@@ -2821,14 +3305,49 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Move preparation failed: %s": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "Move profile %s is no longer configured.": {
+      "in": [
+        "internal/tui/wizards_dashboard_begin.go"
+      ]
+    },
     "Move queue admission is incomplete; retry Move first": {
       "in": [
         "internal/tui/actions.go"
       ]
     },
+    "Move recovery has no retained destination profile.": {
+      "in": [
+        "internal/tui/wizards_dashboard_begin.go"
+      ]
+    },
+    "Move recovery has no retained destination target.": {
+      "in": [
+        "internal/tui/wizards_dashboard_begin.go"
+      ]
+    },
+    "Move recovery session is no longer available.": {
+      "in": [
+        "internal/tui/wizards_dashboard_begin.go"
+      ]
+    },
     "Move session…": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Move source is stopped; use Resume with previous settings or retry the retained destination.": {
+      "in": [
+        "internal/tui/wizards_dashboard_begin.go"
+      ]
+    },
+    "Move target %s is no longer configured.": {
+      "in": [
+        "internal/tui/wizards_dashboard_begin.go"
       ]
     },
     "Move the keyboard to the next pane; Shift-Tab reverses it.": {
@@ -2866,6 +3385,11 @@
         "internal/tui/lib.go"
       ]
     },
+    "Moving session": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "Native agents are owned by their parent session": {
       "in": [
         "internal/tui/actions.go"
@@ -2876,6 +3400,16 @@
         "internal/tui/render_sessions.go"
       ]
     },
+    "Network clone plan (local commits and dirty files excluded):": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "Network clone plan:": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "Never": {
       "in": [
         "internal/tui/setup_form.go"
@@ -2884,6 +3418,16 @@
     "New login shells will pick up the PATH change.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "New session · %s local project": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "New session · %s remote project": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "New sessions use these defaults and the new Jev setting; running sessions follow it after their next resume or restart. Web listener changes apply on its next start.": {
@@ -2904,6 +3448,13 @@
     "New workspace name:": {
       "in": [
         "internal/tui/workspaces.go"
+      ]
+    },
+    "Next": {
+      "in": [
+        "internal/tui/wizards_dashboard.go",
+        "internal/tui/wizards_picker.go",
+        "internal/tui/wizards_render.go"
       ]
     },
     "Next card": {
@@ -2939,6 +3490,11 @@
     "Next workspace": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Nitro sandboxes cannot attach host directories; these are dropped when the session starts.": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "No": {
@@ -2985,6 +3541,11 @@
     "No build has used this cache yet.": {
       "in": [
         "internal/tui/setup_previews.go"
+      ]
+    },
+    "No container engine was found on this computer. Install Podman or Docker to run sessions in a container here; its runtime is then listed.": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "No conversation open": {
@@ -3058,6 +3619,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "No matching repositories. Try another search or paste a repository URL.": {
+      "in": [
+        "internal/tui/wizards_projects.go"
+      ]
+    },
     "No matching sessions": {
       "in": [
         "internal/tui/resume.go"
@@ -3078,14 +3644,34 @@
         "internal/chat/chat_transcript_render.go"
       ]
     },
+    "No profile is available here.": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
     "No progress for %ds; the filesystem may be stalled.": {
       "in": [
         "internal/tui/dialogs_render.go"
       ]
     },
+    "No projects found.": {
+      "in": [
+        "internal/tui/wizards_projects.go"
+      ]
+    },
+    "No recent projects yet. Choose GitHub or URL or path above to get started.": {
+      "in": [
+        "internal/tui/wizards_projects.go"
+      ]
+    },
     "No runtime": {
       "in": [
         "internal/tui/setup_render.go"
+      ]
+    },
+    "No runtime is available here. %s": {
+      "in": [
+        "internal/tui/wizards_dashboard_begin.go"
       ]
     },
     "No runtime: %s": {
@@ -3200,6 +3786,11 @@
       ],
       "other": "Other updates need you; choose Activity to see them."
     },
+    "Only the harness and profile are replaced; the environment and workspace are kept.": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "Open": {
       "in": [
         "internal/tui/palette.go",
@@ -3296,7 +3887,8 @@
     },
     "Opening session": {
       "in": [
-        "internal/tui/combined.go"
+        "internal/tui/combined.go",
+        "internal/tui/wizards_render.go"
       ]
     },
     "Operation failed: %s": {
@@ -3312,6 +3904,21 @@
     "Option %d chosen — Enter or Confirm sends it; Alt+%d clears.": {
       "in": [
         "internal/tui/decision_cards.go"
+      ]
+    },
+    "Oracle": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "Oracle is not available (no oracle model is configured), so this session starts without it.": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "Orchestrators": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "Organize": {
@@ -3341,7 +3948,13 @@
     },
     "PROFILE": {
       "in": [
-        "internal/tui/resume.go"
+        "internal/tui/resume.go",
+        "internal/tui/wizards_picker.go"
+      ]
+    },
+    "PROVIDER": {
+      "in": [
+        "internal/tui/wizards_picker.go"
       ]
     },
     "Pane preset": {
@@ -3394,6 +4007,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Pick up a recent project, or find another on GitHub or by URL or path.": {
+      "in": [
+        "internal/tui/wizards_projects.go"
+      ]
+    },
     "Pin session…": {
       "in": [
         "internal/tui/actions.go"
@@ -3409,6 +4027,16 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "Podman over SSH": {
+      "in": [
+        "internal/tui/wizards.go"
+      ]
+    },
+    "Podman uses :O copy-on-write overlays; read-only skips the overlay.": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "Preparing files before queueing the prompt…": {
       "in": [
         "internal/chat/chat_input_state.go"
@@ -3419,9 +4047,25 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "Preparing project…": {
+      "in": [
+        "internal/tui/wizards_dashboard.go",
+        "internal/tui/wizards_projects.go"
+      ]
+    },
     "Preparing the move before queueing the prompt…": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "Preparing…": {
+      "in": [
+        "internal/tui/wizards_projects.go"
+      ]
+    },
+    "Prerequisite check failed: %s": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "Press %s to create a session or %s to find one.": {
@@ -3438,6 +4082,11 @@
     "Press Enter for recovery, or select another session.": {
       "in": [
         "internal/tui/combined.go"
+      ]
+    },
+    "Press Retry to check the destination again.": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "Press Tab for Sessions, then Enter on the one to open.": {
@@ -3506,9 +4155,19 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Profile %s is not available (%s), so this session uses %s.": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
     "Profile capability hydration failed: %s": {
       "in": [
         "internal/tui/setup_events.go"
+      ]
+    },
+    "Profile:": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "Profiles pane": {
@@ -3521,9 +4180,29 @@
         "internal/tui/actions.go"
       ]
     },
+    "Project %s is no longer configured.": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "Project directory cannot be empty.": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "Project directory:": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "Project root on daemon host:": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Project:": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "Projects are not grouped in priority order; see Settings → Advanced.": {
@@ -3577,6 +4256,11 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "Queued prompts: %d": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "Queued work was selected for discard.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -3595,6 +4279,21 @@
     "Quick reply:": {
       "in": [
         "internal/tui/priority_cards.go"
+      ]
+    },
+    "RAM exceeds this host's %s GiB.": {
+      "in": [
+        "internal/tui/wizards_resources.go"
+      ]
+    },
+    "RAM left unavailable (live container sizing unknown)": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "RAM must be at least 4 GiB.": {
+      "in": [
+        "internal/tui/wizards_resources.go"
       ]
     },
     "Raw checkout is kept in place; untracked files do not travel with the snapshot.": {
@@ -3636,6 +4335,11 @@
       "in": [
         "internal/tui/actions.go",
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Recent on this host:": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "Recommendation:": {
@@ -3698,7 +4402,9 @@
       "in": [
         "internal/tui/review_settings.go",
         "internal/tui/setup_form.go",
-        "internal/tui/setup_render.go"
+        "internal/tui/setup_render.go",
+        "internal/tui/wizards_projects.go",
+        "internal/tui/wizards_render.go"
       ]
     },
     "Remove %d": {
@@ -3724,6 +4430,21 @@
     "Remove reviewer %d": {
       "in": [
         "internal/tui/review_settings.go"
+      ]
+    },
+    "Removed project %s.": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "Removing project %s…": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "Removing project…": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "Removing queued prompt…": {
@@ -3803,6 +4524,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Repository source cannot be empty.": {
+      "in": [
+        "internal/tui/wizards_dashboard.go"
+      ]
+    },
     "Repository: %s": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -3858,6 +4584,12 @@
         "internal/tui/setup_previews.go"
       ]
     },
+    "Resource sizing is not ready.": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go",
+        "internal/tui/wizards_dashboard_resume.go"
+      ]
+    },
     "Restart": {
       "in": [
         "internal/tui/palette.go"
@@ -3901,12 +4633,19 @@
     },
     "Restore": {
       "in": [
-        "internal/tui/resume.go"
+        "internal/tui/resume.go",
+        "internal/tui/wizards_render.go"
       ]
     },
     "Restore a retained unsent reply without submitting it.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Restore already started.": {
+      "in": [
+        "internal/tui/wizards_dashboard_begin.go",
+        "internal/tui/wizards_dashboard_resume.go"
       ]
     },
     "Restore standard panes, or minimize all three for the conversation.": {
@@ -3925,10 +4664,31 @@
         "internal/tui/priority_cards.go"
       ]
     },
+    "Restoring needs a profile and a target template.": {
+      "in": [
+        "internal/tui/wizards_dashboard_begin.go"
+      ]
+    },
+    "Restoring: %s": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "Resume": {
       "in": [
         "internal/tui/priority_cards.go",
-        "internal/tui/resume.go"
+        "internal/tui/resume.go",
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "Resume already started.": {
+      "in": [
+        "internal/tui/wizards_dashboard_resume.go"
+      ]
+    },
+    "Resume needs a profile and a target template.": {
+      "in": [
+        "internal/tui/wizards_dashboard_begin.go"
       ]
     },
     "Resume previous settings": {
@@ -3969,7 +4729,14 @@
     "Retry": {
       "in": [
         "internal/tui/dialogs.go",
-        "internal/tui/dialogs_render.go"
+        "internal/tui/dialogs_render.go",
+        "internal/tui/wizards_projects.go",
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "Retry Move to recover this session.": {
+      "in": [
+        "internal/tui/wizards_dashboard_begin.go"
       ]
     },
     "Retry launch": {
@@ -4082,6 +4849,21 @@
         "internal/tui/setup_results.go"
       ]
     },
+    "Runs on %s, directly on this computer: no other runtime was found. Install Podman or Docker to run sessions in a container here, or choose Add machine… to run them on another computer.": {
+      "in": [
+        "internal/tui/wizards_dashboard_targets.go"
+      ]
+    },
+    "Runs on %s, the only runtime available. Choose Add machine… to run sessions on another computer.": {
+      "in": [
+        "internal/tui/wizards_dashboard_targets.go"
+      ]
+    },
+    "Runtime %s cannot be used: %s": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
     "SESSION": {
       "in": [
         "internal/tui/resume.go"
@@ -4095,6 +4877,16 @@
     "SSH bare": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "STATUS": {
+      "in": [
+        "internal/tui/wizards_picker.go"
+      ]
+    },
+    "Same agent: the conversation continues natively.": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "Save": {
@@ -4121,6 +4913,11 @@
     "Save and Close": {
       "in": [
         "internal/tui/setup_form.go"
+      ]
+    },
+    "Save as default sizing": {
+      "in": [
+        "internal/tui/wizards_picker.go"
       ]
     },
     "Save it to find what it can run, or open it and choose Test.": {
@@ -4204,6 +5001,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Search": {
+      "in": [
+        "internal/tui/wizards_projects.go"
+      ]
+    },
     "Search commands": {
       "in": [
         "internal/tui/palette.go"
@@ -4285,9 +5087,29 @@
         "internal/tui/actions.go"
       ]
     },
+    "Selected profile %s is no longer available. Choose a profile again.": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "Selected project %q was not found.": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "Selected project %s.": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
     "Selected session": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Selecting profile…": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
     "Send": {
@@ -4425,6 +5247,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Set up Mjolnir sub-agents in Settings -> Sub-agents": {
+      "in": [
+        "internal/tui/wizards_subagents.go"
+      ]
+    },
     "Set up a managed agent": {
       "in": [
         "internal/tui/setup_render.go",
@@ -4514,6 +5341,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Showing the first matches. Search or browse further to narrow the list.": {
+      "in": [
+        "internal/tui/wizards_projects.go"
+      ]
+    },
     "Sign in": {
       "in": [
         "internal/tui/setup_form.go"
@@ -4532,6 +5364,11 @@
     "Signed in to %s. New and resumed sessions use the updated login.": {
       "in": [
         "internal/tui/setup_results.go"
+      ]
+    },
+    "Sizing: %s": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "Skip": {
@@ -4555,9 +5392,25 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Source host is gone. Restore from the checkpoint archive taken at %s; later work is not included.": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "Source host is gone. Restore from the live checkpoint taken at %s; later work is not included.": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "Source is unavailable; Move will recover its saved data without starting its old harness.": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "Source:": {
       "in": [
-        "internal/tui/dialogs_render.go"
+        "internal/tui/dialogs_render.go",
+        "internal/tui/wizards_render.go"
       ]
     },
     "Space folds the selected session's project; 1 to 9 fold by number.": {
@@ -4589,6 +5442,18 @@
       "in": [
         "internal/tui/setup_render.go"
       ]
+    },
+    "Start %d queued command after move": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ],
+      "other": "Start %d queued commands after move"
+    },
+    "Start %d queued command on resume": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ],
+      "other": "Start %d queued commands on resume"
     },
     "Start or stop dictating into the composer.": {
       "in": [
@@ -4698,7 +5563,18 @@
     "Sub-agents": {
       "in": [
         "internal/tui/actions.go",
-        "internal/tui/palette.go"
+        "internal/tui/palette.go",
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "Sub-agents: %s is not available (%s), so this session uses %s.": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "Sub-agents: %s is not available, so this session uses %s.": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
     "Subagents": {
@@ -4835,7 +5711,8 @@
     },
     "TARGET": {
       "in": [
-        "internal/tui/resume.go"
+        "internal/tui/resume.go",
+        "internal/tui/wizards_picker.go"
       ]
     },
     "Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions": {
@@ -4867,6 +5744,16 @@
     "Target test: cancelled": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Target:": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "Target: %s (%s)": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "Targets pane": {
@@ -5061,14 +5948,34 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The session's project does not fit runtime %s.": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "The session's project is unknown: %s": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
     "The session's target failed, so there is no conversation to open.": {
       "in": [
         "internal/tui/combined.go"
       ]
     },
+    "The session's workspace no longer exists, so this session starts in %s.": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
     "The spinner preference is being saved": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "The sub-agent's current target is no longer configured.": {
+      "in": [
+        "internal/tui/wizards_dashboard_resume.go"
       ]
     },
     "The target's permission policy sets this setting; use /plan to switch to Plan mode": {
@@ -5186,20 +6093,41 @@
         "internal/tui/combined.go"
       ]
     },
+    "This session already has an operation in progress.": {
+      "in": [
+        "internal/tui/wizards_dashboard_begin.go"
+      ]
+    },
     "This session and %d sub-agent have turns running.": {
       "in": [
         "internal/tui/dialogs_render.go"
       ],
       "other": "This session and %d sub-agents have turns running."
     },
+    "This session can no longer be moved.": {
+      "in": [
+        "internal/tui/wizards_dashboard_targets.go"
+      ]
+    },
     "This session failed without a recorded error.": {
       "in": [
         "internal/tui/dialogs_render.go"
       ]
     },
+    "This session has no verified recovery copy to resume.": {
+      "in": [
+        "internal/tui/wizards_dashboard_begin.go"
+      ]
+    },
+    "This session is active; press Enter to open it.": {
+      "in": [
+        "internal/tui/wizards_dashboard_begin.go"
+      ]
+    },
     "This session is no longer available.": {
       "in": [
-        "internal/tui/palette.go"
+        "internal/tui/palette.go",
+        "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
     "This session was %s. Use Destroy to remove its record.": {
@@ -5292,9 +6220,19 @@
         "internal/tui/actions.go"
       ]
     },
+    "URL or Path": {
+      "in": [
+        "internal/tui/wizards_projects.go"
+      ]
+    },
     "Unanswered questions": {
       "in": [
         "internal/chat/chat_elicitation.go"
+      ]
+    },
+    "Unavailable: the directory %s does not exist.": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "Unknown": {
@@ -5391,6 +6329,12 @@
         "internal/tui/actions.go"
       ]
     },
+    "Use %d repository": {
+      "in": [
+        "internal/tui/wizards_projects.go"
+      ],
+      "other": "Use %d repositories"
+    },
     "Use /goal clear to remove the goal.": {
       "in": [
         "internal/chat/chat_input_state.go"
@@ -5404,6 +6348,21 @@
     "Use another port to get connected now. The new port lasts until the daemon restarts.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Use project": {
+      "in": [
+        "internal/tui/wizards_projects.go"
+      ]
+    },
+    "Use several repositories together": {
+      "in": [
+        "internal/tui/wizards_projects.go"
+      ]
+    },
+    "Use the selected directory directly.": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "User messages only": {
@@ -5424,6 +6383,11 @@
     "Viewer code: ": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "WEEKLY": {
+      "in": [
+        "internal/tui/wizards_picker.go"
       ]
     },
     "WORKSPACE": {
@@ -5609,6 +6573,11 @@
         "internal/tui/render_sessions.go"
       ]
     },
+    "Your GitHub repositories. Search by name or owner/repository.": {
+      "in": [
+        "internal/tui/wizards_projects.go"
+      ]
+    },
     "Your changes have not been saved.": {
       "in": [
         "internal/chat/components_dialog_core.go"
@@ -5623,6 +6592,21 @@
       "in": [
         "internal/chat/chat_transcript_render.go",
         "internal/tui/render_sessions.go"
+      ]
+    },
+    "[config]": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "[empty command]": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "[prompt]": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "[tool calls]": {
@@ -5801,6 +6785,11 @@
         "internal/chat/components.go"
       ]
     },
+    "config: %s": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "configure at least one profile and target first": {
       "in": [
         "internal/tui/actions.go"
@@ -5809,6 +6798,11 @@
     "connection lost: %v": {
       "in": [
         "internal/chat/chat_active.go"
+      ]
+    },
+    "cow · container-private copy-on-write": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "create": {
@@ -5876,6 +6870,11 @@
         "internal/chat/components.go"
       ]
     },
+    "fixed/default resources": {
+      "in": [
+        "internal/tui/wizards.go"
+      ]
+    },
     "force-destroyed; nothing is left to restore": {
       "in": [
         "internal/tui/resume.go"
@@ -5916,6 +6915,16 @@
         "internal/chat/chat.go"
       ]
     },
+    "it is disabled or no longer configured": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "it is not available": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
     "just now": {
       "in": [
         "internal/tui/decision_cards.go",
@@ -5949,12 +6958,14 @@
     },
     "local Docker": {
       "in": [
-        "internal/tui/dialogs_render.go"
+        "internal/tui/dialogs_render.go",
+        "internal/tui/wizards.go"
       ]
     },
     "local Podman": {
       "in": [
-        "internal/tui/dialogs_render.go"
+        "internal/tui/dialogs_render.go",
+        "internal/tui/wizards.go"
       ]
     },
     "local bare": {
@@ -6025,6 +7036,11 @@
     "move queue needs retry": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "named SSH machine": {
+      "in": [
+        "internal/tui/wizards.go"
       ]
     },
     "newline": {
@@ -6134,6 +7150,11 @@
         "internal/chat/chat_history.go"
       ]
     },
+    "prompt: %s": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "queued %d: %s": {
       "in": [
         "internal/chat/chat.go"
@@ -6239,6 +7260,16 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "ro · read-only": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
+    "rw · writes reach the host directory": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "scanning %d/%d": {
       "in": [
         "internal/tui/resume.go"
@@ -6332,6 +7363,11 @@
         "internal/chat/chat_autocomplete.go"
       ]
     },
+    "sizing failed": {
+      "in": [
+        "internal/tui/wizards_render.go"
+      ]
+    },
     "skip": {
       "in": [
         "internal/tui/actions.go"
@@ -6349,7 +7385,8 @@
     },
     "straightforward": {
       "in": [
-        "internal/tui/palette.go"
+        "internal/tui/palette.go",
+        "internal/tui/wizards_subagents.go"
       ]
     },
     "sub-agents": {
@@ -6359,7 +7396,8 @@
     },
     "subtle": {
       "in": [
-        "internal/tui/palette.go"
+        "internal/tui/palette.go",
+        "internal/tui/wizards_subagents.go"
       ]
     },
     "the cancel key to cancel %s": {
@@ -6440,12 +7478,18 @@
     "unavailable": {
       "in": [
         "internal/tui/dashboard_sessions.go",
-        "internal/tui/resume.go"
+        "internal/tui/resume.go",
+        "internal/tui/wizards_render.go"
       ]
     },
     "unavailable: %s": {
       "in": [
         "internal/chat/chat_history.go"
+      ]
+    },
+    "unknown": {
+      "in": [
+        "internal/tui/wizards_render.go"
       ]
     },
     "usage: !<bash command>": {
@@ -6471,6 +7515,11 @@
     "usage: /review [status]": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "use the selected provider's default": {
+      "in": [
+        "internal/tui/wizards_subagents.go"
       ]
     },
     "value": {

@@ -18,6 +18,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func declareWizardControls(dashboard *DashboardState, wizard WizardDraft) {
@@ -96,8 +97,8 @@ func declareWizardButtons(form *chat.Dialog[WizardControl], hasBack bool, nextEn
 		form.DeclareWithEnabled(id, chat.ControlKindButton{}, true)
 	}
 	form.DeclareActions([]chat.DialogAction[WizardControl]{
-		{ID: WizardControlCancel, Label: "Cancel", Role: chat.ActionRoleCancel, Enabled: true},
-		{ID: WizardControlNext, Label: "Next", Role: chat.ActionRolePrimary, Enabled: nextEnabled},
+		{ID: WizardControlCancel, Label: l10n.T("Cancel"), Role: chat.ActionRoleCancel, Enabled: true},
+		{ID: WizardControlNext, Label: l10n.T("Next"), Role: chat.ActionRolePrimary, Enabled: nextEnabled},
 	})
 }
 
@@ -398,7 +399,7 @@ func (d *DashboardState) activateNewBundleControl(wizard *NewWizard, id WizardCo
 
 func (d *DashboardState) addOrReportNewBundleRepository(wizard *NewWizard) DashboardAction {
 	if !wizard.addNewBundleRepository() {
-		d.notices.Set("Repository source cannot be empty.")
+		d.notices.Set(l10n.T("Repository source cannot be empty."))
 	}
 	d.mode = ModeNew{wizard}
 	return DashboardActionNone{}
@@ -407,13 +408,13 @@ func (d *DashboardState) addOrReportNewBundleRepository(wizard *NewWizard) Dashb
 func (d *DashboardState) submitNewBundle(wizard *NewWizard) DashboardAction {
 	sources := wizard.newBundleSourcesForSubmit()
 	if len(sources) == 0 {
-		d.notices.Set("Repository source cannot be empty.")
+		d.notices.Set(l10n.T("Repository source cannot be empty."))
 		d.mode = ModeNew{wizard}
 		return DashboardActionNone{}
 	}
 	wizard.bundleCreationInFlight = true
 	wizard.projectPicker.creationError = nil
-	d.notices.Set("Preparing project…")
+	d.notices.Set(l10n.T("Preparing project…"))
 	d.mode = ModeNew{wizard}
 	return DashboardActionCreateBundle{Sources: sources}
 }
@@ -489,7 +490,7 @@ func (d *DashboardState) activateWizardMount(id WizardControl, wizard WizardDraf
 	switch id {
 	case WizardControlMountSource:
 		if wizard.Mounts().source.IsEmpty() {
-			message := "Choose or type a directory on the controller."
+			message := l10n.T("Choose or type a directory on the controller.")
 			wizard.MountsMut().error = &message
 			return d.keep(wizard)
 		}
