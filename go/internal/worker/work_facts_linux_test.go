@@ -186,7 +186,7 @@ func TestTheObserversOwnGitIsNotReportedAsTheAgentsWork(t *testing.T) {
 		Children:       &ObserverChildren{},
 	}
 	observer.HarnessReadyMs.Store(core.EpochMillis() - 1)
-	facts := WorkFactsCapture(context.Background(), &observer)
+	facts := WorkFactsCapture(context.Background(), &observer, core.EpochMillis())
 	if facts.Processes.Value == nil {
 		t.Fatal(facts.Processes.Reason)
 	}

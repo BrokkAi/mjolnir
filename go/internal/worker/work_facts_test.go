@@ -272,7 +272,7 @@ func TestASlowScanDoesNotTurnAHelperIntoTheAgentsWork(t *testing.T) {
 		// The rest of the scan: reading what the survivors are.
 		time.Sleep(300 * time.Millisecond)
 		return ProcessTable{Rows: rows, Reader: workFactsNumberedReader(), SampledMs: sampledMs, ResolutionMs: 0}, nil
-	})
+	}, 0)
 	if facts.Value == nil {
 		t.Fatal(facts.Reason)
 	}
@@ -403,7 +403,7 @@ func TestAProcessNearReadinessCountsAsWorkAtWholeSecondResolution(t *testing.T) 
 			SampledMs:    sampledMs,
 			ResolutionMs: 1_000,
 		}, nil
-	})
+	}, 0)
 	if facts.Value == nil {
 		t.Fatal(facts.Reason)
 	}
@@ -439,15 +439,24 @@ func TestHarnessOwnedHelpersAreNotTheAgentsWork(t *testing.T) {
 		123: {Command: "sleep 60", Exe: workFactsPtr("/usr/bin/sleep"), Identity: "boot:123"},
 		124: {Command: "sleep 61", Exe: workFactsPtr("/usr/bin/sleep"), Identity: "boot:124"},
 		126: {Command: "bash -lc late", Exe: workFactsPtr("/bin/bash"), Identity: "boot:126"},
+		// Born during the capture itself: its tool's announcement is
+		// deferred, so the committed quiet cannot hide it.
+		127: {Command: "bash -lc during-capture", Exe: workFactsPtr("/bin/bash"), Identity: "boot:127"},
+		// The agent's own shell exec'd the managed harness binary: an
+		// in-root exe under a harness parent, but not a declared lazy
+		// helper — the agent's work even with its tool in flight.
+		128: {Command: root + "/node_modules/.bin/codex exec build", Exe: workFactsPtr(root + "/node_modules/.bin/codex"), Identity: "boot:128"},
 		300: {Command: "sleep 62", Exe: workFactsPtr("/usr/bin/sleep"), Identity: "boot:300"},
 	}
 	rows := []ProcRow{
 		workFactsRow(101, workFactsWorker, 800_000, true),
 		workFactsRow(105, 101, 800_000, true),
 		workFactsRow(110, 105, 300_000, true),
-		workFactsRow(111, 105, 100, true),
-		workFactsRow(112, 111, 90, true),
-		workFactsRow(113, 112, 80, true),
+		// The post-turn cluster: born after quiet (5 s ago) and certainly
+		// before the capture began (1 s ago).
+		workFactsRow(111, 105, 3_000, true),
+		workFactsRow(112, 111, 2_900, true),
+		workFactsRow(113, 112, 2_800, true),
 		workFactsRow(114, 105, 20_000, true),
 		workFactsRow(120, 105, 30_000, true),
 		workFactsRow(121, 120, 29_000, true),
@@ -460,16 +469,23 @@ func TestHarnessOwnedHelpersAreNotTheAgentsWork(t *testing.T) {
 		// Within the resolution of the quiet moment: may be the last
 		// tool call's own child.
 		workFactsRow(126, 105, 4_500, true),
+		// Born after the capture began: the causal proof cannot reach it.
+		workFactsRow(127, 105, 100, true),
+		// Born during a tool, running the managed harness binary itself.
+		workFactsRow(128, 105, 30_000, true),
 		workFactsRow(300, 1, 20_000, true),
 	}
 	describe := func(row *ProcRow) Described { return described[row.Pid] }
 	harnessAge := int64(700_000)
 	quietAge := int64(5_000)
+	captureAge := int64(1_000)
 	scan := ScanContext{
 		WorkerPID:        workFactsWorker,
 		HarnessAgeMs:     &harnessAge,
 		HarnessRoot:      root,
+		HarnessHelpers:   []string{"codex-code-mode-host"},
 		ToolQuietAgeMs:   &quietAge,
+		CaptureAgeMs:     &captureAge,
 		ResolutionMs:     1_000,
 		OwnExe:           workFactsPtr("/bin/mj-worker"),
 		ObserverChildren: map[uint32]struct{}{},
@@ -485,8 +501,9 @@ func TestHarnessOwnedHelpersAreNotTheAgentsWork(t *testing.T) {
 	}
 	// Provenance and causal helpers out; the agent's shell, its cargo, the
 	// install-root executable it ran itself, the orphan, the after-quiet
-	// grandchild, the within-resolution start and the detached process in.
-	if got, want := reported(&scan), []uint32{120, 121, 122, 123, 124, 126, 300}; !slices.Equal(got, want) {
+	// grandchild, the within-resolution start, the during-capture start,
+	// the exec'd harness binary and the detached process in.
+	if got, want := reported(&scan), []uint32{120, 121, 122, 123, 124, 126, 127, 128, 300}; !slices.Equal(got, want) {
 		t.Fatalf("quiet with root: got %v, want %v", got, want)
 	}
 	// A tool call still in flight quiets nothing: the post-turn cluster is
@@ -494,14 +511,14 @@ func TestHarnessOwnedHelpersAreNotTheAgentsWork(t *testing.T) {
 	// is still dropped.
 	inFlight := scan
 	inFlight.ToolQuietAgeMs = nil
-	if got, want := reported(&inFlight), []uint32{111, 112, 113, 120, 121, 122, 123, 124, 126, 300}; !slices.Equal(got, want) {
+	if got, want := reported(&inFlight), []uint32{111, 112, 113, 120, 121, 122, 123, 124, 126, 127, 128, 300}; !slices.Equal(got, want) {
 		t.Fatalf("tool in flight: got %v, want %v", got, want)
 	}
 	// An unknown install root proves no provenance: the lazy helper is
 	// reported, the causal cluster still is not.
 	noRoot := scan
 	noRoot.HarnessRoot = ""
-	if got, want := reported(&noRoot), []uint32{110, 120, 121, 122, 123, 124, 126, 300}; !slices.Equal(got, want) {
+	if got, want := reported(&noRoot), []uint32{110, 120, 121, 122, 123, 124, 126, 127, 128, 300}; !slices.Equal(got, want) {
 		t.Fatalf("no root: got %v, want %v", got, want)
 	}
 }
@@ -517,8 +534,8 @@ func TestAScanReadsTheRootAndQuietMomentFromTheSharedOwners(t *testing.T) {
 	sampledMs := core.EpochMillis()
 	observer.HarnessReadyMs.Store(sampledMs - 700_000)
 	root := "/harness/root"
-	observer.HarnessInstallRoot = new(atomic.Pointer[string])
-	observer.HarnessInstallRoot.Store(&root)
+	observer.HarnessInstallRoot = new(atomic.Pointer[harnessInstallRoot])
+	observer.HarnessInstallRoot.Store(&harnessInstallRoot{Root: root, Helpers: []string{"codex-code-mode-host"}})
 	tools := &core.ToolsInFlight{}
 	observer.Tools = tools
 	pending := acpschema.ToolCallStatusPending
@@ -533,7 +550,7 @@ func TestAScanReadsTheRootAndQuietMomentFromTheSharedOwners(t *testing.T) {
 	}, sampledMs-20_000, sampledMs-5_000, core.ForegroundOwnerUnowned{})
 	described := map[uint32]Described{
 		11: {Command: "codex app-server", Exe: workFactsPtr(root + "/bin/codex"), Identity: "boot:11"},
-		12: {Command: "code-mode-host", Exe: workFactsPtr(root + "/bin/code-mode-host"), Identity: "boot:12"},
+		12: {Command: "code-mode-host", Exe: workFactsPtr(root + "/bin/codex-code-mode-host"), Identity: "boot:12"},
 		13: {Command: "bash -lc snapshot", Exe: workFactsPtr("/bin/bash"), Identity: "boot:13"},
 		14: {Command: "bash -lc cargo build", Exe: workFactsPtr("/bin/bash"), Identity: "boot:14"},
 	}
@@ -545,14 +562,16 @@ func TestAScanReadsTheRootAndQuietMomentFromTheSharedOwners(t *testing.T) {
 			Rows: []ProcRow{
 				row(11, worker, 800_000),
 				row(12, 11, 300_000),
-				row(13, 11, 100),
+				// Born after quiet (5 s ago), certainly before the
+				// capture began (1 s ago): the harness's own.
+				row(13, 11, 3_000),
 				row(14, 11, 30_000),
 			},
 			Reader:       newProcessReader(func(row *ProcRow) Described { return described[row.Pid] }),
 			SampledMs:    sampledMs,
 			ResolutionMs: 1_000,
 		}, nil
-	})
+	}, sampledMs-1_000)
 	if facts.Value == nil {
 		t.Fatal(facts.Reason)
 	}
@@ -598,8 +617,9 @@ func TestAScanWithoutAnyRecordedFinishGoesQuietAtReadiness(t *testing.T) {
 		return ProcessTable{
 			Rows: []ProcRow{
 				row(11, worker, 800_000),
-				// Born just after quiet (readiness): the harness's own.
-				row(12, 11, 100),
+				// Born after quiet (readiness) and certainly before
+				// the capture began (1 s ago): the harness's own.
+				row(12, 11, 3_000),
 				// Within the resolution of readiness: uncertainty
 				// reports it, never hides it.
 				row(13, 11, 700_500),
@@ -610,7 +630,7 @@ func TestAScanWithoutAnyRecordedFinishGoesQuietAtReadiness(t *testing.T) {
 			SampledMs:    sampledMs,
 			ResolutionMs: 1_000,
 		}, nil
-	})
+	}, sampledMs-1_000)
 	if facts.Value == nil {
 		t.Fatal(facts.Reason)
 	}
@@ -621,12 +641,13 @@ func TestAScanWithoutAnyRecordedFinishGoesQuietAtReadiness(t *testing.T) {
 	}
 }
 
-// A native child session's tool calls are journaled as native agent
-// events, never as parent session updates — but they run in the same
-// harness process, so they feed the same in-flight owner the scan reads
-// for quiet. While the child runs a tool, activity is not quiet (its
-// lingering commands stay reported); replay rebuilds transcripts without
-// opening tools; a child that ends retires its calls.
+// A native child session's updates are journaled as native agent
+// events, never as parent session updates — but the child runs in the
+// same harness process and can start a tool at any moment, so while it
+// runs, activity is not quiet (its lingering commands stay reported) and
+// Snapshot stays exactly as if it were never recorded. Its end stamps
+// the quiet moment; replay rebuilds liveness from history without
+// opening anything live.
 func TestNativeChildToolCallsHoldOffQuietThroughTheRelay(t *testing.T) {
 	relay, err := DurableRelayOpen(t.TempDir(), "native-quiet-test", "test")
 	if err != nil {
@@ -650,14 +671,10 @@ func TestNativeChildToolCallsHoldOffQuietThroughTheRelay(t *testing.T) {
 			ToolCall: &acpschema.ToolCall{ToolCallID: acpschema.ToolCallId(id), Title: "bash", Status: &inProgress},
 		}
 	}
-	completedStatus := acpschema.ToolCallStatusCompleted
-	childDone := func(id string) acpschema.SessionUpdate {
-		return acpschema.SessionUpdate{
-			Kind:           acpschema.SessionUpdateKindToolCallUpdate,
-			ToolCallUpdate: &acpschema.ToolCallUpdate{ToolCallID: acpschema.ToolCallId(id), Status: &completedStatus},
-		}
-	}
 	recordNative(core.NativeAgentEventSpawned{SessionID: "child-1", Name: "child", Task: "build"})
+	if quiet() {
+		t.Fatal("quiet while a native child was running")
+	}
 	recordNative(core.NativeAgentEventUpdate{SessionID: "child-1", Update: childCall("child-tool")})
 	if quiet() {
 		t.Fatal("quiet while the native child's tool was in flight")
@@ -665,24 +682,30 @@ func TestNativeChildToolCallsHoldOffQuietThroughTheRelay(t *testing.T) {
 	if got := relay.ToolsInFlight().Snapshot(); len(got) != 0 {
 		t.Fatalf("Snapshot includes the native child's call: %+v", got)
 	}
-	recordNative(core.NativeAgentEventUpdate{SessionID: "child-1", Update: childDone("child-tool")})
-	if finished, isQuiet := relay.ToolsInFlight().QuietSinceMs(); !isQuiet || finished <= 0 {
-		t.Fatalf("after the child tool finished: %d, %v", finished, isQuiet)
+	before := core.EpochMillis()
+	recordNative(core.NativeAgentEventState{SessionID: "child-1", State: core.NativeAgentStateCompleted})
+	if finished, isQuiet := relay.ToolsInFlight().QuietSinceMs(); !isQuiet || finished < before {
+		t.Fatalf("after the child ended: %d, %v; want quiet stamped at its end", finished, isQuiet)
 	}
-	// Replay rebuilds history: its tool calls open nothing.
+	// Replay rebuilds history: children it replays are not running now.
 	recordNative(core.NativeAgentEventReplayBegin{})
+	recordNative(core.NativeAgentEventSpawned{SessionID: "child-2", Name: "old", Task: "history"})
 	recordNative(core.NativeAgentEventUpdate{SessionID: "child-1", Update: childCall("replayed-tool")})
 	if !quiet() || len(relay.ToolsInFlight().Snapshot()) != 0 {
-		t.Fatal("a replayed child tool opened in-flight state")
+		t.Fatal("replay opened live native state")
 	}
 	recordNative(core.NativeAgentEventReplayCommit{})
-	// A child that ends with a call still open retires it.
-	recordNative(core.NativeAgentEventUpdate{SessionID: "child-1", Update: childCall("child-tool-2")})
+	if !quiet() {
+		t.Fatal("not quiet after the replay committed")
+	}
+	// A child confirmed running again after the replay blocks quiet
+	// until it ends.
+	recordNative(core.NativeAgentEventState{SessionID: "child-1", State: core.NativeAgentStateRunning})
 	if quiet() {
-		t.Fatal("quiet while the native child's second tool was in flight")
+		t.Fatal("quiet while the native child was running again")
 	}
 	recordNative(core.NativeAgentEventState{SessionID: "child-1", State: core.NativeAgentStateCompleted})
 	if !quiet() {
-		t.Fatal("not quiet after the native child ended")
+		t.Fatal("not quiet after the native child ended again")
 	}
 }

@@ -417,17 +417,17 @@ type DurableRelay struct {
 	// instant to tell the harness's own processes, which exist by then, from
 	// work the agent started, so the two cannot disagree.
 	harnessReadyMs *atomic.Int64
-	// harnessInstallRoot is this launch's managed harness install root,
-	// promoted from harnessInstallRootPending when the harness session is
-	// configured (beside harnessReadyMs) and cleared while it is not: the
-	// work-facts scan reads it to tell a lazily spawned harness helper —
-	// running the harness's own installed executables under a harness
-	// parent — from the agent's work. The pointer is shared with the
-	// scan, like harnessReadyMs; the pending value is written under the
-	// relay lock at preparation time, before the bridge that will be
-	// configured from it has started.
-	harnessInstallRoot        *atomic.Pointer[string]
-	harnessInstallRootPending string
+	// harnessInstallRoot is this launch's managed harness install root
+	// and declared lazy helpers, promoted from harnessInstallRootPending
+	// when the harness session is configured (beside harnessReadyMs) and
+	// cleared while it is not: the work-facts scan reads it to tell a
+	// lazily spawned harness helper — a declared helper executable from
+	// the managed install under a harness parent — from the agent's
+	// work. The pointer is shared with the scan, like harnessReadyMs; the
+	// pending value is written under the relay lock at preparation time,
+	// before the bridge that will be configured from it has started.
+	harnessInstallRoot        *atomic.Pointer[harnessInstallRoot]
+	harnessInstallRootPending harnessInstallRoot
 	// sessionSetup: a bridge has connected and its session is not open yet:
 	// the load or new-session request and the model and mode applied after
 	// it. Output in this window answers no prompt (R8-4). Never recovered
@@ -1348,7 +1348,7 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		relayVersion:                  relayVersion,
 		workerBuild:                   &workerBuild,
 		harnessReadyMs:                new(atomic.Int64),
-		harnessInstallRoot:            new(atomic.Pointer[string]),
+		harnessInstallRoot:            new(atomic.Pointer[harnessInstallRoot]),
 		checkpointOnly:                checkpointOnly,
 		pendingParkedMove:             pendingParkedMove,
 		reviewerAdmissions:            map[uint64]string{},
@@ -1757,15 +1757,15 @@ func (r *DurableRelay) setAcpReady(ready bool) {
 		// configured there is no root to judge provenance against.
 		r.storeHarnessInstallRoot(r.harnessInstallRootPending)
 	} else {
-		r.storeHarnessInstallRoot("")
+		r.storeHarnessInstallRoot(harnessInstallRoot{})
 	}
 }
 
-func (r *DurableRelay) storeHarnessInstallRoot(root string) {
+func (r *DurableRelay) storeHarnessInstallRoot(root harnessInstallRoot) {
 	if r.harnessInstallRoot == nil {
 		return
 	}
-	if root == "" {
+	if root.Root == "" {
 		r.harnessInstallRoot.Store(nil)
 		return
 	}
@@ -1778,17 +1778,18 @@ func (r *DurableRelay) HarnessReadyClock() *atomic.Int64 {
 	return r.harnessReadyMs
 }
 
-// SetHarnessInstallRoot records this launch's managed harness install root
-// ("" when the launch managed none) for promotion when the harness session
-// is configured. Written under the relay lock at preparation time, so a
-// root is never read before the readiness it belongs to.
-func (r *DurableRelay) SetHarnessInstallRoot(root string) {
+// SetHarnessInstallRoot records this launch's managed harness install
+// root and declared lazy helpers (zero when the launch managed none) for
+// promotion when the harness session is configured. Written under the
+// relay lock at preparation time, so a root is never read before the
+// readiness it belongs to.
+func (r *DurableRelay) SetHarnessInstallRoot(root harnessInstallRoot) {
 	r.harnessInstallRootPending = root
 }
 
-// HarnessInstallRootClock is this launch's managed harness install root,
-// shared with connections that observe work.
-func (r *DurableRelay) HarnessInstallRootClock() *atomic.Pointer[string] {
+// HarnessInstallRootClock is this launch's managed harness install root
+// and declared lazy helpers, shared with connections that observe work.
+func (r *DurableRelay) HarnessInstallRootClock() *atomic.Pointer[harnessInstallRoot] {
 	return r.harnessInstallRoot
 }
 

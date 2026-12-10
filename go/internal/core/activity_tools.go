@@ -65,14 +65,15 @@ type ToolsInFlight struct {
 	// entries and retiredIDs are Rust's CallGeneration.
 	entries    map[string]toolsInFlightEntry
 	retiredIDs map[string]struct{}
-	// nativeEntries are one native child session's open tool calls, by
-	// child session ID. They live here, apart from entries, only so quiet
-	// can hear them: a harness child the parent spawned keeps running
-	// tools after the parent's calls finish, and those tools start
-	// processes the work-facts scan must not hide as the harness's own.
-	// No other reader sees them — Snapshot, IsEmpty, IsRetired and the
-	// owner transfers below behave exactly as if they were not recorded.
-	nativeEntries map[string]map[string]struct{}
+	// nativeRunning are the native child sessions (a Codex spawn_agent
+	// thread, a Claude Task agent) currently running, by session ID. They
+	// live here, apart from entries, only so quiet can hear them: a
+	// running child can start a tool at any moment, and one the parent
+	// spawned keeps running tools after the parent's calls finish, so
+	// its lingering commands must not read as quiet-held. No other reader
+	// sees them — Snapshot, IsEmpty, IsRetired and the owner transfers
+	// below behave exactly as if they were not recorded.
+	nativeRunning map[string]struct{}
 	// lastFinishedMs is when the last tool call was recorded finished (or
 	// retired with the calls it held), in epoch milliseconds; 0 while no
 	// finish has been recorded in this generation. The work-facts scan
@@ -189,81 +190,37 @@ func (t *ToolsInFlight) RetireTerminal(terminalID string) {
 	t.RetireOwner(ForegroundOwnerHostedTerminal{Value: terminalID})
 }
 
-// ObserveNativeAgentTool records one tool update from a native child
-// session (a Codex spawn_agent thread, a Claude Task agent, published by
-// the bridge as its own ACP session). Only quiet hears it: the call joins
-// nativeEntries, never entries, so Snapshot and every other reader behave
-// exactly as before. A finishing status records the quiet moment at
-// recordedAtMs, like a parent call's finish.
-func (t *ToolsInFlight) ObserveNativeAgentTool(sessionID string, update *schema.SessionUpdate, recordedAtMs int64) {
-	var id string
-	var status *schema.ToolCallStatus
-	var announced bool
-	switch {
-	case update.ToolCall != nil:
-		id = string(update.ToolCall.ToolCallID)
-		pending := schema.ToolCallStatusPending
-		status = &pending
-		if update.ToolCall.Status != nil {
-			status = update.ToolCall.Status
-		}
-		announced = true
-	case update.ToolCallUpdate != nil:
-		id = string(update.ToolCallUpdate.ToolCallID)
-		status = update.ToolCallUpdate.Status
-	default:
-		return
-	}
+// SetNativeAgentRunning records whether one native child session (a
+// Codex spawn_agent thread, a Claude Task agent, published by the bridge
+// as its own ACP session) is running. Only quiet hears it, and only
+// while it runs: a running child can start a tool at any moment, so its
+// calls — announced or still in transit — cannot prove quiet. Ending
+// stamps the quiet moment at recordedAtMs, like a call's finish.
+func (t *ToolsInFlight) SetNativeAgentRunning(sessionID string, running bool, recordedAtMs int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if status != nil && *status != schema.ToolCallStatusPending && *status != schema.ToolCallStatusInProgress {
-		calls := t.nativeEntries[sessionID]
-		_, live := calls[id]
-		if live {
-			delete(calls, id)
-			if len(calls) == 0 {
-				delete(t.nativeEntries, sessionID)
-			}
+	if running {
+		if t.nativeRunning == nil {
+			t.nativeRunning = map[string]struct{}{}
 		}
-		if live || announced {
-			t.lastFinishedMs = recordedAtMs
-		}
+		t.nativeRunning[sessionID] = struct{}{}
 		return
 	}
-	// An unstated status belongs to whatever the call was already doing:
-	// it neither opens a call this session never announced nor closes one.
-	if calls := t.nativeEntries[sessionID]; calls != nil {
-		if _, live := calls[id]; live {
-			return
-		}
-	}
-	if status == nil && !announced {
-		return
-	}
-	if t.nativeEntries == nil {
-		t.nativeEntries = map[string]map[string]struct{}{}
-	}
-	calls := t.nativeEntries[sessionID]
-	if calls == nil {
-		calls = map[string]struct{}{}
-		t.nativeEntries[sessionID] = calls
-	}
-	calls[id] = struct{}{}
+	delete(t.nativeRunning, sessionID)
+	t.lastFinishedMs = recordedAtMs
 }
 
-// RetireNativeAgent drops every open call of one native child session,
-// stamping the quiet moment at the boundary when it removed any — a
-// child that ended without reporting finishing statuses went quiet then.
-func (t *ToolsInFlight) RetireNativeAgent(sessionID string) {
+// ClearNativeAgents ends every running native child session at once (a
+// replay begins, or the connection disconnects), stamping the quiet
+// moment at recordedAtMs when any child was running.
+func (t *ToolsInFlight) ClearNativeAgents(recordedAtMs int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if len(t.nativeEntries[sessionID]) == 0 {
+	if len(t.nativeRunning) == 0 {
 		return
 	}
-	delete(t.nativeEntries, sessionID)
-	if now := EpochMillis(); now > t.lastFinishedMs {
-		t.lastFinishedMs = now
-	}
+	clear(t.nativeRunning)
+	t.lastFinishedMs = recordedAtMs
 }
 
 // Snapshot returns every open call, oldest first, so the first is the one
@@ -301,17 +258,18 @@ func (t *ToolsInFlight) IsEmpty() bool {
 }
 
 // QuietSinceMs is when tool activity last went quiet: the recorded finish
-// of the last tool call — the parent's or a native child session's — in
+// of the last tool call, or the end of the last native child session, in
 // epoch milliseconds (0 when none was recorded in this generation), and
-// whether no call is in flight in any thread this owner tracks, entries
-// and nativeEntries alike. This is the one reader that hears native
-// calls. While a call is in flight quiet is unknown and a reader must not
-// guess it; before the first finish the caller may still know a floor
-// (harness readiness) that no recorded finish predates.
+// whether nothing is in flight in any thread this owner tracks — no open
+// call in entries and no native child running. This is the one reader
+// that hears native children. While anything is in flight quiet is
+// unknown and a reader must not guess it; before the first finish the
+// caller may still know a floor (harness readiness) that no recorded
+// finish predates.
 func (t *ToolsInFlight) QuietSinceMs() (int64, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if len(t.entries) > 0 || len(t.nativeEntries) > 0 {
+	if len(t.entries) > 0 || len(t.nativeRunning) > 0 {
 		return t.lastFinishedMs, false
 	}
 	return t.lastFinishedMs, true
@@ -330,7 +288,7 @@ func (t *ToolsInFlight) Clear() {
 	defer t.mu.Unlock()
 	t.entries = nil
 	t.retiredIDs = nil
-	t.nativeEntries = nil
+	t.nativeRunning = nil
 	// A finish from the retired connection says nothing about the next
 	// one's tools: quiet is unknown again until it records one.
 	t.lastFinishedMs = 0

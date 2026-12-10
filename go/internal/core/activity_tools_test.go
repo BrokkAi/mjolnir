@@ -46,43 +46,37 @@ func TestToolActivityGoesQuietAtTheRecordedFinish(t *testing.T) {
 	if finished, quiet := tools.QuietSinceMs(); !quiet || finished != 9_000 {
 		t.Fatalf("quiet = %d, %v; want 9000, true", finished, quiet)
 	}
-	// A native child session's open call holds quiet off exactly like the
-	// parent's — and only quiet hears it: Snapshot and IsEmpty behave as
-	// if the call were never recorded. Retiring the child quiets at the
-	// boundary.
-	tools.ObserveNativeAgentTool("child-1", toolsInFlightCall(t, "child-tool", schema.ToolCallStatusInProgress), 10_000)
+	// A running native child session holds quiet off — it can start a
+	// tool at any moment — and only quiet hears it: Snapshot and IsEmpty
+	// behave as if the child were never recorded. Its end moves the
+	// quiet moment to the recorded instant.
+	tools.SetNativeAgentRunning("child-1", true, 10_000)
 	if _, quiet := tools.QuietSinceMs(); quiet {
-		t.Fatal("quiet was known while a native child tool was in flight")
+		t.Fatal("quiet was known while a native child was running")
 	}
 	if got := tools.Snapshot(); len(got) != 0 {
 		t.Fatalf("Snapshot includes native calls: %+v", got)
 	}
 	if !tools.IsEmpty() {
-		t.Fatal("IsEmpty heard a native call")
+		t.Fatal("IsEmpty heard a native child")
 	}
-	before := EpochMillis()
-	tools.RetireNativeAgent("child-1")
-	if finished, quiet := tools.QuietSinceMs(); !quiet || finished < before || finished > EpochMillis() {
-		t.Fatalf("quiet after child retire = %d, %v; want a moment at the boundary", finished, quiet)
-	}
-	// A native call's own finishing status moves the quiet moment to its
-	// recorded instant.
-	tools.ObserveNativeAgentTool("child-1", toolsInFlightCall(t, "child-tool-2", schema.ToolCallStatusInProgress), 20_000)
-	var done schema.SessionUpdate
-	doneText := fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":%q}`, "child-tool-2", schema.ToolCallStatusCompleted)
-	if err := json.Unmarshal([]byte(doneText), &done); err != nil {
-		t.Fatalf("tool call update: %v", err)
-	}
-	tools.ObserveNativeAgentTool("child-1", &done, 25_000)
+	tools.SetNativeAgentRunning("child-1", false, 25_000)
 	if finished, quiet := tools.QuietSinceMs(); !quiet || finished != 25_000 {
-		t.Fatalf("quiet after native finish = %d, %v; want 25000, true", finished, quiet)
+		t.Fatalf("quiet after child end = %d, %v; want 25000, true", finished, quiet)
+	}
+	// Clearing every child at once (a replay, a disconnect) quiets at
+	// that recorded instant too.
+	tools.SetNativeAgentRunning("child-2", true, 26_000)
+	tools.ClearNativeAgents(30_000)
+	if finished, quiet := tools.QuietSinceMs(); !quiet || finished != 30_000 {
+		t.Fatalf("quiet after clearing children = %d, %v; want 30000, true", finished, quiet)
 	}
 	// A retirement with no finishing status quiets at the boundary.
 	tools.ObserveForOwnerRecorded(toolsInFlightCall(t, "two", schema.ToolCallStatusInProgress), 10_000, 10_000, ForegroundOwnerPrompt{Value: "p"})
 	if _, quiet := tools.QuietSinceMs(); quiet {
 		t.Fatal("quiet was known while a tool call was in flight")
 	}
-	before = EpochMillis()
+	before := EpochMillis()
 	tools.RetireOwner(ForegroundOwnerPrompt{Value: "p"})
 	if finished, quiet := tools.QuietSinceMs(); !quiet || finished < before || finished > EpochMillis() {
 		t.Fatalf("quiet after retire = %d, %v; want a moment at the boundary", finished, quiet)

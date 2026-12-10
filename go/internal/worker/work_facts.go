@@ -21,20 +21,24 @@
 // started by the agent, even when it runs the very node the bridge runs on
 // — with two exceptions the scan proves per process, parent first from the
 // worker. A process whose parent is harness-owned is the harness's own when
-// its executable lies inside this launch's managed harness install root
-// (a helper the harness spawns lazily, on its first tool call, runs the
-// harness's own installed executables), or when it certainly started after
-// tool activity went quiet (no tool call in flight in any thread the
-// harness runs — a native child session's tools count, or its lingering
-// commands would hide — and a start later than the moment tool activity
-// went quiet by more than the ages' resolution: before the first tool
-// call that moment is readiness itself, and agent commands are started by
-// tool calls, so a process the harness starts with none running is not
-// the agent's). Ownership is per process, never a
+// its executable is one of the harness's declared lazy helpers from this
+// launch's managed install root (a helper the harness spawns lazily, on
+// its first tool call — never any other installed binary, which an agent
+// shell can itself exec), or when it certainly started after tool activity
+// went quiet and certainly before the capture began (no tool call in
+// flight and no native child session running, and a start later than the
+// moment tool activity went quiet by more than the ages' resolution:
+// before the first tool call that moment is readiness itself, and agent
+// commands are started by tool calls, so a process the harness starts with
+// none running is not the agent's; the capture bound matters because
+// events arriving during a capture are deferred, so the committed quiet
+// the scan reads can be stale — a tool started during the capture is
+// born after it). Ownership is per process, never a
 // subtree: a child of a harness-owned process matching neither exception
 // — the agent's shell under the harness — is work, and so are its
 // descendants. Uncertainty (the install root unknown, no quiet moment
-// recorded, a tool still in flight, a start within the resolution) always
+// recorded, a tool still in flight, a native child running, a start
+// within the resolution, no capture bound) always
 // reports the process. The worker itself owns nothing this way: processes
 // orphaned onto it stay reported. A process whose identity cannot be
 // re-read for the survivors has exited since the table was read and is not
@@ -83,10 +87,11 @@ type WorkObserver struct {
 	// last configured, or 0 while no configured harness exists. The relay
 	// writes it.
 	HarnessReadyMs *atomic.Int64
-	// HarnessInstallRoot is this launch's managed harness install root,
-	// or nil while the launch does not name one. The relay writes it when
-	// the harness is (re)configured, beside HarnessReadyMs.
-	HarnessInstallRoot *atomic.Pointer[string]
+	// HarnessInstallRoot is this launch's managed harness install root
+	// and its declared lazy-helper executables, or nil while the launch
+	// does not name one. The relay writes it when the harness is
+	// (re)configured, beside HarnessReadyMs.
+	HarnessInstallRoot *atomic.Pointer[harnessInstallRoot]
 	// Tools is the relay's owner of the agent's open tool calls, shared so
 	// the scan reads the same in-flight set the relay reports. Nil in
 	// tests that record no tools: tool activity is then never known quiet.
@@ -101,6 +106,15 @@ type WorkObserver struct {
 // ObserverChildren is the registry of the observer's own subprocesses; the
 // core owns it, because the sub-agent spawn reads the worktree through it too.
 type ObserverChildren = core.ObserverChildren
+
+// harnessInstallRoot is one launch's managed harness install root and the
+// declared lazy-helper executable base names inside it (see
+// core.HarnessPin.LazyHelpers). The zero value names no install: no
+// provenance proof is possible from it.
+type harnessInstallRoot struct {
+	Root    string
+	Helpers []string
+}
 
 // ProcRow is one process as the platform reader sees it. Cheap fields only;
 // the text of the command line and the start identity are read for the
@@ -146,12 +160,22 @@ type ScanContext struct {
 	// the launch names none, which leaves the provenance exception
 	// inactive.
 	HarnessRoot string
+	// HarnessHelpers are the declared lazy-helper executable base names
+	// for this launch's harness; a process joins the provenance proof
+	// only when its executable's base name is one of them.
+	HarnessHelpers []string
 	// ToolQuietAgeMs is the age in ms of the moment tool activity last
-	// went quiet (no tool call in flight in any thread the harness runs,
-	// at the table's sampled instant); nil while any call is in flight or
-	// no harness is configured. Before the first recorded finish the
-	// floor is harness readiness itself.
+	// went quiet (no tool call in flight and no native child session
+	// running, at the table's sampled instant); nil while anything is in
+	// flight or no harness is configured. Before the first recorded
+	// finish the floor is harness readiness itself.
 	ToolQuietAgeMs *int64
+	// CaptureAgeMs is the age in ms of the moment this capture began (the
+	// instant from which runtime events are deferred); nil on a rescan
+	// with no capture (the liveness watcher's recounts), which leaves
+	// the causal exception inactive so a process reported at the finish
+	// is never dropped by a later rescan.
+	CaptureAgeMs *int64
 	// ResolutionMs is the resolution of the ages in the table
 	// (ProcessTable.ResolutionMs).
 	ResolutionMs int64
@@ -290,10 +314,12 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 //   - existed at readiness: the descendant already ran when the harness
 //     session was configured (before that moment every tree process is a
 //     helper, so a nil harness age owns the whole tree);
-//   - provenance: the parent is harness-owned and the executable lies
-//     inside this launch's managed harness install root;
+//   - provenance: the parent is harness-owned and the executable is one
+//     of the harness's declared lazy helpers inside this launch's managed
+//     harness install root;
 //   - causal: the parent is harness-owned and the process certainly
-//     started after tool activity went quiet.
+//     started after tool activity went quiet and certainly before this
+//     capture began.
 //
 // The worker itself never seeds ownership: the only seeds are processes
 // that existed at readiness, so a process orphaned onto the worker (its
@@ -354,27 +380,40 @@ func workFactsHarnessOwned(rows []ProcRow, rowByPid map[uint32]*ProcRow, childre
 	return owned
 }
 
-// workFactsBornAfterQuiet is the causal proof: with no tool call in flight
-// (a nil quiet age means one is, or none was ever recorded finished), a
-// process whose start is later than the quiet moment by more than the
-// ages' resolution. A start within the resolution of quiet may have been
-// started by the last tool call, so it stays reported.
+// workFactsBornAfterQuiet is the causal proof: with nothing in flight (a
+// nil quiet age means a call or a native child is running, or no harness
+// is configured), a process whose start is later than the quiet moment by
+// more than the ages' resolution and certainly before this capture began
+// (a nil capture age — a rescan with no capture — proves neither). A start
+// within the resolution of quiet may have been started by the last tool
+// call, and a start after the capture began may have been started by a
+// tool whose announcement the capture deferred; both stay reported.
 func workFactsBornAfterQuiet(row *ProcRow, scan *ScanContext) bool {
-	if scan.ToolQuietAgeMs == nil {
+	if scan.ToolQuietAgeMs == nil || scan.CaptureAgeMs == nil {
 		return false
 	}
-	return core.SaturatingAddInt64(row.AgeMs, scan.ResolutionMs) < *scan.ToolQuietAgeMs
+	afterQuiet := core.SaturatingAddInt64(row.AgeMs, scan.ResolutionMs) < *scan.ToolQuietAgeMs
+	beforeCapture := row.AgeMs > core.SaturatingAddInt64(*scan.CaptureAgeMs, scan.ResolutionMs)
+	return afterQuiet && beforeCapture
 }
 
 // workFactsUnderHarnessRoot is the provenance proof: the process is still
-// there to describe, and its executable lies inside this launch's managed
-// harness install root. An unknown root proves nothing.
+// there to describe, its executable is one of this harness's declared
+// lazy helpers, and it lies inside this launch's managed harness install
+// root. An agent shell can exec any other installed binary (a nested
+// `codex exec` keeps its harness-owned parent and an in-root exe), so
+// install-root membership alone proves nothing. An unknown root or an
+// empty helper set proves nothing.
 func workFactsUnderHarnessRoot(row *ProcRow, scan *ScanContext, describe func(*ProcRow) Described) bool {
-	if scan.HarnessRoot == "" {
+	if scan.HarnessRoot == "" || len(scan.HarnessHelpers) == 0 {
 		return false
 	}
 	described := describe(row)
 	if described.Identity == "" || described.Exe == nil {
+		return false
+	}
+	components := workFactsPathComponents(*described.Exe)
+	if len(components) == 0 || !slices.Contains(scan.HarnessHelpers, components[len(components)-1]) {
 		return false
 	}
 	return workFactsPathInside(*described.Exe, scan.HarnessRoot)
@@ -431,10 +470,17 @@ type ProcessTable struct {
 }
 
 func scanProcesses(observer *WorkObserver) core.Observed[core.ProcessFacts] {
-	return scanProcessesFrom(observer, readTable)
+	// A rescan with no capture (the liveness watcher's recounts) passes
+	// no capture start: the causal exception is inactive there, so a
+	// process reported at the finish can never be dropped by a recount.
+	return scanProcessesFrom(observer, readTable, 0)
 }
 
-func scanProcessesFrom(observer *WorkObserver, readTable func(sessionID string) (ProcessTable, error)) core.Observed[core.ProcessFacts] {
+// scanProcessesFrom scans at one sampled instant. captureStartMs is when
+// the capture that deferred arriving events began (0 on a rescan with no
+// capture); the causal exception only reaches processes certainly born
+// before it, because tool state committed after it cannot be read here.
+func scanProcessesFrom(observer *WorkObserver, readTable func(sessionID string) (ProcessTable, error), captureStartMs int64) core.Observed[core.ProcessFacts] {
 	// Held for the whole scan: a Git read that starts meanwhile waits to be
 	// recorded, and one already running is in the registry.
 	// A background context never ends, so the registry is always taken.
@@ -467,8 +513,13 @@ func scanProcessesFrom(observer *WorkObserver, readTable func(sessionID string) 
 	}
 	if observer.HarnessInstallRoot != nil {
 		if root := observer.HarnessInstallRoot.Load(); root != nil {
-			scan.HarnessRoot = *root
+			scan.HarnessRoot = root.Root
+			scan.HarnessHelpers = root.Helpers
 		}
+	}
+	if captureStartMs > 0 {
+		age := core.SaturatingSubInt64(table.SampledMs, captureStartMs)
+		scan.CaptureAgeMs = &age
 	}
 	// The quiet moment is wall-clock too, read from the same owner that
 	// reports the in-flight tools, and converted through the sampled
@@ -510,9 +561,15 @@ func (r ProcessReader) describe(row *ProcRow) Described {
 // never reports the observer's own Git children (they are registered as
 // they start). The Git reads have no fixed duration; the caller that waits
 // for them cancels by ending ctx, which kills them.
-func WorkFactsCapture(ctx context.Context, observer *WorkObserver) core.WorkFacts {
+// WorkFactsCapture observes at a capture that began at captureStartMs
+// (the instant from which arriving events are deferred, recorded by the
+// caller at capture entry); the causal exception reaches only processes
+// certainly born before it.
+func WorkFactsCapture(ctx context.Context, observer *WorkObserver, captureStartMs int64) core.WorkFacts {
 	scan := func() core.Observed[core.ProcessFacts] {
-		facts, err := workFactsBlocking(func() core.Observed[core.ProcessFacts] { return scanProcesses(observer) })
+		facts, err := workFactsBlocking(func() core.Observed[core.ProcessFacts] {
+			return scanProcessesFrom(observer, readTable, captureStartMs)
+		})
 		if err != nil {
 			return core.ObservedUnavailable[core.ProcessFacts](fmt.Sprintf("process scan failed: %v", err))
 		}
