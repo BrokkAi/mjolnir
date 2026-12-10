@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -70,9 +69,6 @@ func resolveRecoveryWorkspaceID(markedWorkspaceID string) (string, error) {
 
 func skipWhenWindowsHasNoLocalBare(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("#1291: local bare fixture; a Windows controller runs no local bare sessions")
-	}
 }
 
 // Hard-won: 91163d55: failed orphan adoption became non-retryable instead of preserving ownership

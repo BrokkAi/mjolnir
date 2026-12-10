@@ -19,7 +19,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -46,9 +45,6 @@ const moveSessionModule = "mj_daemon::controller_tests::move_session"
 // moveSessionRequireUnix is `#[cfg(unix)]` on the module.
 func moveSessionRequireUnix(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)] mod move_session")
-	}
 }
 
 // moveSessionChild is `IsolatedTest::new(test_name(..))` for the calling test

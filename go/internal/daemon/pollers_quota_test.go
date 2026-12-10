@@ -304,9 +304,6 @@ func waitForStarts(t *testing.T, started func() int, count int) {
 
 func skipOnWindows(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust compiles this test for Unix only")
-	}
 }
 
 // Hard-won: #1595: one slow quota check held up every other profile's checks, including forced ones.

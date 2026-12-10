@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -28,9 +27,6 @@ import (
 // subagentTestsLocalBare skips on Windows, as the Rust tests are ignored.
 func skipWithoutLocalBareFixture(t *testing.T, reason string) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip(reason)
-	}
 }
 
 func mjolnirPolicy() *core.SubagentPolicy {

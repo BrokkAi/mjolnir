@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -21,9 +20,6 @@ import (
 // only test there that exercises this unit's `archive_space_preview` and
 // nothing of the HTTP server.
 func TestArchivePreviewExcludesUnchangedCleanupBlocker(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	const child = "MJ_TEST_PARKED_SUBAGENT_DAEMON_CHILD"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		directory := t.TempDir()

@@ -8,7 +8,6 @@ import (
 	"context"
 	"os"
 	"os/exec"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -20,18 +19,12 @@ import (
 // exist on Windows.
 func lifecycleBRequireUnix(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 }
 
 // lifecycleBIgnoreOnWindows is Rust's `#[cfg_attr(windows, ignore = reason)]`
 // on a test.
 func lifecycleBIgnoreOnWindows(t *testing.T, reason string) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip(reason)
-	}
 }
 
 // lifecycleBGit runs `git args...` in directory (the process's own directory

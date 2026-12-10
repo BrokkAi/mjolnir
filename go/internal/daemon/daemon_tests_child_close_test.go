@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -314,9 +313,6 @@ func exerciseChildCloseWithANestedWorkspace(t *testing.T, cancelBeforeCommit boo
 
 // Hard-won: #1384: closing a live child exported unrelated nested worktrees in its parent's workspace.
 func TestChildClosePreservesHistoryAndReportsWithoutExportingTheWorkspace(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if !inHeldCloseChild(t, "unused") {
 		return
 	}
@@ -324,9 +320,6 @@ func TestChildClosePreservesHistoryAndReportsWithoutExportingTheWorkspace(t *tes
 }
 
 func TestChildCloseCancelBeforeCommitLeavesItRunningAndAllowsAFreshClose(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if !inHeldCloseChild(t, "begin_checkpoint") {
 		return
 	}
@@ -335,9 +328,6 @@ func TestChildCloseCancelBeforeCommitLeavesItRunningAndAllowsAFreshClose(t *test
 
 // Hard-won: #1448: failed reviewer starts left borrowed targets blocking parent replacement.
 func TestFailedReviewerRecoveryReleasesParentUpgradeAfterSavingItsJournal(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if !inHeldCloseChild(t, "unused") {
 		return
 	}
@@ -346,9 +336,6 @@ func TestFailedReviewerRecoveryReleasesParentUpgradeAfterSavingItsJournal(t *tes
 
 // Hard-won: 413864386: a child close held daemon handoff for a nonanswering worker's five-minute hello.
 func TestChildCloseYieldsHandoffAndReplaysItsDurableRequestWithTheFinalJournal(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	const (
 		phaseKey = "MJ_TEST_CHILD_CLOSE_HANDOFF_PHASE"
 		rootKey  = "MJ_TEST_CHILD_CLOSE_HANDOFF_ROOT"
@@ -603,9 +590,6 @@ func (childCloseAliveWorker) Execute(command *core.CommandSpec) (core.CommandOut
 
 // Hard-won: #1444: an unreachable Closing child could lose its final journal when cleanup skipped relay recovery.
 func TestUnreachableChildKeepsItsPrivateJournalUntilWorkerDeathIsProven(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if !inHeldCloseChild(t, "unused") {
 		return
 	}

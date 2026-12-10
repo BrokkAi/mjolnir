@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -49,9 +48,6 @@ func transportSHA256(payload []byte) string {
 
 func skipOnWindowsBash(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("#1297: runs bash on the controller")
-	}
 }
 
 func transportWrite(t *testing.T, path string, data []byte) {

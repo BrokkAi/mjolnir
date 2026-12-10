@@ -3,7 +3,6 @@ package daemon
 import (
 	"encoding/json"
 	"os"
-	"runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -247,9 +246,6 @@ func TestReportReconcileDoesNotRecordACheckOverAWriteItDidNotSee(t *testing.T) {
 // pass; a parent without one is reconciled only when a child's stored inputs
 // change.
 func TestReportSweepAlwaysIncludesParentsThatMayHaveAQueue(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the runtime state fixture is unix only")
-	}
 	const child = "MJ_TEST_REPORT_SWEEP_LIVE_PARENTS"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).

@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -441,9 +440,6 @@ func TestInitialWorkerReceiptsSettleAfterTheFirstTurnHasAlreadyParked(t *testing
 }
 
 func TestChildStartupFailureWaitsForConfirmedWorkerDeath(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	const (
 		parentID = "parent-startup"
 		cause    = "provider refused required seeded model"

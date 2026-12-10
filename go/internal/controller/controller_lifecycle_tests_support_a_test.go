@@ -33,9 +33,6 @@ func lifecycleAIgnoredOnWindows(t *testing.T, reason string) {
 // lifecycleARequireUnix is `#[cfg(unix)]` on a test.
 func lifecycleARequireUnix(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 }
 
 // lifecycleAScope is `worker_test_scope(id, || ...)` for a body that returns a

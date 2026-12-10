@@ -18,7 +18,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -43,9 +42,6 @@ const suspendTestBound = 60 * time.Second
 // suspendSkipUnlessUnix is the `#[cfg(unix)]` of the Rust test.
 func suspendSkipUnlessUnix(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 }
 
 // suspendRuntimeOverManager is `Arc::new(RuntimeState::new_with_controller_loader(

@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -79,9 +78,6 @@ func TestRoleSyncReloadSucceedsOnFailedOrDroppedAck(t *testing.T) {
 
 // Hard-won: 1d746fab4: each sweep rebuilt reports for every historical parent.
 func TestReportCandidatesFollowCommittedChildLifecycleWithoutLosingFailedResumes(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	const child = "MJ_TEST_REPORT_PARENT_MEMBERSHIP"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).

@@ -44,9 +44,6 @@ func runInIsolatedSessionRuntimeChild(t *testing.T, marker string) {
 
 // Hard-won: c2107d5c: admission repair hid failed startup and prevented automatic worker replacement.
 func TestReconnectRetainsFailedPreparationForWorkerReplacement(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 	const child = "MJ_TEST_FAILED_PREPARATION_REPLACEMENT_CHILD"
 	if _, inChild := os.LookupEnv(child); !inChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("controller::session_runtime_tests", t.Name())).
@@ -234,9 +231,6 @@ func TestReconnectRetainsFailedPreparationForWorkerReplacement(t *testing.T) {
 
 // Hard-won: a2afafcb3: live model selectors bypassed the profile allowlist.
 func TestModelPolicyRefiltersTheSameActorAndPreservesRawObservations(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 	const child = "MJ_TEST_MODEL_POLICY_CHILD"
 	if _, inChild := os.LookupEnv(child); !inChild {
 		runInIsolatedSessionRuntimeChild(t, child)
@@ -389,9 +383,6 @@ func nextPolicyUpdate(t *testing.T, updates *sessionruntime.SessionManagerUpdate
 
 // Hard-won: 0353d626b review: a daemon handoff lost worker-reported startup failures.
 func TestHarnessFailuresPersistLegacyExpiryAndWorkerReports(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 	const child = "MJ_TEST_REPORTED_HARNESS_FAILURE_CHILD"
 	if _, inChild := os.LookupEnv(child); !inChild {
 		runInIsolatedSessionRuntimeChild(t, child)

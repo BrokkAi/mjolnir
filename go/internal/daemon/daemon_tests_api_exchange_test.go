@@ -335,9 +335,6 @@ func runtimeKind(value any) (string, bool) {
 // Real OpenSSH is held in a proxy command. Closing a superseded completion
 // must reap that command even after it emits more than a pipe buffer.
 func TestSupersededMachineCompletionClosesConnectionAndReapsSSH(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if !startupPromptTestStore(t) {
 		return
 	}

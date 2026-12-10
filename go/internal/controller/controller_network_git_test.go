@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -41,9 +40,6 @@ func networkGitLocalBare(workerRoot string) *core.TargetsTargetLocator {
 // skipOnWindowsLocalBare is Rust's `#[cfg_attr(windows, ignore = "#1291: ...")]`.
 func skipOnWindowsLocalBare(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("#1291: local bare fixture; a Windows controller runs no local bare sessions")
-	}
 }
 
 // fixtureTransport is `FixtureTransport`. Substitute transport only:
@@ -266,9 +262,6 @@ func interruptAfterSwitch() *ctlTestExecutor {
 }
 
 func TestExactCheckoutRetriesInterruptionButRefusesSubsequentBranchMovementOrDirtyWork(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("#1296: process cancellation and relay recovery assume Unix")
-	}
 	for _, change := range []string{"none", "commit", "dirty", "selection"} {
 		fixture := newExactFixture(t)
 		err := fixture.prepare(interruptAfterSwitch())
@@ -911,9 +904,6 @@ func inventory(directory string, commits []string) ([]string, []string) {
 }
 
 func TestCutoffWorkspaceSurvivesProfileMoveAndCheckpointResume(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("local bare Git fixture")
-	}
 	fixture := newCutoffFixture(t)
 	fixture.clone(t, &fixture.base, nil)
 	branch := "town/run-123"

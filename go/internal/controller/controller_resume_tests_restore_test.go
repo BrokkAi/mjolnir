@@ -16,7 +16,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -68,9 +67,6 @@ const (
 // writes is process-global.
 func freshNativeResumeForEachHarness(t *testing.T, opening freshNativeOpening, stoppedSubagents freshNativeStoppedSubagents) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 	if harness, ok := os.LookupEnv(freshNativeResumeChild); ok {
 		if harness == "restore" {
 			path, ok := os.LookupEnv(freshNativeRestoreSpec)

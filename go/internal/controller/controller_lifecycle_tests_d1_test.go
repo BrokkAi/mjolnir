@@ -28,7 +28,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -46,9 +45,6 @@ import (
 // partDRequireUnix is Rust's `#[cfg(unix)]` on a test of this part.
 func partDRequireUnix(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 }
 
 // lifecycleDRunChild runs the calling test alone in an exact child with its

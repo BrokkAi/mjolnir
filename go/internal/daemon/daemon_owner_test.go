@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -101,9 +100,6 @@ func TestAReviewerChildPassingThroughStartupCleanupHasNotEnded(t *testing.T) {
 }
 
 func TestCredentialStagingChangesAreObservedWithoutRecordChanges(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 	root := t.TempDir()
 	profile := filepath.Join(root, "profile")
 	original := filepath.Join(root, "original")
@@ -345,9 +341,6 @@ func TestAReviewerChildsEndIsReportedOnceAndOtherSessionsNever(t *testing.T) {
 }
 
 func TestInPlaceMoveFencesCredentialSyncUntilRestartedOrCleared(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 	temp := t.TempDir()
 	workerRoot := filepath.Join(temp, core.LatchRelaySession)
 	if err := os.MkdirAll(filepath.Join(workerRoot, "profile"), 0o777); err != nil {

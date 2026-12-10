@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -25,17 +24,11 @@ import (
 // checkpointTestsSkipOnWindows is Rust's `#[cfg_attr(windows, ignore = ...)]`.
 func checkpointTestsSkipOnWindows(t *testing.T, reason string) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip(reason)
-	}
 }
 
 // checkpointTestsRequireUnix is Rust's `#[cfg(unix)]` on a test.
 func checkpointTestsRequireUnix(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only")
-	}
 }
 
 // managedWorktreeExportCapture builds the layout for a managed-worktree

@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -46,9 +45,6 @@ func failingControllerLoader() (controller.Controller, error) {
 // ordinary child and for the oracle, whose one-live-oracle rule would
 // otherwise refuse every later question.
 func TestAFailureAfterASubAgentRegistersMovesItToError(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	const child = "MJ_TEST_SUBAGENT_START_FAILURE"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).

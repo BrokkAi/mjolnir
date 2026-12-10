@@ -8,7 +8,6 @@ import (
 	"context"
 	"net"
 	"os"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,9 +20,6 @@ import (
 
 // Hard-won: 1b13e4a69: reopening a dashboard before the config refresh restored a stale sidebar size.
 func TestSavedSidebarSizeIsInTheNextDashboardStartupWithoutARefresh(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	const child = "MJ_SIDEBAR_SAVE_STARTUP_CHILD"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).

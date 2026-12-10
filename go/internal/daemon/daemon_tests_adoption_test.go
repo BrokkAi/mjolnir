@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -58,9 +57,6 @@ func TestHTTPAdoptionDeliversFinalFailureForATrackedSession(t *testing.T) {
 
 // Hard-won: d5c0c25: a blocked discovery command prevented the adoption connection from observing EOF or drain.
 func TestAdoptionDiscoveryStopsItsSubprocessOnDisconnectAndHandoff(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	const rootVariable = "MJ_ADOPTION_SCAN_TEST_ROOT"
 	const modeVariable = "MJ_ADOPTION_SCAN_MODE"
 	rootValue, isChild := os.LookupEnv(rootVariable)

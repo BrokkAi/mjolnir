@@ -43,17 +43,11 @@ import (
 // Rust: `#[cfg_attr(windows, ignore = reason)]`.
 func lifecycleCSkipOnWindows(t *testing.T, reason string) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip(reason)
-	}
 }
 
 // Rust: `#[cfg(unix)]`.
 func lifecycleCRequireUnix(t *testing.T) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 }
 
 // Rust: `#[cfg(target_os = "linux")]`.
