@@ -457,8 +457,8 @@ type sessionActor struct {
 	// memory is the project-memory or live sync task; its cancellation ends
 	// it when the actor does, and the task keeps the slot until all
 	// already-started blocking filesystem work has completed.
-	memory        syncTask
-	memoryPending bool
+	memory              syncTask
+	memoryPending       bool
 	livePending         *string
 	liveFailures        uint32
 	liveRetryAt         time.Time
@@ -466,9 +466,9 @@ type sessionActor struct {
 	finalActive         *async.OneshotSender[async.Result[FinalSyncReceipt]]
 	finalCoversLive     bool
 	finalCoveredPending *string
-	liveResult    *async.OneshotReceiver[async.Result[*FinalSyncReceipt]]
-	projection    *async.Unbounded[ProjectionRequest]
-	liveLastError *lastSyncError
+	liveResult          *async.OneshotReceiver[async.Result[*FinalSyncReceipt]]
+	projection          *async.Unbounded[ProjectionRequest]
+	liveLastError       *lastSyncError
 	// late holds events a blocking wait consumed from its source while the
 	// loop chose another event: they still have to be handled.
 	late []actorEvent
