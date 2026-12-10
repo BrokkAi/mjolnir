@@ -1650,7 +1650,7 @@ func commandTable() []CommandSpec {
 		{
 			id:          CommandIdManageMachines,
 			label:       "Manage machines",
-			description: "Add SSH hosts or EC2 launch templates and edit their shared settings.",
+			description: "Add SSH hosts and edit the shared settings of SSH and EC2 machines.",
 			scope:       ScopeSettings,
 			paneKeys:    nil,
 			// Unbound by default like its siblings; `[keys] manage_machines`

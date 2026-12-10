@@ -572,6 +572,14 @@ func (t *TextInput) leaveHistory() {
 
 func (t *TextInput) insertFiltered(text string) {
 	t.preferredColumn = nil
+	var remaining int
+	if t.maxChars != nil {
+		remaining = *t.maxChars - utf8.RuneCountInString(t.value)
+		if remaining <= 0 {
+			return
+		}
+	}
+	var accepted strings.Builder
 	for _, character := range text {
 		if unicode.IsControl(character) && !(t.multiline && (character == '\n' || character == '\t')) {
 			continue
@@ -589,12 +597,18 @@ func (t *TextInput) insertFiltered(text string) {
 			}
 			character = asciiToLower(character)
 		}
-		if t.maxChars != nil && utf8.RuneCountInString(t.value) >= *t.maxChars {
-			break
+		if t.maxChars != nil {
+			if remaining <= 0 {
+				break
+			}
+			remaining--
 		}
-		encoded := string(character)
-		t.value = t.value[:t.cursor] + encoded + t.value[t.cursor:]
-		t.cursor += len(encoded)
+		accepted.WriteRune(character)
+	}
+	if accepted.Len() > 0 {
+		inserted := accepted.String()
+		t.value = t.value[:t.cursor] + inserted + t.value[t.cursor:]
+		t.cursor += len(inserted)
 	}
 }
 
