@@ -234,7 +234,7 @@ func ReconcileNotifications(runtime *wiretypes.RuntimeProjection) (*Notification
 				return outcome{}, err
 			}
 		}
-		active, err := pushHasActiveStateWith(tx)
+		active, err := pushAutomaticWakeNeededWith(tx)
 		if err != nil {
 			return outcome{}, err
 		}
@@ -253,19 +253,21 @@ func ReconcileNotifications(runtime *wiretypes.RuntimeProjection) (*Notification
 	return result.reconcile, err
 }
 
-// PushReady claims the due deliveries, and the next deadline if any.
+// PushReady claims the due deliveries, the next deadline if any, and whether
+// any eligible automatic delivery was deferred because runtime lagged behind
+// committed push_entries visibility.
 func PushReady(runtime *wiretypes.RuntimeProjection) ([]PushDelivery, *int64, bool, error) {
 	type ready struct {
-		due    []PushDelivery
-		next   *int64
-		active bool
+		due            []PushDelivery
+		next           *int64
+		snapshotLagged bool
 	}
 	result, err := submitDatabaseWrite("claim Web Push deliveries", func(db *Connection) (ready, error) {
-		var active bool
-		due, next, err := pushReconcileActiveWith(db, runtime, time.Now().Unix(), false, &active)
-		return ready{due, next, active}, err
+		var snapshotLagged bool
+		due, next, err := pushReconcileStateWith(db, runtime, time.Now().Unix(), false, nil, &snapshotLagged)
+		return ready{due, next, snapshotLagged}, err
 	})
-	return result.due, result.next, result.active, err
+	return result.due, result.next, result.snapshotLagged, err
 }
 
 // PushReconcile reconciles the authoritative card snapshot and admits its
@@ -284,7 +286,7 @@ func PushReconcile(runtime *wiretypes.RuntimeProjection) ([]PushDelivery, *int64
 			return reconciled{}, err
 		}
 		var active bool
-		due, next, err := pushReconcileActiveWith(db, runtime, time.Now().Unix(), true, &active)
+		due, next, err := pushReconcileStateWith(db, runtime, time.Now().Unix(), true, &active, nil)
 		if err != nil {
 			return reconciled{}, err
 		}
@@ -306,11 +308,17 @@ func pushHasActiveStateWith(queryer Queryer) (bool, error) {
 	return active, err
 }
 
-func pushReconcileWith(db *Connection, runtime *wiretypes.RuntimeProjection, now int64, observe bool) ([]PushDelivery, *int64, error) {
-	return pushReconcileActiveWith(db, runtime, now, observe, nil)
+func pushAutomaticWakeNeededWith(queryer Queryer) (bool, error) {
+	var needed bool
+	err := queryer.QueryRow("SELECT EXISTS(SELECT 1 FROM push_devices) AND EXISTS(SELECT 1 FROM operator_away WHERE singleton=1 AND away=1)").Scan(&needed)
+	return needed, err
 }
 
-func pushReconcileActiveWith(db *Connection, runtime *wiretypes.RuntimeProjection, now int64, observe bool, active *bool) ([]PushDelivery, *int64, error) {
+func pushReconcileWith(db *Connection, runtime *wiretypes.RuntimeProjection, now int64, observe bool) ([]PushDelivery, *int64, error) {
+	return pushReconcileStateWith(db, runtime, now, observe, nil, nil)
+}
+
+func pushReconcileStateWith(db *Connection, runtime *wiretypes.RuntimeProjection, now int64, observe bool, active *bool, snapshotLagged *bool) ([]PushDelivery, *int64, error) {
 	entries, present := CardEntries(runtime)
 	automatic := runtime.Metadata.OperatorPresence.Away && present
 	tx, err := db.Begin()
@@ -326,9 +334,22 @@ func pushReconcileActiveWith(db *Connection, runtime *wiretypes.RuntimeProjectio
 	if present && entries == nil {
 		entries = map[string]PushEntry{}
 	}
-	due, err := pushClaimIn(tx, runtime, entries, automatic, now)
+	due, lagged, err := pushClaimIn(tx, runtime, entries, automatic, now)
 	if err != nil {
 		return nil, nil, err
+	}
+	if snapshotLagged != nil {
+		if !lagged && runtime.Metadata.OperatorPresence.Away && !present {
+			if err := tx.QueryRow(`SELECT EXISTS(
+				SELECT 1 FROM push_entries e CROSS JOIN push_devices d
+				LEFT JOIN push_entry_deliveries q ON q.endpoint=d.endpoint AND q.identity=e.identity
+				WHERE e.visible=1 AND e.session IS NOT NULL
+				  AND ((e.baseline=0 AND q.endpoint IS NULL) OR (q.accepted=0 AND q.retry_at<9223372036854775807))
+			)`).Scan(&lagged); err != nil {
+				return nil, nil, err
+			}
+		}
+		*snapshotLagged = lagged
 	}
 	// Ready entries absent from this snapshot await the observer's wake,
 	// rather than spinning on an already-expired delivery deadline.
@@ -488,12 +509,12 @@ const readyPush = `WITH ranked AS (
 
 // pushClaimIn admits the due sends. A nil entries is a snapshot without a
 // card map.
-func pushClaimIn(tx *sql.Tx, runtime *wiretypes.RuntimeProjection, entries map[string]PushEntry, automatic bool, now int64) ([]PushDelivery, error) {
+func pushClaimIn(tx *sql.Tx, runtime *wiretypes.RuntimeProjection, entries map[string]PushEntry, automatic bool, now int64) ([]PushDelivery, bool, error) {
 	if automatic {
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO push_entry_deliveries(endpoint,identity)
              SELECT d.endpoint,e.identity FROM push_entries e CROSS JOIN push_devices d
              WHERE e.visible=1 AND e.session IS NOT NULL AND e.baseline=0`); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	type dueRow struct {
@@ -519,27 +540,31 @@ func pushClaimIn(tx *sql.Tx, runtime *wiretypes.RuntimeProjection, entries map[s
 		return rows.Err()
 	}()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	admitted := []PushDelivery{}
+	snapshotLagged := false
 	notices := map[string]string{}
 	for _, row := range due {
 		var subscription Subscription
 		if err := json.Unmarshal([]byte(row.subscription), &subscription); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		var payload string
 		if row.session != nil {
 			entry, ok := entries[row.identity]
 			if entries == nil || !ok {
 				// The delivery snapshot can advance before the notification
-				// owner hides its ledger row. Its reconciliation wakes us.
+				// owner hides its ledger row. Its reconciliation wakes us, and
+				// snapshotLagged covers an ABA flip coalesced before then.
+				snapshotLagged = true
 				continue
 			}
 			if entry.Paused {
 				// Availability can change before the observer hides the
 				// ledger row. The consumer must not admit that stale
 				// decision.
+				snapshotLagged = true
 				continue
 			}
 			if cached, ok := notices[row.identity]; ok {
@@ -547,11 +572,11 @@ func pushClaimIn(tx *sql.Tx, runtime *wiretypes.RuntimeProjection, entries map[s
 			} else {
 				message, err := pushEntryText(tx, runtime, &entry)
 				if err != nil {
-					return nil, err
+					return nil, false, err
 				}
 				encoded, err := databaseMarshalJSON(entry.Notice(runtime, row.identity, message))
 				if err != nil {
-					return nil, err
+					return nil, false, err
 				}
 				payload = string(encoded)
 				notices[row.identity] = payload
@@ -567,13 +592,13 @@ func pushClaimIn(tx *sql.Tx, runtime *wiretypes.RuntimeProjection, entries map[s
 				ObservedRevision: 0,
 			})
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			payload = string(encoded)
 		}
 		if _, err := tx.Exec("UPDATE push_entry_deliveries SET accepted=3,flight_session=?3 WHERE endpoint=?1 AND identity=?2",
 			subscription.Endpoint, row.identity, row.session); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		admitted = append(admitted, PushDelivery{
 			Subscription: subscription,
@@ -583,7 +608,7 @@ func pushClaimIn(tx *sql.Tx, runtime *wiretypes.RuntimeProjection, entries map[s
 			Failures:     row.failures,
 		})
 	}
-	return admitted, nil
+	return admitted, snapshotLagged, nil
 }
 
 // pushTranscriptItems is the items of a transcript tail in tail order.

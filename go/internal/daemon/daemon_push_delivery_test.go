@@ -3,70 +3,16 @@ package daemon
 import (
 	"context"
 	"os"
-	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
-func TestPushEligibilityInputs(t *testing.T) {
-	same := func(a, b wiretypes.RuntimeProjection) bool {
-		return reflect.DeepEqual(pushEligibilityOf(&a), pushEligibilityOf(&b))
-	}
-	var before wiretypes.RuntimeProjection
-	after := before
-	after.Revision++
-	if !same(before, after) {
-		t.Fatal("revision alone changed eligibility")
-	}
-	after.Metadata.OperatorPresence.Away = true
-	if same(before, after) {
-		t.Fatal("presence change missed")
-	}
-	after = before
-	cards := core.NewSnapshotMap[string, wiretypes.NotificationCard]()
-	after.Metadata.NotificationCards = &cards
-	if same(before, after) {
-		t.Fatal("nil card map change missed")
-	}
-	before = after
-	after.Metadata.SessionAttention.Insert("unrelated", core.SessionAttentionUnknown)
-	if !same(before, after) {
-		t.Fatal("unrelated session attention invalidated eligibility")
-	}
-	title := "renamed"
-	after.Records.Insert("unrelated", core.SessionRecord{SessionTitleOverride: &title})
-	if !same(before, after) {
-		t.Fatal("unrelated record change invalidated eligibility")
-	}
-	withDecision := before
-	withDecision.DecisionCards.Insert("decision", core.DecisionCard{DecisionID: "decision", SessionID: "session", Headline: "choose"})
-	if same(before, withDecision) {
-		t.Fatal("decision card change missed")
-	}
-	renamed := withDecision
-	renamed.Records.Insert("session", core.SessionRecord{SessionTitleOverride: &title})
-	if !same(withDecision, renamed) {
-		t.Fatal("card session rename invalidated eligibility")
-	}
-	ignored := renamed
-	ignored.Records.Insert("session", core.SessionRecord{SessionTitleOverride: &title, NotificationsIgnored: true})
-	if same(renamed, ignored) {
-		t.Fatal("NotificationsIgnored toggle missed for card session")
-	}
-	unavailable := withDecision
-	unavailable.Metadata.SessionAttention.Insert("session", core.SessionAttentionUnreachable)
-	if same(withDecision, unavailable) {
-		t.Fatal("card session attention change missed")
-	}
-}
-
-func TestPushDeliveryRunWakesOnEligibility(t *testing.T) {
+func TestPushDeliveryRunWakesOnStoreAndLagOnly(t *testing.T) {
 	const child = "MJ_PUSH_DELIVERY_WAKE_CHILD"
 	if _, ok := os.LookupEnv(child); !ok {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).Env(child, "1").Env("MJ_INSTANCE", "push-wake-test").IsolatedStore(t.TempDir()))
@@ -77,12 +23,13 @@ func TestPushDeliveryRunWakesOnEligibility(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	calls := make(chan wiretypes.RuntimeProjection, 32)
-	var active atomic.Bool
+	var snapshotLagged atomic.Bool
 	done := make(chan error, 1)
 	go func() {
 		done <- pushDeliveryRunWith(ctx, state, func(p *wiretypes.RuntimeProjection) ([]store.PushDelivery, *int64, bool, error) {
+			lagged := snapshotLagged.Load()
 			calls <- *p
-			return nil, nil, active.Load(), nil
+			return nil, nil, lagged, nil
 		})
 	}()
 	next := func() wiretypes.RuntimeProjection {
@@ -102,19 +49,39 @@ func TestPushDeliveryRunWakesOnEligibility(t *testing.T) {
 	next()
 	state.publishRevision()
 	subscription := store.Subscription{Endpoint: "https://push.example.com/device", Keys: store.SubscriptionKeys{P256dh: "key", Auth: "auth"}}
-	active.Store(true)
 	if err := store.PushSubscribe(subscription); err != nil {
 		t.Fatal(err)
 	}
 	next()
-	// The next claim must see the new presence even after an unrelated revision.
+	// Even with an enrolled device, unrelated revisions must stay off the loop
+	// until a committed store wake (such as SetOperatorAway) arrives.
 	state.publishRevision()
 	feedWithOwner(state, func(owner *runtimeStateOwner) {
 		owner.controller().State.OperatorPresence.Away = true
 	})
-	state.publishRevision()
+	changed, err := store.SetOperatorAway(true, 0)
+	if err != nil || !changed {
+		t.Fatalf("SetOperatorAway(true) = (%v, %v), want (true, nil)", changed, err)
+	}
 	if p := next(); !p.Metadata.OperatorPresence.Away {
-		t.Fatal("unrelated revision triggered a claim")
+		t.Fatal("unrelated revision woke delivery with an enrolled device")
+	}
+	// While a due row disagreed with runtimeArg, the next revision wakes once.
+	snapshotLagged.Store(true)
+	store.Wake()
+	next()
+	snapshotLagged.Store(false)
+	state.publishRevision()
+	rev := next().Revision
+	state.publishRevision()
+	store.Wake()
+	if got := next().Revision; got <= rev {
+		t.Fatalf("expected revision to advance past %d after wake, got %d", rev, got)
+	}
+	select {
+	case p := <-calls:
+		t.Fatalf("unexpected extra claim at revision %d after lag cleared", p.Revision)
+	default:
 	}
 
 	cancel()

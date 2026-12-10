@@ -206,24 +206,6 @@ func runAlerts(ctx context.Context, state *RuntimeState, cancellation context.Co
 	}
 }
 
-type pushEligibility struct {
-	away    bool
-	present bool
-	entries map[string]store.PushEntry
-}
-
-// pushEligibilityOf delegates directly to store.CardEntries so scheduling uses
-// the same single definition as claim admission. Payload text and revision are
-// read at claim time; deadlines, receipts and store wakes retry active rows.
-func pushEligibilityOf(runtime *wiretypes.RuntimeProjection) pushEligibility {
-	entries, present := store.CardEntries(runtime)
-	return pushEligibility{
-		away:    runtime.Metadata.OperatorPresence.Away,
-		present: present,
-		entries: entries,
-	}
-}
-
 func pushDeliveryRun(ctx context.Context, state *RuntimeState) error {
 	return pushDeliveryRunWith(ctx, state, store.PushReady)
 }
@@ -260,34 +242,25 @@ func pushDeliveryRunWith(ctx context.Context, state *RuntimeState, pushReady fun
 		return err
 	}
 	type ready struct {
-		due    []store.PushDelivery
-		next   *int64
-		active bool
+		due            []store.PushDelivery
+		next           *int64
+		snapshotLagged bool
 	}
-	var batch ready
-	var previous pushEligibility
-	revisionOnly := false
 	for {
 		revisions.BorrowAndUpdate()
 		runtimeArg, err := state.runtimePublication()
 		if err != nil {
 			return err
 		}
-		current := pushEligibilityOf(&runtimeArg)
-		if !revisionOnly || !reflect.DeepEqual(previous, current) {
-			batch, err = store.Blocking(ctx, func() (ready, error) {
-				due, next, active, err := pushReady(&runtimeArg)
-				return ready{due: due, next: next, active: active}, err
-			})
-			if err != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				return err
+		batch, err := store.Blocking(ctx, func() (ready, error) {
+			due, next, snapshotLagged, err := pushReady(&runtimeArg)
+			return ready{due: due, next: next, snapshotLagged: snapshotLagged}, err
+		})
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
 			}
-			previous = current
-		} else {
-			batch.due = nil
+			return err
 		}
 
 		for _, delivery := range batch.due {
@@ -320,16 +293,18 @@ func pushDeliveryRunWith(ctx context.Context, state *RuntimeState, pushReady fun
 		if inFlight == 0 {
 			completions = nil
 		}
+		// Committed device, notification-card (via runAlerts), and operator-away
+		// writes all emit store.WakeSignal(). Watch runtime revisions only while
+		// a due ledger row disagreed with runtimeArg, so an ABA flap coalesced
+		// before runAlerts observes it cannot strand delivery.
 		var revisionChanged <-chan struct{}
-		if batch.active || batch.next != nil || inFlight > 0 {
+		if batch.snapshotLagged {
 			revisionChanged = revisions.ChangedReady()
 		}
 		var outcome error
-		revisionOnly = false
 		select {
 		case <-ctx.Done():
 		case <-revisionChanged:
-			revisionOnly = true
 			if _, err := revisions.HasChanged(); err != nil {
 				outcome = fmt.Errorf("push runtime feed closed: %w", err)
 			}
