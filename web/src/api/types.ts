@@ -961,6 +961,8 @@ export interface SnapshotMetadata {
   profiles: ViewerProfile[];
   targets: ViewerTarget[];
   target_availability_notes?: AvailabilityNote[];
+  /** This computer has local container runtimes and none of their engines is installed. */
+  no_container_engine?: boolean;
   bundles: ViewerBundle[];
   review_config: ViewerReviewConfig;
   capacity?: ViewerTargetCapacity[];

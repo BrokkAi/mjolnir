@@ -239,8 +239,15 @@ interface UiState {
   drawerOpen: boolean;
   layers: BackLayer[];
   toasts: Toast[];
+  /**
+   * The screen Add machine was chosen from, which Settings offers to go back
+   * to once the machine is there. Leaving Settings by any route clears it.
+   */
+  addMachineReturn: Route | null;
 
   navigate: (route: Route) => void;
+  /** Open Settings on the prompt for a new machine, remembering `from`. */
+  addMachine: (from: Route) => void;
   /** Go to an app URL (from a notification) by its hash. */
   navigateToUrl: (url: string) => void;
   setTheme: (theme: Theme) => void;
@@ -308,6 +315,12 @@ export const useUiStore = create<UiState>((set, get) => ({
   drawerOpen: false,
   layers: [],
   toasts: [],
+  addMachineReturn: null,
+
+  addMachine: from => {
+    get().navigate({ name: 'settings', path: ['machines'] });
+    set({ addMachineReturn: from });
+  },
 
   navigate: route => {
     const hash = routeHash(route);
@@ -318,7 +331,13 @@ export const useUiStore = create<UiState>((set, get) => ({
       // still look open and `history.back()` over the new route.
       for (const layer of get().layers) consumedLayers.add(layer.id);
     }
-    set({ route, implicitRoute: false, drawerOpen: false, ...(changesHash ? { layers: [] } : {}) });
+    set({
+      route,
+      implicitRoute: false,
+      drawerOpen: false,
+      ...(changesHash ? { layers: [] } : {}),
+      ...(route.name === 'settings' ? {} : { addMachineReturn: null }),
+    });
     if (changesHash) {
       pendingNavigationHash = hash;
       location.hash = hash;
@@ -387,7 +406,12 @@ export function syncRouteFromLocation(): void {
   const implicit = isImplicitRoute(location.hash);
   const current = useUiStore.getState();
   if (routeHash(current.route) === routeHash(route) && current.implicitRoute === implicit) return;
-  useUiStore.setState({ route, implicitRoute: implicit, drawerOpen: false });
+  useUiStore.setState({
+    route,
+    implicitRoute: implicit,
+    drawerOpen: false,
+    ...(route.name === 'settings' ? {} : { addMachineReturn: null }),
+  });
 }
 
 /**

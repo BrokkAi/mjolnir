@@ -596,6 +596,16 @@ func lifecycleOffer(
 	if !ok {
 		return AvailabilityHidden{}
 	}
+	return lifecycleOfferFor(dashboard, id, published)
+}
+
+// lifecycleOfferFor is lifecycleOffer for the session id rather than the one
+// the commands act on.
+func lifecycleOfferFor(
+	dashboard *DashboardState,
+	id string,
+	published func(wiretypes.SessionVerdict) wiretypes.SessionOffer,
+) Availability {
 	availability := offer(published(dashboard.verdict(id)))
 	if availability == (AvailabilityReady{}) {
 		if _, pending := dashboard.pendingLocalSessionOperation(id); pending {
@@ -618,9 +628,11 @@ func restartSessionAvailable(dashboard *DashboardState) Availability {
 }
 
 func moveSessionAvailable(dashboard *DashboardState) Availability {
-	return lifecycleOffer(dashboard, func(verdict wiretypes.SessionVerdict) wiretypes.SessionOffer {
-		return verdict.MoveSession
-	})
+	return lifecycleOffer(dashboard, moveSessionOffer)
+}
+
+func moveSessionOffer(verdict wiretypes.SessionVerdict) wiretypes.SessionOffer {
+	return verdict.MoveSession
 }
 
 // liveSession is a selected session whose target is running, which is what

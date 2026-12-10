@@ -348,6 +348,9 @@ type RuntimeState struct {
 	// Wakes the quota telemetry task when role-assignment config changes, so
 	// refresh-time protection is recomputed without waiting for the poll.
 	quotaReserveRefresh *async.Notify
+	// machineGained is the owner's signal that the configuration gained a
+	// machine (runtimeStateOwner.machineGained).
+	machineGained *async.Notify
 }
 
 // One monotonic cursor shared by daemon snapshots and their wake-up feed.
