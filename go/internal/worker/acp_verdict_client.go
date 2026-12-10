@@ -171,9 +171,8 @@ func (VerdictSourceDisabled) String() string { return "Disabled" }
 // VerdictClient is a hosted classifier client. It is a value: copies share
 // its HTTP client (Rust Clone).
 type VerdictClient struct {
-	handbackTimeout time.Duration
-	endpoint        string
-	client          *http.Client
+	endpoint string
+	client   *http.Client
 	// headers are sent with every request (reqwest's default headers): the
 	// Fastino key for the default source.
 	headers http.Header
@@ -753,7 +752,7 @@ func (c VerdictClient) askHandbackLogged(ctx context.Context, session string, ge
 	// User requires fail-open after a few seconds to save the parent's time.
 	// Fresh 268-case GLiDE latency: p50 1.1s / p95 2.8s; 5s admits nearly all
 	// normal calls.
-	timeout := durationOr(c.handbackTimeout, 5*time.Second)
+	timeout := 5 * time.Second
 	deadline, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	probabilities, err := func() (core.HandbackProbabilities, error) {

@@ -77,7 +77,7 @@ func handbackReadRequest(reader *bufio.Reader) ([]byte, error) {
 
 // handbackRelay is a relay whose child assignment was delivered, with the
 // handback classifier at listener.
-func handbackRelay(t *testing.T, root string, listener net.Listener, log *core.DecisionLog, timeout ...time.Duration) *RelayCell {
+func handbackRelay(t *testing.T, root string, listener net.Listener, log *core.DecisionLog) *RelayCell {
 	t.Helper()
 	owner, err := openRelay(t, root, session, "test")
 	subagentsMust(t, err)
@@ -92,9 +92,6 @@ func handbackRelay(t *testing.T, root string, listener net.Listener, log *core.D
 	if log != nil {
 		logged := client.withLog(log)
 		client = &logged
-	}
-	if len(timeout) > 0 {
-		client.handbackTimeout = timeout[0]
 	}
 	owner.handbackVerdictClient = client
 	return NewRelayCell(owner)
@@ -245,7 +242,7 @@ func TestSlowHandbackGlideDeliversUncheckedAndConsumesCheck(t *testing.T) {
 	log, err := core.DecisionLogOpen(logs)
 	subagentsMust(t, err)
 	defer log.Close()
-	relay := handbackRelay(t, root, listener, &log, 400*time.Millisecond)
+	relay := handbackRelay(t, root, listener, &log)
 	endpoint, err := SubagentEndpointOpen(root)
 	subagentsMust(t, err)
 	endpoint.relay = relay
@@ -283,22 +280,20 @@ func TestSlowHandbackGlideDeliversUncheckedAndConsumesCheck(t *testing.T) {
 			time.Sleep(time.Millisecond)
 		}
 	}
-	started := time.Now()
 	first := handbackCall(t, endpoint.clone(), handbackReport("slow"))
 	select {
 	case <-seen:
 	case <-time.After(30 * time.Second):
 		t.Fatal("the classifier never received its request")
 	}
-	// The check must not time out early.
-	time.Sleep(60 * time.Millisecond)
-	queued := handbackQueued(endpoint, "slow")
-	checkedAt := time.Since(started)
-	if queued && checkedAt < 400*time.Millisecond {
-		t.Fatalf("the handback was queued early after %v", checkedAt)
+	started := time.Now()
+	// The check must not time out before five seconds.
+	time.Sleep(time.Second)
+	if handbackQueued(endpoint, "slow") {
+		t.Fatal("the handback was queued before the check timed out")
 	}
-	waitFor("the handback to be queued at the timeout", func() bool { return handbackQueued(endpoint, "slow") })
-	if elapsed := time.Since(started); elapsed < 400*time.Millisecond {
+	waitFor("the handback to be queued at five seconds", func() bool { return handbackQueued(endpoint, "slow") })
+	if elapsed := time.Since(started); elapsed < 3*time.Second {
 		t.Fatalf("delivered %v after the classifier request", elapsed)
 	}
 	select {
