@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -994,41 +995,61 @@ func recordSubagentHandbackTo(path string, childSessionID string, handback *core
 	return inserted, nil
 }
 
-// MirrorSubagentHandback makes the worker journal's settled report authoritative
-// in both the per-turn row and the latest-report projection.
+// MirrorSubagentHandback makes the worker journal's settled report authoritative.
 func MirrorSubagentHandback(childSessionID string, handback *core.SubagentHandback) error {
-	copy := *handback
-	_, err := submitDatabaseWrite("mirror_subagent_handback", func(connection *Connection) (struct{}, error) {
+	return MirrorSubagentHandbacks(childSessionID, []core.SubagentHandback{*handback})
+}
+
+// MirrorSubagentHandbacks mirrors a journal batch atomically and wakes the
+// report owner once after the complete batch commits.
+func MirrorSubagentHandbacks(childSessionID string, handbacks []core.SubagentHandback) error {
+	if len(handbacks) == 0 {
+		return nil
+	}
+	copies := slices.Clone(handbacks)
+	_, err := submitDatabaseWrite("mirror_subagent_handbacks", func(connection *Connection) (struct{}, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
 		if err != nil {
 			return struct{}{}, err
 		}
 		defer tx.Rollback()
-		inserted, err := insertSubagentHandbackIn(tx, childSessionID, &copy)
-		if err != nil {
+		if err := mirrorSubagentHandbacksIn(tx, childSessionID, copies); err != nil {
 			return struct{}{}, err
-		}
-		if !inserted {
-			root := core.CarriedCommand(copy.CommandID)
-			if _, err := tx.Exec(`INSERT INTO subagent_turn_handbacks(session_id,root_command_id,message,recorded_at_ms) VALUES (?1,?2,?3,?4)
-				ON CONFLICT(session_id,root_command_id) DO UPDATE SET message=excluded.message, recorded_at_ms=excluded.recorded_at_ms`, childSessionID, root, copy.Message, copy.RecordedAtMs); err != nil {
-				return struct{}{}, err
-			}
-			var latest *string
-			err := tx.QueryRow("SELECT handback_command_id FROM subagent_handbacks WHERE child_session_id=?1", childSessionID).Scan(&latest)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return struct{}{}, err
-			}
-			if latest != nil && core.CarriedCommand(*latest) == root {
-				if _, err := tx.Exec("UPDATE subagent_handbacks SET handback_command_id=?2, handback_message=?3, handback_recorded_at_ms=?4 WHERE child_session_id=?1", childSessionID, copy.CommandID, copy.Message, copy.RecordedAtMs); err != nil {
-					return struct{}{}, err
-				}
-			}
 		}
 		return struct{}{}, tx.Commit()
 	})
 	if err == nil {
 		NotifyReportTargetChanged(childSessionID)
+	}
+	return err
+}
+
+func mirrorSubagentHandbacksIn(tx *Transaction, childSessionID string, handbacks []core.SubagentHandback) error {
+	for i := range handbacks {
+		if err := mirrorSubagentHandbackIn(tx, childSessionID, &handbacks[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func mirrorSubagentHandbackIn(tx *Transaction, childSessionID string, handback *core.SubagentHandback) error {
+	inserted, err := insertSubagentHandbackIn(tx, childSessionID, handback)
+	if err != nil || inserted {
+		return err
+	}
+	root := core.CarriedCommand(handback.CommandID)
+	if _, err := tx.Exec(`INSERT INTO subagent_turn_handbacks(session_id,root_command_id,message,recorded_at_ms) VALUES (?1,?2,?3,?4)
+		ON CONFLICT(session_id,root_command_id) DO UPDATE SET message=excluded.message, recorded_at_ms=excluded.recorded_at_ms`, childSessionID, root, handback.Message, handback.RecordedAtMs); err != nil {
+		return err
+	}
+	var latest *string
+	err = tx.QueryRow("SELECT handback_command_id FROM subagent_handbacks WHERE child_session_id=?1", childSessionID).Scan(&latest)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if latest != nil && core.CarriedCommand(*latest) == root {
+		_, err = tx.Exec("UPDATE subagent_handbacks SET handback_command_id=?2, handback_message=?3, handback_recorded_at_ms=?4 WHERE child_session_id=?1", childSessionID, handback.CommandID, handback.Message, handback.RecordedAtMs)
 	}
 	return err
 }

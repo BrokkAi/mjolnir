@@ -835,9 +835,11 @@ func (a *ApiBackend) executeHandback(ctx context.Context, childID string, reques
 	// say now: an earlier execution may have submitted it and lost the
 	// acknowledgement, and the worker can already be sending it to the
 	// parent. The checks below guard only a new submission.
-	if prepared != nil && prepared.TurnTarget != nil {
+	journalChecked := prepared != nil && prepared.HandbackJournalChecked
+	if prepared != nil && prepared.TurnTarget != nil && !journalChecked {
 		handback := core.SubagentHandback{CommandID: *prepared.TurnTarget, Message: action.Message, RecordedAtMs: request.CreatedAtMs}
-		settled, delivered, err := a.handbackFromJournal(ctx, childID, mayHaveSubmitted, &handback)
+		settled, delivered, checked, err := a.handbackFromJournal(ctx, childID, mayHaveSubmitted, &handback)
+		journalChecked = checked
 		if err != nil {
 			return nil, err
 		}
@@ -919,7 +921,7 @@ func (a *ApiBackend) executeHandback(ctx context.Context, childID string, reques
 		Message:      action.Message,
 		RecordedAtMs: request.CreatedAtMs,
 	}
-	recorded, err := a.recordHandbackWithWorker(ctx, childID, request.RequestID, mayHaveSubmitted, &handback)
+	recorded, err := a.recordHandbackWithWorker(ctx, childID, request.RequestID, mayHaveSubmitted, journalChecked, &handback)
 	if err != nil {
 		return nil, err
 	}
@@ -947,16 +949,16 @@ func handbackReply(delivered bool) jsonvalue.Object {
 // the request goes on as a new submission. Once an earlier execution may
 // have submitted, an unreadable journal leaves the outcome unknown, and the
 // request stays unanswered rather than being decided by today's checks.
-func (a *ApiBackend) handbackFromJournal(ctx context.Context, childID string, mayHaveSubmitted bool, handback *core.SubagentHandback) (settled bool, delivered bool, err error) {
-	unknown := func(cause error) (bool, bool, error) {
+func (a *ApiBackend) handbackFromJournal(ctx context.Context, childID string, mayHaveSubmitted bool, handback *core.SubagentHandback) (settled bool, delivered bool, checked bool, err error) {
+	unknown := func(cause error) (bool, bool, bool, error) {
 		if mayHaveSubmitted {
-			return false, false, &handbackWorkerUnavailable{cause}
+			return false, false, false, &handbackWorkerUnavailable{cause}
 		}
-		return false, false, nil
+		return false, false, false, nil
 	}
 	handle, found, err := a.sessionHandleOf(ctx, childID)
 	if err != nil {
-		return false, false, err
+		return false, false, false, err
 	}
 	if !found {
 		return unknown(errors.New("your worker is not connected to Mjolnir"))
@@ -966,19 +968,19 @@ func (a *ApiBackend) handbackFromJournal(ctx context.Context, childID string, ma
 		return unknown(errors.New("your worker is not connected to Mjolnir"))
 	}
 	if protocol := view.Snapshot.Operational.Get().RelayProtocolVersion; protocol != nil && *protocol < core.RelayColocatedP2PProtocol {
-		return false, false, nil
+		return false, false, false, nil
 	}
 	if err := handle.SyncNow(ctx); err != nil {
 		return unknown(fmt.Errorf("Mjolnir could not read your worker's journal: %w", err))
 	}
 	kept := keptHandback(&handle, handback.CommandID)
 	if kept == nil {
-		return false, false, nil
+		return false, false, true, nil
 	}
 	if err := mirrorKeptHandback(ctx, childID, kept); err != nil {
-		return false, false, err
+		return false, false, false, err
 	}
-	return true, sameHandback(kept, handback), nil
+	return true, sameHandback(kept, handback), true, nil
 }
 
 // mirrorKeptHandback copies the report the worker journal kept into SQLite.
@@ -1020,7 +1022,7 @@ func mirrorKeptHandback(ctx context.Context, childID string, kept *core.Subagent
 // outcome in the journal instead of a stored error. Only a worker older than
 // the colocated protocol, which has no local route and so no second writer,
 // keeps SQLite as the sole record.
-func (a *ApiBackend) recordHandbackWithWorker(ctx context.Context, childID string, requestID string, mayHaveSubmitted bool, handback *core.SubagentHandback) (bool, error) {
+func (a *ApiBackend) recordHandbackWithWorker(ctx context.Context, childID string, requestID string, mayHaveSubmitted bool, journalChecked bool, handback *core.SubagentHandback) (bool, error) {
 	unreachable := func(cause error) error {
 		if mayHaveSubmitted {
 			return &handbackWorkerUnavailable{cause}
@@ -1044,8 +1046,10 @@ func (a *ApiBackend) recordHandbackWithWorker(ctx context.Context, childID strin
 			return store.RecordSubagentHandback(childID, handback)
 		})
 	}
-	if err := handle.SyncNow(ctx); err != nil {
-		return false, unreachable(fmt.Errorf("Mjolnir could not read your worker's journal: %w", err))
+	if !journalChecked {
+		if err := handle.SyncNow(ctx); err != nil {
+			return false, unreachable(fmt.Errorf("Mjolnir could not read your worker's journal: %w", err))
+		}
 	}
 	kept := keptHandback(&handle, handback.CommandID)
 	if kept == nil {

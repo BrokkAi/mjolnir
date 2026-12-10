@@ -98,6 +98,64 @@ func TestHarnessHandbackUsesWorkerTurnIdentity(t *testing.T) {
 	}
 }
 
+func TestHandbackUsesOnePreSubmitSync(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "child-1")
+	view := continuationTestView("child-1", false)
+	protocol := core.RelayProtocolVersion
+	view.Snapshot.Operational.Mut().RelayProtocolVersion = &protocol
+	script := &parkingScript{submitted: async.NewUnbounded[parkingSubmission]()}
+	session := &parkingScriptedSession{parkingViewSession: parkingViewSession{id: "child-1", view: view}, script: script, ordinal: 1}
+	exports := newParkingTestExports(core.SessionStateRunning, nil, false)
+	backend := NewApiBackend(client.NewSessionControl(parkingScriptedControl{session: session}), func(string) (core.SessionState, bool) { return core.SessionStateRunning, true }, exports)
+	turn := "turn-one-sync"
+	request := core.SubagentToolRequest{OriginatingCommandID: &turn, RequestID: "one-sync", CreatedAtMs: 1, Action: core.SubagentToolActionHandback{Message: "done"}}
+	result, err := backend.executeSubagentToolDurableWithPeer(t.Context(), "child-1", request, core.PeerEvidenceFromMailbox(false), nil)
+	if err != nil || result.result.IsError {
+		t.Fatalf("handback: %#v, %v", result, err)
+	}
+	if got := script.preSubmitSyncs.Load(); got != 1 {
+		t.Fatalf("pre-submit syncs = %d, want 1", got)
+	}
+	if got := script.syncCalls.Load(); got != 2 {
+		t.Fatalf("total syncs = %d, want 2 including read-back", got)
+	}
+}
+
+func TestHandbackReconcilesLocalWinnerAfterSubmit(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	storeParentAndChild(t, "child-1")
+	view := continuationTestView("child-1", false)
+	protocol := core.RelayProtocolVersion
+	view.Snapshot.Operational.Mut().RelayProtocolVersion = &protocol
+	script := &parkingScript{submitted: async.NewUnbounded[parkingSubmission]()}
+	session := &parkingScriptedSession{parkingViewSession: parkingViewSession{id: "child-1", view: view}, script: script, ordinal: 1}
+	winner := core.SubagentHandback{CommandID: "racing-turn", Message: "local winner", RecordedAtMs: 1}
+	script.onHandbackSubmit = func() {
+		op := session.view.Snapshot.Operational.Mut()
+		op.RecordedHandbacks = append(op.RecordedHandbacks, winner)
+	}
+	exports := newParkingTestExports(core.SessionStateRunning, nil, false)
+	backend := NewApiBackend(client.NewSessionControl(parkingScriptedControl{session: session}), func(string) (core.SessionState, bool) { return core.SessionStateRunning, true }, exports)
+	turn := winner.CommandID
+	request := core.SubagentToolRequest{OriginatingCommandID: &turn, RequestID: "racing-request", CreatedAtMs: 2, Action: core.SubagentToolActionHandback{Message: "daemon report"}}
+	result, err := backend.executeSubagentToolDurableWithPeer(t.Context(), "child-1", request, core.PeerEvidenceFromMailbox(false), nil)
+	if err != nil || result.result.IsError || !strings.Contains(result.result.Message, `"delivered": false`) {
+		t.Fatalf("handback: %#v, %v", result, err)
+	}
+	stored, err := store.LoadSubagentTurnHandback("child-1", turn)
+	if err != nil || stored == nil || *stored != winner {
+		t.Fatalf("worker winner: %#v, %v", stored, err)
+	}
+	if got := script.preSubmitSyncs.Load(); got != 1 {
+		t.Fatalf("pre-submit syncs = %d, want 1", got)
+	}
+}
+
 func TestWorkerHandbackJournalIsAuthoritative(t *testing.T) {
 	if !isolatedTestStore(t, apiTestsModule) {
 		return
@@ -112,13 +170,13 @@ func TestWorkerHandbackJournalIsAuthoritative(t *testing.T) {
 	backend := NewApiBackend(client.NewSessionControl(parkingScriptedControl{session: session}), func(string) (core.SessionState, bool) { return core.SessionStateRunning, true }, exports)
 	a := core.SubagentHandback{CommandID: "turn-1", Message: "A", RecordedAtMs: 123}
 	for i := 0; i < 2; i++ {
-		delivered, err := backend.recordHandbackWithWorker(t.Context(), "child-1", "request-a", false, &a)
+		delivered, err := backend.recordHandbackWithWorker(t.Context(), "child-1", "request-a", false, false, &a)
 		if err != nil || !delivered {
 			t.Fatalf("retry %d: %v, %v", i, delivered, err)
 		}
 	}
 	b := core.SubagentHandback{CommandID: "turn-1", Message: "B", RecordedAtMs: 124}
-	if delivered, err := backend.recordHandbackWithWorker(t.Context(), "child-1", "request-b", false, &b); err != nil || delivered {
+	if delivered, err := backend.recordHandbackWithWorker(t.Context(), "child-1", "request-b", false, false, &b); err != nil || delivered {
 		t.Fatalf("duplicate: %v, %v", delivered, err)
 	}
 	op := view.Snapshot.Operational.Mut()
@@ -133,7 +191,7 @@ func TestWorkerHandbackJournalIsAuthoritative(t *testing.T) {
 	local := core.SubagentHandback{CommandID: "turn-2", Message: "local", RecordedAtMs: 125}
 	op.RecordedHandbacks = append(op.RecordedHandbacks, local)
 	other := core.SubagentHandback{CommandID: "turn-2", Message: "daemon", RecordedAtMs: 126}
-	if delivered, err := backend.recordHandbackWithWorker(t.Context(), "child-1", "request-other", false, &other); err != nil || delivered {
+	if delivered, err := backend.recordHandbackWithWorker(t.Context(), "child-1", "request-other", false, false, &other); err != nil || delivered {
 		t.Fatalf("local winner: %v, %v", delivered, err)
 	}
 	report, err = store.LoadSubagentReport("child-1")
@@ -141,7 +199,7 @@ func TestWorkerHandbackJournalIsAuthoritative(t *testing.T) {
 		t.Fatalf("store local: %#v, %v", report, err)
 	}
 	next := core.SubagentHandback{CommandID: "turn-3", Message: "next", RecordedAtMs: 127}
-	if delivered, err := backend.recordHandbackWithWorker(t.Context(), "child-1", "request-next", false, &next); err != nil || !delivered {
+	if delivered, err := backend.recordHandbackWithWorker(t.Context(), "child-1", "request-next", false, false, &next); err != nil || !delivered {
 		t.Fatalf("next turn: %v, %v", delivered, err)
 	}
 	// An older daemon accepted a report into SQLite alone, and the child is
@@ -151,7 +209,7 @@ func TestWorkerHandbackJournalIsAuthoritative(t *testing.T) {
 		t.Fatalf("seed store: %v, %v", recorded, err)
 	}
 	later := core.SubagentHandback{CommandID: "turn-4", Message: "after upgrade", RecordedAtMs: 129}
-	if delivered, err := backend.recordHandbackWithWorker(t.Context(), "child-1", "request-later", false, &later); err != nil || delivered {
+	if delivered, err := backend.recordHandbackWithWorker(t.Context(), "child-1", "request-later", false, false, &later); err != nil || delivered {
 		t.Fatalf("upgraded turn: %v, %v", delivered, err)
 	}
 	journal := session.view.Snapshot.Operational.Get().RecordedHandbacks
@@ -191,7 +249,7 @@ func TestWorkerHandbackJournalIsAuthoritative(t *testing.T) {
 	winnerAfterUpgrade := core.SubagentHandback{CommandID: "turn-conflict", Message: "worker winner", RecordedAtMs: 211}
 	operationalAfterUpgrade := session.view.Snapshot.Operational.Mut()
 	operationalAfterUpgrade.RecordedHandbacks = append(operationalAfterUpgrade.RecordedHandbacks, winnerAfterUpgrade)
-	settled, delivered, err := backend.handbackFromJournal(t.Context(), "child-1", true, &old)
+	settled, delivered, _, err := backend.handbackFromJournal(t.Context(), "child-1", true, &old)
 	if err != nil || !settled || delivered {
 		t.Fatalf("conflict: settled=%v delivered=%v err=%v", settled, delivered, err)
 	}

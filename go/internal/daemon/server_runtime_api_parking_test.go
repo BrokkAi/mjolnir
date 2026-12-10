@@ -150,13 +150,16 @@ type parkingSubmission struct {
 	command   core.RelayCommand
 }
 type parkingScript struct {
-	mu             sync.Mutex
-	failures       []bool
-	onFailure      func()
-	reservedSyncs  atomic.Int64
-	connectedAfter time.Time
-	refusal        error
-	submitted      *async.Unbounded[parkingSubmission]
+	mu               sync.Mutex
+	failures         []bool
+	onFailure        func()
+	onHandbackSubmit func()
+	reservedSyncs    atomic.Int64
+	syncCalls        atomic.Int64
+	preSubmitSyncs   atomic.Int64
+	connectedAfter   time.Time
+	refusal          error
+	submitted        *async.Unbounded[parkingSubmission]
 }
 type parkingScriptedSession struct {
 	parkingViewSession
@@ -204,6 +207,10 @@ func (s *parkingScriptedSession) EnqueueSubmit(_ context.Context, id string, com
 		}), nil
 	}
 	if handback, ok := command.(core.RelayCommandRecordLocalHandback); ok {
+		s.script.preSubmitSyncs.Store(s.script.syncCalls.Load())
+		if s.script.onHandbackSubmit != nil {
+			s.script.onHandbackSubmit()
+		}
 		s.script.mu.Lock()
 		op := s.view.Snapshot.Operational.Mut()
 		journal := core.RelaySnapshot{RecordedHandbacks: core.DeepClone(op.RecordedHandbacks)}
@@ -218,6 +225,7 @@ func (s *parkingScriptedSession) EnqueueSubmit(_ context.Context, id string, com
 	return client.NewPendingRelaySubmit(func(context.Context) (uint64, error) { return s.ordinal, nil }), nil
 }
 func (s *parkingScriptedSession) EnqueueSync(context.Context) (client.PendingRelaySync, error) {
+	s.script.syncCalls.Add(1)
 	refused := false
 	for {
 		n := s.script.reservedSyncs.Load()

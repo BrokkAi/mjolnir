@@ -105,6 +105,8 @@ type PreparedDelegation struct {
 	// already started, so its effect may have happened. DelegationDelivering
 	// reports it; it is never stored.
 	ExecutionResumed bool `json:"-"`
+	// HandbackJournalChecked is local to this execution and never stored.
+	HandbackJournalChecked bool `json:"-"`
 }
 
 // UnmarshalJSON requires request, as serde does.

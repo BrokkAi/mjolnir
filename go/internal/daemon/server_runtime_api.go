@@ -1215,7 +1215,7 @@ func (a *ApiBackend) executeSubagentToolDurableWithPeer(ctx context.Context, par
 			started := time.Now()
 			handback := core.SubagentHandback{CommandID: *prepared.TurnTarget, Message: action.Message, RecordedAtMs: prepared.Request.CreatedAtMs}
 			var delivered bool
-			settled, delivered, err = a.handbackFromJournal(ctx, parent, false, &handback)
+			settled, delivered, prepared.HandbackJournalChecked, err = a.handbackFromJournal(ctx, parent, false, &handback)
 			if err != nil {
 				return delegationResult{}, err
 			}
