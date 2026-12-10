@@ -5114,14 +5114,13 @@ type RelayErrorDetailDesynchronized struct {
 	Latest            uint64 `json:"latest"`
 	LatestDigest      string `json:"latest_digest"`
 	// UnreadableHistory marks a refusal whose cause is journal damage the
-	// worker itself detected. For one self-invalid event,
+	// worker itself detected in one self-invalid event:
 	// EarliestAvailable/EarliestDigest name that event by its ordinal and
 	// stored row digest, so the daemon can tombstone exactly it and resume
-	// after it; other damage names the recovery cursor past the unreadable
-	// run. Only the unreadable-outbox producer sets it; ordinary
-	// desynchronization (cursor behind retention or unknown) leaves it
-	// false. Absent decodes as false, so older workers keep the ordinary
-	// meaning.
+	// after it. Other damage, whose refusal names a recovery cursor past
+	// the unreadable run, leaves it false, as does ordinary
+	// desynchronization (cursor behind retention or unknown). Absent
+	// decodes as false, so older workers keep the ordinary meaning.
 	UnreadableHistory bool `json:"unreadable_history,omitempty"`
 }
 

@@ -79,9 +79,9 @@ func (a *rawRelayAttach) finish() (core.RelayResponseEnvelope, error) {
 // cursor named is that event itself, by its ordinal and stored row digest:
 // the daemon tombstones exactly that event and resumes after it (its
 // successors link to the stored digest, and validateCursor accepts it).
-// Other damage keeps the recovery cursor past the unreadable run; the
-// frontier-digest-mismatch case lands there too, naming the snapshot
-// frontier, which attaching after accepts.
+// Other damage keeps the recovery cursor past the unreadable run, without
+// the unreadable_history flag; the frontier-digest-mismatch case lands
+// there too, naming the snapshot frontier, which attaching after accepts.
 func (r *DurableRelay) desynchronizedAfterUnreadableOutbox(afterOrdinal uint64, afterDigest string, corrupt *unreadableRelayOutbox) (core.RelayProtocolError, error) {
 	earliestAvailable, earliestDigest := corrupt.unreadableOrdinal, corrupt.unreadableDigest
 	if !corrupt.skipsSelfInvalidEvent() {
@@ -102,10 +102,10 @@ func (r *DurableRelay) desynchronizedAfterUnreadableOutbox(afterOrdinal uint64, 
 			EarliestDigest:    earliestDigest,
 			Latest:            r.snapshot.LatestOrdinal,
 			LatestDigest:      r.snapshot.LatestDigest,
-			// The worker detected the damage itself; the daemon
-			// tombstones the named event instead of repairing
-			// from below it.
-			UnreadableHistory: true,
+			// Only a named self-invalid event may be tombstoned; a
+			// recovery cursor is ordinary desynchronization, which the
+			// daemon answers with reload or repair.
+			UnreadableHistory: corrupt.skipsSelfInvalidEvent(),
 		},
 	), nil
 }
