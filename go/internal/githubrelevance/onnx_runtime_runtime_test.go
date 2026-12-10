@@ -24,6 +24,12 @@ func TestDiscoverGpuNamesAndOrdinals(t *testing.T) {
 			t.Fatalf("%q named %q", none, name)
 		}
 	}
+}
+
+func TestDiscoverGPUDevicesLive(t *testing.T) {
+	if os.Getenv("MJ_TEST_CUDA") != "1" {
+		t.Skip("set MJ_TEST_CUDA=1 to probe host CUDA devices")
+	}
 	for ordinal, device := range discoverGPUDevices() {
 		if int(device.Index) != ordinal {
 			t.Fatalf("device %d has index %d", ordinal, device.Index)

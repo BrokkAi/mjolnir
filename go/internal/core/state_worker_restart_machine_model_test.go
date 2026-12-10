@@ -466,6 +466,7 @@ func (m restartModel) Properties() []ModelProperty[restartState] {
 }
 
 func TestWorkerRestartMachineModel(t *testing.T) {
+	t.Parallel()
 	model := restartModel{mutant: restartMutantNone}
 	modelAssertAcyclic(t, model)
 	checker := modelCheck(model, 0)
@@ -474,6 +475,7 @@ func TestWorkerRestartMachineModel(t *testing.T) {
 }
 
 func TestWorkerRestartMachineMutants(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		mutant   restartMutant
 		property string

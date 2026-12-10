@@ -812,12 +812,14 @@ func dmModel(t *testing.T, mutant dmMutant) *dmRelayModel {
 }
 
 func TestAcceptedRelayCommandsAreSafeAndSettle(t *testing.T) {
+	t.Parallel()
 	model := dmModel(t, dmMutantNone)
 	assertAcyclic[dmState, dmAction](t, model)
 	ModelCheckBFS[dmState, dmAction](model).AssertProperties(t)
 }
 
 func TestQueuedCommandsRespectMoveHold(t *testing.T) {
+	t.Parallel()
 	model := dmModel(t, dmMutantNone)
 	model.crashes = 0
 	model.drops = 0
@@ -829,6 +831,7 @@ func TestQueuedCommandsRespectMoveHold(t *testing.T) {
 // Rust: #[ignore = "deeper fault configuration; run with --ignored"]. It runs
 // when MJ_RUN_IGNORED_TESTS=1 asks for it, as `cargo test -- --ignored` does.
 func TestAcceptedRelayCommandsSettleWithCommitFailures(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("MJ_RUN_IGNORED_TESTS") != "1" {
 		t.Skip("deeper fault configuration; run with MJ_RUN_IGNORED_TESTS=1, as Rust's --ignored")
 	}
@@ -840,6 +843,7 @@ func TestAcceptedRelayCommandsSettleWithCommitFailures(t *testing.T) {
 }
 
 func TestHistoricalAndPreservedQueueMutantsAreCaught(t *testing.T) {
+	t.Parallel()
 	for _, mutant := range []struct {
 		mutant   dmMutant
 		name     string
@@ -862,6 +866,7 @@ func TestHistoricalAndPreservedQueueMutantsAreCaught(t *testing.T) {
 }
 
 func TestLivelockMutantIsCaught(t *testing.T) {
+	t.Parallel()
 	model := dmModel(t, dmMutantLivelock)
 	model.crashes = 0
 	model.drops = 0

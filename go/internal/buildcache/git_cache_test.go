@@ -377,10 +377,13 @@ func TestCutoffGcExpiresOldEntriesAndSharesTheMirrorBudget(t *testing.T) {
 	writeFile(filepath.Join(cutoff, "last-used"), nil)
 	run(touch)
 	// Keep the cutoff fresh enough for the age pass, but older than the mirror.
-	touch = core.NewCommandSpec("touch", []string{"-r", filepath.Join(mirror, "last-used"), filepath.Join(cutoff, "last-used")})
-	run(touch)
-	time.Sleep(time.Second)
-	run(core.NewCommandSpec("touch", []string{filepath.Join(mirror, "last-used")}))
+	now := time.Now()
+	if err := os.Chtimes(filepath.Join(cutoff, "last-used"), now.Add(-10*time.Second), now.Add(-10*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(mirror, "last-used"), now.Add(-5*time.Second), now.Add(-5*time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	limit := directoryKib(t, filepath.Join(root, "mirrors")) + directoryKib(t, filepath.Join(root, "cutoffs")) - 1
 	if err := collectGarbageWithLimit(CacheHost{}, root, "podman", &[]string{}, limit, core.ProcessExecutor{}); err != nil {
 		t.Fatal(err)
@@ -409,13 +412,18 @@ func TestCacheGcEvictsTheOldestMirrorToMeetItsSoftCap(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(old, "last-used"), nil, 0o666); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(time.Second)
 	mkdirAll(t, recent)
 	if err := os.WriteFile(filepath.Join(recent, "objects"), []byte(strings.Repeat("n", 16*1024)), 0o666); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(recent, "last-used"), nil, 0o666); err != nil {
 		t.Fatal(err)
+	}
+	now := time.Now()
+	for path, stamp := range map[string]time.Time{filepath.Join(old, "last-used"): now.Add(-10 * time.Second), filepath.Join(recent, "last-used"): now.Add(-5 * time.Second)} {
+		if err := os.Chtimes(path, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// `du` counts allocated blocks, which FUSE or compressed development
 	// mounts can report far below the written bytes, so a fixed offset from

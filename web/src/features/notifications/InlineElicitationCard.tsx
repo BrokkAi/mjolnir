@@ -38,10 +38,6 @@ export interface InlineElicitationCardProps {
   workspaceName?: string;
   now?: number;
   active?: boolean;
-  /** Standalone Decisions card, or a section nested in an Activity card. */
-  variant?: 'standalone' | 'embedded';
-  /** Activity cards already carry their Open button; Decisions show their own. */
-  showOpenButton?: boolean;
 }
 
 export function InlineElicitationCard({
@@ -49,8 +45,6 @@ export function InlineElicitationCard({
   workspaceName,
   now,
   active = false,
-  variant = 'standalone',
-  showOpenButton = true,
 }: InlineElicitationCardProps) {
   const navigate = useUiStore(state => state.navigate);
   // The published row may be an ancestor; the holder owns the request.
@@ -158,7 +152,6 @@ export function InlineElicitationCard({
     }
   };
 
-  const standalone = variant === 'standalone';
   const button =
     'min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50';
 
@@ -214,53 +207,37 @@ export function InlineElicitationCard({
 
   const content = (
     <>
-      {standalone ? (
-        <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
-          <span className="rounded-full border border-accent/50 px-2 py-1 font-semibold text-accent">
-            {t('Elicitation')}
-          </span>
-          {workspaceName && <span>{workspaceName}</span>}
-          <span>{row.title || row.id}</span>
-          {now !== undefined && <span>{relativeTime(elicitationTimestamp(row), now)}</span>}
-          <span>
-            {resume
-              ? t('Suspended — resume to answer')
-              : targetRow.attention === 'working'
-                ? t('● working')
-                : t('Idle')}
-          </span>
-        </div>
-      ) : (
-        <p className="text-[13px] font-medium text-fg">{t('Question waiting')}</p>
-      )}
-      <div className={standalone ? 'mt-3 min-w-0' : 'mt-2 min-w-0'}>{body}</div>
-      {((standalone && showOpenButton) || (!standalone && !canAnswer && resume && targetSessionId !== row.id)) && (
-        <div className="mt-3 flex gap-2">
-          <button type="button" className={button} onClick={open}>
-            {resume ? t('Resume') : t('Open Session ↗')}
-          </button>
-        </div>
-      )}
+      <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+        <span className="rounded-full border border-accent/50 px-2 py-1 font-semibold text-accent">
+          {t('Elicitation')}
+        </span>
+        {workspaceName && <span>{workspaceName}</span>}
+        <span>{row.title || row.id}</span>
+        {now !== undefined && <span>{relativeTime(elicitationTimestamp(row), now)}</span>}
+        <span>
+          {resume
+            ? t('Suspended — resume to answer')
+            : targetRow.attention === 'working'
+              ? t('● working')
+              : t('Idle')}
+        </span>
+      </div>
+      <div className="mt-3 min-w-0">{body}</div>
+      <div className="mt-3 flex gap-2">
+        <button type="button" className={button} onClick={open}>
+          {resume ? t('Resume') : t('Open Session ↗')}
+        </button>
+      </div>
     </>
   );
 
-  if (standalone) {
-    return (
-      <article
-        tabIndex={0}
-        data-testid={`elicitation-card-${row.id}`}
-        className={`min-w-0 rounded-2xl border bg-surface p-4 ${active ? 'border-accent/60 ring-1 ring-accent/40' : 'border-line'}`}
-      >
-        {content}
-      </article>
-    );
-  }
   return (
-    <section
+    <article
+      tabIndex={0}
       data-testid={`elicitation-card-${row.id}`}
-      className="min-w-0 rounded-lg border border-line bg-raised p-2.5"
+      className={`min-w-0 rounded-2xl border bg-surface p-4 ${active ? 'border-accent/60 ring-1 ring-accent/40' : 'border-line'}`}
     >
       {content}
-    </section>
+    </article>
   );
 }
