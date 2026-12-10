@@ -502,24 +502,6 @@ func (r *RuntimeState) containerHostLimits(targetID string) *core.HostContainerS
 	return &total
 }
 
-// containerHostLimitsSampled is containerHostLimits with admission's
-// fallback: when nothing is published yet it samples the host on demand
-// (the same sample containerCapacityInput takes), so a default resolved
-// before admission still clamps to real totals. Nil when neither source
-// can read the host. Used where sizing must be decided before admission
-// (wiki restore) rather than inside it.
-func (r *RuntimeState) containerHostLimitsSampled(ctx context.Context, targetID string) *core.HostContainerSize {
-	if limits := r.containerHostLimits(targetID); limits != nil {
-		return limits
-	}
-	input, ready, err := r.containerCapacityInput(ctx, targetID)
-	if err != nil || !ready {
-		return nil
-	}
-	total := input.total
-	return &total
-}
-
 // The physical CPU and RAM totals for the host containing `target_id`.
 // A first launch may arrive before the periodic poll has produced a
 // reading, so this samples the existing deployment target on demand.

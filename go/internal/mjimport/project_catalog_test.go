@@ -550,3 +550,98 @@ func TestDiscoveryFindsAManagedCheckoutsSourceAfterItsSessionIsDeleted(t *testin
 		t.Fatalf("repository root %q, want %q", view.Locations[0].RepositoryRoot, canonical)
 	}
 }
+
+// Alias consolidation installs the canonical catalog snapshot (which
+// carries repositories only) in config and deletes the alias entry; the
+// alias's configured container sizing must survive the rewrite under the
+// canonical id instead of being silently dropped from config.toml.
+func TestAliasConsolidationPreservesTheAliasBundleSizing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("#1291: local bare fixture; a Windows controller runs no local bare sessions")
+	}
+	const child = "MJ_ALIAS_SIZING_TEST_CHILD"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName("project_catalog::tests", "TestAliasConsolidationPreservesTheAliasBundleSizing")).
+			Env(child, "1").
+			IsolatedStore(t.TempDir()).
+			Run()
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() { _ = writer.Shutdown() }()
+
+	github := "https://github.com/example/p1.git"
+	repoBundle := core.ProjectBundle{
+		PrimaryRepo: "app",
+		Repositories: []core.ProjectRepository{{
+			ID:          "app",
+			Github:      &github,
+			Destination: "app",
+		}},
+	}
+	snapshot := core.ProjectBundleSnapshot{
+		Bundle:         repoBundle,
+		Identities:     map[string]core.RepositoryIdentity{"app": core.RepositoryIdentityFromRemote(github)},
+		NetworkSources: map[string]core.NetworkGitSource{},
+	}
+	canonical, err := store.StoreCatalogProject("canon-b", &snapshot, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if canonical != "canon-b" {
+		t.Fatalf("canonical = %q, want canon-b", canonical)
+	}
+	if canonical, err = store.StoreCatalogProject("alias-b", &snapshot, true); err != nil {
+		t.Fatal(err)
+	}
+	if canonical != "canon-b" {
+		t.Fatalf("alias store canonical = %q, want canon-b", canonical)
+	}
+
+	bundleCPUs, bundleMemory := "20", "64g"
+	config := core.DefaultConfig()
+	sized := repoBundle
+	sized.CPUs, sized.Memory = &bundleCPUs, &bundleMemory
+	config.Bundles = map[string]core.ProjectBundle{"alias-b": sized}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	aliases, err := store.PendingProjectAliases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var alias *store.ProjectAlias
+	for i := range aliases {
+		if aliases[i].BundleID == "alias-b" {
+			alias = &aliases[i]
+		}
+	}
+	if alias == nil {
+		t.Fatal("no pending alias-b alias was recorded")
+	}
+	if alias.CanonicalID != "canon-b" {
+		t.Fatalf("alias canonical = %q, want canon-b", alias.CanonicalID)
+	}
+	if err := consolidateAlias(alias); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded, err := core.ConfigLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, present := reloaded.Bundles["alias-b"]; present {
+		t.Fatal("the alias entry survives consolidation")
+	}
+	entry, present := reloaded.Bundles["canon-b"]
+	if !present {
+		t.Fatal("the canonical bundle was not installed")
+	}
+	if entry.CPUs == nil || *entry.CPUs != "20" || entry.Memory == nil || *entry.Memory != "64g" {
+		t.Fatalf("canonical bundle sizing = %v/%v, want the alias entry's 20/64g preserved", entry.CPUs, entry.Memory)
+	}
+	if len(entry.Repositories) != 1 || entry.Repositories[0].ID != "app" {
+		t.Fatalf("canonical bundle repositories = %+v, want the catalog snapshot's", entry.Repositories)
+	}
+}

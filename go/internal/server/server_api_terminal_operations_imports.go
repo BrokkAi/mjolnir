@@ -210,10 +210,7 @@ func (p *preparedImport) register() error {
 			_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
 				existing, found := config.Bundles[bundle.BundleID]
 				if !found {
-					if config.Bundles == nil {
-						config.Bundles = map[string]core.ProjectBundle{}
-					}
-					config.Bundles[bundle.BundleID] = bundle.Bundle
+					config.ReplaceBundle(bundle.BundleID, bundle.Bundle)
 					return struct{}{}, nil
 				}
 				current, err := core.SerdeJSON(existing)

@@ -315,7 +315,7 @@ func consolidateAlias(alias *store.ProjectAlias) error {
 			if saved == nil {
 				return struct{}{}, errors.New("alias canonical project is missing")
 			}
-			fresh.Bundles[alias.CanonicalID] = saved.Project.Bundle
+			fresh.ReplaceBundle(alias.CanonicalID, saved.Project.Bundle, alias.BundleID)
 		}
 		delete(fresh.Bundles, alias.BundleID)
 		fresh.Images.ConsolidateBundle(alias.BundleID, alias.CanonicalID)

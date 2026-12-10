@@ -227,7 +227,7 @@ func CloseCutControllerForChild(ctx context.Context, state core.SessionState, ru
 	config := core.DefaultConfig()
 	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileHome)
 	repositoryGithub := "example/project"
-	config.Bundles["project"] = core.ProjectBundle{
+	config.ReplaceBundle("project", core.ProjectBundle{
 		PrimaryRepo: "project",
 		Repositories: []core.ProjectRepository{{
 			ID:           "project",
@@ -237,7 +237,7 @@ func CloseCutControllerForChild(ctx context.Context, state core.SessionState, ru
 			GitRef:       nil,
 			MbxNamespace: nil,
 		}},
-	}
+	})
 	loaded, err := store.LoadState()
 	if err != nil {
 		panic(err)

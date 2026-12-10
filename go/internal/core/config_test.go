@@ -1446,6 +1446,46 @@ func TestBundleRejectsUndersizedDefaultContainerSize(t *testing.T) {
 	}
 }
 
+func TestReplaceBundlePreservesConfiguredSizing(t *testing.T) {
+	replacement := ProjectBundle{PrimaryRepo: "app"}
+	sized := func(cpus, memory string) ProjectBundle {
+		return ProjectBundle{CPUs: configTestPtr(cpus), Memory: configTestPtr(memory)}
+	}
+	config := Config{Bundles: map[string]ProjectBundle{
+		"sized": sized("20", "64g"),
+		"alias": sized("8", "16g"),
+	}}
+	// A sizeless replacement (a snapshot/catalog copy) keeps the entry's
+	// own configured sizing.
+	config.ReplaceBundle("sized", replacement)
+	if got := config.Bundles["sized"]; got.CPUs == nil || *got.CPUs != "20" || got.Memory == nil || *got.Memory != "64g" {
+		t.Fatalf("sized after sizeless replacement = %+v, want its 20/64g sizing kept", got)
+	}
+	// With no entry of its own, the fallback (alias) sizing is inherited.
+	config.ReplaceBundle("canon", replacement, "alias")
+	if got := config.Bundles["canon"]; got.CPUs == nil || *got.CPUs != "8" || got.Memory == nil || *got.Memory != "16g" {
+		t.Fatalf("canon = %+v, want the alias 8/16g sizing inherited", got)
+	}
+	// The entry's own sizing beats the fallback.
+	config.ReplaceBundle("sized", replacement, "alias")
+	if got := config.Bundles["sized"]; got.CPUs == nil || *got.CPUs != "20" {
+		t.Fatalf("sized with alias fallback = %+v, want its own 20 kept", got)
+	}
+	// A replacement's own sizing wins outright.
+	own := replacement
+	own.CPUs, own.Memory = configTestPtr("4"), configTestPtr("8g")
+	config.ReplaceBundle("sized", own, "alias")
+	if got := config.Bundles["sized"]; got.CPUs == nil || *got.CPUs != "4" || got.Memory == nil || *got.Memory != "8g" {
+		t.Fatalf("sized with own sizing = %+v, want 4/8g", got)
+	}
+	// A nil Bundles map is initialized.
+	empty := Config{}
+	empty.ReplaceBundle("x", replacement, "alias")
+	if got, ok := empty.Bundles["x"]; !ok || got.CPUs != nil {
+		t.Fatalf("empty config replacement = %+v (present=%v), want a sizeless entry", got, ok)
+	}
+}
+
 func TestBundleConfigRoundTripRemovesHTTPUserinfoAndKeepsSSHUser(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	config := configTestSampleConfig()
