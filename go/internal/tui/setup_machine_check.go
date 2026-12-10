@@ -9,12 +9,12 @@
 package tui
 
 import (
-	"fmt"
 	"slices"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -101,7 +101,7 @@ func (d *SetupDialog) machineChecked(machineID string, detection SetupDetection,
 	check, asked := d.machineChecks[machineID]
 	delete(d.machineChecks, machineID)
 	if err != nil {
-		notice := fmt.Sprintf("Could not check %s: %s", machineID, err.Error())
+		notice := l10n.F("Could not check %s: %s", machineID, err.Error())
 		d.notice = &notice
 		return
 	}
@@ -122,13 +122,13 @@ func (d *SetupDialog) machineChecked(machineID string, detection SetupDetection,
 	if _, answered := probe.Finding.(wiretypes.MachineFindingAnswered); answered {
 		current, currentErr := client.ConfigFromDraft(d.draft)
 		if currentErr != nil {
-			notice := fmt.Sprintf("Review the settings draft before checking a machine: %s", currentErr.Error())
+			notice := l10n.F("Review the settings draft before checking a machine: %s", currentErr.Error())
 			d.notice = &notice
 			return
 		}
 		added, err = client.AddProbedRuntimes(&d.draft, &current, probe)
 		if err != nil {
-			notice := fmt.Sprintf("Could not add the runtimes of %s: %s", machineID, err.Error())
+			notice := l10n.F("Could not add the runtimes of %s: %s", machineID, err.Error())
 			d.notice = &notice
 			return
 		}

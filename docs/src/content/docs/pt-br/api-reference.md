@@ -524,8 +524,8 @@ o Mjolnir é o padrão. Se ele não estiver configurado ou estiver indisponível
 sessão usa `native` onde houver suporte e `none` no Antigravity. A resposta
 inclui um `notice` que descreve essa alternativa. Um perfil nomeado do Antigravity recusa uma escolha `native` explícita. Uma política Mjolnir explícita, incluindo uma com `"orchestrators": true`, exige que a delegação do
 Mjolnir esteja disponível. A delegação do Mjolnir aceita sessões pai do
-Claude, Codex, DSH, OpenCode e Antigravity e exige uma escolha straightforward,
-global ou como substituição da sessão. Uma escolha subtle é opcional.
+Claude, Codex, DSH, OpenCode e Antigravity e exige uma escolha para o tipo simples,
+global ou como substituição da sessão. Uma escolha para o tipo sutil é opcional.
 
 ```json
 {"subagents": {"mode": "mjolnir", "subtle": {"model": "gpt-6-luna", "effort": "max"}}}
@@ -552,8 +552,8 @@ cria ou move a sessão com o oráculo desativado e um aviso.
 
 `POST /api/v1/sessions/{session_id}/subagents` inicia um filho com `task_name`
 e `instructions`. O `task_type` opcional é `straightforward` ou `subtle`; a
-omissão usa Straightforward, para chamadores mais antigos. `subtle` falha com
-`409` quando a sessão não tem escolha subtle. `working_directory` é opcional.
+omissão usa o tipo simples, para chamadores mais antigos. `subtle` falha com
+`409` quando a sessão não tem escolha para o tipo sutil. `working_directory` é opcional.
 O daemon resolve a substituição da sessão ou a escolha global de tarefa e
 seleciona um perfil ativado pela cota. A criação de subagentes não aceita mais
 substituições de `profile_id`, `model` ou `effort`. Sem uma substituição da
