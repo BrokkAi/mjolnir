@@ -9,6 +9,7 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -152,11 +153,82 @@ func valueResponse(status int, value jsonvalue.Object) (*Response, error) {
 	return BytesResponse(status, "application/json", body), nil
 }
 
+type suspendedCursor struct {
+	Scope     string `json:"scope"`
+	UpdatedAt string `json:"updated_at"`
+	ID        string `json:"id"`
+}
+
+func suspendedKey(row *ViewerSession) suspendedCursor {
+	return suspendedCursor{Scope: "suspended", UpdatedAt: row.UpdatedAt, ID: row.ID}
+}
+func compareSuspendedKey(a, b suspendedCursor) int {
+	if c := strings.Compare(b.UpdatedAt, a.UpdatedAt); c != 0 {
+		return c
+	}
+	return strings.Compare(a.ID, b.ID)
+}
+
+type childCursor struct {
+	Scope string `json:"scope"`
+	Rank  int    `json:"rank"`
+	Stamp int64  `json:"stamp"`
+	Title string `json:"title"`
+	ID    string `json:"id"`
+}
+
+func childKey(row *ViewerSession) childCursor {
+	rank := 7
+	switch row.Attention {
+	case core.SessionAttentionNeedsInput:
+		rank = 0
+	case core.SessionAttentionImportant:
+		rank = 1
+	case core.SessionAttentionFailed, core.SessionAttentionUnreachable:
+		rank = 2
+	case core.SessionAttentionUnread:
+		rank = 3
+	case core.SessionAttentionWorking:
+		rank = 4
+	case core.SessionAttentionIdle:
+		rank = 5
+	case core.SessionAttentionInactive:
+		rank = 6
+	}
+	var stamp int64
+	if row.LastMessageAtMs != nil {
+		stamp = *row.LastMessageAtMs
+	} else if row.LastActivityAtMs != nil {
+		stamp = *row.LastActivityAtMs
+	} else if t, err := time.Parse(time.RFC3339Nano, row.UpdatedAt); err == nil {
+		stamp = t.UnixMilli()
+	}
+	return childCursor{Scope: "children", Rank: rank, Stamp: stamp, Title: row.Title, ID: row.ID}
+}
+func compareChildKey(a, b childCursor) int {
+	if a.Rank < b.Rank {
+		return -1
+	}
+	if a.Rank > b.Rank {
+		return 1
+	}
+	if a.Stamp > b.Stamp {
+		return -1
+	}
+	if a.Stamp < b.Stamp {
+		return 1
+	}
+	if c := strings.Compare(a.Title, b.Title); c != 0 {
+		return c
+	}
+	return strings.Compare(a.ID, b.ID)
+}
+
 // viewerSessions returns a page from the complete browser view.
 func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	q := r.URL.Query()
 	for key, values := range q {
-		if !slices.Contains([]string{"scope", "workspace_id", "parent_id", "child_kind", "q", "limit", "offset"}, key) || len(values) != 1 {
+		if !slices.Contains([]string{"scope", "workspace_id", "parent_id", "child_kind", "q", "limit", "cursor"}, key) || len(values) != 1 {
 			return nil, newApiError(http.StatusBadRequest, "invalid query parameter")
 		}
 	}
@@ -170,21 +242,33 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 		}
 	}
 	workspaceID := q.Get("workspace_id")
-	limit, offset := 50, 0
-	for _, param := range []struct {
-		name  string
-		value *int
-	}{{"limit", &limit}, {"offset", &offset}} {
-		if q.Has(param.name) {
-			n, err := strconv.Atoi(q.Get(param.name))
-			if err != nil || n < 0 || (param.name == "limit" && n == 0) {
+	limit := 50
+	if q.Has("limit") {
+		n, err := strconv.Atoi(q.Get("limit"))
+		if err != nil || n <= 0 {
+			return nil, newApiError(http.StatusBadRequest, "invalid pagination")
+		}
+		limit = min(n, 200)
+	}
+	var suspendedAfter suspendedCursor
+	var childAfter childCursor
+	hasCursor := q.Has("cursor")
+	if hasCursor {
+		decoded, err := base64.RawURLEncoding.DecodeString(q.Get("cursor"))
+		if err != nil {
+			return nil, newApiError(http.StatusBadRequest, "invalid pagination")
+		}
+		if scope == "suspended" {
+			err = json.Unmarshal(decoded, &suspendedAfter)
+			if err != nil || suspendedAfter.Scope != scope || suspendedAfter.ID == "" {
 				return nil, newApiError(http.StatusBadRequest, "invalid pagination")
 			}
-			*param.value = n
+		} else {
+			err = json.Unmarshal(decoded, &childAfter)
+			if err != nil || childAfter.Scope != scope || childAfter.ID == "" {
+				return nil, newApiError(http.StatusBadRequest, "invalid pagination")
+			}
 		}
-	}
-	if limit > 200 {
-		limit = 200
 	}
 	views, err := state.browser.Views(nil)
 	if err != nil {
@@ -203,12 +287,7 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 			}
 			rows = append(rows, row)
 		}
-		slices.SortFunc(rows, func(a, b *ViewerSession) int {
-			if c := strings.Compare(b.UpdatedAt, a.UpdatedAt); c != 0 {
-				return c
-			}
-			return strings.Compare(a.ID, b.ID)
-		})
+		slices.SortFunc(rows, func(a, b *ViewerSession) int { return compareSuspendedKey(suspendedKey(a), suspendedKey(b)) })
 	} else {
 		parent, ok := snapshot.Sessions.Get(parentID)
 		if !ok {
@@ -227,59 +306,22 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 				rows = append(rows, row)
 			}
 		}
-		rank := func(row *ViewerSession) int {
-			switch row.Attention {
-			case core.SessionAttentionNeedsInput:
-				return 0
-			case core.SessionAttentionImportant:
-				return 1
-			case core.SessionAttentionFailed, core.SessionAttentionUnreachable:
-				return 2
-			case core.SessionAttentionUnread:
-				return 3
-			case core.SessionAttentionWorking:
-				return 4
-			case core.SessionAttentionIdle:
-				return 5
-			case core.SessionAttentionInactive:
-				return 6
-			}
-			return 7
-		}
-		stamp := func(row *ViewerSession) int64 {
-			if row.LastMessageAtMs != nil {
-				return *row.LastMessageAtMs
-			}
-			if row.LastActivityAtMs != nil {
-				return *row.LastActivityAtMs
-			}
-			t, err := time.Parse(time.RFC3339Nano, row.UpdatedAt)
-			if err != nil {
-				return 0
-			}
-			return t.UnixMilli()
-		}
-		slices.SortFunc(rows, func(a, b *ViewerSession) int {
-			if x, y := rank(a), rank(b); x != y {
-				return x - y
-			}
-			if x, y := stamp(a), stamp(b); x > y {
-				return -1
-			} else if x < y {
-				return 1
-			}
-			if c := strings.Compare(a.Title, b.Title); c != 0 {
-				return c
-			}
-			return strings.Compare(a.ID, b.ID)
-		})
+		slices.SortFunc(rows, func(a, b *ViewerSession) int { return compareChildKey(childKey(a), childKey(b)) })
 	}
 	total := len(rows)
-	start := min(offset, total)
-	end := start + min(limit, total-start)
-	projected := make([]any, 0, end-start)
+	if hasCursor {
+		rows = slices.DeleteFunc(rows, func(row *ViewerSession) bool {
+			if scope == "suspended" {
+				return compareSuspendedKey(suspendedKey(row), suspendedAfter) <= 0
+			}
+			return compareChildKey(childKey(row), childAfter) <= 0
+		})
+	}
+	hasMore := len(rows) > limit
+	page := rows[:min(limit, len(rows))]
+	projected := make([]any, 0, len(page))
 	interned := map[string]any{}
-	for _, row := range rows[start:end] {
+	for _, row := range page {
 		wire, err := WireRowOf(row)
 		if err != nil {
 			return nil, err
@@ -289,7 +331,21 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 			interned[key] = value
 		}
 	}
-	response, err := valueResponse(http.StatusOK, jsonvalue.Object{{Key: "sessions", Value: projected}, {Key: "interned", Value: jsonvalue.ObjectOf(interned)}, {Key: "total", Value: total}, {Key: "has_more", Value: end < total}, {Key: "next_offset", Value: end}})
+	body := jsonvalue.Object{{Key: "sessions", Value: projected}, {Key: "interned", Value: jsonvalue.ObjectOf(interned)}, {Key: "total", Value: total}, {Key: "has_more", Value: hasMore}}
+	if hasMore {
+		var key any
+		if scope == "suspended" {
+			key = suspendedKey(page[len(page)-1])
+		} else {
+			key = childKey(page[len(page)-1])
+		}
+		encoded, err := json.Marshal(key)
+		if err != nil {
+			return nil, err
+		}
+		body.Set("next_cursor", base64.RawURLEncoding.EncodeToString(encoded))
+	}
+	response, err := valueResponse(http.StatusOK, body)
 	if err != nil {
 		return nil, err
 	}

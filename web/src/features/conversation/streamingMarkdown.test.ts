@@ -3,6 +3,9 @@ import { splitStreamingMarkdownBlocks } from './streamingMarkdown';
 
 describe('splitStreamingMarkdownBlocks', () => {
   it.each([
+    ['> ```js\n> const a = 1;\n\n> const b = 2;\n> ```\n\nend', ['> ```js\n> const a = 1;\n\n> const b = 2;\n> ```\n\n'], 'end'],
+    ['- item\n    ```js\n    a\n\n    b\n    ```\n\nend', ['- item\n    ```js\n    a\n\n    b\n    ```\n\n'], 'end'],
+    ['> ```\n> code\nprose\n\nnext', ['> ```\n> code\nprose\n\n'], 'next'],
     ['first\n\nsecond', ['first\n\n'], 'second'],
     ['```\na\n\nb\n```\n\nend', ['```\na\n\nb\n```\n\n'], 'end'],
     ['~~~~\na\n\n~~~\nb\n~~~~\n\nx', ['~~~~\na\n\n~~~\nb\n~~~~\n\n'], 'x'],

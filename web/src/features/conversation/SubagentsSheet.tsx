@@ -244,23 +244,23 @@ export function SubagentsSheet({
 }: SubagentsSheetProps) {
   const rows = useSessionStore(state => state.sessionsById);
   const [loaded, setLoaded] = useState<Record<string, SessionRow>>({});
-  const [nextOffset, setNextOffset] = useState(0);
+  const [nextCursor, setNextCursor] = useState<string | undefined>();
   const [hasMore, setHasMore] = useState(false);
   const [loadError, setLoadError] = useState('');
-  const [failedOffset, setFailedOffset] = useState(0);
+  const [failedCursor, setFailedCursor] = useState<string | undefined>();
   const [loadingChildren, setLoadingChildren] = useState(false);
   const controllerRef = useRef<AbortController | null>(null);
-  const loadChildren = async (offset: number, controller: AbortController) => {
+  const loadChildren = async (cursor: string | undefined, controller: AbortController) => {
     setLoadingChildren(true);
     try {
-      const page = await getViewerSessions({ scope: 'children', parent_id: sessionId, limit: 50, offset }, controller.signal);
+      const page = await getViewerSessions({ scope: 'children', parent_id: sessionId, limit: 50, cursor }, controller.signal);
       if (controller.signal.aborted) return;
-      setLoaded(previous => ({ ...(offset ? previous : {}), ...Object.fromEntries(page.sessions.map(row => [row.id, row])) }));
-      setNextOffset(page.next_offset);
+      setLoaded(previous => ({ ...(cursor ? previous : {}), ...Object.fromEntries(page.sessions.map(row => [row.id, row])) }));
+      setNextCursor(page.next_cursor);
       setHasMore(page.has_more);
       setLoadError('');
     } catch (error) {
-      if (!controller.signal.aborted) { setFailedOffset(offset); setLoadError(describeError(error)); }
+      if (!controller.signal.aborted) { setFailedCursor(cursor); setLoadError(describeError(error)); }
     } finally {
       if (!controller.signal.aborted) setLoadingChildren(false);
     }
@@ -270,7 +270,7 @@ export function SubagentsSheet({
     controllerRef.current = controller;
     setLoaded({});
     setHasMore(false);
-    void loadChildren(0, controller);
+    void loadChildren(undefined, controller);
     return () => controller.abort();
   }, [sessionId]);
   const navigating = useRef(false);
@@ -359,8 +359,8 @@ export function SubagentsSheet({
         </section>
       )}
 
-      {loadError && <div role="alert" className="text-sm text-danger">{loadError} <button type="button" onClick={() => { if (controllerRef.current) void loadChildren(failedOffset, controllerRef.current); }}>{t('Retry')}</button></div>}
-      {hasMore && <button type="button" disabled={loadingChildren} onClick={() => { if (controllerRef.current) void loadChildren(nextOffset, controllerRef.current); }}>{t('Load more')}</button>}
+      {loadError && <div role="alert" className="text-sm text-danger">{loadError} <button type="button" onClick={() => { if (controllerRef.current) void loadChildren(failedCursor, controllerRef.current); }}>{t('Retry')}</button></div>}
+      {hasMore && <button type="button" disabled={loadingChildren} onClick={() => { if (controllerRef.current) void loadChildren(nextCursor, controllerRef.current); }}>{t('Load more')}</button>}
       {nativeAgents.length > 0 && (
         <section>
           <h3 className="mb-1 text-[11px] uppercase tracking-wide text-muted">

@@ -162,7 +162,7 @@ afterEach(() => {
 describe('resume and session history', () => {
   it('removes a resumed live session immediately', async () => {
     seedStore([]);
-    mockFetch({ '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [suspendedSummary()], total: 1, has_more: false, next_offset: 1 }) });
+    mockFetch({ '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [suspendedSummary()], total: 1, has_more: false }) });
     render(<SuspendedSessions workspaceId="w1" />);
     expect(await screen.findByRole('button', { name: /Paused work/ })).toBeInTheDocument();
     act(() => useSessionStore.setState({ sessionsById: { s1: liveRow('s1', { capabilities: { ...liveRow('s1').capabilities, resume: false } }) } }));
@@ -174,24 +174,24 @@ describe('resume and session history', () => {
     seedStore([]);
     const { urls } = mockFetch({
       '/api/v1/viewer/sessions': url => {
-        const offset = new URL(url, 'http://localhost').searchParams.get('offset');
-        return jsonResponse(offset === '50'
-          ? { sessions: [liveRow('s2', { title: 'Second page' })], total: 2, has_more: false, next_offset: 51 }
-          : { sessions: [suspendedSummary()], total: 2, has_more: true, next_offset: 50 });
+        const cursor = new URL(url, 'http://localhost').searchParams.get('cursor');
+        return jsonResponse(cursor === 'page-2'
+          ? { sessions: [liveRow('s2', { title: 'Second page' })], total: 2, has_more: false }
+          : { sessions: [suspendedSummary()], total: 2, has_more: true, next_cursor: 'page-2' });
       },
     });
     render(<SuspendedSessions workspaceId="w1" />);
     expect(await screen.findByRole('button', { name: /Paused work/ })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
     expect(await screen.findByRole('button', { name: /Second page/ })).toBeInTheDocument();
-    expect(urls().some(url => url.includes('offset=50'))).toBe(true);
+    expect(urls().some(url => url.includes('cursor=page-2'))).toBe(true);
   });
 
   it('runs the resume preflight, shows a raw-checkout conversion, and acknowledges before resuming', async () => {
     seedStore([suspendedSummary()]);
     const bodies: Record<string, unknown>[] = [];
     const { urls } = mockFetch({
-      '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [suspendedSummary()], total: 1, has_more: false, next_offset: 1 }),
+      '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [suspendedSummary()], total: 1, has_more: false }),
       '/api/v1/sessions/s1/row': () =>
         jsonResponse({ revision: 1, row: suspendedDetail() } as SessionRowResponse),
       '/api/v1/preflight/resume': () =>

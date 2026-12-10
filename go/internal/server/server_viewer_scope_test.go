@@ -1,7 +1,9 @@
 package server
 
 import (
+	"encoding/base64"
 	"net/http"
+	"net/url"
 	"reflect"
 	"testing"
 
@@ -143,7 +145,6 @@ func TestViewerSessionsFiltersAndChildren(t *testing.T) {
 		total    float64
 	}{
 		{"/api/v1/viewer/sessions?scope=suspended&workspace_id=w&q=FIND&limit=1", "a", 2},
-		{"/api/v1/viewer/sessions?scope=suspended&workspace_id=w&q=find&limit=1&offset=1", "b", 2},
 		{"/api/v1/viewer/sessions?scope=children&parent_id=parent&child_kind=reviewer", "reviewer", 1},
 		{"/api/v1/viewer/sessions?scope=children&parent_id=parent&child_kind=subagent", "worker", 1},
 	} {
@@ -275,5 +276,75 @@ func TestIncrementalScopeTracksMissingHolder(t *testing.T) {
 	candidates = scope.advance(&second, &third)
 	if !candidates[holderID] || scope.includes(holderID) {
 		t.Fatal("holder deletion was not detected")
+	}
+}
+
+func TestViewerSessionsCursorPagination(t *testing.T) {
+	app := newViewerApp(t, nil, func(s *ViewerSnapshot) {
+		parent := feedRow(t, "parent", "running")
+		parent.SubagentSessionIDs = []string{"c1", "c2", "c3", "c4"}
+		rows := []ViewerSession{parent}
+		for _, id := range []string{"a", "b", "c", "d"} {
+			row := feedRow(t, id, "suspended")
+			row.State = "suspended"
+			row.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
+			row.UpdatedAt = "2026-01-01"
+			rows = append(rows, row)
+		}
+		for _, id := range parent.SubagentSessionIDs {
+			row := feedRow(t, id, "running")
+			row.SubagentParentID = &parent.ID
+			row.Title = id
+			rows = append(rows, row)
+		}
+		s.Sessions = ViewerSessionsFromRows(rows)
+	}, nil)
+	cookie := loginCookie(t, app.handler)
+	get := func(path string) map[string]any {
+		t.Helper()
+		r := request(app.handler, http.MethodGet, path, cookieHeader(cookie), "")
+		if r.Code != 200 {
+			t.Fatalf("%s: %d %s", path, r.Code, r.Body.String())
+		}
+		return jsonBody(t, r)
+	}
+	ids := func(body map[string]any) []string {
+		t.Helper()
+		var result []string
+		for _, row := range body["sessions"].([]any) {
+			result = append(result, row.(map[string]any)["id"].(string))
+		}
+		return result
+	}
+	first := get("/api/v1/viewer/sessions?scope=suspended&limit=2")
+	if !reflect.DeepEqual(ids(first), []string{"a", "b"}) {
+		t.Fatal(first)
+	}
+	cursor := first["next_cursor"].(string)
+	app.server.snapshotTx.SendModify(func(s *ViewerSnapshot) {
+		row := s.Sessions.Rows.GetMut("a")
+		row.State = "running"
+		row.Lifecycle = sessionruntime.ViewerLifecycleCategory("")
+	})
+	second := get("/api/v1/viewer/sessions?scope=suspended&limit=2&cursor=" + url.QueryEscape(cursor))
+	if !reflect.DeepEqual(ids(second), []string{"c", "d"}) || second["has_more"] != false || second["total"] != float64(3) {
+		t.Fatal(second)
+	}
+	first = get("/api/v1/viewer/sessions?scope=children&parent_id=parent&limit=2")
+	if !reflect.DeepEqual(ids(first), []string{"c1", "c2"}) {
+		t.Fatal(first)
+	}
+	cursor = first["next_cursor"].(string)
+	app.server.snapshotTx.SendModify(func(s *ViewerSnapshot) { s.Sessions.Rows.GetMut("c3").Attention = core.SessionAttentionNeedsInput })
+	second = get("/api/v1/viewer/sessions?scope=children&parent_id=parent&limit=2&cursor=" + url.QueryEscape(cursor))
+	if !reflect.DeepEqual(ids(second), []string{"c4"}) {
+		t.Fatal(second)
+	}
+	wrong := base64.RawURLEncoding.EncodeToString([]byte(`{"scope":"children","id":"x"}`))
+	for _, value := range []string{"%%%", wrong, base64.RawURLEncoding.EncodeToString([]byte(`{"scope":"suspended"}`))} {
+		r := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=suspended&cursor="+url.QueryEscape(value), cookieHeader(cookie), "")
+		if r.Code != 400 {
+			t.Fatalf("cursor %q: %d", value, r.Code)
+		}
 	}
 }

@@ -69,6 +69,10 @@ You can observe the improvement both by opening the web viewer against a large s
   Rationale: Eliminates the $O(L^2)$ streaming bottleneck without adding third-party dependencies or risking broken GFM fences/tables/reference links, and keeps the finalized non-streaming render path completely identical to today.
   Date/Author: 2026-12-10 / Parent orchestrator
 
+- Decision: Replace numeric `offset`/`next_offset` pagination on `GET /api/v1/viewer/sessions` with opaque base64url JSON keyset `cursor`/`next_cursor` pagination using the exact same comparators as sorting.
+  Rationale: Prevents skipped or duplicated rows when suspended sessions are resumed/destroyed or children change attention rank between page requests.
+  Date/Author: 2026-12-10 / Parent orchestrator (Round 2 review)
+
 ## Outcomes & Retrospective
 
 All three implementation milestones are complete and validated against focused Go tests (`store`, `server`, `daemon`), full web checks (`l10n`, `typecheck`, 34 Vitest files / 346 tests, production Vite bundle rebuild into `go/internal/server/data/web/dist`), and desktop `node:test` suites (10/10 passing; note `desktop/node_modules` could not install offline due to uncached `webcrypto-core-1.9.2`).
@@ -320,14 +324,14 @@ In `go/internal/server/server_viewer_wire.go`:
 
 In `go/internal/server/server_handlers.go` and `server_routes.go`:
 
-    GET /api/v1/viewer/sessions?scope=suspended|children&workspace_id=...&parent_id=...&child_kind=subagent|reviewer&q=...&limit=50&offset=0
+    GET /api/v1/viewer/sessions?scope=suspended|children&workspace_id=...&parent_id=...&child_kind=subagent|reviewer&q=...&limit=50&cursor=...
     Response 200 JSON:
     {
       "sessions": [ /* WireSessionRow */ ],
       "interned": { /* InternedTable */ },
       "total": 0,
       "has_more": false,
-      "next_offset": 0
+      "next_cursor": "..." /* omitted when has_more is false */
     }
 
 In `go/internal/store/database_prompts.go` and `database_writer.go`:
@@ -339,19 +343,19 @@ In `web/src/api/client.ts` and `web/src/api/types.ts`:
 
     export interface ViewerSessionsQuery {
       scope: 'suspended' | 'children';
-      workspaceId?: string;
-      parentId?: string;
-      childKind?: 'subagent' | 'reviewer';
-      query?: string;
+      workspace_id?: string;
+      parent_id?: string;
+      child_kind?: 'subagent' | 'reviewer';
+      q?: string;
       limit?: number;
-      offset?: number;
+      cursor?: string;
     }
 
     export interface ViewerSessionsPage {
       sessions: SessionRow[];
       total: number;
-      hasMore: boolean;
-      nextOffset: number;
+      has_more: boolean;
+      next_cursor?: string;
     }
 
     export function getViewerSessions(params: ViewerSessionsQuery, signal?: AbortSignal): Promise<ViewerSessionsPage>

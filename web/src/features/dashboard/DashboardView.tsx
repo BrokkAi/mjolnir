@@ -74,8 +74,8 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
   const [childrenLoading, setChildrenLoading] = useState(false);
   const [childrenError, setChildrenError] = useState('');
   const [childrenHasMore, setChildrenHasMore] = useState(false);
-  const [childrenOffset, setChildrenOffset] = useState(0);
-  const [failedOffset, setFailedOffset] = useState(0);
+  const [childrenCursor, setChildrenCursor] = useState<string | undefined>();
+  const [failedCursor, setFailedCursor] = useState<string | undefined>();
   const childrenController = useRef<AbortController | null>(null);
   const rows = useSessionStore(state => state.sessionsById);
   const cachedRows = useSessionStore(state => state.onDemandSessionsById);
@@ -101,30 +101,34 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
     }
   }, [subagentParentId]);
 
-  const loadChildren = async (offset: number, controller: AbortController) => {
+  const loadChildren = async (cursor: string | undefined, controller: AbortController) => {
     if (!subagentParentId) return;
     setChildrenLoading(true);
     try {
-      const page = await getViewerSessions({ scope: 'children', parent_id: subagentParentId, child_kind: childKind ?? 'subagent', limit: 50, offset }, controller.signal);
+      const page = await getViewerSessions({ scope: 'children', parent_id: subagentParentId, child_kind: childKind ?? 'subagent', limit: 50, cursor }, controller.signal);
       if (controller.signal.aborted) return;
-      setChildren(previous => ({ ...(offset ? previous : {}), ...Object.fromEntries(page.sessions.map(row => [row.id, row])) }));
+      setChildren(previous => ({ ...(cursor ? previous : {}), ...Object.fromEntries(page.sessions.map(row => [row.id, row])) }));
       setChildrenHasMore(page.has_more);
-      setChildrenOffset(page.next_offset);
+      setChildrenCursor(page.next_cursor);
       setChildrenError('');
     } catch (error) {
-      if (!controller.signal.aborted) { setFailedOffset(offset); setChildrenError(error instanceof Error ? error.message : String(error)); }
+      if (!controller.signal.aborted) { setFailedCursor(cursor); setChildrenError(error instanceof Error ? error.message : String(error)); }
     } finally {
       if (!controller.signal.aborted) setChildrenLoading(false);
     }
   };
   useEffect(() => {
+    childrenController.current = null;
+    setChildren({});
+    setChildrenLoading(false);
+    setChildrenError('');
+    setChildrenHasMore(false);
+    setChildrenCursor(undefined);
+    setFailedCursor(undefined);
     if (!subagentParentId) return;
     const controller = new AbortController();
     childrenController.current = controller;
-    setChildren({});
-    setChildrenHasMore(false);
-    setChildrenError('');
-    void loadChildren(0, controller);
+    void loadChildren(undefined, controller);
     return () => controller.abort();
   }, [subagentParentId, childKind]);
   const workspaces = workspacesValue ?? [];
@@ -359,7 +363,7 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
         </p>
       )}
 
-      {childrenError && <div role="alert">{childrenError} <button type="button" disabled={childrenLoading} onClick={() => { if (childrenController.current) void loadChildren(failedOffset, childrenController.current); }}>{t('Retry')}</button></div>}
+      {childrenError && <div role="alert">{childrenError} <button type="button" disabled={childrenLoading} onClick={() => { if (childrenController.current) void loadChildren(failedCursor, childrenController.current); }}>{t('Retry')}</button></div>}
       {visibleSessions.length === 0 ? (
         !childrenError && !childrenLoading && (
           <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
@@ -387,7 +391,7 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
           ))}
         </div>
       )}
-      {childrenHasMore && <button type="button" disabled={childrenLoading} onClick={() => { if (childrenController.current) void loadChildren(childrenOffset, childrenController.current); }}>{childrenLoading ? t('Loading…') : t('Load more')}</button>}
+      {childrenHasMore && <button type="button" disabled={childrenLoading} onClick={() => { if (childrenController.current) void loadChildren(childrenCursor, childrenController.current); }}>{childrenLoading ? t('Loading…') : t('Load more')}</button>}
     </div>
   );
 }

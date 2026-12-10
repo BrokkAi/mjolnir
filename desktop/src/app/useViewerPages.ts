@@ -5,19 +5,19 @@ import { describeError } from '@/features/conversation/format';
 
 export function useViewerPages(query: ViewerSessionsQuery, enabled: boolean, epoch: number) {
   const [rows, setRows] = useState<SessionRow[]>([]);
-  const [next, setNext] = useState<number | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const generation = useRef(0);
   const key = JSON.stringify(query);
-  const load = useCallback(async (offset: number, generationAtStart: number) => {
+  const load = useCallback(async (cursor: string | null, generationAtStart: number) => {
     setLoading(true);
     setError(null);
     try {
-      const page = await getViewerSessions({ ...JSON.parse(key), limit: 50, offset });
+      const page = await getViewerSessions({ ...JSON.parse(key), limit: 50, cursor: cursor ?? undefined });
       if (generation.current !== generationAtStart) return;
-      setRows(previous => offset === 0 ? page.sessions : [...previous, ...page.sessions.filter(row => !previous.some(old => old.id === row.id))]);
-      setNext(page.has_more ? page.next_offset : null);
+      setRows(previous => cursor === null ? page.sessions : [...previous, ...page.sessions.filter(row => !previous.some(old => old.id === row.id))]);
+      setNextCursor(page.has_more && page.next_cursor ? page.next_cursor : null);
     } catch (failure) {
       if (generation.current === generationAtStart) setError(describeError(failure));
     } finally {
@@ -27,11 +27,11 @@ export function useViewerPages(query: ViewerSessionsQuery, enabled: boolean, epo
   useEffect(() => {
     const current = ++generation.current;
     setRows([]);
-    setNext(null);
+    setNextCursor(null);
     setError(null);
     setLoading(false);
-    if (enabled) void load(0, current);
+    if (enabled) void load(null, current);
     return () => { generation.current++; };
   }, [enabled, key, epoch, load]);
-  return { rows, error, loading, hasMore: next !== null, loadMore: () => { if (next !== null && !loading) void load(next, generation.current); }, retry: () => void load(0, generation.current) };
+  return { rows, error, loading, hasMore: nextCursor !== null, loadMore: () => { if (nextCursor !== null && !loading) void load(nextCursor, generation.current); }, retry: () => void load(null, generation.current) };
 }

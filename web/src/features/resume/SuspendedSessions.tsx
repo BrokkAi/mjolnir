@@ -144,7 +144,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
 
   const [suspended, setSuspended] = useState<SessionRow[]>([]);
   const [total, setTotal] = useState(0);
-  const [nextOffset, setNextOffset] = useState(0);
+  const [nextCursor, setNextCursor] = useState<string | undefined>();
   const [hasMore, setHasMore] = useState(false);
   const [listError, setListError] = useState('');
   const [listLoading, setListLoading] = useState(false);
@@ -155,18 +155,28 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
     setSuspended([]);
     setHasMore(false);
     setListLoading(true);
-    getViewerSessions({ scope: 'suspended', workspace_id: allWorkspaces ? undefined : workspaceId, limit: 50, offset: 0 }, controller.signal)
-      .then(page => { if (!controller.signal.aborted) { setSuspended(page.sessions); setTotal(page.total); setHasMore(page.has_more); setNextOffset(page.next_offset); setListError(''); } })
+    getViewerSessions({ scope: 'suspended', workspace_id: allWorkspaces ? undefined : workspaceId, limit: 50 }, controller.signal)
+      .then(page => { if (!controller.signal.aborted) { setSuspended(page.sessions); setTotal(page.total); setHasMore(page.has_more); setNextCursor(page.next_cursor); setListError(''); } })
       .catch(error => { if (!controller.signal.aborted) setListError(describe(error)); })
       .finally(() => { if (!controller.signal.aborted) setListLoading(false); });
     return () => controller.abort();
   }, [allWorkspaces, workspaceId, removalEpoch, refresh]);
   const loadMore = () => {
     const controller = listController.current;
-    if (!controller || listLoading) return;
+    if (!controller || listLoading || !nextCursor) return;
     setListLoading(true);
-    void getViewerSessions({ scope: 'suspended', workspace_id: allWorkspaces ? undefined : workspaceId, limit: 50, offset: nextOffset }, controller.signal)
-      .then(page => { if (!controller.signal.aborted) { setSuspended(rows => [...rows, ...page.sessions]); setTotal(page.total); setHasMore(page.has_more); setNextOffset(page.next_offset); } })
+    void getViewerSessions({ scope: 'suspended', workspace_id: allWorkspaces ? undefined : workspaceId, limit: 50, cursor: nextCursor }, controller.signal)
+      .then(page => {
+        if (controller.signal.aborted) return;
+        setSuspended(rows => {
+          const seen = new Set(rows.map(row => row.id));
+          return [...rows, ...page.sessions.filter(row => !seen.has(row.id))];
+        });
+        setTotal(page.total);
+        setHasMore(page.has_more);
+        setNextCursor(page.next_cursor);
+        setListError('');
+      })
       .catch(error => { if (!controller.signal.aborted) setListError(describe(error)); })
       .finally(() => { if (!controller.signal.aborted) setListLoading(false); });
   };

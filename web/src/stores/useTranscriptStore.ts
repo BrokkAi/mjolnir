@@ -225,7 +225,11 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
     if (!cached) return true;
     const epoch = epochOf(id);
     patch(id, { loading: true, error: null });
-    if (!cached.hasLoaded && isHistoryOnly(selectSessionRow(useSessionStore.getState(), id))) {
+    if (isHistoryOnly(selectSessionRow(useSessionStore.getState(), id))) {
+      if (cached.hasLoaded) {
+        patch(id, { loading: false, blocked: null, error: null });
+        return true;
+      }
       return loadStoredHistory(id, epoch);
     }
     try {
@@ -426,7 +430,9 @@ export function startTranscriptSync(): () => void {
     // such a change: boot already asked for this conversation.
     const row = selectSessionRow(state, id);
     const before = selectSessionRow(previous, id);
-    if (isReadable(row) && !isReadable(before) && (before !== undefined || cached.blocked !== null || removedLiveId === id)) {
+    const becameReadable = isReadable(row) && !isReadable(before) && (before !== undefined || cached.blocked !== null || removedLiveId === id);
+    const becameHistoryReadable = isHistoryOnly(row) && !isHistoryOnly(before) && (!cached.hasLoaded || cached.blocked !== null);
+    if (becameReadable || becameHistoryReadable) {
       removedLiveId = undefined;
       void transcripts.syncConversation(id, { force: true });
       return;

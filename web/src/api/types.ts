@@ -2147,14 +2147,14 @@ export interface ViewerSessionsQuery {
   child_kind?: 'subagent' | 'reviewer';
   q?: string;
   limit?: number;
-  offset?: number;
+  cursor?: string;
 }
 export interface ViewerSessionsResponse {
   sessions: WireSessionRow[];
   interned?: InternedTable;
   total: number;
   has_more: boolean;
-  next_offset: number;
+  next_cursor?: string;
 }
 export interface ViewerSessionsPage extends Omit<ViewerSessionsResponse, 'sessions' | 'interned'> {
   sessions: SessionRow[];

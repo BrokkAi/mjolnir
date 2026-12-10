@@ -426,6 +426,39 @@ describe('conversation fetch gating', () => {
       };
     };
 
+    it('loads history when stopped detail arrives after the conversation 404', async () => {
+      net = mockFetch({
+        '/api/v1/conversations/c1': () => jsonResponse({ error: 'gone' }, { status: 404 }),
+        '/api/v1/sessions/c1/row': () => jsonResponse({ row: stopped('c1') }),
+        '/api/v1/sessions/c1/history': () => jsonResponse(page()),
+      });
+      await open('c1');
+      expect(transcripts().entries.c1.blocked).toBe('unavailable');
+      await sessions().ensureSessionDetail('c1');
+      await flush();
+      expect(net.urls()).toContain('/api/v1/sessions/c1/history');
+      expect(transcripts().entries.c1.blocked).toBeNull();
+      expect(transcripts().entries.c1.olderItems).toHaveLength(2);
+    });
+
+    it('does not overwrite history when stopped detail arrives before an in-flight 404', async () => {
+      let release!: (response: Response) => void;
+      net = mockFetch({
+        '/api/v1/conversations/c1': () => new Promise<Response>(resolve => { release = resolve; }),
+        '/api/v1/sessions/c1/row': () => jsonResponse({ row: stopped('c1') }),
+        '/api/v1/sessions/c1/history': () => jsonResponse(page()),
+      });
+      const opening = transcripts().openConversation('c1');
+      await sessions().ensureSessionDetail('c1');
+      release(jsonResponse({ error: 'gone' }, { status: 404 }));
+      await opening;
+      await flush();
+      expect(net.urls().filter(url => url === '/api/v1/conversations/c1')).toHaveLength(1);
+      expect(net.urls().filter(url => url === '/api/v1/sessions/c1/history')).toHaveLength(1);
+      expect(transcripts().entries.c1.blocked).toBeNull();
+      expect(transcripts().entries.c1.olderItems).toHaveLength(2);
+    });
+
     it('reads GET /sessions/{id}/history once and never asks for a live conversation', async () => {
       sessions().applySnapshot(snapshot([liveRow('s1'), stopped('c1')], { sequence: 1 }));
       net = mockFetch({ '/api/v1/sessions/c1/history': () => jsonResponse(page()) });

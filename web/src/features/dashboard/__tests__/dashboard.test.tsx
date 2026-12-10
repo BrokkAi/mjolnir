@@ -48,25 +48,41 @@ afterEach(() => {
 });
 
 describe('Workspaces dashboard', () => {
+  it.each(['pending', 'loaded', 'error'])('clears child state on leaving a %s child dashboard', async mode => {
+    hydrate([liveRow('parent', { workspace_id: 'w2', subagent_session_ids: ['c1'] })]);
+    mockFetch({ '/api/v1/viewer/sessions': () => {
+      if (mode === 'pending') return new Promise<Response>(() => {});
+      if (mode === 'error') return jsonResponse({ error: 'Child load failed' }, { status: 500 });
+      return jsonResponse({ sessions: [liveRow('c1')], total: 2, has_more: true, next_cursor: 'page-2' });
+    } });
+    const view = render(<DashboardView subagentParentId="parent" />);
+    if (mode === 'loaded') expect(await screen.findByRole('button', { name: 'Load more' })).toBeInTheDocument();
+    if (mode === 'error') expect(await screen.findByRole('alert')).toHaveTextContent('Child load failed');
+    view.rerender(<DashboardView workspaceId="w1" />);
+    expect(await screen.findByText('No sessions here yet')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Load more' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   it('loads child pages on request, retries failures, and removes deleted children', async () => {
     const parent = liveRow('parent', { subagent_session_ids: ['c1', 'c2'], reviewer_session_ids: [] });
     hydrate([parent]);
     let firstAttempts = 0;
     let secondAttempts = 0;
     const { urls } = mockFetch({ '/api/v1/viewer/sessions': url => {
-      const offset = new URL(url, 'http://localhost').searchParams.get('offset');
-      if (offset === '0') {
+      const cursor = new URL(url, 'http://localhost').searchParams.get('cursor');
+      if (!cursor) {
         if (++firstAttempts === 1) return new Response(JSON.stringify({ error: 'First page failed' }), { status: 500 });
-        return jsonResponse({ sessions: [liveRow('c1', { title: 'First child' })], total: 2, has_more: true, next_offset: 50 });
+        return jsonResponse({ sessions: [liveRow('c1', { title: 'First child' })], total: 2, has_more: true, next_cursor: 'page-2' });
       }
       if (++secondAttempts === 1) return new Response(JSON.stringify({ error: 'Second page failed' }), { status: 500 });
-      return jsonResponse({ sessions: [liveRow('c2', { title: 'Second child' })], total: 2, has_more: false, next_offset: 51 });
+      return jsonResponse({ sessions: [liveRow('c2', { title: 'Second child' })], total: 2, has_more: false });
     } });
     render(<DashboardView subagentParentId="parent" />);
     expect(await screen.findByRole('alert')).toHaveTextContent('First page failed');
     fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Retry' }));
     expect(await screen.findByText('First child')).toBeInTheDocument();
-    expect(urls().filter(url => url.includes('offset=50'))).toHaveLength(0);
+    expect(urls().filter(url => url.includes('cursor=page-2'))).toHaveLength(0);
     fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Second page failed');
     fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Retry' }));
