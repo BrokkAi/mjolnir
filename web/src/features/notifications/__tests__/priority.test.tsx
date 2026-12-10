@@ -1002,6 +1002,109 @@ describe('Decisions tab', () => {
     expect(items).toEqual(['elicitation:s2', 'd-old']);
   });
 
+  it('matches a daemon-prefixed reviewer permission id against the reviewer child raw id and submits cleanly', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    const parent = liveRow('parent-1', {
+      title: 'Reviewed Parent',
+      notification_card: {
+        since_ms: NOW - 1_000,
+        badge: 'needs_input',
+        entries: [],
+        dismissal: null,
+        holder: 'reviewer-child',
+        form: {
+          source: 'elicitation',
+          request_id: 'review.reviewer-child.perm-1',
+          message: 'Allow git diff?',
+          raised_at_ms: NOW - 1_000,
+        },
+      },
+      last_message_at_ms: NOW - 1_000,
+    });
+    const reviewerChild = liveRow('reviewer-child', {
+      title: 'Reviewer 1',
+      subagent_parent_id: 'parent-1',
+      notification_card: null,
+      pending_elicitations: [
+        {
+          id: 'perm-1',
+          message: 'Allow git diff?',
+          fields: [{ id: 'allow', title: 'Allow', kind: 'boolean', required: false, default: true }],
+        },
+      ],
+    });
+    hydrate([parent, reviewerChild], []);
+    const fetchMock = mockFetch({
+      '/api/v1/actions': () => new Response(null, { status: 202 }),
+    });
+    render(<NotificationsView />);
+
+    const card = screen.getByTestId('elicitation-card-parent-1');
+    expect(within(card).queryByText('This question is no longer waiting.')).not.toBeInTheDocument();
+    expect(within(card).getByTestId('elicitation-dock')).toBeInTheDocument();
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Answer' }));
+    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    await waitFor(() => expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1));
+    const body = JSON.parse(String(fetchMock.calls.find(call => call.url === '/api/v1/actions')?.init?.body));
+    expect(body).toMatchObject({
+      action: 'respond-elicitation',
+      session_id: 'reviewer-child',
+      elicitation_id: 'perm-1',
+    });
+  });
+
+  it('falls back to the reviewed parent prefixed request when a reviewer permission is only projected on the parent', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    const parent = liveRow('parent-1', {
+      title: 'Reviewed Parent',
+      notification_card: {
+        since_ms: NOW - 1_000,
+        badge: 'needs_input',
+        entries: [],
+        dismissal: null,
+        holder: 'reviewer-child',
+        form: {
+          source: 'elicitation',
+          request_id: 'review.reviewer-child.perm-2',
+          message: 'Allow read file?',
+          raised_at_ms: NOW - 1_000,
+        },
+      },
+      pending_elicitations: [
+        {
+          id: 'review.reviewer-child.perm-2',
+          message: 'Allow read file?',
+          fields: [{ id: 'allow', title: 'Allow', kind: 'boolean', required: false, default: true }],
+        },
+      ],
+      last_message_at_ms: NOW - 1_000,
+    });
+    const reviewerChild = liveRow('reviewer-child', {
+      title: 'Reviewer 1',
+      subagent_parent_id: 'parent-1',
+      notification_card: null,
+      pending_elicitations: [],
+    });
+    hydrate([parent, reviewerChild], []);
+    const fetchMock = mockFetch({
+      '/api/v1/actions': () => new Response(null, { status: 202 }),
+    });
+    render(<NotificationsView />);
+
+    const card = screen.getByTestId('elicitation-card-parent-1');
+    expect(within(card).getByTestId('elicitation-dock')).toBeInTheDocument();
+    fireEvent.click(within(card).getByRole('button', { name: 'Answer' }));
+    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    await waitFor(() => expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1));
+    const body = JSON.parse(String(fetchMock.calls.find(call => call.url === '/api/v1/actions')?.init?.body));
+    expect(body).toMatchObject({
+      action: 'respond-elicitation',
+      session_id: 'parent-1',
+      elicitation_id: 'review.reviewer-child.perm-2',
+    });
+  });
+
   it('steps Previous and Next across session groups, lands on headers, focuses cards, and recovers when the active card resolves', () => {
     const restore = fakeLayout({ stack: true });
     try {

@@ -7,7 +7,7 @@
 // while its detail loads, then goes live.
 
 import { useEffect, useState } from 'react';
-import { isSummaryRow, type SessionRow } from '../../api/types';
+import { isSummaryRow, type ElicitationRequest, type SessionRow, type ViewerSession } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { ElicitationHost } from '../elicitation/ElicitationHost';
@@ -15,6 +15,33 @@ import { elicitationTimestamp, openRouteFor, relativeTime } from './notification
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Parse a daemon-prefixed reviewer question id (`review.<role>.<inner>`),
+ * mirroring `wiretypes.ParseReviewerQuestionID`.
+ */
+function parseReviewerQuestionId(id: string | undefined): { role: string; inner: string } | null {
+  if (!id || !id.startsWith('review.')) return null;
+  const rest = id.slice('review.'.length);
+  const dot = rest.indexOf('.');
+  if (dot <= 0 || dot === rest.length - 1) return null;
+  return { role: rest.slice(0, dot), inner: rest.slice(dot + 1) };
+}
+
+function findMatchingRequest(
+  detail: ViewerSession | undefined,
+  publishedRequestId: string | undefined,
+  reviewerInnerId: string | undefined,
+): ElicitationRequest | undefined {
+  const pending = detail?.pending_elicitations ?? [];
+  if (!publishedRequestId) return pending[0];
+  const exact = pending.find(request => request.id === publishedRequestId);
+  if (exact) return exact;
+  if (reviewerInnerId) {
+    return pending.find(request => request.id === reviewerInnerId);
+  }
+  return undefined;
 }
 
 export interface InlineElicitationCardProps {
@@ -38,22 +65,48 @@ export function InlineElicitationCard({
 }: InlineElicitationCardProps) {
   const navigate = useUiStore(state => state.navigate);
   // The published row may be an ancestor; the holder owns the request.
-  // A cached detail row can also be stale (e.g. a later summary or
-  // `detail_changed` event advertised a new question without updating
-  // `pending_elicitations`), so refresh whenever detail is missing or stale.
+  // For a reviewer permission (`review.<role>.<inner>`), the reviewer child's
+  // own detail holds the raw `<inner>` id while the reviewed parent's detail
+  // carries the prefixed `review.<role>.<inner>` projection. Refresh whenever
+  // the needed detail is missing or marked stale in `staleDetailIds`.
+  const publishedRequestId = row.notification_card?.form?.request_id;
+  const parsedReviewer = parseReviewerQuestionId(publishedRequestId);
   const holderId = row.notification_card?.holder ?? row.form_holder ?? row.id;
   const holderRow =
     useSessionStore(state => state.sessionsById[holderId]) ??
     (holderId === row.id ? row : undefined);
   const holderStale = useSessionStore(state => state.staleDetailIds[holderId] === true);
-  const detail = holderRow && !isSummaryRow(holderRow) ? holderRow : undefined;
-  const needsDetail = detail === undefined || holderStale;
+  const rowStale = useSessionStore(state => state.staleDetailIds[row.id] === true);
+  const holderDetail = holderRow && !isSummaryRow(holderRow) ? holderRow : undefined;
+  const rowDetail = !isSummaryRow(row) ? row : undefined;
+
+  const holderMatch = findMatchingRequest(holderDetail, publishedRequestId, parsedReviewer?.inner);
+  const holderAnswerable = Boolean(holderDetail?.capabilities.open && holderMatch);
+  const parentMatch =
+    !holderAnswerable && parsedReviewer !== null && holderId !== row.id
+      ? findMatchingRequest(rowDetail, publishedRequestId, undefined)
+      : undefined;
+  const activeDetail = holderAnswerable
+    ? holderDetail
+    : parentMatch
+      ? rowDetail
+      : holderMatch
+        ? holderDetail
+        : holderDetail ?? rowDetail;
+  const activeRequest = holderAnswerable ? holderMatch : parentMatch ?? holderMatch;
+
+  const holderNeedsDetail =
+    holderRow !== undefined ? isSummaryRow(holderRow) || holderStale : holderId === row.id;
+  const parentNeedsDetail =
+    parsedReviewer !== null && holderId !== row.id && !holderAnswerable && (isSummaryRow(row) || rowStale);
+  const fetchSessionId = holderNeedsDetail ? holderId : parentNeedsDetail ? row.id : null;
+  const needsDetail = fetchSessionId !== null;
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(needsDetail);
 
   useEffect(() => {
-    if (!needsDetail) {
+    if (!fetchSessionId) {
       setLoading(false);
       return;
     }
@@ -62,7 +115,7 @@ export function InlineElicitationCard({
     setError(null);
     useSessionStore
       .getState()
-      .ensureSessionDetail(holderId)
+      .ensureSessionDetail(fetchSessionId)
       .then(() => {
         if (!cancelled) setLoading(false);
       })
@@ -75,23 +128,19 @@ export function InlineElicitationCard({
     return () => {
       cancelled = true;
     };
-  }, [attempt, holderId, needsDetail]);
+  }, [attempt, fetchSessionId]);
 
   const targetRow = holderRow ?? row;
+  const targetSessionId = holderRow ? holderId : row.id;
   const resume = openRouteFor(targetRow) === 'resume';
-  const publishedRequestId = row.notification_card?.form?.request_id;
-  const pending = detail?.pending_elicitations ?? [];
-  const matchingPending = publishedRequestId
-    ? pending.filter(request => request.id === publishedRequestId)
-    : pending;
   // Keep ElicitationHost mounted for the same published request even while a
   // background detail refresh runs, so typing focus and open mobile sheets are
   // preserved. Only show the loading/retry state when the published request is
   // not yet present in detail.
-  const canAnswer = Boolean(detail?.capabilities.open && matchingPending.length > 0);
+  const canAnswer = Boolean(activeDetail?.capabilities.open && activeRequest);
   const publishedMessage =
     row.notification_card?.form?.message ||
-    matchingPending[0]?.message ||
+    activeRequest?.message ||
     row.question_message ||
     row.activity ||
     '';
@@ -99,9 +148,9 @@ export function InlineElicitationCard({
   const open = () => {
     const workspaceId = targetRow.workspace_id ?? row.workspace_id;
     if (resume && workspaceId) {
-      navigate({ name: 'resume', workspaceId, sessionId: holderId, from: 'priority' });
+      navigate({ name: 'resume', workspaceId, sessionId: targetSessionId, from: 'priority' });
     } else {
-      navigate({ name: 'conversation', sessionId: holderId, from: 'priority' });
+      navigate({ name: 'conversation', sessionId: targetSessionId, from: 'priority' });
     }
   };
 
@@ -109,12 +158,12 @@ export function InlineElicitationCard({
   const button =
     'min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50';
 
-  const body = detail && canAnswer ? (
+  const body = activeDetail && activeRequest && canAnswer ? (
     <ElicitationHost
-      session={detail}
+      session={activeDetail}
       autoOpenPhone={false}
       autoFocusInline={false}
-      requestId={publishedRequestId}
+      requestId={activeRequest.id}
     />
   ) : needsDetail ? (
     <div className="min-w-0">
@@ -150,7 +199,7 @@ export function InlineElicitationCard({
         </p>
       )}
       <p className="mt-1 text-[13px] text-muted">
-        {matchingPending.length > 0
+        {activeRequest
           ? resume
             ? 'Resume the session to answer.'
             : 'This session cannot be answered here.'

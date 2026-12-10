@@ -2753,4 +2753,53 @@ func TestDecisionsInlineFormBindsToPublishedRequestID(t *testing.T) {
 	if !anyLineContains(lines, "Waiting for the session's form update") {
 		t.Fatalf("expected waiting hint for unseen published request:\n%s", strings.Join(lines, "\n"))
 	}
+
+	// Submitting an answer closes the dialog while the answer is in flight;
+	// redrawing Priority must NOT reopen the dialog from pendingElicitations.
+	submitChat, _ := formChat("q1", reqSecond)
+	cards.Insert("q1", wiretypes.NotificationCard{
+		SinceMs: 100,
+		Badge:   core.NotificationKindNeedsInput,
+		Form:    &formSecond,
+	})
+	dashboard.SetNotificationCards(&cards)
+	submitChats := map[string]*chat.ActiveChat{"q1": submitChat}
+	terminal.drawCombined(dashboard, submitChats)
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("expected inline form live before submit")
+	}
+	if _, routed := dashboard.HandleNotificationFormEvent(submitChats, key(tea.KeyEnter)); !routed {
+		t.Fatal("expected Enter to submit inline form")
+	}
+	if submitChat.HasElicitation() {
+		t.Fatal("submitting inline form must close dialog while answer is in flight")
+	}
+	// Redrawing while the answer operation is still in flight keeps it closed.
+	terminal.drawCombined(dashboard, submitChats)
+	if submitChat.HasElicitation() || dashboard.notifications.formArea != nil {
+		t.Fatal("in-flight primary elicitation answer must not reopen the dialog on redraw")
+	}
+
+	// Daemon-prefixed reviewer permission IDs (`review.<role>.<inner>`) match
+	// the reviewer child's own raw pending request ID (`<inner>`).
+	reviewerPerm := booleanQuestion("perm-raw", false)
+	reviewerPerm.Message = "Allow reviewer command?"
+	reviewerChat, _ := formChat("q1", reviewerPerm)
+	prefixed := reviewerPerm
+	prefixed.ID = "review.q1." + reviewerPerm.ID
+	formReviewer := wiretypes.CardFormElicitation(&prefixed, 400)
+	cards.Insert("q1", wiretypes.NotificationCard{
+		SinceMs: 100,
+		Badge:   core.NotificationKindNeedsInput,
+		Form:    &formReviewer,
+	})
+	dashboard.SetNotificationCards(&cards)
+	reviewerChats := map[string]*chat.ActiveChat{"q1": reviewerChat}
+	lines = terminal.drawCombined(dashboard, reviewerChats)
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("expected reviewer prefixed request ID to bind to reviewer child's raw pending request")
+	}
+	if !anyLineContains(lines, "Allow reviewer command?") {
+		t.Fatalf("expected reviewer permission form inline:\n%s", strings.Join(lines, "\n"))
+	}
 }

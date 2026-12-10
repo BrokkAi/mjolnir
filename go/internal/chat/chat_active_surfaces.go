@@ -10,6 +10,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // cancelDictation stops any dictation thread. The thread reports Finished,
@@ -90,20 +91,35 @@ func (c *ActiveChat) ElicitationPointerSurface() (ElicitationSurface, bool) {
 // SelectElicitationRequest ensures the chat's active elicitation matches
 // requestID (when non-empty), switching from another pending request if
 // needed while preserving any unsent draft on the displaced request. It
-// reports whether the active elicitation now matches requestID.
+// resolves daemon-prefixed reviewer IDs (`review.<role>.<inner>`) against
+// both the reviewer child's own pending list (raw `<inner>`) and the reviewed
+// parent's review metadata (`role` + `<inner>`), and never reopens a request
+// whose answer is already in flight.
 func (c *ActiveChat) SelectElicitationRequest(requestID string) bool {
 	if requestID == "" {
 		return c.elicitation != nil
 	}
-	if c.elicitation != nil && c.elicitation.request().ID == requestID {
-		return true
+	reviewerRole, reviewerInner, isReviewer := wiretypes.ParseReviewerQuestionID(requestID)
+	if c.elicitation != nil {
+		openID := c.elicitation.request().ID
+		if !c.elicitationIsReviewers {
+			if openID == requestID || (isReviewer && openID == reviewerInner) {
+				return !c.elicitationAnswerPending(openID)
+			}
+		} else if openID == requestID ||
+			(isReviewer && c.elicitationRole != nil && *c.elicitationRole == reviewerRole && openID == reviewerInner) {
+			return !c.reviewerAnswerPending(c.elicitationRole, c.elicitation.request())
+		}
 	}
 	var matched *core.ElicitationRequest
 	matchedReviewer := false
 	var matchedRole *string
 	for index := range c.pendingElicitations {
-		if c.pendingElicitations[index].ID == requestID {
-			req := c.pendingElicitations[index]
+		req := c.pendingElicitations[index]
+		if req.ID == requestID || (isReviewer && req.ID == reviewerInner) {
+			if c.elicitationAnswerPending(req.ID) {
+				return false
+			}
 			matched = &req
 			break
 		}
@@ -112,14 +128,19 @@ func (c *ActiveChat) SelectElicitationRequest(requestID string) bool {
 		for index := range c.turnReviews {
 			for _, question := range c.turnReviews[index].pendingElicitations() {
 				role := question.Role
-				if question.Request.ID == requestID && !core.IsPlanReviewID(question.Request.ID) &&
-					!c.reviewerAnswerPending(&role, &question.Request) {
-					req := question.Request
-					matched = &req
-					matchedReviewer = true
-					matchedRole = &role
-					break
+				matchesID := question.Request.ID == requestID ||
+					(isReviewer && role == reviewerRole && question.Request.ID == reviewerInner)
+				if !matchesID || core.IsPlanReviewID(question.Request.ID) {
+					continue
 				}
+				if c.reviewerAnswerPending(&role, &question.Request) {
+					return false
+				}
+				req := question.Request
+				matched = &req
+				matchedReviewer = true
+				matchedRole = &role
+				break
 			}
 			if matched != nil {
 				break

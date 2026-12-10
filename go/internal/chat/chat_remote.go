@@ -85,6 +85,11 @@ func (s *ChatState) reviewerAnswerPending(role *string, request *core.Elicitatio
 	return ok
 }
 
+func (s *ChatState) elicitationAnswerPending(requestID string) bool {
+	_, ok := s.operationFeedback["answer:"+requestID]
+	return ok
+}
+
 func (s *ChatState) reportReviewRefusal(message string) {
 	s.reportTurnReviewFailure(message)
 }
