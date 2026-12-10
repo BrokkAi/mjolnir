@@ -1082,7 +1082,7 @@ func roleToolDefinitions(role core.SubagentMcpRole, options ParentTools) []jsonv
 		case "close":
 			definition = tool(
 				name,
-				"Stop a child by its full ID or unique hexadecimal prefix of at least 8 characters, retaining its conversation. Closing a standalone orchestrator checkpoints tracked commits, discards untracked files, and tears down the container and report directory. A borrowed worker's report directory is kept. Closed children cannot receive messages. If cleanup is pending, use list_agents to confirm the child is stopped before replacing it. Set dry_run to true to report what a close would do (for an owning child, the suspend preflight: untracked files, checkpoint size estimate and blockers) without changing anything.",
+				"Stop a child by its full ID or unique hexadecimal prefix of at least 8 characters, retaining its conversation. Closing a standalone orchestrator checkpoints tracked commits, discards untracked files, and tears down the container and report directory. A borrowed worker's report directory is kept. Closed children cannot receive messages. If cleanup is pending, use list_agents to confirm the child is stopped before replacing it. Set dry_run to true to report what a close would do without changing anything: the close route and, when the close takes a new checkpoint, the suspend preflight (untracked files, checkpoint size estimate and blockers).",
 				subagentObject(
 					"type", "object",
 					"properties", subagentObject(

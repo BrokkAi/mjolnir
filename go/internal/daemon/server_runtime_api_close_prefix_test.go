@@ -180,10 +180,9 @@ func TestCloseDryRunOnOwningChildReturnsPreflightAndClosesNothing(t *testing.T) 
 }
 
 // An owning child with its target still attached previews the route a
-// real close takes. Stopped only has cleanup left, so the preview must not
-// inventory a checkout that may already be gone. Closing (an interrupted
-// close) may still resume or restart its final capture, so the preview
-// carries the preflight.
+// real close takes, without inventorying a checkout that may already be
+// gone: Stopped has only cleanup left, and an interrupted close or destroy
+// (Closing, Destroying) may only reuse the checkpoint already verified.
 func TestCloseDryRunOnOwningChildWithTargetFollowsTheCloseRoute(t *testing.T) {
 	for _, tc := range []struct {
 		state     core.SessionState
@@ -191,9 +190,10 @@ func TestCloseDryRunOnOwningChildWithTargetFollowsTheCloseRoute(t *testing.T) {
 		preflight bool
 	}{
 		{core.SessionStateStopped, "deferred_cleanup", false},
-		{core.SessionStateClosing, "recover_interrupted", true},
+		{core.SessionStateClosing, "recover_interrupted", false},
+		{core.SessionStateDestroying, "recover_interrupted", false},
 	} {
-		t.Run(tc.route, func(t *testing.T) {
+		t.Run(string(tc.state), func(t *testing.T) {
 			if !isolatedTestStore(t, apiTestsModule) {
 				return
 			}
@@ -214,7 +214,7 @@ func TestCloseDryRunOnOwningChildWithTargetFollowsTheCloseRoute(t *testing.T) {
 			resumeRegisterSubagent(t, &childRecord, relation, true)
 
 			exports := &closeDryRunExports{parkingTestExports: newParkingTestExports(core.SessionStateRunning, nil, false)}
-			response := closeDryRunResponse(t, closeDryRunBackend(exports), child, "close-dry-run-"+tc.route)
+			response := closeDryRunResponse(t, closeDryRunBackend(exports), child, "close-dry-run-"+string(tc.state))
 			if response["child_session_id"] != child || response["dry_run"] != true || response["closed"] != false {
 				t.Fatalf("response = %v", response)
 			}
