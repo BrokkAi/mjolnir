@@ -43,7 +43,7 @@ pronta, digite um prompt e pressione `Enter`. As imagens de contêiner são baix
 segundo plano sem bloquear o dashboard nem as sessões nesta máquina.
 Para executar sessões em outro computador, escolha **Adicionar máquina** no painel
 Destinos e informe o endereço SSH dele, como `user@host`; consulte
-[Executar em outra máquina](/pt-br/targets/#run-on-another-machine). **prefix+s Configurações**
+[Executar em outra máquina](/pt-br/targets/#executar-em-outra-máquina). **prefix+s Configurações**
 altera as opções em tempo de execução.
 
 Uma execução de `mj` sem argumentos adiciona perfis para os agentes recém-instalados e preserva suas
@@ -171,7 +171,7 @@ Controles úteis para a primeira execução:
 | `prefix+s` | Editar a configuração em Configurações |
 | `prefix+q` | Desconectar este terminal |
 
-O prefixo é `ctrl+b`, o mesmo do tmux: pressione-o, solte-o e depois pressione a segunda tecla. Todas as teclas daqui, incluindo o prefixo, podem ser editadas em `config.toml`, na seção `[keys]`; consulte [Interface do terminal](/pt-br/terminal-surface/#prefix-key) para a tabela padrão completa e [Configuração](/pt-br/configuration/#keys-keys) para a sintaxe.
+O prefixo é `ctrl+b`, o mesmo do tmux: pressione-o, solte-o e depois pressione a segunda tecla. Todas as teclas daqui, incluindo o prefixo, podem ser editadas em `config.toml`, na seção `[keys]`; consulte [Interface do terminal](/pt-br/terminal-surface/#prefix-key) para a tabela padrão completa e [Configuração](/pt-br/configuration/#teclas-keys) para a sintaxe.
 
 O [guia da interface do terminal](/pt-br/terminal-surface/) cobre o dimensionamento dos painéis, o mapa de teclas completo da caixa de mensagem, a paleta de comandos e os comandos de shell com `!`.
 
@@ -227,7 +227,7 @@ se você mesmo executasse o agente. O painel Perfis mostra o que resta. Os desti
 iniciam instâncias na sua conta AWS, e a AWS cobra por elas até que a
 sessão seja suspensa ou destruída. Nada mais é cobrado.
 
-Por padrão, o Mjolnir envia o texto recente dos prompts e das respostas para o Jev, um classificador hospedado (o GLiDE da Fastino, acessado por meio de um proxy da Brokk). Para desativá-lo, desmarque **Configurações → Privacidade → Jev (serviço hospedado)** ou defina `[jev] enabled = false` em `config.toml`. [Limites de segurança](/pt-br/security/#what-leaves-this-machine-by-default) lista tudo o que sai da sua máquina.
+Por padrão, o Mjolnir envia o texto recente dos prompts e das respostas para o Jev, um classificador hospedado (o GLiDE da Fastino, acessado por meio de um proxy da Brokk). Para desativá-lo, desmarque **Configurações → Privacidade → Jev (serviço hospedado)** ou defina `[jev] enabled = false` em `config.toml`. [Limites de segurança](/pt-br/security/#o-que-sai-desta-máquina-por-padrão) lista tudo o que sai da sua máquina.
 
 ## Trazer uma sessão de outra ferramenta (opcional)
 

@@ -122,7 +122,7 @@ transição de tamanho limitado, derivado da transcrição canônica. Consulte
 O Antigravity usa o próprio guardião e revisor em destinos sem isolamento.
 Kimi Code, OpenCode e DSH não têm revisor próprio e executam comandos no
 host sem sandbox. Em um destino sem isolamento que mantém as aprovações
-configuradas, o [guardião do Mjolnir](/pt-br/security/#the-mjolnir-guardian)
+configuradas, o [guardião do Mjolnir](/pt-br/security/#o-guardião-do-mjolnir)
 revisa cada ação sobre a qual eles perguntam, usando o mesmo harness e o mesmo
 modelo. Atualmente, o adaptador `muse` aceita uma única raiz de espaço de
 trabalho; portanto, use um bundle de um único repositório ou um único diretório
