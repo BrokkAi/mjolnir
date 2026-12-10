@@ -6,6 +6,7 @@ package worker
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +35,9 @@ func userShellFinished(t *testing.T, received *async.MpscReceiver[core.RuntimeEv
 
 // Hard-won: 6c391e1b: ENOENT diagnostics named the command instead of the missing shell.
 func TestMissingLoginShellIsNamedInsteadOfTheCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a user shell is a Unix login shell or /bin/sh")
+	}
 	_, err := userShellProgram(map[string]string{"SHELL": "/nonexistent/bin/bash"})
 	if err == nil || err.Error() != "shell /nonexistent/bin/bash not found" {
 		t.Fatalf("error = %v", err)
@@ -67,6 +71,9 @@ func TestOutputKeepsHeadAndTailWithoutUnboundedGrowth(t *testing.T) {
 }
 
 func TestUserShellDrainsMoreThanAPipeBufferFromBothStreams(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a user shell is a Unix login shell or /bin/sh")
+	}
 	cwd := t.TempDir()
 	eventsQueue := newRuntimeEventQueue(64)
 	events := eventsQueue.rx
