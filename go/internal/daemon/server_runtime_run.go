@@ -162,9 +162,11 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 		daemonRuntime.browserConversations(),
 		server.ServerRequests{ActionTx: actionTx},
 		server.BrowserSource{
-			Revisions:           daemonRuntime.revisions.subscribe(),
-			WatchConversations:  func() func() { _, release := daemonRuntime.acquireBrowserConversations(); return release },
-			ProjectConversation: daemonRuntime.projectBrowserConversation,
+			Revisions:          daemonRuntime.revisions.subscribe(),
+			WatchConversations: func() func() { _, release := daemonRuntime.acquireBrowserConversations(); return release },
+			ProjectConversation: func(reqCtx context.Context, id string) (*client.WebBrowserTranscript, error) {
+				return daemonRuntime.projectBrowserConversation(reqCtx, terminationCtx, id)
+			},
 			Views: func(cursor *wiretypes.RuntimeCursor) (server.BrowserViews, error) {
 				return daemonRuntime.browserViews(cursor)
 			},
@@ -258,7 +260,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 		actionReplies := pendingActionReplies{}
 		launchWorkspaces := map[uint64]string{}
 		conversationProjectionTx, conversationProjectionRx := async.NewMpsc[conversationProjectionResult](conversationProjectionChannelCapacity)
-		conversationProjections := newConversationProjectionDispatcher(conversationProjectionTx, projectionShutdown)
+		conversationProjections := newConversationProjectionDispatcherWithSemaphore(conversationProjectionTx, projectionShutdown, daemonRuntime.browserProjectionPermits())
 		defer func() {
 			// The loop owns the probes: every one still running stops.
 			projectSources.Drop()

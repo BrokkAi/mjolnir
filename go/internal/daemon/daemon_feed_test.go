@@ -1860,11 +1860,11 @@ func TestBrowserDemandAndOnDemandProjection(t *testing.T) {
 		stoppedTail := core.MaterializedSessionEmpty("stopped")
 		owner.transcripts.Insert("stopped", wiretypes.SessionTailOf(&stoppedTail, &core.ProjectionWindow{}, 20))
 	})
-	stopped, err := state.projectBrowserConversation(t.Context(), "stopped")
+	stopped, err := state.projectBrowserConversation(t.Context(), t.Context(), "stopped")
 	if err != nil || stopped != nil {
 		t.Fatalf("inactive projection: %v %v", stopped, err)
 	}
-	projected, err := state.projectBrowserConversation(t.Context(), id)
+	projected, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
 	if err != nil || projected == nil {
 		t.Fatalf("projection: %v %v", projected, err)
 	}
@@ -1905,7 +1905,7 @@ func TestBrowserDemandAndOnDemandProjection(t *testing.T) {
 	if gen2 == gen || gen2 == 0 {
 		t.Fatal("generation did not advance")
 	}
-	if _, err := state.projectBrowserConversation(t.Context(), id); err != nil {
+	if _, err := state.projectBrowserConversation(t.Context(), t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
 	state.installBrowserConversation(id, conversationProjectionKeyOf(&tail), raw, gen)
@@ -1931,4 +1931,71 @@ func TestBrowserDemandAndOnDemandProjection(t *testing.T) {
 	if changed, _ := revisions.HasChanged(); changed {
 		t.Fatal("empty release published revision")
 	}
+	permits := state.browserProjectionPermits()
+	held := make([]*async.SemaphorePermit, maxConcurrentConversationProjections)
+	for i := range held {
+		p, err := permits.Acquire(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		held[i] = p
+	}
+	ctx1, cancel1 := context.WithCancel(t.Context())
+	defer cancel1()
+	errCh1 := make(chan error, 1)
+	errCh2 := make(chan error, 1)
+	go func() {
+		_, err := state.projectBrowserConversation(ctx1, t.Context(), id)
+		errCh1 <- err
+	}()
+	go func() {
+		_, err := state.projectBrowserConversation(t.Context(), t.Context(), id)
+		errCh2 <- err
+	}()
+	waitForOneShots := func(wantFlights, wantWaiters int) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			flights, waiters := 0, 0
+			state.browser.With(func(b *browserState) {
+				flights = len(b.oneShots)
+				for _, f := range b.oneShots {
+					waiters += f.waiters
+				}
+			})
+			if flights == wantFlights && waiters == wantWaiters {
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for flights=%d waiters=%d", wantFlights, wantWaiters)
+	}
+	waitForOneShots(1, 2)
+	cancel1()
+	if err := <-errCh1; err != context.Canceled {
+		t.Fatalf("canceled waiter err = %v", err)
+	}
+	waitForOneShots(1, 1)
+	held[0].Release()
+	if err := <-errCh2; err != nil {
+		t.Fatalf("surviving waiter err = %v", err)
+	}
+	p0, err := permits.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p0.Release()
+	defer held[1].Release()
+	ctx3, cancel3 := context.WithCancel(t.Context())
+	errCh3 := make(chan error, 1)
+	go func() {
+		_, err := state.projectBrowserConversation(ctx3, t.Context(), id)
+		errCh3 <- err
+	}()
+	waitForOneShots(1, 1)
+	cancel3()
+	if err := <-errCh3; err != context.Canceled {
+		t.Fatalf("sole canceled waiter err = %v", err)
+	}
+	waitForOneShots(0, 0)
 }

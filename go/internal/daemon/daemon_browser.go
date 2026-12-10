@@ -130,12 +130,28 @@ type browserConversationDemand struct {
 	generation uint64
 }
 
+type browserOneShotKey struct {
+	sessionID string
+	key       conversationProjectionKey
+}
+
+type browserOneShotFlight struct {
+	done       chan struct{}
+	cancel     context.CancelFunc
+	waiters    int
+	started    bool
+	transcript client.WebBrowserTranscript
+	err        error
+}
+
 type browserState struct {
-	incarnation      string
-	viewers          int
-	demandGeneration uint64
-	demandTx         *async.WatchSender[browserConversationDemand]
-	inputs           browserInputs
+	incarnation       string
+	viewers           int
+	demandGeneration  uint64
+	demandTx          *async.WatchSender[browserConversationDemand]
+	projectionPermits *async.Semaphore
+	oneShots          map[browserOneShotKey]*browserOneShotFlight
+	inputs            browserInputs
 	// The conversation endpoint reads the latest transcript. History needs
 	// only the summary that the session row reads.
 	transcripts *async.WatchSender[core.SnapshotMap[string, client.WebBrowserTranscript]]
@@ -152,7 +168,19 @@ func defaultBrowserState() browserState {
 	if err != nil {
 		panic(fmt.Sprintf("browser conversation incarnation: %v", err))
 	}
-	return browserState{incarnation: incarnation, transcripts: transcripts, demandTx: demand}
+	return browserState{
+		incarnation:       incarnation,
+		projectionPermits: async.NewSemaphore(maxConcurrentConversationProjections),
+		oneShots:          map[browserOneShotKey]*browserOneShotFlight{},
+		transcripts:       transcripts,
+		demandTx:          demand,
+	}
+}
+
+func (r *RuntimeState) browserProjectionPermits() *async.Semaphore {
+	var permits *async.Semaphore
+	r.browser.With(func(b *browserState) { permits = b.projectionPermits })
+	return permits
 }
 
 func (b *browserState) capture(owner *runtimeStateOwner, before *wiretypes.RuntimeProjection, records *core.SnapshotMap[string, core.SessionRecord]) browserInputs {
@@ -363,22 +391,125 @@ func (r *RuntimeState) captureBrowserProjection(id string) browserProjectionCapt
 		return browserProjectionCapture{materialized: m, key: conversationProjectionKeyOf(&m), found: true}
 	})
 }
-func (r *RuntimeState) projectBrowserConversation(ctx context.Context, id string) (*client.WebBrowserTranscript, error) {
+func (r *RuntimeState) projectBrowserConversation(ctx context.Context, shutdown context.Context, id string) (*client.WebBrowserTranscript, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	capture := r.captureBrowserProjection(id)
 	if !capture.found {
 		return nil, nil
 	}
-	job := core.SpawnBlockingIn(ctx, func() client.WebBrowserTranscript {
-		var p client.BrowserTranscriptProjector
-		return p.Project(&capture.materialized)
-	})
-	projected, err := job.Join(ctx)
-	if err != nil {
-		return nil, err
+	flightKey := browserOneShotKey{sessionID: id, key: capture.key}
+	cachedForKey := func(b *browserState) (client.WebBrowserTranscript, bool) {
+		if preview := b.inputs.conversations.GetShared(id); preview != nil && preview.key == capture.key {
+			if cached := b.transcripts.Borrow().GetShared(id); cached != nil {
+				return *cached, true
+			}
+		}
+		return client.WebBrowserTranscript{}, false
 	}
-	// Distinct from cached "<incarnation>:g<demandGen>:" keys so the client
-	// resets once the dispatcher publishes an incremental projection for this
-	// session.
-	projected.PresentationKey = "oneshot:" + projected.PresentationKey
-	return &projected, nil
+	var (
+		flight    *browserOneShotFlight
+		flightCtx context.Context
+		permits   *async.Semaphore
+		immediate client.WebBrowserTranscript
+		hit       bool
+		leader    bool
+	)
+	r.browser.With(func(b *browserState) {
+		if cached, ok := cachedForKey(b); ok {
+			immediate, hit = cached, true
+			return
+		}
+		permits = b.projectionPermits
+		if existing, ok := b.oneShots[flightKey]; ok {
+			existing.waiters++
+			flight = existing
+			return
+		}
+		var cancel context.CancelFunc
+		flightCtx, cancel = context.WithCancel(shutdown)
+		flight = &browserOneShotFlight{done: make(chan struct{}), cancel: cancel, waiters: 1}
+		b.oneShots[flightKey] = flight
+		leader = true
+	})
+	if hit {
+		return &immediate, nil
+	}
+	if leader {
+		goLogged("on-demand conversation projection", func() {
+			defer func() {
+				flight.cancel()
+				r.browser.With(func(b *browserState) {
+					if b.oneShots[flightKey] == flight {
+						delete(b.oneShots, flightKey)
+					}
+				})
+				close(flight.done)
+			}()
+			permit, err := permits.Acquire(flightCtx)
+			if err != nil {
+				flight.err = err
+				return
+			}
+			admitted, reused := false, false
+			r.browser.With(func(b *browserState) {
+				if cached, ok := cachedForKey(b); ok {
+					flight.transcript = cached
+					reused = true
+					return
+				}
+				if flightCtx.Err() == nil && flight.waiters > 0 {
+					flight.started = true
+					admitted = true
+				}
+			})
+			if reused {
+				permit.Release()
+				return
+			}
+			if !admitted {
+				permit.Release()
+				if flight.err = flightCtx.Err(); flight.err == nil {
+					flight.err = context.Canceled
+				}
+				return
+			}
+			job := core.SpawnBlockingIn(flightCtx, func() client.WebBrowserTranscript {
+				var p client.BrowserTranscriptProjector
+				return p.Project(&capture.materialized)
+			})
+			// Hold the shared permit until the blocking projection exits so
+			// canceled callers cannot stack renders past the concurrency bound.
+			projected, joinErr := job.Join(context.Background())
+			permit.Release()
+			if joinErr != nil {
+				flight.err = fmt.Errorf("transcript projection task failed: %w", joinErr)
+				return
+			}
+			// Distinct from cached "<incarnation>:g<demandGen>:" keys so the
+			// client resets once the dispatcher publishes an incremental view.
+			projected.PresentationKey = "oneshot:" + projected.PresentationKey
+			flight.transcript = projected
+		})
+	}
+	select {
+	case <-flight.done:
+		if flight.err != nil {
+			return nil, flight.err
+		}
+		copied := flight.transcript
+		return &copied, nil
+	case <-ctx.Done():
+		r.browser.With(func(b *browserState) {
+			flight.waiters--
+			if flight.waiters == 0 && !flight.started {
+				flight.cancel()
+				if b.oneShots[flightKey] == flight {
+					delete(b.oneShots, flightKey)
+				}
+			}
+		})
+		return nil, ctx.Err()
+	}
 }

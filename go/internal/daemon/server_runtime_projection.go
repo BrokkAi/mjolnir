@@ -75,6 +75,10 @@ type conversationProjectionDispatcher struct {
 
 // Rust: `ConversationProjectionDispatcher::new`.
 func newConversationProjectionDispatcher(results async.MpscSender[conversationProjectionResult], shutdown context.Context) conversationProjectionDispatcher {
+	return newConversationProjectionDispatcherWithSemaphore(results, shutdown, async.NewSemaphore(maxConcurrentConversationProjections))
+}
+
+func newConversationProjectionDispatcherWithSemaphore(results async.MpscSender[conversationProjectionResult], shutdown context.Context, permits *async.Semaphore) conversationProjectionDispatcher {
 	return conversationProjectionDispatcher{
 		projectors: map[string]*async.Mutex[client.BrowserTranscriptProjector]{},
 		inFlight: map[string]struct {
@@ -84,7 +88,7 @@ func newConversationProjectionDispatcher(results async.MpscSender[conversationPr
 		pending:     map[string]conversationProjectionRequest{},
 		completed:   map[string]conversationProjectionKey{},
 		generations: map[string]uint64{},
-		permits:     async.NewSemaphore(maxConcurrentConversationProjections),
+		permits:     permits,
 		results:     results,
 		shutdown:    shutdown,
 	}
