@@ -651,14 +651,6 @@ func moveOptionalMountsEqual(left *[]core.AdditionalMount, right *[]core.Additio
 	return true
 }
 
-// Rust `Option<bool> ==`.
-func moveOptionalBoolEqual(left *bool, right *bool) bool {
-	if left == nil || right == nil {
-		return left == nil && right == nil
-	}
-	return *left == *right
-}
-
 // Bind automatic Move confirmation to the turn that stopped for quota.
 func QuotaMoveFingerprint(sessionID string, base string, operational *core.RelayOperationalState) (string, error) {
 	var protocol uint32

@@ -310,15 +310,6 @@ func viewerMoveQueue(queue core.ResumeQueueDisposition) string {
 	return string(queue)
 }
 
-// cloneBoolPointer is Rust's `Option<bool>::clone`.
-func cloneBoolPointer(value *bool) *bool {
-	if value == nil {
-		return nil
-	}
-	copied := *value
-	return &copied
-}
-
 // cloneSubagentChoicePointer is Rust's `Option<SubagentChoice>::clone`.
 func cloneSubagentChoicePointer(choice *core.SubagentChoice) *core.SubagentChoice {
 	if choice == nil {
