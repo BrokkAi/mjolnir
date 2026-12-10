@@ -468,7 +468,7 @@ mj destroy --session <old-id>
 
 La destruction indexe la conversation dans l'index de l'historique avant de
 supprimer les ressources de la session en échec. Consultez
-[Ce qui survit à un échec](/fr/durability/#ce-qui-survit-à-une-défaillance) pour les
+[Ce qui survit à une défaillance](/fr/durability/#ce-qui-survit-à-une-défaillance) pour les
 garanties qui l'entourent.
 
 ## Notifications et Web Push

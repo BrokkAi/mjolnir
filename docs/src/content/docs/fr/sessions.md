@@ -379,7 +379,7 @@ récupérer. La commande répond dès que le démon a pris en charge la session 
 bloque pendant l'exécution de la reprise et indique la raison en cas d'échec. Ensuite,
 `mj set-config`, `mj prompt` et `mj message` fonctionnent comme pour n'importe quelle session active. La même
 opération est `POST /api/v1/sessions/{id}/resume` dans
-l'[API HTTP](/fr/api-reference/#resume-a-suspended-session).
+l'[API HTTP](/fr/api-reference/#reprendre-une-session-suspendue).
 
 Pour tester la récupération native d'une session choisie, utilisez **Redémarrer l'agent** dans
 la palette de commandes du terminal, ou suspendez puis reprenez cette session avec les
