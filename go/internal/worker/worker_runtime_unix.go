@@ -732,6 +732,7 @@ type acpPreparationSetup struct {
 	root               string
 	config             core.WorkerLaunchConfig
 	sessionEnvironment map[string]string
+	sessionDirectories resolvedSessionDirectories
 	supervisorSpec     AcpSupervisorSpec
 	// gitSetup is the launch's Git setup generation; building the setup
 	// publishes it, or removes it when building fails first.
@@ -967,7 +968,6 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		Request: config.GoalResumeRequest,
 		Journal: goalJournal(relay),
 	})
-	additionalDirectories := acpSessionDirectories(&config, setup.sessionEnvironment)
 	terminalOwner := weak.Make(relay)
 	var claudeSocket *UtilMcpSocket
 	if utilMCPActive {
@@ -988,7 +988,8 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		Environment:           setup.sessionEnvironment,
 		BridgeSpecPath:        &supervisorPath,
 		Cwd:                   config.Cwd,
-		AdditionalDirectories: additionalDirectories,
+		AdditionalDirectories: slices.Clone(setup.sessionDirectories.additional),
+		ToolCacheDirectories:  slices.Clone(setup.sessionDirectories.toolCache),
 		ExtraMCPServers:       launchExtraMcpServers(&config),
 		SubagentPolicy:        launchSubagentPolicy(&config),
 		ManagedSubagent:       setup.managedSubagent,
@@ -2950,10 +2951,14 @@ func initializeLaunchEnvironment(config *core.WorkerLaunchConfig, startupDirecto
 // caches come from exactly the variables the ACP launch sees, with
 // ExcludedEnvironment already removed.
 func harnessSandbox(config *core.WorkerLaunchConfig, launchEnvironment map[string]string) gitHarnessSandbox {
+	return harnessSandboxWithDirectories(config, acpSessionDirectories(config, launchEnvironment))
+}
+
+func harnessSandboxWithDirectories(config *core.WorkerLaunchConfig, directories []string) gitHarnessSandbox {
 	gitRoots := append([]string{config.Cwd}, config.AdditionalDirectories...)
 	approvedRoots := append(slices.Clone(gitRoots), config.WritableDirectories...)
 	return gitHarnessSandbox{
-		directories:   acpSessionDirectories(config, launchEnvironment),
+		directories:   slices.Clone(directories),
 		gitRoots:      gitRoots,
 		approvedRoots: approvedRoots,
 	}
@@ -2961,18 +2966,17 @@ func harnessSandbox(config *core.WorkerLaunchConfig, launchEnvironment map[strin
 
 // acpSessionDirectories is acpAdditionalDirectories plus the tool-cache
 // directories the session environment names. The ACP launch and the
-// harness's own sandbox profile both start from this one list, so they
-// cannot disagree.
+// harness's own sandbox profile both consume a single captured snapshot from
+// resolveSessionDirectories so they cannot disagree.
 func acpSessionDirectories(config *core.WorkerLaunchConfig, environment map[string]string) []string {
-	directories := acpAdditionalDirectories(config)
-	extendWritableDirectories(config.Harness, config.Cwd, environment, &directories)
-	return directories
+	return resolveSessionDirectories(config, environment).additional
 }
 
 // preparedHarnessEnvironment is what prepareHarnessEnvironment hands the
 // launch.
 type preparedHarnessEnvironment struct {
-	launch *PreparedHarnessLaunch
+	launch             *PreparedHarnessLaunch
+	sessionDirectories resolvedSessionDirectories
 	// gitSetup is the launch's Git setup generation, which the holder
 	// publishes once the launch is accepted or removes.
 	gitSetup                     *gitSetup
@@ -3004,6 +3008,7 @@ func applyProfileConfiguration(
 	config *core.WorkerLaunchConfig,
 	capabilities profileCapabilities,
 	baseEnvironment map[string]string,
+	additionalDirectories []string,
 	status *async.WatchCell[preparationSnapshot],
 ) (profileRegistration bool, boundaryMailboxHookAvailable bool, mailboxDeliveryMode *core.MailboxDeliveryMode, err error) {
 	credentialsEndpoint, credentialsErr := credentialEndpoint(config)
@@ -3068,7 +3073,7 @@ func applyProfileConfiguration(
 		environment := maps.Clone(config.Environment)
 		policy := config.ExecutionPolicy
 		subtleSubagents := config.SubtleSubagents
-		sandbox := harnessSandbox(config, baseEnvironment)
+		sandbox := harnessSandboxWithDirectories(config, additionalDirectories)
 		githubSubscribe := config.GithubSubscribe
 		type codexProfile struct {
 			registered  bool
@@ -3112,7 +3117,7 @@ func applyProfileConfiguration(
 		subtleSubagents := config.SubtleSubagents
 		extraMCPServers := slices.Clone(config.McpServers)
 		policy := config.ExecutionPolicy
-		sandbox := harnessSandbox(config, baseEnvironment)
+		sandbox := harnessSandboxWithDirectories(config, additionalDirectories)
 		if managedSubagent {
 			// Marketplace refreshes on every child start fetch from Git or
 			// HTTP sources; the child's staged plugins are copied from the
@@ -3358,11 +3363,12 @@ func prepareHarnessEnvironment(
 		return nil, err
 	}
 	before := maps.Clone(config.Environment)
+	sessionDirectories := resolveSessionDirectories(config, prepared.launch.environment)
 	registered, boundary, mailbox, err := applyProfileConfiguration(ctx, root, config, profileCapabilities{
 		managedSubagent: prepared.managedSubagent,
 		subagentRole:    prepared.subagentRole,
 		reviewTools:     config.ReviewTools(),
-	}, prepared.launch.environment, status)
+	}, prepared.launch.environment, sessionDirectories.additional, status)
 	if err != nil {
 		// Rust drops the prepared launch: its leases and Git setup go.
 		prepared.launch.Release()
@@ -3372,6 +3378,7 @@ func prepareHarnessEnvironment(
 		return nil, err
 	}
 	applyProfileEnvironmentDelta(config, before, prepared.launch.environment, &prepared.launch.Spec)
+	prepared.sessionDirectories = sessionDirectories
 	prepared.profileRegistration = registered
 	prepared.boundaryMailboxHookAvailable = boundary
 	prepared.mailboxDeliveryMode = mailbox
@@ -3786,6 +3793,7 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 		root:                 root,
 		config:               config,
 		sessionEnvironment:   preparedHarness.environment,
+		sessionDirectories:   environment.sessionDirectories,
 		supervisorSpec:       preparedHarness.Spec,
 		gitSetup:             heldGitSetup,
 		relay:                relay,
@@ -5530,14 +5538,15 @@ func (g *inPlaceHarnessRestartGuard) Close() {
 // acknowledgement (reloadAck) discards one nobody claimed wherever the
 // reload is dropped.
 type committedReloadAction struct {
-	sharedSubagents *sharedSubagents
-	root            string
-	capabilities    profileCapabilities
-	pending         core.PendingInPlaceReload
-	launchConfig    core.WorkerLaunchConfig
-	diskLaunch      core.WorkerLaunchConfig
-	environment     map[string]string
-	supervisorSpec  AcpSupervisorSpec
+	sharedSubagents       *sharedSubagents
+	root                  string
+	capabilities          profileCapabilities
+	pending               core.PendingInPlaceReload
+	launchConfig          core.WorkerLaunchConfig
+	diskLaunch            core.WorkerLaunchConfig
+	environment           map[string]string
+	additionalDirectories []string
+	supervisorSpec        AcpSupervisorSpec
 
 	mu       sync.Mutex
 	gitSetup *gitSetup
@@ -5835,7 +5844,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		}
 	}
 	supervisorPath := filepath.Join(relayRoot, "acp-supervisor.json")
-	additionalDirectories := acpSessionDirectories(&launchConfig, prepared.environment)
+	sessionDirectories := resolveSessionDirectories(&launchConfig, prepared.environment)
 	updatedEndpoint, updatedEndpointErr := credentialEndpoint(&launchConfig)
 	updatedCredentials := credentialEndpointResult{endpoint: updatedEndpoint, err: updatedEndpointErr}
 	updatedHarness := launchConfig.Harness
@@ -5856,11 +5865,12 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 			ExpectedStoreID: restartGuard.expectedStoreID,
 			CandidateID:     candidateID,
 		},
-		gitSetup:       environment.gitSetup,
-		launchConfig:   launchConfig,
-		diskLaunch:     diskLaunch,
-		environment:    maps.Clone(prepared.environment),
-		supervisorSpec: prepared.Spec,
+		gitSetup:              environment.gitSetup,
+		launchConfig:          launchConfig,
+		diskLaunch:            diskLaunch,
+		environment:           maps.Clone(prepared.environment),
+		additionalDirectories: slices.Clone(sessionDirectories.additional),
+		supervisorSpec:        prepared.Spec,
 	}
 	// The coordinator edits its own copy of the spec's environment (Rust
 	// clones the spec); the reload below carries the prepared one.
@@ -5889,7 +5899,8 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		ManagedSubagent:       environment.managedSubagent,
 		LaunchConfig:          &launchConfig,
 		Environment:           prepared.environment,
-		AdditionalDirectories: additionalDirectories,
+		AdditionalDirectories: slices.Clone(sessionDirectories.additional),
+		ToolCacheDirectories:  slices.Clone(sessionDirectories.toolCache),
 		SupervisorSpec:        &ReloadSupervisorSpec{Path: supervisorPath, Spec: prepared.Spec},
 		Leases:                prepared,
 		OnRestart:             transition,

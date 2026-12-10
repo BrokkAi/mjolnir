@@ -246,6 +246,7 @@ type LaunchSpec struct {
 	Environment           map[string]string
 	Cwd                   string
 	AdditionalDirectories []string
+	ToolCacheDirectories  []string
 	ProjectMemory         *core.ProjectMemoryLaunchConfig
 
 	// ExtraMCPServers are extra stdio MCP servers this session gets beyond
@@ -338,6 +339,7 @@ func (s *LaunchSpec) Clone() LaunchSpec {
 	clone.Args = slices.Clone(s.Args)
 	clone.Environment = maps.Clone(s.Environment)
 	clone.AdditionalDirectories = slices.Clone(s.AdditionalDirectories)
+	clone.ToolCacheDirectories = slices.Clone(s.ToolCacheDirectories)
 	clone.ExtraMCPServers = slices.Clone(s.ExtraMCPServers)
 	return clone
 }
@@ -1040,7 +1042,10 @@ func sessionDirectoriesNegotiate(spec *LaunchSpec, capabilities *schema.SessionC
 	if (capabilities != nil && capabilities.AdditionalDirectories != nil) || len(spec.AdditionalDirectories) == 0 {
 		return SessionDirectories{Accepted: slices.Clone(spec.AdditionalDirectories)}
 	}
-	toolCache := toolCacheWritableDirectories(spec.Environment, false)
+	toolCache := spec.ToolCacheDirectories
+	if toolCache == nil {
+		toolCache = toolCacheWritableDirectories(spec.Environment, false)
+	}
 	described := make([]string, 0, len(spec.AdditionalDirectories))
 	for _, directory := range spec.AdditionalDirectories {
 		kind := "workspace directory"

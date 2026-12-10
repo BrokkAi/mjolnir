@@ -182,29 +182,42 @@ func toolCachePrepare(cwd string, environment map[string]string) error {
 	return shellEnvironmentConfigureIfNeeded(core.Join(private, "shell-env"), environment)
 }
 
-// extendWritableDirectories: cache storage is writable to the harness but is
-// not a repository root for checkpointing or review discovery. Use the
-// prepared environment so raw SSH home-relative placement has already become
-// absolute.
-func extendWritableDirectories(harness core.HarnessKind, cwd string, environment map[string]string, directories *[]string) {
-	if harness == core.HarnessKindMuse {
-		return
+type resolvedSessionDirectories struct {
+	additional []string
+	toolCache  []string
+}
+
+// resolveSessionDirectories captures a launch's ACP additional directories and
+// its tool-cache subset once so sandbox profile generation, ACP session setup,
+// and withhold notices all see the same snapshot.
+func resolveSessionDirectories(config *core.WorkerLaunchConfig, environment map[string]string) resolvedSessionDirectories {
+	additional := acpAdditionalDirectories(config)
+	if config.Harness == core.HarnessKindMuse {
+		return resolvedSessionDirectories{
+			additional: additional,
+			toolCache:  []string{},
+		}
 	}
+	toolCache := toolCacheWritableDirectories(environment, true)
 	canonicalCwd := ""
-	if cwd != "" {
-		canonicalCwd = gitSandboxCanonical(cwd)
+	if config.Cwd != "" {
+		canonicalCwd = gitSandboxCanonical(config.Cwd)
 	}
-	for _, path := range toolCacheWritableDirectories(environment, true) {
-		if (cwd != "" && (workerRuntimePathEqual(path, cwd) || workerRuntimePathEqual(path, canonicalCwd))) ||
-			slices.ContainsFunc(*directories, func(existing string) bool { return workerRuntimePathEqual(existing, path) }) {
+	for _, path := range toolCache {
+		if (config.Cwd != "" && (workerRuntimePathEqual(path, config.Cwd) || workerRuntimePathEqual(path, canonicalCwd))) ||
+			slices.ContainsFunc(additional, func(existing string) bool { return workerRuntimePathEqual(existing, path) }) {
 			continue
 		}
-		*directories = append(*directories, path)
+		additional = append(additional, path)
+	}
+	return resolvedSessionDirectories{
+		additional: additional,
+		toolCache:  toolCache,
 	}
 }
 
 func toolCacheWritableDirectories(environment map[string]string, warn bool) []string {
-	var directories []string
+	directories := []string{}
 	for _, name := range toolCacheDirectoryVariables {
 		if path, ok := environment[name]; ok && filepath.IsAbs(path) {
 			directories = append(directories, path)
@@ -213,12 +226,52 @@ func toolCacheWritableDirectories(environment map[string]string, warn bool) []st
 	return append(directories, hostMbxWritableDirectories(environment, warn)...)
 }
 
-// hostMbxWritableDirectories returns existing storage directories configured
-// for a host-installed mbx when Mjolnir has not staged a build cache (which
-// supplies MJ_MBX_BIN or MJ_MBX_CONFIG_DIR). Reading trusted host environment
-// and configuration avoids widening the sandbox from repository-controlled
-// target symlinks; omitting missing directories avoids failing ACP adapters
-// that reject nonexistent additionalDirectories.
+type hostMbxRootCandidate struct {
+	cleaned   string
+	canonical string
+	ok        bool
+}
+
+func pathWithinDirectory(parent, child string) bool {
+	rel, err := filepath.Rel(parent, child)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+func mbxRootNestedUnder(parent, child hostMbxRootCandidate) bool {
+	if parent.cleaned == "" || child.cleaned == "" {
+		return false
+	}
+	if pathWithinDirectory(parent.cleaned, child.cleaned) {
+		return true
+	}
+	// Never let a path lexically beneath parent invert the relationship by
+	// symlinking to an ancestor of parent.
+	if pathWithinDirectory(child.cleaned, parent.cleaned) || !parent.ok {
+		return false
+	}
+	// Walk ancestor directories because an intermediate symlink planted inside
+	// an alias of parent can redirect filepath.Dir(child.cleaned) outside parent.
+	for dir := filepath.Dir(child.cleaned); ; dir = filepath.Dir(dir) {
+		if resolved, err := core.Canonicalize(dir); err == nil && pathWithinDirectory(parent.canonical, resolved) {
+			return true
+		}
+		if filepath.Dir(dir) == dir {
+			return false
+		}
+	}
+}
+
+// hostMbxWritableDirectories returns existing canonical storage directories
+// configured for a host-installed mbx when Mjolnir has not staged a build
+// cache (which supplies MJ_MBX_BIN or MJ_MBX_CONFIG_DIR). Reading trusted host
+// environment and configuration avoids widening the sandbox from
+// repository-controlled target symlinks, omitting missing directories avoids
+// failing ACP adapters that reject nonexistent additionalDirectories, and
+// skipping any root nested under another mbx root keeps a symlink planted
+// inside a writable cache from gaining its own grant outside it.
 func hostMbxWritableDirectories(environment map[string]string, warn bool) []string {
 	if runtime.GOOS == "windows" {
 		return nil
@@ -241,23 +294,53 @@ func hostMbxWritableDirectories(environment map[string]string, warn bool) []stri
 		}
 		return nil
 	}
-	var directories []string
+	candidates := make([]hostMbxRootCandidate, 0, len(paths))
 	for _, path := range paths {
 		if !filepath.IsAbs(path) {
 			continue
 		}
-		cleaned := filepath.Clean(path)
-		info, err := os.Stat(cleaned)
-		if err != nil || !info.IsDir() {
+		candidate := hostMbxRootCandidate{cleaned: filepath.Clean(path)}
+		info, statErr := os.Stat(candidate.cleaned)
+		if statErr == nil && info.IsDir() {
+			if canonical, canonErr := core.Canonicalize(candidate.cleaned); canonErr == nil && filepath.IsAbs(canonical) {
+				candidate.canonical = canonical
+				candidate.ok = true
+			}
+		}
+		candidates = append(candidates, candidate)
+	}
+	var directories []string
+	for i, candidate := range candidates {
+		if !candidate.ok {
 			continue
 		}
-		resolved := gitSandboxCanonical(cleaned)
-		if !filepath.IsAbs(resolved) || slices.ContainsFunc(directories, func(existing string) bool {
-			return workerRuntimePathEqual(existing, resolved)
+		skip := false
+		for j, other := range candidates {
+			if i == j {
+				continue
+			}
+			if workerRuntimePathEqual(candidate.cleaned, other.cleaned) {
+				if i > j {
+					skip = true
+					break
+				}
+				continue
+			}
+			if mbxRootNestedUnder(other, candidate) {
+				if warn && (!other.ok || !pathWithinDirectory(other.canonical, candidate.canonical)) {
+					slog.Warn("skipping mbx storage directory whose resolved target leaves its parent root",
+						"path", candidate.cleaned, "parent", other.cleaned)
+				}
+				skip = true
+				break
+			}
+		}
+		if skip || slices.ContainsFunc(directories, func(existing string) bool {
+			return workerRuntimePathEqual(existing, candidate.canonical)
 		}) {
 			continue
 		}
-		directories = append(directories, resolved)
+		directories = append(directories, candidate.canonical)
 	}
 	return directories
 }
