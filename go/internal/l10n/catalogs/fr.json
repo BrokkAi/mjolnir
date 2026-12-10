@@ -494,7 +494,7 @@
     },
     "%d%%": "%d %%",
     "%d%% of host memory": "%d %% de la mémoire de l'hôte",
-    "%d. %s (%d items)": {
+    "%d. %s (%d item)": {
       "one": "%d. %s (%d élément)",
       "other": "%d. %s (%d éléments)"
     },
@@ -636,7 +636,7 @@
       "other": "*[… %d messages omis …]*"
     },
     "+%d more": "+%d de plus",
-    ".mj/keep/ size: %d bytes (not saved on suspend)": {
+    ".mj/keep/ size: %d byte (not saved on suspend)": {
       "one": "Taille de .mj/keep/ : %d octet (non enregistré à la suspension)",
       "other": "Taille de .mj/keep/ : %d octets (non enregistrés à la suspension)"
     },
@@ -2060,7 +2060,7 @@
     "Sub-agents: %s is not available, so this session uses %s.": "Sous-agents : %s n'est pas disponible, cette session utilise donc %s.",
     "Subagents": "Sous-agents",
     "Submit these answers": "Envoyer ces réponses",
-    "Submit with %d unanswered questions?": {
+    "Submit with %d unanswered question?": {
       "one": "Envoyer avec %d question sans réponse ?",
       "other": "Envoyer avec %d questions sans réponse ?"
     },
@@ -2392,7 +2392,7 @@
     "all projects": "tous les projets",
     "an operation is in progress": "une opération est en cours",
     "applies queued": "appliquer la file",
-    "archived · %d messages": {
+    "archived · %d message": {
       "one": "archivée · %d message",
       "other": "archivée · %d messages"
     },

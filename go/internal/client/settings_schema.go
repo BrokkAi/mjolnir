@@ -888,7 +888,7 @@ func (s SettingsText) ChoiceLabel(path []string, value, draft any) string {
 	if slices.Equal(StoragePath(path), []string{"theme"}) {
 		encoded, _ := json.Marshal(text)
 		if choice, err := core.UnmarshalThemeChoiceJSON(encoded); err == nil {
-			return choice.Label()
+			return choice.LabelIn(s.loc)
 		}
 	}
 	// A download policy is shown by what it does to this target's own image:
@@ -897,7 +897,7 @@ func (s SettingsText) ChoiceLabel(path []string, value, draft any) string {
 		var policy core.ImagePullPolicy
 		if policy.UnmarshalText([]byte(text)) == nil {
 			image, _ := settingsString(settingsPath(draft, "targets", path[1], "image"))
-			return policy.Describe(image)
+			return policy.DescribeIn(s.loc, image)
 		}
 	}
 	// An agent kind is named once, by the harness itself.
