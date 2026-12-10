@@ -1105,6 +1105,7 @@ func hmRunIgnored(t *testing.T, reason string) {
 }
 
 func TestSettlementProperties(t *testing.T) {
+	t.Parallel()
 	model := handbackModel{scenario: hmScenarioPeer, unanswered: true}
 	modelAssertAcyclic(t, model)
 	checker := modelCheck(model, 0)
@@ -1114,6 +1115,7 @@ func TestSettlementProperties(t *testing.T) {
 }
 
 func TestSettlementPropertiesAfterReminder(t *testing.T) {
+	t.Parallel()
 	model := handbackModel{scenario: hmScenarioReminder, unanswered: true}
 	modelAssertAcyclic(t, model)
 	checker := modelCheck(model, 0)
@@ -1123,6 +1125,7 @@ func TestSettlementPropertiesAfterReminder(t *testing.T) {
 }
 
 func TestSettlementPropertiesWithRetentionEviction(t *testing.T) {
+	t.Parallel()
 	hmRunIgnored(t, "explores retention eviction interleavings")
 	model := handbackModel{scenario: hmScenarioPeer, eviction: true}
 	modelAssertAcyclic(t, model)
@@ -1148,11 +1151,13 @@ func hmDefectCaught(t *testing.T, model handbackModel, defect string) {
 
 // Known defect: #1808: daemon and local handbacks can produce different reports for one turn.
 func TestKnownDefectDaemonThenLocalRetryCanUseTwoReports(t *testing.T) {
+	t.Parallel()
 	hmDefectCaught(t, handbackModel{scenario: hmScenarioCrossRoute, inspectDefects: true}, "one_handback_text")
 }
 
 // Known defect: #1809: a lost peer acknowledgement can outlive both dedup windows.
 func TestKnownDefectLostAckAfterRetentionCanDeliverTwice(t *testing.T) {
+	t.Parallel()
 	hmDefectCaught(t, handbackModel{scenario: hmScenarioPeer, eviction: true, inspectDefects: true}, "delivered_once")
 }
 
@@ -1165,60 +1170,72 @@ func hmMutantCaught(t *testing.T, model handbackModel, property string) {
 }
 
 func TestSplitMarkerAndOutboxTransactionsMutant(t *testing.T) {
+	t.Parallel()
 	hmMutantCaught(t, handbackModel{scenario: hmScenarioPeer, unanswered: true, mutant: hmMutantSplitTransaction}, "marker_and_row")
 }
 
 func TestNoticedWriterReadsOutsideSerializedTransactionMutant(t *testing.T) {
+	t.Parallel()
 	hmRunIgnored(t, "the full settlement graph is covered by a narrower stale-writer scenario")
 	hmMutantCaught(t, handbackModel{scenario: hmScenarioPeer, unanswered: true, mutant: hmMutantStaleNotice}, "marker_and_row")
 }
 
 func TestLocalFinishReleasesAdmissionBeforeReceiptMutant(t *testing.T) {
+	t.Parallel()
 	hmMutantCaught(t, handbackModel{scenario: hmScenarioPeer, unanswered: true, mutant: hmMutantNoPeerAdmission},
 		"park_respects_peer_admission")
 }
 
 func TestCorrectionReusesPlainKeyMutant(t *testing.T) {
+	t.Parallel()
 	hmMutantCaught(t, handbackModel{scenario: hmScenarioPeer, unanswered: true, mutant: hmMutantCollapseCorrectionKeys},
 		"terminal_settled")
 }
 
 func TestDiscardedReportCountsAsPriorAdviceMutant(t *testing.T) {
+	t.Parallel()
 	hmMutantCaught(t, handbackModel{scenario: hmScenarioPeer, unanswered: true, mutant: hmMutantCountDiscardedAdvice},
 		"terminal_settled")
 }
 
 func TestCancelledParentTurnDiscardsAcceptedReportMutant(t *testing.T) {
+	t.Parallel()
 	hmMutantCaught(t, handbackModel{scenario: hmScenarioPeer, unanswered: true, mutant: hmMutantCancelDropsAccepted},
 		"accepted_peer_mail_survives_parent_cancellation")
 }
 
 func TestSuccessfulPeerAcceptanceDropsReceiptMutant(t *testing.T) {
+	t.Parallel()
 	hmMutantCaught(t, handbackModel{scenario: hmScenarioPeer, unanswered: true, mutant: hmMutantDropReceipt},
 		"successful_peer_receipt_is_journaled")
 }
 
 func TestPendingReportIsTreatedAsToldMutant(t *testing.T) {
+	t.Parallel()
 	hmMutantCaught(t, handbackModel{scenario: hmScenarioPeer, unanswered: true, mutant: hmMutantParkPending},
 		"park_after_report")
 }
 
 func TestParkIgnoresParentWaitMutant(t *testing.T) {
+	t.Parallel()
 	hmMutantCaught(t, handbackModel{scenario: hmScenarioPeer, unanswered: true, mutant: hmMutantIgnoreParentWait},
 		"park_after_report")
 }
 
 func TestReminderThatMakesNoProgressMutant(t *testing.T) {
+	t.Parallel()
 	hmMutantCaught(t, handbackModel{scenario: hmScenarioReminder, unanswered: true, mutant: hmMutantReminderStalls},
 		"terminal_settled")
 }
 
 func TestPeerReportsAcceptanceWithoutParentAcceptingMutant(t *testing.T) {
+	t.Parallel()
 	hmMutantCaught(t, handbackModel{scenario: hmScenarioPeer, unanswered: true, mutant: hmMutantReceiptWithoutAcceptance},
 		"receipt_after_acceptance")
 }
 
 func TestSettlementPropertiesFullComposition(t *testing.T) {
+	t.Parallel()
 	hmRunIgnored(t, "explores the complete handback composition")
 	model := handbackModel{scenario: hmScenarioFull, unanswered: true, parentCloses: true, eviction: true}
 	modelAssertAcyclic(t, model)
@@ -1365,6 +1382,7 @@ func (m parentGoneModel) Key(s pgoneImage) string { return modelKey(s) }
 func (m parentGoneModel) ValueKey(s pgoneImage) any { return s }
 
 func TestParentGoneSettlesAcrossRestarts(t *testing.T) {
+	t.Parallel()
 	model := parentGoneModel{wrongFact: false}
 	modelAssertAcyclic(t, model)
 	checker := modelCheck(model, 0)
@@ -1374,6 +1392,7 @@ func TestParentGoneSettlesAcrossRestarts(t *testing.T) {
 }
 
 func TestParentGoneIsTreatedAsAwaitingMutant(t *testing.T) {
+	t.Parallel()
 	checker := modelCheck(parentGoneModel{wrongFact: true}, 0)
 	hbAssertFaultWitnesses(t, checker)
 	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())

@@ -6,6 +6,7 @@ package core
 
 import (
 	"slices"
+	"sync"
 	"testing"
 )
 
@@ -681,15 +682,25 @@ func checkCrashCase(t *testing.T, c crashCase) {
 	checker.AssertProperties(t)
 }
 
-func TestCompletedPlainCrashRecovery(t *testing.T) { checkCrashCase(t, crashCaseCompletedPlain) }
+func TestCompletedPlainCrashRecovery(t *testing.T) {
+	t.Parallel()
+	checkCrashCase(t, crashCaseCompletedPlain)
+}
 
 func TestCompletedCorrectionCrashRecovery(t *testing.T) {
+	t.Parallel()
 	checkCrashCase(t, crashCaseCompletedCorrection)
 }
 
-func TestRetainedOpenTurnCrashRecovery(t *testing.T) { checkCrashCase(t, crashCaseOpenRetained) }
+func TestRetainedOpenTurnCrashRecovery(t *testing.T) {
+	t.Parallel()
+	checkCrashCase(t, crashCaseOpenRetained)
+}
 
-func TestEvictedOpenTurnCrashRecovery(t *testing.T) { checkCrashCase(t, crashCaseOpenEvicted) }
+func TestEvictedOpenTurnCrashRecovery(t *testing.T) {
+	t.Parallel()
+	checkCrashCase(t, crashCaseOpenEvicted)
+}
 
 func crashMutantCaught(t *testing.T, model crashModel, property string) {
 	t.Helper()
@@ -700,16 +711,30 @@ func crashMutantCaught(t *testing.T, model crashModel, property string) {
 }
 
 func TestParkIgnoresAuthorizingRowTurnMutant(t *testing.T) {
+	t.Parallel()
 	crashMutantCaught(t, crashModel{crashCase: crashCaseCompletedCorrection, ignoreRowGate: true},
 		"park_waits_for_authorizing_row")
 }
 
+var outboxReceiptMutant = sync.OnceValue(func() *ModelChecker[crashState, crashAction] {
+	return modelCheck(crashModel{crashCase: crashCaseCompletedPlain, receiptFromOutbox: true}, 0)
+})
+
+func assertOutboxReceiptMutant(t *testing.T, property string) {
+	t.Helper()
+	checker := outboxReceiptMutant()
+	hbAssertFaultWitnesses(t, checker)
+	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())
+	t.Logf("%v", checker.AssertAnyDiscovery(t, property).IntoActions())
+}
+
 func TestOutboxAcceptanceIsUsedAsPeerReceiptMutant(t *testing.T) {
-	crashMutantCaught(t, crashModel{crashCase: crashCaseCompletedPlain, receiptFromOutbox: true},
-		"receipt_requires_peer_reply")
+	t.Parallel()
+	assertOutboxReceiptMutant(t, "receipt_requires_peer_reply")
 }
 
 func TestRecoveryDiscardsRediscoveredWorkMutant(t *testing.T) {
+	t.Parallel()
 	model := crashModel{crashCase: crashCaseCompletedPlain, forgetRecovery: true}
 	if _, found := findCycle[crashState, crashAction](model); !found {
 		t.Fatal("lost recovery should livelock")
@@ -720,16 +745,18 @@ func TestRecoveryDiscardsRediscoveredWorkMutant(t *testing.T) {
 }
 
 func TestWorkerCrashKeepsVolatileStateMutant(t *testing.T) {
+	t.Parallel()
 	crashMutantCaught(t, crashModel{crashCase: crashCaseCompletedPlain, keepVolatile: true},
 		"crashed_processes_drop_volatile_state")
 }
 
 func TestOutboxReceiptWithoutParentPeerAcceptanceMutant(t *testing.T) {
-	crashMutantCaught(t, crashModel{crashCase: crashCaseCompletedPlain, receiptFromOutbox: true},
-		"receipt_requires_parent_acceptance")
+	t.Parallel()
+	assertOutboxReceiptMutant(t, "receipt_requires_parent_acceptance")
 }
 
 func TestEvictedStartIsFabricatedMutant(t *testing.T) {
+	t.Parallel()
 	crashMutantCaught(t, crashModel{crashCase: crashCaseOpenEvicted, ignoreTracker: true},
 		"evicted_open_turn_defers")
 }

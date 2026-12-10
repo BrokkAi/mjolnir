@@ -33,6 +33,7 @@ func TestDirtyFilesRestoreByteForByteWhateverTheLineEndingConfiguration(t *testi
 		{name: "info attributes text with core.eol crlf", config: [][2]string{{"core.autocrlf", "false"}, {"core.eol", "crlf"}}, info: "* text\n"},
 	} {
 		t.Run(setting.name, func(t *testing.T) {
+			t.Parallel()
 			directory := t.TempDir()
 			origin := filepath.Join(directory, "origin")
 			initializeRepository(t, origin)

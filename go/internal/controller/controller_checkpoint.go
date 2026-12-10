@@ -50,6 +50,9 @@ const checkpointBarrierTimeout time.Duration = 30 * time.Second
 // cancellation budget before the worker has had a chance to settle.
 const checkpointCancelTimeout time.Duration = 30 * time.Second
 
+// checkpointBarrierCancelTimeout is overridden only inside an isolated test child.
+var checkpointBarrierCancelTimeout = checkpointCancelTimeout
+
 // After a wedged ACP forces a worker restart, wait as long as native-session
 // startup: session/load of a long kimi transcript can outlast 30s.
 const checkpointBarrierTimeoutAfterRestart time.Duration = 300 * time.Second

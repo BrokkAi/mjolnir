@@ -311,6 +311,7 @@ func (m noticeModel) Key(s noticeState) string { return modelKey(s) }
 func (m noticeModel) ValueKey(s noticeState) any { return s }
 
 func TestFailedDeliveryNoticesSurviveOutOfOrderFailures(t *testing.T) {
+	t.Parallel()
 	model := noticeModel{foldByChild: false}
 	modelAssertAcyclic(t, model)
 	checker := modelCheck(model, 0)
@@ -320,6 +321,7 @@ func TestFailedDeliveryNoticesSurviveOutOfOrderFailures(t *testing.T) {
 }
 
 func TestFailedMessagesShareChildMarkerMutant(t *testing.T) {
+	t.Parallel()
 	checker := modelCheck(noticeModel{foldByChild: true}, 0)
 	hbAssertFaultWitnesses(t, checker)
 	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())

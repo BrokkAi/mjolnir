@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -169,7 +170,9 @@ func installStandInContainer(t *testing.T) string {
 	return root
 }
 
-// copyTestBinary copies this test binary to path.
+// copyTestBinary copies this test binary to path. It writes with the fork
+// lock held, so no child started meanwhile inherits the write descriptor and
+// keeps the copy busy (ETXTBSY) when it is run (see core.InstallFakeCommand).
 func copyTestBinary(path string) error {
 	program, err := os.Executable()
 	if err != nil {
@@ -180,6 +183,8 @@ func copyTestBinary(path string) error {
 		return err
 	}
 	defer func() { _ = source.Close() }()
+	syscall.ForkLock.Lock()
+	defer syscall.ForkLock.Unlock()
 	destination, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o755)
 	if err != nil {
 		return err
