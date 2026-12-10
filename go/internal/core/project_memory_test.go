@@ -1072,9 +1072,9 @@ func TestCanonicalMemoryMetaCache(t *testing.T) {
 		t.Fatalf("second: %v %v %v", absorbed, loaded != nil, err)
 	}
 	// A sentinel shows an unchanged file returns the cached result without a read
-	// when the platform exposes a comparable change timestamp.
-	if cache.info != nil {
-		if cache.session != "two" || cache.absorbed == nil || *cache.absorbed != "second" {
+	// on platforms with change-timestamp file identity.
+	if executableMemoSupported {
+		if !cache.valid || cache.session != "two" || cache.absorbed == nil || *cache.absorbed != "second" {
 			t.Fatal("cache retained wrong session")
 		}
 		original := cache.version

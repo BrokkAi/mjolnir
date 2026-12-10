@@ -19,7 +19,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -1139,49 +1138,34 @@ func ReadCanonicalState(canonicalRoot string) (CanonicalMemory, error) {
 // to share with a cancelled read that is still finishing.
 type CanonicalMemoryMetaCache struct {
 	mu            sync.Mutex
+	valid         bool
 	path, session string
-	info          os.FileInfo
-	ctime         any
+	identity      ExecutableIdentity
 	version       TreeVersion
 	absorbed      *string
 }
 
-// memoryChangeTime returns a comparable change timestamp when the platform
-// exposes one. Without it, an in-place edit with restored mtime is ambiguous.
-func memoryChangeTime(info os.FileInfo) (any, bool) {
-	v := reflect.ValueOf(info.Sys())
-	if !v.IsValid() {
-		return nil, false
+func canonicalAbsorbedCopy(absorbed map[string]string, sessionID string) *string {
+	v, ok := absorbed[sessionID]
+	if !ok {
+		return nil
 	}
-	if v.Kind() == reflect.Pointer {
-		if v.IsNil() {
-			return nil, false
-		}
-		v = v.Elem()
-	}
-	if v.Kind() != reflect.Struct {
-		return nil, false
-	}
-	for _, name := range []string{"Ctim", "Ctimespec"} {
-		f := v.FieldByName(name)
-		if f.IsValid() && f.CanInterface() && f.Type().Comparable() {
-			return f.Interface(), true
-		}
-	}
-	return nil, false
-}
-
-func memoryChangeTimeSafe(info os.FileInfo) (any, bool) {
-	if info == nil {
-		return nil, false
-	}
-	return memoryChangeTime(info)
+	return &v
 }
 
 // ReadCanonicalMemoryMeta preserves the full reader's validation on a cache
 // miss and returns that decoded state so callers needing the tree do not read
-// and hash it twice. Unchanged files return a nil state pointer.
+// and hash it twice. Unchanged files return a nil state pointer. On platforms
+// without change-timestamp file identity (see executableMemoSupported), it
+// delegates directly to ReadCanonicalState without extra probes.
 func ReadCanonicalMemoryMeta(canonicalRoot, sessionID string, cache *CanonicalMemoryMetaCache) (TreeVersion, *string, *CanonicalMemory, error) {
+	if !executableMemoSupported {
+		state, err := ReadCanonicalState(canonicalRoot)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		return state.Version, canonicalAbsorbedCopy(state.Absorbed, sessionID), &state, nil
+	}
 	if cache == nil {
 		cache = &CanonicalMemoryMetaCache{}
 	}
@@ -1230,9 +1214,10 @@ func ReadCanonicalMemoryMeta(canonicalRoot, sessionID string, cache *CanonicalMe
 			if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
 				return "", nil, nil, false, statErr
 			}
+			var before ExecutableIdentity
 			if statErr == nil {
-				ct, usable := memoryChangeTime(info)
-				if !pending && usable && cache.info != nil && cache.path == path && cache.session == sessionID && os.SameFile(cache.info, info) && cache.info.Size() == info.Size() && cache.info.ModTime().Equal(info.ModTime()) && cache.ctime == ct {
+				before = executableIdentityFromMetadata(info)
+				if !pending && cache.valid && cache.path == path && cache.session == sessionID && cache.identity == before {
 					var value *string
 					if cache.absorbed != nil {
 						v := *cache.absorbed
@@ -1241,30 +1226,22 @@ func ReadCanonicalMemoryMeta(canonicalRoot, sessionID string, cache *CanonicalMe
 					return cache.version, value, nil, false, nil
 				}
 			}
+			cache.valid = false
 			state, err := loadCanonicalLocked(root)
 			if err != nil {
 				return "", nil, nil, false, err
 			}
-			var value *string
-			if v, ok := state.Absorbed[sessionID]; ok {
-				value = &v
-			}
-			// Stat after migration or reading. Locking serializes canonical writers.
+			value := canonicalAbsorbedCopy(state.Absorbed, sessionID)
+			// Stat after reading to ensure the file did not change beneath us.
 			after, err := os.Stat(path)
-			oldCT, oldOK := memoryChangeTimeSafe(info)
-			if err == nil && statErr == nil {
-				if ct, ok := memoryChangeTime(after); ok && oldOK && ct == oldCT && os.SameFile(info, after) && info.Size() == after.Size() && info.ModTime().Equal(after.ModTime()) {
-					cache.path, cache.session, cache.info, cache.ctime, cache.version = path, sessionID, after, ct, state.Version
-					cache.absorbed = nil
-					if value != nil {
-						v := *value
-						cache.absorbed = &v
-					}
-				} else {
-					cache.info = nil
+			if err == nil && statErr == nil && !pending && executableIdentityFromMetadata(after) == before {
+				cache.valid = true
+				cache.path, cache.session, cache.identity, cache.version = path, sessionID, before, state.Version
+				cache.absorbed = nil
+				if value != nil {
+					v := *value
+					cache.absorbed = &v
 				}
-			} else {
-				cache.info = nil
 			}
 			return state.Version, value, &state, false, nil
 		}()
