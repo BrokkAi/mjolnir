@@ -74,7 +74,7 @@ que chaque fichier correspond à une empreinte SHA-256 épinglée dans le build 
 Mjolnir. La requête de téléchargement ne contient ni audio ni contenu de
 session. Les fichiers restent dans le répertoire de cache de Mjolnir, sous
 `speech/` ; supprimer ce répertoire fait que la prochaine dictée les télécharge
-à nouveau. Consultez [Dictée vocale](/fr/terminal-surface/#voice-dictation).
+à nouveau. Consultez [Dictée vocale](/fr/terminal-surface/#dictée-vocale).
 
 [GitHub Watch](/fr/github-watch/) décrit l'interrogation de l'API GitHub pour les issues et pull requests surveillées.
 

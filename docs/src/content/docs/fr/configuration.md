@@ -176,7 +176,7 @@ arrière-plan.
 
 La table facultative `[keys]` réaffecte la touche préfixe et chaque commande
 qu'elle pilote. Mjolnir suit le modèle de tmux, décrit dans
-[Interface du terminal](/fr/terminal-surface/#prefix-key) : appuyez sur le
+[Interface du terminal](/fr/terminal-surface/#touche-préfixe) : appuyez sur le
 préfixe, relâchez-le, puis appuyez sur une seconde touche. Une modification ici
 prend effet la prochaine fois que le démon recharge le fichier, en une seconde
 environ. L'écran Paramètres du terminal expose le préfixe sous **Interface** ;
@@ -302,7 +302,7 @@ par défaut est la façon normale de déplacer une touche.
   n'atteindrait jamais la commande.
 - Un raccourci préfixé dont la touche est égale au préfixe lui-même est rejeté,
   car cette combinaison est réservée à l'envoi de la touche préfixe littérale
-  (consultez [Interface du terminal](/fr/terminal-surface/#prefix-key)).
+  (consultez [Interface du terminal](/fr/terminal-surface/#touche-préfixe)).
 - Deux raccourcis écrits par l'utilisateur sur la même touche sont rejetés avec
   une erreur qui nomme les deux champs, par exemple `keys.pane_preset = "prefix+space": already bound
   by keys.help`.
