@@ -309,7 +309,7 @@ qualquer orientação de recuperação. As falhas retornam um status diferente d
 zero. Ctrl-C pede o cancelamento ao daemon; desconectar um cliente não cancela
 um move desacoplado.
 
-## Atualizar o contêiner de uma sessão
+## Fazer upgrade do contêiner de uma sessão
 
 ```text
 mj upgrade-container --session <id>

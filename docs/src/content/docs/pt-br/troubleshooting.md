@@ -325,7 +325,7 @@ Consulte [Interface web](/pt-br/web-viewer/) para a configuração, [Limites de
 segurança](/pt-br/security/) para o modelo de autenticação dele e a
 [Referência de configuração](/pt-br/configuration/) para `[phone]`.
 
-## Exportações de bundle ou atualizações continuam esperando
+## Exportações de bundle ou upgrades continuam esperando
 
 As exportações de bundle ao vivo e a substituição de workers exigem um limite
 de inatividade. Uma sessão não está inativa enquanto restar qualquer um destes:
@@ -339,7 +339,7 @@ de inatividade. Uma sessão não está inativa enquanto restar qualquer um deste
 Inspecione a sessão selecionada e a fila dela. Cancele apenas o trabalho que
 você aceita interromper; um comando em segundo plano pode ser trabalho real do
 agente mesmo depois da última resposta visível. Quando todo o trabalho
-terminar, as atualizações de worker observam o estado ocioso automaticamente;
+terminar, os upgrades de worker observam o estado ocioso automaticamente;
 tente novamente uma exportação de bundle adiada. Leia [Durabilidade e
 recuperação](/pt-br/durability/) para conhecer as garantias exatas.
 
