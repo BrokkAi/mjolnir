@@ -4501,10 +4501,9 @@ func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID st
 	}
 	// The writer exited on its own, so it removed its staging itself. If the
 	// lease was lost meanwhile, the release below fails and says so.
-	edit.End()
 	bytesWritten := finished.bytes
 	_, outputErr := workerOutput(finished.output, "session file write")
-	if err := lease.Release(ctx); err != nil {
+	if err := releaseWorkspaceLease(ctx, &lease, edit); err != nil {
 		return 0, server.ExportErrorFailed{Err: fmt.Errorf("file transfer ended but the workspace barrier could not be released: %w", err)}
 	}
 	if outputErr != nil {

@@ -28,7 +28,10 @@ func TestWorkspaceEditEndKeepsInheritedLockUntilLastClose(t *testing.T) {
 	done := make(chan struct{})
 	close(done)
 	edit := &WorkspaceEdit{ctx: ctx, cancel: cancel, lock: lock, watcherDone: done}
-	edit.End()
+	clear, err := edit.EndAndCheckFence()
+	if err != nil || clear {
+		t.Fatalf("inherited lock probe: clear=%v err=%v", clear, err)
+	}
 	contender, ok, err := core.TryAcquireFileLock(path)
 	if err != nil {
 		t.Fatal(err)
@@ -39,6 +42,10 @@ func TestWorkspaceEditEndKeepsInheritedLockUntilLastClose(t *testing.T) {
 	}
 	if err := inherited.Close(); err != nil {
 		t.Fatal(err)
+	}
+	clear, err = edit.EndAndCheckFence()
+	if err != nil || !clear {
+		t.Fatalf("released lock probe: clear=%v err=%v", clear, err)
 	}
 	contender, ok, err = core.TryAcquireFileLock(path)
 	if err != nil || !ok {

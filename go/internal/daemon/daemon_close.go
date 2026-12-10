@@ -65,7 +65,28 @@ func panicAsError(recovered any) error {
 	return fmt.Errorf("task panicked: %v", recovered)
 }
 
-func releaseIdleWorkspaceLeases(ctx context.Context, leases []controller.IdleWorkspaceLease) error {
+type workspaceLeaseTeardown interface {
+	Release(context.Context) error
+	Drop()
+}
+
+type workspaceEditTeardown interface{ EndAndCheckFence() (bool, error) }
+
+func releaseWorkspaceLease(ctx context.Context, lease workspaceLeaseTeardown, edit workspaceEditTeardown) error {
+	if edit != nil {
+		clear, err := edit.EndAndCheckFence()
+		if err != nil || !clear {
+			lease.Drop()
+			if err != nil {
+				return fmt.Errorf("check workspace edit fence: %w", err)
+			}
+			return errors.New("workspace edit lock is still held; worker remains fenced until the edit exits")
+		}
+	}
+	return lease.Release(ctx)
+}
+
+func releaseIdleWorkspaceLeases(ctx context.Context, leases []controller.IdleWorkspaceLease, edits []*controller.WorkspaceEdit) error {
 	// Every lease is released at once and all of them are waited for; the
 	// first failure in lease order is the answer.
 	failures := make([]error, len(leases))
@@ -76,10 +97,15 @@ func releaseIdleWorkspaceLeases(ctx context.Context, leases []controller.IdleWor
 			defer released.Done()
 			defer func() {
 				if recovered := recover(); recovered != nil {
+					leases[index].Drop()
 					failures[index] = panicAsError(recovered)
 				}
 			}()
-			failures[index] = leases[index].Release(ctx)
+			var edit workspaceEditTeardown
+			if index < len(edits) {
+				edit = edits[index]
+			}
+			failures[index] = releaseWorkspaceLease(ctx, &leases[index], edit)
 		}()
 	}
 	released.Wait()
@@ -89,6 +115,19 @@ func releaseIdleWorkspaceLeases(ctx context.Context, leases []controller.IdleWor
 		}
 	}
 	return nil
+}
+
+// workspaceRepairContext gives lock acquisition and remediation independent
+// deadlines, while the edit's connection-loss context spans both phases.
+func workspaceRepairContext(ctx context.Context, bound time.Duration, begin func(context.Context) (context.Context, error)) (context.Context, context.CancelFunc, error) {
+	acquisition, cancel := context.WithTimeout(ctx, bound)
+	editCtx, err := begin(acquisition)
+	cancel()
+	if err != nil {
+		return nil, nil, err
+	}
+	repairCtx, cancelRepair := context.WithTimeout(editCtx, bound)
+	return repairCtx, cancelRepair, nil
 }
 
 // workspaceReplacementExecutor holds admission only after preparation and
@@ -450,61 +489,55 @@ func (r *RuntimeState) resolveSuspendBlockersOwned(ctx context.Context, sessionI
 		}
 	}
 	if firstError != nil {
-		if err := releaseIdleWorkspaceLeases(ctx, leases); err != nil {
+		if err := releaseIdleWorkspaceLeases(ctx, leases, nil); err != nil {
 			return core.ResolveSuspendBlockersResponse{}, fmt.Errorf("could not release worker idle barriers after refusing suspend-blocker remediation: %w", err)
 		}
 		return core.ResolveSuspendBlockersResponse{}, firstError
 	}
 	work, err = core.UpgradeActivityUnlessDraining("resolve suspend blockers")
 	if err != nil {
-		_ = releaseIdleWorkspaceLeases(ctx, leases)
+		_ = releaseIdleWorkspaceLeases(ctx, leases, nil)
 		return core.ResolveSuspendBlockersResponse{}, err
 	}
 	// Fence the checkout edit on every leased worker: the chained context ends
 	// the moment any of their connections drops (#1813).
 	probeBound := 60 * time.Second
-	boundedCtx, cancelBound := context.WithTimeout(ctx, probeBound)
-	defer cancelBound()
 	var edits []*controller.WorkspaceEdit
-	editCtx := boundedCtx
-	endEdits := func() {
-		for n := len(edits) - 1; n >= 0; n-- {
-			edits[n].End()
-		}
-	}
-	beginEdits := func() error {
+	editCtx := ctx
+	beginEdits := func(acquisition context.Context) (context.Context, error) {
 		if len(leases) == 0 {
-			return nil
+			return editCtx, nil
 		}
-		config, err := r.Config(ctx)
+		config, err := r.Config(acquisition)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for n := range leases {
 			item := batch[leaseBatch[n]]
 			if item.record == nil || item.record.Target == nil {
-				return fmt.Errorf("session %s holds a worker barrier but has no target", item.id)
+				return nil, fmt.Errorf("session %s holds a worker barrier but has no target", item.id)
 			}
 			locator, err := targets.BackendLocator(item.record.Target, item.record, &config)
 			if err != nil {
-				return err
+				return nil, err
 			}
-			edit, err := leases[n].BeginEdit(editCtx, &locator, item.id)
+			edit, err := leases[n].BeginEditWithAcquisition(editCtx, acquisition, &locator, item.id)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			edits = append(edits, edit)
 			editCtx = edit.Context()
 		}
-		return nil
+		return editCtx, nil
 	}
-	if err := beginEdits(); err != nil {
-		endEdits()
-		if releaseErr := releaseIdleWorkspaceLeases(ctx, leases); releaseErr != nil {
+	repairCtx, cancelRepair, err := workspaceRepairContext(ctx, probeBound, beginEdits)
+	if err != nil {
+		if releaseErr := releaseIdleWorkspaceLeases(ctx, leases, edits); releaseErr != nil {
 			slog.Warn("could not release worker idle barriers after the edit fence failed", "session_id", sessionID, "error", errorChainText(releaseErr))
 		}
 		return core.ResolveSuspendBlockersResponse{}, err
 	}
+	defer cancelRepair()
 	// Bound the remediation probe to 60s (matching ForceDestroy's
 	// daemon-handoff admission bound in AGENTS.md) so a stalled target
 	// cannot hold daemon replacement or the worker barrier open.
@@ -522,20 +555,19 @@ func (r *RuntimeState) resolveSuspendBlockersOwned(ctx context.Context, sessionI
 				lockFiles = append(lockFiles, file)
 			}
 		}
-		fenced := executor.WithCancellation(editCtx).WithInheritedFiles(lockFiles...)
+		fenced := executor.WithCancellation(repairCtx).WithInheritedFiles(lockFiles...)
 		return loaded.ResolveSuspendBlockers(sessionID, &fenced)
 	})
 	// A repair that failed after a worker connection dropped was stopped by
 	// that loss; say so instead of reporting the kill or the release failure.
 	lost := probeErr != nil && slices.ContainsFunc(edits, (*controller.WorkspaceEdit).Lost)
-	endEdits()
 	if lost {
-		if err := releaseIdleWorkspaceLeases(ctx, leases); err != nil {
+		if err := releaseIdleWorkspaceLeases(ctx, leases, edits); err != nil {
 			slog.Warn("could not release worker idle barriers after connection loss", "session_id", sessionID, "error", errorChainText(err))
 		}
 		return core.ResolveSuspendBlockersResponse{}, fmt.Errorf("worker connection was lost during suspend-blocker repair; the repair was stopped: %w", controller.ErrWorkspaceLeaseLost)
 	}
-	if err := releaseIdleWorkspaceLeases(ctx, leases); err != nil {
+	if err := releaseIdleWorkspaceLeases(ctx, leases, edits); err != nil {
 		return core.ResolveSuspendBlockersResponse{}, fmt.Errorf("blocker remediation finished, but the worker idle barrier could not be released: %w", err)
 	}
 	for _, held := range admissions {

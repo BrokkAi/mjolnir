@@ -1035,7 +1035,21 @@ func TestWorkspaceLeaseBlocksPromptsAndReleasesWithoutAdvancingRecovery(t *testi
 		}
 		requireNoError(t, workspace.Verify(ctx))
 		held.Drop()
-		edit, err := workspace.BeginEdit(ctx, &locator, handle.SessionID)
+		held, ok, err = core.TryAcquireFileLock(core.WorkspaceEditLockPath(workerRoot))
+		requireNoError(t, err)
+		if !ok {
+			t.Fatal("could not rehold edit lock")
+		}
+		go func() { time.Sleep(150 * time.Millisecond); held.Drop() }()
+		acquisition, cancelAcquisition := context.WithTimeout(ctx, time.Second)
+		edit, err := workspace.BeginEditWithAcquisition(ctx, acquisition, &locator, handle.SessionID)
+		requireNoError(t, err)
+		cancelAcquisition()
+		if edit.Context().Err() != nil {
+			t.Fatalf("acquisition ended live edit: %v", edit.Context().Err())
+		}
+		edit.End()
+		edit, err = workspace.BeginEdit(ctx, &locator, handle.SessionID)
 		requireNoError(t, err)
 		lock, ok, err := core.TryAcquireFileLock(core.WorkspaceEditLockPath(workerRoot))
 		requireNoError(t, err)

@@ -395,3 +395,54 @@ func TestWorkspaceReplacementCommittedSwapOutlivesUploadCancellation(t *testing.
 		t.Fatal(err)
 	}
 }
+
+type testWorkspaceLease struct{ released, dropped bool }
+
+func (l *testWorkspaceLease) Release(context.Context) error { l.released = true; return nil }
+func (l *testWorkspaceLease) Drop()                         { l.dropped = true }
+
+type testWorkspaceFence struct {
+	clear bool
+	err   error
+}
+
+func (e testWorkspaceFence) EndAndCheckFence() (bool, error) { return e.clear, e.err }
+
+func TestWorkspaceLeaseTeardownDropsContendedBorrowerAndReleasesClearLease(t *testing.T) {
+	ctx := context.Background()
+	held, clear, failed := &testWorkspaceLease{}, &testWorkspaceLease{}, &testWorkspaceLease{}
+	if err := releaseWorkspaceLease(ctx, held, testWorkspaceFence{clear: false}); err == nil {
+		t.Fatal("contended fence returned success")
+	}
+	if err := releaseWorkspaceLease(ctx, clear, testWorkspaceFence{clear: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := releaseWorkspaceLease(ctx, failed, testWorkspaceFence{err: errors.New("probe failed")}); err == nil {
+		t.Fatal("failed probe returned success")
+	}
+	if !held.dropped || held.released || !clear.released || clear.dropped || !failed.dropped || failed.released {
+		t.Fatalf("held=%+v clear=%+v failed=%+v", held, clear, failed)
+	}
+}
+
+func TestWorkspaceRepairDeadlineStartsAfterFenceAcquisition(t *testing.T) {
+	const bound = 2 * time.Second
+	var afterAcquire time.Time
+	ctx, cancel, err := workspaceRepairContext(context.Background(), bound, func(acquisition context.Context) (context.Context, error) {
+		select {
+		case <-time.After(200 * time.Millisecond):
+		case <-acquisition.Done():
+			return nil, acquisition.Err()
+		}
+		afterAcquire = time.Now()
+		return context.Background(), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	deadline, ok := ctx.Deadline()
+	if !ok || deadline.Sub(afterAcquire) < bound-50*time.Millisecond {
+		t.Fatalf("repair deadline after acquisition = %v", deadline.Sub(afterAcquire))
+	}
+}

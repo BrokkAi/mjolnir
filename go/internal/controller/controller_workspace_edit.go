@@ -39,6 +39,8 @@ type WorkspaceEdit struct {
 	cancel      context.CancelCauseFunc
 	lost        <-chan struct{}
 	lock        *core.FileLock
+	lockPath    string
+	endErr      error
 	watcherDone chan struct{}
 	once        sync.Once
 }
@@ -73,11 +75,34 @@ func (e *WorkspaceEdit) End() {
 		e.cancel(context.Canceled)
 		<-e.watcherDone
 		if e.lock != nil {
+			e.lockPath = e.lock.File().Name()
 			if err := e.lock.CloseKeepingInherited(); err != nil {
+				e.endErr = err
 				slog.Warn("could not release the workspace edit lock", "error", err)
 			}
 		}
 	})
+}
+
+// EndAndCheckFence ends the edit and tests whether a local descendant still
+// holds its inherited lock. A false result requires dropping the lease so the
+// worker keeps its disconnect fence until that descendant exits.
+func (e *WorkspaceEdit) EndAndCheckFence() (bool, error) {
+	e.End()
+	if e.endErr != nil {
+		return false, e.endErr
+	}
+	if e.lockPath == "" {
+		return true, nil
+	}
+	lock, acquired, err := core.TryAcquireFileLock(e.lockPath)
+	if err != nil || !acquired {
+		return false, err
+	}
+	if err := lock.Close(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // IdleWorkspaceLeaseAcquireForEdit upgrades an old local worker before an
@@ -120,6 +145,11 @@ func IdleWorkspaceLeaseAcquireForEdit(ctx context.Context, admission *core.Sessi
 // is killed, but the worker may start queued work before the kill lands, or
 // later still if the remote process outlives its SSH session.
 func (i *IdleWorkspaceLease) BeginEdit(ctx context.Context, locator *core.TargetsTargetLocator, sessionID string) (*WorkspaceEdit, error) {
+	return i.BeginEditWithAcquisition(ctx, ctx, locator, sessionID)
+}
+
+// BeginEditWithAcquisition bounds lock acquisition independently of the edit.
+func (i *IdleWorkspaceLease) BeginEditWithAcquisition(ctx, acquisition context.Context, locator *core.TargetsTargetLocator, sessionID string) (*WorkspaceEdit, error) {
 	editCtx, cancel := context.WithCancelCause(ctx)
 	e := &WorkspaceEdit{ctx: editCtx, cancel: cancel, lost: i.lost, watcherDone: make(chan struct{})}
 	go func() {
@@ -137,6 +167,9 @@ func (i *IdleWorkspaceLease) BeginEdit(ctx context.Context, locator *core.Target
 		e.End()
 		return nil, err
 	}
+	acquireCtx, cancelAcquire := context.WithCancel(acquisition)
+	stopAcquire := context.AfterFunc(editCtx, cancelAcquire)
+	defer func() { stopAcquire(); cancelAcquire() }()
 	if locator.Kind == core.TargetsTargetLocatorLocalBare {
 		if i.ProtocolVersion() < core.RelayFramedWriteFileProtocol {
 			return fail(errors.New("the running worker predates workspace edit-lock fencing; restart or replace the worker while idle before editing"))
@@ -145,15 +178,18 @@ func (i *IdleWorkspaceLease) BeginEdit(ctx context.Context, locator *core.Target
 		if err != nil {
 			return fail(err)
 		}
-		e.lock, err = core.AcquireFileLockPathCancellable(core.WorkspaceEditLockPath(root), func() bool { return editCtx.Err() != nil })
+		e.lock, err = core.AcquireFileLockPathCancellable(core.WorkspaceEditLockPath(root), func() bool { return acquireCtx.Err() != nil })
 		if err != nil {
 			if editCtx.Err() != nil {
 				return fail(context.Cause(editCtx))
 			}
+			if acquisition.Err() != nil {
+				return fail(context.Cause(acquisition))
+			}
 			return fail(err)
 		}
 	}
-	if err := i.Verify(editCtx); err != nil {
+	if err := i.Verify(acquireCtx); err != nil {
 		return fail(err)
 	}
 	if e.Lost() {
