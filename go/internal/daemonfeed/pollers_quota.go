@@ -38,11 +38,23 @@ type ImageRefreshReportFailed struct {
 	Error string
 }
 
+// A step of the host's refresh other than a pull failed, such as preparing
+// the host for its downloads. Reported once for the host, not once for each
+// image.
+type ImageRefreshReportHostFailed struct {
+	Host string
+	// What the host could not do, such as "prepare the image refresh".
+	Step  string
+	Error string
+}
+
 func (ImageRefreshReportStarted) isImageRefreshReport() {}
 
 func (ImageRefreshReportPulled) isImageRefreshReport() {}
 
 func (ImageRefreshReportFailed) isImageRefreshReport() {}
+
+func (ImageRefreshReportHostFailed) isImageRefreshReport() {}
 
 // What one host's refresh of one image did.
 //
@@ -86,7 +98,7 @@ func RefreshPreparedHostImage(refresh *core.ImageRefresh, executor core.CommandE
 	if !hasCached {
 		report(ImageRefreshReportStarted{Host: host, Image: refresh.Image})
 	}
-	if err := RunRefreshCommand(&refresh.Pull, executor); err != nil {
+	if err := RunRefreshCommand(&refresh.Pull, refresh.Image, executor); err != nil {
 		return nil, err
 	}
 	pulled, hasPulled := imageID(&refresh.ImageID, executor)
@@ -100,7 +112,7 @@ func RefreshPreparedHostImage(refresh *core.ImageRefresh, executor core.CommandE
 		outcome = ImageRefreshOutcomeUnchanged{}
 	}
 	if hasCached && refresh.Host.Kind != core.ImageHostSshNitro {
-		if err := RunRefreshCommand(&refresh.Prune, executor); err != nil {
+		if err := RunRefreshCommand(&refresh.Prune, refresh.Image, executor); err != nil {
 			return nil, err
 		}
 	}
@@ -118,13 +130,59 @@ func imageID(command *core.CommandSpec, executor core.CommandExecutor) (string, 
 	return id, id != ""
 }
 
-func RunRefreshCommand(command *core.CommandSpec, executor core.CommandExecutor) error {
+// A refresh command that did not run, or that the engine refused.
+//
+// What failed (the operation, and for a pull its image) stays apart from why
+// it failed (the cause), so the refresher can tell that one broken engine is
+// failing every image the same way without rewriting the message.
+type RefreshCommandError struct {
+	// The command's purpose, as the user reads it.
+	Operation string
+	// The image the command was about; empty for a command about the host.
+	Image string
+	// The engine's exit status; nil when the command did not run at all.
+	Status *int
+	// What the engine wrote to stderr, trimmed, or the innermost reason the
+	// command did not run.
+	Cause string
+	// Why the command did not run, when it did not.
+	Err error
+}
+
+// A command that did not run reads as the operation followed by its
+// reason, so the error chain formats each layer of that reason itself.
+func (e *RefreshCommandError) Error() string {
+	if e.Err != nil {
+		return e.Operation + " could not run: " + e.Err.Error()
+	}
+	return fmt.Sprintf("%s failed with status %d: %s", e.Operation, *e.Status, e.Cause)
+}
+
+func (e *RefreshCommandError) Unwrap() error { return e.Err }
+
+// The failure of a refresh command that did not run because of `err`. Its
+// cause is the innermost reason, so a command the daemon cannot execute
+// shares its cause with every other command that fails the same way.
+func RefreshCommandNotRun(operation string, image string, err error) *RefreshCommandError {
+	chain := core.ErrorChain(err)
+	return &RefreshCommandError{Operation: operation, Image: image, Cause: chain[len(chain)-1], Err: err}
+}
+
+// Run one refresh command. `image` is the image it is about, or empty for a
+// command about the host itself.
+func RunRefreshCommand(command *core.CommandSpec, image string, executor core.CommandExecutor) error {
 	output, err := executor.Execute(command)
 	if err != nil {
-		return err
+		return RefreshCommandNotRun(command.Purpose, image, err)
 	}
 	if output.Status != 0 {
-		return fmt.Errorf("%s failed with status %d: %s", command.Purpose, output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+		status := output.Status
+		return &RefreshCommandError{
+			Operation: command.Purpose,
+			Image:     image,
+			Status:    &status,
+			Cause:     strings.TrimSpace(core.LossyUTF8(output.Stderr)),
+		}
 	}
 	return nil
 }

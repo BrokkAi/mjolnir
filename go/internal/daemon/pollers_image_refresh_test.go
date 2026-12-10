@@ -5,7 +5,10 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -14,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -112,7 +116,8 @@ func TestTheImageRefresherSkipsAStoppedAppleContainerServiceWithoutStartingIt(t 
 	var reports refreshReports
 
 	stopped := newExecutor(false, "")
-	if _, _, _, ok := refreshOneHost(refresh(), stopped, reports.record()); ok {
+	recorder := newImageRefreshRecorder(reports.record(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if ok := refreshOneHost(refresh(), stopped, recorder); ok {
 		t.Fatal("a stopped service has nothing to record")
 	}
 	if want := []string{"container system status --format json"}; !slices.Equal(stopped.commands, want) {
@@ -123,9 +128,8 @@ func TestTheImageRefresherSkipsAStoppedAppleContainerServiceWithoutStartingIt(t 
 	}
 
 	running := newExecutor(true, "")
-	host, image, failure, ok := refreshOneHost(refresh(), running, reports.record())
-	if !ok || host != "apple container" || image != "ghcr.io/example/dev:latest" || failure != nil {
-		t.Fatalf("refresh = %q %q %v %v", host, image, failure, ok)
+	if !refreshOneHost(refresh(), running, recorder) {
+		t.Fatal("running host should continue")
 	}
 	want := []string{
 		"container system status --format json",
@@ -143,12 +147,14 @@ func TestTheImageRefresherSkipsAStoppedAppleContainerServiceWithoutStartingIt(t 
 		"container image prune",
 	} {
 		failing := newExecutor(true, failedCommand)
-		_, _, failure, ok := refreshOneHost(refresh(), failing, reports.record())
+		reports.taken()
+		ok := refreshOneHost(refresh(), failing, recorder)
 		if !ok {
 			t.Fatal("the failure is returned for the daemon to report")
 		}
-		if failure == nil || !strings.Contains(*failure, "image store unavailable") {
-			t.Fatalf("failure = %v", failure)
+		got := reports.taken()
+		if len(got) != 1 || !strings.Contains(got[0].(daemonfeed.ImageRefreshReportFailed).Error, "image store unavailable") {
+			t.Fatalf("failure = %v", got)
 		}
 		if last := failing.commands[len(failing.commands)-1]; last != failedCommand {
 			t.Fatalf("a failed download must not proceed to cleanup: last command %q, want %q", last, failedCommand)
@@ -195,7 +201,7 @@ func TestAFailedPullIsReportedAndLeavesTheOtherHostAlone(t *testing.T) {
 	executor := newFailingPullExecutor(failingImage)
 
 	var reports refreshReports
-	lastFailures := map[string]string{}
+	recorder := newImageRefreshRecorder(reports.record(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	_, err := RefreshHostImage(&broken, executor, reports.record())
 	if err == nil {
@@ -208,12 +214,12 @@ func TestAFailedPullIsReportedAndLeavesTheOtherHostAlone(t *testing.T) {
 	if !strings.Contains(reported, failingImage) {
 		t.Fatalf("%s", reported)
 	}
-	recordRefreshResult(lastFailures, broken.Host.Label(), broken.Image, &reported, reports.record())
+	recorder.record(refreshSubject{host: broken.Host.Label(), image: broken.Image}, err)
 
 	if _, err := RefreshHostImage(&healthy, executor, reports.record()); err != nil {
 		t.Fatalf("the second host still refreshes: %v", err)
 	}
-	recordRefreshResult(lastFailures, healthy.Host.Label(), healthy.Image, nil, reports.record())
+	recorder.record(refreshSubject{host: healthy.Host.Label(), image: healthy.Image}, nil)
 
 	failures := []daemonfeed.ImageRefreshReport{}
 	for _, report := range reports.taken() {
@@ -290,7 +296,8 @@ destination = "app"
 	for _, failedImage := range []string{"ghcr.io/example/bundle:latest", ""} {
 		plan := targets.ImageRefreshPlanFor(&config, []string{"first", "second"}, nil)
 		executor := newFailingPullExecutor(failedImage)
-		results := refreshHostImages(&host, plan, executor, func(daemonfeed.ImageRefreshReport) {})
+		var reports refreshReports
+		refreshHostImages(&host, plan, executor, newImageRefreshRecorder(reports.record(), slog.New(slog.NewTextHandler(io.Discard, nil))))
 		maintenance := []struct {
 			index   int
 			command string
@@ -319,9 +326,9 @@ destination = "app"
 			}
 		}
 		failedResult := ""
-		for _, result := range results {
-			if result.V2 != nil {
-				failedResult = result.V1
+		for _, result := range reports.taken() {
+			if failure, ok := result.(daemonfeed.ImageRefreshReportFailed); ok {
+				failedResult = failure.Image
 				break
 			}
 		}
@@ -329,6 +336,57 @@ destination = "app"
 			t.Fatalf("the failed image is %q, want %q", failedResult, failedImage)
 		}
 	}
+	plan := targets.ImageRefreshPlanFor(&config, []string{"first", "second"}, nil)
+	logs := &refreshLogCapture{}
+	var reports refreshReports
+	recorder := newImageRefreshRecorder(reports.record(), slog.New(logs))
+	failPull := false
+	executor := &imageTestExecutor{}
+	executor.execute = func(c *core.CommandSpec) (core.CommandOutput, error) {
+		if c.Purpose == refreshStepReconcile || (failPull && c.Purpose == plan.Pulls[0].Pull.Purpose) {
+			return core.CommandOutput{Status: 125, Stderr: []byte("socket denied")}, nil
+		}
+		return core.CommandOutput{Stdout: []byte("id")}, nil
+	}
+	pass := func() {
+		t.Helper()
+		complete := refreshHostImages(&host, plan, executor, recorder)
+		recorder.finishHost(imageHostID(&host), complete)
+		if !complete {
+			t.Fatal("Nitro pass incomplete")
+		}
+	}
+	pass()
+	if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelWarn}) {
+		t.Fatalf("maintain first: %v", got)
+	}
+	gotReports := reports.taken()
+	var hostFailures []daemonfeed.ImageRefreshReportHostFailed
+	for _, report := range gotReports {
+		if failure, ok := report.(daemonfeed.ImageRefreshReportHostFailed); ok {
+			hostFailures = append(hostFailures, failure)
+		}
+	}
+	if len(hostFailures) != 1 || hostFailures[0].Step != "reconcile Nitro sandbox images" {
+		t.Fatalf("host failures: %v", hostFailures)
+	}
+	pass()
+	if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelDebug}) {
+		t.Fatalf("maintain repeat: %v", got)
+	}
+	for _, report := range reports.taken() {
+		if _, ok := report.(daemonfeed.ImageRefreshReportHostFailed); ok {
+			t.Fatalf("repeated host failure: %v", report)
+		}
+	}
+	// Start a fresh host history so the pull owns the first warning in this pass.
+	recorder = newImageRefreshRecorder(reports.record(), slog.New(logs))
+	failPull = true
+	pass()
+	if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelWarn, slog.LevelDebug}) {
+		t.Fatalf("pull then maintain: %v", got)
+	}
+
 }
 
 // The pre-pull's whole point: an image the host does not have is downloaded
@@ -413,11 +471,11 @@ func TestAMissingImageIsPulledOnceAndNotAgainWhenPresent(t *testing.T) {
 // once, and hears again only when something changes.
 func TestAFailedPullIsReportedOnceUntilTheErrorChanges(t *testing.T) {
 	var reports refreshReports
-	lastFailures := map[string]string{}
+	recorder := newImageRefreshRecorder(reports.record(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	host := "podman on builder.example.test"
 	image := "ghcr.io/example/dev:latest"
 	fail := func(message string) {
-		recordRefreshResult(lastFailures, host, image, &message, reports.record())
+		recorder.record(refreshSubject{host: host, image: image}, errors.New(message))
 	}
 
 	fail("ssh: connect to host builder: timed out")
@@ -438,7 +496,7 @@ func TestAFailedPullIsReportedOnceUntilTheErrorChanges(t *testing.T) {
 
 	// A success clears the record, so the next failure is news even if it
 	// reads exactly like the last one.
-	recordRefreshResult(lastFailures, host, image, nil, reports.record())
+	recorder.record(refreshSubject{host: host, image: image}, nil)
 	if got := reports.taken(); len(got) != 0 {
 		t.Fatalf("a success says nothing here: %v", got)
 	}
@@ -513,4 +571,523 @@ func TestOnlyTheAppleContainerRefreshWaitsForItsStartup(t *testing.T) {
 			t.Fatalf("apple = %+v", got)
 		}
 	})
+}
+
+type refreshLogCapture struct {
+	mu     sync.Mutex
+	levels []slog.Level
+}
+
+func (h *refreshLogCapture) Enabled(context.Context, slog.Level) bool { return true }
+func (h *refreshLogCapture) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.levels = append(h.levels, r.Level)
+	return nil
+}
+func (h *refreshLogCapture) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *refreshLogCapture) WithGroup(string) slog.Handler      { return h }
+func (h *refreshLogCapture) take() []slog.Level {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := h.levels
+	h.levels = nil
+	return out
+}
+
+func TestDockerRefreshProbeFailureAndRecovery(t *testing.T) {
+	var reports refreshReports
+	logs := &refreshLogCapture{}
+	recorder := newImageRefreshRecorder(reports.record(), slog.New(logs))
+	a := imageRefreshOf(t, core.ImageHostLocalDocker, "first:latest")
+	b := imageRefreshOf(t, core.ImageHostLocalDocker, "second:latest")
+	plan := targets.ImageRefreshPlan{Pulls: []core.ImageRefresh{a, b}}
+	broken := true
+	commands := 0
+	executor := &imageTestExecutor{execute: func(c *core.CommandSpec) (core.CommandOutput, error) {
+		commands++
+		if c.Purpose == "check Docker engine" && broken {
+			return core.CommandOutput{Status: 1, Stderr: []byte(`permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock`)}, nil
+		}
+		return core.CommandOutput{Stdout: []byte("id")}, nil
+	}}
+	pass := func() bool {
+		complete := refreshHostImages(&a.Host, plan, executor, recorder)
+		recorder.finishHost(imageHostID(&a.Host), complete)
+		return complete
+	}
+	if pass() || commands != 1 {
+		t.Fatalf("failed probe must skip both pulls; commands = %d", commands)
+	}
+	if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelWarn}) {
+		t.Fatalf("first failure logs: %v", got)
+	}
+	if got := reports.taken(); len(got) != 1 {
+		t.Fatalf("first failure reports: %v", got)
+	} else if _, ok := got[0].(daemonfeed.ImageRefreshReportHostFailed); !ok {
+		t.Fatalf("expected host failure, got %#v", got[0])
+	}
+	if pass() || commands != 2 {
+		t.Fatalf("repeated probe must skip both pulls; commands = %d", commands)
+	}
+	if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelDebug}) {
+		t.Fatalf("repeat logs: %v", got)
+	}
+	if got := reports.taken(); len(got) != 0 {
+		t.Fatalf("repeat reports: %v", got)
+	}
+	broken = false
+	if !pass() || commands <= 3 {
+		t.Fatalf("recovery must try pulls; commands = %d", commands)
+	}
+	logs.take()
+	reports.taken()
+	broken = true
+	if pass() {
+		t.Fatal("probe should fail again")
+	}
+	if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelWarn}) {
+		t.Fatalf("failure after recovery logs: %v", got)
+	}
+	if got := reports.taken(); len(got) != 1 {
+		t.Fatalf("failure after recovery reports: %v", got)
+	}
+	before := commands
+	refreshHostImages(&a.Host, targets.ImageRefreshPlan{}, executor, recorder)
+	if commands != before {
+		t.Fatalf("empty plan ran %d commands", commands-before)
+	}
+}
+
+func TestImageRefreshReportsEachFailureBeforeTheBatchFinishes(t *testing.T) {
+	var reports refreshReports
+	logs := &refreshLogCapture{}
+	recorder := newImageRefreshRecorder(reports.record(), slog.New(logs))
+	a := imageRefreshOf(t, core.ImageHostLocalDocker, "docker")
+	b := imageRefreshOf(t, core.ImageHostLocalDocker, "other:latest")
+	plan := targets.ImageRefreshPlan{Pulls: []core.ImageRefresh{a, b}}
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	cause := "permission denied opening docker.sock"
+	executor := &imageTestExecutor{}
+	executor.execute = func(c *core.CommandSpec) (core.CommandOutput, error) {
+		if c.Purpose == b.Pull.Purpose {
+			close(entered)
+			<-release
+		}
+		if c.Purpose == a.Pull.Purpose || c.Purpose == b.Pull.Purpose {
+			return core.CommandOutput{Status: 1, Stderr: []byte(cause)}, nil
+		}
+		return core.CommandOutput{Stdout: []byte("id")}, nil
+	}
+	go func() { defer close(done); refreshHostImages(&a.Host, plan, executor, recorder) }()
+	// A failed assertion must not leave the refresh blocked at the gate.
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(func() { unblock(); <-done })
+	<-entered
+	if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelWarn}) {
+		t.Fatalf("first logs: %v", got)
+	}
+	first := reports.taken()
+	if len(first) != 1 {
+		t.Fatalf("first reports: %v", first)
+	}
+	f, ok := first[0].(daemonfeed.ImageRefreshReportFailed)
+	if !ok || f.Image != a.Image || f.Error != a.Pull.Purpose+" failed with status 1: "+cause {
+		t.Fatalf("first report: %#v", first[0])
+	}
+	unblock()
+	<-done
+	if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelDebug}) {
+		t.Fatalf("second logs: %v", got)
+	}
+	second := reports.taken()
+	if len(second) != 1 {
+		t.Fatalf("second reports: %v", second)
+	}
+	f, ok = second[0].(daemonfeed.ImageRefreshReportFailed)
+	if !ok || f.Image != b.Image || f.Error != b.Pull.Purpose+" failed with status 1: "+cause {
+		t.Fatalf("second report: %#v", second[0])
+	}
+	// A second pass must not generate more warnings or dashboard failures.
+	executor.execute = func(c *core.CommandSpec) (core.CommandOutput, error) {
+		if c.Purpose == a.Pull.Purpose || c.Purpose == b.Pull.Purpose {
+			return core.CommandOutput{Status: 1, Stderr: []byte(cause)}, nil
+		}
+		return core.CommandOutput{Stdout: []byte("id")}, nil
+	}
+	refreshHostImages(&a.Host, plan, executor, recorder)
+	if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelDebug, slog.LevelDebug}) {
+		t.Fatalf("repeat logs: %v", got)
+	}
+	if got := reports.taken(); len(got) != 0 {
+		t.Fatalf("repeat reports: %v", got)
+	}
+	executor.execute = func(c *core.CommandSpec) (core.CommandOutput, error) {
+		if c.Purpose == a.Pull.Purpose {
+			return core.CommandOutput{Status: 1, Stderr: []byte("disk full")}, nil
+		}
+		return core.CommandOutput{Stdout: []byte("id")}, nil
+	}
+	refreshOneHost(a, executor, recorder)
+	if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelWarn}) {
+		t.Fatalf("changed cause logs: %v", got)
+	}
+}
+
+func TestImageRefreshCauseOwnershipAcrossHostsAndRecovery(t *testing.T) {
+	var reports refreshReports
+	logs := &refreshLogCapture{}
+	recorder := newImageRefreshRecorder(reports.record(), slog.New(logs))
+	status := 1
+	failure := &daemonfeed.RefreshCommandError{Operation: "pull", Status: &status, Cause: "socket denied"}
+	a := refreshSubject{hostID: "one", host: "one", image: "a"}
+	b := refreshSubject{hostID: "one", host: "one", image: "b"}
+	other := refreshSubject{hostID: "two", host: "two", image: "a"}
+	var wg sync.WaitGroup
+	for _, subject := range []refreshSubject{a, other} {
+		wg.Add(1)
+		go func() { defer wg.Done(); recorder.record(subject, failure) }()
+	}
+	wg.Wait()
+	if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelWarn, slog.LevelWarn}) {
+		t.Fatalf("hosts: %v", got)
+	}
+	recorder.record(b, failure)
+	recorder.record(a, nil)
+	recorder.record(a, failure)
+	if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelDebug, slog.LevelDebug}) {
+		t.Fatalf("shared cause: %v", got)
+	}
+	recorder.finishHost("one", true)
+	recorder.record(a, nil)
+	recorder.record(b, nil)
+	recorder.finishHost("one", true)
+	recorder.record(a, failure)
+	if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelWarn}) {
+		t.Fatalf("recovered cause: %v", got)
+	}
+	// Recovery takes effect within a pass: once the cause's last holder
+	// succeeds, another image failing with it is news.
+	recorder.finishHost("one", false)
+	recorder.record(a, nil)
+	recorder.record(b, failure)
+	if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelWarn}) {
+		t.Fatalf("cause after its last holder recovered: %v", got)
+	}
+	recorder.record(b, nil)
+	recorder.finishHost("one", true)
+	recorder.retainHosts(map[string]struct{}{"two": {}})
+	recorder.record(b, failure)
+	if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelWarn}) {
+		t.Fatalf("removed cause: %v", got)
+	}
+
+	t.Run("platforms retain independent failures", func(t *testing.T) {
+		var reports refreshReports
+		logs := &refreshLogCapture{}
+		recorder := newImageRefreshRecorder(reports.record(), slog.New(logs))
+		host := core.ImageHost{Kind: core.ImageHostLocalDocker}
+		platformA, platformB := "linux/amd64", "linux/arm64"
+		a, ok := core.ImageRefreshFor(host, "example:latest", &platformA, core.ImagePullPolicyAuto)
+		if !ok {
+			t.Fatal("platform A must be refreshed")
+		}
+		b, ok := core.ImageRefreshFor(host, "example:latest", &platformB, core.ImagePullPolicyAuto)
+		if !ok {
+			t.Fatal("platform B must be refreshed")
+		}
+		executor := &imageTestExecutor{}
+		executor.execute = func(c *core.CommandSpec) (core.CommandOutput, error) {
+			if reflect.DeepEqual(c.Args, a.Pull.Args) {
+				return core.CommandOutput{Status: 1, Stderr: []byte("socket denied")}, nil
+			}
+			return core.CommandOutput{Stdout: []byte("id")}, nil
+		}
+		plan := targets.ImageRefreshPlan{Pulls: []core.ImageRefresh{a, b}}
+		refreshHostImages(&host, plan, executor, recorder)
+		if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelWarn}) {
+			t.Fatalf("first pass logs: %v", got)
+		}
+		reports.taken()
+		refreshHostImages(&host, plan, executor, recorder)
+		if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelDebug}) {
+			t.Fatalf("second pass logs: %v", got)
+		}
+		if got := reports.taken(); len(got) != 0 {
+			t.Fatalf("second pass reports: %v", got)
+		}
+
+		// Swap distinct failures between images, then exercise recovery at pass boundaries.
+		a = imageRefreshOf(t, core.ImageHostLocalDocker, "first:latest")
+		b = imageRefreshOf(t, core.ImageHostLocalDocker, "second:latest")
+		plan = targets.ImageRefreshPlan{Pulls: []core.ImageRefresh{a, b}}
+		causes := map[string]string{a.Pull.Purpose: "A", b.Pull.Purpose: "B"}
+		executor.execute = func(c *core.CommandSpec) (core.CommandOutput, error) {
+			if cause := causes[c.Purpose]; cause != "" {
+				return core.CommandOutput{Status: 1, Stderr: []byte(cause)}, nil
+			}
+			return core.CommandOutput{Stdout: []byte("id")}, nil
+		}
+		pass := func(want []slog.Level) {
+			t.Helper()
+			complete := refreshHostImages(&host, plan, executor, recorder)
+			recorder.finishHost(imageHostID(&host), complete)
+			if !complete {
+				t.Fatal("pass incomplete")
+			}
+			if got := logs.take(); !slices.Equal(got, want) {
+				t.Fatalf("pass logs: %v, want %v", got, want)
+			}
+		}
+		pass([]slog.Level{slog.LevelWarn, slog.LevelWarn})
+		causes[a.Pull.Purpose], causes[b.Pull.Purpose] = "B", "A"
+		pass([]slog.Level{slog.LevelDebug, slog.LevelDebug})
+		causes[a.Pull.Purpose], causes[b.Pull.Purpose] = "C", "C"
+		pass([]slog.Level{slog.LevelWarn, slog.LevelDebug})
+		causes[a.Pull.Purpose] = ""
+		pass([]slog.Level{slog.LevelDebug})
+		causes[b.Pull.Purpose] = ""
+		pass(nil)
+		causes[a.Pull.Purpose] = "C"
+		pass([]slog.Level{slog.LevelWarn})
+	})
+	t.Run("SSH arguments distinguish hosts with the same label", func(t *testing.T) {
+		var reports refreshReports
+		logs := &refreshLogCapture{}
+		recorder := newImageRefreshRecorder(reports.record(), slog.New(logs))
+		hostA := core.ImageHost{Kind: core.ImageHostSshDocker, SSH: &core.SshTarget{Destination: "builder", SSHArgs: []string{"-p", "2222"}}}
+		hostB := core.ImageHost{Kind: core.ImageHostSshDocker, SSH: &core.SshTarget{Destination: "builder", SSHArgs: []string{"-p", "2223"}}}
+		if hostA.Label() != hostB.Label() {
+			t.Fatalf("labels differ: %q and %q", hostA.Label(), hostB.Label())
+		}
+		a, ok := core.ImageRefreshFor(hostA, "example:latest", nil, core.ImagePullPolicyAuto)
+		if !ok {
+			t.Fatal("host A must be refreshed")
+		}
+		b, ok := core.ImageRefreshFor(hostB, "example:latest", nil, core.ImagePullPolicyAuto)
+		if !ok {
+			t.Fatal("host B must be refreshed")
+		}
+		failing := &imageTestExecutor{}
+		failing.execute = func(c *core.CommandSpec) (core.CommandOutput, error) {
+			if c.Purpose == a.Pull.Purpose {
+				return core.CommandOutput{Status: 1, Stderr: []byte("socket denied")}, nil
+			}
+			return core.CommandOutput{Stdout: []byte("id")}, nil
+		}
+		succeeding := &imageTestExecutor{}
+		succeeding.execute = func(*core.CommandSpec) (core.CommandOutput, error) {
+			return core.CommandOutput{Stdout: []byte("id")}, nil
+		}
+		refreshOneHost(a, failing, recorder)
+		refreshOneHost(b, failing, recorder)
+		if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelWarn, slog.LevelWarn}) {
+			t.Fatalf("separate hosts: %v", got)
+		}
+		reports.taken()
+		refreshOneHost(a, succeeding, recorder)
+		refreshOneHost(b, failing, recorder)
+		if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelDebug}) {
+			t.Fatalf("after one recovers: %v", got)
+		}
+		if got := reports.taken(); len(got) != 0 {
+			t.Fatalf("repeat reports: %v", got)
+		}
+	})
+
+	t.Run("transport error preserves the error chain", func(t *testing.T) {
+		var reports refreshReports
+		recorder := newImageRefreshRecorder(reports.record(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+		refresh := imageRefreshOf(t, core.ImageHostLocalPodman, "example:latest")
+		inner := fmt.Errorf("start podman: %w", &os.PathError{Op: "fork/exec", Path: "/usr/bin/podman", Err: syscall.EACCES})
+		executor := &imageTestExecutor{}
+		executor.execute = func(c *core.CommandSpec) (core.CommandOutput, error) {
+			if c.Purpose == refresh.Pull.Purpose {
+				return core.CommandOutput{}, inner
+			}
+			return core.CommandOutput{Stdout: []byte("id")}, nil
+		}
+		refreshOneHost(refresh, executor, recorder)
+		got := reports.taken()
+		if len(got) != 1 {
+			t.Fatalf("reports: %v", got)
+		}
+		failure, ok := got[0].(daemonfeed.ImageRefreshReportFailed)
+		want := refresh.Pull.Purpose + " could not run: " + errorChainText(inner)
+		if !ok || failure.Error != want {
+			t.Fatalf("report = %#v, want error %q", got[0], want)
+		}
+	})
+
+}
+
+func TestImageRefreshAppleStatusFailureIsReportedForHost(t *testing.T) {
+	var reports refreshReports
+	logs := &refreshLogCapture{}
+	recorder := newImageRefreshRecorder(reports.record(), slog.New(logs))
+	a := imageRefreshOf(t, core.ImageHostAppleContainer, "one:latest")
+	b := imageRefreshOf(t, core.ImageHostAppleContainer, "two:latest")
+	calls := 0
+	executor := &imageTestExecutor{}
+	executor.execute = func(c *core.CommandSpec) (core.CommandOutput, error) {
+		calls++
+		return core.CommandOutput{Status: 1, Stderr: []byte("status unavailable")}, nil
+	}
+	refreshHostImages(&a.Host, targets.ImageRefreshPlan{Pulls: []core.ImageRefresh{a, b}}, executor, recorder)
+	// A failed status check may be brief, so each image checks again; the
+	// repeat is the host's cause already reported, and nothing is pulled.
+	if calls != 2 {
+		t.Fatalf("commands: %d", calls)
+	}
+	if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelWarn, slog.LevelDebug}) {
+		t.Fatalf("logs: %v", got)
+	}
+	got := reports.taken()
+	if len(got) != 1 {
+		t.Fatalf("reports: %v", got)
+	}
+	if f, ok := got[0].(daemonfeed.ImageRefreshReportHostFailed); !ok || f.Host != a.Host.Label() || !strings.Contains(f.Error, "status unavailable") {
+		t.Fatalf("host report: %#v", got[0])
+	}
+	executor.execute = func(c *core.CommandSpec) (core.CommandOutput, error) {
+		if c.Program == "container" && slices.Equal(c.Args, []string{"system", "status", "--format", "json"}) {
+			return core.CommandOutput{Stdout: []byte(`{"status":"running"}`)}, nil
+		}
+		if c.Purpose == a.Pull.Purpose {
+			return core.CommandOutput{Status: 1, Stderr: []byte("status unavailable")}, nil
+		}
+		return core.CommandOutput{Stdout: []byte("id")}, nil
+	}
+	// The status check succeeding is recovery, so the pull failing with the
+	// same diagnostic is news again.
+	refreshHostImages(&a.Host, targets.ImageRefreshPlan{Pulls: []core.ImageRefresh{a}}, executor, recorder)
+	if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelWarn}) {
+		t.Fatalf("same cause after status recovery: %v", got)
+	}
+	got = reports.taken()
+	if len(got) != 1 {
+		t.Fatalf("image reports: %v", got)
+	}
+	if f, ok := got[0].(daemonfeed.ImageRefreshReportFailed); !ok || f.Image != a.Image || !strings.Contains(f.Error, "status unavailable") {
+		t.Fatalf("image report: %#v", got[0])
+	}
+	// The pull still holds the cause, so the status check failing with the
+	// same exit status and diagnostic is the cause already reported.
+	executor.execute = func(c *core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{Status: 1, Stderr: []byte("status unavailable")}, nil
+	}
+	refreshHostImages(&a.Host, targets.ImageRefreshPlan{Pulls: []core.ImageRefresh{a}}, executor, recorder)
+	if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelDebug}) {
+		t.Fatalf("status failure with the pull's cause: %v", got)
+	}
+	got = reports.taken()
+	if len(got) != 1 {
+		t.Fatalf("host reports: %v", got)
+	}
+	if _, ok := got[0].(daemonfeed.ImageRefreshReportHostFailed); !ok {
+		t.Fatalf("host report: %#v", got[0])
+	}
+	// Establish two image causes, interrupt the next pass at engine status,
+	// then confirm both causes remain known on the following complete pass.
+	plan := targets.ImageRefreshPlan{Pulls: []core.ImageRefresh{a, b}}
+	causes := map[string]string{a.Pull.Purpose: "A", b.Pull.Purpose: "B"}
+	statusFails := false
+	executor.execute = func(c *core.CommandSpec) (core.CommandOutput, error) {
+		if c.Program == "container" && slices.Equal(c.Args, []string{"system", "status", "--format", "json"}) {
+			if statusFails {
+				return core.CommandOutput{Status: 1, Stderr: []byte("status down")}, nil
+			}
+			return core.CommandOutput{Stdout: []byte(`{"status":"running"}`)}, nil
+		}
+		if cause := causes[c.Purpose]; cause != "" {
+			return core.CommandOutput{Status: 1, Stderr: []byte(cause)}, nil
+		}
+		return core.CommandOutput{Stdout: []byte("id")}, nil
+	}
+	pass := func() bool {
+		complete := refreshHostImages(&a.Host, plan, executor, recorder)
+		recorder.finishHost(imageHostID(&a.Host), complete)
+		return complete
+	}
+	if !pass() {
+		t.Fatal("first pass incomplete")
+	}
+	if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelWarn, slog.LevelWarn}) {
+		t.Fatalf("first logs: %v", got)
+	}
+	statusFails = true
+	if pass() {
+		t.Fatal("status failure completed pass")
+	}
+	logs.take()
+	statusFails = false
+	if !pass() {
+		t.Fatal("final pass incomplete")
+	}
+	if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelDebug, slog.LevelDebug}) {
+		t.Fatalf("after interruption: %v", got)
+	}
+
+	// A status check that reports a stopped engine has recovered, even
+	// though the stopped engine cuts the pass short: the same status error
+	// afterwards is news again.
+	statusFails = true
+	pass()
+	logs.take()
+	statusStopped := true
+	stopped := executor.execute
+	executor.execute = func(c *core.CommandSpec) (core.CommandOutput, error) {
+		if statusStopped && c.Program == "container" && slices.Equal(c.Args, []string{"system", "status", "--format", "json"}) {
+			return core.CommandOutput{Status: 1, Stdout: []byte(`{"status":"unregistered"}`)}, nil
+		}
+		return stopped(c)
+	}
+	if pass() {
+		t.Fatal("a stopped engine completed the pass")
+	}
+	statusStopped = false
+	pass()
+	if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelWarn, slog.LevelDebug}) {
+		t.Fatalf("status failure after a stopped engine: %v", got)
+	}
+
+	// A daemon that cannot execute the engine fails the pull and the next
+	// image's status probe for the same reason: one warning, two notices
+	// that each name their own operation.
+	for _, subject := range []refreshSubject{hostRefreshSubject(&a.Host, refreshStepEngineStatus), imageRefreshSubject(&a), imageRefreshSubject(&b)} {
+		recorder.record(subject, nil)
+	}
+	recorder.finishHost(imageHostID(&a.Host), true)
+	logs.take()
+	reports.taken()
+	missing := fmt.Errorf("start container: %w", &os.PathError{Op: "fork/exec", Path: "/usr/local/bin/container", Err: syscall.ENOENT})
+	probes := 0
+	executor.execute = func(c *core.CommandSpec) (core.CommandOutput, error) {
+		if c.Program == "container" && slices.Equal(c.Args, []string{"system", "status", "--format", "json"}) {
+			probes++
+			if probes == 1 {
+				return core.CommandOutput{Stdout: []byte(`{"status":"running"}`)}, nil
+			}
+			return core.CommandOutput{}, missing
+		}
+		if c.Purpose == a.Pull.Purpose {
+			return core.CommandOutput{}, missing
+		}
+		return core.CommandOutput{Stdout: []byte("id")}, nil
+	}
+	refreshHostImages(&a.Host, plan, executor, recorder)
+	if got := logs.take(); !slices.Equal(got, []slog.Level{slog.LevelWarn, slog.LevelDebug}) {
+		t.Fatalf("pull and probe that cannot execute the engine: %v", got)
+	}
+	notices := reports.taken()
+	if len(notices) != 2 {
+		t.Fatalf("notices: %v", notices)
+	}
+	if f, ok := notices[0].(daemonfeed.ImageRefreshReportFailed); !ok || !strings.HasPrefix(f.Error, a.Pull.Purpose+" could not run: ") {
+		t.Fatalf("pull notice: %#v", notices[0])
+	}
+	if f, ok := notices[1].(daemonfeed.ImageRefreshReportHostFailed); !ok || !strings.HasPrefix(f.Error, "check Apple container runtime could not run: ") {
+		t.Fatalf("probe notice: %#v", notices[1])
+	}
 }

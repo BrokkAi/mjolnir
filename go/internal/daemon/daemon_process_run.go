@@ -910,6 +910,8 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 				text = fmt.Sprintf("Image %s is ready on %s.", report.Image, report.Host)
 			case daemonfeed.ImageRefreshReportFailed:
 				text = fmt.Sprintf("Could not pull image %s on %s: %s", report.Image, report.Host, report.Error)
+			case daemonfeed.ImageRefreshReportHostFailed:
+				text = fmt.Sprintf("Could not %s on %s: %s", report.Step, report.Host, report.Error)
 			}
 			state.pushNotice("", text)
 		},
