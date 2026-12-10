@@ -18,6 +18,7 @@ import { useUiStore } from '../../stores/useUiStore';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { RawConversionPreview } from './RawConversionPreview';
 import { formatGiB, parseGiB } from '../gib';
+import { activeLocale } from '../../l10n';
 
 export interface SuspendedSessionsProps {
   workspaceId: string;
@@ -81,7 +82,7 @@ function recency(iso: string | undefined): string {
   if (!iso) return 'unknown time';
   const timestamp = Date.parse(iso);
   if (!Number.isFinite(timestamp)) return iso;
-  return new Date(timestamp).toLocaleString([], {
+  return new Date(timestamp).toLocaleString(activeLocale(), {
     month: 'short',
     day: 'numeric',
     hour: 'numeric',

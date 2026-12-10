@@ -53,6 +53,7 @@ type SetupOperations interface {
 //	/setup/save => POST save_setup
 //	/terminal/api-credential => GET api_credential
 //	/terminal/web-viewer/access => GET web_access
+//	/terminal/viewer-session => POST issue_viewer_session
 //	/terminal/web-viewer/recover => POST recover_web_viewer
 //	/terminal/web-viewer/listeners => GET inspect_web_listener
 //	/terminal/spinner-style => POST save_spinner_style
@@ -76,6 +77,7 @@ func setupRoutes() *Router {
 		Route(http.MethodPost, "/setup/save", saveSetup).
 		Route(http.MethodGet, "/terminal/api-credential", apiCredential).
 		Route(http.MethodGet, "/terminal/web-viewer/access", webAccess).
+		Route(http.MethodPost, "/terminal/viewer-session", issueViewerSession).
 		Route(http.MethodPost, "/terminal/web-viewer/recover", recoverWebViewer).
 		Route(http.MethodGet, "/terminal/web-viewer/listeners", inspectWebListener).
 		Route(http.MethodPost, "/terminal/spinner-style", saveSpinnerStyle).
@@ -166,6 +168,22 @@ func webAccess(ctx context.Context, state *serverState, r *http.Request) (*Respo
 		return nil, err
 	}
 	return runTerminalRead(ctx, state, backend.WebAccess)
+}
+
+// issueViewerSession signs a local client in as a viewer: the answer sets the
+// same session cookie the six-digit code earns at /auth/session. It is how the
+// desktop app signs in to the daemon on its own computer. The app reaches this
+// listener with the loopback credential `mj daemon endpoint` prints, which
+// already allows everything a viewer can do, so the cookie grants nothing new.
+// It does not wait for the web viewer's own listener, which may still be
+// starting, or may never start when its port is taken or it is turned off.
+func issueViewerSession(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	response, err := issueSessionCookie(state, http.StatusNoContent)
+	if err != nil {
+		return nil, err
+	}
+	response.Header.Set("Cache-Control", "no-store")
+	return response, nil
 }
 
 func recoverWebViewer(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {

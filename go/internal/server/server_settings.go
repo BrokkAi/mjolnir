@@ -62,7 +62,9 @@ type settingsDocument struct {
 type settingsPageRequest struct {
 	Draft json.RawMessage `json:"draft"`
 	Path  []string        `json:"path"`
-	// Language is the browser's language; absent or unknown is English.
+	// Language is the language the browser shows, which the page is drawn
+	// in. A browser older than the member sends none, and a language
+	// without a catalog draws in English.
 	Language l10n.Language `json:"language,omitempty"`
 }
 
@@ -72,10 +74,10 @@ func (r *settingsPageRequest) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	r.Draft = members["draft"]
-	if r.Path, err = settingsPath(members["path"]); err != nil {
+	if r.Language, err = settingsLanguage(members["language"]); err != nil {
 		return err
 	}
-	r.Language, err = settingsLanguage(members["language"])
+	r.Path, err = settingsPath(members["path"])
 	return err
 }
 
@@ -93,9 +95,10 @@ type settingsPageResponse struct {
 type settingsEditRequest struct {
 	Draft json.RawMessage `json:"draft"`
 	// Page is the page the edit was made on.
-	Page     []string            `json:"page"`
-	Edit     client.SettingsEdit `json:"edit"`
-	Language l10n.Language       `json:"language,omitempty"`
+	Page []string            `json:"page"`
+	Edit client.SettingsEdit `json:"edit"`
+	// Language is the language the browser shows (settingsPageRequest).
+	Language l10n.Language `json:"language,omitempty"`
 }
 
 func (r *settingsEditRequest) UnmarshalJSON(data []byte) error {
@@ -104,13 +107,13 @@ func (r *settingsEditRequest) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	r.Draft = members["draft"]
+	if r.Language, err = settingsLanguage(members["language"]); err != nil {
+		return err
+	}
 	if r.Page, err = settingsPath(members["page"]); err != nil {
 		return err
 	}
-	if r.Edit, err = client.UnmarshalSettingsEditJSON(members["edit"]); err != nil {
-		return err
-	}
-	r.Language, err = settingsLanguage(members["language"])
+	r.Edit, err = client.UnmarshalSettingsEditJSON(members["edit"])
 	return err
 }
 
@@ -129,7 +132,8 @@ type settingsSaveRequest struct {
 	Original json.RawMessage `json:"original"`
 	Draft    json.RawMessage `json:"draft"`
 	// Page is the page to show once saved, when it still exists.
-	Page     []string      `json:"page" serde:"default"`
+	Page []string `json:"page" serde:"default"`
+	// Language is the language the browser shows (settingsPageRequest).
 	Language l10n.Language `json:"language,omitempty"`
 }
 
@@ -140,13 +144,13 @@ func (r *settingsSaveRequest) UnmarshalJSON(data []byte) error {
 	}
 	r.Original = members["original"]
 	r.Draft = members["draft"]
+	if r.Language, err = settingsLanguage(members["language"]); err != nil {
+		return err
+	}
 	r.Page = []string{}
 	if page, ok := members["page"]; ok {
-		if r.Page, err = settingsPath(page); err != nil {
-			return err
-		}
+		r.Page, err = settingsPath(page)
 	}
-	r.Language, err = settingsLanguage(members["language"])
 	return err
 }
 
@@ -228,15 +232,15 @@ func settingsPath(raw json.RawMessage) ([]string, error) {
 	return out, nil
 }
 
-// settingsLanguage reads a request's optional language: a tag, or null or
-// absent for English.
+// settingsLanguage reads the optional `language` member: a language's tag,
+// or English when the member is absent or null.
 func settingsLanguage(raw json.RawMessage) (l10n.Language, error) {
 	if raw == nil {
 		return l10n.English, nil
 	}
 	var tag *string
 	if err := json.Unmarshal(raw, &tag); err != nil {
-		return "", err
+		return "", fmt.Errorf("language: %w", err)
 	}
 	if tag == nil {
 		return l10n.English, nil

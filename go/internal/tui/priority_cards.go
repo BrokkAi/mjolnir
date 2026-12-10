@@ -208,6 +208,9 @@ func (c *streamContext) notificationCardText(entry *NotificationEntry, active, i
 	pane := &dashboard.notifications
 	text := dashboard.selectedNotificationText(entry)
 	sessionID := dashboard.notificationDestination(entry)
+	if dashboard.cardFormRequested(entry) {
+		sessionID = dashboard.notificationFormDestination(entry)
+	}
 	replyError := ""
 	// Unsent-reply notes are for a card that can be replied to.
 	if reply, ok := pane.replies[sessionID]; ok && entry.allowsQuickReply() {
@@ -308,22 +311,29 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 		)
 	})
 
-	// The form is answered inline only on the active card, and only when it
-	// fits the viewport.
+	// The form is answered inline only on the active card, only when the
+	// holder chat has the published request selected, and only when it fits
+	// the viewport.
 	formOpen, inlineForm := false, false
 	formHeight := 0
 	if active && formRequested && c.activeChat != nil {
-		var natural int
-		natural, formOpen = c.activeChat.ElicitationHeight(c.width)
-		if formOpen && c.height >= priorityFormChrome+priorityFormMinimum {
-			inlineForm = true
-			formHeight = min(max(natural, priorityFormMinimum), max(c.height-priorityFormChrome-2, priorityFormMinimum))
+		publishedRequestID := ""
+		if entry.published != nil && entry.published.Form != nil {
+			publishedRequestID = entry.published.Form.RequestID
+		}
+		if c.activeChat.SelectElicitationRequest(publishedRequestID) {
+			var natural int
+			natural, formOpen = c.activeChat.ElicitationHeight(c.width)
+			if formOpen && c.height >= priorityFormChrome+priorityFormMinimum {
+				inlineForm = true
+				formHeight = min(max(natural, priorityFormMinimum), max(c.height-priorityFormChrome-2, priorityFormMinimum))
+			}
 		}
 	}
 	if inlineForm {
-		c.addFormBlock(stream, index, entry, sessionID, formHeight)
+		c.addFormBlock(stream, index, entry, dashboard.notificationFormDestination(entry), formHeight)
 	} else {
-		stream.addText(index, c.notificationCardText(entry, active, false, formOpen), c.width)
+		c.addWrappedText(stream, index, entry.sessionID, c.notificationCardText(entry, active, false, formOpen))
 	}
 
 	replyRow := -1
@@ -333,17 +343,36 @@ func (c *streamContext) addNotificationCard(stream *priorityStream, index int, e
 			c.drawNotificationReply(frame, row, entry, sessionID, active)
 		})
 	}
+	// An ordinary card is a feed item: it offers the way to its session and,
+	// on the Decisions tab, the deferral an elicitation shares with the
+	// Decision Cards beside it. Inbox triage (clearing, ignoring) is gone.
 	stream.add(index, "", func(frame *chat.Frame, row uv.Rectangle) {
-		c.drawButtons(frame, row, entry, []streamButton{
+		buttons := []streamButton{
 			{c.notificationControl(entry, CommandIdNotificationOpen), l10n.T("Go to Session"), true},
-			{
-				c.notificationControl(entry, CommandIdNotificationClear), l10n.T("Clear & Next"),
-				entry.target != nil && !dashboard.notificationDismissalPending(entry.sessionID),
-			},
-			{c.notificationControl(entry, CommandIdNotificationIgnoreSession), l10n.T("Ignore Session"), true},
-		})
+		}
+		if dashboard.PriorityTab() == PriorityTabDecisions && dashboard.entryIsDecision(entry) {
+			buttons = append(buttons, streamButton{c.notificationControl(entry, CommandIdNotificationSkip), l10n.T("Skip"), true})
+		}
+		c.drawButtons(frame, row, entry, buttons)
 	})
 	return replyRow
+}
+
+// addWrappedText adds text as wrapped rows that can be selected, reusing
+// the session's cached layout when its text and the width are unchanged.
+func (c *streamContext) addWrappedText(stream *priorityStream, card int, sessionID, text string) {
+	wrapped := c.dashboard.wrappedNotificationText(sessionID, text, c.width)
+	for group, lines := range wrapped.lines {
+		for index, line := range lines {
+			shown := ""
+			if index == 0 {
+				shown = wrapped.logical[group]
+			}
+			stream.appendRow(streamRow{card: card, text: shown, continuation: index > 0, paint: func(frame *chat.Frame, row uv.Rectangle) {
+				frame.RenderWidget(chat.NewParagraph(chat.TextFrom(line)), row)
+			}})
+		}
+	}
 }
 
 // addFormBlock reserves height rows for the active card's inline form. Drawn
@@ -507,7 +536,8 @@ func (c *streamContext) drawMessageNavigation(
 	headerWidth int,
 ) int {
 	dashboard := c.dashboard
-	if entry.published == nil || entry.itemCount() == 0 {
+	if entry.published == nil || entry.itemCount() == 0 ||
+		(dashboard.PriorityTab() == PriorityTabDecisions && dashboard.entryIsElicitation(entry)) {
 		return row.Dx()
 	}
 	index := dashboard.selectedNotificationItem(entry)

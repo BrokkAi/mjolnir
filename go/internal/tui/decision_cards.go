@@ -9,9 +9,11 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -79,6 +81,23 @@ type decisionPaneState struct {
 	replies map[string]*QuickReply
 	// qaArmed means the next digit opens a context item.
 	qaArmed bool
+	// bodyCache is each card's laid-out body, keyed by decision id: a
+	// redraw that changes neither the card, the width, the chosen option,
+	// the opened context nor the blocked state reuses it untouched.
+	bodyCache map[string]decisionBodyCacheEntry
+}
+
+// decisionBodyCacheEntry is one card's cached body layout and the inputs
+// that produced it.
+type decisionBodyCacheEntry struct {
+	width    int
+	selected string
+	expanded string
+	blocked  bool
+	theme    core.UiTheme
+	ascii    bool
+	digest   uint64
+	rows     []decisionRow
 }
 
 func (s *decisionPaneState) ensure() {
@@ -88,6 +107,7 @@ func (s *decisionPaneState) ensure() {
 		s.inFlight = map[string]decisionInFlight{}
 		s.errors = map[string]string{}
 		s.replies = map[string]*QuickReply{}
+		s.bodyCache = map[string]decisionBodyCacheEntry{}
 	}
 }
 
@@ -129,6 +149,11 @@ func (d *DashboardState) SetDecisionCards(cards []core.DecisionCard) {
 	for key := range state.replies {
 		if prune(strings.TrimPrefix(key, decisionReplyKeyPrefix)) {
 			delete(state.replies, key)
+		}
+	}
+	for id := range state.bodyCache {
+		if prune(id) {
+			delete(state.bodyCache, id)
 		}
 	}
 	d.notifications.skipped = slices.DeleteFunc(d.notifications.skipped, func(card SkippedCard) bool {
@@ -645,8 +670,86 @@ func decisionTableLines(table core.DecisionEvidenceTable, width int) []chat.Line
 	return lines
 }
 
-// decisionBody is everything the card says, laid out for width.
+// decisionCardDigest hashes everything the body layout reads, so a
+// republished card with new words lays out afresh while an unchanged one
+// reuses its rows. Hashing is the cheap part; wrapping and table layout
+// are the expensive part it avoids.
+func decisionCardDigest(card *core.DecisionCard) uint64 {
+	hash := fnv.New64a()
+	write := func(parts ...string) {
+		for _, part := range parts {
+			hash.Write([]byte(part))
+			hash.Write([]byte{0})
+		}
+	}
+	write(strconv.FormatInt(card.CreatedAtMs, 10), strconv.FormatInt(card.UpdatedAtMs, 10),
+		strconv.FormatBool(card.Suspended), card.Headline, card.Summary, card.Recommendation)
+	for _, option := range card.Options {
+		write(option.ID, option.Label, option.Consequence, strconv.FormatBool(option.Recommended))
+	}
+	for _, block := range card.Evidence {
+		switch block := block.(type) {
+		case core.DecisionEvidenceTable:
+			write("table", block.Title, block.Note, strconv.Itoa(len(block.Headers)), strconv.Itoa(len(block.Rows)))
+			write(block.Headers...)
+			for _, row := range block.Rows {
+				write(row...)
+			}
+		case core.DecisionEvidenceMarkdown:
+			write("markdown", block.Title, block.Text)
+		}
+	}
+	for _, qa := range card.ContextQA {
+		write(qa.ID, qa.Question, qa.Answer, qa.Citation)
+	}
+	return hash.Sum64()
+}
+
+// decisionExpandedSignature names which context items are open, in card
+// order, so the signature needs no map ordering.
+func decisionExpandedSignature(state *decisionPaneState, card *core.DecisionCard) string {
+	open := state.expanded[card.DecisionID]
+	if len(open) == 0 {
+		return ""
+	}
+	var signature strings.Builder
+	for index := range card.ContextQA {
+		key := decisionQAKey(card.ContextQA, index)
+		if open[key] {
+			signature.WriteString(key)
+			signature.WriteByte(0)
+		}
+	}
+	return signature.String()
+}
+
+// decisionBody is everything the card says, laid out for width. The layout
+// is cached per card: scrolling, spinner ticks and moving the keyboard to
+// another card reuse it without re-parsing markdown or re-shrinking
+// tables.
 func (d *DashboardState) decisionBody(card *core.DecisionCard, width int) []decisionRow {
+	state := &d.notifications.decisions
+	state.ensure()
+	selected := state.selected[card.DecisionID]
+	expanded := decisionExpandedSignature(state, card)
+	blocked := d.decisionBlocked(card)
+	theme := chat.Current()
+	ascii := chat.ASCII()
+	digest := decisionCardDigest(card)
+	if entry, ok := state.bodyCache[card.DecisionID]; ok &&
+		entry.width == width && entry.selected == selected && entry.expanded == expanded &&
+		entry.blocked == blocked && entry.theme == theme && entry.ascii == ascii && entry.digest == digest {
+		return entry.rows
+	}
+	rows := d.buildDecisionBody(card, width)
+	state.bodyCache[card.DecisionID] = decisionBodyCacheEntry{
+		width: width, selected: selected, expanded: expanded, blocked: blocked,
+		theme: theme, ascii: ascii, digest: digest, rows: rows,
+	}
+	return rows
+}
+
+func (d *DashboardState) buildDecisionBody(card *core.DecisionCard, width int) []decisionRow {
 	state := &d.notifications.decisions
 	rows := decisionRows{width: width}
 	bold := chat.Style{}.Add(chat.ModifierBold)

@@ -841,7 +841,6 @@ var choiceLabels = map[string]l10n.Text{
 	"bare":            "Bare checkout",
 	"podman":          "Podman",
 	"docker":          "Docker",
-	"apple-container": "Apple container",
 	"guardian":        "Ask for approvals",
 	"yolo":            "Allow all actions",
 	"left":            "Left",
@@ -922,6 +921,11 @@ func (s SettingsText) ChoiceLabel(path []string, value, draft any) string {
 			return s.loc.T("Manual")
 		}
 		return text
+	}
+	// Named as a choice of its own; the dashboard words the same English
+	// inside a phrase, which other languages write in lower case.
+	if text == "apple-container" {
+		return s.loc.Tc("runtime choice", "Apple container")
 	}
 	if label, ok := choiceLabels[text]; ok {
 		return s.loc.T(label)

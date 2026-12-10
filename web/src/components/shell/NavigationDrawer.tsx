@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { t } from '../../l10n';
 import { useUiStore } from '../../stores/useUiStore';
 import { NavContent } from './NavContent';
 import { useEdgeSwipe } from './useEdgeSwipe';
@@ -33,7 +34,7 @@ export function NavigationDrawer() {
         onClick={() => setOpen(false)}
       />
       <aside
-        aria-label="Navigation"
+        aria-label={t('Navigation')}
         inert={!open}
         className={`absolute inset-y-0 left-0 w-72 max-w-[85vw] border-r border-line bg-surface pt-safe pb-safe pl-safe shadow-2xl transition-transform duration-200 ${
           open ? 'translate-x-0' : '-translate-x-full'
