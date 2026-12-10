@@ -274,8 +274,11 @@ type CommittedState struct {
 	// this record instead of the store, and a change to it publishes a
 	// revision.
 	StartupGroups core.SnapshotMap[string, StartupGroupStatus]
-	// SubagentReports is each sub-agent child's recorded report, keyed by
-	// child session. A child with nothing recorded has no entry.
+	// SubagentReports is each retained (active, non-parked) sub-agent child's
+	// recorded report, keyed by child session. Stopped and parked children are
+	// excluded so historical handbacks are read from SQLite on demand instead
+	// of remaining pinned in daemon memory. A child with nothing recorded has
+	// no entry.
 	SubagentReports core.SnapshotMap[string, core.SubagentReport]
 	Turns           core.SnapshotMap[string, CommittedTurn]
 	// WaitRevisions: only this session's committed wait inputs advance this
@@ -403,6 +406,12 @@ func committedTurnRead(connection Queryer, id string, previous *CommittedTurn) (
 	}, nil
 }
 
+// SubagentReportRetained reports whether a session's sub-agent report is cached
+// in CommittedState.SubagentReports.
+func SubagentReportRetained(record *core.SessionRecord) bool {
+	return record != nil && record.State.IsActive() && record.State != core.SessionStateParked
+}
+
 // committedStateBootstrap is CommittedState::bootstrap: every published
 // record, read from one snapshot when the writer starts.
 func committedStateBootstrap(connection *Connection, sessionsRoot string) (*CommittedState, error) {
@@ -454,7 +463,7 @@ func committedStateBootstrap(connection *Connection, sessionsRoot string) (*Comm
 		return nil, err
 	}
 	for _, child := range children {
-		if !state.Sessions.ContainsKey(child) {
+		if !SubagentReportRetained(state.Sessions.GetShared(child)) {
 			continue
 		}
 		report, err := loadSubagentReportWith(transaction, child)
@@ -584,6 +593,8 @@ func finishOperation(connection *Connection, previous *CommittedState, sessionsR
 	relations := map[string]struct{}{}
 	startupKeys := map[string]struct{}{}
 	reportKeys := map[string]struct{}{}
+	directReportKeys := map[string]struct{}{}
+	unretainedReportKeys := map[string]struct{}{}
 	retiredAllocations := previous.RetiredContainerAllocations
 	environmentOwners := map[string]struct{}{}
 	for _, change := range keys {
@@ -722,14 +733,18 @@ func finishOperation(connection *Connection, previous *CommittedState, sessionsR
 					return nil, err
 				}
 			}
-			membershipChanged := state.Sessions.ContainsKey(key) != (record != nil)
-			if !committedRecordEqual(state.Sessions.GetShared(key), record) {
+			membershipChanged := (previousRecord != nil) != (record != nil)
+			reportRetentionChanged := SubagentReportRetained(previousRecord) != SubagentReportRetained(record)
+			if !committedRecordEqual(previousRecord, record) {
 				if record != nil {
 					state.Sessions.Insert(key, *record)
 				} else {
 					state.Sessions.Remove(key)
 				}
 				changed = true
+			}
+			if reportRetentionChanged {
+				reportKeys[key] = struct{}{}
 			}
 			// A formerly unsupported parent/child may now be readable.
 			// Re-evaluate only its indexed relationships, not all history.
@@ -858,6 +873,7 @@ func finishOperation(connection *Connection, previous *CommittedState, sessionsR
 			startupKeys[key] = struct{}{}
 		case "report":
 			reportKeys[key] = struct{}{}
+			directReportKeys[key] = struct{}{}
 		default:
 			return nil, fmt.Errorf("unknown committed record kind %s", kind)
 		}
@@ -881,12 +897,18 @@ func finishOperation(connection *Connection, previous *CommittedState, sessionsR
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(reportKeys)) {
+		record := state.Sessions.GetShared(key)
 		var report *core.SubagentReport
-		if state.Sessions.ContainsKey(key) {
+		if SubagentReportRetained(record) {
 			var err error
 			report, err = loadSubagentReportWith(transaction, key)
 			if err != nil {
 				return nil, err
+			}
+		} else if record != nil {
+			if _, direct := directReportKeys[key]; direct {
+				unretainedReportKeys[key] = struct{}{}
+				changed = true
 			}
 		}
 		if !committedRecordEqual(subagentReports.GetShared(key), report) {
@@ -969,7 +991,18 @@ func finishOperation(connection *Connection, previous *CommittedState, sessionsR
 			wakes.mailboxTargets = append(wakes.mailboxTargets, id)
 		}
 	}
+	notifiedReports := map[string]struct{}{}
 	for id := range previous.SubagentReports.Changes(subagentReports, committedRecordEqual[core.SubagentReport]) {
+		notifiedReports[id] = struct{}{}
+		waitRevisions.InsertShared(id, next)
+		if wakes != nil {
+			wakes.reportTargets = append(wakes.reportTargets, id)
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(unretainedReportKeys)) {
+		if _, seen := notifiedReports[id]; seen {
+			continue
+		}
 		waitRevisions.InsertShared(id, next)
 		if wakes != nil {
 			wakes.reportTargets = append(wakes.reportTargets, id)

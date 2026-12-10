@@ -561,6 +561,7 @@ func TestStartupGroupsAndSubagentReportsArePublishedPerSession(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "controller.sqlite")
 	for _, id := range []string{"first", "second"} {
 		record := session(id, "project")
+		record.State = core.SessionStateRunning
 		if err := SaveSessionTo(path, &record); err != nil {
 			t.Fatal(err)
 		}
@@ -732,7 +733,13 @@ func TestDeletingASessionPublishesItsAbsenceAndKeepsAHeldSnapshot(t *testing.T) 
 
 func TestOrphanedStartupGroupsAndHandbacksExcluded(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "controller.sqlite")
-	committedSaveSessions(t, path, "kept", "deleted")
+	for _, id := range []string{"kept", "deleted"} {
+		record := session(id, "project")
+		record.State = core.SessionStateRunning
+		if err := SaveSessionTo(path, &record); err != nil {
+			t.Fatal(err)
+		}
+	}
 	owner := committedTestWriter(t, path)
 	if err := committedExecute(owner.writer, "seed startup and handbacks", func(connection *Connection) error {
 		if _, err := connection.Exec(`INSERT INTO startup_steps(session_id,group_id,command_id,step_json,phase)
@@ -796,5 +803,72 @@ func TestOrphanedStartupGroupsAndHandbacksExcluded(t *testing.T) {
 	evicted := committedSnapshot(t, owner.writer)
 	if evicted.StartupGroups.ContainsKey("kept") || evicted.SubagentReports.ContainsKey("kept") {
 		t.Fatal("direct session deletion must evict startup group and report")
+	}
+}
+
+func TestStoppedAndParkedSubagentReportsExcludedAndReloaded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "controller.sqlite")
+	saveWithState := func(id string, state core.SessionState) {
+		t.Helper()
+		record := session(id, "project")
+		record.State = state
+		if err := SaveSessionTo(path, &record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saveWithState("running", core.SessionStateRunning)
+	saveWithState("parked", core.SessionStateParked)
+	saveWithState("stopped", core.SessionStateStopped)
+	owner := committedTestWriter(t, path)
+	before := committedSnapshot(t, owner.writer)
+	if err := committedExecute(owner.writer, "seed reports", func(connection *Connection) error {
+		_, err := connection.Exec(`INSERT INTO subagent_handbacks(child_session_id,handback_command_id,handback_message,handback_recorded_at_ms)
+             VALUES ('running','c1','live',1),
+                    ('parked','c2','parked',2),
+                    ('stopped','c3','done',3)`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	after := committedSnapshot(t, owner.writer)
+	if !after.SubagentReports.ContainsKey("running") {
+		t.Fatal("running session report must be retained")
+	}
+	for _, id := range []string{"parked", "stopped"} {
+		if after.SubagentReports.ContainsKey(id) {
+			t.Fatalf("%s session report must not be retained", id)
+		}
+		if after.WaitRevisions.GetShared(id) == nil || (before.WaitRevisions.GetShared(id) != nil && *after.WaitRevisions.GetShared(id) <= *before.WaitRevisions.GetShared(id)) {
+			t.Fatalf("%s handback write must still advance wait revision", id)
+		}
+	}
+	setState := func(id string, state core.SessionState) {
+		t.Helper()
+		if err := committedExecute(owner.writer, "set session state", func(connection *Connection) error {
+			_, err := connection.Exec("UPDATE sessions SET state = ?1 WHERE session_id = ?2", string(state), id)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setState("running", core.SessionStateParked)
+	if committedSnapshot(t, owner.writer).SubagentReports.ContainsKey("running") {
+		t.Fatal("parking a running session must evict its cached report")
+	}
+	setState("parked", core.SessionStateRunning)
+	reloaded := committedSnapshot(t, owner.writer).SubagentReports.GetShared("parked")
+	if reloaded == nil || reloaded.Handback == nil || reloaded.Handback.Message != "parked" {
+		t.Fatalf("resuming a parked session must reload its report, got %+v", reloaded)
+	}
+	if err := owner.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	owner = committedTestWriter(t, path)
+	bootstrapped := committedSnapshot(t, owner.writer)
+	if !bootstrapped.SubagentReports.ContainsKey("parked") {
+		t.Fatal("bootstrapped running session report missing")
+	}
+	if bootstrapped.SubagentReports.ContainsKey("running") || bootstrapped.SubagentReports.ContainsKey("stopped") {
+		t.Fatal("bootstrapped parked/stopped session reports must not be retained")
 	}
 }

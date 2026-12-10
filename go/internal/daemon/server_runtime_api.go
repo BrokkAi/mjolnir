@@ -5499,11 +5499,13 @@ func (a *ApiBackend) SubagentReport(ctx context.Context, sessionID string) (*ser
 		if record == nil {
 			return nil, nil
 		}
-		var report core.SubagentReport
-		if recorded := committed.SubagentReports.GetShared(sessionID); recorded != nil {
-			report = *recorded
+		if store.SubagentReportRetained(committed.State.Sessions.GetShared(sessionID)) {
+			var report core.SubagentReport
+			if recorded := committed.SubagentReports.GetShared(sessionID); recorded != nil {
+				report = *recorded
+			}
+			return &server.SubagentReportRecord{HasHandback: record.HandbackTool, Report: report}, nil
 		}
-		return &server.SubagentReportRecord{HasHandback: record.HandbackTool, Report: report}, nil
 	}
 	return apiBlocking(ctx, "load sub-agent report", func() (*server.SubagentReportRecord, error) {
 		record, err := store.LoadSubagent(sessionID)
