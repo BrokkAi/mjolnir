@@ -2742,7 +2742,7 @@ func (r *renderReconciler) walk(directory *ConfinedDir, relative string) error {
 			}
 			continue
 		}
-		if _, ok := r.directories[child]; ok && entry.Kind == EntryKindDirectory {
+		if entry.Kind == EntryKindDirectory {
 			subdirectory, err := directory.OpenDir(entry.Name)
 			if err != nil {
 				return err
@@ -2750,12 +2750,20 @@ func (r *renderReconciler) walk(directory *ConfinedDir, relative string) error {
 			if subdirectory == nil {
 				continue
 			}
-			err = r.walk(subdirectory, child)
+			_, needed := r.directories[child]
+			if !needed {
+				needed, err = r.directoryAlias(subdirectory, child)
+			}
+			if err == nil && needed {
+				err = r.walk(subdirectory, child)
+			}
 			closeConfinedDir(subdirectory)
 			if err != nil {
 				return err
 			}
-			continue
+			if needed {
+				continue
+			}
 		}
 		if entry.Kind == EntryKindFile {
 			alias, err := r.caseAlias(directory, child, entry.Name)
@@ -2778,6 +2786,39 @@ func (r *renderReconciler) walk(directory *ConfinedDir, relative string) error {
 		r.changed = true
 	}
 	return nil
+}
+
+// directoryAlias asks the filesystem whether a differently cased planned
+// directory resolves to the directory being walked.
+func (r *renderReconciler) directoryAlias(directory *ConfinedDir, relative string) (bool, error) {
+	info, err := directory.dir.Stat()
+	if err != nil {
+		return false, err
+	}
+	for candidate := range r.directories {
+		if !strings.EqualFold(candidate, relative) {
+			continue
+		}
+		other, err := openMemoryDirectory(r.root, candidate)
+		if errors.Is(err, syscall.ELOOP) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if other == nil {
+			continue
+		}
+		otherInfo, err := other.dir.Stat()
+		closeConfinedDir(other)
+		if err != nil {
+			return false, err
+		}
+		if os.SameFile(info, otherInfo) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // caseAlias is the document that the file name in directory, at relative,
@@ -2805,6 +2846,9 @@ func (r *renderReconciler) caseAlias(directory *ConfinedDir, relative, name stri
 	for _, candidate := range candidates {
 		parent, candidateName := documentLocation(candidate)
 		candidateDirectory, err := openMemoryDirectory(r.root, parent)
+		if errors.Is(err, syscall.ELOOP) {
+			continue
+		}
 		if err != nil {
 			return "", err
 		}
@@ -2864,6 +2908,9 @@ func (r *renderReconciler) publish(relative string) error {
 			}
 			if child, err = directory.CreateDirAll(part); err != nil {
 				return err
+			}
+			if r.readOnly {
+				r.finish[filepath.Join(current, part)] = struct{}{}
 			}
 		}
 		closeConfinedDir(directory)

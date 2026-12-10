@@ -1043,6 +1043,49 @@ func TestCanonicalRenderRepairsPlantedLinkAndExtraFile(t *testing.T) {
 // earlier render made read-only: publishing into it must succeed, and the
 // walk must recognize notes/b.md listed under "Notes". On a case-sensitive
 // one, a case variant is a different, stale file.
+func TestCanonicalRenderSealsNewIntermediateDirectories(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not use Unix directory modes")
+	}
+	root := filepath.Join(memoryRenderTempDir(t), "project/memory")
+	state := mustMemory(ReadCanonicalState(root))
+	tree := memorySnapshotOf(map[string]string{"/one/two/three/note.md": "note"})
+	commitMemoryRender(t, root, &state, &tree, "new")
+	for _, path := range []string{"", "one", "one/two", "one/two/three"} {
+		if mode := mustMemory(os.Stat(filepath.Join(root, filepath.FromSlash(path)))).Mode().Perm(); mode != 0o500 {
+			t.Fatalf("%s mode = %o", path, mode)
+		}
+	}
+}
+
+func TestCanonicalRenderAliasProbeWithObstructedParent(t *testing.T) {
+	if !executableMemoSupported {
+		t.Skip("file identities are unsupported")
+	}
+	root := filepath.Join(memoryRenderTempDir(t), "memory")
+	writeMemoryFixture(t, filepath.Join(root, "Notes/b.md"), "stale")
+	if _, err := os.Stat(filepath.Join(root, "notes")); err == nil {
+		t.Skip("fixture requires distinct case variants")
+	}
+	writeMemoryFixture(t, filepath.Join(root, "notes"), "obstruction")
+	dir := mustMemory(ConfinedDirOpenRoot(root))
+	defer closeConfinedDir(dir)
+	prepared := mustMemory(PrepareMemoryTree(&ProjectMemorySnapshot{Files: map[string]string{"/notes/b.md": "correct"}}))
+	r := renderReconciler{root: dir, prepared: &prepared}
+	notes := mustMemory(dir.OpenDir("Notes"))
+	alias, err := r.caseAlias(notes, "Notes/b.md", "b.md")
+	closeConfinedDir(notes)
+	if err != nil || alias != "" {
+		t.Fatalf("obstructed alias = %q, %v", alias, err)
+	}
+	if err := prepared.Render(root, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := readMemoryFixture(t, filepath.Join(root, "notes/b.md")); got != "correct" {
+		t.Fatalf("rendered document = %q", got)
+	}
+}
+
 func TestCanonicalRenderPublishesIntoACaseAliasedDirectory(t *testing.T) {
 	dir := memoryRenderTempDir(t)
 	probe := filepath.Join(dir, "probe")
@@ -1099,6 +1142,13 @@ func TestCanonicalRenderPublishesIntoACaseAliasedDirectory(t *testing.T) {
 		if got := memoryRenderIdentity(t, root, path); got != want {
 			t.Fatalf("pull changed %s identity: got %+v want %+v", path, got, want)
 		}
+	}
+	state = mustMemory(ReadCanonicalState(root))
+	survivor := memorySnapshotOf(map[string]string{"/notes/b.md": "b"})
+	beforeB := memoryRenderIdentity(t, root, "/notes/b.md")
+	commitMemoryRender(t, root, &state, &survivor, "delete-alias")
+	if got := memoryRenderIdentity(t, root, "/notes/b.md"); got != beforeB {
+		t.Fatalf("surviving aliased document changed identity: got %+v want %+v", got, beforeB)
 	}
 }
 
