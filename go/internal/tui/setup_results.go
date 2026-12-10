@@ -272,11 +272,14 @@ func (d *DashboardState) SetupLoginFinished(generation uint64, profileID string,
 }
 
 // SetupSaved applies a Settings save: the saved configuration, or err.
-func (d *DashboardState) SetupSaved(generation uint64, config core.Config, err error) {
+func (d *DashboardState) SetupSaved(generation uint64, config core.Config, reviewWithoutOracle bool, err error) {
 	dialog := setupDialogMut(d.mode)
 	if dialog == nil || dialog.generation != generation {
 		if err == nil {
 			d.SetConfig(config)
+			if reviewWithoutOracle {
+				d.SetNotice("Saved — " + client.ReviewWithoutOracleWarning)
+			}
 		} else {
 			d.SetFailureNotice(fmt.Sprintf("Could not save Settings: %s", err.Error()))
 		}
@@ -289,19 +292,28 @@ func (d *DashboardState) SetupSaved(generation uint64, config core.Config, err e
 		added := d.awaitAddedMachines(dialog)
 		d.SetConfig(config)
 		d.CancelModal()
+		var detail string
 		switch {
 		// What the person just did is add a machine, so the notice is
 		// about that machine: what it runs, or that it is being asked,
 		// with the answer to follow (reportAwaitedMachines).
 		case added != "" && jevChanged:
-			d.SetNotice("Saved. " + added + " Running sessions follow the new Jev setting after their next resume or restart.")
+			detail = added + " Running sessions follow the new Jev setting after their next resume or restart."
 		case added != "":
-			d.SetNotice("Saved. " + added)
+			detail = added
 		case jevChanged:
-			d.SetNotice("Settings saved. New sessions use these defaults and the new Jev setting; running sessions follow it after their next resume or restart. Web listener changes apply on its next start.")
+			detail = "New sessions use these defaults and the new Jev setting; running sessions follow it after their next resume or restart. Web listener changes apply on its next start."
 		default:
-			d.SetNotice("Settings saved. New sessions use these defaults. Web listener changes apply on its next start.")
+			detail = "New sessions use these defaults. Web listener changes apply on its next start."
 		}
+		prefix := "Settings saved. "
+		if added != "" {
+			prefix = "Saved. "
+		}
+		if reviewWithoutOracle {
+			prefix = "Saved — " + client.ReviewWithoutOracleWarning + " "
+		}
+		d.SetNotice(prefix + detail)
 		// The feed can deliver the check's answer before this
 		// acknowledgement; an answer already here is reported now.
 		d.reportAwaitedMachines()

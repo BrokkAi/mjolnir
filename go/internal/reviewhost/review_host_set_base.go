@@ -84,6 +84,6 @@ func runSetBase(ctx context.Context, control sessionruntime.SessionManagerContro
 		{Key: "repository", Value: base.Root},
 		{Key: "commit", Value: base.Commit},
 		{Key: "tree", Value: base.Tree},
-		{Key: "message", Value: fmt.Sprintf("Later reviews of %s start from commit %s. The declined-findings list is cleared.", base.Root, base.Commit)},
+		{Key: "message", Value: fmt.Sprintf("Later reviews of %s start from commit %s. The review round counter is reset; previously declined findings stay active until a clean review or until the reviewed commits land on the remote default branch.", base.Root, base.Commit)},
 	}, nil
 }
