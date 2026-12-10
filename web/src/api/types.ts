@@ -691,6 +691,7 @@ export type SummaryField =
   | 'notification_dismissal'
   | 'notification_card'
   | 'form_holder'
+  | 'notifications_ignored'
   | 'unread_frontier'
   | 'id'
   | 'workspace_id'

@@ -71,9 +71,9 @@ export function acceptedMatches(
   );
 }
 
-/** `notifications_ignored` is a detail-only field; summary rows may omit it. */
+/** Whether this session's notifications are muted on the server. */
 export function notificationsIgnored(row: SessionRow): boolean {
-  return (row as { notifications_ignored?: boolean }).notifications_ignored === true;
+  return row.notifications_ignored === true;
 }
 
 /**

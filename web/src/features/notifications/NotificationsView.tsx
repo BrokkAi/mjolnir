@@ -103,17 +103,6 @@ function useRememberedScroll(ref: RefObject<HTMLElement | null>, tab: PriorityTa
   }, [ref, tab, barRef]);
 }
 
-interface OptimisticMute {
-  ignored: boolean;
-  hadCard: boolean;
-}
-
-function muteSettled(row: SessionRow | undefined, entry: OptimisticMute): boolean {
-  if (!row) return true;
-  if (row.detail !== false) return notificationsIgnored(row) === entry.ignored;
-  return entry.ignored && entry.hadCard && !row.notification_card;
-}
-
 export default function NotificationsView(_props: NotificationsViewProps) {
   const meta = useSessionStore(state => state.meta);
   const sessionsById = useSessionStore(state => state.sessionsById);
@@ -124,16 +113,17 @@ export default function NotificationsView(_props: NotificationsViewProps) {
   const setTab = useUiStore(state => state.setPriorityTab);
 
   const [accepted, setAccepted] = useState<Record<string, AcceptedDismissal>>({});
-  const [muted, setMuted] = useState<Record<string, OptimisticMute>>({});
+  const [muted, setMuted] = useState<Record<string, boolean>>({});
   // Retire optimistic overrides once the server stream catches up so later
   // changes made from another client (e.g. unmuting in the TUI) are not masked.
   useEffect(() => {
     setMuted(current => {
       let changed = false;
-      const next: Record<string, OptimisticMute> = {};
-      for (const [id, entry] of Object.entries(current)) {
-        if (muteSettled(sessionsById[id], entry)) changed = true;
-        else next[id] = entry;
+      const next: Record<string, boolean> = {};
+      for (const [id, ignored] of Object.entries(current)) {
+        const row = sessionsById[id];
+        if (!row || notificationsIgnored(row) === ignored) changed = true;
+        else next[id] = ignored;
       }
       return changed ? next : current;
     });
@@ -158,8 +148,8 @@ export default function NotificationsView(_props: NotificationsViewProps) {
     () =>
       Object.values(sessionsById).map(row => {
         const override = muted[row.id];
-        if (override === undefined || notificationsIgnored(row) === override.ignored) return row;
-        return { ...row, notifications_ignored: override.ignored } as SessionRow;
+        if (override === undefined || notificationsIgnored(row) === override) return row;
+        return { ...row, notifications_ignored: override } as SessionRow;
       }),
     [muted, sessionsById],
   );
@@ -305,9 +295,9 @@ export default function NotificationsView(_props: NotificationsViewProps) {
         session_id: row.id,
         ignored,
       });
-      const entry: OptimisticMute = { ignored, hadCard: Boolean(row.notification_card) };
-      if (muteSettled(useSessionStore.getState().sessionsById[row.id], entry)) return;
-      setMuted(current => ({ ...current, [row.id]: entry }));
+      const latest = useSessionStore.getState().sessionsById[row.id];
+      if (!latest || notificationsIgnored(latest) === ignored) return;
+      setMuted(current => ({ ...current, [row.id]: ignored }));
     },
     [dispatchAction],
   );

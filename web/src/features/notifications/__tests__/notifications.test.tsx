@@ -295,19 +295,22 @@ describe('Notifications inbox', () => {
     expect(within(screen.getByRole('tabpanel', { name: 'Activity' })).getByRole('button', { name: 'Decisions (1)' })).toBeInTheDocument();
   });
 
-  it('does not mask a later unmute when the stream confirms mute before the HTTP response or on a summary row', async () => {
+  it('does not mask a later unmute when the stream confirms mute before the HTTP response or on a cardless summary row', async () => {
     // 1. Live row where the stream confirms mute before the HTTP 202 resolves.
     const live = liveRow('s1', {
       title: 'Live',
       attention: 'important',
       notification_card: card(),
     });
-    // 2. Summary row (`detail: false`, no `notifications_ignored` field) whose card disappears on mute.
+    // 2. Cardless failed summary row (`detail: false`, `notification_card: null`)
+    // that carries server-published `notifications_ignored` state across mute/unmute.
     const summary: SessionRow = {
       ...liveRow('s2', {
-        title: 'Parked',
-        attention: 'needs_input',
-        notification_card: card(),
+        title: 'Failed Parked',
+        attention: 'failed',
+        notification_card: null,
+        notification_dismissal: null,
+        has_error: true,
       }),
       detail: false,
       queued_prompt_count: 0,
@@ -352,7 +355,7 @@ describe('Notifications inbox', () => {
       useSessionStore.setState(state => ({
         sessionsById: {
           ...state.sessionsById,
-          s2: { ...summary, attention: 'idle', notification_card: null },
+          s2: { ...summary, notifications_ignored: true },
         },
       }));
     });
