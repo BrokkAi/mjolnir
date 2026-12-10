@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
@@ -15,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -356,7 +356,7 @@ func (d *DashboardState) ApplyProfileHydration(key string, err error) {
 			d.profileHydrationErrors = map[string]string{}
 		}
 		d.profileHydrationErrors[key] = err.Error()
-		d.SetNotice(fmt.Sprintf("Profile capability hydration failed: %s", err.Error()))
+		d.SetNotice(l10n.F("Profile capability hydration failed: %s", err.Error()))
 	}
 }
 
@@ -438,7 +438,7 @@ func (d *DashboardState) handleSetupEvent(event tea.Msg, dialog *SetupDialog) Da
 			setupKeyCode(press.Key()) == 's' && setupKeyMods(press.Key()).Contains(tea.ModCtrl)
 		if saveShortcut {
 			if !review.canSave() {
-				message := "Choose 1–3 reviewers for automatic review."
+				message := l10n.T("Choose 1–3 reviewers for automatic review.")
 				review.saveError = &message
 				dialog.reviewEditor = review
 				d.mode = ModeSetup{dialog}
@@ -874,10 +874,10 @@ func (d *DashboardState) applySetupInteraction(dialog *SetupDialog, interaction 
 		action = dialog.save(&d.profileCapabilities)
 	case activates(SetupControlDetectProfiles, SetupControlDetectRuntimes) && !dialog.discovering:
 		scope := DetectScopeProfiles
-		notice := "Looking for installed agents…"
+		notice := l10n.T("Looking for installed agents…")
 		if *activated == SetupControlDetectRuntimes {
 			scope = DetectScopeRuntimes
-			notice = "Looking for usable runtimes on every machine…"
+			notice = l10n.T("Looking for usable runtimes on every machine…")
 		}
 		dialog.discovering = true
 		dialog.notice = &notice
@@ -935,8 +935,9 @@ func syncSubagentDiscoveryNotice(dialog *SetupDialog, unreachable *string) {
 	if len(dialog.path) == 0 || dialog.path[0] != "subagents" {
 		return
 	}
-	noticeIsDiscovery := dialog.notice != nil && strings.HasPrefix(*dialog.notice, "Discovery: ")
+	noticeIsDiscovery := dialog.notice != nil && dialog.discoveryNotice != nil && *dialog.notice == *dialog.discoveryNotice
 	if dialog.notice == nil || noticeIsDiscovery {
 		dialog.notice = unreachable
+		dialog.discoveryNotice = unreachable
 	}
 }
