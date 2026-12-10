@@ -16,9 +16,14 @@ import (
 // and actual marking 3.8%. Eight threads limit this contention.
 const daemonRuntimeThreads = 8
 
+// limitDaemonRuntimeThreads caps Go's default worker count only when it starts
+// above daemonRuntimeThreads, matching workerbin's startup cap while leaving
+// Go's automatic CPU-limit updates enabled when already at or below the cap.
 func limitDaemonRuntimeThreads() {
 	if value, explicit := os.LookupEnv("GOMAXPROCS"); !explicit || strings.TrimSpace(value) == "" {
-		runtime.GOMAXPROCS(min(runtime.GOMAXPROCS(0), daemonRuntimeThreads))
+		if runtime.GOMAXPROCS(0) > daemonRuntimeThreads {
+			runtime.GOMAXPROCS(daemonRuntimeThreads)
+		}
 	}
 }
 
