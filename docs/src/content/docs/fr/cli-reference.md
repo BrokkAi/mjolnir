@@ -438,7 +438,7 @@ directement dans le répertoire choisi.
 l'historique complet jusqu'à ce commit et au commit `--base`, et rien de
 postérieur. Utilisez-le lorsque l'agent ne doit pas voir ce qui s'est passé
 après un commit, par exemple pour relire une pull request telle qu'elle était.
-Consultez [Démarrer sans l'historique ultérieur](/fr/api-reference/#start-without-later-history)
+Consultez [Démarrer sans l'historique ultérieur](/fr/api-reference/#démarrer-sans-lhistorique-ultérieur)
 pour ce que contient l'espace de travail et ce que l'agent peut encore
 atteindre. `--base` doit alors être un ID de commit complet et le bundle doit
 compter un seul dépôt. `mj resume` et `mj move` conservent la limite : l'espace
