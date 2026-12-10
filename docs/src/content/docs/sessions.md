@@ -542,7 +542,7 @@ DSH CLI store records and Antigravity IDE sessions are not importable. Muse
 imports retain their native session IDs and support workspace relocation. Muse
 accepts one workspace root.
 
-The Import view and `mj import` read the home of each enabled profile. A session Mjolnir runs writes its native history into its own staged home instead, on this machine as on every other target, so it never appears in the Import view, and your harness's own resume command, such as `codex resume` or `claude --resume`, does not list it either. Find it on the **Mjolnir** or **Archived** tab. See [Native session history](/profiles/#native-session-history).
+The Import view and `mj import` read the home of each enabled profile. A session Mjolnir runs writes its native history into its own staged home instead, on this machine as on every other target, so it never appears in the Import view, and your harness's own resume command, such as `codex resume` or `claude --resume`, does not list it either. Find it on the **Live**, **Suspended**, or **Archived** tab. See [Native session history](/profiles/#native-session-history).
 
 For scripting, select a specific native UUID or the latest session:
 

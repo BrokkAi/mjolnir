@@ -16,6 +16,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // SessionGitStatus is what a session's checkout looks like right now: the
@@ -113,24 +115,25 @@ func (c *ChangedFile) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, (*wire)(c))
 }
 
-// Kind is one word for the change, for a list a person reads.
+// Kind is one word for the change, for a list a person reads, in the
+// interface's language.
 func (c *ChangedFile) Kind() string {
 	code := c.Status
 	switch {
 	case code == "??":
-		return "new"
+		return l10n.Tc("changed file", "new")
 	case strings.HasPrefix(code, "A"):
-		return "added"
+		return l10n.Tc("changed file", "added")
 	case strings.HasPrefix(code, "D") || strings.HasSuffix(code, "D"):
-		return "deleted"
+		return l10n.Tc("changed file", "deleted")
 	case strings.HasPrefix(code, "R"):
-		return "renamed"
+		return l10n.Tc("changed file", "renamed")
 	case strings.HasPrefix(code, "C"):
-		return "copied"
+		return l10n.Tc("changed file", "copied")
 	case strings.Contains(code, "U"):
-		return "conflict"
+		return l10n.Tc("changed file", "conflict")
 	}
-	return "modified"
+	return l10n.Tc("changed file", "modified")
 }
 
 // NumstatArgs and StatusArgs are the git arguments whose output

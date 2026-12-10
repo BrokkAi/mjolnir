@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -30,9 +31,9 @@ const (
 
 func (m CpuMetric) label() string {
 	if m == CpuMetricRecent {
-		return "recent"
+		return l10n.Tc("CPU figure", "recent")
 	}
-	return "hourly"
+	return l10n.Tc("CPU figure", "hourly")
 }
 
 // cpuMetricPick is Rust's CpuMetric::pick: hourly or recent, by metric.
@@ -160,7 +161,7 @@ func reportLines(dashboard *DashboardState, metric CpuMetric) []chat.Line {
 	groups := reportGroups(dashboard, metric)
 	var lines []chat.Line
 	if len(groups) > 0 {
-		lines = append(lines, chat.StyledLine(fmt.Sprintf("Machine CPU share · %s", metric.label()), chat.Muted()))
+		lines = append(lines, chat.StyledLine(l10n.F("Machine CPU share · %s", metric.label()), chat.Muted()))
 	}
 	for index, group := range groups {
 		if index > 0 {
@@ -217,7 +218,7 @@ func cpuSummaryOf(dashboard *DashboardState, sessionID string, metric *CpuMetric
 			name := sessionName(session)
 			detail = &name
 		}
-		return CpuSummary{main: "included in parent", muted: true, detail: detail}
+		return CpuSummary{main: l10n.T("included in parent"), muted: true, detail: detail}
 	}
 	rollup := dashboard.cpuRollup(sessionID)
 	var own *wiretypes.SessionCpuView
@@ -228,16 +229,16 @@ func cpuSummaryOf(dashboard *DashboardState, sessionID string, metric *CpuMetric
 	}
 	scopeLabel := func(scope core.CpuSampleScope) string {
 		if scope == core.CpuSampleScopeContainer {
-			return "container"
+			return l10n.T("container")
 		}
-		return "process tree"
+		return l10n.T("process tree")
 	}
 	if rollup.hasDescendants() && rollup.measured > 0 {
 		marker := ""
 		if rollup.isPartial() {
 			marker = "+"
 		}
-		ownText := "own unmeasured"
+		ownText := l10n.T("own unmeasured")
 		if own != nil && own.State == wiretypes.SessionCpuViewMeasured {
 			figure := CpuMetricRecent
 			if metric != nil {
@@ -246,21 +247,20 @@ func cpuSummaryOf(dashboard *DashboardState, sessionID string, metric *CpuMetric
 			ownText = fmt.Sprintf("%s %s", scopeLabel(own.Usage.Scope),
 				client.FormatCPUPermille(cpuMetricPick(figure, own.Usage.HourlyPermille, own.Usage.RecentPermille)))
 		}
-		measured := ""
-		if rollup.isPartial() {
-			measured = fmt.Sprintf(", %d of %d measured", rollup.measured, rollup.members)
-		}
 		var main string
 		if metric != nil {
 			main = fmt.Sprintf("%s%s %s",
 				client.FormatCPUPermille(clampPermille(treePermille(dashboard, sessionID, *metric))),
 				marker, metric.label())
 		} else {
-			main = fmt.Sprintf("%s%s hourly / %s%s recent",
+			main = l10n.F("%s%s hourly / %s%s recent",
 				client.FormatCPUPermille(clampPermille(rollup.hourlyPermille)), marker,
 				client.FormatCPUPermille(clampPermille(rollup.recentPermille)), marker)
 		}
-		detail := fmt.Sprintf("tree of %d; %s%s", rollup.members, ownText, measured)
+		detail := l10n.F("tree of %d; %s", rollup.members, ownText)
+		if rollup.isPartial() {
+			detail = l10n.F("tree of %d; %s, %d of %d measured", rollup.members, ownText, rollup.measured, rollup.members)
+		}
 		return CpuSummary{main: main, detail: &detail, tree: true}
 	}
 	switch {
@@ -270,15 +270,15 @@ func cpuSummaryOf(dashboard *DashboardState, sessionID string, metric *CpuMetric
 		seconds := usage.HourlyCoveredSecs
 		var period *string
 		if seconds < 3600 && (metric == nil || *metric != CpuMetricRecent) {
-			text := fmt.Sprintf("%dm", seconds/60)
+			text := l10n.F("%dm", seconds/60)
 			if seconds < 60 {
-				text = fmt.Sprintf("%ds", seconds)
+				text = l10n.F("%ds", seconds)
 			}
 			period = &text
 		}
 		detail := scopeLabel(usage.Scope)
 		if period != nil {
-			detail = fmt.Sprintf("%s; %s", detail, *period)
+			detail = l10n.F("%s; %s", detail, *period)
 		}
 		var main string
 		if metric != nil {
@@ -286,14 +286,14 @@ func cpuSummaryOf(dashboard *DashboardState, sessionID string, metric *CpuMetric
 				client.FormatCPUPermille(cpuMetricPick(*metric, usage.HourlyPermille, usage.RecentPermille)),
 				metric.label())
 		} else {
-			main = fmt.Sprintf("%s hourly / %s recent",
+			main = l10n.F("%s hourly / %s recent",
 				client.FormatCPUPermille(usage.HourlyPermille), client.FormatCPUPermille(usage.RecentPermille))
 		}
 		return CpuSummary{main: main, detail: &detail}
 	case own != nil:
-		return CpuSummary{main: fmt.Sprintf("CPU unavailable: %s", own.Reason), muted: true}
+		return CpuSummary{main: l10n.F("CPU unavailable: %s", own.Reason), muted: true}
 	default:
-		return CpuSummary{main: "no CPU data yet", muted: true}
+		return CpuSummary{main: l10n.T("no CPU data yet"), muted: true}
 	}
 }
 

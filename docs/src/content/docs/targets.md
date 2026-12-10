@@ -373,7 +373,7 @@ See [AWS EC2](/aws/) for storage, ZFS, networking, and lifecycle options.
 
 ## Bundles, clones, and workspace roots
 
-Managed targets—Podman, Docker, Apple Container, SSH Podman, SSH Docker, Apple
+Managed targets—Podman, Docker, Apple container, SSH Podman, SSH Docker, Apple
 Container over SSH—clone a configured bundle into a new session
 workspace. `primary_repo` is the agent's working directory and every other
 repository is an additional ACP workspace root. Every repository clones its
@@ -412,7 +412,7 @@ absolute destination, and a read-only choice. The default destination is
 | --- | --- | --- |
 | Local Podman | Controller host | Podman's isolated overlay view. |
 | Local Docker | Controller host | Managed OverlayFS volume. |
-| Apple Container | Controller host | Downgraded to read-only. |
+| Apple container | Controller host | Downgraded to read-only. |
 | SSH Podman | Remote container host | Podman's isolated overlay view. |
 | Local/SSH bare | — | Unsupported. |
 

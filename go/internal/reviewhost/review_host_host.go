@@ -42,6 +42,10 @@ type HostShared struct {
 	// keeps a BTreeMap; readers sort by (SessionID, ReviewKey).
 	Views   map[ViewKey]wiretypes.RuntimeReviewView
 	Changed func()
+	// Settled is called when the host's startup recovery ends and when the
+	// host stops. They change what the host admits, not any surface view, so
+	// it is not `Changed`: a surface republishes on Changed.
+	Settled func()
 	// Shutdown is the result of the one shutdown (nil is Ok).
 	Shutdown async.OnceCell[error]
 	// Stopping is set when the daemon asks the host to stop, before the
@@ -82,20 +86,45 @@ func (h TurnReviewHost) RespondReviewCheckin(ctx context.Context, in store.Respo
 	return result.Value, result.Err
 }
 
+func (h TurnReviewHost) ProposeReviewCheckin(ctx context.Context, in store.ProposeDecisionInput) (store.ProposeDecisionOutcome, error) {
+	reply, answer := async.NewOneshot[async.Result[store.ProposeDecisionOutcome]]()
+	if err := sendHostEvent(h.Events, HostEventProposeReviewCheckin{In: in, Reply: reply}); err != nil {
+		return store.ProposeDecisionOutcome{}, err
+	}
+	result, err := answer.Recv(ctx)
+	if err != nil {
+		return store.ProposeDecisionOutcome{}, err
+	}
+	return result.Value, result.Err
+}
+func (h TurnReviewHost) WithdrawReviewCheckin(ctx context.Context, sessionID, decisionID, root string, round uint32) (store.WithdrawDecisionOutcome, error) {
+	reply, answer := async.NewOneshot[async.Result[store.WithdrawDecisionOutcome]]()
+	if err := sendHostEvent(h.Events, HostEventWithdrawReviewCheckin{SessionID: sessionID, DecisionID: decisionID, Root: root, Round: round, Reply: reply}); err != nil {
+		return store.WithdrawDecisionOutcome{}, err
+	}
+	result, err := answer.Recv(ctx)
+	if err != nil {
+		return store.WithdrawDecisionOutcome{}, err
+	}
+	return result.Value, result.Err
+}
+
 // SpawnIn is the same, against a caller-supplied environment. config is read
 // at each trigger decision.
 func SpawnIn(control sessionruntime.SessionManagerControl, config ReviewConfigSource, environment ReviewEnvironment) TurnReviewHost {
-	return SpawnInNotifying(control, config, environment, func() {})
+	return SpawnInNotifying(control, config, environment, func() {}, func() {})
 }
 
 // SpawnInNotifying starts the host's task and the persistence lane's, and
-// calls changed whenever a surface view is added, changed or removed.
-func SpawnInNotifying(control sessionruntime.SessionManagerControl, config ReviewConfigSource, environment ReviewEnvironment, changed func()) TurnReviewHost {
+// calls changed whenever a surface view is added, changed or removed, and
+// settled when its startup recovery ends or it stops.
+func SpawnInNotifying(control sessionruntime.SessionManagerControl, config ReviewConfigSource, environment ReviewEnvironment, changed func(), settled func()) TurnReviewHost {
 	events := async.NewUnbounded[HostEvent]()
 	persistence := async.NewUnbounded[PersistenceRequest]()
 	shared := &HostShared{
 		Views:   map[ViewKey]wiretypes.RuntimeReviewView{},
 		Changed: changed,
+		Settled: settled,
 	}
 	host := TurnReviewHost{Events: events, Shared: shared}
 	persistenceTask := core.Spawn(func() struct{} {
@@ -133,7 +162,7 @@ func SpawnInNotifying(control sessionruntime.SessionManagerControl, config Revie
 	spawnTask("review host", func() {
 		// Whatever the host started stops with it, as the tasks of a stopped
 		// Rust host find their channels closed.
-		defer state.notifyChanged()
+		defer state.notifySettled()
 		defer stop()
 		HostLoop(ctx, state, events)
 	})

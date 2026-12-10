@@ -227,7 +227,7 @@ repositories, Mjolnir looks for a token in `GH_TOKEN`, then `GITHUB_TOKEN`, then
 the authenticated GitHub CLI. The active token is injected into managed
 non-local sessions and kept out of checkpoints and recovery archives.
 
-Local Podman, Docker, SSH Podman, SSH Docker, Apple Container, and Apple
+Local Podman, Docker, SSH Podman, SSH Docker, Apple container, and Apple
 Container on an SSH machine all maintain a read-only Git object cache on the
 container host under `~/.cache/mjolnir/git`. Mjolnir refreshes a bare mirror,
 makes an isolated per-session snapshot with hardlinked immutable objects, and

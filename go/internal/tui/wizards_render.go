@@ -97,7 +97,7 @@ func targetStepChoices[W WizardDraft](dashboard *DashboardState, wizard W, sizin
 					// The Host line already says when the RAM left is unknown.
 					if capacity.Complete {
 						if allocation := wizard.ResourceAllocation(); allocation != nil {
-							if message, ok := capacity.OvercommitWarning(allocation); ok {
+							if message, ok := capacity.DisplayOvercommitWarning(allocation); ok {
 								help = append(help, chat.StyledLine(message, warning))
 							}
 						}

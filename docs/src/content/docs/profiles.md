@@ -32,16 +32,10 @@ model for read-only questions that the primary agent isn't sure about; sessions
 then get an `ask_oracle` tool whatever their delegation choice. **Create** and
 **Move…** show an Oracle row when a model is set.
 
-**Use the same subagents on all targets** is checked by default. Uncheck it to
-give targets whose harness runs without approvals (containers, and SSH bare
-targets with `permissions = "yolo"`) their own Straightforward,
-Subtle, and Oracle choices under **YOLO Target Subagents**. The maximum
-concurrent children limit stays shared. The YOLO group starts empty; an empty
-group means no Mjolnir sub-agents or oracle on YOLO targets. Checking the box
-again hides the group and makes its values do nothing, but keeps them: uncheck
-the box later to restore the same choices. Container targets are unconstrained
-inside their isolation boundary but have no YOLO permission setting, so they
-use the shared choices.
+Every target uses the same Straightforward, Subtle, and Oracle choices. The
+separate choices for targets that run without approvals
+(`[subagents.yolo.*]` and `use_same_on_all_targets`) were removed: older files
+still load, those settings are ignored, and the next save drops them.
 
 **Create** and **Move…** offer **Native** (the harness's own sub-agents),
 **Mjolnir** (children Mjolnir starts and tracks), and **None**. Mjolnir
@@ -326,7 +320,7 @@ The controller's AWS login (the profile's `AWS_PROFILE`, or the default) needs
 fails to start with AWS's error and what to change. A running session keeps the
 scoped credentials Mjolnir issued until they expire, and has any other AWS
 credentials it holds (the host's own, from before you added the role) withdrawn;
-the session's other synchronization continues and the failure is reported. you can also remove the table to return to
+the session's other synchronization continues and the failure is reported. You can also remove the table to return to
 copying the host's credentials. A table that cannot apply to a session
 has no effect there: sessions start without it, with a notice that names the
 reason, and `mj doctor` warns, per target. The reasons are a profile that does
@@ -588,9 +582,6 @@ requests that reach Mjolnir from any harness, and asks you when it cannot
 decide. To answer pending requests yourself, set
 `mjolnir_guardian = false` on the profile:
 
-The top-level `[guardian].enabled` setting must also be enabled for profile
-guardian reviews to run. Setting it to `false` disables the guardian globally.
-
 ```toml
 [profiles.opencode]
 kind = "open-code"
@@ -604,7 +595,10 @@ Settings, on the profile's page. Every session the profile launches reads the
 setting when it starts, including when an existing session resumes, so a
 change applies from the next launch on. The setting is available on every
 profile. The harness continues to apply its own approval rules and native
-reviewer. Unconstrained runtimes bypass Mjolnir Guardian.
+reviewer. Unconstrained runtimes bypass the Mjolnir guardian.
+
+The top-level `[guardian].enabled` setting must also be enabled for profile
+guardian reviews to run. Setting it to `false` disables the guardian globally.
 
 ## Codex profile files
 
@@ -812,7 +806,7 @@ For DSH, configure `kind = "dsh"`, for example with
 `home = "/home/me/.dsh"`. Detection accepts DeepSeek's own `dsh` CLI, its
 `~/.dsh` home, or `DEEPSEEK_API_KEY` in the environment Mjolnir started with,
 so a key alone is enough to be offered a profile. DSH runs BrokkAi's
-[dsh-acp](https://github.com/BrokkAi/dsh-acp) 0.8.2, which serves the pinned
+[dsh-acp](https://github.com/BrokkAi/dsh-acp) 0.8.4, which serves the pinned
 official DSH runtime over ACP. DSH owns model calls, the agent loop, tools,
 permissions, MCP clients, session persistence, and plugins; dsh-acp owns the
 ACP protocol and replay projection. It is not the DeepSeek harness earlier
@@ -1130,8 +1124,8 @@ What this means:
 
 - Your harness's own resume command, such as `codex resume` or
   `claude --resume`, does not list sessions that Mjolnir runs. Find and resume
-  them through Mjolnir instead: the **Mjolnir** and **Archived** tabs of the
-  session dialog (`prefix+g`), `mj resume`, or `sessionwiki search`.
+  them through Mjolnir instead: the **Live**, **Suspended**, and **Archived**
+  tabs of the session dialog (`prefix+g`), `mj resume`, or `sessionwiki search`.
 - The **Import** tab and `mj import` read your profile homes, so they list only
   sessions you ran outside Mjolnir.
 
@@ -1294,7 +1288,7 @@ OpenCode downloads the pinned OpenCode 2 package for the platform from npm
 and verifies it in-process. Linux and macOS, on x86-64 and ARM64, are supported.
 The pinned installation disables OpenCode's self-update so a running session
 never replaces its own binary.
-Mjolnir manages `@brokkai/dsh-acp@0.8.2` in its harness cache and bakes it into
+Mjolnir manages `@brokkai/dsh-acp@0.8.4` in its harness cache and bakes it into
 session images. A compatible `dsh-acp` already on the target's `PATH` may be
 reused; otherwise Mjolnir installs the pinned package. It needs Node.js 24.9 or
 newer. Mjolnir reuses a compatible system Node.js or supplies its managed Node.js
