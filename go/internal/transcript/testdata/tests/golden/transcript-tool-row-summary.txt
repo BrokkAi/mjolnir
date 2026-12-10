@@ -46,6 +46,12 @@ git status
 === cargo registered verb (transcript row) ===
 cargo test
 
+=== go-dev shell command (transcript row) ===
+go-dev test
+
+=== go-dev argv command (transcript row) ===
+go-dev vet
+
 === gh registered namespace (transcript row) ===
 gh pr list
 
