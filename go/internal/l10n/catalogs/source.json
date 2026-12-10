@@ -563,6 +563,11 @@
           "internal/core/state.go"
         ]
       },
+      "Launch": {
+        "in": [
+          "internal/tui/lib.go"
+        ]
+      },
       "Moving": {
         "in": [
           "internal/core/state.go"
@@ -855,6 +860,14 @@
         "in": [
           "internal/core/text.go",
           "internal/tui/session_usage_report.go"
+        ]
+      }
+    },
+    "workspace": {
+      "%s (current)": {
+        "in": [
+          "internal/tui/palette_workspace.go",
+          "internal/tui/pane_controls.go"
         ]
       }
     }
@@ -1589,12 +1602,6 @@
     "%s %s is not bound; %s opens the command palette": {
       "in": [
         "internal/tui/keybinds.go"
-      ]
-    },
-    "%s (current)": {
-      "in": [
-        "internal/tui/palette_workspace.go",
-        "internal/tui/pane_controls.go"
       ]
     },
     "%s (in place)": {
@@ -5397,11 +5404,6 @@
     "Language of the dashboard. Translation is in progress: text not yet translated stays English, and Follow the system shows English until a language is complete.": {
       "in": [
         "internal/client/settings_schema.go"
-      ]
-    },
-    "Launch": {
-      "in": [
-        "internal/tui/lib.go"
       ]
     },
     "Launch %s": {

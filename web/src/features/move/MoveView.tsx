@@ -15,7 +15,7 @@ import {
   type SubagentPolicy,
   type SessionResourceAllocation,
 } from '../../api/types';
-import { t, tc, tf, tn } from '../../l10n';
+import { t, tc, tf, tfc, tn } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { MountsEditor } from '../new-session/MountsEditor';
@@ -494,7 +494,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                   {!compatibleTargets.length && <option value="">{t('No compatible targets')}</option>}
                   {compatibleTargets.map(id => (
                     <option key={id} value={id}>
-                      {id === detail.target_id ? tf('%s (current)', id) : id}
+                      {id === detail.target_id ? tfc('target', '%s (current)', id) : id}
                     </option>
                   ))}
                 </select>

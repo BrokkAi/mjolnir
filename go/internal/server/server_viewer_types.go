@@ -900,7 +900,8 @@ type ViewerSession struct {
 	// the browser transcript was recorded, in epoch milliseconds. Tool calls
 	// and status lines do not move it. Absent when the transcript holds no
 	// such message with a recording time.
-	LastMessageAtMs *int64 `json:"last_message_at_ms,omitempty" serde:"default"`
+	LastMessageAtMs   *int64 `json:"last_message_at_ms,omitempty" serde:"default"`
+	LastAgentTextAtMs *int64 `json:"last_agent_text_at_ms,omitempty"`
 	// ActivityDetails is the structured live activity, absent when no
 	// operational relay snapshot is available for this session.
 	ActivityDetails *ViewerActivityDetails `json:"activity_details,omitempty" serde:"default"`
