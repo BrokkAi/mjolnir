@@ -1876,6 +1876,49 @@ func TestThePrioritySidebarDetailCutsOnlyTheTitle(t *testing.T) {
 	if got := prioritySidebarDetail(prioritySidebarSummary{title: "Quiet"}, now, 40); got != "  Quiet" {
 		t.Errorf("unstamped: %q", got)
 	}
+	// Multiline session titles fold to one line so the open count stays visible.
+	multiline := prioritySidebarSummary{sessions: 1, open: 2, title: "Cache\nMigration\tnow", recencyMs: now - 4*60*1000}
+	if got := prioritySidebarDetail(multiline, now, 60); got != "  4m ago  Cache Migration now  2 open" {
+		t.Errorf("multiline: %q", got)
+	}
+}
+
+// When Sessions is squeezed to its minimum five-row frame (border + action bar
+// + Priority + one list row), Priority collapses its second detail row so the
+// session list and its hitboxes stay reachable.
+func TestPrioritySidebarCollapsesDetailToKeepASessionRow(t *testing.T) {
+	dashboard := decisionFixtureDashboard()
+	now := time.Now().UnixMilli()
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_1", "d1", now-2*60*1000)})
+	// Exercise the exact 5-row Sessions floor (2 border rows + 1 action row +
+	// 1 Priority row + 1 session list row) where full-width support panes can
+	// squeeze the stacked sidebar to sidebarMinimum (8 rows = Workspaces 3 +
+	// Sessions 5).
+	area := uv.Rect(0, 0, 40, 5)
+	layout := newSessionsLayout(dashboard, area.Dx()-2)
+	terminal := newRatatuiTestTerminal(40, 5)
+	var rendered SessionRowsRendered
+	terminal.draw(func(frame *chat.Frame) {
+		rendered = renderSessions(frame, area, dashboard, &layout)
+	})
+	if rendered.priorityRowArea == nil || rendered.priorityRowArea.Dy() != 1 {
+		t.Fatalf("squeezed 5-row Sessions pane kept Priority area %v, want 1 row", rendered.priorityRowArea)
+	}
+	if len(rendered.sessionRowAreas) == 0 && len(rendered.projectHeadingAreas) == 0 {
+		t.Fatal("squeezed 5-row Sessions pane left zero list rows below Priority")
+	}
+	// With one extra row (6 rows), Priority gets both rows and the list still gets a row.
+	area6 := uv.Rect(0, 0, 40, 6)
+	terminal6 := newRatatuiTestTerminal(40, 6)
+	terminal6.draw(func(frame *chat.Frame) {
+		rendered = renderSessions(frame, area6, dashboard, &layout)
+	})
+	if rendered.priorityRowArea == nil || rendered.priorityRowArea.Dy() != 2 {
+		t.Fatalf("6-row Sessions pane got Priority area %v, want 2 rows", rendered.priorityRowArea)
+	}
+	if len(rendered.sessionRowAreas) == 0 && len(rendered.projectHeadingAreas) == 0 {
+		t.Fatal("6-row Sessions pane left zero list rows below Priority")
+	}
 }
 
 // The counts are made from the same candidates as the deck, so they equal its

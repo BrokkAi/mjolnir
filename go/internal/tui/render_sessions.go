@@ -1472,6 +1472,12 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		headerHeight++
 	}
 	priorityRows := dashboard.prioritySidebarHeight()
+	if priorityRows > priorityRowHeight && content.Dy()-headerHeight-priorityRows < 1 {
+		// Preserve at least one row for the session list when Sessions is
+		// squeezed to its minimum height (e.g. full-width support panes on a
+		// short terminal).
+		priorityRows = priorityRowHeight
+	}
 	priorityArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), min(max(content.Dy()-headerHeight, 0), priorityRows))
 	headerHeight += priorityRows
 	rowsArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), max(content.Dy()-headerHeight, 0))
@@ -1704,12 +1710,13 @@ func prioritySidebarDetail(summary prioritySidebarSummary, nowMs int64, width in
 	if room < 4 && age != "" {
 		age, room = compose(strings.TrimSuffix(strings.Replace(age, "just now", "now", 1), " ago"))
 	}
+	title := strings.Join(strings.Fields(core.SanitizeTerminalLine(summary.title)), " ")
 	parts := []string{}
 	if age != "" {
 		parts = append(parts, age)
 	}
-	if room >= 1 {
-		parts = append(parts, truncateToCells(summary.title, room, TruncatePlain))
+	if room >= 1 && title != "" {
+		parts = append(parts, truncateToCells(title, room, TruncatePlain))
 	}
 	if open != "" {
 		parts = append(parts, open)

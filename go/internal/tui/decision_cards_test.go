@@ -457,11 +457,16 @@ func TestDecisionContextKeysRemainIndependent(t *testing.T) {
 // session that keeps its `×`, and the suspended state.
 func TestGoldenDecisionCards(t *testing.T) {
 	dashboard := decisionFixtureDashboard()
-	failed := decisionFixtureCard("dec_3", "f1")
-	failed.Headline = "Retry the flaky build?"
+	now := time.Now()
+	primary := decisionFixtureCard("dec_1", "d1")
+	primary.CreatedAtMs = now.Add(-5*time.Minute - 10*time.Second).UnixMilli()
 	suspended := decisionFixtureCard("dec_2", "d2")
+	suspended.CreatedAtMs = now.Add(-5*time.Minute - 20*time.Second).UnixMilli()
 	suspended.Suspended = true
-	dashboard.SetDecisionCards([]core.DecisionCard{decisionFixtureCard("dec_1", "d1"), suspended, failed})
+	failed := decisionFixtureCard("dec_3", "f1")
+	failed.CreatedAtMs = now.Add(-5*time.Minute - 30*time.Second).UnixMilli()
+	failed.Headline = "Retry the flaky build?"
+	dashboard.SetDecisionCards([]core.DecisionCard{primary, suspended, failed})
 	dashboard.ShowPriority()
 	dashboard.focus = FocusNotifications
 
