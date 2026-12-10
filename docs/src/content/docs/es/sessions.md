@@ -50,7 +50,7 @@ Una sesión que está trabajando, iniciándose, suspendiéndose o que ya se ha l
 
 Cada pestaña de espacio de trabajo lleva el símbolo más urgente entre sus propias sesiones y cuántas de ellas están marcadas, como en `Default !2`. Una pestaña sin nada marcado no lleva distintivo. El encabezado de un proyecto plegado y un panel Sesiones minimizado llevan el mismo distintivo.
 
-`prefix+o` abre la siguiente sesión que te necesita, en ese orden, y cambia de espacio de trabajo cuando la siguiente está en otra pestaña. `prefix+a` marca todas las sesiones como leídas, lo que solo borra el motivo `✓`; las preguntas, los fallos y las sesiones inaccesibles siguen marcados. Consulta [Sesiones que te necesitan](/es/terminal-surface/#sessions-that-need-you).
+`prefix+o` abre la siguiente sesión que te necesita, en ese orden, y cambia de espacio de trabajo cuando la siguiente está en otra pestaña. `prefix+a` marca todas las sesiones como leídas, lo que solo borra el motivo `✓`; las preguntas, los fallos y las sesiones inaccesibles siguen marcados. Consulta [Sesiones que te necesitan](/es/terminal-surface/#sesiones-que-te-necesitan).
 
 Una sesión detenida cuyo fallo te necesita se queda en Sesiones hasta que la reanudes, descartes la notificación o la destruyas. `prefix+o` selecciona su fila. Enter la reanuda, y `.` abre sus acciones, que incluyen **Descartar la notificación** y **Destruir la sesión**.
 
