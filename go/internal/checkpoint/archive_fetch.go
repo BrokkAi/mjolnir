@@ -595,9 +595,7 @@ func ReadSessionLines(path string, roots []string, temp bool, startLine, endLine
 		cutLine        uint64
 		cutOffset      uint64
 		cutSet         bool
-		// pending holds the bytes of a UTF-8 character that the previous
-		// segment cut off, at most three.
-		pending []byte
+		text           utf8Stream
 	)
 	binary := SessionExportErrorRefused(fmt.Sprintf("%s is a binary file; use fetch to copy it", display))
 	reader := bufio.NewReaderSize(file, 32*1024)
@@ -611,12 +609,9 @@ func ReadSessionLines(path string, roots []string, temp bool, startLine, endLine
 			if bytes.IndexByte(segment, 0) >= 0 {
 				return ReadLinesResult{}, binary
 			}
-			joined := append(pending, segment...)
-			complete := completeRunes(joined)
-			if !utf8.Valid(joined[:complete]) {
+			if !text.feed(segment) {
 				return ReadLinesResult{}, binary
 			}
-			pending = append([]byte(nil), joined[complete:]...)
 			skip := uint64(0)
 			if lineNum == start && offsetInLine < byteOffset {
 				skip = min(byteOffset-offsetInLine, uint64(len(segment)))
@@ -670,7 +665,7 @@ func ReadSessionLines(path string, roots []string, temp bool, startLine, endLine
 			break
 		}
 	}
-	if len(pending) > 0 {
+	if text.carried > 0 {
 		// The file ends inside a UTF-8 character.
 		return ReadLinesResult{}, binary
 	}
@@ -724,6 +719,40 @@ func ReadSessionLines(path string, roots []string, temp bool, startLine, endLine
 		result.NextByteOffset = &nextOffset
 	}
 	return result, nil
+}
+
+// utf8Stream checks that a stream fed in segments is valid UTF-8 without
+// copying the segments: only the one to three bytes of a character split
+// between two segments are carried.
+type utf8Stream struct {
+	carry   [utf8.UTFMax]byte
+	carried int
+}
+
+// feed reports whether segment continues the stream as valid UTF-8.
+func (u *utf8Stream) feed(segment []byte) bool {
+	if u.carried > 0 {
+		var head [utf8.UTFMax]byte
+		n := copy(head[:], u.carry[:u.carried])
+		n += copy(head[n:], segment)
+		if !utf8.FullRune(head[:n]) {
+			// The segment ended before the character did.
+			u.carry, u.carried = head, n
+			return true
+		}
+		r, size := utf8.DecodeRune(head[:n])
+		if r == utf8.RuneError && size == 1 {
+			return false
+		}
+		segment = segment[size-u.carried:]
+		u.carried = 0
+	}
+	complete := completeRunes(segment)
+	if !utf8.Valid(segment[:complete]) {
+		return false
+	}
+	u.carried = copy(u.carry[:], segment[complete:])
+	return true
 }
 
 // completeRunes is the length of content without a trailing UTF-8
