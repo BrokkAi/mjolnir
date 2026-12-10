@@ -189,7 +189,7 @@ não compatíveis produzem um erro de preservação antes de parar o worker.
 
 Use `mj upgrade-container --session <id>` para visualizar, adicione
 `--acknowledge-writable-layer-loss` para colocar na fila ou use `--cancel` para
-cancelar uma solicitação pendente. A [API HTTP](/pt-br/api-reference/#container-upgrades)
+cancelar uma solicitação pendente. A [API HTTP](/pt-br/api-reference/#upgrades-de-contêiner)
 expõe a mesma semântica de visualização, confirmação e cancelamento.
 
 ## Escolher um ambiente de execução na interface
