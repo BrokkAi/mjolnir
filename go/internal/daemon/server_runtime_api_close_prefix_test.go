@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -204,11 +202,8 @@ func TestCloseDryRunOnOwningChildWithTargetFollowsTheCloseRoute(t *testing.T) {
 			parentRecord := runtimeTestSession(parent, core.DefaultWorkspaceID, core.SessionStateRunning)
 			resumeSaveSession(t, &parentRecord)
 			childRecord := runtimeTestSession(child, core.DefaultWorkspaceID, tc.state)
-			workerRoot := filepath.Join(core.ShortTempDir(t), child)
-			if err := os.Mkdir(workerRoot, 0o777); err != nil {
-				t.Fatal(err)
-			}
-			childRecord.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+			// The route follows the record alone; no target is reached.
+			childRecord.Target = core.TargetLocatorLocalBare{WorkerRoot: unstartedLocalBareRoot(child)}
 			relation := runtimeTestSubagent(child, parent)
 			relation.Orchestrator = true
 			resumeRegisterSubagent(t, &childRecord, relation, true)
@@ -245,7 +240,7 @@ func TestCloseGuidanceForUnsealedMoveKeepsTheLifecycleReference(t *testing.T) {
 		return
 	}
 	const child = core.LatchRelaySession
-	fixture := controller.TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	fixture := fencedInPlaceFixture(t)
 	defer fixture.Drop()
 	source := fixture.Controller.State.Sessions.GetShared(child)
 	if source == nil {
