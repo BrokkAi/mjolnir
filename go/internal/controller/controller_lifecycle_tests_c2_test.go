@@ -726,6 +726,7 @@ func TestFailedMoveKeepLookupRecoversTheAcceptedSuspend(t *testing.T) {
 		latchExclusivityInterrupt,
 		nil,
 		SuspendSettlementSuspend,
+		"",
 	)
 	err = lifecycleCError(t, err, "the Move suspend resolved a missing checkout")
 	errorText := lifecycleCLossyChain(err)

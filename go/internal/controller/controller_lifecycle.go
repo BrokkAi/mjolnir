@@ -240,9 +240,71 @@ func readCloseRecoveryRelay(ctx context.Context, manager *sessionruntime.Session
 	return relay, snapshot.Operational.Get().Execution, nil
 }
 
+// reserveSuspendCutYielding reserves (or re-confirms) a suspend cut on the
+// worker. The RPC can stall on the worker or its connection, so it yields
+// daemon upgrade admission and ends when a person cancels or shutdown
+// interrupts it. No stop has been requested yet, so a handoff that takes
+// admission returns a suspend-pending error and leaves the durable Closing
+// intent to the next daemon's recovery.
+func reserveSuspendCutYielding(ctx context.Context, executor core.CommandExecutor, relay *controllerRelayLease, commandID string) error {
+	if err := executor.BeginResumableWork(); err != nil {
+		return withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
+	}
+	reserveCtx, stop := context.WithCancel(ctx)
+	go func() {
+		untilInterrupted(reserveCtx, executor)
+		stop()
+	}()
+	reserveErr := reserveSuspendIdleOnLease(reserveCtx, relay, commandID)
+	stop()
+	if err := executor.EndResumableWork("reserve the suspend cut"); err != nil {
+		return withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
+	}
+	switch {
+	case reserveErr == nil:
+		return nil
+	case executor.ShutdownInterrupted():
+		return quiescenceHandedOff()
+	case executor.CancellationRequested():
+		return errors.New("operation was cancelled while reserving the suspend cut")
+	}
+	return reserveErr
+}
+
+// waitForReservedCut waits for a reserved suspend barrier to publish its
+// ready cut. Like the quiescence request that follows, the wait yields
+// daemon upgrade admission and ends when a person cancels or shutdown
+// interrupts it; nothing was requested of the worker yet, so a handoff
+// leaves the durable Closing intent for the next daemon to recover.
+func waitForReservedCut(ctx context.Context, executor core.CommandExecutor, relay *controllerRelayLease, sessionID string, barrier string, harness core.HarnessKind) (core.ManagedSessionSnapshot, error) {
+	if err := executor.BeginResumableWork(); err != nil {
+		return core.ManagedSessionSnapshot{}, err
+	}
+	waitCtx, stop := context.WithCancel(ctx)
+	go func() {
+		untilInterrupted(waitCtx, executor)
+		stop()
+	}()
+	snapshot, waitErr := waitForCheckpointBarrier(waitCtx, controllerRelayLeaseConnectionMut(relay), sessionID, barrier,
+		checkpointBarrierTimeout, barrierBusyPolicyDeferWhileWorking, harness)
+	stop()
+	if err := executor.EndResumableWork("wait for the reserved suspend cut"); err != nil {
+		return core.ManagedSessionSnapshot{}, withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
+	}
+	switch {
+	case waitErr == nil:
+		return snapshot, nil
+	case executor.ShutdownInterrupted():
+		return core.ManagedSessionSnapshot{}, quiescenceHandedOff()
+	case executor.CancellationRequested():
+		return core.ManagedSessionSnapshot{}, errors.New("operation was cancelled while waiting for the reserved suspend cut")
+	}
+	return core.ManagedSessionSnapshot{}, waitErr
+}
+
 // The result is the legacy sealed close's outcome when the close was already
 // sealed (second result true), and `Ok(None)` otherwise.
-func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, hasBeforeClose bool, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend bool, settlement SuspendSettlement, mirrorSuspend bool, exclusivity latchExclusivity, relaySealed *bool) (bool, bool, error) {
+func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, hasBeforeClose bool, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend bool, settlement SuspendSettlement, mirrorSuspend bool, exclusivity latchExclusivity, relaySealed *bool, reservationBarrier string, nonInterrupt bool) (bool, bool, error) {
 	userCancelled := func() bool {
 		return executor.CancellationRequested() && !executor.ShutdownInterrupted()
 	}
@@ -317,6 +379,36 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 		}
 		if !attempt.requestRecorded() && restart == nil {
 			if hasBeforeClose {
+				if nonInterrupt && reservationBarrier != "" && *heldRelay != nil && controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() >= core.RelayCutCheckedQuiesceProtocol {
+					// Work starting after this check is refused at quiescence, but the children may already be stopped.
+					// No stop was requested yet, so any failure leaves the
+					// session live: restore it rather than strand it Closing.
+					if err := reserveSuspendCutYielding(ctx, executor, heldRelay, reservationBarrier); err != nil {
+						if hasLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending) {
+							// A handoff took admission: the next daemon
+							// recovers the durable Closing intent.
+							return false, false, err
+						}
+						// The remote removal can stall, so admission is yielded
+						// around it. A handoff that closes admission meanwhile
+						// owns the durable Closing intent: leave the rollback
+						// to the next daemon's recovery.
+						if begin := executor.BeginResumableWork(); begin != nil {
+							return false, false, withLifecycleFailureReason(begin, sessiontypes.LifecycleFailureReasonSuspendPending)
+						}
+						clear := attempt.clearAfterRestart(cleanup)
+						if end := executor.EndResumableWork("clear refused suspend records"); end != nil {
+							return false, false, withLifecycleFailureReason(
+								fmt.Errorf("suspend refusal left to recovery: %s: %w", alternateErrorText(err), end),
+								sessiontypes.LifecycleFailureReasonSuspendPending,
+							)
+						}
+						if clear != nil {
+							slog.Warn("could not clear an unstarted suspend", "session_id", sessionID, "cleanup", alternateErrorText(clear))
+						}
+						return false, false, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, nil, previous, heldRelay, err)
+					}
+				}
 				if err := executor.BeginResumableWork(); err != nil {
 					return false, false, err
 				}
@@ -350,6 +442,12 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 					}
 				}
 				_, quotaMove := exclusivity.closePurpose()
+				barrier := reservationBarrier
+				// Until the stop decides, a non-interrupt suspend of a worker
+				// that speaks cut-checked quiescence must not interrupt it (the
+				// daemon may have skipped its idle check for this worker); an
+				// older worker's upgrade keeps its interrupting behavior.
+				cutChecked := quotaMove || (nonInterrupt && *heldRelay != nil && controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() >= core.RelayCutCheckedQuiesceProtocol)
 				stopped := func() error {
 					requiredProtocol, hasRequired := core.SourceCutMachineRequiredProtocol(quotaMove, mirrorSuspend)
 					capable, err := attempt.workerCapable(executor)
@@ -372,6 +470,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 						needsUpgrade = controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() < requiredProtocol
 					}
 					if needsUpgrade {
+						barrier = ""
 						upgrade := func() error {
 							// Compatibility upgrades only operate on live harness workers.
 							if relay := takeHeldRelay(heldRelay); relay != nil {
@@ -406,7 +505,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 								controllerRelayLeaseRelease(relay)
 							}
 							if needsUpgrade {
-								if err := c.upgradeSessionWorkerForSuspend(ctx, admission, sessionID, executor, manager, !quotaMove, func() {})(ctx); err != nil {
+								if err := c.upgradeSessionWorkerForSuspend(ctx, admission, sessionID, executor, manager, !cutChecked, func() {})(ctx); err != nil {
 									return err
 								}
 								capable, err := attempt.workerCapable(executor)
@@ -446,6 +545,23 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 						}
 						return checkpointWorkerUpgradeError(errors.New(message), mirrorSuspend)
 					}
+					// Every non-interrupt stop of a capable worker commits at
+					// the worker's cut, whatever the export policy captures.
+					if !quotaMove && nonInterrupt && *heldRelay != nil && controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() >= core.RelayCutCheckedQuiesceProtocol {
+						cutChecked = true
+						if barrier == "" {
+							var err error
+							barrier, err = core.NewCommandID("suspend-barrier")
+							if err != nil {
+								return err
+							}
+							if err := reserveSuspendCutYielding(ctx, executor, heldRelay, barrier); err != nil {
+								return err
+							}
+						}
+					} else if !quotaMove {
+						cutChecked = false
+					}
 					if quotaMove && *heldRelay == nil {
 						return errors.New("quota Move requires a relay for cut-checked quiescence")
 					}
@@ -465,6 +581,17 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 							if err := attempt.requestCutCheckedStop(ctx, admission, heldRelay, barrierCommandID, expected, executor); err != nil {
 								return err
 							}
+						} else if cutChecked && barrier != "" {
+							// The worker accepts the reservation before it
+							// dispatches the barrier and publishes its cut.
+							snapshot, err := waitForReservedCut(ctx, executor, heldRelay, sessionID, barrier, previous.HarnessKind)
+							if err != nil {
+								return err
+							}
+							op := snapshot.Operational.Get()
+							if err := attempt.requestCutCheckedStop(ctx, admission, heldRelay, barrier, *op.CheckpointReady, executor); err != nil {
+								return err
+							}
 						} else {
 							snapshot, err := controllerRelayLeaseSyncSnapshot(ctx, heldRelay)
 							if err != nil {
@@ -481,7 +608,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 							}
 						}
 					}
-					if !quotaMove {
+					if !quotaMove && !(cutChecked && barrier != "") {
 						if err := attempt.requestStop(executor); err != nil {
 							return err
 						}
@@ -491,10 +618,14 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 				if stopped == nil {
 					return nil
 				}
+				var refused core.Refusal
+				if !quotaMove && nonInterrupt && CheckpointWasDeferred(stopped) && !errors.As(stopped, &refused) {
+					stopped = core.RefusalPrecondition("cannot suspend: the agent is working; retry later or pass --interrupt").Wrap(stopped)
+				}
 				classified, decision, classifyErr := classifyPostStopError(
 					stopped,
 					executor.ShutdownInterrupted() || (owningSuspend && userCancelled()),
-					quotaMove && !attempt.requestRecorded(),
+					cutChecked && !attempt.requestRecorded(),
 					func() (core.WorkerRunMode, bool, error) { return liveWorkerMode(attempt) },
 				)
 				if classifyErr != nil {
@@ -742,7 +873,7 @@ func (c *Controller) finalCheckpointWorkerProtocol(sessionID string, repositorie
 	return core.RelaySyncRepositoryBorrowedProtocol
 }
 
-func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.SessionAdmission, sessionID string, operation string, repositories *[]core.SyncRepository, historyOnly bool, consent *core.SuspendConsent, moveKeep *core.MoveKeep, acceptedOrigins map[string]core.AcceptedOrigin, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, beforeClose BeforeClose, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend bool, settlement SuspendSettlement, exclusivity latchExclusivity, relaySealed *bool) (finalCheckpointOutcome, error) {
+func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.SessionAdmission, sessionID string, operation string, repositories *[]core.SyncRepository, historyOnly bool, consent *core.SuspendConsent, moveKeep *core.MoveKeep, acceptedOrigins map[string]core.AcceptedOrigin, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, beforeClose BeforeClose, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend bool, settlement SuspendSettlement, exclusivity latchExclusivity, relaySealed *bool, reservationBarrier string) (finalCheckpointOutcome, error) {
 	legacy, sealed, err := c.prepareCheckpointStop(
 		ctx,
 		admission,
@@ -759,6 +890,8 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		true,
 		exclusivity,
 		relaySealed,
+		reservationBarrier,
+		owningSuspend && !consent.Interrupt,
 	)
 	if err != nil {
 		return nil, err
@@ -1646,6 +1779,25 @@ func (c *Controller) checkpointPreflight(sessionID string, dryRun bool, withoutC
 	return preflight, skipKeepSizes, nil
 }
 
+// usesOriginDeltaLiveStop is whether a close under policy records
+// origin-delta acceptance before it stops the worker. Preflight and the
+// daemon's idle gate share it: the daemon skips its own idle confirmation
+// only for these policies. The stop itself commits at the worker's cut for
+// every non-interrupt suspend of a capable worker, so a policy outside this
+// set only keeps a redundant early refusal.
+func usesOriginDeltaLiveStop(policy checkpointExportPolicy) bool {
+	return policy == checkpointExportPolicyOriginDelta || policy == checkpointExportPolicyOriginDeltaCutoff
+}
+
+// SuspendUsesOriginDeltaLiveStop identifies the managed policy whose close uses the reserved cut.
+func (c *Controller) SuspendUsesOriginDeltaLiveStop(sessionID string, consent *core.SuspendConsent, executor core.CommandExecutor) (bool, error) {
+	if consent.WithoutCheckpoint || consent.HistoryOnly {
+		return false, nil
+	}
+	policy, err := c.explicitSuspendExportPolicyWithExecutor(sessionID, executor)
+	return usesOriginDeltaLiveStop(policy), err
+}
+
 func (c *Controller) PreflightOriginDeltaSuspension(sessionID string, consent *core.SuspendConsent, executor core.CommandExecutor) (map[string]core.AcceptedOrigin, error) {
 	return c.checkOriginDeltaPreflight(sessionID, consent, nil, nil, executor)
 }
@@ -1659,7 +1811,7 @@ func (c *Controller) checkOriginDeltaPreflight(sessionID string, consent *core.S
 		return nil, err
 	}
 	capture := preflightCapture{V0: moveKeep, V1: acceptedOrigins}
-	if policy != checkpointExportPolicyOriginDelta && policy != checkpointExportPolicyOriginDeltaCutoff {
+	if !usesOriginDeltaLiveStop(policy) {
 		preflight, _, err := c.checkpointPreflight(sessionID, false, false, false, capture, executor)
 		if err != nil {
 			return nil, err
@@ -1721,7 +1873,7 @@ func (c *Controller) RecordOriginDeltaSuspendAcceptance(sessionID string, execut
 		if err != nil {
 			return err
 		}
-		if policy != checkpointExportPolicyOriginDelta && policy != checkpointExportPolicyOriginDeltaCutoff {
+		if !usesOriginDeltaLiveStop(policy) {
 			return nil
 		}
 	}
@@ -1780,6 +1932,7 @@ func (c *Controller) SuspendSessionControlled(ctx context.Context, admission *co
 		latchExclusivityInterrupt,
 		nil,
 		SuspendSettlementSuspend,
+		"",
 	)
 	if err != nil {
 		return err
@@ -1975,6 +2128,7 @@ func (c *Controller) SuspendSessionManagedControlledReserved(ctx context.Context
 		}
 		exportPolicy = policy
 	}
+	barrier := reservationCommandID(heldReservation)
 	return c.suspendSessionControlledWithManager(
 		ctx,
 		admission,
@@ -1989,7 +2143,7 @@ func (c *Controller) SuspendSessionManagedControlledReserved(ctx context.Context
 		takeReservationLease(heldReservation),
 		latchExclusivityInterrupt,
 		nil,
-		settlement,
+		settlement, barrier,
 	)
 }
 
@@ -2042,6 +2196,7 @@ func (c *Controller) suspendSessionForMove(ctx context.Context, admission *core.
 			exclusivity,
 			nil,
 			SuspendSettlementTemporaryStop,
+			"",
 		)
 	})
 }
@@ -2049,7 +2204,7 @@ func (c *Controller) suspendSessionForMove(ctx context.Context, admission *core.
 func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, moveIntent *struct {
 	V0 *core.MoveOperation
 	V1 *core.MovePreparation
-}, disposition SourceTargetDisposition, checkpointExportPolicy checkpointExportPolicy, consent *core.SuspendConsent, beforeClose BeforeClose, heldRelayArg controllerRelayLease, exclusivity latchExclusivity, harnessFailure *core.WorkerHarnessStartupFailure, settlement SuspendSettlement) (bool, error) {
+}, disposition SourceTargetDisposition, checkpointExportPolicy checkpointExportPolicy, consent *core.SuspendConsent, beforeClose BeforeClose, heldRelayArg controllerRelayLease, exclusivity latchExclusivity, harnessFailure *core.WorkerHarnessStartupFailure, settlement SuspendSettlement, reservationBarrier string) (bool, error) {
 	// The relay slot this close owns: whatever is still in it when the close
 	// returns is dropped, as Rust drops its `mut held_relay` parameter.
 	heldRelay := heldRelayArg
@@ -2214,6 +2369,7 @@ func (c *Controller) suspendSessionControlledWithManager(ctx context.Context, ad
 				settlement,
 				exclusivity,
 				&relaySealed,
+				reservationBarrier,
 			)
 			if err != nil {
 				return false, err
@@ -2752,6 +2908,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		}
 		return policy, resumeOrigin, nil
 	}
+	barrier := reservationCommandID(heldReservation)
 	policy, resumeOrigin, err := prepare()
 	if err != nil && settlement.IsSuspendLike() {
 		err = withLifecycleFailureReason(err, sessiontypes.LifecycleFailureReasonSuspendPending)
@@ -2763,7 +2920,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		return c.suspendSessionControlledWithManager(
 			ctx, admission, sessionID, executor, manager, nil,
 			SourceTargetDispositionDestroy, *policy, consent, beforeClose, takeReservationLease(heldReservation),
-			latchExclusivityInterrupt, nil, settlement,
+			latchExclusivityInterrupt, nil, settlement, barrier,
 		)
 	}
 	started := time.Now()
@@ -2873,7 +3030,7 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 			return c.suspendSessionControlledWithManager(
 				ctx, admission, sessionID, executor, manager, nil,
 				SourceTargetDispositionDestroy, chosen, consent, beforeClose, moved,
-				latchExclusivityInterrupt, harnessFailure, settlement,
+				latchExclusivityInterrupt, harnessFailure, settlement, barrier,
 			)
 		}
 		controllerRelayLeaseRelease(relay)

@@ -983,6 +983,7 @@ func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 		latchExclusivityInterrupt,
 		nil,
 		SuspendSettlementSuspend,
+		"",
 	)
 	if suspendCtx.Err() != nil {
 		t.Fatalf("suspend must finish: %v", log.Events())

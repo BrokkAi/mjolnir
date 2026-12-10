@@ -41,6 +41,29 @@ type SuspendRelayReservation struct {
 	barrierCommandID string
 }
 
+func reservationCommandID(s *SuspendRelayReservation) string {
+	if s == nil || s.lease == nil {
+		return ""
+	}
+	return s.barrierCommandID
+}
+
+func (s *SuspendRelayReservation) CutChecked() bool {
+	return s != nil && s.lease != nil && controllerRelayLeaseConnectionMut(&s.lease).ProtocolVersion() >= core.RelayCutCheckedQuiesceProtocol
+}
+
+func reserveSuspendIdleOnLease(ctx context.Context, lease *controllerRelayLease, commandID string) error {
+	_, busy, err := controllerRelayLeaseConnectionMut(lease).ReserveSuspendIdle(ctx, commandID)
+	if err != nil {
+		return err
+	}
+	if busy != nil {
+		deferred := CheckpointDeferredHarnessBusy()
+		return core.RefusalPrecondition(fmt.Sprintf("cannot suspend: %s; retry later or pass --interrupt", busy)).Wrap(&deferred)
+	}
+	return nil
+}
+
 func (s *SuspendRelayReservation) ConfirmIdle(ctx context.Context) error {
 	_, busy, err := controllerRelayLeaseConnectionMut(&s.lease).ReserveSuspendIdle(ctx, s.barrierCommandID)
 	if err != nil {
@@ -145,6 +168,9 @@ const (
 	// Close may interrupt work, but only an unresponsive or incompatible
 	// worker needs restart recovery.
 	barrierBusyPolicyInterruptWhileRunning
+	// A non-interrupt suspend's reserved cut: work means the cut is spoiled,
+	// so defer instead of cancelling it.
+	barrierBusyPolicyDeferWhileWorking
 )
 
 // Rust: `BarrierBusyPolicy::of`.
@@ -346,9 +372,13 @@ func checkpointBarrierWaitEnded(snapshot *core.ManagedSessionSnapshot, commandID
 		}
 		return nil
 	}
+	activity := published.ActivityState()
+	if busy == barrierBusyPolicyDeferWhileWorking && activity.IsWorking() {
+		deferred := CheckpointDeferredHarnessBusy()
+		return &deferred
+	}
 	// Close already asked to interrupt the active turn, so only a turn that
 	// never settles after cancellation reaches the restart path.
-	activity := published.ActivityState()
 	if activity.IsWorking() {
 		if outOfTime && cancelSubmitted {
 			timedOut := checkpointBarrierUnreachableCancelTimedOut(commandID)

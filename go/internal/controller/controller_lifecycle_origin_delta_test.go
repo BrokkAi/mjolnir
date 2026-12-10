@@ -450,7 +450,7 @@ func TestCutCheckedQuiescenceHandoffYieldsAdmissionAndPreservesPending(t *testin
 			}
 			requireNoSuspendPending(t, result)
 		case "user_empty":
-			if !strings.Contains(strings.Join(core.ErrorChain(result), ": "), "Move was cancelled while waiting for quiescence") {
+			if !strings.Contains(strings.Join(core.ErrorChain(result), ": "), "operation was cancelled while waiting for quiescence") {
 				t.Fatalf("%v", result)
 			}
 			requireNoSuspendPending(t, result)
@@ -478,6 +478,16 @@ type originDeltaCancelProbe struct {
 	cancelled atomic.Bool
 	mu        sync.Mutex
 	after     []originDeltaAfterCancel
+}
+
+type childStopProbe struct {
+	originDeltaCancelProbe
+	children atomic.Int64
+}
+
+func (p *childStopProbe) StopBorrowedWorkersBeforeQuiesce(context.Context) error {
+	p.children.Add(1)
+	return nil
 }
 
 type originDeltaAfterCancel struct {
@@ -659,7 +669,7 @@ func TestQuotaCancelledUnrequestedStopRestoresTheLiveSession(t *testing.T) {
 			false,
 			latchExclusivityQuota,
 			&sealed,
-		)
+			"", false)
 		found := <-reached
 		requireNoError(t, os.WriteFile(filepath.Join(data, "hook.release"), []byte("release"), 0o644))
 		if !found {
@@ -915,4 +925,156 @@ func TestAWorkerWithoutIdentityAliveFailsTheWaitWithItsOwnRefusal(t *testing.T) 
 	if got := shell.count("wait for suspend worker exit"); got != 1 {
 		t.Fatalf("waits = %d", got)
 	}
+}
+
+// The reserved cut must be checked after Closing; legacy and interrupt stops keep their old route.
+func TestReservedSuspendStopRoutesAndRollback(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	const child = "MJ_TEST_RESERVED_CUT_CHILD"
+	if !originDeltaChild(t, child, []string{"invalid", "legacy", "interrupt", "recovery_busy", "prechild_busy", "accepted"}, func(test *targets.IsolatedTest, root string) {
+		test.Env("MJ_TEST_CUT_QUIESCE_HOOK", filepath.Join(root, "data", "hook")).
+			Env("MJ_TEST_CUT_QUIESCE_MODE_FROM", child).
+			Env("MJ_TEST_CUT_QUIESCE_WORKER_ROOT", filepath.Join(root, "data", "remote-worker")).
+			Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayProtocolVersion), 10))
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	skipWhenUnported(t, func() {
+		if os.Getenv(child) == "legacy" {
+			t.Setenv(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayCutCheckedQuiesceProtocol-1), 10))
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		data := os.Getenv("MJ_DATA_DIR")
+		root := filepath.Join(data, "remote-worker")
+		requireNoError(t, os.MkdirAll(root, 0755))
+		script := fmt.Sprintf("case \"$1 $2\" in 'worker identity-alive') if [ -f %q ]; then echo dead; else echo alive; fi;; 'worker liveness') echo alive;; 'worker quiesce') touch %q; exit 1;; *) exit 1;; esac\n", filepath.Join(data, "hook.requested"), filepath.Join(data, "ordinary-stop"))
+		core.InstallScriptOnlyFake(root, "hel", script)
+		requireNoError(t, core.WorkerSuspendWrite(root, core.WorkerSuspendAccepted, originDeltaOperation))
+		requireNoError(t, core.WorkerSuspendWrite(root, core.WorkerSuspendCapability, core.WorkerIdentity{Pid: 1234, Start: 1}))
+		controller, channels, handle := CloseCutControllerWith(ctx, core.SessionStateRunning, false)
+		checkout := filepath.Join(data, "checkout")
+		requireNoError(t, os.MkdirAll(checkout, 0755))
+		controller.State.Sessions.GetMut(core.LatchRelaySession).ProjectDirectory = &checkout
+		backend, _, err := controller.workerPlacement(ctx, core.LatchRelaySession)
+		requireNoError(t, err)
+		launch, err := controller.currentWorkerLaunchConfig(core.LatchRelaySession, &backend)
+		requireNoError(t, err)
+		requireNoError(t, launch.Write(filepath.Join(root, "launch.json")))
+		attempt := originDeltaAttempt(root)
+		attempt.sessionID = core.LatchRelaySession
+		id := core.LatchRelaySession
+		attempt.backend.WorkerID = &id
+		attempt.requestRecordedField = false
+		previous := *controller.State.Sessions.GetShared(id)
+		if os.Getenv(child) == "recovery_busy" {
+			previous.State = core.SessionStateClosing
+		}
+		admission := store.SessionAdmission(id)
+		var barrier string
+		var held controllerRelayLease
+		var ready core.ManagedSessionSnapshot
+		if os.Getenv(child) == "interrupt" || os.Getenv(child) == "recovery_busy" {
+			lease, err := handle.LeaseConnection(ctx, &admission)
+			requireNoError(t, err)
+			held = controllerRelayLeaseManaged{handle: *handle, lease: lease}
+		} else {
+			reservation, err := ReserveSuspendIdle(ctx, &admission, &channels.Control, id, false)
+			requireNoError(t, err)
+			if os.Getenv(child) == "legacy" {
+				if reservation.CutChecked() {
+					t.Fatal("legacy relay claimed cut-checked support")
+				}
+				requireNoError(t, reservation.ConfirmIdle(ctx))
+			}
+			barrier = reservationCommandID(&reservation)
+			held = takeReservationLease(&reservation)
+			// Only the refusal case reads the cut up front, to compare it
+			// with the request; the others leave the barrier's readiness to
+			// the stop, which must wait for it.
+			if os.Getenv(child) == "invalid" {
+				ready, err = waitForCheckpointBarrier(ctx, controllerRelayLeaseConnectionMut(&held), id, barrier, checkpointBarrierTimeout, barrierBusyPolicyOf(latchExclusivityInterrupt), previous.HarnessKind)
+				requireNoError(t, err)
+			}
+		}
+		if os.Getenv(child) == "recovery_busy" || os.Getenv(child) == "prechild_busy" {
+			requireNoError(t, os.WriteFile(filepath.Join(data, "hook.busy"), []byte("busy"), 0644))
+		}
+		requireNoError(t, os.WriteFile(filepath.Join(data, "hook.release"), []byte("release"), 0644))
+		executor := &childStopProbe{}
+		sealed := false
+		_, stopErr := store.RunAdmitted(ctx, &admission, id, func(ctx context.Context) (struct{}, error) {
+			_, _, err := controller.prepareCheckpointStop(ctx, &admission, id, executor, &channels.Control, attempt, &previous, &held, os.Getenv(child) == "prechild_busy", nil, true, SuspendSettlementSuspend, false, latchExclusivityInterrupt, &sealed, barrier, os.Getenv(child) != "interrupt")
+			return struct{}{}, err
+		})
+		if mode := os.Getenv(child); mode == "recovery_busy" || mode == "prechild_busy" {
+			if stopErr == nil || !CheckpointWasDeferred(stopErr) || !core.IsInterruptSuspendRefusal(stopErr.Error()) {
+				t.Fatalf("expected deferred refusal: %v", stopErr)
+			}
+			if executor.children.Load() != 0 {
+				t.Fatal("borrowed children were stopped")
+			}
+			session := controller.State.Sessions.Index(id)
+			if session.State != core.SessionStateRunning || session.LastError != nil {
+				t.Fatalf("state = %v, last error = %v", session.State, session.LastError)
+			}
+			if _, err := os.Stat(filepath.Join(data, "hook.requested")); !os.IsNotExist(err) {
+				t.Fatal("quiescence requested despite busy reservation")
+			}
+			if _, err := os.Stat(filepath.Join(data, "ordinary-stop")); !os.IsNotExist(err) {
+				t.Fatal("ordinary stop was called")
+			}
+			return
+		}
+		if mode := os.Getenv(child); mode == "legacy" || mode == "interrupt" {
+			if _, err := os.Stat(filepath.Join(data, "ordinary-stop")); err != nil {
+				t.Fatalf("ordinary stop not called: %v; stop error: %v", err, stopErr)
+			}
+			if _, err := os.Stat(filepath.Join(data, "hook.requested")); !os.IsNotExist(err) {
+				t.Fatal("unexpected cut-checked stop")
+			}
+			return
+		}
+		if os.Getenv(child) == "accepted" {
+			// This remote stand-in root is not the checkpoint worker's canonical
+			// target root, so the following restart is expected to fail there.
+			if stopErr != nil && stopErr.Error() != "stop wedged Mjolnir worker before retrying checkpoint: worker owner does not cover the selected root" {
+				t.Fatalf("accepted stop failed before checkpoint worker restart: %v", stopErr)
+			}
+			if !attempt.requestRecorded() {
+				t.Fatalf("cut-checked stop was not accepted: %v", stopErr)
+			}
+			recorded, present, err := core.WorkerSuspendRead[core.SuspendRequest](root, core.WorkerSuspendRequest)
+			requireNoError(t, err)
+			if !present || recorded.Operation != originDeltaOperation {
+				t.Fatalf("worker stop record = %+v (present %v)", recorded, present)
+			}
+			if _, err := os.Stat(filepath.Join(data, "ordinary-stop")); !os.IsNotExist(err) {
+				t.Fatal("ordinary stop was called")
+			}
+			return
+		}
+		if stopErr == nil || !CheckpointWasDeferred(stopErr) || !core.IsInterruptSuspendRefusal(stopErr.Error()) {
+			t.Fatalf("expected deferred interrupt refusal, got %v", stopErr)
+		}
+		var refusal core.Refusal
+		if !errors.As(stopErr, &refusal) || refusal.Kind() != core.RefusalKindPrecondition {
+			t.Fatalf("expected precondition refusal, got %v", stopErr)
+		}
+		requestData, err := os.ReadFile(filepath.Join(data, "hook.requested"))
+		requireNoError(t, err)
+		var request core.RelayRequestRequestQuiesce
+		requireNoError(t, json.Unmarshal(requestData, &request))
+		if request.BarrierCommandID != barrier || ready.Operational.Get().CheckpointReady == nil || request.Expected != *ready.Operational.Get().CheckpointReady {
+			t.Fatalf("quiesce request = %+v, barrier = %s, cut = %+v", request, barrier, ready.Operational.Get().CheckpointReady)
+		}
+		session := controller.State.Sessions.Index(id)
+		if session.State != core.SessionStateRunning || session.LastError != nil {
+			t.Fatalf("state = %v, error = %v", session.State, session.LastError)
+		}
+		next, err := handle.LeaseConnectionForIdleSuspend(ctx, &admission, "second-reservation")
+		requireNoError(t, err)
+		next.Close()
+	})
 }

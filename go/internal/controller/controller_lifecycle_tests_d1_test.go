@@ -694,6 +694,7 @@ func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLoca
 				latchExclusivityInterrupt,
 				nil,
 				SuspendSettlementSuspend,
+				"",
 			)
 		} else {
 			_, closeErr = controller.RecoverInterruptedCloseManaged(

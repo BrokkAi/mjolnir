@@ -118,7 +118,9 @@ type atomicSuspendStandIn struct {
 	relay    *worker.DurableRelay
 	root     string
 	// monitor refuses every reservation for a live monitor.
-	monitor bool
+	monitor      bool
+	legacy       bool
+	reserveCalls atomic.Int64
 	// teardownReleased is set once a test lets an aborted suspend's lifecycle
 	// run on to its teardown, which removes the worker's root under the
 	// stand-in.
@@ -272,12 +274,17 @@ func (s *atomicSuspendStandIn) serve(conn net.Conn, connectionID int64) {
 		if request == nil {
 			break
 		}
+		requestedProtocol := request.ProtocolVersion
+		if s.legacy {
+			request.ProtocolVersion = core.RelayProtocolVersion
+		}
 		if _, ok := request.Request.(core.RelayRequestAttach); ok {
 			s.syncConnection.Store(connectionID)
 		}
 		var response core.RelayResponseEnvelope
 		switch typed := request.Request.(type) {
 		case core.RelayRequestReserveSuspendIdle:
+			s.reserveCalls.Add(1)
 			s.reservationConnection.Store(connectionID)
 			if !reserved {
 				s.reserves.Add(1)
@@ -317,6 +324,17 @@ func (s *atomicSuspendStandIn) serve(conn net.Conn, connectionID int64) {
 			s.relayMu.Lock()
 			response = s.relay.Handle(*request)
 			s.relayMu.Unlock()
+		}
+		if s.legacy {
+			response.ProtocolVersion = requestedProtocol
+			if body, ok := response.Body.(core.RelayResponseBodyOk); ok {
+				if hello, ok := body.Payload.(core.RelayResponsePayloadHello); ok {
+					hello.Negotiated = core.RelayCutCheckedQuiesceProtocol - 1
+					body.Payload = hello
+					response.Body = body
+					response.ProtocolVersion = hello.Negotiated
+				}
+			}
 		}
 		if err := core.WriteRelayFrame(conn, response); err != nil {
 			break
@@ -401,6 +419,7 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 		relay:    relay,
 		root:     root,
 		monitor:  scenario == "monitor" || scenario == "borrow-monitor" || scenario == "error-monitor",
+		legacy:   scenario == "legacy-confirm",
 		open:     map[net.Conn]struct{}{},
 	}
 	standIn.acceptor.Add(1)
@@ -549,7 +568,7 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 	if scenario == "closing" || scenario == "child-closing" {
 		pair.install(t, &suspendAfterClosingTestHook)
 	}
-	if scenario == "startup" || scenario == "late-mail" || scenario == "spoiled" {
+	if scenario == "startup" || scenario == "late-mail" || scenario == "spoiled" || scenario == "legacy-confirm" {
 		pair.install(t, &suspendBeforeEnqueueTestHook)
 	}
 	var shown core.UntrackedConsent
@@ -572,6 +591,9 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 	}
 	withoutCheckpoint := scenario == "spoiled" || scenario == "startup" || scenario == "closing" ||
 		scenario == "child-closing" || scenario == "late-mail" || scenario == "error-monitor"
+	if scenario == "legacy-confirm" {
+		shown = core.UntrackedConsent{Kind: core.ConsentAny}
+	}
 	consent := core.SuspendConsent{
 		DiscardUntracked:    shown,
 		WithoutCheckpoint:   withoutCheckpoint,
@@ -615,7 +637,7 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 		}
 		notifyOne(pair.resume)
 	}
-	if scenario == "spoiled" {
+	if scenario == "spoiled" || scenario == "legacy-confirm" {
 		pair.waitReached(t)
 		if !standIn.held.Load() {
 			t.Fatal("the stand-in barrier is not held")
@@ -771,7 +793,10 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 		if exists, err := store.MailboxEventExists("race-event"); err != nil || !exists {
 			t.Fatalf("racing mailbox event exists = %v (err %v)", exists, err)
 		}
-	case "spoiled":
+	case "spoiled", "legacy-confirm":
+		if scenario == "legacy-confirm" && standIn.reserveCalls.Load() < 2 {
+			t.Fatalf("reservation calls = %d, want confirmation after preflight", standIn.reserveCalls.Load())
+		}
 		if !strings.Contains(message, "--interrupt") {
 			t.Fatalf("suspend = %q, want it to name --interrupt", message)
 		}

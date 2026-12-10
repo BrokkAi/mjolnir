@@ -731,6 +731,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 	if record == nil {
 		return nil, errors.New("unknown session")
 	}
+	cutCheckedStop := false
 	if origin == core.LifecycleOriginPerson && !consent.WithoutCheckpoint && !consent.HistoryOnly {
 		if ownsEnvironment && record.Target != nil &&
 			(record.State == core.SessionStateRunning || record.State == core.SessionStateDisconnected ||
@@ -747,6 +748,9 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 				return nil, err
 			}
 			origins, preflightErr := loaded.PreflightOriginDeltaSuspension(sessionID, &consent, &executor)
+			if preflightErr == nil && freshAdmission && heldReservation != nil && heldReservation.CutChecked() {
+				cutCheckedStop, preflightErr = loaded.SuspendUsesOriginDeltaLiveStop(sessionID, &consent, &executor)
+			}
 			if err := executor.EndResumableWork("accept managed clone suspend"); err != nil {
 				return nil, err
 			}
@@ -792,7 +796,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 		resume := false
 		resumeWithParent = &resume
 	}
-	if freshAdmission && heldReservation != nil {
+	if freshAdmission && heldReservation != nil && !cutCheckedStop {
 		if err := heldReservation.ConfirmIdle(ctx); err != nil {
 			return nil, err
 		}

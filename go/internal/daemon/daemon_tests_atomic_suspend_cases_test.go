@@ -79,3 +79,7 @@ func TestCloseChildKeepsPermanentFenceAfterAcceptance(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	atomicSuspendStandInCase(t, "child-closing")
 }
+
+func TestLegacyManagedSuspendConfirmsIdleAfterPreflight(t *testing.T) {
+	atomicSuspendStandInCase(t, "legacy-confirm")
+}

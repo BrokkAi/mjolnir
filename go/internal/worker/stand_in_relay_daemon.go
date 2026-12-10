@@ -379,6 +379,9 @@ func cutQuiescenceTestHook(request *core.RelayRequestEnvelope, writer io.Writer)
 		return false
 	}
 	mode, ok := os.LookupEnv("MJ_TEST_CUT_QUIESCE_MODE")
+	if variable, exists := os.LookupEnv("MJ_TEST_CUT_QUIESCE_MODE_FROM"); exists {
+		mode, ok = os.LookupEnv(variable)
+	}
 	if !ok {
 		panic("MJ_TEST_CUT_QUIESCE_MODE is not set")
 	}
@@ -388,11 +391,24 @@ func cutQuiescenceTestHook(request *core.RelayRequestEnvelope, writer io.Writer)
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	if _, quiesce := request.Request.(core.RelayRequestRequestQuiesce); quiesce {
-		standInMust(os.WriteFile(standInWithExtension(hook, "requested"), []byte("requested"), 0o666), "record the quiesce request")
+	if _, reserve := request.Request.(core.RelayRequestReserveSuspendIdle); reserve && standInExists(standInWithExtension(hook, "busy")) {
+		standInWrite(writer, core.RelayResponseEnvelope{RequestID: request.RequestID, ProtocolVersion: request.ProtocolVersion, Body: core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadSuspendReservation{Refused: core.SuspendBusyReasonRunningOrStartingTurn{}}}}, "write reservation refusal")
+		return true
+	}
+	if quiesce, ok := request.Request.(core.RelayRequestRequestQuiesce); ok {
+		type plainQuiesce core.RelayRequestRequestQuiesce
+		encoded, err := json.Marshal(plainQuiesce(quiesce))
+		standInMust(err, "encode the quiesce request")
+		standInMust(os.WriteFile(standInWithExtension(hook, "requested"), encoded, 0o666), "record the quiesce request")
 		switch mode {
 		case "rpc", "invalid", "readmission", "user_empty", "user_recorded":
 			waitForRelease()
+		}
+		if mode == "accepted" {
+			workerRoot := os.Getenv("MJ_TEST_CUT_QUIESCE_WORKER_ROOT")
+			standInMust(core.WorkerSuspendWrite(workerRoot, core.WorkerSuspendRequest, core.SuspendRequest{Operation: quiesce.Operation, Checkout: quiesce.Checkout, ChildSessions: quiesce.ChildSessions, Worker: core.WorkerIdentity{Pid: 4242, Start: 99}}), "record accepted stop")
+			standInWrite(writer, core.RelayResponseEnvelope{RequestID: request.RequestID, ProtocolVersion: request.ProtocolVersion, Body: core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadQuiesceAccepted{}}}, "write quiesce acceptance")
+			return true
 		}
 		code := core.RelayErrorCodeInternal
 		if mode == "invalid" || mode == "readmission" {
