@@ -50,7 +50,7 @@ func TestAReviewVerdictForAParkedSubAgentStartsItAndReachesItsRelay(t *testing.T
 		id     string
 		target core.ReviewCheckinTarget
 		unpark bool
-	}{{"parent-1", core.ReviewCheckinTargetUser, false}, {"child-1", core.ReviewCheckinTargetParent, true}, {"child-no-handback", core.ReviewCheckinTargetUser, true}} {
+	}{{"parent-1", core.ReviewCheckinTargetCard, false}, {"child-1", core.ReviewCheckinTargetParent, true}, {"child-no-handback", core.ReviewCheckinTargetUser, true}} {
 		found := false
 		for _, candidate := range pending {
 			if candidate.TargetSessionID != pair.id {

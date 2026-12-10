@@ -39,17 +39,33 @@ type HostEventRespondReviewCheckin struct {
 	Reply *async.OneshotSender[async.Result[store.RespondDecisionOutcome]]
 }
 
+type HostEventProposeReviewCheckin struct {
+	In    store.ProposeDecisionInput
+	Reply *async.OneshotSender[async.Result[store.ProposeDecisionOutcome]]
+}
+type HostEventWithdrawReviewCheckin struct {
+	SessionID, DecisionID, Root string
+	Round                       uint32
+	Reply                       *async.OneshotSender[async.Result[store.WithdrawDecisionOutcome]]
+}
+
 type HostEventRootCheckinSaved struct {
-	SessionID, Root string
-	DecisionID      string
-	Round           uint32
-	SupervisorRoots []string
-	Supervisor      bool
-	Response        *async.OneshotSender[async.Result[store.RespondDecisionOutcome]]
-	Outcome         store.RespondDecisionOutcome
-	Changed         bool
-	Err             error
-	Reply           *async.OneshotSender[error]
+	Lookup            *HostEventProposeReviewCheckin
+	Found             bool
+	Proposal          *HostEventProposeReviewCheckin
+	ProposalOutcome   store.ProposeDecisionOutcome
+	Withdrawal        *HostEventWithdrawReviewCheckin
+	WithdrawalOutcome store.WithdrawDecisionOutcome
+	SessionID, Root   string
+	DecisionID        string
+	Round             uint32
+	SupervisorRoots   []string
+	Supervisor        bool
+	Response          *async.OneshotSender[async.Result[store.RespondDecisionOutcome]]
+	Outcome           store.RespondDecisionOutcome
+	Changed           bool
+	Err               error
+	Reply             *async.OneshotSender[error]
 }
 
 // HostEventRecordSupervisorCheckin records a supervisor check-in.
@@ -330,6 +346,8 @@ type HostEventChildClosed struct {
 
 func (HostEventRecordSupervisorCheckin) isHostEvent() {}
 func (HostEventRecordRootCheckin) isHostEvent()       {}
+func (HostEventProposeReviewCheckin) isHostEvent()    {}
+func (HostEventWithdrawReviewCheckin) isHostEvent()   {}
 func (HostEventRespondReviewCheckin) isHostEvent()    {}
 func (HostEventRootCheckinSaved) isHostEvent()        {}
 func (HostEventView) isHostEvent()                    {}
@@ -374,7 +392,20 @@ func dropHostEvent(event HostEvent) {
 		event.Reply.Drop()
 	case HostEventRespondReviewCheckin:
 		event.Reply.Drop()
+	case HostEventProposeReviewCheckin:
+		event.Reply.Drop()
+	case HostEventWithdrawReviewCheckin:
+		event.Reply.Drop()
 	case HostEventRootCheckinSaved:
+		if event.Lookup != nil {
+			event.Lookup.Reply.Drop()
+		}
+		if event.Proposal != nil {
+			event.Proposal.Reply.Drop()
+		}
+		if event.Withdrawal != nil {
+			event.Withdrawal.Reply.Drop()
+		}
 		if event.Response != nil {
 			event.Response.Drop()
 		}
@@ -606,6 +637,9 @@ type PersistenceRequestSaveAcknowledged struct {
 }
 
 type PersistenceRequestSaveRootCheckin struct {
+	Lookup          *HostEventProposeReviewCheckin
+	Proposal        *HostEventProposeReviewCheckin
+	Withdrawal      *HostEventWithdrawReviewCheckin
 	SessionID, Root string
 	DecisionID      string
 	Round           uint32
@@ -1282,15 +1316,40 @@ func PersistenceLoop(ctx context.Context, environment ReviewEnvironment, events 
 			})
 			request.Reply.Send(async.Result[core.TurnReviewState]{Value: state, Err: err})
 		case PersistenceRequestSaveRootCheckin:
-			admission, err := core.UpgradeActivity("review-checkin-unlock")
+			label := "review-checkin-unlock"
+			switch {
+			case request.Lookup != nil || request.Proposal != nil:
+				label = "review-checkin-propose"
+			case request.Withdrawal != nil:
+				label = "review-checkin-withdraw"
+			}
+			admission, err := core.UpgradeActivity(label)
 			var result store.RespondDecisionOutcome
+			var proposed store.ProposeDecisionOutcome
+			var withdrawn store.WithdrawDecisionOutcome
+			var found bool
 			if err == nil {
 				type saveResult struct {
-					response store.RespondDecisionOutcome
-					cleared  []string
+					response  store.RespondDecisionOutcome
+					proposed  store.ProposeDecisionOutcome
+					withdrawn store.WithdrawDecisionOutcome
+					found     bool
+					cleared   []string
 				}
 				saved, saveErr := blockingResult(ctx, "review check-in save stopped", func() (saveResult, error) {
 					defer admission.Release()
+					if request.Lookup != nil {
+						_, found, err := environment.LoadDecisionCard(request.SessionID, "dec_"+request.Lookup.In.RequestID)
+						return saveResult{found: found}, err
+					}
+					if request.Proposal != nil {
+						out, err := environment.ProposeReviewCheckinDecision(request.Proposal.In, request.Root, request.Round, request.State)
+						return saveResult{proposed: out}, err
+					}
+					if request.Withdrawal != nil {
+						out, err := environment.WithdrawReviewCheckinDecision(request.SessionID, request.DecisionID, request.State)
+						return saveResult{withdrawn: out}, err
+					}
 					if request.ResponseInput != nil {
 						out, err := environment.RespondReviewCheckinDecision(*request.ResponseInput, request.State)
 						return saveResult{response: out}, err
@@ -1305,11 +1364,12 @@ func PersistenceLoop(ctx context.Context, environment ReviewEnvironment, events 
 					return saveResult{}, nil
 				})
 				result, err = saved.response, saveErr
+				proposed, withdrawn, found = saved.proposed, saved.withdrawn, saved.found
 				if request.Supervisor {
 					request.SupervisorRoots = saved.cleared
 				}
 			}
-			saved := HostEventRootCheckinSaved{SessionID: request.SessionID, Root: request.Root, Round: request.Round, DecisionID: request.DecisionID, SupervisorRoots: request.SupervisorRoots, Supervisor: request.Supervisor, Err: err, Reply: request.Reply, Response: request.Response, Outcome: result, Changed: request.Changed}
+			saved := HostEventRootCheckinSaved{Lookup: request.Lookup, Found: found, Proposal: request.Proposal, ProposalOutcome: proposed, Withdrawal: request.Withdrawal, WithdrawalOutcome: withdrawn, SessionID: request.SessionID, Root: request.Root, Round: request.Round, DecisionID: request.DecisionID, SupervisorRoots: request.SupervisorRoots, Supervisor: request.Supervisor, Err: err, Reply: request.Reply, Response: request.Response, Outcome: result, Changed: request.Changed}
 			if err := events.Send(saved); err != nil {
 				dropHostEvent(saved)
 			}
