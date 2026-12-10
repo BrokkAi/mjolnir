@@ -263,74 +263,62 @@
     "month abbreviation": {
       "Apr": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Aug": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Dec": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Feb": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Jan": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Jul": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Jun": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Mar": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "May": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Nov": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Oct": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Sep": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       }
     },
@@ -370,18 +358,6 @@
       "Previous": {
         "in": [
           "internal/tui/priority_cards.go"
-        ]
-      }
-    },
-    "oracle": {
-      "disabled": {
-        "in": [
-          "internal/tui/wizards_subagents.go"
-        ]
-      },
-      "enabled": {
-        "in": [
-          "internal/tui/wizards_subagents.go"
         ]
       }
     },
@@ -822,44 +798,37 @@
     "weekday abbreviation": {
       "Fri": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Mon": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Sat": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Sun": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Thu": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Tue": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       },
       "Wed": {
         "in": [
-          "internal/core/text.go",
-          "internal/tui/session_usage_report.go"
+          "internal/core/text.go"
         ]
       }
     },
@@ -1183,11 +1152,6 @@
         "internal/tui/session_usage_report.go"
       ]
     },
-    "%[1]s %[2]s %[3]d %[4]s": {
-      "in": [
-        "internal/tui/session_usage_report.go"
-      ]
-    },
     "%d (default)": {
       "in": [
         "internal/client/settings_schema.go"
@@ -1479,7 +1443,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "%d. %s (%d items)": {
+    "%d. %s (%d item)": {
       "in": [
         "internal/tui/dialogs_render.go"
       ],
@@ -1609,6 +1573,11 @@
         "internal/tui/palette.go"
       ]
     },
+    "%s (provider unavailable)": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "%s (refreshing)": {
       "in": [
         "internal/tui/render_quotas.go"
@@ -1617,6 +1586,11 @@
     "%s (required)": {
       "in": [
         "internal/chat/chat_elicitation.go"
+      ]
+    },
+    "%s (resolving)": {
+      "in": [
+        "internal/core/config_harness.go"
       ]
     },
     "%s (stale)": {
@@ -2031,6 +2005,16 @@
         "internal/chat/chat.go"
       ]
     },
+    "'%s %s' exists": {
+      "in": [
+        "internal/cli/clapparse.go"
+      ]
+    },
+    "'%s' requires a subcommand but one was not provided": {
+      "in": [
+        "internal/cli/clapparse.go"
+      ]
+    },
     "(hidden)": {
       "in": [
         "internal/client/settings_hidden.go"
@@ -2072,7 +2056,7 @@
         "internal/tui/wizards_render.go"
       ]
     },
-    ".mj/keep/ size: %d bytes (not saved on suspend)": {
+    ".mj/keep/ size: %d byte (not saved on suspend)": {
       "in": [
         "internal/tui/dialogs_render.go"
       ],
@@ -2105,6 +2089,7 @@
     },
     "5H": {
       "in": [
+        "internal/tui/render_quota_pools.go",
         "internal/tui/wizards_picker.go"
       ]
     },
@@ -2148,6 +2133,11 @@
         "internal/core/state.go"
       ]
     },
+    "A note shown with the refusal": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "A plan-mode transition is still in progress": {
       "in": [
         "internal/chat/chat_input_state.go"
@@ -2169,9 +2159,24 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "ACP authentication method id. Sign-in normally picks an interactive method itself; use this to choose one when a bridge offers several": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "ACP session control plane": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "AFK": {
       "in": [
         "internal/tui/operator_away.go"
+      ]
+    },
+    "AWS CLI credential profile (independent of an mj harness profile)": {
+      "in": [
+        "internal/cli/ec2.go"
       ]
     },
     "AWS CLI default profile": {
@@ -2189,6 +2194,21 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "AWS region. Omitted uses the saved host's region or the AWS default": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
+    "Abort any in-progress Git operation (merge, rebase, cherry-pick, revert, am, bisect)": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Abort any in-progress Git operation before moving": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Absolute project directory on the remote machine:": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -2202,6 +2222,11 @@
     "Accept edits": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Accept loss of writable-layer state after reviewing the image preview": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Access:": {
@@ -2247,7 +2272,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Add SSH hosts or EC2 launch templates and edit their shared settings.": {
+    "Add SSH hosts and edit the shared settings of SSH and EC2 machines.": {
       "in": [
         "internal/tui/actions.go"
       ]
@@ -2270,6 +2295,11 @@
     "Add a runtime and choose its machine, or use Detect runtimes to probe every machine. Add SSH hosts under Machines.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Add a stdio MCP server to every new session": {
+      "in": [
+        "internal/cli/mcp.go"
       ]
     },
     "Add a target in Settings.": {
@@ -2338,6 +2368,11 @@
         "internal/client/settings_view.go"
       ]
     },
+    "Add, list, or remove the MCP servers every session receives": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "Added agent profiles: %s.": {
       "in": [
         "internal/client/settings_detection.go"
@@ -2367,6 +2402,11 @@
     "Admission is unconfirmed; checking its status. The text is kept in this notice.": {
       "in": [
         "internal/tui/notifications_pane.go"
+      ]
+    },
+    "Adopt a native coding-agent session as a stopped Mjolnir session": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Advanced": {
@@ -2416,9 +2456,24 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Allow adopting a worker another instance created, or one with no instance stamp": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Allow all actions": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Allow destroying a worker another instance created, or one with no instance stamp": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Allowed SSH source CIDR. Omitted discovers this controller's public IPv4": {
+      "in": [
+        "internal/cli/ec2.go"
       ]
     },
     "Already attached:": {
@@ -2434,6 +2489,11 @@
     "Already have an account? Choose Continue and add it in Settings.": {
       "in": [
         "internal/tui/welcome.go"
+      ]
+    },
+    "Also list workers created by other Mjolnir instances, or by builds that left no instance stamp": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Alt+1-9 choose option, Enter confirms": {
@@ -2539,6 +2599,11 @@
         "internal/tui/setup_render.go"
       ]
     },
+    "Apply a session configuration setting": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "Apply settings and restart…": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -2590,6 +2655,12 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Arguments:": {
+      "in": [
+        "internal/cli/clapparse.go",
+        "internal/cli/clapstyle.go"
+      ]
+    },
     "Ask for approvals": {
       "in": [
         "internal/client/settings_schema.go"
@@ -2598,6 +2669,11 @@
     "Ask session to fix": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Ask the daemon to probe again, and wait for the fresh cycle's readings": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Asking %s what it can run…": {
@@ -2618,6 +2694,11 @@
     "At most three reviewers are allowed.": {
       "in": [
         "internal/client/settings_edit.go"
+      ]
+    },
+    "Atomically upload a file to an idle session workspace": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Attach host directory:": {
@@ -2734,6 +2815,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Base image reference pinned by SHA-256 digest": {
+      "in": [
+        "internal/cli/image_commands.go"
+      ]
+    },
     "Before push · %d reviewer": {
       "in": [
         "internal/client/settings_schema.go"
@@ -2757,6 +2843,11 @@
         "internal/chat/chat_earlier.go"
       ]
     },
+    "Block until a turn ends and print how it ended": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "Branch": {
       "in": [
         "internal/tui/palette.go"
@@ -2767,6 +2858,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Branch to push, required by `--kind branch`": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Bringing your conversation into focus": {
       "in": [
         "internal/tui/combined.go"
@@ -2775,6 +2871,11 @@
     "Budget for compiler outputs, worktrees, and incremental state, in GB. Blank uses the initial automatic budget.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Build and inspect project session images from mise recipes": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Build cache": {
@@ -2790,6 +2891,21 @@
     "Build caches": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Build, push, and assign an image from the repository's mise recipe": {
+      "in": [
+        "internal/cli/image_commands.go"
+      ]
+    },
+    "Bundle to assign; defaults to the session's bundle or this local repository": {
+      "in": [
+        "internal/cli/image_commands.go"
+      ]
+    },
+    "Bundle to inspect; defaults to the session's bundle or this local repository": {
+      "in": [
+        "internal/cli/image_commands.go"
       ]
     },
     "CPU": {
@@ -2866,6 +2982,16 @@
         "internal/tui/workspaces.go"
       ]
     },
+    "Cancel a dormant Move whose lifecycle is no longer running. A Move that already released dispatch finishes rather than cancelling": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Cancel a pending upgrade before replacement starts": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "Cancel deletion": {
       "in": [
         "internal/tui/workspaces.go"
@@ -2884,6 +3010,16 @@
     "Cancel operation": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Cancel queued prompts while preserving the session and its current turn": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
+    "Cancel the turn a session is running": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Cancel turn": {
@@ -2936,6 +3072,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Caused by:": {
+      "in": [
+        "internal/core/main_error.go"
+      ]
+    },
     "Change Workspace": {
       "in": [
         "internal/tui/palette.go",
@@ -2945,6 +3086,16 @@
     "Change fast-start setup": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Change the remembered setup for this folder": {
+      "in": [
+        "internal/cli/go.go"
+      ]
+    },
+    "Change what the person's dashboard shows: pane sizes, which session is open, or Settings with changes staged for them to save": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Change workspace": {
@@ -3065,6 +3216,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Checkpoint each session and release its worker and target, leaving a session a person can resume": {
+      "in": [
+        "internal/cli/acp.go"
+      ]
+    },
     "Checkpoint origin: %s": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -3110,6 +3266,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "Choose a setup and also make it the default for other new projects": {
+      "in": [
+        "internal/cli/go.go"
+      ]
+    },
     "Choose an agent to set up.": {
       "in": [
         "internal/tui/setup_draft.go"
@@ -3150,6 +3311,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Claude profiles only: mint a long-lived subscription token with `claude setup-token` and store it for every session of this profile": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Clean cache": {
       "in": [
         "internal/core/targets.go"
@@ -3158,6 +3324,11 @@
     "Cleanup failures warn about remaining resources; the session is still removed.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Clear hidden index flags and move eligible worktrees inside the clone": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Clear notifications": {
@@ -3299,9 +3470,24 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "Commands:": {
+      "in": [
+        "internal/cli/clapstyle.go"
+      ]
+    },
+    "Compare against this Git commit or revision instead of the launch base": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Compare each parent session and its sub-agents by model and estimated API cost, highest total first; filter by parent profile and trailing hour, week or month.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Compare published project images with the repository's current recipe": {
+      "in": [
+        "internal/cli/image_commands.go"
       ]
     },
     "Compile admission budget": {
@@ -3334,6 +3520,11 @@
         "internal/tui/dialogs.go"
       ]
     },
+    "Configured SSH machine ID or OpenSSH destination for the new host": {
+      "in": [
+        "internal/cli/migrate.go"
+      ]
+    },
     "Configured source checked: %s": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -3344,14 +3535,29 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Confirm `--without-checkpoint` when no verified checkpoint exists to resume from": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Confirm deleting the workspace · Esc cancels": {
       "in": [
         "internal/tui/workspaces.go"
       ]
     },
+    "Confirm deletion of the retained source and its excluded files": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "Confirm import": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Confirm interruption and run without an interactive prompt": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Confirm option %d": {
@@ -3404,6 +3610,16 @@
         "internal/tui/palette.go"
       ]
     },
+    "Container CPU limit for the destination, with --memory-gib. Omit both to keep the source size, or to take the destination host's remembered size (else 4 CPUs) when the source has none. Given alone, they resize the container on the target the session already names": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Container CPU limit. Omitted takes the default size: this bundle's configured size, else the target's, else the size last chosen for that host, else 4 CPUs, capped at the host's": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Container destination:": {
       "in": [
         "internal/tui/dialogs_container.go"
@@ -3414,6 +3630,16 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Container memory limit in GiB for the destination, with --cpus": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Container memory limit in GiB. Omitted takes the default size: this bundle's configured size, else the target's, else the size last chosen for that host, else 8 GiB, capped at the host's": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Container settings": {
       "in": [
         "internal/tui/actions.go"
@@ -3422,6 +3648,11 @@
     "Container size and mounts apply to container targets only.": {
       "in": [
         "internal/tui/dialogs_container.go"
+      ]
+    },
+    "Container target whose configured image supplies the base": {
+      "in": [
+        "internal/cli/image_commands.go"
       ]
     },
     "Container upgrade pending; waiting for accepted work": {
@@ -3508,6 +3739,16 @@
         "internal/chat/chat_active_dispatch.go"
       ]
     },
+    "Copy a file, or a directory as a zip archive, from a session's target into this machine's temporary directory and print where it landed": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
+    "Copy logs, diagnostics, backups, and other optional data": {
+      "in": [
+        "internal/cli/migrate.go"
+      ]
+    },
     "Copy session ID": {
       "in": [
         "internal/tui/actions.go",
@@ -3519,6 +3760,11 @@
     "Copy the selected session's full ID to the clipboard.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Copy the session history index": {
+      "in": [
+        "internal/cli/migrate.go"
       ]
     },
     "Could not add the runtimes of %s: %s": {
@@ -3539,6 +3785,11 @@
     "Could not check %s: %s": {
       "in": [
         "internal/tui/setup_machine_check.go"
+      ]
+    },
+    "Could not check the container engine on %s: %s": {
+      "in": [
+        "internal/daemon/daemon_process_run.go"
       ]
     },
     "Could not clear: %s": {
@@ -3654,6 +3905,21 @@
         "internal/tui/notify.go"
       ]
     },
+    "Could not prepare the image refresh on %s: %s": {
+      "in": [
+        "internal/daemon/daemon_process_run.go"
+      ]
+    },
+    "Could not pull image %s for %s on %s: %s": {
+      "in": [
+        "internal/daemon/daemon_process_run.go"
+      ]
+    },
+    "Could not pull image %s on %s: %s": {
+      "in": [
+        "internal/daemon/daemon_process_run.go"
+      ]
+    },
     "Could not read goal update: %v": {
       "in": [
         "internal/chat/chat_events.go"
@@ -3672,6 +3938,11 @@
     "Could not read this sub-agent's transcript: %s\nOpen it again to retry.": {
       "in": [
         "internal/tui/stopped_subagents.go"
+      ]
+    },
+    "Could not reconcile Nitro sandbox images on %s: %s": {
+      "in": [
+        "internal/daemon/daemon_process_run.go"
       ]
     },
     "Could not reconnect to session relay: %v": {
@@ -3759,6 +4030,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "Create a session through the API and print its id": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "Create a session to start building.": {
       "in": [
         "internal/tui/combined.go"
@@ -3772,6 +4048,11 @@
     "Create a session, or find an existing one, from the buttons at the left.": {
       "in": [
         "internal/tui/priority_view.go"
+      ]
+    },
+    "Create a workspace, or select the one that already has the name": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Create isolated checkout": {
@@ -3788,6 +4069,11 @@
     "Create session": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Create, list, or destroy persistent EC2 hosts with rootless Podman": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Created %s. Next, Mjolnir prepares it and opens sign-in.": {
@@ -3865,6 +4151,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Daemon profile to associate with the session. Needed when several enabled profiles run this harness": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
     "Decisions": {
       "in": [
         "internal/tui/priority.go"
@@ -3896,6 +4187,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Default CPU count for each session container": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
     "Default CPUs": {
       "in": [
         "internal/client/settings_schema.go"
@@ -3916,9 +4212,19 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Default memory in GiB for each session container": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
     "Delay before notifying (seconds)": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Delegation policy: native, mjolnir, or none (no delegation tools). Defaults to mjolnir, with a notice when unavailable and native or none is used": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Delete %s?\n\n%s\nResumable histories are preserved.\n%s\nRemove this workspace after all sessions are suspended.": {
@@ -3991,6 +4297,31 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Destination delegation policy: native, mjolnir, or none (no delegation tools). Omit to retain the session's policy, or the recorded policy when retrying a sealed Move": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Destination instance name": {
+      "in": [
+        "internal/cli/migrate.go"
+      ]
+    },
+    "Destination profile. Omit to retain the current profile": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Destination relative to the session workspace": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Destination target template. Omit to retain the current target": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Destination:": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -3999,6 +4330,16 @@
     "Destroy": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "Destroy an untracked managed resource after exact-ID confirmation": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Destroy each session once its turn has stopped, for a scheduler that takes its answer from the turn and wants nothing left behind": {
+      "in": [
+        "internal/cli/acp.go"
       ]
     },
     "Destroy session": {
@@ -4071,6 +4412,11 @@
         "internal/tui/setup_report.go"
       ]
     },
+    "Diagnose platform and configuration prerequisites": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "Dictation": {
       "in": [
         "internal/tui/actions.go"
@@ -4109,6 +4455,11 @@
     "Directories the daemon container sees, beside your home, Mjolnir's data and settings, and /tmp. Add local projects kept elsewhere.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Directory inside the repository; defaults to the current directory": {
+      "in": [
+        "internal/cli/image_commands.go"
       ]
     },
     "Dirty submodule": {
@@ -4181,6 +4532,21 @@
         "internal/chat/components_dialog_core.go"
       ]
     },
+    "Discard untracked files, nested repositories, and untracked stashes on cross-target Move": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Discard untracked files, nested repositories, untracked stashes, and `.mj/keep/` contents": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Discard untracked files, nested repositories, untracked stashes, and `.mj/keep/` contents when suspending sessions": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Discard workspace Git changes and save session history only?": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -4194,6 +4560,11 @@
     "Disconnected": {
       "in": [
         "internal/core/state.go"
+      ]
+    },
+    "Discover available models and efforts for a profile": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Discovering available subagent models. Unset models remain None until you choose one.": {
@@ -4275,6 +4646,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Do not start the destination daemon after activation": {
+      "in": [
+        "internal/cli/migrate.go"
+      ]
+    },
     "Docker": {
       "in": [
         "internal/client/settings_schema.go"
@@ -4313,6 +4689,16 @@
     "Draw marks and borders in Unicode or ASCII. Unset: ASCII on the Linux console or without UTF-8.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "EBS gp3 provisioned IOPS for the `--disk-gib` volume. Omitted uses the AWS default": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
+    "EBS gp3 throughput in MiB/s for the `--disk-gib` volume. Omitted uses the AWS default": {
+      "in": [
+        "internal/cli/ec2.go"
       ]
     },
     "EC2 Nitro sandbox": {
@@ -4407,9 +4793,25 @@
         "internal/tui/dialogs_git_identity.go"
       ]
     },
+    "Emit a machine-readable array of prerequisite checks": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Emit exactly one JSON object containing control credentials": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Empty keeps the target's value.": {
       "in": [
         "internal/tui/dialogs_container.go"
+      ]
+    },
+    "Enable orchestrators (requires Mjolnir delegation)": {
+      "in": [
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
       ]
     },
     "Enabled": {
@@ -4421,6 +4823,11 @@
     "Enabled by default": {
       "in": [
         "internal/client/settings_page.go"
+      ]
+    },
+    "Encrypted gp3 data disk size in GiB (Podman adds a 16 GiB OS root disk); separate from local SSDs": {
+      "in": [
+        "internal/cli/ec2.go"
       ]
     },
     "End to follow": {
@@ -4621,6 +5028,11 @@
         "internal/tui/render_sessions.go"
       ]
     },
+    "Error:": {
+      "in": [
+        "internal/core/main_error.go"
+      ]
+    },
     "Error: %s": {
       "in": [
         "internal/chat/chat_transcript_render.go",
@@ -4648,6 +5060,11 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "Event text shown to the session as untrusted external content": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Every coding agent found on this machine already has a profile.": {
       "in": [
         "internal/client/settings_detection.go"
@@ -4663,9 +5080,39 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Exclude this session from GitHub watcher delivery targets. Sub-agents inherit the choice": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Executable and arguments, after `--`": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
     "Executable the session runs to start the server: a name on the session's PATH or an absolute path where the session runs.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Existing bundle to run. Bare targets use `--project-directory` instead": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Existing bundle to run. Without one the consumer's working directory is the project, which is what a local target needs": {
+      "in": [
+        "internal/cli/acp.go"
+      ]
+    },
+    "Existing configured bundle to associate with the imported session": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "Existing directory on the bare target, or a checkout on the controller host for discovering an isolated project": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Expand or collapse the selected provider pool's next 24 hours.": {
@@ -4676,6 +5123,12 @@
     "Expand quota pool": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Explicit project path on the daemon host": {
+      "in": [
+        "internal/cli/go.go",
+        "internal/cli/simple.go"
       ]
     },
     "Expose NVIDIA GPUs to the container: \"all\" or comma-separated device IDs (for example \"0,1\"). Leave blank to disable.": {
@@ -4708,6 +5161,11 @@
         "internal/tui/render_quotas.go"
       ]
     },
+    "Fail if no daemon is running; never start one": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Failed: %s": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -4733,6 +5191,11 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "File or directory to fetch: relative to the directory the session's agent runs in, or absolute on the session's target. It must lie in the session's workspace, its sub-agent report directories, or the target's temporary directory": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Files inside them will not be recoverable after suspension removes the environment.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -4746,6 +5209,11 @@
     "Filter: ": {
       "in": [
         "internal/tui/surface_controls.go"
+      ]
+    },
+    "Find, adopt, or explicitly destroy managed workers missing from state": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Finding your agents…": {
@@ -4833,6 +5301,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Follow durable session events as line-delimited JSON": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "Follow the system": {
       "in": [
         "internal/client/settings_schema.go"
@@ -4841,6 +5314,11 @@
     "Follows the terminal": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "For more information, try '--help'.": {
+      "in": [
+        "internal/cli/clapstyle.go"
       ]
     },
     "Forecast / Models": {
@@ -4858,6 +5336,16 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "Forget an uncertain local operation and its keys, or one whose acknowledged instance EC2 did not list (checked by ID first), without deleting AWS resources": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
+    "Former spelling of `mj doctor instructions`": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "From the machine's own mbx setup": {
       "in": [
         "internal/client/settings_schema.go"
@@ -4866,6 +5354,11 @@
     "From ~/.ssh/config, else current user": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Full session ID or unique case-insensitive hexadecimal prefix of at least 8 characters": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "GPU %d (not currently detected)": {
@@ -4886,6 +5379,11 @@
     "GPUs": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Get a session's work out as a patch, a pushed branch, or a git bundle": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Git URL or GitHub owner/repository": {
@@ -4933,6 +5431,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "GitHub owner login whose installation should receive a token": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Give the selected session your own title.": {
       "in": [
         "internal/tui/actions.go"
@@ -4962,6 +5465,11 @@
     "Google OAuth login": {
       "in": [
         "internal/tui/setup_render.go"
+      ]
+    },
+    "Gracefully replace the daemon with this Mjolnir build": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Grok Build subscription": {
@@ -5019,9 +5527,19 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Harness reasoning effort to select before the first prompt": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Hidden tracked edits": {
       "in": [
         "internal/core/suspend_consent.go"
+      ]
+    },
+    "History ID of a session to continue, whoever ran it: a Mjolnir session is resumed or restored, another tool's session is imported and then resumed": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "History failed · Sync:": {
@@ -5047,6 +5565,11 @@
     "Host / fleet": {
       "in": [
         "internal/tui/render_capacity.go"
+      ]
+    },
+    "Host runtime to install. Nitro hosts run workloads in isolated microVMs": {
+      "in": [
+        "internal/cli/ec2.go"
       ]
     },
     "Host totals unavailable; resource limits cannot be checked.": {
@@ -5080,6 +5603,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Id of the input request to answer, as `mj elicitations` lists it": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Idle": {
       "in": [
         "internal/client/usage_format.go"
@@ -5105,6 +5633,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Ignore notifications for this session": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Image paste is unavailable in a text answer field": {
       "in": [
         "internal/chat/chat_input_state.go"
@@ -5123,6 +5656,51 @@
     "Import": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "Import a session created by Muse Code": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "Import a session created by vanilla Claude Code": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "Import a session created by vanilla Codex": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "Import a session created by vanilla Grok Build": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "Import a session created by vanilla Kimi Code": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "Import a session from Antigravity CLI": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "Import a session from OpenCode": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "Import a session from dsh-acp": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "Import the most recently modified session": {
+      "in": [
+        "internal/cli/import.go"
       ]
     },
     "Importable sessions · newest first": {
@@ -5175,6 +5753,16 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Include disabled profiles, probing once for any without a report": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Include sub-agents as well as top-level sessions": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Include suspended sessions": {
       "in": [
         "internal/tui/session_usage_report.go"
@@ -5211,14 +5799,39 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Inspect and report the migration without changing either host": {
+      "in": [
+        "internal/cli/migrate.go"
+      ]
+    },
+    "Inspect or control the persistent per-user daemon": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "Inspect port": {
       "in": [
         "internal/tui/dialogs.go"
       ]
     },
+    "Inspect stopped sources retained by Move, or explicitly remove one": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "Inspect the port to see which process is using it.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Inspect what would be moved and what would be lost without changing anything": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Inspect what would be saved and what would be lost without changing anything": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Inspecting listener": {
@@ -5247,6 +5860,16 @@
         "internal/tui/setup_previews.go"
       ]
     },
+    "Instance types in preference order (comma-separated). Also accepts --type": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
+    "Instance types in preference order; repeat or separate with commas": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
     "Intent-to-add files": {
       "in": [
         "internal/core/suspend_consent.go"
@@ -5255,6 +5878,11 @@
     "Interface": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Internal persistent controller process": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Interrupt & suspend": {
@@ -5294,6 +5922,11 @@
         "internal/chat/chat_active_render.go"
       ]
     },
+    "Isolate configuration, database, daemon, and logs under `instances/<name>`. This is a different `mj` world, not a harness profile; explicit `MJ_CONFIG_DIR`/`MJ_DATA_DIR` still take precedence": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "It edits `%s` to add mbx to PATH.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -5304,6 +5937,11 @@
         "internal/client/settings_page.go"
       ]
     },
+    "Its new size": {
+      "in": [
+        "internal/cli/ui_command.go"
+      ]
+    },
     "Its transcript is readable either way; opening it changes nothing.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -5312,6 +5950,11 @@
     "Its transcript is still readable.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "JSON response, or - for stdin": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Jan 2 15:04": {
@@ -5411,6 +6054,21 @@
         "internal/tui/render_sessions.go"
       ]
     },
+    "Launch a host (Ubuntu with rootless Podman, or Amazon Linux with Nitro Sandboxes) and add an SSH machine/target. Charges continue until you stop or destroy the VM": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
+    "Leave every session as it is, for a consumer a person follows up on": {
+      "in": [
+        "internal/cli/acp.go"
+      ]
+    },
+    "Leave the destination session history index untouched": {
+      "in": [
+        "internal/cli/migrate.go"
+      ]
+    },
     "Leave the password out of the destination: Mjolnir connects with your SSH keys.": {
       "in": [
         "internal/client/settings_edit.go"
@@ -5432,9 +6090,64 @@
         "internal/tui/palette.go"
       ]
     },
+    "List every model the harness advertises, ignoring the profile's `models` allow-list. Use it to find the exact values to put there": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "List managed worker resources not present in controller state": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "List mj-managed VMs and unfinished local provisioning operations": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
+    "List only sessions on this machine, as `mj hosts` names its hosts": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "List only sessions on this target, as `mj hosts` names its targets. A fleet's instances are selected this way": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "List structured input requests from a session": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
+    "List the configured MCP servers": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
+    "List the directory, or the file, with each entry's size and modification time, on standard output. Symlinks are listed, not followed": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "List the efforts this model offers instead of the default model's": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "List the files the selected session's checkout has changed, with the branch and its distance from upstream.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "List the sessions the daemon holds": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
+    "List the workspaces sessions can be created in": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Listen address and port": {
@@ -5447,6 +6160,11 @@
         "internal/chat/chat_active_render.go"
       ]
     },
+    "Literal environment entry, as KEY=VALUE. Repeatable": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
     "Live sessions · %s · newest first": {
       "in": [
         "internal/tui/resume.go"
@@ -5455,6 +6173,11 @@
     "Live sessions · every workspace · newest first": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "Load balance across usable profiles for this model and optional effort": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Load balancing may consume credits": {
@@ -5627,6 +6350,21 @@
         "internal/tui/session_cpu_report.go"
       ]
     },
+    "Machine ID to assign to this host in the migrated configuration": {
+      "in": [
+        "internal/cli/migrate.go"
+      ]
+    },
+    "Machine and target name. Omitted generates a unique name": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
+    "Machine name from the create that made the host": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
     "Machine-wide compile permit count shared by all mbx builds. Must be a positive integer; blank uses mbx's default.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -5668,6 +6406,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Managed target name, EC2 instance ID, or interrupted create operation ID": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
     "Managed volume": {
       "in": [
         "internal/client/settings_schema.go"
@@ -5686,6 +6429,11 @@
     "Marked this workspace read; questions and failures stay flagged.": {
       "in": [
         "internal/tui/dashboard_sessions.go"
+      ]
+    },
+    "Maximum Spot price in USD per hour. Omitted caps at the On-Demand price": {
+      "in": [
+        "internal/cli/ec2.go"
       ]
     },
     "Maximum concurrent children": {
@@ -5726,6 +6474,11 @@
     "Message from your parent agent": {
       "in": [
         "internal/core/mailbox.go"
+      ]
+    },
+    "Message text. `-` reads it from standard input": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Message the agent, or / for commands": {
@@ -5789,14 +6542,29 @@
         "internal/tui/setup_search.go"
       ]
     },
+    "Mon Jan 2 15:04": {
+      "in": [
+        "internal/tui/session_usage_report.go"
+      ]
+    },
     "Monochrome (NO_COLOR; configured: %s)": {
       "in": [
         "internal/tui/setup_schema.go"
       ]
     },
+    "Most entries to return in one page (one session only)": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Move": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "Move a session to another configured profile and/or target": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Move failed at destination %s / %s.": {
@@ -5879,6 +6647,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Move this Mjolnir store to another Unix host": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "Move this decision behind the others on the Priority Decisions tab.": {
       "in": [
         "internal/tui/actions.go"
@@ -5914,6 +6687,11 @@
         "internal/client/settings_edit.go"
       ]
     },
+    "Name the harness namespaces this server's tools under": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
     "Name:": {
       "in": [
         "internal/tui/dialogs_git_identity.go"
@@ -5932,6 +6710,11 @@
     "Native agents are owned by their parent session": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Native session UUID to import": {
+      "in": [
+        "internal/cli/import.go"
       ]
     },
     "Native tool cache directory": {
@@ -6493,6 +7276,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "One or more settings to stage, each as PATH=VALUE": {
+      "in": [
+        "internal/cli/ui_command.go"
+      ]
+    },
     "One other update needs you; choose Activity (%s) to see them.": {
       "in": [
         "internal/tui/priority_view.go"
@@ -6515,6 +7303,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "Opaque task id from `mj sessions --session <id> --json`": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Open": {
       "in": [
         "internal/tui/palette.go",
@@ -6523,9 +7316,29 @@
         "internal/tui/workspaces.go"
       ]
     },
+    "Open Settings with these changes staged for the person to review and save. Paths are the Settings page paths, which match the configuration file's keys: `notify.bell=false`, `theme=dark`, `advanced.auto_afk_minutes=30`. A value that reads as JSON (`true`, `30`, `null`) is used as that value; anything else is text, and `null` clears a field": {
+      "in": [
+        "internal/cli/ui_command.go"
+      ]
+    },
+    "Open a minimal local session with direct Ctrl-key commands": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "Open every running session, in every workspace, on one list. The tabs to its right list the sessions that can be resumed, imported, or restored from the search index.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Open it in a new pane below the conversation": {
+      "in": [
+        "internal/cli/ui_command.go"
+      ]
+    },
+    "Open it in a new pane to the right of the conversation": {
+      "in": [
+        "internal/cli/ui_command.go"
       ]
     },
     "Open reviewer question": {
@@ -6554,6 +7367,16 @@
         "internal/tui/actions.go",
         "internal/tui/palette.go",
         "internal/tui/pane_controls.go"
+      ]
+    },
+    "Open the Mjolnir Desktop app, downloading its installer first when it is not installed": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
+    "Open the dashboard in this workspace, by name. Given before a command, it applies to that command when the command works in a workspace": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Open the menu under the Profiles title: refresh targets and quotas, or open the profile settings. Clicking the title opens it too.": {
@@ -6591,6 +7414,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Open the workspace selector even when Mjolnir could auto-attach, or list and create workspaces without a terminal": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "Open transcript": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -6599,6 +7427,16 @@
     "OpenCode provider login or an API key": {
       "in": [
         "internal/tui/setup_render.go"
+      ]
+    },
+    "OpenSSH argument used from the destination to reach this host (repeatable)": {
+      "in": [
+        "internal/cli/migrate.go"
+      ]
+    },
+    "OpenSSH argument used to reach the destination (repeatable)": {
+      "in": [
+        "internal/cli/migrate.go"
       ]
     },
     "OpenSSH default keys": {
@@ -6620,6 +7458,11 @@
       "in": [
         "internal/tui/combined.go",
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "Operation ID of the retained source to delete": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Operation failed: %s": {
@@ -6667,15 +7510,25 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Oracle": {
+    "Options:": {
       "in": [
-        "internal/client/settings_schema.go",
-        "internal/tui/wizards_render.go"
+        "internal/cli/clapstyle.go"
       ]
     },
-    "Oracle is not available (no oracle model is configured), so this session starts without it.": {
+    "Oracle": {
       "in": [
-        "internal/tui/wizards_dashboard_new_session.go"
+        "internal/client/settings_schema.go"
+      ]
+    },
+    "Oracle effort; requires --subagent-oracle": {
+      "in": [
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
+      ]
+    },
+    "Oracle model for this session, independent of delegation": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Oracles": {
@@ -6724,6 +7577,45 @@
         "internal/tui/render_sessions.go"
       ]
     },
+    "Override straightforward sub-agent effort (requires --subagent-straightforward)": {
+      "in": [
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
+      ]
+    },
+    "Override subtle sub-agent effort (requires --subagent-subtle)": {
+      "in": [
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
+      ]
+    },
+    "Override the configured model for straightforward Mjolnir sub-agents": {
+      "in": [
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
+      ]
+    },
+    "Override the configured model for subtle Mjolnir sub-agents": {
+      "in": [
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
+      ]
+    },
+    "Override the destination configuration directory": {
+      "in": [
+        "internal/cli/migrate.go"
+      ]
+    },
+    "Override the destination data directory": {
+      "in": [
+        "internal/cli/migrate.go"
+      ]
+    },
+    "Override the oracle model for this session": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "PLAN MODE": {
       "in": [
         "internal/chat/chat_active_render.go"
@@ -6750,6 +7642,11 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "Page through a session's transcript": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "Pane preset": {
       "in": [
         "internal/tui/actions.go"
@@ -6771,6 +7668,11 @@
         "internal/tui/render_sessions.go"
       ]
     },
+    "Pass an inherited variable through, as KEY or KEY=SOURCE. Repeatable": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
     "Paste failed: %v": {
       "in": [
         "internal/chat/chat_composer.go"
@@ -6781,9 +7683,19 @@
         "internal/chat/chat_composer.go"
       ]
     },
+    "Path to the mj executable on the destination": {
+      "in": [
+        "internal/cli/migrate.go"
+      ]
+    },
     "Pending application": {
       "in": [
         "internal/tui/setup_previews.go"
+      ]
+    },
+    "Permanently destroy a session, its environment, and recovery archive": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Permanently destroy this session, its environment, and its recovery archive?": {
@@ -6832,6 +7744,11 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "Platform to prepare": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Podman": {
       "in": [
         "internal/client/settings_schema.go"
@@ -6850,6 +7767,11 @@
     "Podman uses :O copy-on-write overlays; read-only skips the overlay.": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "Possible values:": {
+      "in": [
+        "internal/cli/clapstyle.go"
       ]
     },
     "Prefix key": {
@@ -6919,6 +7841,11 @@
         "internal/tui/combined.go"
       ]
     },
+    "Preview or explicitly queue a storage-preserving container upgrade": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "Previous": {
       "in": [
         "internal/chat/chat_elicitation.go"
@@ -6964,18 +7891,136 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Print a Containerfile baking every pinned harness into a base image": {
+      "in": [
+        "internal/cli/image_commands.go"
+      ]
+    },
+    "Print a JSON array instead of one line per server": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
+    "Print a valid GitHub App token for an owner or repository": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
+    "Print accepted task ids, skipped task ids and failures as JSON": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Print coding-agent instructions for preparing a host": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Print exactly one structured outcome to stdout": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Print help": {
+      "in": [
+        "internal/cli/clapstyle.go"
+      ]
+    },
+    "Print help (see a summary with '-h')": {
+      "in": [
+        "internal/cli/clapstyle.go"
+      ]
+    },
+    "Print help (see more with '--help')": {
+      "in": [
+        "internal/cli/clapstyle.go"
+      ]
+    },
+    "Print help for the subcommand(s)": {
+      "in": [
+        "internal/cli/clapparse.go"
+      ]
+    },
+    "Print only the API bearer token for external HTTP clients": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
+    "Print the API base URL": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
+    "Print the API response as JSON": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Print the created host as JSON. Progress still goes to stderr": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
+    "Print the daemon's answer as JSON instead of text": {
+      "in": [
+        "internal/cli/ui_command.go"
+      ]
+    },
+    "Print the deterministic Containerfile without building or publishing": {
+      "in": [
+        "internal/cli/image_commands.go"
+      ]
+    },
+    "Print the inventory as JSON": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
+    "Print the local authenticated control endpoint for an SSH client": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Print the response as JSON": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Print the response as JSON instead of text": {
+      "in": [
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
+      ]
+    },
+    "Print the result as JSON: the listing with `--ls`, otherwise where the copy landed": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Print the turn's outcome as JSON instead of text": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Print this message or the help of the given subcommand(s)": {
+      "in": [
+        "internal/cli/clapparse.go",
+        "internal/cli/clapstyle.go"
+      ]
+    },
+    "Print version": {
+      "in": [
+        "internal/cli/clapstyle.go"
+      ]
+    },
     "Priority": {
       "in": [
         "internal/tui/actions.go",
+        "internal/tui/priority_view.go",
         "internal/tui/render_sessions.go"
       ]
     },
-    "Priority (%d)": {
-      "in": [
-        "internal/tui/priority_view.go"
-      ]
-    },
-    "Priority (%d) clearing…": {
+    "Priority · clearing…": {
       "in": [
         "internal/tui/priority_view.go"
       ]
@@ -7000,9 +8045,29 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Probe a managed worker and add it back to controller state": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Proceed after acknowledging dirty detected Git roots": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "Proceed after acknowledging edited non-Git or scratch directories will be omitted": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
     "Process %d of %d: %s (PID %d)": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Producer idempotency key. Omit it to generate a unique key": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Profile": {
@@ -7018,6 +8083,31 @@
     "Profile capability hydration failed: %s": {
       "in": [
         "internal/tui/setup_events.go"
+      ]
+    },
+    "Profile the session runs its harness from": {
+      "in": [
+        "internal/cli/acp.go"
+      ]
+    },
+    "Profile the session runs its harness from. Omit it to use the saved default saved by an interactive launch. This command does not change it": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Profile to authenticate. Optional when exactly one profile exists": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Profile to resume on. Defaults to the one the session last ran": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Profile whose harness to ask. Omitted lists the models every enabled profile offers, with the profiles supporting each": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Profile:": {
@@ -7051,6 +8141,11 @@
     "Project directory cannot be empty.": {
       "in": [
         "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "Project directory on the daemon host (defaults to the recorded directory)": {
+      "in": [
+        "internal/cli/import.go"
       ]
     },
     "Project directory:": {
@@ -7098,6 +8193,11 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "Provider unavailable · retrying in %dm%02ds": {
+      "in": [
+        "internal/core/relay_capacity.go"
+      ]
+    },
     "Provisioning": {
       "in": [
         "internal/core/state.go"
@@ -7111,6 +8211,11 @@
     "Public IP address": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Public subnet in the selected zone. Omitted uses its default subnet": {
+      "in": [
+        "internal/cli/ec2.go"
       ]
     },
     "Publication status unknown": {
@@ -7148,6 +8253,11 @@
         "internal/core/targets.go"
       ]
     },
+    "Purge every session the daemon holds": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Pursuing goal": {
       "in": [
         "internal/chat/chat_active_render.go",
@@ -7179,6 +8289,11 @@
     "Question %d/%d · %d unanswered": {
       "in": [
         "internal/chat/chat_elicitation.go"
+      ]
+    },
+    "Queue an external event in a session's durable mailbox": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Queued": {
@@ -7266,9 +8381,64 @@
         "internal/chat/chat_pointer.go"
       ]
     },
+    "Re-apply mj's host tuning (kernel limits) to an existing managed host, so hosts made before a tuning change do not need to be recreated": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
     "Re-probe every target's capacity and ask every profile for its quota again.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Read a variable from secrets.toml, as KEY or KEY=SECRET. Repeatable": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
+    "Read one session, including accounting retained after cleanup": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Read recent cleanup notices, including after a session was destroyed": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
+    "Read recorded token usage and coverage": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
+    "Read the JSON response from this file instead": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Read the first prompt from this file instead": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Read the message from this file instead": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Read the prompt from this file instead": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Read this session and every descendant, including cleaned-up children": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Read-only S3 build cache for Nitro sandboxes, as s3://bucket/prefix": {
+      "in": [
+        "internal/cli/ec2.go"
       ]
     },
     "Reading clipboard before queueing the prompt…": {
@@ -7310,6 +8480,12 @@
     "Recommendation:": {
       "in": [
         "internal/tui/decision_cards.go"
+      ]
+    },
+    "Record this Git revision as the diff base, when it should not be --at": {
+      "in": [
+        "internal/cli/acp.go",
+        "internal/cli/api_commands.go"
       ]
     },
     "Recover": {
@@ -7369,9 +8545,24 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Region of the S3 bucket. Defaults to the Nitro host's region": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
+    "Regions in preference order; repeat or separate with commas. Omitted infers regions from --zone. Tries regions, then types, then zones": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
     "Registering on the daemon — cannot be cancelled.": {
       "in": [
         "internal/tui/dialogs.go"
+      ]
+    },
+    "Registry image name; defaults to the bundle id": {
+      "in": [
+        "internal/cli/image_commands.go"
       ]
     },
     "Relaunch this session with its saved settings.": {
@@ -7398,6 +8589,11 @@
         "internal/tui/setup_render.go"
       ]
     },
+    "Remove a configured MCP server by name": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
     "Remove container": {
       "in": [
         "internal/core/targets.go"
@@ -7418,6 +8614,16 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "Remove inherited container sizing: use a fixed host's resources, or the destination's default size for a container": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Remove legacy untracked checkpoint payloads from stopped sessions": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "Remove queued prompt": {
       "in": [
         "internal/chat/chat_turn_control.go"
@@ -7426,6 +8632,11 @@
     "Remove reviewer %d": {
       "in": [
         "internal/tui/review_settings.go"
+      ]
+    },
+    "Remove the fence from this instance's store. Does not start a daemon": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Removed machine %s and its %d runtime %s.": {
@@ -7442,6 +8653,16 @@
     "Removed project %s.": {
       "in": [
         "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "Removed; kept so the old name says what replaced it": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
+    "Removed; suspend saves the session": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Removing project %s…": {
@@ -7521,14 +8742,39 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Replace an existing destination session history index": {
+      "in": [
+        "internal/cli/migrate.go"
+      ]
+    },
     "Replace the container where supported, or save for its next creation.": {
       "in": [
         "internal/tui/dialogs_container.go"
       ]
     },
+    "Replace the file if it already exists": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Replay events after this sequence; omit to follow new events only": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Reply or open session": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Report EC2 SSH ingress gaps without changing security groups": {
+      "in": [
+        "internal/cli/migrate.go"
+      ]
+    },
+    "Report on-disk bytes that would be reclaimed without rewriting archives": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Repositories": {
@@ -7546,6 +8792,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Repository in OWNER/NAME form. May be repeated to limit the token to several repositories from one installation": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Repository source cannot be empty.": {
       "in": [
         "internal/tui/wizards_dashboard.go"
@@ -7554,6 +8805,21 @@
     "Repository: %s": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Request a one-time Spot instance, terminated on interruption": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
+    "Require local NVMe storage (used automatically when available). ZFS/lz4 holds Podman and mbx; stop/start clears this storage": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
+    "Required only for current-v1 workers created before ownership markers": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Resets %s": {
@@ -7622,9 +8888,19 @@
         "internal/tui/wizards_dashboard_resume.go"
       ]
     },
+    "Respond to a structured input request": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "Restart": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "Restart a running session's agent (replaces pre-release workers in place)": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Restart agent": {
@@ -7706,11 +8982,26 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "Restrict the stream to this session": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Restrict the stream to this workspace ID": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Resume": {
       "in": [
         "internal/tui/priority_cards.go",
         "internal/tui/resume.go",
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "Resume a stopped session from its checkpoint": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Resume already started.": {
@@ -7758,6 +9049,17 @@
         "internal/tui/actions.go"
       ]
     },
+    "Retired; `mj prompt` always waits": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Retired; use the four per-type sub-agent flags": {
+      "in": [
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
+      ]
+    },
     "Retry": {
       "in": [
         "internal/tui/dialogs.go",
@@ -7796,6 +9098,31 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Return entries after this sequence number (one session only)": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Return finished agent messages only, with a cursor held before open messages": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Return only items with this role; repeat to select several roles": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Return when the harness asks for structured input": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Review a session's committed work, or show the review it has open": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "Review check-in (round %d)": {
       "in": [
         "internal/tui/priority_cards.go"
@@ -7809,6 +9136,11 @@
     "Review failed": {
       "in": [
         "internal/wiretypes/review.go"
+      ]
+    },
+    "Review id, as a verdict message names it. Defaults to the newest finished review for the session": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Review permission requests using the local classifier and utility/ACP review path.": {
@@ -7834,6 +9166,11 @@
     "Review the settings draft before detecting runtimes: %s": {
       "in": [
         "internal/server/server_settings.go"
+      ]
+    },
+    "Review the turn the session just finished, with the session's reviewer. The session must be idle with no queued prompts": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Review them, then Save.": {
@@ -7884,6 +9221,16 @@
     "Reviewer effort discovery failed: %s; using defaults.": {
       "in": [
         "internal/tui/review_settings.go"
+      ]
+    },
+    "Reviewer model and optional effort; final colon suffix is effort only for known efforts (minimal, low, medium, high, xhigh, max); trailing colon escapes it. Repeat up to three times": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "Reviewer model and optional effort; final colon suffix is effort only when a known effort (minimal, low, medium, high, xhigh, max); trailing colon escapes it. Repeat up to three times": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Reviewer question": {
@@ -7945,6 +9292,11 @@
     "Run": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "Run disposable container smoke tests where supported": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Run in": {
@@ -8055,6 +9407,11 @@
         "internal/tui/review_settings.go"
       ]
     },
+    "Save a recovery copy and release the environment for later Resume": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "Save a recovery copy and release the environment.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -8073,6 +9430,11 @@
     "Save as default sizing": {
       "in": [
         "internal/tui/wizards_picker.go"
+      ]
+    },
+    "Save conversation history and resume into a fresh checkout. Tearing down a managed clone also removes the shared .git directory used by any external linked worktrees": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Save it to find what it can run, or open it and choose Test.": {
@@ -8213,6 +9575,16 @@
         "internal/tui/wiki_sync.go"
       ]
     },
+    "Seconds to wait before answering `timeout`": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Seconds to wait for the turn to end before answering `timeout`": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Select Sessions, Targets, or Profiles before cycling the pane size.": {
       "in": [
         "internal/tui/dashboard_panes.go"
@@ -8299,9 +9671,19 @@
         "internal/tui/priority_cards.go"
       ]
     },
+    "Send a message and return: from your shell, a prompt; inside a session, a message to another session or one of your sub-agents": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "Send a nonempty quick reply, otherwise open the session.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Send a prompt as the user and wait for its turn to end": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Send the attachment with a message, or delete its marker before using a command": {
@@ -8367,6 +9749,16 @@
         "internal/tui/decision_cards.go"
       ]
     },
+    "Serve the Agent Client Protocol on standard input and output, running each session it creates through this daemon": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
+    "Server name to remove": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
     "Servers": {
       "in": [
         "internal/client/settings_schema.go"
@@ -8418,6 +9810,21 @@
         "internal/tui/notify.go"
       ]
     },
+    "Session id of the worker, as `mj recover scan` lists it": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Session id, as `mj sessions` lists it": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Session id; notices remain readable after the session is removed": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Session name cannot be empty.": {
       "in": [
         "internal/tui/dialogs.go"
@@ -8441,6 +9848,26 @@
     "Session stopped": {
       "in": [
         "internal/tui/combined.go"
+      ]
+    },
+    "Session to move. The session identity is retained by the operation": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Session whose existing container should be inspected or upgraded": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
+    "Session whose legacy untracked checkpoint payloads should be removed": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Session whose retained Move sources should be listed or cleaned up": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Session: %s": {
@@ -8504,6 +9931,16 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Set one support pane's size, as its title-bar control does": {
+      "in": [
+        "internal/cli/ui_command.go"
+      ]
+    },
+    "Set or show whether the operator is away": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Set up Git identity": {
       "in": [
         "internal/tui/dialogs_git_identity.go"
@@ -8528,6 +9965,11 @@
     "Set up managed": {
       "in": [
         "internal/tui/setup_form.go"
+      ]
+    },
+    "Setting to change, such as `model` or `effort`. Omit it and --value to list the settings this session's agent offers, with their choices": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Settings": {
@@ -8604,14 +10046,39 @@
         "internal/tui/actions.go"
       ]
     },
+    "Show a finished review's per-reviewer output: each reviewer's model, effort and profile, its full handback, its verdict, and its usage. Works after the reviewer sessions have been destroyed": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Show a session in the conversation area, or in a new pane beside it": {
+      "in": [
+        "internal/cli/ui_command.go"
+      ]
+    },
     "Show counts in the terminal title": {
       "in": [
         "internal/client/settings_schema.go"
       ]
     },
+    "Show daemon PID, version, start time, and client count": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Show disks": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Show each host's CPU, RAM and disk space as the daemon last read it": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
+    "Show each profile's remaining quota as the daemon last read it": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Show elapsed turn and tool clocks in session activity rows.": {
@@ -8627,6 +10094,21 @@
     "Show live sessions grouped by machine, with each session's CPU share over about the last hour, highest first.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Show one session, including how its last turn ended": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Show only this host or fleet, named by its host or by a target it contains; default lists every host": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Show only this profile; default lists every enabled profile": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Show the address and code for the browser and phone viewer.": {
@@ -8647,6 +10129,11 @@
     "Show the previous message on this notification card.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Show the review the session has open: what it is doing, each reviewing role, and its verdict once it has one": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Show the selected agent's conversation (read-only).": {
@@ -8672,6 +10159,11 @@
     "Sign in": {
       "in": [
         "internal/tui/setup_form.go"
+      ]
+    },
+    "Sign in a profile, installing its pinned harness when needed. Live sessions pick up fresh credentials": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Sign-in failed for %s: %s": {
@@ -8711,6 +10203,16 @@
         "internal/tui/priority_cards.go"
       ]
     },
+    "Skip a relative path under `.mj/keep/<session-id>/` during cross-target Move (repeatable). Skipped paths are deleted when a managed source is retired, or kept on a raw checkout": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Skip source-host connectivity checks when retiring this host": {
+      "in": [
+        "internal/cli/migrate.go"
+      ]
+    },
     "Some queued work may already have been accepted; only retry on this exact destination.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -8724,6 +10226,17 @@
     "Some untracked files could not be read, so their contents cannot be verified before discarding.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Source file, or - for stdin": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Source folder (defaults to the current directory)": {
+      "in": [
+        "internal/cli/go.go",
+        "internal/cli/simple.go"
       ]
     },
     "Source host is gone. Restore from the checkpoint archive taken at %s; later work is not included.": {
@@ -8777,6 +10290,16 @@
         "internal/tui/actions.go"
       ]
     },
+    "Stable SSH destination that the new host can use to reach this host": {
+      "in": [
+        "internal/cli/migrate.go"
+      ]
+    },
+    "Stable producer-chosen identity; repeat it after an ambiguous reply": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Stage 2": {
       "in": [
         "internal/tui/setup_render.go"
@@ -8794,9 +10317,35 @@
       ],
       "other": "Start %d queued commands on resume"
     },
+    "Start a turn if the session is idle when the worker receives the event": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Start after this sequence; use next_after_seq to resume after a page": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Start or stop dictating into the composer.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Start the dashboard without the animated startup splash, for example over a slow remote connection": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
+    "Start the workspace checked out at this full commit ID in the bundle's primary repository": {
+      "in": [
+        "internal/cli/acp.go",
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Start this session with no project memory: nothing from the workspace's project memory is loaded into the harness, and the harness is offered no memory directory to write to. Sub-agents of the session get none either. Without this flag the session loads the workspace's project memory": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Starting Mjolnir": {
@@ -8869,9 +10418,24 @@
         "internal/chat/chat_active_render.go"
       ]
     },
+    "Stop a session's background task, or all tasks the worker can stop": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
+    "Stop an unresponsive or still-starting daemon, including workers in its container, or clear an unreachable legacy container record": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Stop and retry": {
       "in": [
         "internal/tui/dialogs.go"
+      ]
+    },
+    "Stop every currently listed task that the worker can stop": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Stop ignoring": {
@@ -8882,6 +10446,11 @@
     "Stop or delete a running session from the Sessions pane.": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "Stop running or starting turns, live monitors, or queued work instead of refusing. Does not imply --discard-untracked or --abort-operation": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Stop server…": {
@@ -8904,6 +10473,16 @@
         "internal/tui/actions.go"
       ]
     },
+    "Stop the daemon and mark its store as moved to another machine, so no daemon starts on it and no client spawns one until `mj daemon unfence`. The mark travels with a copy of the database, so a copy refuses to start too until it is unfenced there. Fences only this instance's store: named instances (`--instance`) are separate stores and are not fenced": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Stop the daemon. A graceful stop leaves detached workers running unless `--suspend-sessions` suspends them first": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Stop the launch, resume, or stop the selected session is in the middle of.": {
       "in": [
         "internal/tui/actions.go"
@@ -8912,6 +10491,11 @@
     "Stop the running turn of the selected session and of every sub-agent under it, after you confirm. The sessions keep running.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Stop the session without taking a fresh checkpoint": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Stop this Mjolnir server?": {
@@ -9004,7 +10588,7 @@
         "internal/chat/chat_elicitation.go"
       ]
     },
-    "Submit with %d unanswered questions?": {
+    "Submit with %d unanswered question?": {
       "in": [
         "internal/chat/chat_elicitation.go"
       ],
@@ -9018,6 +10602,11 @@
     "Subtle subagents": {
       "in": [
         "internal/core/usage_report.go"
+      ]
+    },
+    "Summarize a session's changes or print the diff for selected paths": {
+      "in": [
+        "internal/cli/root.go"
       ]
     },
     "Suspend": {
@@ -9034,6 +10623,11 @@
     "Suspend (history only)…": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Suspend every active session first, saving a recovery copy of each, then stop the daemon. A session that does not suspend keeps the daemon running and is named": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Suspend now": {
@@ -9075,6 +10669,11 @@
     "Suspended — resume to answer": {
       "in": [
         "internal/tui/priority_cards.go"
+      ]
+    },
+    "Suspended, lost, or failed session to resume. It keeps its identity, transcript, and work": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Suspending": {
@@ -9208,6 +10807,11 @@
         "internal/chat/components_dialog.go"
       ]
     },
+    "Taken only so the command can explain itself. `mj suspend <id>` is a common mistake, and every session command in this CLI names its session with `--session`, so clap's \"unexpected argument\" would leave the person guessing which option it wanted": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Tank": {
       "in": [
         "internal/tui/session_usage_report.go"
@@ -9229,9 +10833,44 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Target number of matching entries in a page; sequence ties stay together": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Target platform, such as linux/amd64 or linux/arm64": {
+      "in": [
+        "internal/cli/image_commands.go"
+      ]
+    },
+    "Target template the session is provisioned on": {
+      "in": [
+        "internal/cli/acp.go"
+      ]
+    },
+    "Target template the session is provisioned on. Omit it to use the saved default, as for `--profile`, without changing it": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Target template to provision. Defaults to the session's own": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Target test: cancelled": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Target the worker runs on, as `mj recover scan` lists it": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Target whose base image determines the expected recipe hash": {
+      "in": [
+        "internal/cli/image_commands.go"
       ]
     },
     "Target:": {
@@ -9296,6 +10935,11 @@
     "Terminal too small": {
       "in": [
         "internal/tui/render.go"
+      ]
+    },
+    "Terminate a managed VM and delete its disks, sessions, keys, and target. Also cleans up an interrupted create; accepts its operation ID": {
+      "in": [
+        "internal/cli/ec2.go"
       ]
     },
     "Test": {
@@ -9433,6 +11077,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The first prompt. `-` reads it from standard input": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "The hidden Fastino key was changed or removed in another client. Reopen Settings, then enter it again.": {
       "in": [
         "internal/client/settings_hidden.go"
@@ -9473,9 +11122,19 @@
         "internal/chat/chat_composer.go"
       ]
     },
+    "The pane to resize": {
+      "in": [
+        "internal/cli/ui_command.go"
+      ]
+    },
     "The prompt could not be steered and remains queued.": {
       "in": [
         "internal/chat/chat_turn_control.go"
+      ]
+    },
+    "The prompt text. `-` reads it from standard input": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "The reviewer for this question is no longer available": {
@@ -9513,6 +11172,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The session id again, to confirm the destruction": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "The session import failed.": {
       "in": [
         "internal/tui/dialogs.go"
@@ -9521,6 +11185,11 @@
     "The session was not imported.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "The session's full ID": {
+      "in": [
+        "internal/cli/ui_command.go"
       ]
     },
     "The session's project does not fit runtime %s.": {
@@ -9843,6 +11512,16 @@
         "internal/tui/workspaces.go"
       ]
     },
+    "Title displayed in Mjolnir's dashboard": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "Title shown in session lists. Defaults to the project and profile": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "To sign this profile in, save it, then run `mj login --profile %s` in a terminal.": {
       "in": [
         "internal/client/settings_view.go"
@@ -10109,6 +11788,11 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "Usage:": {
+      "in": [
+        "internal/cli/clapparse.go"
+      ]
+    },
     "Usage…": {
       "in": [
         "internal/tui/pane_controls.go"
@@ -10155,6 +11839,11 @@
         "internal/tui/wizards_projects.go"
       ]
     },
+    "Use the harness command on PATH instead of the pinned ACP login": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Use the selected directory directly.": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -10165,6 +11854,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "User restored after installation; defaults to root": {
+      "in": [
+        "internal/cli/image_commands.go"
+      ]
+    },
     "User-managed mbx; mj budgets are inactive": {
       "in": [
         "internal/tui/setup_previews.go"
@@ -10173,6 +11867,11 @@
     "User: ": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "Value to set: one of the choices the setting lists": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Variables set for the server. Values typed here are stored as literal text; `mj mcp add --env-from-env` or `--env-from-secret` stores a reference instead.": {
@@ -10203,6 +11902,11 @@
     "Wait this long before notifying, so a question the agent answers itself stays quiet.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Wait until this turn, as `mj new` or `mj message` printed it, or a later one, has ended, and say how. The wait does not follow what the session does after the turn (a turn the agent starts on its own, background work, an automatic continuation); the answer names that as `next`. It describes the latest turn that ended (a session keeps only that turn's outcome and reply), and `--json` reports it as `turn_id` beside `requested_turn_id`. Omit it to wait until the session settles: idle, with nothing queued, including after turns the agent starts on its own": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Waiting for a start slot": {
@@ -10296,6 +12000,26 @@
         "internal/tui/welcome.go"
       ]
     },
+    "What happens to the sessions this process created when it exits": {
+      "in": [
+        "internal/cli/acp.go"
+      ]
+    },
+    "What to do with prompts queued when the session was suspended": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "What to do with prompts/configuration commands already queued": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "What to export: a patch, a pushed branch, or a git bundle": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "What would you like to build?": {
       "in": [
         "internal/chat/chat_active_render.go"
@@ -10321,9 +12045,24 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Where the store is going, for example `ssh://host`. Shown in the refusal on this host": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Whether newly created containerized sessions run without approvals (yolo) or with guardian approvals (native harness guardian if any, plus Mjolnir's Wolf and Stage 2 guardian on top).": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Whether the imported session is reviewed before push (`push`) or not (`off`). Omitted follows `[review]`: review runs when reviewers are configured": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "Whether this session is reviewed before push (`push`) or not (`off`). Omitted follows `[review]`: review runs when reviewers are configured": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Which GPU device index to use for the local classifier when GPU acceleration is enabled. Blank uses the default GPU (0). Takes effect when the background server next starts.": {
@@ -10366,6 +12105,37 @@
         "internal/chat/clipboard.go"
       ]
     },
+    "With --at, give the workspace the full history up to that commit and --base, and nothing later: no later commits, branches, tags, or origin remote. --base must then be a full commit ID. Resume and Move keep this limit: the workspace gets back only that history and the session's own work": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "With --at, the new branch to create there; otherwise the existing branch to check out": {
+      "in": [
+        "internal/cli/acp.go",
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "With no --profile, include disabled profiles in the aggregate": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Withhold GitHub credentials from this session and its children": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Without paths, print a diffstat and list untracked files. With paths, print a unified diff of the selected tracked files relative to the checkout root. Use `mj fetch` to read untracked files": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Work in a folder using remembered account and target settings": {
+      "in": [
+        "internal/cli/root.go"
+      ]
+    },
     "Work was interrupted": {
       "in": [
         "internal/tui/notify.go"
@@ -10379,6 +12149,11 @@
     "Working": {
       "in": [
         "internal/client/usage_format.go"
+      ]
+    },
+    "Working directory for the resulting image; defaults to /": {
+      "in": [
+        "internal/cli/image_commands.go"
       ]
     },
     "Working location unavailable: %s": {
@@ -10441,9 +12216,19 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Workspace id to create the session in. `--workspace NAME` names the same workspace by name": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "Workspace name cannot be empty.": {
       "in": [
         "internal/tui/workspaces.go"
+      ]
+    },
+    "Workspace name, 1-64 characters. Naming one that already exists selects it instead of failing, so this is safe to run before every session": {
+      "in": [
+        "internal/cli/api_commands.go"
       ]
     },
     "Workspace name:": {
@@ -10454,6 +12239,16 @@
     "Workspace storage": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Workspace to resume into. Defaults to the session's own": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Workspace to work in, by name. `mj new` and `mj acp` require it. `mj sessions` and `mj events` show only that workspace when it is given, and every workspace when it is not. `mj import`, and `mj resume --history` when it imports another tool's session, put the session in it, and need it when the instance has more than one workspace": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Workspaces": {
@@ -10499,6 +12294,16 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Write the export here instead of standard output": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
+    "Write the file, or the directory's zip archive, to standard output instead of the temporary directory": {
+      "in": [
+        "internal/cli/api_commands.go"
+      ]
+    },
     "YOLO (no approvals)": {
       "in": [
         "internal/client/settings_schema.go"
@@ -10529,6 +12334,11 @@
         "internal/chat/components_dialog_core.go"
       ]
     },
+    "Zones in preference order; repeat or separate with commas. Listed regions without explicit zones try all available ordinary zones": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
     "Zoom pane": {
       "in": [
         "internal/tui/actions.go"
@@ -10540,14 +12350,29 @@
         "internal/tui/render_sessions.go"
       ]
     },
+    "[aliases: %s]": {
+      "in": [
+        "internal/cli/clapstyle.go"
+      ]
+    },
     "[config]": {
       "in": [
         "internal/tui/wizards_render.go"
       ]
     },
+    "[default: %s]": {
+      "in": [
+        "internal/cli/clapstyle.go"
+      ]
+    },
     "[empty command]": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "[env: %s]": {
+      "in": [
+        "internal/cli/clapstyle.go"
       ]
     },
     "[idle]": {
@@ -10560,9 +12385,20 @@
         "internal/tui/ingest.go"
       ]
     },
+    "[possible values: %s]": {
+      "in": [
+        "internal/cli/clapparse.go",
+        "internal/cli/clapstyle.go"
+      ]
+    },
     "[prompt]": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "[subcommands: %s]": {
+      "in": [
+        "internal/cli/clapparse.go"
       ]
     },
     "[suspended]": {
@@ -10588,6 +12424,26 @@
     "a session transition is in progress": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "a similar argument exists: %s": {
+      "in": [
+        "internal/cli/clapstyle.go"
+      ]
+    },
+    "a similar subcommand exists: %s": {
+      "in": [
+        "internal/cli/clapstyle.go"
+      ]
+    },
+    "a similar value exists: %s": {
+      "in": [
+        "internal/cli/clapstyle.go"
+      ]
+    },
+    "a value is required for '%s' but none was supplied": {
+      "in": [
+        "internal/cli/clapparse.go"
       ]
     },
     "accept": {
@@ -10627,7 +12483,7 @@
         "internal/chat/chat.go"
       ]
     },
-    "archived · %d messages": {
+    "archived · %d message": {
       "in": [
         "internal/tui/resume.go"
       ],
@@ -10796,6 +12652,11 @@
         "internal/tui/native_agents.go"
       ]
     },
+    "could not inspect Git repo: %v": {
+      "in": [
+        "internal/cli/import_dashboard.go"
+      ]
+    },
     "cow · container-private copy-on-write": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -10869,6 +12730,11 @@
     "edit last queued": {
       "in": [
         "internal/chat/chat_active_render.go"
+      ]
+    },
+    "error:": {
+      "in": [
+        "internal/cli/clapstyle.go"
       ]
     },
     "expand/collapse": {
@@ -10951,6 +12817,16 @@
     "interrupts": {
       "in": [
         "internal/chat/chat.go"
+      ]
+    },
+    "invalid value '%s' for '%s'": {
+      "in": [
+        "internal/cli/clapparse.go"
+      ]
+    },
+    "invalid value '%s' for '%s': %s": {
+      "in": [
+        "internal/cli/clapparse.go"
       ]
     },
     "isolated checkout": {
@@ -11091,6 +12967,11 @@
       "in": [
         "internal/tui/notifications_pane.go",
         "internal/tui/notify.go"
+      ]
+    },
+    "missing Git repo": {
+      "in": [
+        "internal/cli/import_dashboard.go"
       ]
     },
     "move needs recovery": {
@@ -11586,6 +13467,21 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "some similar arguments exist: %s": {
+      "in": [
+        "internal/cli/clapstyle.go"
+      ]
+    },
+    "some similar subcommands exist: %s": {
+      "in": [
+        "internal/cli/clapstyle.go"
+      ]
+    },
+    "some similar values exist: %s": {
+      "in": [
+        "internal/cli/clapstyle.go"
+      ]
+    },
     "stale: %s": {
       "in": [
         "internal/core/targets_capacity_report.go"
@@ -11617,6 +13513,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "subcommand '%s' exists; to use it, remove the '--' before it": {
+      "in": [
+        "internal/cli/clapparse.go"
+      ]
+    },
     "subtle": {
       "in": [
         "internal/tui/palette.go",
@@ -11628,9 +13529,29 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "the argument '%s' cannot be used multiple times": {
+      "in": [
+        "internal/cli/clapparse.go"
+      ]
+    },
+    "the argument '%s' cannot be used with '%s'": {
+      "in": [
+        "internal/cli/clapparse.go"
+      ]
+    },
+    "the argument '%s' cannot be used with:": {
+      "in": [
+        "internal/cli/clapparse.go"
+      ]
+    },
     "the cancel key to cancel %s": {
       "in": [
         "internal/tui/combined.go"
+      ]
+    },
+    "the following required arguments were not provided:": {
+      "in": [
+        "internal/cli/clapparse.go"
       ]
     },
     "the local machine": {
@@ -11686,6 +13607,21 @@
     "tight · safe 7d": {
       "in": [
         "internal/tui/session_usage_report.go"
+      ]
+    },
+    "tip:": {
+      "in": [
+        "internal/cli/clapstyle.go"
+      ]
+    },
+    "to pass '%s' as a value, use '%s -- %s'": {
+      "in": [
+        "internal/cli/clapparse.go"
+      ]
+    },
+    "to pass '%s' as a value, use '-- %s'": {
+      "in": [
+        "internal/cli/clapparse.go"
       ]
     },
     "toggle Codex Fast mode": {
@@ -11756,6 +13692,16 @@
         "internal/chat/chat_history.go"
       ]
     },
+    "unexpected argument '%s' found": {
+      "in": [
+        "internal/cli/clapparse.go"
+      ]
+    },
+    "unexpected value '%s' for '%s' found; no more were expected": {
+      "in": [
+        "internal/cli/clapparse.go"
+      ]
+    },
     "unknown": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -11764,6 +13710,11 @@
     "unmeasured": {
       "in": [
         "internal/tui/session_usage_report.go"
+      ]
+    },
+    "unrecognized subcommand '%s'": {
+      "in": [
+        "internal/cli/clapparse.go"
       ]
     },
     "usage-billed": {
@@ -11794,11 +13745,6 @@
     "usage: /review [status]": {
       "in": [
         "internal/chat/chat_input_state.go"
-      ]
-    },
-    "use the selected provider's default": {
-      "in": [
-        "internal/tui/wizards_subagents.go"
       ]
     },
     "value": {

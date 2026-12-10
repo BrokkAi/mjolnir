@@ -22,6 +22,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
@@ -818,7 +819,7 @@ func listedWorktree(progress *childProgress) (any, bool) {
 }
 
 // The `Handback` arm: record the report a child hands to its parent.
-func (a *ApiBackend) executeHandback(ctx context.Context, childID string, prepared *store.PreparedDelegation, handbackReview *childReview, action *core.SubagentToolActionHandback) (any, error) {
+func (a *ApiBackend) executeHandback(ctx context.Context, childID string, request *core.SubagentToolRequest, prepared *store.PreparedDelegation, handbackReview *childReview, action *core.SubagentToolActionHandback) (any, error) {
 	relation, err := apiBlocking(ctx, "load sub-agent record", func() (*core.SubagentRecord, error) {
 		return store.LoadSubagent(childID)
 	})
@@ -827,6 +828,24 @@ func (a *ApiBackend) executeHandback(ctx context.Context, childID string, prepar
 	}
 	if relation == nil || !relation.HandbackTool {
 		return nil, errors.New("handback is only for a Mjolnir sub-agent that was given the tool")
+	}
+	mayHaveSubmitted := prepared != nil && prepared.ExecutionResumed
+	// The worker journal answers first. A report it already keeps for the
+	// turn settles this request whatever the review or the report's checks
+	// say now: an earlier execution may have submitted it and lost the
+	// acknowledgement, and the worker can already be sending it to the
+	// parent. The checks below guard only a new submission.
+	journalChecked := prepared != nil && prepared.HandbackJournalChecked
+	if prepared != nil && prepared.TurnTarget != nil && !journalChecked {
+		handback := core.SubagentHandback{CommandID: *prepared.TurnTarget, Message: action.Message, RecordedAtMs: request.CreatedAtMs}
+		settled, delivered, checked, err := a.handbackFromJournal(ctx, childID, mayHaveSubmitted, &handback)
+		journalChecked = checked
+		if err != nil {
+			return nil, err
+		}
+		if settled {
+			return handbackReply(delivered), nil
+		}
 	}
 	// Refusing here means no report exists to release before the
 	// child has read and addressed its verdict.
@@ -894,25 +913,213 @@ func (a *ApiBackend) executeHandback(ctx context.Context, childID string, prepar
 		}
 		commandID = activeTurn.CommandID
 	}
+	// Every field comes from the durable request (the worker stamps its
+	// creation time), so a retry of this request submits the same report
+	// and is recognized as the one already accepted.
 	handback := core.SubagentHandback{
 		CommandID:    commandID,
 		Message:      action.Message,
-		RecordedAtMs: core.EpochMillis(),
+		RecordedAtMs: request.CreatedAtMs,
 	}
-	recorded, err := apiBlocking(ctx, "record sub-agent report", func() (bool, error) {
-		return store.RecordSubagentHandback(childID, &handback)
-	})
+	recorded, err := a.recordHandbackWithWorker(ctx, childID, request.RequestID, mayHaveSubmitted, journalChecked, &handback)
 	if err != nil {
 		return nil, err
 	}
-	if recorded {
+	return handbackReply(recorded), nil
+}
+
+// handbackReply is the handback tool's answer: whether this report is the
+// one its turn keeps.
+func handbackReply(delivered bool) jsonvalue.Object {
+	if delivered {
 		return jsonvalue.Object{
 			{Key: "delivered", Value: true},
 			{Key: "message", Value: "Report delivered to the session that started you."},
-		}, nil
+		}
 	}
 	return jsonvalue.Object{
 		{Key: "delivered", Value: false},
 		{Key: "message", Value: "Nothing was sent: your report for this turn was already delivered. Stop now."},
-	}, nil
+	}
 }
+
+// handbackFromJournal settles a handback from the report the child's journal
+// already keeps for its turn, if any. settled false means the journal keeps
+// none (or, before any submit could have happened, cannot be read now), so
+// the request goes on as a new submission. Once an earlier execution may
+// have submitted, an unreadable journal leaves the outcome unknown, and the
+// request stays unanswered rather than being decided by today's checks.
+func (a *ApiBackend) handbackFromJournal(ctx context.Context, childID string, mayHaveSubmitted bool, handback *core.SubagentHandback) (settled bool, delivered bool, checked bool, err error) {
+	unknown := func(cause error) (bool, bool, bool, error) {
+		if mayHaveSubmitted {
+			return false, false, false, &handbackWorkerUnavailable{cause}
+		}
+		return false, false, false, nil
+	}
+	handle, found, err := a.sessionHandleOf(ctx, childID)
+	if err != nil {
+		return false, false, false, err
+	}
+	if !found {
+		return unknown(errors.New("your worker is not connected to Mjolnir"))
+	}
+	view := handle.View()
+	if !view.Connected || view.Snapshot == nil {
+		return unknown(errors.New("your worker is not connected to Mjolnir"))
+	}
+	if protocol := view.Snapshot.Operational.Get().RelayProtocolVersion; protocol != nil && *protocol < core.RelayColocatedP2PProtocol {
+		return false, false, false, nil
+	}
+	if err := handle.SyncNow(ctx); err != nil {
+		return unknown(fmt.Errorf("Mjolnir could not read your worker's journal: %w", err))
+	}
+	kept := keptHandback(&handle, handback.CommandID)
+	if kept == nil {
+		return false, false, true, nil
+	}
+	if err := mirrorKeptHandback(ctx, childID, kept); err != nil {
+		return false, false, false, err
+	}
+	return true, sameHandback(kept, handback), true, nil
+}
+
+// mirrorKeptHandback copies the report the worker journal kept into SQLite.
+// The worker already kept it, so a failure only leaves the mirror missing,
+// and the retry writes it.
+func mirrorKeptHandback(ctx context.Context, childID string, kept *core.SubagentHandback) error {
+	if _, err := apiBlocking(ctx, "record sub-agent report", func() (struct{}, error) {
+		return struct{}{}, store.MirrorSubagentHandback(childID, kept)
+	}); err != nil {
+		return &handbackWorkerUnavailable{fmt.Errorf("Mjolnir could not store the report your worker kept yet: %w", err)}
+	}
+	return nil
+}
+
+// recordHandbackWithWorker records a child's report for its turn and returns
+// whether this report is the one the turn keeps.
+//
+// The child's worker journal owns "the report accepted for this turn": the
+// worker's own local handback route writes there, and the journal keeps the
+// first report for each carried turn. The daemon route therefore submits the
+// report to the worker and mirrors whatever report the journal kept into
+// SQLite, so the finish report the worker sends its parent and the daemon's
+// record can never name different text. Writing SQLite on its own would let
+// the worker accept a second, different report locally once a review closed.
+//
+// The journal is read first. A report it already keeps for the turn settles
+// the request without a submit; otherwise no command for this request was
+// accepted yet, so its command ID is still free for whichever report is
+// submitted. One command ID per durable request means a retry after a lost
+// acknowledgement resubmits the same command, which the relay deduplicates
+// instead of running its quota settlement again.
+//
+// mayHaveSubmitted is whether an earlier execution of this request may have
+// reached the worker. Before any submit could have happened, a worker that
+// cannot be reached gets a visible failure, and nothing is written that the
+// worker could later contradict. After one may have happened, the outcome is
+// the journal's: every failure is a handbackWorkerUnavailable, the durable
+// request stays unanswered and is executed again, and the retry finds the
+// outcome in the journal instead of a stored error. Only a worker older than
+// the colocated protocol, which has no local route and so no second writer,
+// keeps SQLite as the sole record.
+func (a *ApiBackend) recordHandbackWithWorker(ctx context.Context, childID string, requestID string, mayHaveSubmitted bool, journalChecked bool, handback *core.SubagentHandback) (bool, error) {
+	unreachable := func(cause error) error {
+		if mayHaveSubmitted {
+			return &handbackWorkerUnavailable{cause}
+		}
+		return fmt.Errorf("%w, so the report was not recorded; call handback again in a moment", cause)
+	}
+	handle, found, err := a.sessionHandleOf(ctx, childID)
+	if err != nil {
+		return false, err
+	}
+	notConnected := errors.New("your worker is not connected to Mjolnir")
+	if !found {
+		return false, unreachable(notConnected)
+	}
+	view := handle.View()
+	if !view.Connected || view.Snapshot == nil {
+		return false, unreachable(notConnected)
+	}
+	if protocol := view.Snapshot.Operational.Get().RelayProtocolVersion; protocol != nil && *protocol < core.RelayColocatedP2PProtocol {
+		return apiBlocking(ctx, "record sub-agent report", func() (bool, error) {
+			return store.RecordSubagentHandback(childID, handback)
+		})
+	}
+	if !journalChecked {
+		if err := handle.SyncNow(ctx); err != nil {
+			return false, unreachable(fmt.Errorf("Mjolnir could not read your worker's journal: %w", err))
+		}
+	}
+	kept := keptHandback(&handle, handback.CommandID)
+	if kept == nil {
+		// A report SQLite already accepted for this turn, before the worker
+		// journal owned reports (an older daemon on the same live turn), is
+		// the turn's report: the worker adopts it rather than admitting this
+		// one.
+		submitted, err := apiBlocking(ctx, "load sub-agent report", func() (*core.SubagentHandback, error) {
+			return store.LoadSubagentTurnHandback(childID, handback.CommandID)
+		})
+		if err != nil {
+			return false, unreachable(err)
+		}
+		if submitted == nil {
+			submitted = handback
+		}
+		if _, err := handle.Submit(ctx, "handback-"+requestID, core.RelayCommandRecordLocalHandback{Handback: core.DeepClone(*submitted)}); err != nil {
+			// An explicit refusal means the worker did not accept the
+			// command, so its reason is a true answer. Any other failure
+			// may have lost an acceptance and is settled from the journal.
+			var refused client.Refused
+			var unconfirmed client.DeliveryUnconfirmed
+			if errors.As(err, &refused) && !errors.As(err, &unconfirmed) {
+				return false, fmt.Errorf("your worker refused the report, so it was not recorded; call handback again in a moment: %w", err)
+			}
+			return false, &handbackWorkerUnavailable{fmt.Errorf("your worker did not confirm the report yet: %w", err)}
+		}
+		if err := handle.SyncNow(ctx); err != nil {
+			return false, &handbackWorkerUnavailable{fmt.Errorf("Mjolnir could not read the report back from your worker yet: %w", err)}
+		}
+		kept = keptHandback(&handle, handback.CommandID)
+		if kept == nil {
+			return false, &handbackWorkerUnavailable{errors.New("your worker's journal does not show the report for this turn yet")}
+		}
+	}
+	if err := mirrorKeptHandback(ctx, childID, kept); err != nil {
+		return false, err
+	}
+	return sameHandback(kept, handback), nil
+}
+
+// keptHandback is the report the child's journal, as last synced, keeps for
+// the carried turn commandID names; nil when it keeps none.
+func keptHandback(handle *client.SessionHandle, commandID string) *core.SubagentHandback {
+	snapshot := handle.View().Snapshot
+	if snapshot == nil {
+		return nil
+	}
+	for _, existing := range snapshot.Operational.Get().RecordedHandbacks {
+		if existing.Answers(commandID) {
+			copied := existing
+			return &copied
+		}
+	}
+	return nil
+}
+
+// sameHandback is whether two reports for one carried turn are the same
+// report. A stored report carries its turn's root command ID, so the turn is
+// matched by the caller and only the report itself is compared here.
+func sameHandback(a, b *core.SubagentHandback) bool {
+	return a.Message == b.Message
+}
+
+// handbackWorkerUnavailable is a handback whose outcome is not settled yet:
+// the worker may have kept it without confirming, or the report it kept
+// could not be read back or mirrored into SQLite yet. It is never a stored
+// answer; the request is retried and the retry reads the outcome from the
+// journal.
+type handbackWorkerUnavailable struct{ err error }
+
+func (e *handbackWorkerUnavailable) Error() string { return e.err.Error() }
+func (e *handbackWorkerUnavailable) Unwrap() error { return e.err }

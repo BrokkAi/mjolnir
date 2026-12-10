@@ -45,7 +45,7 @@ func populatedDashboardWith(adjust func(*core.StateState)) *tui.DashboardState {
 	state := core.NewStateState()
 	for _, session := range []struct{ id, title string }{{"session-1", "First"}, {"session-2", "Second"}} {
 		state.Sessions.Insert(session.id, core.SessionRecord{
-			Oracle:           true,
+
 			WorkspaceID:      core.DefaultWorkspaceID,
 			ID:               session.id,
 			Title:            session.title,

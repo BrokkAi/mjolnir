@@ -12,6 +12,7 @@ import (
 )
 
 func TestHistoricalMoveDoesNotOwnAnUnrelatedClosingSession(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []MovePhase{MovePhaseFailed, MovePhaseCancelled} {
 		if MoveAwaitsSourceStopReconciliation(false, phase, false, SessionStateClosing, false, false, false) {
 			t.Fatalf("a %s Move owns an unrelated closing session", phase)
@@ -576,6 +577,7 @@ func (m cutModel) Properties() []ModelProperty[cutState] {
 }
 
 func TestSourceCutMachineModel(t *testing.T) {
+	t.Parallel()
 	model := cutModel{mutant: cutMutantNone}
 	modelAssertAcyclic(t, model)
 	checker := modelCheck(model, 0)
@@ -584,6 +586,7 @@ func TestSourceCutMachineModel(t *testing.T) {
 }
 
 func TestSourceCutMachineMutants(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		mutant   cutMutant
 		property string
@@ -769,6 +772,7 @@ func (m reconcileModel) Properties() []ModelProperty[reconcileState] {
 }
 
 func TestSourceCutMachineReconciliationModel(t *testing.T) {
+	t.Parallel()
 	model := reconcileModel{mutant: reconcileMutantNone}
 	modelAssertAcyclic(t, model)
 	checker := modelCheck(model, 0)

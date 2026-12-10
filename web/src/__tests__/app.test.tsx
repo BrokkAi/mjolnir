@@ -1,10 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { useSessionStore } from '../stores/useSessionStore';
 import { useTranscriptStore } from '../stores/useTranscriptStore';
 import { useUiStore } from '../stores/useUiStore';
-import { FakeEventSource, jsonResponse, liveRow, mockFetch, snapshot, transcript } from '../test-utils';
+import { FakeEventSource, jsonResponse, liveRow, loadScreens, mockFetch, snapshot, transcript } from '../test-utils';
+
+beforeAll(loadScreens, 60_000);
 
 beforeEach(() => {
   FakeEventSource.reset();

@@ -11,8 +11,6 @@ Options:
           Start the dashboard without the animated startup splash, for example over a slow remote connection [env: MJ_NO_SPLASH=]
       --subagents <SUBAGENTS>
           Destination delegation policy: native, mjolnir, or none (no delegation tools). Omit to retain the session's policy, or the recorded policy when retrying a sealed Move
-      --oracle <ORACLE>
-          Oracle availability for this session [possible values: enabled, disabled]
       --orchestrators
           Enable orchestrators (requires Mjolnir delegation)
       --subagent-straightforward <SUBAGENT_STRAIGHTFORWARD>

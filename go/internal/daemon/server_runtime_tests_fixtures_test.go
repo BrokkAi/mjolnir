@@ -78,7 +78,7 @@ func insertSessionFixture(controllerArg *controller.Controller, record core.Sess
 func phoneSession(id string, viewedThroughEventOrdinal uint64) core.SessionRecord {
 	override := "Phone launch"
 	return core.SessionRecord{
-		Oracle:                    true,
+
 		WorkspaceID:               core.DefaultWorkspaceID,
 		ID:                        id,
 		Title:                     "Phone launch",

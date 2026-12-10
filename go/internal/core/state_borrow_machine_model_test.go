@@ -2241,6 +2241,7 @@ func bmCheckScenario(t *testing.T, name string, scenario bmScenario) {
 // The model relies on the relay's recovery leaving an interrupted turn as a
 // queued continuation. If that changes, the model must change with it.
 func TestARestartLeavesAnInterruptedTurnQueued(t *testing.T) {
+	t.Parallel()
 	if !bmRestartRecovery(true, false) {
 		t.Error("an interrupted turn is not left queued")
 	}
@@ -2254,6 +2255,7 @@ func TestARestartLeavesAnInterruptedTurnQueued(t *testing.T) {
 
 // No scenario or test can turn a fault off: the model refuses to start.
 func TestAModelWithAFaultOffIsRefused(t *testing.T) {
+	t.Parallel()
 	model := bmGate(bmMutantNone)
 	model.budget.lost = 0
 	defer func() {
@@ -2267,36 +2269,44 @@ func TestAModelWithAFaultOffIsRefused(t *testing.T) {
 }
 
 func TestBorrowMachineRegistrationScenario(t *testing.T) {
+	t.Parallel()
 	bmCheckScenario(t, "registration", bmRegistration)
 }
 
 func TestBorrowMachineGateScenario(t *testing.T) {
+	t.Parallel()
 	bmCheckScenario(t, "gate", bmGate)
 }
 
 func TestBorrowMachineFenceScenario(t *testing.T) {
+	t.Parallel()
 	bmCheckScenario(t, "fence", bmRepairScenario)
 }
 
 func TestBorrowMachineErroredScenario(t *testing.T) {
+	t.Parallel()
 	bmCheckScenario(t, "errored", bmErrored)
 }
 
 func TestBorrowMachineCapScenario(t *testing.T) {
+	t.Parallel()
 	bmCheckScenario(t, "cap", bmCap)
 }
 
 func TestBorrowMachineUploadScenario(t *testing.T) {
+	t.Parallel()
 	bmCheckScenario(t, "upload", bmUpload)
 }
 
 func TestBorrowMachineResumeScenario(t *testing.T) {
+	t.Parallel()
 	bmCheckScenario(t, "resume", bmResume)
 }
 
 // One mutant per catalogued defect that a pure decision can express. Each
 // runs on the smallest scenario that can show it.
 func TestBorrowMachineMutants(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		mutant   bmMutant
 		scenario bmScenario
@@ -2332,6 +2342,7 @@ func TestBorrowMachineMutants(t *testing.T) {
 // 95d83357d: the request owns the guards; a disconnect drops them while the
 // edit still runs.
 func TestGuardsDroppedOnDisconnectMutant(t *testing.T) {
+	t.Parallel()
 	model := bmRepairScenario(bmMutantGuardsDroppedOnDisconnect)
 	model.budget.disconnect = 1
 	checker := bmRun(model)
@@ -2341,6 +2352,7 @@ func TestGuardsDroppedOnDisconnectMutant(t *testing.T) {
 // 8043956a3: an idle goal read as work stops the session being leased. The
 // property is a reachability witness, so the mutant makes it unreachable.
 func TestIdleGoalIsWorkMutant(t *testing.T) {
+	t.Parallel()
 	bmRun(bmRepairScenario(bmMutantIdleGoalIsWork)).AssertNoDiscovery(t, "goal_session_is_leasable")
 	bmRun(bmRepairScenario(bmMutantNone)).AssertAnyDiscovery(t, "goal_session_is_leasable")
 }
@@ -2348,6 +2360,7 @@ func TestIdleGoalIsWorkMutant(t *testing.T) {
 // b8d19a95f at the verdict itself, for the harness whose provider state
 // matters: Antigravity with a running native task.
 func TestNativeTaskMutantForAntigravity(t *testing.T) {
+	t.Parallel()
 	model := bmRepairScenario(bmMutantNativeTaskIgnored)
 	model.harness = HarnessKindAntigravity
 	checker := bmRun(model)
@@ -2359,6 +2372,7 @@ func TestNativeTaskMutantForAntigravity(t *testing.T) {
 // again. Two concurrent wakes both pass. The variant that checks inside the
 // commit has no counterexample.
 func TestKnownDefectWakeCapRace(t *testing.T) {
+	t.Parallel()
 	model := bmCap(bmMutantNone)
 	model.budget.regs = 0
 	model.budget.parks = 0
@@ -2373,6 +2387,7 @@ func TestKnownDefectWakeCapRace(t *testing.T) {
 // the barrier and starts what was queued behind it, and the repair goes on
 // editing. See the report.
 func TestKnownDefectConnectionDropUnfencesARepair(t *testing.T) {
+	t.Parallel()
 	model := bmRepairScenario(bmMutantNone)
 	// Narrow the other actions, not the faults, so the counterexample reads
 	// short: every fault stays on.
@@ -2386,6 +2401,7 @@ func TestKnownDefectConnectionDropUnfencesARepair(t *testing.T) {
 // stops, but a prompt queued behind the barrier starts a turn before the poll
 // runs. The window is the poll interval.
 func TestKnownDefectConnectionDropOpensAWindowInAnUpload(t *testing.T) {
+	t.Parallel()
 	model := bmUpload(bmMutantNone)
 	model.budget.connDrop = 1
 	model.budget.wakes = 0
@@ -2397,6 +2413,7 @@ func TestKnownDefectConnectionDropOpensAWindowInAnUpload(t *testing.T) {
 // park, in one scenario with a free slot. Rust: #[ignore = "deeper budgets;
 // run with --ignored"]; it runs when MJ_RUN_IGNORED_TESTS=1 asks for it.
 func TestBorrowMachineModelDeep(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("MJ_RUN_IGNORED_TESTS") != "1" {
 		t.Skip("deeper budgets; run with MJ_RUN_IGNORED_TESTS=1, as Rust's --ignored")
 	}

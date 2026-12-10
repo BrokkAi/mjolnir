@@ -157,7 +157,7 @@ func TestWorkspaceHelpSaysWhichCommandsRequireItAndWhichFilter(t *testing.T) {
 	if argument == nil {
 		t.Fatal("the --workspace option")
 	}
-	help := argument.help
+	help := string(argument.help)
 	if help == "" {
 		t.Fatal("the --workspace help")
 	}
@@ -245,7 +245,7 @@ func TestFailedArchiveRemovalRetainsSessionMetadataForRetry(t *testing.T) {
 	const sessionID = "1123456789abcdef0123456789abcdef"
 	state := core.NewStateState()
 	state.Sessions.Insert(sessionID, core.SessionRecord{
-		Oracle:           true,
+
 		WorkspaceID:      core.DefaultWorkspaceID,
 		ID:               sessionID,
 		Title:            "stopped",

@@ -1,4 +1,4 @@
-error: a value is required for '--oracle <ORACLE>' but none was supplied
-  [possible values: enabled, disabled]
+error: a value is required for '--queue <QUEUE>' but none was supplied
+  [possible values: discard, start]
 
 For more information, try '--help'.

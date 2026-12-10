@@ -563,8 +563,8 @@ func makeStopped(snapshot *ViewerSnapshot) {
 // environment and its checkpoint (the literal both resume tests spell out).
 func sessionsFailedMove() *sessiontypes.ViewerMoveRecovery {
 	return &sessiontypes.ViewerMoveRecovery{
-		FailureNotice:                 nil,
-		Oracle:                        nil,
+		FailureNotice: nil,
+
 		OracleChoice:                  nil,
 		OperationID:                   "move-a",
 		SourceProfileID:               "destination",

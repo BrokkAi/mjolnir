@@ -503,29 +503,11 @@ func open(path string) (*Connection, error) {
 	return openWriter(path)
 }
 
-// testsAllowUnpooledReaders is Rust's `cfg!(test)` inside mj-store: true
-// only in this package's own test binary (set in lib_test.go), never merely
-// because a downstream package enabled core's shared test fixtures. The
-// global flag leaked across packages: every downstream test binary that
-// called core.EnableTestFixtures forced every store read onto a fresh
-// writable connection re-parsing the whole schema (~200 ms per read under
-// -race) instead of the pooled strict readers Rust's downstream tests use.
-var testsAllowUnpooledReaders bool
-
 // openReader opens an existing database without permitting schema or data
 // mutation. Client processes use this path so an accidental write fails
 // locally instead of competing with the daemon's writer. Callers Close the
 // reader when done, as Rust drops it.
 func openReader(path string) (*reader, error) {
-	if testsAllowUnpooledReaders {
-		// Migration fixtures intentionally read older or uninitialized
-		// schemas. The unpooled connection keeps SQLite's DEFERRED default.
-		connection, err := openWritable(path)
-		if err != nil {
-			return nil, err
-		}
-		return &reader{Connection: connection}, nil
-	}
 	r, err := openReadOnlyReader(path)
 	if err == nil || !core.TestFixturesEnabled() || !shouldBootstrapTestReader(err) {
 		return r, err

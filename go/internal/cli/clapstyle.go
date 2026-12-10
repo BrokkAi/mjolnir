@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/spf13/cobra"
 )
 
@@ -99,7 +100,7 @@ type UsageError struct {
 	Command *cobra.Command
 	// similarKind and similar are clap's "a similar <kind> exists" tip: the
 	// subcommands, the argument or the value the mistake resembles.
-	similarKind string
+	similarKind similarKind
 	similar     []string
 	// tips are clap's other suggestions, one line each.
 	tips []string
@@ -112,6 +113,44 @@ type UsageError struct {
 }
 
 func (e *UsageError) Error() string { return e.Message }
+
+// similarKind is what a mistake resembles: the word in clap's "a similar
+// <kind> exists" tip.
+type similarKind int
+
+const (
+	similarValue similarKind = iota + 1
+	similarSubcommand
+	similarArgument
+)
+
+// tip is the tip for similar, one sentence for one candidate and another for
+// several.
+func (k similarKind) tip(similar []string) string {
+	quoted := make([]string, len(similar))
+	for index, candidate := range similar {
+		quoted[index] = "'" + candidate + "'"
+	}
+	if len(quoted) == 1 {
+		switch k {
+		case similarSubcommand:
+			return l10n.F("a similar subcommand exists: %s", quoted[0])
+		case similarArgument:
+			return l10n.F("a similar argument exists: %s", quoted[0])
+		default:
+			return l10n.F("a similar value exists: %s", quoted[0])
+		}
+	}
+	list := strings.Join(quoted, ", ")
+	switch k {
+	case similarSubcommand:
+		return l10n.F("some similar subcommands exist: %s", list)
+	case similarArgument:
+		return l10n.F("some similar arguments exist: %s", list)
+	default:
+		return l10n.F("some similar values exist: %s", list)
+	}
+}
 
 // helpRequested is a command clap answers with its help on standard error
 // and status 2: one whose required subcommand was not given.
@@ -138,9 +177,11 @@ type clapArg struct {
 	// valueName is the placeholder of an option that takes a value, or of a
 	// positional; empty for a flag.
 	valueName string
-	help      string
-	env       string
-	order     int
+	// help is English source; it is translated where it is drawn, because
+	// the command tree is built once and the language can change under it.
+	help  l10n.Text
+	env   string
+	order int
 	// index is a positional's 1-based position; 0 for an option.
 	index    int
 	required bool
@@ -150,7 +191,7 @@ type clapArg struct {
 	possible []string
 	// possibleHelp is each possible value's help, "" for none: the doc
 	// comments of a clap ValueEnum's variants.
-	possibleHelp []string
+	possibleHelp []l10n.Text
 	// aliases are the visible long aliases (`visible_alias`).
 	aliases      []string
 	defaultValue *string
@@ -283,7 +324,7 @@ func (a *clapArg) sortKey() (int, string) {
 func (a *clapArg) specVals(useLong bool) string {
 	var vals []string
 	if a.env != "" {
-		vals = append(vals, "[env: "+a.env+"="+os.Getenv(a.env)+"]")
+		vals = append(vals, l10n.F("[env: %s]", a.env+"="+os.Getenv(a.env)))
 	}
 	if a.takesValue() && a.defaultValue != nil {
 		// clap quotes a default that is empty or has white space.
@@ -291,17 +332,17 @@ func (a *clapArg) specVals(useLong bool) string {
 		if shown == "" || strings.ContainsFunc(shown, unicode.IsSpace) {
 			shown = core.RustDebugString(shown)
 		}
-		vals = append(vals, "[default: "+shown+"]")
+		vals = append(vals, l10n.F("[default: %s]", shown))
 	}
 	if len(a.aliases) > 0 {
 		aliases := make([]string, len(a.aliases))
 		for i, alias := range a.aliases {
 			aliases[i] = "--" + alias
 		}
-		vals = append(vals, "[aliases: "+strings.Join(aliases, ", ")+"]")
+		vals = append(vals, l10n.F("[aliases: %s]", strings.Join(aliases, ", ")))
 	}
 	if len(a.possible) > 0 && !a.longPossibleValues(useLong) {
-		vals = append(vals, "[possible values: "+strings.Join(a.possible, ", ")+"]")
+		vals = append(vals, l10n.F("[possible values: %s]", strings.Join(a.possible, ", ")))
 	}
 	if useLong {
 		return strings.Join(vals, "\n")
@@ -312,7 +353,7 @@ func (a *clapArg) specVals(useLong bool) string {
 // showsPossibleValueHelp is whether any possible value has help (clap's
 // PossibleValue::should_show_help on any of them).
 func (a *clapArg) showsPossibleValueHelp() bool {
-	return slices.ContainsFunc(a.possibleHelp, func(help string) bool { return help != "" })
+	return slices.ContainsFunc(a.possibleHelp, func(help l10n.Text) bool { return help != "" })
 }
 
 // longPossibleValues is clap's use_long_pv: the long help lists the possible
@@ -332,6 +373,9 @@ type clapGroup struct {
 // clapCommand is what clap knows about one command that cobra does not.
 type clapCommand struct {
 	cmd *cobra.Command
+	// about is the command's one-line description, as English source (see
+	// clapArg.help); cmd.Short holds the same text for cobra.
+	about l10n.Text
 	// nextOrder is clap's current display order: every option and every
 	// subcommand takes the next one, so a subcommand's own options sort
 	// after the subcommands it declared first.
@@ -435,13 +479,20 @@ func possibleValues(values ...string) argOption {
 	return func(a *clapArg) { a.possible = values }
 }
 
+// enumVariant is one variant of a clap ValueEnum: the value a person types
+// and its help.
+type enumVariant struct {
+	value string
+	help  l10n.Text
+}
+
 // valueEnum is a clap ValueEnum: each variant's value and its help.
-func valueEnum(variants ...[2]string) argOption {
+func valueEnum(variants ...enumVariant) argOption {
 	return func(a *clapArg) {
 		a.possible, a.possibleHelp = nil, nil
 		for _, variant := range variants {
-			a.possible = append(a.possible, variant[0])
-			a.possibleHelp = append(a.possibleHelp, variant[1])
+			a.possible = append(a.possible, variant.value)
+			a.possibleHelp = append(a.possibleHelp, variant.help)
 		}
 	}
 }
@@ -510,17 +561,17 @@ func (c *clapCommand) declare(arg *clapArg, options []argOption) *clapArg {
 
 // option declares an option that takes a value. parse checks and stores
 // each value given.
-func (c *clapCommand) option(id string, help string, parse func(string) error, options ...argOption) *clapArg {
+func (c *clapCommand) option(id string, help l10n.Text, parse func(string) error, options ...argOption) *clapArg {
 	return c.declare(&clapArg{id: id, long: longName(id), valueName: valueNameOf(id), help: help, parse: parse}, options)
 }
 
 // flag declares an option that takes no value.
-func (c *clapCommand) flag(target *bool, id, help string, options ...argOption) *clapArg {
+func (c *clapCommand) flag(target *bool, id string, help l10n.Text, options ...argOption) *clapArg {
 	return c.declare(&clapArg{id: id, long: longName(id), help: help, flagTarget: target}, options)
 }
 
 // positional declares the next positional argument.
-func (c *clapCommand) positional(id, help string, parse func(string) error, options ...argOption) *clapArg {
+func (c *clapCommand) positional(id string, help l10n.Text, parse func(string) error, options ...argOption) *clapArg {
 	index := 1
 	for _, arg := range c.args {
 		if arg.positional() {
@@ -661,7 +712,7 @@ func (c *clapCommand) longHelpExists() bool {
 // helpArgs are `-h, --help` and, on the root, `-V, --version`. useLong
 // chooses the help flag's long help.
 func helpArgs(cmd *cobra.Command, useLong bool) []*clapArg {
-	help := "Print help"
+	help := l10n.Text("Print help")
 	if clapOf(cmd).longHelpExists() {
 		help = "Print help (see more with '--help')"
 		if useLong {
@@ -722,7 +773,7 @@ func writeArgs(b *strings.Builder, args []*clapArg, useLong bool) {
 	nextLine := useLong
 	for _, arg := range args {
 		taken := longest + 4
-		helpWidth := displayWidth(arg.help) + displayWidth(arg.specVals(false))
+		helpWidth := displayWidth(arg.help.T()) + displayWidth(arg.specVals(false))
 		if clapTermWidth >= taken && float32(taken)/float32(clapTermWidth) > 0.40 && helpWidth > clapTermWidth-taken {
 			nextLine = true
 		}
@@ -748,7 +799,7 @@ func writeArgs(b *strings.Builder, args []*clapArg, useLong bool) {
 		indent := func(text string, spaces int) string {
 			return strings.ReplaceAll(text, "\n", "\n"+strings.Repeat(" ", spaces))
 		}
-		help := arg.help
+		help := arg.help.T()
 		vals := arg.specVals(useLong)
 		if vals != "" && !useLong {
 			if help != "" {
@@ -767,11 +818,11 @@ func writeArgs(b *strings.Builder, args []*clapArg, useLong bool) {
 			if help != "" {
 				b.WriteString("\n\n" + strings.Repeat(" ", spaces))
 			}
-			b.WriteString("Possible values:")
+			b.WriteString(l10n.T("Possible values:"))
 			for index, value := range arg.possible {
 				description := value
 				if arg.possibleHelp[index] != "" {
-					description += ": " + strings.Repeat(" ", longestValue-displayWidth(value)) + arg.possibleHelp[index]
+					description += ": " + strings.Repeat(" ", longestValue-displayWidth(value)) + arg.possibleHelp[index].T()
 				}
 				b.WriteString("\n" + strings.Repeat(" ", spaces) + "- " + indent(description, spaces+2))
 			}
@@ -791,28 +842,28 @@ func writeArgs(b *strings.Builder, args []*clapArg, useLong bool) {
 func writeHelp(out io.Writer, cmd *cobra.Command, useLong bool) {
 	useLong = useLong && clapOf(cmd).longHelpExists()
 	var b strings.Builder
-	if cmd.Short != "" {
-		b.WriteString(cmd.Short + "\n\n")
+	if about := clapOf(cmd).about; about != "" {
+		b.WriteString(about.T() + "\n\n")
 	}
 	b.WriteString(usageLine(cmd))
 
 	var sections []string
 	if subs := visibleSubcommands(cmd); subs != nil {
 		var section strings.Builder
-		section.WriteString("Commands:\n")
+		section.WriteString(l10n.T("Commands:") + "\n")
 		width := len("help")
 		for _, sub := range subs {
 			width = max(width, displayWidth(sub.Name()))
 		}
 		for _, sub := range subs {
-			about := sub.Short
+			about := clapOf(sub).about.T()
 			// A cobra alias is a clap `visible_alias`: help lists it.
 			if len(sub.Aliases) > 0 {
-				about += " [aliases: " + strings.Join(sub.Aliases, ", ") + "]"
+				about += " " + l10n.F("[aliases: %s]", strings.Join(sub.Aliases, ", "))
 			}
 			fmt.Fprintf(&section, "  %s%s  %s\n", sub.Name(), strings.Repeat(" ", width-displayWidth(sub.Name())), about)
 		}
-		fmt.Fprintf(&section, "  %-*s  %s", width, "help", "Print this message or the help of the given subcommand(s)")
+		fmt.Fprintf(&section, "  %-*s  %s", width, "help", l10n.T("Print this message or the help of the given subcommand(s)"))
 		sections = append(sections, section.String())
 	}
 	var positionals, options []*clapArg
@@ -827,12 +878,12 @@ func writeHelp(out io.Writer, cmd *cobra.Command, useLong bool) {
 	}
 	if len(positionals) > 0 {
 		var section strings.Builder
-		section.WriteString("Arguments:\n")
+		section.WriteString(l10n.T("Arguments:") + "\n")
 		writeArgs(&section, positionals, useLong)
 		sections = append(sections, section.String())
 	}
 	var section strings.Builder
-	section.WriteString("Options:\n")
+	section.WriteString(l10n.T("Options:") + "\n")
 	writeArgs(&section, append(options, helpArgs(cmd, useLong)...), useLong)
 	sections = append(sections, section.String())
 
@@ -848,24 +899,17 @@ func reportError(stderr io.Writer, err error) int {
 	var usage *UsageError
 	if errors.As(err, &usage) {
 		var b strings.Builder
-		b.WriteString("error: " + usage.Message)
+		b.WriteString(l10n.T("error:") + " " + usage.Message)
 		suggested := len(usage.similar) > 0
+		tipLabel := l10n.T("tip:")
 		if suggested {
-			quoted := make([]string, len(usage.similar))
-			for index, similar := range usage.similar {
-				quoted[index] = "'" + similar + "'"
-			}
-			if len(quoted) == 1 {
-				fmt.Fprintf(&b, "\n\n  tip: a similar %s exists: %s", usage.similarKind, quoted[0])
-			} else {
-				fmt.Fprintf(&b, "\n\n  tip: some similar %ss exist: %s", usage.similarKind, strings.Join(quoted, ", "))
-			}
+			b.WriteString("\n\n  " + tipLabel + " " + usage.similarKind.tip(usage.similar))
 		}
 		if len(usage.tips) > 0 && !suggested {
 			b.WriteString("\n")
 		}
 		for _, tip := range usage.tips {
-			b.WriteString("\n  tip: " + tip)
+			b.WriteString("\n  " + tipLabel + " " + tip)
 		}
 		if usage.usage != "" {
 			b.WriteString("\n\n" + usage.usage)
@@ -873,7 +917,7 @@ func reportError(stderr io.Writer, err error) int {
 		if usage.noHint {
 			b.WriteString("\n")
 		} else {
-			b.WriteString("\n\nFor more information, try '--help'.\n")
+			b.WriteString("\n\n" + l10n.T("For more information, try '--help'.") + "\n")
 		}
 		_, _ = io.WriteString(stderr, b.String())
 		return 2

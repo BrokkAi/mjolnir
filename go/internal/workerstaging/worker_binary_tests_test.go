@@ -126,7 +126,6 @@ func TestOracleLaunchRequiresATopLevelSessionAndAnEffectiveChoice(t *testing.T) 
 	choices := core.DefaultSubagentConfig()
 	effort := "high"
 	choice := core.SubagentChoice{Model: "strong", Effort: &effort}
-	session.Oracle = true
 	if OracleLaunchEnabled(&session, true, &choices) {
 		t.Fatal("no choice enabled the oracle")
 	}
@@ -137,11 +136,6 @@ func TestOracleLaunchRequiresATopLevelSessionAndAnEffectiveChoice(t *testing.T) 
 	if OracleLaunchEnabled(&session, false, &choices) {
 		t.Fatal("a child got the oracle")
 	}
-	session.Oracle = false
-	if OracleLaunchEnabled(&session, true, &choices) {
-		t.Fatal("a session without the oracle got it")
-	}
-	session.Oracle = true
 	session.OracleChoice = &choice
 	choices.Oracle = nil
 	if !OracleLaunchEnabled(&session, true, &choices) {

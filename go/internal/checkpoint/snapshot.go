@@ -2241,6 +2241,17 @@ func fileURLPath(origin string) (string, error) {
 		return "", errors.New("a local Git file URL must use file://")
 	}
 	rest := origin[7:]
+	if runtime.GOOS == "windows" {
+		// Git for Windows reads a drive path right after `file://`, the way
+		// `"file://" + path` spells one (`file://C:\repo`, `file://C:/repo`),
+		// as the whole path, not as a host (parse_connect_url in connect.c).
+		if whole := snapshotPercentDecode(rest); core.IsWindowsAbsolute(string(whole)) {
+			if !utf8.Valid(whole) {
+				return "", errors.New("a local Git file URL path is not UTF-8")
+			}
+			return string(whole), nil
+		}
+	}
 	slash := strings.IndexByte(rest, '/')
 	if slash < 0 {
 		return "", errors.New("a local Git file URL must contain an absolute path")

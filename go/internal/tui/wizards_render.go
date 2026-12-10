@@ -1029,7 +1029,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	}
 
 	subagents := view.subagents
-	subagentRow, oracleRow, orchestratorsRow := -1, -1, -1
+	subagentRow, orchestratorsRow := -1, -1
 	if subagents != nil {
 		lines = append(lines, blank)
 		subagentRow = len(lines)
@@ -1037,17 +1037,13 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		if reason, ok := subagents.unavailableReason(); ok {
 			lines = append(lines, chat.RawLine(reason))
 		}
-		if subagents.oracleAvailable() {
-			oracleRow = len(lines)
-			lines = append(lines, blank)
-		}
 		if subagents.orchestratorsAvailable() {
 			orchestratorsRow = len(lines)
 			lines = append(lines, blank)
 		}
 	}
 	lastControlRow := 0
-	for _, row := range []int{worktreeRow, subagentRow, oracleRow, orchestratorsRow} {
+	for _, row := range []int{worktreeRow, subagentRow, orchestratorsRow} {
 		if row >= 0 {
 			lastControlRow = max(lastControlRow, row+1)
 		}
@@ -1073,7 +1069,6 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	}
 	worktreeRow = mapRow(worktreeRow)
 	subagentRow = mapRow(subagentRow)
-	oracleRow = mapRow(oracleRow)
 	orchestratorsRow = mapRow(orchestratorsRow)
 	summaryHeight := min(len(wrapped), dialogsMaxU16)
 	listHeight := 0
@@ -1096,8 +1091,6 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			focusedRow = worktreeRow
 		case WizardControlSubagents:
 			focusedRow = subagentRow
-		case WizardControlOracle:
-			focusedRow = oracleRow
 		case WizardControlOrchestrators:
 			focusedRow = orchestratorsRow
 		case WizardControlReviewAttachments:
@@ -1155,16 +1148,6 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			committed: subagents.policyIndex(),
 			enabled:   true,
 		}}
-		if oracleRow >= 0 {
-			selectors = append(selectors, selector{
-				id:        WizardControlOracle,
-				label:     l10n.T("Oracle"),
-				row:       oracleRow,
-				values:    subagents.oracleOptions(),
-				committed: subagents.oracleIndex(),
-				enabled:   true,
-			})
-		}
 		_, unavailable := subagents.unavailableReason()
 		// The label column fits the widest label in this language.
 		selectorLabelWidth := 11

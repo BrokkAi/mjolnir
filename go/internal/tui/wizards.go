@@ -82,7 +82,6 @@ const (
 	WizardControlMountHistory
 	WizardControlReviewAttachments
 	WizardControlSubagents
-	WizardControlOracle
 	WizardControlOrchestrators
 	WizardControlCreateManagedWorktree
 	WizardControlDiscardQueue
@@ -383,7 +382,7 @@ func (w *NewWizard) effectiveFocusedProvider(dashboard *DashboardState) core.Quo
 // newWizardIsResolvingProvider is NewWizard::is_resolving_provider.
 func newWizardIsResolvingProvider(provider core.QuotaProvider) bool {
 	other, ok := provider.(core.QuotaProviderOther)
-	return ok && strings.HasSuffix(other.Value, " (resolving)")
+	return ok && other.Placeholder == core.QuotaProviderResolving
 }
 
 func (w *NewWizard) selectedProvider(dashboard *DashboardState) core.QuotaProvider {
@@ -442,7 +441,7 @@ func (w *NewWizard) effectiveExpandedProviders(dashboard *DashboardState) map[co
 		expanded = map[core.QuotaProvider]struct{}{}
 	}
 	for id, profile := range dashboard.offeredProfiles() {
-		resolving := core.QuotaProviderOther{Value: profile.Kind.DisplayName() + " (resolving)"}
+		resolving := core.QuotaProviderOther{Value: profile.Kind.DisplayName(), Placeholder: core.QuotaProviderResolving}
 		if _, found := w.expandedProviders[resolving]; found {
 			delete(expanded, resolving)
 			expanded[profileProvider(id, &profile, &dashboard.quotaProviders)] = struct{}{}
@@ -521,10 +520,7 @@ func wizardSubagentDraftsEqual(left, right *SubagentDraft) bool {
 	if left == nil || right == nil {
 		return left == nil && right == nil
 	}
-	return left.oracle == right.oracle &&
-		wizardSubagentChoicesEqual(left.oracleChoice, right.oracleChoice) &&
-		left.oracleConfigured == right.oracleConfigured &&
-		left.orchestratorsConfigured == right.orchestratorsConfigured &&
+	return left.orchestratorsConfigured == right.orchestratorsConfigured &&
 		wizardSubagentPoliciesEqual(&left.policy, &right.policy) &&
 		wizardOptionalSubagentPoliciesEqual(left.chosenPolicy, right.chosenPolicy) &&
 		wizardOptionalSubagentPoliciesEqual(left.lastMjolnirPolicy, right.lastMjolnirPolicy) &&
@@ -532,8 +528,7 @@ func wizardSubagentDraftsEqual(left, right *SubagentDraft) bool {
 		reflect.DeepEqual(left.discovery, right.discovery) &&
 		wizardOptionalEqual(left.harness, right.harness) &&
 		wizardOptionalStringsEqual(left.profileID, right.profileID) &&
-		wizardOptionalStringsEqual(left.providerKey, right.providerKey) &&
-		left.oracleEdited == right.oracleEdited
+		wizardOptionalStringsEqual(left.providerKey, right.providerKey)
 }
 
 func wizardSubagentChoicesEqual(left, right *core.SubagentChoice) bool {

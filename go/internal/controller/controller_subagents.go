@@ -459,7 +459,6 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 		PublishedMirrorAtMs:       nil,
 		LifecycleGenerationPinned: false,
 		OracleChoice:              nil,
-		Oracle:                    false,
 		NotificationsIgnored:      true,
 		Project:                   parent.Project,
 		TargetRuntime:             targetRuntime,
@@ -530,7 +529,6 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 		if err := targets.ValidateResourceAllocation(core.ResourceAllocationKindFrom(template), placement.Allocation); err != nil {
 			return core.SubagentRecord{}, err
 		}
-		session.Oracle = parent.Oracle
 		session.OracleChoice = parent.OracleChoice
 		session.Review = parent.Review
 		session.Project = placement.Project

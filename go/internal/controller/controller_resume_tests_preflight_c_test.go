@@ -290,6 +290,7 @@ func TestLostRawLegacyArchiveRestoresHistoryOnFreshOrigin(t *testing.T) {
 	}
 	skipWhenUnported(t, func() {
 		installIsolatedWriter(t)
+		providePortableLinuxWorker(t)
 		ctx := context.Background()
 		checkout, _, remote := CheckoutWithNetworkRemote(t)
 		executor := &FixtureRemoteExecutor{remote: remote}
@@ -397,9 +398,11 @@ func TestLostRawLegacyArchiveRestoresHistoryOnFreshOrigin(t *testing.T) {
 		if head := store.TestGit(target, []string{"rev-parse", "HEAD"}); head != originHead {
 			t.Fatalf("HEAD = %s, want %s", head, originHead)
 		}
+		// The lost edit and commit are gone: the file is origin's, as this
+		// host's Git checked it out.
 		restored, err := os.ReadFile(filepath.Join(target, "nested", "file.txt"))
 		requireNoError(t, err)
-		if string(restored) != "base\n" {
+		if string(restored) != checkedOut(t, target, "nested/file.txt", []byte("base\n")) {
 			t.Fatalf("nested/file.txt = %q", restored)
 		}
 		history, err := os.ReadFile(filepath.Join(home, nativePath))
