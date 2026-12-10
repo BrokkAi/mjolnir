@@ -367,6 +367,7 @@ func renderCapacity(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	// The notice lines are drawn after the table, which laid out the rows
 	// they belong to.
 	columns := capacityColumns(area, columnWidths)
+	renderAddMachineButton(frame, &columns, dashboard)
 	registerDisksButtons(dashboard, &columns, disksButtons, rowHeights, state.Offset())
 	renderCapacityNotices(frame, &columns, notices, rowHeights, state.Offset())
 	if len(dashboard.capacityDetails) == 0 {
@@ -451,6 +452,34 @@ func renderCapacityNotices(frame *chat.Frame, columns *CapacityColumns, notices 
 		}
 		y += min(rowHeights[index], math.MaxUint16)
 	}
+}
+
+// addMachineLabel is the Targets pane's own button for the Add machine
+// command, padded as the Sessions pane pads Create and Open.
+const addMachineLabel = " Add machine "
+
+// renderAddMachineButton draws Add machine at the right end of the Targets
+// heading row, where the table has no heading of its own: the Disks column
+// is unnamed. The pane lists the machines sessions can run on, so the way to
+// get another one onto the list sits on the list. A pane too narrow to hold
+// it beside the headings leaves it out; the title's menu has it as well.
+func renderAddMachineButton(frame *chat.Frame, columns *CapacityColumns, dashboard *DashboardState) {
+	inner := columns.inner
+	width := chat.RawLine(addMachineLabel).Width()
+	x := inner.Max.X - width
+	// The heading before Disks is the last one with text.
+	headings := columns.columns[len(capacityHeaders)-2].Max.X
+	if inner.Dy() == 0 || x < headings+capacityColumnSpacing {
+		return
+	}
+	area := uv.Rect(x, inner.Min.Y, width, 1)
+	control := SurfaceControlCommand(CommandIdAddMachine)
+	dashboard.surfaceForm.Register(control, chat.ControlKindButton{}, area, true)
+	style := chat.Actionable().Patch(chat.Raised())
+	if dashboard.surfaceForm.IsArmed(control) {
+		style = chat.FocusControl()
+	}
+	frame.RenderWidget(chat.NewParagraph(chat.RawText(addMachineLabel)).WithStyle(style), area)
 }
 
 // registerDisksButtons registers each visible row's Disks summary as the

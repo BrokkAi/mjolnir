@@ -150,14 +150,14 @@ func (a *GrokBuild) Parse(path string) (*Session, error) {
 	summaryCwd, hasSummaryCwd := jsNonblank(jsPath(summary, "info", "cwd"))
 	var directoryCwd string
 	hasDirectoryCwd := false
-	if !hasSummaryCwd || !filepath.IsAbs(summaryCwd) {
+	if !hasSummaryCwd || !recordedAbsolute(summaryCwd) {
 		if parent, ok := kgParent(path); ok {
 			directoryCwd, hasDirectoryCwd = grokDecodeCwd(parent)
 		}
 	}
 	project := ""
 	switch {
-	case hasSummaryCwd && filepath.IsAbs(summaryCwd):
+	case hasSummaryCwd && recordedAbsolute(summaryCwd):
 		project = summaryCwd
 	case hasDirectoryCwd:
 		project = directoryCwd
@@ -421,7 +421,9 @@ func grokAbsolute(path string) string {
 func grokDirectories(path string, hadError *bool) []string {
 	entries, err := os.ReadDir(path)
 	if err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
+		// Windows reports a file where a directory was expected as a path
+		// that is not found, so ask whether anything is there.
+		if _, statErr := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) || statErr == nil {
 			*hadError = true
 		}
 		if len(entries) == 0 {
@@ -470,7 +472,7 @@ func grokDecodeCwd(directory string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	if decoded, ok := grokPercentDecode(name); ok && filepath.IsAbs(decoded) {
+	if decoded, ok := grokPercentDecode(name); ok && recordedAbsolute(decoded) {
 		return decoded, true
 	}
 	text, err := ReadToStringCapped(kgJoin(directory, ".cwd"))
@@ -478,7 +480,7 @@ func grokDecodeCwd(directory string) (string, bool) {
 		return "", false
 	}
 	text = strings.TrimRight(text, "\r\n")
-	if filepath.IsAbs(text) {
+	if recordedAbsolute(text) {
 		return text, true
 	}
 	return "", false

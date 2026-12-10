@@ -96,6 +96,7 @@ const (
 	CommandIdRefresh
 	CommandIdOpenConfig
 	CommandIdManageProfiles
+	CommandIdAddMachine
 	CommandIdManageMachines
 	CommandIdManageTargets
 	CommandIdCycleFocus
@@ -193,6 +194,7 @@ var commandIdNames = [...]string{
 	"Refresh",
 	"OpenConfig",
 	"ManageProfiles",
+	"AddMachine",
 	"ManageMachines",
 	"ManageTargets",
 	"CycleFocus",
@@ -1617,6 +1619,17 @@ func commandTable() []CommandSpec {
 			available:   alwaysReady,
 		},
 		{
+			id:          CommandIdAddMachine,
+			label:       "Add machine",
+			description: "Connect another computer over SSH so sessions can run there, bare or in its Podman or Docker.",
+			scope:       ScopeSettings,
+			paneKeys:    nil,
+			footer:      noFooter,
+			footerGroup: FooterGroupPane,
+			footerRank:  0,
+			available:   alwaysReady,
+		},
+		{
 			id:          CommandIdManageMachines,
 			label:       "Manage machines",
 			description: "Add SSH hosts or EC2 launch templates and edit their shared settings.",
@@ -2500,6 +2513,9 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 		return DashboardActionRefreshAll{}
 	case CommandIdManageProfiles:
 		d.beginSettingsSection("profiles", nil)
+		return DashboardActionNone{}
+	case CommandIdAddMachine:
+		d.beginAddMachine()
 		return DashboardActionNone{}
 	case CommandIdManageMachines:
 		d.beginSettingsSection("machines", nil)

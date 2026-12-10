@@ -12,7 +12,7 @@ The first milestone is visible on its own: set `language = "fr"` in `config.toml
 
 - [x] (2026-12-10) Surveyed where user-visible text lives and how it is composed (see Context and Orientation).
 - [x] (2026-12-10) Chose the mechanism (see Decision Log).
-- [x] (2026-12-10) Milestone 1: catalog package (`go/internal/l10n`), checker (`go/scripts/l10ncheck`, run in `go.yml`), `language` setting on Settings → Interface, activation in the dashboard, and the command registry and palette (277 messages) in French, Spanish and Brazilian Portuguese. Verified in a real `mj` in an isolated instance with `language = "fr"`.
+- [x] (2026-12-10) Milestone 1: catalog package (`go/internal/l10n`), checker (`go/scripts/l10ncheck`, run in `go.yml`), `language` setting on Settings → Interface, activation in the dashboard, and the command registry and palette (279 messages) in French, Spanish and Brazilian Portuguese. Verified in a real `mj` in an isolated instance with `language = "fr"`.
 - [ ] Before Milestone 2 fans out: add message context (see Surprises & Discoveries), so the same English word can have two translations.
 - [ ] Milestone 2: the rest of the dashboard and conversation view (`go/internal/tui`, `go/internal/chat`) and the settings descriptors and formatters in `go/internal/client`.
 - [ ] Milestone 3: labels in `go/internal/core` and `go/internal/wiretypes` that the terminal renders, plus counts, durations, relative times and dates.
@@ -81,7 +81,7 @@ The first milestone is visible on its own: set `language = "fr"` in `config.toml
 
 ## Outcomes & Retrospective
 
-Milestone 1 (2026-12-10): the mechanism works end to end. With `language = "fr"` the command palette, its session facts, the unavailable-command reasons and the footer hints are French in the real dashboard; Spanish and Brazilian Portuguese have the same coverage. English output is unchanged except where a cut-off description now wraps and where Settings → Interface gained its Language row. About 277 of an estimated 6,000 to 7,500 messages are done, so the bulk of the work is Milestones 2 to 6. The owner can validate the three languages by setting `language` and reading the palette; `auto` still shows English.
+Milestone 1 (2026-12-10): the mechanism works end to end. With `language = "fr"` the command palette, its session facts, the unavailable-command reasons and the footer hints are French in the real dashboard; Spanish and Brazilian Portuguese have the same coverage. English output is unchanged except where a cut-off description now wraps and where Settings → Interface gained its Language row. About 279 of an estimated 6,000 to 7,500 messages are done, so the bulk of the work is Milestones 2 to 6. The owner can validate the three languages by setting `language` and reading the palette; `auto` still shows English.
 
 What the first slice taught about the rest: converting a file is mostly mechanical once fields and literals are typed `l10n.Text`, because the compiler then lists every consumer. The slow parts are the ones the survey predicted: sentences assembled from fragments, fixed label widths, and rows sized for English.
 

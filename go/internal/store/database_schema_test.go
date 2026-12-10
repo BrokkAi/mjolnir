@@ -1887,8 +1887,7 @@ func TestRecentRevisionsUpgradeDirectlyAndPreserveUserData(t *testing.T) {
 			t.Fatalf("revision %d: foreign key violation", revisionNumber)
 		}
 		schemaTestMust(t, writer.Close())
-		reader, err := openReaderStrict(path)
-		schemaTestMust(t, err)
+		reader := schemaTestReader(t, path)
 		if prompt := schemaTestText(t, reader, "SELECT text FROM prompt_history"); prompt != "Keep my prompt" {
 			t.Fatalf("revision %d: prompt %q", revisionNumber, prompt)
 		}
@@ -2564,9 +2563,9 @@ func TestRevision157ScrubsReviewerEnvironmentCatalogsPathlessCheckoutsAndRefuses
 	managed.ProjectDirectory = nil
 	managed.ManagedWorktree = &core.ManagedWorktree{
 		Kind:                   core.ManagedCheckoutKindClone,
-		SourceProjectDirectory: filepath.Join(source, "app"),
+		SourceProjectDirectory: source + "/app",
 		SourceRepository:       source,
-		WorktreeRoot:           filepath.Join(source, ".mj/clones/managed"),
+		WorktreeRoot:           source + "/.mj/clones/managed",
 		Branch:                 "main",
 		Target:                 core.ManagedWorktreeTargetLocal{},
 		BaseCommit:             nil,
@@ -2589,7 +2588,7 @@ func TestRevision157ScrubsReviewerEnvironmentCatalogsPathlessCheckoutsAndRefuses
 	if loaded.ProjectDirectory != nil {
 		t.Fatalf("project directory %q, want None", *loaded.ProjectDirectory)
 	}
-	if got, ok := loaded.RecordCheckout().ProjectDirectory(); !ok || got != filepath.Join(source, ".mj/clones/managed/app") {
+	if got, ok := loaded.RecordCheckout().ProjectDirectory(); !ok || got != source+"/.mj/clones/managed/app" {
 		t.Fatalf("checkout directory (%q, %v)", got, ok)
 	}
 	schemaTestExec(t, upgraded, "UPDATE sessions SET managed_worktree='{}' WHERE session_id=?1", child.ID)
@@ -3839,8 +3838,7 @@ func TestOlderReadersAndReopenedWritersPreserveACompatibleFutureSchema(t *testin
 	schemaTestMust(t, connection.Close())
 	advanceTestSchema(t, path, schemaVersion+1, schemaVersion)
 
-	reader, err := openReaderStrict(path)
-	schemaTestMust(t, err)
+	reader := schemaTestReader(t, path)
 	if value := schemaTestText(t, reader, "SELECT value FROM future_feature"); value != "preserve me" {
 		t.Fatalf("value %q", value)
 	}
@@ -4540,10 +4538,9 @@ func TestStrictReaderRejectsMutation(t *testing.T) {
 	path := filepath.Join(directory, "mj.sqlite3")
 	schemaTestMust(t, schemaTestWriter(t, path).Close())
 
-	reader, err := openReaderStrict(path)
-	schemaTestMust(t, err)
+	reader := schemaTestReader(t, path)
 	defer reader.Close()
-	_, err = reader.Exec("CREATE TABLE forbidden(value TEXT)")
+	_, err := reader.Exec("CREATE TABLE forbidden(value TEXT)")
 	var failure *sqlite.Error
 	if !errors.As(err, &failure) || failure.Code()&0xff != sqlite3.SQLITE_READONLY {
 		t.Fatalf("unexpected mutation error: %v", err)
@@ -4563,11 +4560,15 @@ func addWorkspace(t testing.TB, path string, name string) {
                  VALUES (?1, ?1, ?1, 'now', 'now')`, name)
 }
 
-// schemaTestReader is open_reader_strict(path).unwrap().
+// schemaTestReader is open_reader_strict(path).unwrap(). A strict reader
+// goes back to the idle set when it is closed, on every platform, and an idle
+// connection holds the store open; the set is emptied when the test ends so
+// that Windows can remove the test's directory.
 func schemaTestReader(t testing.TB, path string) *reader {
 	t.Helper()
 	reader, err := openReaderStrict(path)
 	schemaTestMust(t, err)
+	t.Cleanup(func() { discardIdleReaders(path) })
 	return reader
 }
 

@@ -1146,6 +1146,63 @@ func TestBusyReasonDetailsAreCompatibleBothWays(t *testing.T) {
 	}
 }
 
+// The session terminal is spoken from protocol 115 on, and what a daemon
+// sends an older worker is unchanged by it: an idle reservation that is not
+// marked as unrequested is the same bytes as before, which a worker
+// that refuses unknown fields still accepts.
+func TestSessionTerminalRequiresProtocol115AndLeavesOlderReservationsUnchanged(t *testing.T) {
+	request := RelayRequestSessionTerminal{Operation: RelaySessionTerminalRead, TerminalID: "t", After: 7}
+	if got := RelayRequestMethodName(request); got != "session_terminal" {
+		t.Fatalf("method %q", got)
+	}
+	if RelayRequestSupportedAt(request, RelaySessionTerminalProtocol-1) || !RelayRequestSupportedAt(request, RelaySessionTerminalProtocol) {
+		t.Fatalf("a session terminal request must need protocol %d exactly", RelaySessionTerminalProtocol)
+	}
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := UnmarshalRelayRequestJSON(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := decoded.(RelayRequestSessionTerminal); !ok || got != request {
+		t.Fatalf("decoded %#v", decoded)
+	}
+	failure := "no pseudo-terminal"
+	payload := RelayResponsePayloadSessionTerminal{TerminalID: "t", Offset: 7, Data: "aGk=", Reset: true, Exited: true, ExitCode: 3, Failure: &failure}
+	encoded, err = json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodedPayload, err := UnmarshalRelayResponsePayloadJSON(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := decodedPayload.(RelayResponsePayloadSessionTerminal); !ok || got.TerminalID != "t" || got.Offset != 7 || got.Data != "aGk=" || !got.Reset || !got.Exited || got.ExitCode != 3 || got.Failure == nil || *got.Failure != failure {
+		t.Fatalf("decoded %#v", decodedPayload)
+	}
+
+	plain, err := json.Marshal(RelayRequestReserveIdle{CommandID: "c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(plain) != `{"method":"reserve_idle","params":{"command_id":"c"}}` {
+		t.Fatalf("a reservation an older worker must still accept changed: %s", plain)
+	}
+	marked, err := json.Marshal(RelayRequestReserveIdle{CommandID: "c", Unrequested: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reservation, err := UnmarshalRelayRequestJSON(marked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := reservation.(RelayRequestReserveIdle); !ok || !got.Unrequested || got.CommandID != "c" {
+		t.Fatalf("decoded %#v", reservation)
+	}
+}
+
 // The unreadable-history flag rides the Desynchronized detail: present it
 // decodes true, absent (an older worker) it decodes false, and an older
 // build without the field still decodes the flagged detail.

@@ -14,7 +14,7 @@
 │           │Enter a GitHub origin or absolute local path that contains this history:  │  open.    │
 ╰─────────  │Source:                                                                   │  ─────────╯
 ╭ Targets   │                                                                          │  ── ▁   ▄ ╮
-│  Host /   │Type or paste into Source · Tab moves · Enter checks                      │           │
+│  Host /   │Type or paste into Source · Tab moves · Enter checks                      │   machine │
 ╰─────────  │                                                                          │  ─────────╯
 ╭ Profiles  │  Cancel     Check origin                                                 │  ── ▁   ▄ ╮
 │ANTHROPIC  ╰──────────────────────────────────────────────────────────────────────────╯           │
@@ -44,7 +44,7 @@ Cancel action focused: false
 │           │Enter a GitHub origin or absolute local path that contains this history:  │  open.    │
 ╰─────────  │Source:                                                                   │  ─────────╯
 ╭ Targets   │                                                                          │  ── ▁   ▄ ╮
-│  Host /   │Type or paste into Source · Tab moves · Enter checks                      │           │
+│  Host /   │Type or paste into Source · Tab moves · Enter checks                      │   machine │
 ╰─────────  │                                                                          │  ─────────╯
 ╭ Profiles  │  Cancel     Check origin                                                 │  ── ▁   ▄ ╮
 │ANTHROPIC  ╰──────────────────────────────────────────────────────────────────────────╯           │

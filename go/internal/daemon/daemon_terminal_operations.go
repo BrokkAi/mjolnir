@@ -8,13 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/acp-go/schema"
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
-	"github.com/BrokkAi/mjolnir/go/internal/anvilclient"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -331,57 +329,6 @@ func (r *RuntimeState) TerminalCancelMove(ctx context.Context, sessionID string,
 		return fmt.Errorf("no Move is running or awaiting recovery for session %s", sessionID)
 	}
 	return nil
-}
-
-// Rust: `TerminalOperations::terminal_transcription_available`.
-func (r *RuntimeState) TerminalTranscriptionAvailable(ctx context.Context, preferredProfile string) (bool, error) {
-	config := WithConfigOf(r, func(config *core.Config) core.Config { return *config })
-	return blockingTask(ctx, "dictation credentials task panicked", func() (bool, error) {
-		_, found := transcriptionAuth(&config, preferredProfile)
-		return found, nil
-	})
-}
-
-// Rust: `TerminalOperations::terminal_transcribe_audio`.
-func (r *RuntimeState) TerminalTranscribeAudio(ctx context.Context, preferredProfile string, bytesArg []byte) (string, error) {
-	config := WithConfigOf(r, func(config *core.Config) core.Config { return *config })
-	type found struct {
-		auth string
-		ok   bool
-	}
-	credentials, err := blockingTask(ctx, "dictation credentials task panicked", func() (found, error) {
-		auth, ok := transcriptionAuth(&config, preferredProfile)
-		return found{auth, ok}, nil
-	})
-	if err != nil {
-		return "", err
-	}
-	if !credentials.ok {
-		return "", errors.New("voice transcription requires a signed-in ChatGPT Codex profile on the daemon")
-	}
-	text, err := transcribeCapturedAudio(ctx, credentials.auth, bytesArg)
-	if err != nil {
-		return "", fmt.Errorf("daemon transcribe captured audio: %w", err)
-	}
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return "", errors.New("daemon transcription returned no text")
-	}
-	return text, nil
-}
-
-// transcribeCapturedAudio is `anvil_client::codex_client::CodexClient::
-// with_auth_path(auth).transcribe(TranscribeRequest::new(bytes, "audio.wav",
-// "audio/wav")).text`. ctx cancels the request, as dropping the Rust future
-// does.
-func transcribeCapturedAudio(ctx context.Context, authPath string, audio []byte) (string, error) {
-	request := anvilclient.NewTranscribeRequest(audio, "audio.wav", "audio/wav")
-	request.Cancel = ctx
-	response, err := anvilclient.NewCodexClientWithAuthPath(authPath).Transcribe(request)
-	if err != nil {
-		return "", err
-	}
-	return response.Text, nil
 }
 
 // Rust: `TerminalOperations::terminal_refresh_imported_session`.

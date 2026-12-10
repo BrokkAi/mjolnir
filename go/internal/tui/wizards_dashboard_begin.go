@@ -353,7 +353,11 @@ func (d *DashboardState) beginMove() DashboardAction {
 	if selected == nil {
 		return DashboardActionNone{}
 	}
-	session := *selected
+	return d.beginMoveOf(*selected)
+}
+
+// beginMoveOf opens the Move wizard for session.
+func (d *DashboardState) beginMoveOf(session core.SessionRecord) DashboardAction {
 	d.wantAvailabilityCheck()
 	isSubagent := d.state.Get().Subagents.ContainsKey(session.ID)
 	lockedTarget := slices.Index(slices.Sorted(maps.Keys(d.config.Get().Targets)), session.TargetTemplateID)

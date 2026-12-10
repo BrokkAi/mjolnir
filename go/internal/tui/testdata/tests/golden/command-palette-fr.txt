@@ -34,7 +34,7 @@
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -46,7 +46,7 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 === palette (120x44) ===
 ╭ Workspaces ──                                                                                          ──────────────╮
 │ default                                                                                                              │
-╰──────────────  ╭ × ✦ Commandes ─────────────────────────────────────────────────────── 49 commandes ╮                │
+╰──────────────  ╭ × ✦ Commandes ─────────────────────────────────────────────────────── 50 commandes ╮                │
 ╭ Sessions ────  │Rechercher des commandes…                                                           │                │
 │ Create   Open  │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
 │○ Priority      │› Suspendre la session…                                             ctrl+b shift+x ▐│                │
@@ -68,7 +68,7 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 │                │  Ouvrir la session                                                          Enter ▐│                │
 │                │  Créer une session                                               n / N / ctrl+b c ▐│                │
 │                │  Tout marquer comme lu                                                   ctrl+b a ▐│                │
-│                │  Rechercher des sessions                                                        / ▐│                │
+│                │  Rechercher des sessions                                                        / ││                │
 │                │  Replier le projet                                                          Space ││                │
 │                │  Volets  ──────────────────────────────────────────────────────────────────────── ││                │
 │                │  Volet suivant                                                   Tab / ctrl+b tab ││                │
@@ -77,11 +77,11 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 │                │  Disposition des volets                                                  ctrl+b b ││  ──────────────╮
 │                │  Paramètres  ──────────────────────────────────────────────────────────────────── ││                │
 │                │  Gérer les profils d'agent                                                        ││                │
-│                │  Gérer les machines                                                               ││  ──────────────╯
-│                │  Gérer les environnements d'exécution                                             ││  ─────── ▁   ▄ ╮
-│                │  Ouvrir les paramètres                                                   ctrl+b s ││                │
-│                │  Indicateur d'activité suivant                                                    ││  ──────────────╯
-│                │  Partout  ───────────────────────────────────────────────────────────────────────  │  ─────── ▁   ▄ ╮
+│                │  Ajouter une machine                                                              ││  ──────────────╯
+│                │  Gérer les machines                                                               ││  ─────── ▁   ▄ ╮
+│                │  Gérer les environnements d'exécution                                             ││    Add machine │
+│                │  Ouvrir les paramètres                                                   ctrl+b s ││  ──────────────╯
+│                │  Indicateur d'activité suivant                                                     │  ─────── ▁   ▄ ╮
 │                │Enregistrer une copie de récupération et libérer l'environnement. Reprendre cette   │                │
 │                │session plus tard.                                                                  │                │
 │                │  Exécuter                                                                          │                │
@@ -124,7 +124,7 @@ Enter ouvrir ·                                                                 
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -169,7 +169,7 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -214,7 +214,7 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -259,7 +259,7 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │

@@ -36,3 +36,21 @@ func targetsKillChild(child *targetChild, preserveChildren bool) {
 		slog.Warn("could not terminate cancelled command process group", "pid", child.pid(), "error", err)
 	}
 }
+
+// targetTree is nothing on Unix: a target child leads its own process group
+// (targetsSetProcessGroup), which holds what it starts.
+type targetTree struct{}
+
+func startTargetProcess(process *exec.Cmd, _ bool) (targetTree, error) {
+	return targetTree{}, SpawnChild(process)
+}
+
+// outputPipe is the pipe a target child writes its output to.
+func outputPipe() (read, write *os.File, err error) { return os.Pipe() }
+
+// killTree stops the command's process group.
+func (c *targetChild) killTree() { NewProcessGroupGuard(c.pid()).Kill() }
+
+// releaseTree stops what is left of the process group once the command is
+// done with.
+func (c *targetChild) releaseTree() { NewProcessGroupGuard(c.pid()).Close() }

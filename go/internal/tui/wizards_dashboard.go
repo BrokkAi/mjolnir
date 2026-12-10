@@ -57,7 +57,7 @@ func declareWizardControls(dashboard *DashboardState, wizard WizardDraft) {
 		}
 		form.SetRowEnabled(WizardControlTargetList, rows)
 		declareResourceControls(form, targetResources(dashboard, wizard))
-		declareWizardButtons(form, wizard.HasBack(), enabled)
+		declareWizardButtons(form, wizard.HasBack(), enabled, WizardControlAddMachine)
 	case WizardStepLaunching:
 		form.DeclareWithEnabled(WizardControlCancel, chat.ControlKindButton{}, true)
 		if _, failed := wizard.LaunchError(); failed {
@@ -68,7 +68,7 @@ func declareWizardControls(dashboard *DashboardState, wizard WizardDraft) {
 	case WizardStepReview:
 		canAttach := core.OffersAttachedDirectories(targets[wizard.TargetID(dashboard)])
 		submitEnabled := wizard.DeclareReviewExtras(dashboard, form)
-		declareReviewControls(form, canAttach, submitEnabled)
+		declareReviewControls(form, canAttach, dashboard.offersAddMachine(wizard), submitEnabled)
 	case WizardStepBundle, WizardStepNewBundle, WizardStepProjectDirectory:
 		wizard.DeclareExtraStep(dashboard, form)
 	}
@@ -84,10 +84,16 @@ func invalidateMovePreparation(wizard *ResumeWizard) {
 	}
 }
 
-func declareWizardButtons(form *chat.Dialog[WizardControl], hasBack bool, nextEnabled bool) {
+// declareWizardButtons declares a picker step's action row in the order it
+// is drawn, which is the order Tab walks it: Cancel, Back, the step's own
+// secondary actions, then Next.
+func declareWizardButtons(form *chat.Dialog[WizardControl], hasBack bool, nextEnabled bool, secondary ...WizardControl) {
 	form.DeclareWithEnabled(WizardControlCancel, chat.ControlKindButton{}, true)
 	if hasBack {
 		form.DeclareWithEnabled(WizardControlBack, chat.ControlKindButton{}, true)
+	}
+	for _, id := range secondary {
+		form.DeclareWithEnabled(id, chat.ControlKindButton{}, true)
 	}
 	form.DeclareActions([]chat.DialogAction[WizardControl]{
 		{ID: WizardControlCancel, Label: "Cancel", Role: chat.ActionRoleCancel, Enabled: true},
@@ -127,11 +133,14 @@ func declareMountControls(form *chat.Dialog[WizardControl], mounts *MountWizard)
 	form.SetDefaultAction(WizardControlAdd)
 }
 
-func declareReviewControls(form *chat.Dialog[WizardControl], canAttach bool, submitEnabled bool) {
+func declareReviewControls(form *chat.Dialog[WizardControl], canAttach bool, addMachine bool, submitEnabled bool) {
 	form.DeclareWithEnabled(WizardControlCancel, chat.ControlKindButton{}, true)
 	form.DeclareWithEnabled(WizardControlBack, chat.ControlKindButton{}, true)
 	if canAttach {
 		form.DeclareWithEnabled(WizardControlAdd, chat.ControlKindButton{}, true)
+	}
+	if addMachine {
+		form.DeclareWithEnabled(WizardControlAddMachine, chat.ControlKindButton{}, true)
 	}
 	form.DeclareWithEnabled(WizardControlSubmit, chat.ControlKindButton{}, submitEnabled)
 	form.SetDefaultAction(WizardControlSubmit)
@@ -289,6 +298,9 @@ func (d *DashboardState) activateWizardControl(wizard WizardDraft, id WizardCont
 	if id == WizardControlCancel {
 		d.CancelModal()
 		return DashboardActionNone{}
+	}
+	if id == WizardControlAddMachine && d.offersAddMachine(wizard) {
+		return d.addMachineFromWizard(wizard)
 	}
 
 	if wizard.Step() == WizardStepMounts {

@@ -154,7 +154,7 @@ func TestReconnectRetainsFailedPreparationForWorkerReplacement(t *testing.T) {
 		t.Fatalf("terminal startup failure settles an abandoned replacement intent: %v, %v", restart, err)
 	}
 	// Old workers refuse the ordinary idle reservation after failed startup.
-	reserved, err := connection.ReserveIdle(ctx, "ordinary-idle-reservation")
+	reserved, err := connection.ReserveIdle(ctx, "ordinary-idle-reservation", false)
 	requireNoError(t, err)
 	if reserved {
 		t.Fatal("an old worker reserved idle after a failed startup")

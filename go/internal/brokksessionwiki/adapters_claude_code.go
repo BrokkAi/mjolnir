@@ -5,7 +5,6 @@ package brokksessionwiki
 import (
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -282,7 +281,7 @@ func (a *ClaudeCode) Parse(path string) (*Session, error) {
 		Started:                started,
 		Ended:                  ended,
 		Title:                  title,
-		Subagent:               strings.Contains(path, "/subagents/"),
+		Subagent:               cdaHasComponent(path, "subagents"),
 		Messages:               messages,
 		RawCwd:                 rawCwd,
 		OperationalEditedPaths: dedupRawPaths(rawPaths),
@@ -386,8 +385,8 @@ func (e *claudeEvidence) observe(record any) {
 		if tracking, ok := jsStr(jsIndex(record, "trackingPath")); ok && tracking != "" {
 			raw := tracking
 			backup, hasBackup := jsStr(jsPath(record, "backup", "realParentDir"))
-			if name, hasName := fileNameOf(tracking); !filepath.IsAbs(tracking) && hasBackup && hasName {
-				raw = cdaJoin(backup, name)
+			if name, hasName := fileNameOf(tracking); !recordedAbsolute(tracking) && hasBackup && hasName {
+				raw = recordedJoin(backup, name)
 			}
 			e.candidates = append(e.candidates, claudeCandidate{raw: raw})
 		}

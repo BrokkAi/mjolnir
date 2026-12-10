@@ -74,6 +74,9 @@ type WizardDraft interface {
 
 	Step() WizardStep
 	SetStep(step WizardStep)
+	// Return names this wizard for TakeWizardReturn: enough to open the
+	// same wizard again from the configuration as it then is.
+	Return(dashboard *DashboardState) wizardReturn
 	// Profile is the profile row the draft has chosen, in the picker's
 	// current order.
 	Profile(dashboard *DashboardState) int
@@ -256,7 +259,11 @@ func (w *NewWizard) Target(dashboard *DashboardState) int {
 func (w *NewWizard) SetTarget(dashboard *DashboardState, index int) {
 	w.target = nthKey(dashboard.config.Get().Targets, index)
 }
-func (w *NewWizard) TargetID(_ *DashboardState) string  { return w.target }
+func (w *NewWizard) TargetID(_ *DashboardState) string { return w.target }
+
+// Return: New session has one way to open, and nothing to name.
+func (w *NewWizard) Return(*DashboardState) wizardReturn { return wizardReturn{} }
+
 func (w *NewWizard) ProfileStepSkipped() bool           { return w.profileStepSkipped }
 func (w *NewWizard) SetProfileStepSkipped(skipped bool) { w.profileStepSkipped = skipped }
 func (w *NewWizard) SkipsReview() bool                  { return draftSkipsReview(w) }
@@ -698,7 +705,11 @@ func (w *NewWizard) DeclareExtraStep(dashboard *DashboardState, form *chat.Dialo
 		for index := range min(len(w.projectHistory), 5) {
 			form.DeclareWithEnabled(WizardControlRecentProject(index), chat.ControlKindButton{}, true)
 		}
-		declareWizardButtons(form, w.HasBack(), true)
+		if dashboard.offersAddMachine(w) {
+			declareWizardButtons(form, w.HasBack(), true, WizardControlAddMachine)
+		} else {
+			declareWizardButtons(form, w.HasBack(), true)
+		}
 	case WizardStepNewBundle:
 		w.declareProjectControls(form)
 	default:
@@ -755,6 +766,25 @@ func (w *ResumeWizard) Target(_ *DashboardState) int            { return w.targe
 func (w *ResumeWizard) SetTarget(_ *DashboardState, index int)  { w.target = index }
 func (w *ResumeWizard) TargetID(dashboard *DashboardState) string {
 	return nthKey(dashboard.config.Get().Targets, w.target)
+}
+
+// Return: which session or archive this wizard resumes, restores or moves,
+// with the draft's choices by id.
+func (w *ResumeWizard) Return(dashboard *DashboardState) wizardReturn {
+	targetID := w.TargetID(dashboard)
+	back := wizardReturn{
+		resume:      true,
+		sessionID:   w.sessionID,
+		workspaceID: w.workspaceID,
+		source:      w.source,
+		title:       w.title,
+		moving:      w.moving,
+		targetID:    &targetID,
+	}
+	if profiles := dashboard.resumeWizardProfiles(w); w.profile >= 0 && w.profile < len(profiles) {
+		back.profileID = &profiles[w.profile].ID
+	}
+	return back
 }
 func (w *ResumeWizard) ProfileStepSkipped() bool           { return w.profileStepSkipped }
 func (w *ResumeWizard) SetProfileStepSkipped(skipped bool) { w.profileStepSkipped = skipped }

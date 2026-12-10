@@ -211,8 +211,12 @@ func idleWorkspaceLeaseReserveConnectionForUpgrade(ctx context.Context, connecti
 			preparationFailed := operational.HarnessPreparationFailed()
 			facts := operational.Facts()
 			legacyGoal := protocol >= 21 && protocol < core.RelayIdleGoalIntentProtocol && facts.GoalActive
+			// A replacement nobody asked for must not end a shell a person
+			// holds open in the session terminal. The worker decides that
+			// with the reservation, so the reservation says which kind it is.
+			unrequested := replacement.Unrequested()
 			if !preparationFailed && protocol >= 21 && !legacyGoal {
-				reserved, err := connection.ReserveIdle(ctx, commandID)
+				reserved, err := connection.ReserveIdle(ctx, commandID, unrequested)
 				if err != nil {
 					return reservation{}, err
 				}
@@ -263,8 +267,12 @@ func idleWorkspaceLeaseReserveConnectionForUpgrade(ctx context.Context, connecti
 					// ReserveIdle's barrier. Confirm it without the old goal
 					// predicate, while still checking private reviewer work.
 					// The pending/active barrier prevents new reviewer admission.
-					if legacyGoal && !preparationFailed {
-						confirmed, err := connection.ReserveIdle(ctx, commandID)
+					// A worker whose harness preparation failed still hosts the
+					// session terminal, and took the bootstrap path above,
+					// which did not ask it about one.
+					terminalUnasked := preparationFailed && unrequested && protocol >= core.RelaySessionTerminalProtocol
+					if (legacyGoal && !preparationFailed) || terminalUnasked {
+						confirmed, err := connection.ReserveIdle(ctx, commandID, unrequested)
 						if err != nil {
 							return reservation{}, err
 						}

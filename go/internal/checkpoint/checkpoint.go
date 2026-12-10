@@ -854,7 +854,9 @@ func checkpointIsSeparator(b byte) bool {
 // checkpointComponents is Rust's Path::components: repeated separators and
 // `.` after the first component are dropped, a leading `.` of a relative
 // path is kept as CurDir, and `..` is ParentDir. On Windows a drive or UNC
-// prefix comes first and both separators count.
+// prefix comes first and both separators count; the root reads as the host's
+// separator whichever one the path spelled it with, so `C:/a` and `C:\a` are
+// one path.
 func checkpointComponents(path string) []checkpointComponent {
 	var components []checkpointComponent
 	rest := path
@@ -865,7 +867,7 @@ func checkpointComponents(path string) []checkpointComponent {
 		}
 	}
 	if rest != "" && checkpointIsSeparator(rest[0]) {
-		components = append(components, checkpointComponent{checkpointComponentRootDir, rest[:1]})
+		components = append(components, checkpointComponent{checkpointComponentRootDir, string(filepath.Separator)})
 		rest = rest[1:]
 	}
 	parts := strings.FieldsFunc(rest, func(r rune) bool { return r < 0x80 && checkpointIsSeparator(byte(r)) })

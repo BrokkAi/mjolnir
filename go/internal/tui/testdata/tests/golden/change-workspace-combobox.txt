@@ -30,7 +30,7 @@
 │                │  Destroy…                                                                          │                │
 │                │Toggle whether this session raises bell, desktop, and push notifications. Its       │  ──────────────╯
 │                │attention state still renders.                                                      │  ─────── ▁   ▄ ╮
-│                │                                                                                    │                │
+│                │                                                                                    │    Add machine │
 │                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
 │                                                                                                                      │
@@ -72,7 +72,7 @@ menu popup action: None
 │                   │  Destroy…                                                                                        │                   │
 │                   │Move the selected session, and its sub-agents, to another workspace, after you confirm.           │  ─────────────────╯
 │                   │                                                                                                  │  ────────── ▁   ▄ ╮
-│                   ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ───────────────────────────────────────────╯                   │
+│                   ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ───────────────────────────────────────────╯       Add machine │
 │                                                                                                                         ─────────────────╯
 │                                                                                                                         ────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -114,7 +114,7 @@ menu popup action: None
 │          │  Destroy…                                             │  Enter on │
 ╰────────  │Move the selected session, and its sub-agents, to      │  ─────────╯
 ╭ Targets  │another workspace, after you confirm.                  │  ── ▁   ▄ ╮
-│  Host /  │                                                       │           │
+│  Host /  │                                                       │   machine │
 ╰────────  ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ╯  ─────────╯
 ╭ Profile                                                             ── ▁   ▄ ╮
 │ANTHROPI                                                                      │
@@ -157,7 +157,7 @@ palette popup action: None
 │                                      ││Press Tab for Sessions, then Enter on the one to open.    │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU  RAM                                                                 │
+│  Host / fleet  Targets  CPU  RAM                                                     Add machine │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)──────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                                                         │
@@ -199,7 +199,7 @@ select Other action: ChangeWorkspace { session_id: "session-1", workspace_id: "o
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │
@@ -240,7 +240,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                │  ╰───────────────────────────────────────╯                                         │                │
 │                │Move the selected session, and its sub-agents, to another workspace, after you      │  ──────────────╯
 │                │confirm.                                                                            │  ─────── ▁   ▄ ╮
-│                │                                                                                    │                │
+│                │                                                                                    │    Add machine │
 │                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
 │                                                                                                                      │
@@ -282,7 +282,7 @@ first Escape action: None
 │                │  Destroy…                                                                          │                │
 │                │Move the selected session, and its sub-agents, to another workspace, after you      │  ──────────────╯
 │                │confirm.                                                                            │  ─────── ▁   ▄ ╮
-│                │                                                                                    │                │
+│                │                                                                                    │    Add machine │
 │                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯  ──────────────╯
 │                                                                                                        ─────── ▁   ▄ ╮
 │                                                                                                                      │
@@ -324,7 +324,7 @@ second Escape action: None
 │                                      ││Press Tab for Sessions, then Enter on the one to open.                        │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                      ││  Host / fleet  Targets  CPU  RAM                                             │
+│                                      ││  Host / fleet  Targets  CPU  RAM                                 Add machine │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │                                      ││ANTHROPIC                                                                     │

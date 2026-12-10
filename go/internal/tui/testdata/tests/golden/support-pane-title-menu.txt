@@ -33,13 +33,13 @@ menu anchor: (47, 31, 47, 31)
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││╭Targets──────────╮gets  CPU  RAM                                                           │
+│                                            ││╭Targets──────────╮gets  CPU  RAM                                               Add machine │
 │                                            │╰│Refresh          │─────────────────────────────────────────────────────────────────────────╯
-│                                            │╭│Runtimes…        │freshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                            │╭│Add machine…     │freshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                            │││Runtimes…        │                                                                         │
 │                                            │││Machines…        │                                                                         │
 │                                            │││CPU by session…  │                                                                         │
 │                                            ││╰─────────────────╯                                                                         │
-│                                            ││ + 2 refreshing…                                                                            │
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · t rendering · : / ? palette
 title click action: None
@@ -77,7 +77,7 @@ menu anchor: (47, 34, 47, 34)
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││╭Profiles──────────╮                                                                        │
@@ -119,13 +119,55 @@ Targets Refresh action: RefreshAll
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
 │                                            ││ + refreshing…                                                                              │
 │                                            ││OPENAI                                                                                      │
 │                                            ││ + 2 refreshing…                                                                            │
+╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
+Targets Add machine… action: None
+=== Targets machines setup page (140x40) ===
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                                                                                                                  │
+╰───────────────────                                                                                                                       │
+╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
+│ Create   Open   Fi  │ Settings › Machines                                                                          │                     │
+│○ Priority           │ Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share │                     │
+│                     │ its build cache settings.                                                                    │                     │
+│hel ───────────────  │                                                                                              │                     │
+│› · ACP pretty name  │ SSH destination: user@host, or a Host from your SSH config                           Apply   │                     │
+│  Idle  podman  cod  │                                                                                              │                     │
+│  │ No messages yet  │                                                                                              │                     │
+│  │                  │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ───────────────────╮
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ──────────── ▁   ▄ ╮
+│                     │                                                                                              │         Add machine │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ──────────── ▁   ▄ ╮
+│                     │   Back                                                                                       │                     │
+│                     ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──────────────────────────────────────────╯                     │
+│                                                                                                                                          │
+│                                                                                                                                          │
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 Targets Runtimes… action: None
@@ -161,7 +203,7 @@ Targets Runtimes… action: None
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
-│                     │                                                                                              │                     │
+│                     │                                                                                              │         Add machine │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │   Back     Save and Close                                                                    │                     │
@@ -177,10 +219,10 @@ Targets Machines… action: None
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Machines                                                                          │                     │
-│○ Priority           │ Add an SSH host or EC2 launch template; saving one adds its runtimes. Its runtimes share its │                     │
-│                     │ build cache settings.                                                                        │                     │
+│○ Priority           │ Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share │                     │
+│                     │ its build cache settings.                                                                    │                     │
 │hel ───────────────  │                                                                                              │                     │
-│› · ACP pretty name  │   local                           1 setting  ›                                         Add   │                     │
+│› · ACP pretty name  │   local                           1 setting  ›                                 Add machine   │                     │
 │  Idle  podman  cod  │                                                                                              │                     │
 │  │ No messages yet  │                                                                                              │                     │
 │  │                  │                                                                                              │                     │
@@ -203,7 +245,7 @@ Targets Machines… action: None
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
-│                     │                                                                                              │                     │
+│                     │                                                                                              │         Add machine │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │   Back     Save and Close                                                                    │                     │
@@ -245,7 +287,7 @@ Profiles Refresh action: RefreshAll
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -287,7 +329,7 @@ Profiles Settings… action: None
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
-│                     │                                                                                              │                     │
+│                     │                                                                                              │         Add machine │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │   Back     Save and Close                                                                    │                     │
@@ -329,17 +371,59 @@ Targets dot action: None
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││╭Targets──────────╮gets  CPU  RAM                                                           │
+│                                            ││╭Targets──────────╮gets  CPU  RAM                                               Add machine │
 │                                            │╰│Refresh          │─────────────────────────────────────────────────────────────────────────╯
-│                                            │╭│Runtimes…        │freshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                            │╭│Add machine…     │freshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                            │││Runtimes…        │                                                                         │
 │                                            │││Machines…        │                                                                         │
 │                                            │││CPU by session…  │                                                                         │
 │                                            ││╰─────────────────╯                                                                         │
-│                                            ││ + 2 refreshing…                                                                            │
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 Targets number 2 action: None
-=== Targets number 2: Runtimes…, targets (140x40) ===
+=== Targets number 2: Add machine…, machines (140x40) ===
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
+│ default                                                                                                                                  │
+╰───────────────────                                                                                                                       │
+╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
+│ Create   Open   Fi  │ Settings › Machines                                                                          │                     │
+│○ Priority           │ Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share │                     │
+│                     │ its build cache settings.                                                                    │                     │
+│hel ───────────────  │                                                                                              │                     │
+│› · ACP pretty name  │ SSH destination: user@host, or a Host from your SSH config                           Apply   │                     │
+│  Idle  podman  cod  │                                                                                              │                     │
+│  │ No messages yet  │                                                                                              │                     │
+│  │                  │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ───────────────────╮
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ──────────── ▁   ▄ ╮
+│                     │                                                                                              │         Add machine │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ──────────── ▁   ▄ ╮
+│                     │   Back                                                                                       │                     │
+│                     ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──────────────────────────────────────────╯                     │
+│                                                                                                                                          │
+│                                                                                                                                          │
+╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
+Targets number 3 action: None
+=== Targets number 3: Runtimes…, targets (140x40) ===
 ╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
 │ default                                                                                                                                  │
 ╰───────────────────                                                                                                                       │
@@ -371,7 +455,7 @@ Targets number 2 action: None
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
-│                     │                                                                                              │                     │
+│                     │                                                                                              │         Add machine │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │   Back     Save and Close                                                                    │                     │
@@ -380,17 +464,17 @@ Targets number 2 action: None
 │                                                                                                                                          │
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
-Targets number 3 action: None
-=== Targets number 3: Machines…, machines (140x40) ===
+Targets number 4 action: None
+=== Targets number 4: Machines…, machines (140x40) ===
 ╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Conversation ──────────────────────────────────────────────────────────────────────────────╮
 │ default                                                                                                                                  │
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 │ Create   Open   Fi  │ Settings › Machines                                                                          │                     │
-│○ Priority           │ Add an SSH host or EC2 launch template; saving one adds its runtimes. Its runtimes share its │                     │
-│                     │ build cache settings.                                                                        │                     │
+│○ Priority           │ Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share │                     │
+│                     │ its build cache settings.                                                                    │                     │
 │hel ───────────────  │                                                                                              │                     │
-│› · ACP pretty name  │   local                           1 setting  ›                                         Add   │                     │
+│› · ACP pretty name  │   local                           1 setting  ›                                 Add machine   │                     │
 │  Idle  podman  cod  │                                                                                              │                     │
 │  │ No messages yet  │                                                                                              │                     │
 │  │                  │                                                                                              │                     │
@@ -413,7 +497,7 @@ Targets number 3 action: None
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
-│                     │                                                                                              │                     │
+│                     │                                                                                              │         Add machine │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │   Back     Save and Close                                                                    │                     │
@@ -454,13 +538,13 @@ Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q d
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││╭Targets──────────╮gets  CPU  RAM                                                           │
+│                                            ││╭Targets──────────╮gets  CPU  RAM                                               Add machine │
 │                                            │╰│Refresh          │─────────────────────────────────────────────────────────────────────────╯
-│                                            │╭│Runtimes…        │freshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                            │╭│Add machine…     │freshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
+│                                            │││Runtimes…        │                                                                         │
 │                                            │││Machines…        │                                                                         │
 │                                            │││CPU by session…  │                                                                         │
 │                                            ││╰─────────────────╯                                                                         │
-│                                            ││ + 2 refreshing…                                                                            │
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 Targets Escape action: None
@@ -498,7 +582,7 @@ Targets menu after Escape: false
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -540,7 +624,7 @@ Targets Enter Refresh action: RefreshAll
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -555,13 +639,13 @@ Targets Enter setup action: None
 │ default                                                                                                                                  │
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
-│ Create   Open   Fi  │ Settings › Runtimes                                                                          │                     │
-│○ Priority           │ Add a runtime and choose its machine, or use Detect runtimes to probe every machine. Add SSH │                     │
-│                     │ hosts under Machines.                                                                        │                     │
+│ Create   Open   Fi  │ Settings › Machines                                                                          │                     │
+│○ Priority           │ Add any computer you can SSH to; saving it adds the runtimes found there. Its runtimes share │                     │
+│                     │ its build cache settings.                                                                    │                     │
 │hel ───────────────  │                                                                                              │                     │
-│› · ACP pretty name  │   podman                          13 settings  ›                           Add               │                     │
-│  Idle  podman  cod  │                                                                            Detect runtimes   │                     │
-│  │ No messages yet  │                                                                            Machines          │                     │
+│› · ACP pretty name  │ SSH destination: user@host, or a Host from your SSH config                           Apply   │                     │
+│  Idle  podman  cod  │                                                                                              │                     │
+│  │ No messages yet  │                                                                                              │                     │
 │  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -582,10 +666,10 @@ Targets Enter setup action: None
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
-│                     │                                                                                              │                     │
+│                     │                                                                                              │         Add machine │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
-│                     │   Back     Save and Close                                                                    │                     │
+│                     │   Back                                                                                       │                     │
 │                     ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──────────────────────────────────────────╯                     │
 │                                                                                                                                          │
 │                                                                                                                                          │
@@ -624,7 +708,7 @@ Profiles dot action: None
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││╭Profiles──────────╮                                                                        │
@@ -666,7 +750,7 @@ Profiles number 2 action: None
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
-│                     │                                                                                              │                     │
+│                     │                                                                                              │         Add machine │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │   Back     Save and Close                                                                    │                     │
@@ -707,7 +791,7 @@ Enter expand/collapse · e rename profile · . menu · Tab pane │ ctrl+b then 
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││╭Profiles──────────╮                                                                        │
@@ -751,7 +835,7 @@ Profiles menu after Escape: false
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -793,7 +877,7 @@ Profiles Enter Refresh action: RefreshAll
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -835,7 +919,7 @@ Profiles Enter setup action: None
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
-│                     │                                                                                              │                     │
+│                     │                                                                                              │         Add machine │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │   Back     Save and Close                                                                    │                     │
@@ -921,7 +1005,7 @@ Targets menu after size click: false
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │
@@ -969,7 +1053,7 @@ Profiles menu after size click: false
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 ╰────────────────────────────────────────────╯─ Profiles ▾ ── claude-1 refreshing…, codex-1 refreshing…, codex-2 refreshing… ─────── ▁   ▄ ─
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
@@ -1007,7 +1091,7 @@ Profiles menu after size click: false
 │                                            ││Press Tab for Sessions, then Enter on the one to open.                                      │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│                                            ││  Host / fleet  Targets  CPU  RAM                                                           │
+│                                            ││  Host / fleet  Targets  CPU  RAM                                               Add machine │
 │                                            │╰────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                            │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────── ▁   ▄ ╮
 │                                            ││ANTHROPIC                                                                                   │

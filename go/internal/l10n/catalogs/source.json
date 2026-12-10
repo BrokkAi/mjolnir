@@ -63,6 +63,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Add machine": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
     "Add or edit agent accounts, harnesses, and environment settings.": {
       "in": [
         "internal/tui/actions.go"
@@ -179,6 +184,11 @@
       ]
     },
     "Confirm suspending workspace sessions, preserving history, and discarding drafts.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Connect another computer over SSH so sessions can run there, bare or in its Podman or Docker.": {
       "in": [
         "internal/tui/actions.go"
       ]

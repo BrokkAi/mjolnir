@@ -693,10 +693,10 @@ func TestTheDictationChordSaysWhyDictationIsUnavailable(t *testing.T) {
 	}
 
 	// Once the probe has answered, the chord gives its reason.
-	reason := dictationNeedsACodexProfile
+	reason := dictationHasNoTranscriber
 	chat.applyVoiceUpdate(VoiceUpdateAvailability{Unavailable: &reason})
 	chat.clearNotice()
-	if notice, ok := chat.ToggleDictation(); !ok || notice != dictationNeedsACodexProfile {
+	if notice, ok := chat.ToggleDictation(); !ok || notice != dictationHasNoTranscriber {
 		t.Fatalf("notice = %q, %v", notice, ok)
 	}
 	if chat.voiceActive {
