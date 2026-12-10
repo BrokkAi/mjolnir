@@ -6392,6 +6392,15 @@ func subagentMessageResult(ctx context.Context, delivery server.SessionMessageRe
 }
 
 func decisionProposalNote(out store.ProposeDecisionOutcome) string {
+	switch out.Card.Status {
+	case core.DecisionCardStatusAnswered:
+		return "This card has already been answered; check your mailbox for the user's response."
+	case core.DecisionCardStatusWithdrawn:
+		if out.Card.IsReviewCheckin() {
+			return "This review check-in card was already withdrawn; the review gate remains paused until a replacement card is proposed and answered."
+		}
+		return "This card was already withdrawn; propose a new card if a decision is still needed."
+	}
 	if out.Card.IsReviewCheckin() {
 		if out.OperatorAway {
 			return "The operator is currently away. The review check-in card remains open for their return; reviews for the paused root stay blocked until they answer. Continue independent work while waiting."

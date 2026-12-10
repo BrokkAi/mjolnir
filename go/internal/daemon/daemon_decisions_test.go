@@ -996,9 +996,21 @@ func TestDecisionSupervisorCheckinPreservesGate(t *testing.T) {
 }
 
 func TestReviewCheckinAwayNoteKeepsGatePaused(t *testing.T) {
-	note := decisionProposalNote(store.ProposeDecisionOutcome{Card: core.DecisionCard{Kind: core.DecisionCardKindReviewCheckin}, OperatorAway: true})
+	note := decisionProposalNote(store.ProposeDecisionOutcome{Card: core.DecisionCard{Kind: core.DecisionCardKindReviewCheckin, Status: core.DecisionCardStatusOpen}, OperatorAway: true})
 	if !strings.Contains(note, "stay blocked") || strings.Contains(note, "withdraw_decision") || strings.Contains(note, "proceed") {
 		t.Fatalf("away note: %s", note)
+	}
+	answered := decisionProposalNote(store.ProposeDecisionOutcome{Card: core.DecisionCard{Kind: core.DecisionCardKindReviewCheckin, Status: core.DecisionCardStatusAnswered}})
+	if !strings.Contains(answered, "already been answered") || strings.Contains(answered, "is open") {
+		t.Fatalf("answered retry note: %s", answered)
+	}
+	withdrawnCheckin := decisionProposalNote(store.ProposeDecisionOutcome{Card: core.DecisionCard{Kind: core.DecisionCardKindReviewCheckin, Status: core.DecisionCardStatusWithdrawn}})
+	if !strings.Contains(withdrawnCheckin, "already withdrawn") || !strings.Contains(withdrawnCheckin, "paused") || strings.Contains(withdrawnCheckin, "is open") {
+		t.Fatalf("withdrawn check-in retry note: %s", withdrawnCheckin)
+	}
+	withdrawnOrdinary := decisionProposalNote(store.ProposeDecisionOutcome{Card: core.DecisionCard{Status: core.DecisionCardStatusWithdrawn}})
+	if !strings.Contains(withdrawnOrdinary, "already withdrawn") || strings.Contains(withdrawnOrdinary, "is open") {
+		t.Fatalf("withdrawn ordinary retry note: %s", withdrawnOrdinary)
 	}
 }
 

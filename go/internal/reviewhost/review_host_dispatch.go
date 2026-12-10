@@ -1004,12 +1004,12 @@ func reviewCheckinRoot(state core.TurnReviewState, requested string) (string, ui
 	}
 	slices.Sort(user)
 	slices.Sort(parent)
-	requested = strings.TrimSpace(requested)
-	if requested != "" {
+	if strings.TrimSpace(requested) != "" {
 		root := requested
 		if _, ok := state.ReviewChains[root]; !ok {
+			normalized := core.Normalize(requested)
 			for _, candidate := range append(slices.Clone(user), parent...) {
-				if core.Normalize(candidate) == core.Normalize(requested) {
+				if core.Normalize(candidate) == normalized {
 					root = candidate
 					break
 				}

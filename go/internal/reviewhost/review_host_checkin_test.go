@@ -508,6 +508,18 @@ func TestReviewCheckinRootSelection(t *testing.T) {
 	if err != nil || root != "/b" || round != 6 {
 		t.Fatalf("selection: %s %d %v", root, round, err)
 	}
+	spaced := core.TurnReviewState{ReviewChains: map[string]core.ReviewChainState{
+		"/work/repo":  {Round: 3, CheckinTarget: &user},
+		"/work/repo ": {Round: 6, CheckinTarget: &user},
+	}}
+	root, round, err = reviewCheckinRoot(spaced, "/work/repo ")
+	if err != nil || root != "/work/repo " || round != 6 {
+		t.Fatalf("trailing-space root: %q %d %v", root, round, err)
+	}
+	root, round, err = reviewCheckinRoot(spaced, "/work/repo /")
+	if err != nil || root != "/work/repo " || round != 6 {
+		t.Fatalf("normalized trailing-space root: %q %d %v", root, round, err)
+	}
 	if _, _, err := reviewCheckinRoot(core.TurnReviewState{}, ""); err == nil || !strings.Contains(err.Error(), "No review") {
 		t.Fatalf("no gate: %v", err)
 	}
