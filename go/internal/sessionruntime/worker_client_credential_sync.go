@@ -615,7 +615,8 @@ type coordinatorLoop struct {
 	renewals        *RenewalTasks
 	previousTargets map[string]core.CredentialSyncTarget
 	// seenTargets is the published list the loop last handled.
-	seenTargets []core.CredentialSyncTarget
+	seenTargets        []core.CredentialSyncTarget
+	seenTargetsVersion uint64
 	// publication is the one consumed publication of the targets, owned by the
 	// registry: every pass takes its targets and their generation from it, and
 	// every change to a delivery entry is judged against it. The watch is read
@@ -642,6 +643,7 @@ func spawnCredentialSyncCoordinator(ctx context.Context, relays SessionRelays, r
 	triggers := async.NewUnbounded[core.SyncTrigger]()
 	results := async.NewUnbounded[core.CredentialSyncResult]()
 	ctx, cancel := context.WithCancel(ctx)
+	initialTargets, initialVersion, _ := published.Read()
 	loop := &coordinatorLoop{
 		relays:       relays,
 		runtime:      runtime,
@@ -659,15 +661,16 @@ func spawnCredentialSyncCoordinator(ctx context.Context, relays SessionRelays, r
 			Results:  results,
 			Retry:    renewalRetry,
 		},
-		profiles:        map[string]*ProfileLogin{},
-		renewalLogs:     map[string]struct{}{},
-		scoped:          map[string]map[string]struct{}{},
-		renewals:        &RenewalTasks{tasks: map[string]*renewalTask{}},
-		previousTargets: map[string]core.CredentialSyncTarget{},
-		seenTargets:     published.Borrow(),
+		profiles:           map[string]*ProfileLogin{},
+		renewalLogs:        map[string]struct{}{},
+		scoped:             map[string]map[string]struct{}{},
+		renewals:           &RenewalTasks{tasks: map[string]*renewalTask{}},
+		previousTargets:    map[string]core.CredentialSyncTarget{},
+		seenTargets:        initialTargets,
+		seenTargetsVersion: initialVersion,
 	}
 	rejected.Mu.Lock()
-	loop.publication = rejected.Logins.ConsumeTargets(published.Borrow())
+	loop.publication = rejected.Logins.ConsumeTargets(initialTargets)
 	rejected.Mu.Unlock()
 	// Sessions whose actor refused a job while leased or reconnecting say so
 	// here when they can take one again.
@@ -747,7 +750,7 @@ func (c *coordinatorLoop) run(ctx context.Context, triggers *async.Unbounded[cor
 		// Subscribed before the published list is read, so a publication
 		// between the two is seen as a difference rather than lost.
 		changed, stopWatching := c.targets.Subscribe()
-		targetsChanged := !core.ValueEqual(c.targets.Borrow(), c.seenTargets)
+		targetsChanged := c.targetsChanged()
 		var wake func()
 		if !targetsChanged {
 			select {
@@ -759,7 +762,7 @@ func (c *coordinatorLoop) run(ctx context.Context, triggers *async.Unbounded[cor
 			case <-tick.C:
 				wake = func() { c.onTick(ctx) }
 			case <-changed:
-				targetsChanged = true
+				targetsChanged = c.targetsChanged()
 			case trigger, open := <-triggersChannel:
 				if !open {
 					stopWatching()
@@ -786,7 +789,7 @@ func (c *coordinatorLoop) run(ctx context.Context, triggers *async.Unbounded[cor
 		// The newest publication is consumed before anything acts on the
 		// targets, so a trigger that arrives with a publication sees it.
 		if !targetsChanged {
-			targetsChanged = !core.ValueEqual(c.targets.Borrow(), c.seenTargets)
+			targetsChanged = c.targetsChanged()
 		}
 		if targetsChanged {
 			c.onTargetsChanged(ctx)
@@ -844,13 +847,27 @@ func (c *coordinatorLoop) sendResult(result core.CredentialSyncResult) {
 	}
 }
 
+// targetsChanged only compares values after a publication. The version and
+// value are read together, after the loop has subscribed to the watch.
+func (c *coordinatorLoop) targetsChanged() bool {
+	value, version, _ := c.targets.Read()
+	if version == c.seenTargetsVersion {
+		return false
+	}
+	c.seenTargetsVersion = version
+	if core.ValueEqual(value, c.seenTargets) {
+		return false
+	}
+	c.seenTargets = value
+	return true
+}
+
 // onTargetsChanged handles a publication. Targets are compared as published,
 // not by their order. Removed sessions have nothing left to reconcile.
 func (c *coordinatorLoop) onTargetsChanged(ctx context.Context) {
 	// Copied out of the borrow: the owner publishes to this watch while it
 	// holds the runtime owner lock this handler may take.
-	consumed := c.targets.Borrow()
-	c.seenTargets = consumed
+	consumed := c.seenTargets
 	previousPublication := c.publication
 	c.rejected.Mu.Lock()
 	c.publication = c.rejected.Logins.ConsumeTargets(consumed)
