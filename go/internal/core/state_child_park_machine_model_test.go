@@ -1944,42 +1944,49 @@ func cpLoops(t *testing.T, name string, model *cpChild) {
 // -- base properties --------------------------------------------------------
 
 func TestFinishedChildSurvivesDaemonCrashAndHandoff(t *testing.T) {
+	t.Parallel()
 	cpCheckBase(t, "finished/crash+drain",
 		cpNewChild(cpScenarioFinished, cpEnvironment|cpDrain|cpSend|cpMail).
 			witnessing("a_child_gets_parked", "a_parked_child_is_woken"))
 }
 
 func TestFinishedChildSurvivesWorkerCrashAndReplacement(t *testing.T) {
+	t.Parallel()
 	cpCheckBase(t, "finished/worker+replace",
 		cpNewChild(cpScenarioFinished, cpEnvironment|cpReplace|cpForeground|cpSend|cpMail).
 			witnessing("a_child_gets_parked", "a_parked_child_is_woken"))
 }
 
 func TestFinishedChildSurvivesACloseAtAnyStep(t *testing.T) {
+	t.Parallel()
 	cpCheckBase(t, "finished/close",
 		cpNewChild(cpScenarioFinished, cpEnvironment|cpCloseFault|cpSend|cpMail).
 			witnessing("a_child_gets_parked"))
 }
 
 func TestParkedChildWakesOrRollsBackUnderFaults(t *testing.T) {
+	t.Parallel()
 	cpCheckBase(t, "parked/wake",
 		cpNewChild(cpScenarioParked, cpEnvironment|cpSend|cpMail|cpWakeFail|cpProbeFail).
 			witnessing("a_parked_child_is_woken", "a_wake_rolls_back"))
 }
 
 func TestParkedChildCloseRacesAWake(t *testing.T) {
+	t.Parallel()
 	cpCheckBase(t, "parked/close",
 		cpNewChild(cpScenarioParked, cpEnvironment|cpSend|cpMail|cpCloseFault).
 			witnessing("a_parked_child_is_woken"))
 }
 
 func TestLegacyBootIntentIsRetiredOnlyWhenTheWorkerIsDead(t *testing.T) {
+	t.Parallel()
 	cpCheckBase(t, "parked/legacy-intent",
 		cpNewChild(cpScenarioParkedLegacyIntent, cpEnvironment|cpSend|cpMail|cpProbeFail).
 			witnessing("a_failed_probe_is_retried_and_retires_the_intent"))
 }
 
 func TestRejectedStartupStopsTheWorkerAndFailsTheGroup(t *testing.T) {
+	t.Parallel()
 	cpCheckBase(t, "starting/rejection",
 		cpNewChild(cpScenarioStarting, cpEnvironment|cpRejectStale|cpCloseFault|cpMail).
 			witnessing("a_busy_rejection_is_published_once_the_worker_is_idle"))
@@ -1997,12 +2004,14 @@ func cpSkipUnlessIgnored(t *testing.T) {
 
 // Wider fault sets: slow, so they run on request.
 func TestDeeperFinishedChild(t *testing.T) {
+	t.Parallel()
 	cpSkipUnlessIgnored(t)
 	cpCheckBase(t, "deeper/finished",
 		cpNewChild(cpScenarioFinished, cpEnvironment|cpDrain|cpMail|cpSend|cpCloseFault))
 }
 
 func TestDeeperParkedChild(t *testing.T) {
+	t.Parallel()
 	cpSkipUnlessIgnored(t)
 	cpCheckBase(t, "deeper/parked",
 		cpNewChild(cpScenarioParked, cpEnvironment|cpDrain|cpMail|cpSend|cpCloseFault|cpWakeFail))
@@ -2011,6 +2020,7 @@ func TestDeeperParkedChild(t *testing.T) {
 }
 
 func TestDeeperStartingChild(t *testing.T) {
+	t.Parallel()
 	cpSkipUnlessIgnored(t)
 	cpCheckBase(t, "deeper/starting",
 		cpNewChild(cpScenarioStarting, cpEnvironment|cpDrain|cpCloseFault|cpRejectStale|cpMail))
@@ -2056,143 +2066,172 @@ func cpMutantTest(t *testing.T, mutant cpMutant, scenario cpScenario, faults uin
 
 // 6d36ecf2c
 func TestHousekeepingParkPreemptsWorkerOwnerMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantParkPreemptsOwner, cpScenarioFinished, cpReplace, "one_owner_of_the_worker")
 }
 
 // 594ffba6f
 func TestDeferredAdmissionGuardsTheFailedStartStopMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantDeferFailureStop, cpScenarioStarting, 0, "rejection_never_dropped")
 }
 
 // a69665ce7
 func TestParkAdmittedWhileHandoffDrainsMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantParkIgnoresDrain, cpScenarioFinished, cpDrain, "park_defers_while_draining")
 }
 
 // 4ab96beb2
 func TestDeclinedParkSupersedesRetainedOwnerMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantDeferDropsRetainedOwner, cpScenarioFinished, cpReplace, "declined_park_leaves_the_registry")
 }
 
 // d18c13c80, 427171943
 func TestUnknownLivenessReadsAsDeadInAFailedWakeMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantUnknownAsDead, cpScenarioParked, cpSend|cpProbeFail|cpWakeFail, "parked_has_no_live_worker")
 }
 
 func TestUnknownLivenessRetiresALiveBootIntentMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantUnknownAsDead, cpScenarioParkedLegacyIntent, cpSend|cpProbeFail, "one_owner_of_the_worker")
 }
 
 // d18c13c80
 func TestFailedWakeRollbackNotAtomicWithTheIntentMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantNonAtomicRollback, cpScenarioParked, cpSend|cpWakeFail|cpWorkerCrash, "parked_or_stopped_has_no_intent")
 }
 
 // 5f246a135
 func TestRunningAndBootIntentPublishedSeparatelyMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantNonAtomicCommit, cpScenarioParked, cpSend, "parked_or_stopped_has_no_intent")
 }
 
 func TestObservationTimeoutStopsALiveWorkerMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantTimeoutStopsWorker, cpScenarioParked, cpSend, "wake_never_stops_a_live_worker")
 }
 
 // 85b7869b5
 func TestOwnerWritesParkedAfterReleasingAdmissionMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantParkedWriteAfterRelease, cpScenarioFinished, cpCloseFault, "parked_write_never_overwrites_newer")
 }
 
 func TestCloseWritesUnderARunningParkMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantCloseBypassesRegistry, cpScenarioFinished, cpCloseFault, "parked_write_never_overwrites_newer")
 }
 
 func TestParkIgnoresTheParentsUndeliveredMailMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantParkIgnoresMail, cpScenarioFinished, cpMail, "tasks_not_stopped_while_mail_pending")
 }
 
 // 88c36a368 and follow-ups through f952ffd12
 func TestFailurePublishedWhenTheStopFoundTheWorkerBusyMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantFailureOnBusy, cpScenarioStarting, cpRejectStale, "failed_start_has_a_stopped_worker")
 }
 
 func TestErrorRecordedBeforeTheStopIsConfirmedMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantErrorBeforeStop, cpScenarioStarting, 0, "failure_recorded_after_stop")
 }
 
 // ba6c34276
 func TestRefusedFirstPromptLeavesALiveIdleChildMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantRejectionSkipsStop, cpScenarioStarting, 0, "failed_start_has_a_stopped_worker")
 }
 
 // The wake commit's `WHERE state='parked'` guard.
 func TestWakeCommitOverwritesAClosingRecordMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantUnparkIgnoresClose, cpScenarioParked, cpSend|cpCloseFault, "closing_is_never_woken")
 }
 
 // 406d3add2, 70bf11c36: a park that stopped the worker but never recorded
 // Parked leaves a stopped worker under a running record.
 func TestStoppedWorkerUnderARunningRecordIsNeverRecoveredMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantNoActorRecovery, cpScenarioFinished, cpReplyLost, "quiescent_record_matches_worker")
 }
 
 // A park is short and never cancellable; its control must not accept a cancel.
 func TestParkControlAcceptsACancelItIgnoresMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantParkCancellable, cpScenarioFinished, cpCloseFault, "accepted_cancel_is_honoured")
 }
 
 // A busy rejection of a refused brief must resolve: published once the worker
 // is idle, never marked accepted.
 func TestBusyRejectionMarksARefusedBriefAcceptedMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantBusyAcceptsTheBrief, cpScenarioStarting, cpMail, "startup_settled")
 }
 
 // A park that stops a worker without the idle barrier's verdict loses work.
 func TestParkStopsAWorkerTheBarrierRefusedMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantParkWithoutBarrier, cpScenarioFinished, cpSend|cpMail, "accepted_work_never_lost")
 }
 
 // A worker that dies under a running record and is never recovered leaves its
 // boot intent, its input and its mail unresolved.
 func TestDeadWorkerIsNeverRecoveredLeavesTheIntentMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantNoActorRecovery, cpScenarioFinished, cpReplace|cpWorkerCrash, "intent_settled")
 }
 
 func TestDeadWorkerIsNeverRecoveredLeavesTheInputMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantNoActorRecovery, cpScenarioFinished, cpSend|cpWorkerCrash, "input_resolved")
 }
 
 func TestDeadWorkerIsNeverRecoveredLeavesTheMailMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantNoActorRecovery, cpScenarioFinished, cpMail|cpWorkerCrash, "mail_resolved")
 }
 
 // RetryPark: a refused park is asked again once its reason is gone.
 func TestCoordinatorNeverRetriesARefusedParkMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantParkNeverRetries, cpScenarioFinished, cpMail, "finished_child_is_parked")
 }
 
 // A close can register between the caller's snapshot and the wake's lifecycle
 // admission; the admission, under the owner lock, must refuse it.
 func TestWakeAdmittedAfterACloseRegisteredInTheGapMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantAdmissionIgnoresRegisteredClose, cpScenarioParked, cpMail|cpCloseFault, "closing_is_never_woken")
 }
 
 // 64701b233
 func TestTeardownLeavesTheBootIntentMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantTeardownKeepsIntent, cpScenarioFinished, cpReplace|cpCloseFault, "parked_or_stopped_has_no_intent")
 }
 
 func TestHoldingAdmissionAcrossWakeWaitsMutant(t *testing.T) {
+	t.Parallel()
 	cpMutantTest(t, cpMutantHoldsAdmissionAcrossWaits, cpScenarioParked, cpSend, "admission_not_held_across_waits")
 }
 
 // 6a662bf71 and 1319afce6 show up as loops: a recurring action without a
 // budget or a state change.
 func TestAcceptedWakeRestartedWithoutBackoffMutant(t *testing.T) {
+	t.Parallel()
 	cpLoops(t, "accepted_wake_restarted_without_backoff_mutant",
 		cpNewChild(cpScenarioFinished, cpWorkerCrash).withMutant(cpMutantNoBackoff))
 }
 
 func TestCoordinatorReparksATurnItSettledMutant(t *testing.T) {
+	t.Parallel()
 	cpLoops(t, "coordinator_reparks_a_turn_it_settled_mutant",
 		cpNewChild(cpScenarioFinished, cpSend).withMutant(cpMutantReparksSettledTurn))
 }
@@ -2202,6 +2241,7 @@ func TestCoordinatorReparksATurnItSettledMutant(t *testing.T) {
 // #1744 item 1: a foreground lifecycle cancels a committed worker
 // replacement.
 func TestKnownDefectForegroundCancelsACommittedWorkerReplacement(t *testing.T) {
+	t.Parallel()
 	cpFinds(t, "1744-1",
 		cpNewChild(cpScenarioFinished, cpReplace|cpForeground).withOnly("committed_replacement_never_cancelled"),
 		"committed_replacement_never_cancelled")
@@ -2210,6 +2250,7 @@ func TestKnownDefectForegroundCancelsACommittedWorkerReplacement(t *testing.T) {
 // #1744 item 2: a background task writes project memory after the last sync
 // and before the park stops the worker.
 func TestKnownDefectProjectMemoryWrittenAfterTheLastSync(t *testing.T) {
+	t.Parallel()
 	cpFinds(t, "1744-2",
 		cpNewChild(cpScenarioFinished, cpMemory).withOnly("project_memory_synced_before_stop"),
 		"project_memory_synced_before_stop")
@@ -2218,6 +2259,7 @@ func TestKnownDefectProjectMemoryWrittenAfterTheLastSync(t *testing.T) {
 // #1807. Found by the model: a wake that fails after it was accepted can
 // leave the child running and idle, and nothing parks it again.
 func TestKnownDefectAWokenChildWhoseInputNeverArrivesIsNeverParkedAgain(t *testing.T) {
+	t.Parallel()
 	cpFinds(t, "woken-never-reparked",
 		cpNewChild(cpScenarioParked, cpSend|cpWakeFail).withOnly("woken_child_is_parked_again"),
 		"woken_child_is_parked_again")
@@ -2231,6 +2273,7 @@ var cpNoMutant = [][2]string{{
 }}
 
 func TestEveryPropertyHasAMutantAKnownDefectOrAReason(t *testing.T) {
+	t.Parallel()
 	for _, property := range cpProperties(cpNewChild(cpScenarioFinished, 0)) {
 		if property.Expectation == ModelSometimes {
 			continue
@@ -2249,6 +2292,7 @@ func TestEveryPropertyHasAMutantAKnownDefectOrAReason(t *testing.T) {
 // settlement path, and the published group says Failed. Fix in a separate
 // change.
 func TestKnownDefectAStartedChildIsPublishedAsAFailedStart(t *testing.T) {
+	t.Parallel()
 	cpFinds(t, "1744-3",
 		cpNewChild(cpScenarioStarting, cpRejectStale).withOnly("started_child_never_fails_start"),
 		"started_child_never_fails_start")
@@ -2261,6 +2305,7 @@ func TestKnownDefectAStartedChildIsPublishedAsAFailedStart(t *testing.T) {
 // the rejection is never published. Tracked as #1816; no production change
 // here.
 func TestKnownDefectACloseStrandsAStartupRejection(t *testing.T) {
+	t.Parallel()
 	cpFinds(t, "close-strands-rejection",
 		cpNewChild(cpScenarioStarting, cpCloseFault).withOnly("a_close_does_not_strand_a_startup_rejection"),
 		"a_close_does_not_strand_a_startup_rejection")

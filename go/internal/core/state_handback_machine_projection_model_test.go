@@ -243,6 +243,7 @@ func projViewHasFinished(newest, answered uint64) bool {
 }
 
 func TestChildProjectionProperties(t *testing.T) {
+	t.Parallel()
 	model := projectionModel{mutant: projMutantNone}
 	modelAssertAcyclic(t, model)
 	checker := modelCheck(model, 0)
@@ -258,41 +259,51 @@ func projCaught(t *testing.T, mutant projMutant, property string) {
 }
 
 func TestNewestAcceptedPromptIsIgnoredMutant(t *testing.T) {
+	t.Parallel()
 	projCaught(t, projMutantIgnoreNewest, "newest_prompt_owed")
 }
 
 func TestUnstartedChildIsTreatedAsFinishedMutant(t *testing.T) {
+	t.Parallel()
 	projCaught(t, projMutantTreatUnknownAsEmpty, "unknown_is_not_empty")
 }
 
 func TestAdmittedCloseDoesNotOwnChildMutant(t *testing.T) {
+	t.Parallel()
 	projCaught(t, projMutantCloseDoesNotOwn, "close_owns_child")
 }
 
 func TestQueuedMessageHidesClosingStateMutant(t *testing.T) {
+	t.Parallel()
 	projCaught(t, projMutantQueuedHidesClose, "close_owns_child")
 }
 
 func TestFailedDeliveryRewritesChildStateMutant(t *testing.T) {
+	t.Parallel()
 	projCaught(t, projMutantFailedMessageChangesChild, "failed_delivery_does_not_change_state")
 }
 
 func TestReminderTurnLosesOriginalAnswerMutant(t *testing.T) {
+	t.Parallel()
 	projCaught(t, projMutantLoseReminderIdentity, "answered_turn_can_finish")
 }
 
 func TestWorkerRetryIsIgnoredMutant(t *testing.T) {
+	t.Parallel()
 	projCaught(t, projMutantIgnoreWorkerRetry, "worker_retry_holds_completion")
 }
 
 func TestDaemonPredictsWorkerRetryMutant(t *testing.T) {
+	t.Parallel()
 	projCaught(t, projMutantPredictWorkerRetry, "answered_turn_can_finish")
 }
 
 func TestStartedPromptRemovedFromOutstandingMutant(t *testing.T) {
+	t.Parallel()
 	projCaught(t, projMutantForgetStartedPrompt, "newest_prompt_owed")
 }
 
 func TestStatusDisagreesWhenNewestIsIgnoredMutant(t *testing.T) {
+	t.Parallel()
 	projCaught(t, projMutantIgnoreNewest, "status_and_handed_back_agree")
 }
