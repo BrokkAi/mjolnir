@@ -2587,7 +2587,8 @@
     "Dismiss": {
       "in": [
         "web/src/components/shell/ToastContainer.tsx",
-        "web/src/features/notifications/DecisionCardItem.tsx"
+        "web/src/features/notifications/DecisionCardItem.tsx",
+        "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
     "Dismiss error": {
@@ -2613,6 +2614,11 @@
     "Dismiss notification prompt": {
       "in": [
         "web/src/features/push/PushBanner.tsx"
+      ]
+    },
+    "Dismissing…": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
     "Draft not saved — will retry when online": {
@@ -3776,6 +3782,16 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Mute": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
+    "Muted": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
+      ]
+    },
     "Name": {
       "in": [
         "desktop/src/app/Pages.tsx",
@@ -4667,7 +4683,7 @@
       "in": [
         "web/src/features/dashboard/SessionCard.tsx",
         "web/src/features/elicitation/ElicitationDock.tsx",
-        "web/src/features/notifications/InlineElicitationCard.tsx"
+        "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
     "Queue choice locked to %s: the previous destination already admitted it.": {
@@ -5273,6 +5289,11 @@
     "Save container settings": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+      ]
+    },
+    "Saving…": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
     "Search": {
@@ -6341,6 +6362,11 @@
         "web/src/features/resume/WikiPanel.tsx"
       ]
     },
+    "This notification cannot be dismissed.": {
+      "in": [
+        "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
     "This parent session is no longer available.": {
       "in": [
         "web/src/features/dashboard/DashboardView.tsx"
@@ -6749,6 +6775,11 @@
     "Unlock Mjolnir": {
       "in": [
         "web/src/features/auth/LoginView.tsx"
+      ]
+    },
+    "Unmute": {
+      "in": [
+        "web/src/features/notifications/NotificationItem.tsx"
       ]
     },
     "Unpublished commits and uncommitted local changes are excluded from the isolated workspace; only commits reachable from the published remote are used.": {
