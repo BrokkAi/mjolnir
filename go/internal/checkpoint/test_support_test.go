@@ -42,6 +42,7 @@ func TestMain(m *testing.M) {
 func git(repository string, arguments ...string) []byte {
 	command := exec.Command("git", hostGitArguments(arguments)...)
 	command.Dir = repository
+	command.Env = hostGitEnvironment()
 	output, err := core.RunWithInput(command, nil)
 	if err != nil {
 		panic(fmt.Sprintf("git %q: %v", arguments, err))
@@ -66,6 +67,7 @@ func checkedOut(t testing.TB, repository, path string, content []byte) string {
 	t.Helper()
 	command := exec.Command("git", hostGitArguments([]string{"hash-object", "-w", "--no-filters", "--stdin"})...)
 	command.Dir = repository
+	command.Env = hostGitEnvironment()
 	output, err := core.RunWithInput(command, content)
 	if err != nil || !output.Status.Success() {
 		t.Fatalf("store %s: %v %s", path, err, output.Stderr)
