@@ -235,7 +235,6 @@ func NewReviewerMcpServer(server core.ReviewMcpServer) ReviewerMcpServer {
 type LaunchSpec struct {
 	cancelAckTimeout      time.Duration
 	steeringTimeout       time.Duration
-	goalAckTimeout        time.Duration
 	guardianReviewTimeout time.Duration
 	LoginIdentity         *ClaudeLoginIdentity
 	// OperatorAway is live availability shared with the worker control

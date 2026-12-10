@@ -445,7 +445,7 @@ func control(
 		}
 	}
 	// Timeout and SDK internal errors cannot prove rejection.
-	deadline, cancel := context.WithTimeout(ctx, durationOr(spec.goalAckTimeout, 30*time.Second))
+	deadline, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	method, params := controlRequest(session, action, goal)
 	var result json.RawMessage
