@@ -325,3 +325,33 @@ func TestSnapshotTreeMapOperations(t *testing.T) {
 		t.Fatal("same pointer copied path")
 	}
 }
+
+func TestSnapshotMapStringMarshalMatchesSerdeJSON(t *testing.T) {
+	attention := NewSnapshotMap[string, SessionAttention]()
+	entries := map[string]*SessionAttention{}
+	for key, value := range map[string]SessionAttention{
+		"plain":           SessionAttentionInactive,
+		"html<>&":         SessionAttentionWorking,
+		"quote\"slash\\":  SessionAttentionNeedsInput,
+		"ctrl\n\x1f\x7f":  SessionAttentionFailed,
+		"sep\u2028\u2029": SessionAttentionUnread,
+		"bad\xffutf8":     SessionAttention("val\xff"),
+	} {
+		v := value
+		attention.Insert(key, v)
+		entries[key] = &v
+	}
+	attention.store("nil", nil)
+	entries["nil"] = nil
+	got, err := attention.MarshalJSON()
+	if err != nil {
+		t.Fatalf("MarshalJSON: %v", err)
+	}
+	want, err := relayMarshalJSON(entries)
+	if err != nil {
+		t.Fatalf("relayMarshalJSON: %v", err)
+	}
+	if string(got) != string(want) {
+		t.Fatalf("MarshalJSON mismatch:\n got: %s\nwant: %s", got, want)
+	}
+}
