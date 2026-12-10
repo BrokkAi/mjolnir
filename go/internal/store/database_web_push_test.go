@@ -771,3 +771,123 @@ func TestPushRestartReceiptsEnrollmentAndExpiryAreDurable(t *testing.T) {
 		t.Fatalf("after rotation = %d", len(last))
 	}
 }
+
+func TestPushReadyReportsActiveAndSnapshotLag(t *testing.T) {
+	db := pushTestOpen(t, filepath.Join(t.TempDir(), "push.sqlite3"))
+	runtime := pushTestRuntime(false)
+	var active, lagged bool
+	if _, _, err := pushReconcileStateWith(db, &runtime, 0, false, &active, &lagged); err != nil {
+		t.Fatal(err)
+	}
+	if active || lagged {
+		t.Fatalf("empty store reported active=%v lagged=%v", active, lagged)
+	}
+	if err := pushSubscribeWith(db, pushTestSubscription()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pushReconcileStateWith(db, &runtime, 0, false, &active, &lagged); err != nil {
+		t.Fatal(err)
+	}
+	if !active || lagged {
+		t.Fatalf("subscribed present store reported active=%v lagged=%v", active, lagged)
+	}
+	if _, err := db.Exec("INSERT INTO push_entries(identity,session,visible,baseline,first_seen_at_ms) VALUES('decision:d1','s1',1,0,0)"); err != nil {
+		t.Fatal(err)
+	}
+	awayNoCards := wiretypes.RuntimeProjection{}
+	awayNoCards.Metadata.OperatorPresence.Away = true
+	if _, _, err := pushReconcileStateWith(db, &awayNoCards, 0, false, nil, &lagged); err != nil {
+		t.Fatal(err)
+	}
+	if !lagged {
+		t.Fatal("missing card map with visible row did not report snapshotLagged")
+	}
+	awayEmpty := pushTestRuntime(true)
+	if _, _, err := pushReconcileStateWith(db, &awayEmpty, 0, false, nil, &lagged); err != nil {
+		t.Fatal(err)
+	}
+	if !lagged {
+		t.Fatal("absent due entry did not report snapshotLagged")
+	}
+	awayPaused := pushTestRuntime(true)
+	awayPaused.DecisionCards.Insert("d1", core.DecisionCard{DecisionID: "d1", SessionID: "s1", Headline: "choose", Suspended: true})
+	if _, _, err := pushReconcileStateWith(db, &awayPaused, 0, false, nil, &lagged); err != nil {
+		t.Fatal(err)
+	}
+	if !lagged {
+		t.Fatal("paused due entry did not report snapshotLagged")
+	}
+	awayReady := pushTestRuntime(true)
+	awayReady.DecisionCards.Insert("d1", core.DecisionCard{DecisionID: "d1", SessionID: "s1", Headline: "choose"})
+	due, _, err := pushReconcileStateWith(db, &awayReady, 0, false, nil, &lagged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(due) != 1 || lagged {
+		t.Fatalf("matching due entry reported len(due)=%d lagged=%v", len(due), lagged)
+	}
+	if err := pushUnsubscribeWith(db, pushTestSubscription().Endpoint); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pushReconcileStateWith(db, &runtime, 0, false, &active, nil); err != nil {
+		t.Fatal(err)
+	}
+	if active {
+		t.Fatal("unsubscribed store reported active")
+	}
+}
+
+func TestPushSubscribeAndOperatorAwayWakeAfterCommit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "push.sqlite3")
+	db := pushTestOpen(t, path)
+	owner, err := startDatabaseWriterAt(path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := owner.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	})
+	drain := func() bool {
+		select {
+		case <-WakeSignal():
+			return true
+		default:
+			return false
+		}
+	}
+	drain()
+	if changed, err := SetOperatorAway(true, 0); err != nil || !changed {
+		t.Fatalf("SetOperatorAway(true) without devices = (%v, %v)", changed, err)
+	}
+	if drain() {
+		t.Fatal("operator away woke delivery with no enrolled devices")
+	}
+	subscription := pushTestSubscription()
+	if err := PushSubscribe(subscription); err != nil {
+		t.Fatal(err)
+	}
+	if !drain() {
+		t.Fatal("subscription did not wake delivery")
+	}
+	var exists bool
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM push_devices WHERE endpoint=?1)", subscription.Endpoint).Scan(&exists); err != nil {
+		t.Fatal(err)
+	}
+	if !exists {
+		t.Fatal("subscription was not committed when wake arrived")
+	}
+	if changed, err := SetOperatorAway(false, 0); err != nil || !changed {
+		t.Fatalf("SetOperatorAway(false) with device = (%v, %v)", changed, err)
+	}
+	if !drain() {
+		t.Fatal("operator away transition did not wake delivery with an enrolled device")
+	}
+	if changed, err := SetOperatorAway(false, 0); err != nil || changed {
+		t.Fatalf("repeated SetOperatorAway(false) = (%v, %v)", changed, err)
+	}
+	if drain() {
+		t.Fatal("no-op operator away call woke delivery")
+	}
+}
