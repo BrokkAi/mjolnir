@@ -598,3 +598,69 @@ func TestSuspendRefusalIncludesPathsForGroupedExternalWorktrees(t *testing.T) {
 		t.Fatalf("refusal omitted grouped removal command: %s", message)
 	}
 }
+
+// A dry run that reports no blockers promises a suspend that is not refused
+// outright. The close refuses a Move cancelled across targets before it
+// sealed a checkpoint, so the preflight must report that Move, from the same
+// decision. An in-place Move is reconciled with its worker instead and is
+// not predicted.
+func TestSuspendPreflightReportsTheUnsealedCancelledMoveTheCloseRefuses(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	sessionID := "preflight-unsealed-move"
+	session := store.CheckpointTestSession(sessionID)
+	session.State = core.SessionStateError
+	session.TargetTemplateID = "remote"
+	session.Target = core.TargetLocatorLocalPodman{
+		ContainerID:      "mj-unsealed",
+		BorrowedFrom:     nil,
+		WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{},
+	}
+	controller := lifecycleCController(core.DefaultConfig(), sessionID, session)
+	PersistControllerFixture(&controller)
+	destination := "elsewhere"
+	operation := core.MoveOperation{
+		InPlaceState: core.InPlaceMoveState{Kind: core.InPlaceMoveStateUnfenced},
+		OperationID:  "unsealed-move",
+		Selection: core.MoveSelection{
+			SessionID:        sessionID,
+			TargetTemplateID: &destination,
+		},
+		SourceProfileID:          session.LastProfile,
+		SourceTargetTemplateID:   session.TargetTemplateID,
+		ConfigurationFingerprint: "test",
+		Queue:                    core.ResumeQueueDispositionStart,
+		Phase:                    core.MovePhaseCancelled,
+		CancellationRequested:    true,
+		CreatedAt:                session.CreatedAt,
+		UpdatedAt:                session.UpdatedAt,
+	}
+	requireNoError(t, store.SaveMoveOperation(&operation))
+
+	// Without a checkpoint the preflight reads no Git state, so the Move is
+	// the only thing it can report.
+	preflight, err := controller.SuspendPreflight(sessionID, true, true, false, failingExecutor{})
+	requireNoError(t, err)
+	if len(preflight.Blockers) != 1 || preflight.Blockers[0].Kind != core.SuspendBlockerUnsealedMoveSource {
+		t.Fatalf("blockers = %+v, want the unsealed Move", preflight.Blockers)
+	}
+	if preflight.Blockers[0].Remedy != sessiontypes.UnsealedMoveSourceRemedy {
+		t.Fatalf("remedy = %q", preflight.Blockers[0].Remedy)
+	}
+	admission := store.SessionAdmission(sessionID)
+	defer admission.Release()
+	_, err = controller.SettleSupersededMoveForClose(context.Background(), &admission, sessionID, failingExecutor{}, nil, nil, SuspendSettlementSuspend)
+	if !errors.Is(err, sessiontypes.LifecycleFailureReasonUnsealedMoveSource) {
+		t.Fatalf("close = %v, want the unsealed Move refusal", err)
+	}
+
+	operation.InPlace = true
+	requireNoError(t, store.SaveMoveOperation(&operation))
+	preflight, err = controller.SuspendPreflight(sessionID, true, true, false, failingExecutor{})
+	requireNoError(t, err)
+	if len(preflight.Blockers) != 0 {
+		t.Fatalf("blockers for an in-place Move = %+v, want none", preflight.Blockers)
+	}
+}

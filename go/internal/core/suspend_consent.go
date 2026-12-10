@@ -478,6 +478,12 @@ type SuspendBlocker struct {
 	Remedy string   `json:"remedy"`
 }
 
+// SuspendBlockerUnsealedMoveSource is the kind of the blocker for a Move
+// cancelled across targets before it sealed a checkpoint. It comes from the
+// Move's record, not from Git, so it names no paths and the session's agent
+// cannot clear it.
+const SuspendBlockerUnsealedMoveSource = "unsealed_move_source"
+
 // Title is the blocker's human title; an unknown (or legacy Debug) kind is
 // shown as it is.
 func (b *SuspendBlocker) Title() string {
@@ -502,6 +508,8 @@ func (b *SuspendBlocker) Title() string {
 		return "Untracked submodule registration"
 	case "tracked_keep_files":
 		return "Tracked .mj/keep files"
+	case SuspendBlockerUnsealedMoveSource:
+		return "Cancelled Move without a sealed checkpoint"
 	default:
 		return kind
 	}
