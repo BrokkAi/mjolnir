@@ -3252,10 +3252,11 @@ const (
 	// sshHostBareProtocol: SshHostBare adds a locator variant that older
 	// clients cannot decode.
 	sshHostBareProtocol = preHTTPSessionActionsProtocol + 7
-	// ProtocolVersion: the runtime feed's view error gains the
-	// unverified_events kind, which older clients reject; they get the
-	// incompatibility error instead of an undecodable feed.
-	ProtocolVersion = sshHostBareProtocol + 1
+	// unverifiedFeedErrorProtocol adds the unverified_events view error.
+	unverifiedFeedErrorProtocol = sshHostBareProtocol + 1
+	// Older daemons silently ignore provider_of_profile with an empty profile_id,
+	// launching Auto (Primary) instead of placing the copied session.
+	ProtocolVersion = unverifiedFeedErrorProtocol + 1
 	MaxFrameBytes   = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.

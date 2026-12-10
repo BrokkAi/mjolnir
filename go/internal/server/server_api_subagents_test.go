@@ -1536,3 +1536,25 @@ func TestCopiedPlacementLeavesOutProfilesTheTargetCannotLaunch(t *testing.T) {
 	}
 	selected.Reservation.Release()
 }
+
+func TestCopiedOpenCodePlacementTreatsUnreadableProviderAsUnresolved(t *testing.T) {
+	config := core.DefaultConfig()
+	for _, id := range []string{"source", "sibling"} {
+		home := t.TempDir()
+		if err := os.Mkdir(filepath.Join(home, "opencode.json"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		config.Profiles[id] = core.NewHarnessProfile(core.HarnessKindOpenCode, home)
+	}
+	if config.Profiles["sibling"].QuotaProvider() == core.NewHarnessProfile(core.HarnessKindOpenCode, t.TempDir()).QuotaProvider() {
+		t.Fatal("unreadable provider matched the named OpenCode pool")
+	}
+	candidate := profileCandidate("sibling", percentLeft(100), "model")
+	candidate.Harness = core.HarnessKindOpenCode
+	backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{candidate}}}
+	selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "source", nil, "")
+	if err != nil || selected.ProfileID != "sibling" || notice == nil || !strings.Contains(*notice, "provider of profile source could not be determined") {
+		t.Fatalf("selection=%+v notice=%v err=%v", selected, notice, err)
+	}
+	selected.Reservation.Release()
+}
