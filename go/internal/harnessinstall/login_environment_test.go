@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -15,16 +14,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-func skipUnlessUnix(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix only")
-	}
-}
-
 // Hard-won: af22566c: rebuilding the environment from login exports dropped required container image variables
 func TestImageOverlayCarriesAbsentImageVariablesOnly(t *testing.T) {
-	skipUnlessUnix(t)
 	discovered := LoginEnvironmentEnvironment{
 		"PATH": "/login/bin:/usr/bin",
 		"HOME": "/home/hel",
@@ -97,7 +88,6 @@ func loginEnvironmentFixture(t *testing.T) string {
 }
 
 func TestLoginCaptureIgnoresParentExportsAndPreservesProfileExports(t *testing.T) {
-	skipUnlessUnix(t)
 	const homeKey = "MJ_TEST_LOGIN_HOME"
 	pollution := []string{
 		"CARGO_TARGET_DIR",
@@ -162,7 +152,6 @@ func TestLoginCaptureIgnoresParentExportsAndPreservesProfileExports(t *testing.T
 }
 
 func TestCaptureRejectsMissingOrTruncatedFramesWithoutEchoingValues(t *testing.T) {
-	skipUnlessUnix(t)
 	marker := []byte("\x00marker\x00")
 	for _, output := range []string{
 		"secret",
@@ -189,7 +178,6 @@ func TestCaptureRejectsMissingOrTruncatedFramesWithoutEchoingValues(t *testing.T
 }
 
 func TestShellEnvironmentIncludesInteractiveStartupExports(t *testing.T) {
-	skipUnlessUnix(t)
 	home := loginEnvironmentFixture(t)
 	if err := os.WriteFile(filepath.Join(home, ".shellrc"), []byte("export INTERACTIVE_SETTING='from shellrc'\nexport PATH=\"/interactive/bin:$PATH\"\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -207,7 +195,6 @@ func TestShellEnvironmentIncludesInteractiveStartupExports(t *testing.T) {
 }
 
 func TestShellProbeUsesEachShellFamilysLoginForm(t *testing.T) {
-	skipUnlessUnix(t)
 	csh, err := loginShellCommand("/bin/tcsh", "capture")
 	if err != nil {
 		t.Fatal(err)
@@ -235,7 +222,6 @@ func TestShellProbeUsesEachShellFamilysLoginForm(t *testing.T) {
 // Hard-won: 27b534a5: tcsh rejected the probe's POSIX -l option before it ran any startup file
 // Hard-won: 90fe3a484: tcsh left prompt unset during .cshrc when the probe used -i -c
 func TestCshLoginProbeUsesLoginArgv0AndReadsCshStartupFiles(t *testing.T) {
-	skipUnlessUnix(t)
 	shell, ok := os.LookupEnv("MJ_TEST_CSH")
 	if !ok {
 		for _, candidate := range []string{"/bin/csh", "/bin/tcsh", "/usr/bin/csh", "/usr/bin/tcsh"} {
@@ -269,7 +255,6 @@ func TestCshLoginProbeUsesLoginArgv0AndReadsCshStartupFiles(t *testing.T) {
 }
 
 func TestFailedLoginNeverReturnsAnAmbientEnvironment(t *testing.T) {
-	skipUnlessUnix(t)
 	home := loginEnvironmentFixture(t)
 	if err := os.WriteFile(filepath.Join(home, ".profile"), []byte("echo secret >&2\nexit 42\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -286,7 +271,6 @@ func TestFailedLoginNeverReturnsAnAmbientEnvironment(t *testing.T) {
 }
 
 func TestCaptureDeadlineIncludesDescendantsHoldingOutputPipes(t *testing.T) {
-	skipUnlessUnix(t)
 	home := loginEnvironmentFixture(t)
 	if err := os.WriteFile(filepath.Join(home, ".profile"), []byte("sleep 60 &\nprintf '%s' \"$!\" > \"$HOME/child.pid\"\nexit 0\n"), 0o644); err != nil {
 		t.Fatal(err)

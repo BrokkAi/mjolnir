@@ -667,8 +667,8 @@ func TestAPresentControllerStillLooksBesideItself(t *testing.T) {
 // into separate words.
 // Hard-won: 2fd45e3: worker records without a trailing newline were mistaken for empty output
 func TestProbingADeadWorkerReadsItsRecordsAsTheWorkerWroteThem(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("#1297: runs sh, du or touch on the controller")
+	if !core.HostRunsWorkers {
+		t.Skip("#1291: probes a local bare worker, which a Windows controller does not run; needs the stand-in container placement")
 	}
 	const session = "0123456789abcdef0123456789abcdef"
 	root := filepath.Join(t.TempDir(), "Application Support", "0123456789abcdef0123456789abcdef")

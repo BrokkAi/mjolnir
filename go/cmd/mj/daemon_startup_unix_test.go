@@ -30,6 +30,7 @@ func sendSignal(t testing.TB, pid int, number syscall.Signal) {
 
 // Hard-won: #1644: a daemon disappeared without its OS exit status being captured.
 func TestDaemonWaiterRecordsSigkillAndSuccessorReportsItOnce(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	data := filepath.Join(storage.path(), "data")
 	previous := startHostDaemon(t, storage)
@@ -167,10 +168,12 @@ func assertStopWaitsForWaiter(t *testing.T, storage *daemonStorage, daemonPID, w
 }
 
 func TestDaemonStartupDoesNotWaitForPreviousExitWaiter(t *testing.T) {
+	t.Parallel()
 	assertDaemonStartupDoesNotWaitForPreviousExitWaiter(t, false)
 }
 
 func TestDaemonStartupHostFallbackDoesNotWaitForPreviousExitWaiter(t *testing.T) {
+	t.Parallel()
 	assertDaemonStartupDoesNotWaitForPreviousExitWaiter(t, true)
 }
 
@@ -270,6 +273,7 @@ func assertDaemonStartupDoesNotWaitForPreviousExitWaiter(t *testing.T, fallback 
 }
 
 func TestDaemonStartupWithoutLaunchIDKeepsManualLaunchCompatible(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	data := filepath.Join(storage.path(), "data")
 	daemon := spawn(t, upgradeCommand(t, storage, "daemon-run"))
@@ -293,6 +297,7 @@ func TestDaemonStartupWithoutLaunchIDKeepsManualLaunchCompatible(t *testing.T) {
 }
 
 func TestDaemonStartupKeepsAnotherLiveWaiterWithoutBlocking(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	data := filepath.Join(storage.path(), "data")
 	layout := core.DataLayoutAt(data)
@@ -353,6 +358,7 @@ func TestDaemonStartupKeepsAnotherLiveWaiterWithoutBlocking(t *testing.T) {
 }
 
 func TestDaemonStopIgnoresAPredecessorsSidecarForAManualDaemon(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	data := filepath.Join(storage.path(), "data")
 	layout := core.DataLayoutAt(data)
@@ -437,6 +443,7 @@ func holdLaunchLocks(t *testing.T, root, id string) {
 }
 
 func TestDaemonStartupRejectsLaunchAfterClientIsKilled(t *testing.T) {
+	t.Parallel()
 	const childVariable = "MJ_TEST_KILLED_LAUNCH_CLIENT"
 	id := strings.Repeat("a", 64)
 	if root, ok := os.LookupEnv(childVariable); ok {
@@ -489,6 +496,7 @@ func TestDaemonStartupRejectsLaunchAfterClientIsKilled(t *testing.T) {
 }
 
 func TestDaemonStopReportsAlreadyStoppedAfterADaemonCrash(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	daemon := startHostDaemon(t, storage)
 	sendSignal(t, int(daemon.Pid), syscall.SIGKILL)
@@ -507,6 +515,7 @@ func TestDaemonStopReportsAlreadyStoppedAfterADaemonCrash(t *testing.T) {
 }
 
 func TestDaemonStopForceReportsHungProcessWithoutWaitingForWaiter(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	daemon := startHostDaemon(t, storage)
 	pid := int(daemon.Pid)
@@ -514,7 +523,9 @@ func TestDaemonStopForceReportsHungProcessWithoutWaitingForWaiter(t *testing.T) 
 	killDaemon := func() { _ = syscall.Kill(pid, syscall.SIGKILL) }
 	t.Cleanup(killDaemon)
 	sendSignal(t, pid, syscall.SIGSTOP)
-	status, output := runClientWithDeadline(t, upgradeCommand(t, storage, "daemon", "stop"),
+	graceful := upgradeCommand(t, storage, "daemon", "stop")
+	graceful.Env = append(graceful.Env, "MJ_TEST_STOP_TIMEOUT_MS=500")
+	status, output := runClientWithDeadline(t, graceful,
 		filepath.Join(storage.path(), "hung-graceful-stop.log"))
 	if status.Success() {
 		t.Fatal(output)
@@ -525,7 +536,9 @@ func TestDaemonStopForceReportsHungProcessWithoutWaitingForWaiter(t *testing.T) 
 	if !strings.Contains(output, "--force") {
 		t.Fatal(output)
 	}
-	status, output = runClientWithDeadline(t, upgradeCommand(t, storage, "daemon", "stop", "--force"),
+	force := upgradeCommand(t, storage, "daemon", "stop", "--force")
+	force.Env = append(force.Env, "MJ_TEST_STOP_TIMEOUT_MS=500")
+	status, output = runClientWithDeadline(t, force,
 		filepath.Join(storage.path(), "hung-stop.log"))
 	killDaemon()
 	if status.Success() {
@@ -543,6 +556,7 @@ func TestDaemonStopForceReportsHungProcessWithoutWaitingForWaiter(t *testing.T) 
 }
 
 func TestDaemonStopAbsentRevokesLaunchBeforeLateDaemon(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	data := filepath.Join(storage.path(), "data")
 	layout := core.DataLayoutAt(data)
@@ -574,6 +588,7 @@ func TestDaemonStopAbsentRevokesLaunchBeforeLateDaemon(t *testing.T) {
 }
 
 func TestDaemonStopWithCorruptLaunchSidecarStillStops(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	daemon := startHostDaemon(t, storage)
 	layout := core.DataLayoutAt(filepath.Join(storage.path(), "data"))
@@ -610,6 +625,7 @@ func holdWaiterLock(t *testing.T, root, id string) {
 }
 
 func TestDaemonStartupDuplicateWaiterExitsWithoutQueueing(t *testing.T) {
+	t.Parallel()
 	const fixture = "MJ_TEST_SERVICE_WAITER_LOCK"
 	id := strings.Repeat("c", 64)
 	if root, ok := os.LookupEnv(fixture); ok {
@@ -655,6 +671,7 @@ func TestDaemonStartupDuplicateWaiterExitsWithoutQueueing(t *testing.T) {
 }
 
 func TestDaemonStopRejectsStaleWaiters(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	data := filepath.Join(storage.path(), "data")
 	daemon := startHostDaemon(t, storage)
@@ -767,6 +784,7 @@ func exitRecordsAndDaemonStderr(data string) string {
 }
 
 func TestCleanDaemonStopWritesNoExitRecordOrSuccessorWarning(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	data := filepath.Join(storage.path(), "data")
 	previous := startHostDaemon(t, storage)
@@ -792,6 +810,7 @@ func TestCleanDaemonStopWritesNoExitRecordOrSuccessorWarning(t *testing.T) {
 }
 
 func TestLosingTheDaemonStoreLockExitsWith75AndWritesNoExitRecord(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	owner := startHostDaemon(t, storage)
 	status, output := runClientWithDeadline(t, upgradeCommand(t, storage, "daemon-run"),
@@ -822,6 +841,7 @@ func TestLosingTheDaemonStoreLockExitsWith75AndWritesNoExitRecord(t *testing.T) 
 }
 
 func TestDaemonWaiterIgnoresShutdownSignalsAndRecordsANonzeroExit(t *testing.T) {
+	t.Parallel()
 	storage := upgradeStorage(t)
 	data := filepath.Join(storage.path(), "data")
 	exitDir := core.DaemonExitsDir(data)
