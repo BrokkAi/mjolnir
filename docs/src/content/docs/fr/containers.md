@@ -87,7 +87,7 @@ sont pas inclus dans les points de contrôle.
 
 Installez chaque environnement d'exécution que vous voulez utiliser comme cible :
 
-- **Podman rootless 4.0 ou plus récent** sous Linux ou WSL2. Consultez
+- **Podman sans root 4.0 ou plus récent** sous Linux ou WSL2. Consultez
   [Podman pour Mjolnir](/fr/podman/) pour les étapes d'installation et de vérification.
 - **Docker avec un démon Linux joignable**, y compris Colima sous macOS. Consultez
   [Docker pour Mjolnir](/fr/docker/) pour son contrat OverlayFS et de cycle de vie.
@@ -121,7 +121,7 @@ pour leur plateforme. Vous pouvez aussi définir directement l'`image` d'une
 cible ; consultez [Images personnalisées](/fr/custom-images/).
 
 Les conteneurs Podman locaux et SSH reçoivent `--cap-add=PERFMON`. Le profilage
-avec Podman rootless exige aussi que le paramètre `kernel.perf_event_paranoid`
+avec Podman sans root exige aussi que le paramètre `kernel.perf_event_paranoid`
 de l'hôte soit réglé à 1 ou moins, ainsi qu'un profil seccomp qui autorise
 `perf_event_open` avec `CAP_PERFMON`. Installez les outils de profilage dans la
 recette du projet si nécessaire.
@@ -184,7 +184,7 @@ démon et peuvent être annulées avant le début du remplacement. Une mise à n
 Podman/Docker locaux et SSH dont Mjolnir est propriétaire, avec des espaces de
 travail inscriptibles montés indépendamment, sont pris en charge. Les espaces de
 travail limités à la couche (y compris les espaces de travail Docker par
-défaut), les montages copy-on-write transitoires, les conteneurs enfants
+défaut), les montages transitoires en copie sur écriture, les conteneurs enfants
 empruntés, les conteneurs Apple et les surcharges de moteur non prises en charge
 produisent une erreur de préservation avant l'arrêt du worker.
 
@@ -285,7 +285,7 @@ Une fois toutes les vérifications réussies, exécutez la même commande avec
 `--smoke` pour un test de bout en bout : il crée et supprime un conteneur
 jetable, ce qui confirme que tout le parcours fonctionne au-delà des
 vérifications statiques des prérequis. Pour Docker, il vérifie aussi
-l'attachement d'un répertoire temporaire. Il vérifie le copy-on-write et le
+une pièce jointe de répertoire temporaire. Il vérifie la copie sur écriture et le
 nettoyage des volumes sur Docker Linux natif, et l'accès en lecture seule sur
 Docker adossé à une VM.
 
@@ -321,11 +321,11 @@ précédente :
 
 Mjolnir indique aussi la quantité de CPU et de RAM qui reste après prise en
 compte de chaque conteneur actif sur l'hôte physique et d'une réserve pour le
-système d'exploitation de l'hôte. Un surengagement du CPU produit un
-avertissement et le lancement se poursuit. Docker et Podman autorisent aussi le
-surengagement de la RAM avec un avertissement, y compris sur un Mac : leurs
+système d'exploitation de l'hôte. Une surallocation du CPU produit un
+avertissement et le lancement se poursuit. Docker et Podman autorisent aussi la
+surallocation de la RAM avec un avertissement, y compris sur un Mac : leurs
 limites sont des plafonds, et non de la mémoire réservée par des conteneurs
-inactifs. Seules les cibles `container` d'Apple refusent le surengagement de la
+inactifs. Seules les cibles `container` d'Apple refusent la surallocation de la
 RAM, car leurs VM ne rendent pas la mémoire libérée à macOS. La création, la
 reprise et le déplacement appliquent la même politique. Mjolnir n'arrête pas de
 sessions automatiquement.
@@ -337,22 +337,22 @@ répertoire attaché a un mode d'accès :
 | Mode | Effet |
 | --- | --- |
 | `ro` (par défaut) | Le conteneur peut lire le répertoire, mais pas le modifier. |
-| `cow` | Le conteneur écrit dans une surcouche copy-on-write privée. Votre répertoire hôte ne change jamais. |
+| `cow` | Le conteneur écrit dans une surcouche privée en copie sur écriture. Votre répertoire hôte ne change jamais. |
 | `rw` | Les écritures du conteneur vont directement dans votre répertoire hôte. |
 
 Podman et Docker construisent `cow` à partir d'OverlayFS, que certains systèmes
 de fichiers ne peuvent pas héberger. Lorsque Mjolnir trouve une source sur NFS,
 SMB, FUSE, un système de fichiers de la famille FAT ou une autre surcouche,
-l'assistant ne propose pas `cow` pour elle, et un attachement `cow` existant est
-monté en lecture seule à la place, avec un avis pendant le lancement de la
+l'assistant ne propose pas `cow` pour elle, et une pièce jointe `cow` existante est
+montée en lecture seule à la place, avec un avis pendant le lancement de la
 session. Apple container et Docker via un partage de fichiers de VM montent eux
-aussi les attachements `cow` en lecture seule, sur les hôtes locaux comme SSH.
-Les attachements `rw` explicites restent inscriptibles.
+aussi les pièces jointes `cow` en lecture seule, sur les hôtes locaux comme SSH.
+Les pièces jointes `rw` explicites restent inscriptibles.
 
-Les nouveaux conteneurs de session Podman rootless s'exécutent avec l'uid et le
+Les nouveaux conteneurs de session Podman sans root s'exécutent avec l'uid et le
 gid `0:0` dans l'espace de noms utilisateur par défaut de Podman. L'uid 0 du
 conteneur correspond au compte qui exécute Mjolnir, de sorte que les
-attachements en lecture-écriture, l'espace de travail et le cache mbx sont
+pièces jointes en lecture-écriture, l'espace de travail et le cache mbx sont
 inscriptibles et que les fichiers qui y sont créés vous appartiennent sur
 l'hôte. Mjolnir définit `HOME=/home/hel` lors de la création de ces conteneurs.
 Un shell de connexion root peut réinitialiser `HOME` à `/root`, le répertoire
@@ -444,10 +444,10 @@ conteneurs :
 | Activé | Activé lorsque l'hôte dispose d'un mbx compatible et que le système de fichiers du cache prend en charge les reflinks. |
 | Répertoire du cache | Le répertoire indiqué par la configuration mbx de l'hôte. Un mbx absent ou trop ancien n'obtient pas de cache de repli. |
 | Limite de taille du cache | La configuration mbx propre à l'hôte. Configurez les limites sur la machine avec mbx. |
-| Autorisations de compilation simultanées | Le paramètre d'ordonnanceur mbx de l'hôte, partagé par toutes les compilations de la machine. |
-| Budget mémoire d'admission des compilations | Le paramètre d'ordonnanceur mbx de l'hôte. Il pondère l'admission des compilations simultanées ; ce n'est pas un plafond de mémoire strict. |
+| Autorisations de compilation simultanées | Le paramètre de planificateur mbx de l'hôte, partagé par toutes les compilations de la machine. |
+| Budget mémoire d'admission des compilations | Le paramètre de planificateur mbx de l'hôte. Il pondère l'admission des compilations simultanées ; ce n'est pas un plafond de mémoire strict. |
 
-Les deux contrôles de l'ordonnanceur se trouvent sous
+Les deux contrôles du planificateur se trouvent sous
 `[machines.<id>.build_cache.scheduler]` dans `config.toml`. Laissez l'un ou
 l'autre vide pour utiliser la valeur par défaut de mbx. La référence de
 configuration documente les tailles de mémoire acceptées et l'option `none`.

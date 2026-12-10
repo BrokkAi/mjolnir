@@ -1286,7 +1286,7 @@ avec des sommes de contrôle SHA-256 épinglées. Mjolnir lance l'adaptateur `mu
 en vérifiant sa somme de contrôle SHA-256. Linux et macOS, en x86-64 et ARM64, sont
 pris en charge. Le binaire Muse natif reste soumis à ses propres conditions en amont.
 OpenCode télécharge depuis npm le paquet OpenCode 2 épinglé pour la plateforme
-(`@opencode/cli-<platform>`), le même paquet que récupère l'installateur propre à OpenCode,
+(`@opencode/cli-<platform>`), le même paquet que récupère le programme d'installation propre à OpenCode,
 et le vérifie dans le processus. Linux et macOS, en x86-64 et ARM64, sont pris en charge.
 L'installation épinglée désactive la mise à jour automatique d'OpenCode afin qu'une session en cours d'exécution
 ne remplace jamais son propre binaire.
@@ -1332,7 +1332,7 @@ lorsque le volet a le focus. **Actualiser** lance la même actualisation que
 Un profil Codex sur un fournisseur qui ne publie aucun point d'accès de quota, et un profil
 DSH, affichent `API` au lieu d'une fenêtre, car ils sont facturés à l'usage. Un
 relevé indisponible est affiché comme une erreur pour ce profil ; il ne fait pas
-disparaître le profil. Le quota est indicatif, et non un ordonnanceur de contrôle d'admission. La création des sessions reste votre décision.
+disparaître le profil. Le quota est indicatif, et non un planificateur de contrôle d'admission. La création des sessions reste votre décision.
 
 Mjolnir peut utiliser un profil autre que Claude actuellement disponible pour un travail utilitaire
 interne comme le compactage de transcription, lorsque c'est approprié. Il ne déplace pas silencieusement
