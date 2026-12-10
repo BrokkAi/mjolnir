@@ -12,6 +12,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1751,6 +1752,112 @@ case "$2" in liveness) echo dead ;; *) exit 1 ;; esac
 	}
 
 	if err := state.cancelAndJoinStartupPrompts(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAbandonedSeededRejectionObservesPromotedBrief(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	const childID = "abandoned-seeded-child"
+	parent := runtimeTestSession("abandoned-seeded-parent", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	child := runtimeTestSession(childID, core.DefaultWorkspaceID, core.SessionStateRunning)
+	relation := runtimeTestSubagent(childID, parent.ID)
+	group := relation.StartupGroupID()
+	model := "chosen-model"
+	entry := store.APIFollowupSteps(group, store.StartFollowup{Model: &model})[0]
+	encoded, err := core.SerdeJSON(entry.Step)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reason := "model refused"
+	row := store.StartupDelivery{SessionID: childID, CommandID: entry.CommandID, StepJSON: string(encoded), Phase: "rejecting", GroupID: &group, Error: &reason}
+	if err := store.RegisterSubagentWithStartup(&child, &relation, []store.StartupDelivery{row}, nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	brief := store.StartupStepID(group, "prompt")
+	body := `{"command_id":"` + brief + `","accepted_ordinal":1,"completed_ordinal":2}`
+	if _, err := db.Exec(`INSERT INTO session_turn_usage VALUES (?1,?2,?3,?4,?5)`, childID, brief, 2, nil, body); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE startup_steps SET phase='rejecting', error=? WHERE command_id=?`, reason, entry.CommandID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	channels, err := sessionruntime.SpawnSessionManager(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(channels.Shutdown.Close)
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovery := channels.Control.SessionGate
+	upgrades := WorkerUpgradeCoordinatorSpawn(channels.Control, recovery)
+	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+	state.abandonStartupStep(t.Context(), t.Context(), childID)
+	got, err := store.LoadStartupDelivery(entry.CommandID)
+	if err != nil || got == nil || got.Phase != "delivering" {
+		t.Fatalf("startup step = %#v, %v; want receipt observation", got, err)
+	}
+	record, err := store.LoadSessionRecord(childID)
+	if err != nil || record == nil || record.State != core.SessionStateRunning {
+		t.Fatalf("child = %#v, %v; want running", record, err)
+	}
+	finished, err := store.PendingSubagentFinishedChildren(parent.ID)
+	if err != nil || len(finished) != 0 {
+		t.Fatalf("finished reports = %v, %v", finished, err)
+	}
+	for _, notice := range noticeTexts(state) {
+		if strings.Contains(notice, "Session startup failed:") {
+			t.Fatalf("false startup failure: %s", notice)
+		}
+	}
+	// Exhaustion alone is not a refusal: an undecided legacy worker must
+	// not be stopped just because its receipt could not be read.
+	generation, err := store.ReadProjectionGeneration(childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordOperatorAwayWorkerProtocol(childID, generation, 87); err != nil {
+		t.Fatal(err)
+	}
+	db, err = sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("DELETE FROM session_turn_usage WHERE session_id=?", childID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	wait, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := state.settleSeededStartup(t.Context(), wait, childID, group, "retry exhausted", false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("undecided legacy worker: expected cancellation while observing, got %v", err)
+	}
+	state.abandonStartupStep(t.Context(), wait, childID)
+	got, err = store.LoadStartupDelivery(entry.CommandID)
+	if err != nil || got == nil || got.Phase != "delivering" {
+		t.Fatalf("undecided startup step = %#v, %v", got, err)
+	}
+	record, err = store.LoadSessionRecord(childID)
+	if err != nil || record == nil || record.State != core.SessionStateRunning {
+		t.Fatalf("undecided child = %#v, %v", record, err)
+	}
+	if err := channels.Shutdown.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -350,7 +350,7 @@ func seededStartupFacts(ctx context.Context, sessionID string, groupID string) (
 // It reports true once the group is settled, and false when the worker
 // accepted the brief, so the caller observes the brief instead. Waits end
 // with wait; database work runs under ctx.
-func (r *RuntimeState) settleSeededStartup(ctx context.Context, wait context.Context, sessionID string, groupID string, reason string) (bool, error) {
+func (r *RuntimeState) settleSeededStartup(ctx context.Context, wait context.Context, sessionID string, groupID string, reason string, refusalKnown bool) (bool, error) {
 	r.waitForRunningCreate(ctx, sessionID)
 	backoff := 100 * time.Millisecond
 	for {
@@ -366,7 +366,10 @@ func (r *RuntimeState) settleSeededStartup(ctx context.Context, wait context.Con
 			if err != nil {
 				return false, err
 			}
-			if !exits {
+			// Exhausted retries do not themselves prove a refusal. An
+			// undecided legacy worker keeps running until its records decide.
+			if !exits && (refusalKnown || facts.input.RequiredSettingRefused ||
+				(facts.input.Record != nil && *facts.input.Record == core.SessionStateError)) {
 				// Do not publish an Error until the legacy worker has stopped.
 				outcome = core.SeededStartupPending
 				// The stop reserves the worker and checks its protocol and

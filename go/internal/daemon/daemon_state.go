@@ -1186,7 +1186,7 @@ func (r *RuntimeState) startPersistedStartupDelivery(delivery store.StartupDeliv
 			// The queue is still registered because this round failed.
 			failedRounds++
 			if failedRounds >= startupStepAttempts {
-				r.abandonStartupStep(work, sessionID)
+				r.abandonStartupStep(work, cancelCtx, sessionID)
 				failedRounds = 0
 				backoff = time.Second
 			}
@@ -1672,17 +1672,13 @@ func (r *RuntimeState) isSeededStartupGroup(sessionID string, groupID string) bo
 // up: an API group fails so its client's wait answers, a user's prompt
 // goes back to the draft, and anything else is marked failed. The drain
 // then continues with the next step.
-func (r *RuntimeState) abandonStartupStep(ctx context.Context, sessionID string) {
+func (r *RuntimeState) abandonStartupStep(ctx context.Context, wait context.Context, sessionID string) {
 	step, err := blocking(ctx, func() (*store.StartupDelivery, error) { return store.NextStartupDelivery(sessionID) })
 	if err != nil {
 		slog.Error("could not read the startup step to abandon", "session_id", sessionID, "error", err)
 		return
 	}
 	if step == nil {
-		return
-	}
-	// A retry budget cannot establish the outcome of worker-owned input.
-	if r.isSeededChildStartup(sessionID, step) {
 		return
 	}
 	lastError := "delivery kept failing"
@@ -1692,6 +1688,31 @@ func (r *RuntimeState) abandonStartupStep(ctx context.Context, sessionID string)
 	}
 	r.startupPrompts.Unlock()
 	reason := fmt.Sprintf("startup delivery gave up after %d attempts: %s", startupStepAttempts, lastError)
+	// The retry budget cannot decide worker-owned startup. Use the same
+	// settlement as the drain, and leave uncertain input for the next round.
+	if r.isSeededChildStartup(sessionID, step) {
+		delivers := step.Phase != "accepted" && step.Phase != "cancelling" && step.Phase != "rejecting"
+		if step.Phase == "rejecting" || delivers {
+			if step.Error != nil {
+				reason = *step.Error
+			}
+			settled, err := r.settleSeededStartup(ctx, wait, sessionID, *step.GroupID, reason, step.Phase == "rejecting")
+			if err != nil {
+				if wait.Err() == nil {
+					slog.Warn("could not settle abandoned seeded startup; keeping it for retry", "session_id", sessionID, "error", err)
+				}
+				return
+			}
+			if !settled && step.Phase == "rejecting" {
+				if _, err := blocking(ctx, func() (struct{}, error) {
+					return struct{}{}, store.ResumeRejectedStartupStep(step.CommandID)
+				}); err != nil {
+					slog.Warn("could not resume seeded startup receipt observation", "session_id", sessionID, "error", err)
+				}
+			}
+		}
+		return
+	}
 	decoded, decodeErr := store.UnmarshalStartupStep([]byte(step.StepJSON))
 	if decodeErr != nil {
 		decoded = nil
@@ -2105,7 +2126,7 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 				var settled bool
 				var err error
 				if workerInitial {
-					settled, err = r.settleSeededStartup(ctx, cancel, sessionID, *step.GroupID, errorChainText(outcomeErr))
+					settled, err = r.settleSeededStartup(ctx, cancel, sessionID, *step.GroupID, errorChainText(outcomeErr), true)
 				} else {
 					settled, err = r.rejectStartup(ctx, sessionID, *step.GroupID, errorChainText(outcomeErr))
 				}
@@ -2167,7 +2188,7 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 		var settled bool
 		var err error
 		if seeded {
-			settled, err = r.settleSeededStartup(ctx, cancel, sessionID, *step.GroupID, reason)
+			settled, err = r.settleSeededStartup(ctx, cancel, sessionID, *step.GroupID, reason, true)
 		} else {
 			settled, err = r.rejectStartup(ctx, sessionID, *step.GroupID, reason)
 		}
