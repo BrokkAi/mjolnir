@@ -145,6 +145,15 @@ func skipUnlessLinux(t *testing.T) {
 	}
 }
 
+// skipLocalBareOnWindows skips a test whose subject is a local bare
+// session's worker root, which a Windows controller does not have.
+func skipLocalBareOnWindows(t *testing.T) {
+	t.Helper()
+	if !core.HostRunsWorkers {
+		t.Skip("#1291: records a local bare session, which a Windows controller does not run; needs the stand-in container placement")
+	}
+}
+
 // skipUnlessIgnoredTestsRequested is Rust's #[ignore]: the test runs only
 // when MJ_RUN_IGNORED_TESTS=1 asks for it, as `cargo test -- --ignored` does.
 func skipUnlessIgnoredTestsRequested(t *testing.T, reason string) {
