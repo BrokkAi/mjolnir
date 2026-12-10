@@ -50,6 +50,111 @@ func verdictsChildren(runtimeArg *wiretypes.RuntimeProjection) children {
 	return result
 }
 
+// activeChildrenIndex keeps ordered child lists without scanning unrelated families.
+type activeChildrenIndex struct {
+	previous wiretypes.RuntimeProjection
+	managed  map[string]map[string]core.SubagentKind
+	native   map[string]map[string]struct{}
+	lists    children
+}
+
+func (idx *activeChildrenIndex) update(next *wiretypes.RuntimeProjection) children {
+	if idx.lists == nil {
+		idx.managed = map[string]map[string]core.SubagentKind{}
+		idx.native = map[string]map[string]struct{}{}
+		idx.lists = children{}
+	}
+	dirty := map[string]struct{}{}
+	ids := map[string]struct{}{}
+	for id := range idx.previous.Records.Changes(next.Records, deepEqualValues[core.SessionRecord]) {
+		ids[id] = struct{}{}
+	}
+	for id := range idx.previous.Subagents.Changes(next.Subagents, deepEqualValues[core.SubagentMetadata]) {
+		ids[id] = struct{}{}
+	}
+	for id := range ids {
+		var oldParent, newParent string
+		var oldKind, newKind core.SubagentKind
+		var oldActive, newActive bool
+		if old := idx.previous.Subagents.GetShared(id); old != nil {
+			if prevRecord := idx.previous.Records.GetShared(id); prevRecord != nil && isActiveMember(prevRecord) {
+				oldActive, oldParent, oldKind = true, old.ParentSessionID, old.Kind
+			}
+		}
+		if child := next.Subagents.GetShared(id); child != nil {
+			if record := next.Records.GetShared(id); record != nil && isActiveMember(record) {
+				newActive, newParent, newKind = true, child.ParentSessionID, child.Kind
+			}
+		}
+		if oldActive == newActive && (!oldActive || (oldParent == newParent && oldKind == newKind)) {
+			continue
+		}
+		if oldActive {
+			delete(idx.managed[oldParent], id)
+			dirty[oldParent] = struct{}{}
+		}
+		if newActive {
+			if idx.managed[newParent] == nil {
+				idx.managed[newParent] = map[string]core.SubagentKind{}
+			}
+			idx.managed[newParent][id] = newKind
+			dirty[newParent] = struct{}{}
+		}
+	}
+	for id, child := range idx.previous.NativeAgents.Changes(next.NativeAgents, deepEqualValues[core.NativeAgentSummary]) {
+		old := idx.previous.NativeAgents.GetShared(id)
+		var oldParent, newParent string
+		if old != nil {
+			oldParent = old.Agent.ParentViewID()
+		}
+		if child != nil {
+			newParent = child.Agent.ParentViewID()
+		}
+		if (old != nil) == (child != nil) && oldParent == newParent {
+			continue
+		}
+		if old != nil {
+			delete(idx.native[oldParent], id)
+			dirty[oldParent] = struct{}{}
+		}
+		if child != nil {
+			if idx.native[newParent] == nil {
+				idx.native[newParent] = map[string]struct{}{}
+			}
+			idx.native[newParent][id] = struct{}{}
+			dirty[newParent] = struct{}{}
+		}
+	}
+	for parent := range dirty {
+		var list []struct {
+			V0 string
+			V1 *core.SubagentKind
+		}
+		for _, id := range slices.Sorted(maps.Keys(idx.managed[parent])) {
+			kind := idx.managed[parent][id]
+			list = append(list, struct {
+				V0 string
+				V1 *core.SubagentKind
+			}{id, &kind})
+		}
+		for _, id := range slices.Sorted(maps.Keys(idx.native[parent])) {
+			list = append(list, struct {
+				V0 string
+				V1 *core.SubagentKind
+			}{V0: id})
+		}
+		if len(list) == 0 {
+			delete(idx.lists, parent)
+			delete(idx.managed, parent)
+			delete(idx.native, parent)
+		} else {
+			idx.lists[parent] = list
+		}
+	}
+	idx.previous = wiretypes.RuntimeProjection{Records: next.Records, Subagents: next.Subagents, NativeAgents: next.NativeAgents}
+	return idx.lists
+}
+
 // The sub-agents a suspend would stop before they hand back: the unfinished
 // members of each branch under `parent`, not the branch roots that hold them.
 // A branch root that has handed back is not named for its busy descendants.
@@ -483,6 +588,10 @@ func sessionVerdictsEqual(a, b *wiretypes.SessionVerdict) bool { return a.Equal(
 
 // Revisit only changed inputs and their ancestors in both snapshots.
 func projectActivity(runtimeArg *wiretypes.RuntimeProjection, previous *wiretypes.RuntimeProjection, committed *store.CommittedState, previousCommitted *store.CommittedState) {
+	projectActivityWithChildren(runtimeArg, previous, committed, previousCommitted, nil)
+}
+
+func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previous *wiretypes.RuntimeProjection, committed *store.CommittedState, previousCommitted *store.CommittedState, kids children) {
 	lifecycles := map[string]wiretypes.RuntimeLifecycleKind{}
 	for i := range runtimeArg.Metadata.Lifecycles {
 		view := &runtimeArg.Metadata.Lifecycles[i]
@@ -610,7 +719,9 @@ func projectActivity(runtimeArg *wiretypes.RuntimeProjection, previous *wiretype
 		}
 	}
 
-	kids := verdictsChildren(runtimeArg)
+	if kids == nil {
+		kids = verdictsChildren(runtimeArg)
+	}
 	for _, id := range slices.Sorted(maps.Keys(families)) {
 		verdict, present := ownOf(id)
 		if !present {
