@@ -2,8 +2,8 @@
 // watchdog, the OpenCode tool-registry hold, steering, and cancellation with
 // the bridge restart it can cause.
 //
-// The in-memory cancellation and steering tests run in parallel; tests of
-// timeout expiry use per-instance bounds.
+// The in-memory cancellation and steering timeout tests use testing/synctest
+// to exercise the production deadlines.
 
 package worker
 
@@ -272,7 +272,9 @@ func TestTenLargePhotosReachAcpForBothPromptAndSteering(t *testing.T) {
 
 func TestSteeringTimeoutKeepsObservingAndRepeatedEscapeNeverCancels(t *testing.T) {
 	t.Parallel()
-	exerciseImageSteering(t, false, "hold")
+	synctest.Test(t, func(t *testing.T) {
+		exerciseImageSteering(t, false, "hold")
+	})
 }
 
 func TestFailedSteeringDoesNotFallBackToCancellation(t *testing.T) {
@@ -390,127 +392,129 @@ func TestCancelNotificationOutcomesPreserveEventsAndError(t *testing.T) {
 
 func TestUnackedCancelRestartsTheHarnessAfterSixtySeconds(t *testing.T) {
 	t.Parallel()
-	client, bridgeStream := acpTestsDuplex(64 * 1024)
-	observed := make(chan string, 256)
-	// Held, never sent and never closed: the prompt is never settled.
-	complete := make(chan struct{}, 1)
-	go stalledPromptBridge(t, bridgeStream, observed, complete)
-	defer bridgeStream.Close()
-	requests := newCommandChannel(4)
-	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.rx
-	spec := acpTestsSpec(core.HarnessKindKimi, "scripted", acpTestsCurrentDir(t))
-	spec.cancelAckTimeout = 200 * time.Millisecond
-	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
-	defer driver.abort()
-	sendTestCommand(requests, acpTestsPromptRequest("prompt-1", "go"))
-	for acpTestsReceive(t, observed, 5*time.Second, "the prompt must reach the bridge") != "session/prompt" {
-	}
-	sendTestCommand(requests, CommandRequestCancel{RequestID: "cancel-1"})
-	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
-		applied, ok := event.(core.RuntimeEventCancelApplied)
-		return ok && applied.RequestID == "cancel-1"
+	synctest.Test(t, func(t *testing.T) {
+		client, bridgeStream := acpTestsDuplex(64 * 1024)
+		observed := make(chan string, 256)
+		// Held, never sent and never closed: the prompt is never settled.
+		complete := make(chan struct{}, 1)
+		go stalledPromptBridge(t, bridgeStream, observed, complete)
+		defer bridgeStream.Close()
+		requests := newCommandChannel(4)
+		eventsQueue := newRuntimeEventQueue(64)
+		events := eventsQueue.rx
+		spec := acpTestsSpec(core.HarnessKindKimi, "scripted", acpTestsCurrentDir(t))
+		driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
+		defer driver.abort()
+		sendTestCommand(requests, acpTestsPromptRequest("prompt-1", "go"))
+		for acpTestsReceive(t, observed, 5*time.Second, "the prompt must reach the bridge") != "session/prompt" {
+		}
+		sendTestCommand(requests, CommandRequestCancel{RequestID: "cancel-1"})
+		waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
+			applied, ok := event.(core.RuntimeEventCancelApplied)
+			return ok && applied.RequestID == "cancel-1"
+		})
+		interrupted := acpTestsWaitForEventWithin(t, events, cancelAckTimeout+ioTimeout, func(event core.RuntimeEvent) bool {
+			interrupted, ok := event.(core.RuntimeEventCommandInterrupted)
+			return ok && interrupted.RequestID == "prompt-1"
+		}).(core.RuntimeEventCommandInterrupted)
+		if !strings.Contains(interrupted.Message, "60s") {
+			t.Fatal(interrupted.Message)
+		}
+		requests.rx.Close()
+		restart, err := driver.wait(t, 5*time.Second, "runtime exits after an unacked cancel")
+		if err != nil {
+			t.Fatalf("an unacked cancel restarts instead of failing the runtime: %v", err)
+		}
+		if resume, ok := restart.(SessionRestartResume); !ok || resume.Value != "scripted" {
+			t.Fatalf("restart %#v, want a resume of scripted", restart)
+		}
 	})
-	interrupted := acpTestsWaitForEventWithin(t, events, cancelAckTimeout+ioTimeout, func(event core.RuntimeEvent) bool {
-		interrupted, ok := event.(core.RuntimeEventCommandInterrupted)
-		return ok && interrupted.RequestID == "prompt-1"
-	}).(core.RuntimeEventCommandInterrupted)
-	if !strings.Contains(interrupted.Message, "60s") {
-		t.Fatal(interrupted.Message)
-	}
-	requests.rx.Close()
-	restart, err := driver.wait(t, 5*time.Second, "runtime exits after an unacked cancel")
-	if err != nil {
-		t.Fatalf("an unacked cancel restarts instead of failing the runtime: %v", err)
-	}
-	if resume, ok := restart.(SessionRestartResume); !ok || resume.Value != "scripted" {
-		t.Fatalf("restart %#v, want a resume of scripted", restart)
-	}
 }
 
 // Hard-won: 410851f: A queued Kimi prompt reached a replacement bridge untracked and desynchronized the relay.
 func TestARequestQueuedAcrossARestartNeverReachesTheFreshBridge(t *testing.T) {
 	t.Parallel()
-	scriptedSpec := func(resumeSession *string) LaunchSpec {
-		spec := acpTestsSpec(core.HarnessKindKimi, "scripted", acpTestsCurrentDir(t))
-		spec.cancelAckTimeout = 200 * time.Millisecond
-		spec.ResumeSession = resumeSession
-		return spec
-	}
-
-	// The first bridge stalls its prompt, so an unacknowledged cancel restarts
-	// the harness the way `runInner` would.
-	firstClient, firstBridge := acpTestsDuplex(64 * 1024)
-	firstObserved := make(chan string, 256)
-	complete := make(chan struct{}, 1)
-	go stalledPromptBridge(t, firstBridge, firstObserved, complete)
-	requests := newCommandChannel(4)
-	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.rx
-	firstDriver := acpTestsStartDrive(acpTestsTransport(firstClient), scriptedSpec(nil), requests, eventsQueue, NewShared[*OpenedSession](nil), false)
-	defer firstDriver.abort()
-	sendTestCommand(requests, acpTestsPromptRequest("prompt-1", "go"))
-	var firstMethods []string
-	waitForBridgePrompt(t, firstObserved, &firstMethods)
-	sendTestCommand(requests, CommandRequestCancel{RequestID: "cancel-1"})
-	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
-		applied, ok := event.(core.RuntimeEventCancelApplied)
-		return ok && applied.RequestID == "cancel-1"
-	})
-	acpTestsWaitForEventWithin(t, events, cancelAckTimeout+ioTimeout, func(event core.RuntimeEvent) bool {
-		interrupted, ok := event.(core.RuntimeEventCommandInterrupted)
-		return ok && interrupted.RequestID == "prompt-1"
-	})
-	restart, err := firstDriver.wait(t, 5*time.Second, "runtime exits after an unacked cancel")
-	if err != nil {
-		t.Fatalf("an unacked cancel restarts instead of failing the runtime: %v", err)
-	}
-	if resume, ok := restart.(SessionRestartResume); !ok || resume.Value != "scripted" {
-		t.Fatalf("restart %#v, want a resume of scripted", restart)
-	}
-	firstBridge.Close()
-
-	// The worker queued this before it saw `HarnessRestarting`, so it is
-	// already in the set the worker interrupted. The fresh bridge must drop it
-	// instead of running it untracked on the reloaded session.
-	sendTestCommand(requests, acpTestsPromptRequest("late-prompt", "stale"))
-
-	secondClient, secondBridge := acpTestsDuplex(64 * 1024)
-	secondObserved := make(chan string, 256)
-	go promptEchoingBridge(t, secondBridge, secondObserved)
-	defer secondBridge.Close()
-	secondDriver := acpTestsStartDrive(acpTestsTransport(secondClient), scriptedSpec(acpTestsStringPointer("scripted")), requests, eventsQueue, NewShared[*OpenedSession](nil), true)
-	defer secondDriver.abort()
-	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
-		_, ok := event.(core.RuntimeEventSessionConfigured)
-		return ok
-	})
-
-	// A command dispatched after the worker sees the fresh session does run.
-	sendTestCommand(requests, acpTestsPromptRequest("after-restart", "fresh"))
-	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
-		finished, ok := event.(core.RuntimeEventPromptFinished)
-		return ok && finished.RequestID == "after-restart"
-	})
-	requests.rx.Close()
-	restart, err = secondDriver.wait(t, 5*time.Second, "the second bridge exits when its requests end")
-	if err != nil {
-		t.Fatalf("the second bridge must not fail the runtime: %v", err)
-	}
-	if restart != nil {
-		t.Fatalf("restart %#v", restart)
-	}
-	var secondMethods []string
-	for {
-		method, ok := acpTestsTryRecv(secondObserved)
-		if !ok {
-			break
+	synctest.Test(t, func(t *testing.T) {
+		scriptedSpec := func(resumeSession *string) LaunchSpec {
+			spec := acpTestsSpec(core.HarnessKindKimi, "scripted", acpTestsCurrentDir(t))
+			spec.ResumeSession = resumeSession
+			return spec
 		}
-		secondMethods = append(secondMethods, method)
-	}
-	if want := []string{"initialize", "session/load", "session/prompt:fresh"}; !slices.Equal(secondMethods, want) {
-		t.Fatalf("the queued prompt must never reach the fresh bridge: %q", secondMethods)
-	}
+
+		// The first bridge stalls its prompt, so an unacknowledged cancel restarts
+		// the harness the way `runInner` would.
+		firstClient, firstBridge := acpTestsDuplex(64 * 1024)
+		firstObserved := make(chan string, 256)
+		complete := make(chan struct{}, 1)
+		go stalledPromptBridge(t, firstBridge, firstObserved, complete)
+		requests := newCommandChannel(4)
+		eventsQueue := newRuntimeEventQueue(64)
+		events := eventsQueue.rx
+		firstDriver := acpTestsStartDrive(acpTestsTransport(firstClient), scriptedSpec(nil), requests, eventsQueue, NewShared[*OpenedSession](nil), false)
+		defer firstDriver.abort()
+		sendTestCommand(requests, acpTestsPromptRequest("prompt-1", "go"))
+		var firstMethods []string
+		waitForBridgePrompt(t, firstObserved, &firstMethods)
+		sendTestCommand(requests, CommandRequestCancel{RequestID: "cancel-1"})
+		waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
+			applied, ok := event.(core.RuntimeEventCancelApplied)
+			return ok && applied.RequestID == "cancel-1"
+		})
+		acpTestsWaitForEventWithin(t, events, cancelAckTimeout+ioTimeout, func(event core.RuntimeEvent) bool {
+			interrupted, ok := event.(core.RuntimeEventCommandInterrupted)
+			return ok && interrupted.RequestID == "prompt-1"
+		})
+		restart, err := firstDriver.wait(t, 5*time.Second, "runtime exits after an unacked cancel")
+		if err != nil {
+			t.Fatalf("an unacked cancel restarts instead of failing the runtime: %v", err)
+		}
+		if resume, ok := restart.(SessionRestartResume); !ok || resume.Value != "scripted" {
+			t.Fatalf("restart %#v, want a resume of scripted", restart)
+		}
+		firstBridge.Close()
+
+		// The worker queued this before it saw `HarnessRestarting`, so it is
+		// already in the set the worker interrupted. The fresh bridge must drop it
+		// instead of running it untracked on the reloaded session.
+		sendTestCommand(requests, acpTestsPromptRequest("late-prompt", "stale"))
+
+		secondClient, secondBridge := acpTestsDuplex(64 * 1024)
+		secondObserved := make(chan string, 256)
+		go promptEchoingBridge(t, secondBridge, secondObserved)
+		defer secondBridge.Close()
+		secondDriver := acpTestsStartDrive(acpTestsTransport(secondClient), scriptedSpec(acpTestsStringPointer("scripted")), requests, eventsQueue, NewShared[*OpenedSession](nil), true)
+		defer secondDriver.abort()
+		waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
+			_, ok := event.(core.RuntimeEventSessionConfigured)
+			return ok
+		})
+
+		// A command dispatched after the worker sees the fresh session does run.
+		sendTestCommand(requests, acpTestsPromptRequest("after-restart", "fresh"))
+		waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
+			finished, ok := event.(core.RuntimeEventPromptFinished)
+			return ok && finished.RequestID == "after-restart"
+		})
+		requests.rx.Close()
+		restart, err = secondDriver.wait(t, 5*time.Second, "the second bridge exits when its requests end")
+		if err != nil {
+			t.Fatalf("the second bridge must not fail the runtime: %v", err)
+		}
+		if restart != nil {
+			t.Fatalf("restart %#v", restart)
+		}
+		var secondMethods []string
+		for {
+			method, ok := acpTestsTryRecv(secondObserved)
+			if !ok {
+				break
+			}
+			secondMethods = append(secondMethods, method)
+		}
+		if want := []string{"initialize", "session/load", "session/prompt:fresh"}; !slices.Equal(secondMethods, want) {
+			t.Fatalf("the queued prompt must never reach the fresh bridge: %q", secondMethods)
+		}
+	})
 }
 
 // Hard-won: #1705: a mailbox wake ended empty after a child had produced output.

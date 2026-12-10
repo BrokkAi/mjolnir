@@ -233,8 +233,6 @@ func NewReviewerMcpServer(server core.ReviewMcpServer) ReviewerMcpServer {
 // LaunchSpec is everything one ACP runtime needs to start and restart its
 // bridge.
 type LaunchSpec struct {
-	cancelAckTimeout      time.Duration
-	steeringTimeout       time.Duration
 	guardianReviewTimeout time.Duration
 	LoginIdentity         *ClaudeLoginIdentity
 	// OperatorAway is live availability shared with the worker control

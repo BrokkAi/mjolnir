@@ -2041,9 +2041,6 @@ func exerciseImageSteering(t *testing.T, withImages bool, steeringOutcome string
 	eventsQueue := newRuntimeEventQueue(64)
 	events := eventsQueue.rx
 	spec := acpTestsSpec(core.HarnessKindCodex, "scripted", acpTestsCurrentDir(t))
-	if steeringOutcome == "hold" {
-		spec.steeringTimeout = 200 * time.Millisecond
-	}
 	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
 	defer func() {
 		bridgeStream.Close()
@@ -2104,7 +2101,7 @@ func exerciseImageSteering(t *testing.T, withImages bool, steeringOutcome string
 	}
 	if steeringOutcome == "hold" {
 		// Wait until the acknowledgement deadline has elapsed.
-		acpTestsWaitForEventWithin(t, events, durationOr(spec.steeringTimeout, 30*time.Second)+ioTimeout, func(event core.RuntimeEvent) bool {
+		acpTestsWaitForEventWithin(t, events, 30*time.Second+ioTimeout, func(event core.RuntimeEvent) bool {
 			_, ok := event.(core.RuntimeEventSteeringUnconfirmed)
 			return ok
 		})

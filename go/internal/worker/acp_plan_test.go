@@ -150,12 +150,9 @@ func planProbeRefusingPolicyMode(t *testing.T, policy core.ExecutionPolicy, conf
 	return openPlanProbe(t, policy, config, harness, false, true, true)
 }
 
-func openPlanProbe(t *testing.T, policy core.ExecutionPolicy, config bool, harness core.HarnessKind, managedSubagent, refuseMode, legacyModes bool, timeout ...time.Duration) *planProbe {
+func openPlanProbe(t *testing.T, policy core.ExecutionPolicy, config bool, harness core.HarnessKind, managedSubagent, refuseMode, legacyModes bool) *planProbe {
 	t.Helper()
 	spec := acpDriveSpec("plan-probe", harness, policy, "/workspace")
-	if len(timeout) > 0 {
-		spec.cancelAckTimeout = timeout[0]
-	}
 	// These probes exercise the person's permission form.
 	spec.ApprovalChoices = core.DefaultApprovalChoices()
 	spec.ApprovalChoices.MjolnirGuardian = false
@@ -1020,7 +1017,7 @@ func TestCancellingWhileWaitingForThePlanningTurnPreventsModeRestoration(t *test
 func TestPlanTransitionTimeoutRequestsARestartWithoutReplayingImplementation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for _, awaitingMode := range []bool{false, true} {
-			probe := openPlanProbe(t, core.ExecutionPolicyUnconstrained, false, core.HarnessKindClaude, false, false, true, 300*time.Millisecond)
+			probe := newPlanProbe(t, core.ExecutionPolicyUnconstrained)
 			prompt, _, _ := probe.approve("Plan", []string{"exit-plan-auto", "reject"})
 			if awaitingMode {
 				probe.result(prompt, map[string]any{"stopReason": "end_turn"})
@@ -1033,9 +1030,20 @@ func TestPlanTransitionTimeoutRequestsARestartWithoutReplayingImplementation(t *
 					break
 				}
 			}
+			timeoutEvent := func() core.RuntimeEvent {
+				t.Helper()
+				select {
+				case <-probe.events.Ready():
+					event, _, _ := probe.events.TryRecv()
+					return event
+				case <-time.After(65 * time.Second):
+					t.Fatal("runtime event timed out")
+					return nil
+				}
+			}
 			warned := false
 			for done := false; !done; {
-				switch event := probe.event().(type) {
+				switch event := timeoutEvent().(type) {
 				case core.RuntimeEventWarning:
 					if strings.Contains(event.Message, "Plan implementation timed out") {
 						warned = true

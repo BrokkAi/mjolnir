@@ -57,7 +57,7 @@ func takeTerminalSpawnTestGate() *terminalSpawnTestGate {
 // session. A cooperative cancel can flush thinking; this bound is for the
 // case that never acks. A variable only so a test can stand in for Rust's
 // paused clock.
-const cancelAckTimeout = 60 * time.Second
+var cancelAckTimeout = 60 * time.Second
 
 const cancelUnackedWarning = "cancel was not acknowledged within 60s; restarting the harness"
 
