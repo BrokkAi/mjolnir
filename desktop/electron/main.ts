@@ -242,7 +242,11 @@ function createWindow(): void {
     backgroundColor: '#0b0d12',
     title: 'Mjolnir',
     // On macOS the app draws its own title bar under the window buttons.
-    ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const } : { autoHideMenuBar: true }),
+    // macOS takes the icon from the app bundle. Elsewhere the window carries it,
+    // which is what a taskbar shows for an AppImage nobody installed.
+    ...(process.platform === 'darwin'
+      ? { titleBarStyle: 'hiddenInset' as const }
+      : { autoHideMenuBar: true, icon: join(__dirname, '..', 'build', 'icon.png') }),
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'),
       contextIsolation: true,

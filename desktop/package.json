@@ -59,6 +59,7 @@
     "files": [
       "dist/**",
       "dist-electron/**",
+      "build/icon.png",
       "package.json"
     ],
     "asar": true,
@@ -79,6 +80,7 @@
     ],
     "artifactName": "Mjolnir-Desktop-${version}-${os}-${arch}.${ext}",
     "mac": {
+      "icon": "build/icon.icns",
       "category": "public.app-category.developer-tools",
       "target": [
         "dmg",
@@ -88,6 +90,7 @@
       "gatekeeperAssess": false
     },
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         "nsis"
       ]
@@ -98,6 +101,7 @@
       "allowToChangeInstallationDirectory": true
     },
     "linux": {
+      "icon": "build/icons",
       "category": "Development",
       "target": [
         "AppImage",
