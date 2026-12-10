@@ -1142,7 +1142,7 @@ func ChatStateFromMaterialized(session *core.MaterializedSession, configOptions 
 // spliceTranscriptPrefix, so opening a long conversation costs the tail
 // rather than the history.
 func ChatStateFromMaterializedTail(session *core.MaterializedSession, configOptions []schema.SessionConfigOption, availableCommands []schema.AvailableCommand) *ChatState {
-	prefix := max(len(client.VisibleTranscriptItems(session.Transcript))-client.TailSeedItems, 0)
+	prefix := max(len(session.Transcript)-client.TailSeedItems, 0)
 	return chatStateFromMaterializedWithPrefix(session, configOptions, availableCommands, prefix)
 }
 
@@ -1214,8 +1214,8 @@ func (s *ChatState) applyMaterializedWithGoal(session *core.MaterializedSession,
 		// reseat it on the current tail rather than rebuilding the whole
 		// history here. The pending prefix then fails its alignment check
 		// and is rebuilt off the loop.
-		if s.unconvertedPrefix > len(client.VisibleTranscriptItems(session.Transcript)) {
-			s.unconvertedPrefix = max(len(client.VisibleTranscriptItems(session.Transcript))-client.TailSeedItems, 0)
+		if s.unconvertedPrefix > len(session.Transcript) {
+			s.unconvertedPrefix = max(len(session.Transcript)-client.TailSeedItems, 0)
 			s.entries = nil
 			s.invalidateRenderCache()
 		}

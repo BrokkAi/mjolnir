@@ -1114,6 +1114,7 @@ func TestASteeredPromptFinishesWithTheTurnItJoined(t *testing.T) {
 func TestAPostToolBatchSteerHasTheSameTurnProjectionAsACPSteering(t *testing.T) {
 	session := core.MaterializedSessionEmpty("session")
 	projectionStartPromptAndQueueASteer(t, &session)
+	projectionApplyObservation(t, &session, projectionUntaggedAgentChunk("Working on "))
 	hookEvent, leaseID := "PostToolBatch", "hook-lease"
 	delivery := projectionEvent(t, &session, core.RelayObservationMailboxEventsDelivered{
 		EventKeys: []string{"parent-key"},
@@ -1181,6 +1182,21 @@ func TestAPostToolBatchSteerHasTheSameTurnProjectionAsACPSteering(t *testing.T) 
 	}
 	if !found {
 		t.Fatalf("the steered prompt has no user row: %#v", session.Transcript)
+	}
+	// A steer delivered mid-stream does not split the agent's message: the
+	// rest of it joins the same row, which stays before the steered prompt.
+	projectionApplyObservation(t, &session, projectionUntaggedAgentChunk("it."))
+	var agentRows []string
+	for _, item := range session.Transcript {
+		if _, ok := item.Body.(core.TranscriptBodyAgent); ok {
+			agentRows = append(agentRows, item.StableID)
+		}
+		if item.StableID == "user:prompt-2" && len(agentRows) == 0 {
+			t.Fatal("the steered prompt sorts before the streaming message")
+		}
+	}
+	if len(agentRows) != 1 {
+		t.Fatalf("the steer split the streaming message into %v", agentRows)
 	}
 }
 
@@ -1883,23 +1899,15 @@ func TestThoughtChunkWhileIdleIsRecordedClosed(t *testing.T) {
 func TestIdleUntaggedAgentChunksCoalesceIntoOneClosedItem(t *testing.T) {
 	session := core.MaterializedSessionEmpty("session-1")
 	session.Execution = core.MaterializedExecutionStateIdle{}
-	projectionApplyObservation(t, &session, projectionUntaggedAgentChunk("Grok "))
-	mail := projectionMailboxEvent("idle-mail", "parent", false, 100, core.MailboxEventBodyParentMessage{Text: "A delivery."})
-	delivery := projectionHookDelivery([]core.MailboxEvent{mail}, "PostToolUse", "idle-lease")
-	projectionApplyObservation(t, &session, delivery)
-	projectionApplyObservation(t, &session, delivery)
-	for _, word := range []string{"streams ", "one ", "word ", "at ", "a ", "time"} {
+	for _, word := range []string{"Grok ", "streams ", "one ", "word ", "at ", "a ", "time"} {
 		projectionApplyObservation(t, &session, projectionUntaggedAgentChunk(word))
 	}
-	if len(session.Transcript) != 2 {
+	if len(session.Transcript) != 1 {
 		t.Fatalf("transcript = %#v", session.Transcript)
 	}
 	body, ok := session.Transcript[0].Body.(core.TranscriptBodyAgent)
 	if !ok || body.Streaming || core.MaterializedChunksText(body.Chunks) != "Grok streams one word at a time" {
 		t.Fatalf("body = %#v", session.Transcript[0].Body)
-	}
-	if !session.Transcript[1].Interjects() {
-		t.Fatalf("delivery row = %#v", session.Transcript[1])
 	}
 }
 

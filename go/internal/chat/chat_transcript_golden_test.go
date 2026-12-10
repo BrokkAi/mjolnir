@@ -267,10 +267,6 @@ func TestGoldenTranscriptNavigation(t *testing.T) {
 			appendTranscriptGoldenState(&output, "historical identity after window slides", 60, 24, rows, nil)
 		}
 		chat.HandleKey(ctrlKey(tea.KeyEnd))
-		streaming = makeMutItem(&session.Transcript[len(session.Transcript)-1])
-		body = streaming.Body.(core.TranscriptBodyAgent)
-		body.Streaming = false
-		streaming.Body = body
 		session.Transcript = append(session.Transcript, agentMessageItem("agent:45", 45, "reply at the followed tail"))
 		session.AppliedEventOrdinal = 45
 		chat.ApplyMaterialized(session, nil, nil)

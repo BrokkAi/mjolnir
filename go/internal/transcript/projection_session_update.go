@@ -483,36 +483,30 @@ func pushStreamChunk(
 		return nil
 	}
 	// No message ID and no open same-kind stream: while idle, coalesce into
-	// the last non-interjecting item rather than opening a new item per chunk,
-	// as long as it is the same kind. The item stays closed; see
+	// the transcript's last item rather than opening a new item per chunk,
+	// as long as that last item is the same kind. The item stays closed; see
 	// the running doc comment above.
-	if chunk.MessageID == nil && !running {
-		i := len(current.Transcript) - 1
-		for i >= 0 && current.Transcript[i].Interjects() {
-			i--
-		}
-		if i >= 0 {
-			last := current.Transcript[i]
-			_, lastAgent := last.Body.(core.TranscriptBodyAgent)
-			_, lastThought := last.Body.(core.TranscriptBodyThought)
-			if (lastAgent && agent) || (lastThought && !agent) {
-				item := cloneTranscriptItem(last)
-				switch body := item.Body.(type) {
-				case core.TranscriptBodyAgent:
-					core.PushContentChunk(&body.Chunks, value)
-					item.Body = body
-				case core.TranscriptBodyThought:
-					core.PushContentChunk(&body.Chunks, value)
-					item.Body = body
-				default:
-				}
-				item.LastChangedAtMs = max(item.LastChangedAtMs, event.RecordedAtMs)
-				if agent {
-					item.LatestContentEventOrdinal = &ordinal
-				}
-				upsert(mutation, item)
-				return nil
+	if chunk.MessageID == nil && !running && len(current.Transcript) > 0 {
+		last := current.Transcript[len(current.Transcript)-1]
+		_, lastAgent := last.Body.(core.TranscriptBodyAgent)
+		_, lastThought := last.Body.(core.TranscriptBodyThought)
+		if (lastAgent && agent) || (lastThought && !agent) {
+			item := cloneTranscriptItem(last)
+			switch body := item.Body.(type) {
+			case core.TranscriptBodyAgent:
+				core.PushContentChunk(&body.Chunks, value)
+				item.Body = body
+			case core.TranscriptBodyThought:
+				core.PushContentChunk(&body.Chunks, value)
+				item.Body = body
+			default:
 			}
+			item.LastChangedAtMs = max(item.LastChangedAtMs, event.RecordedAtMs)
+			if agent {
+				item.LatestContentEventOrdinal = &ordinal
+			}
+			upsert(mutation, item)
+			return nil
 		}
 	}
 	stableID := fmt.Sprintf("%s%d", prefix, event.Ordinal)
