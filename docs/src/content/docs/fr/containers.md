@@ -285,7 +285,7 @@ Une fois toutes les vérifications réussies, exécutez la même commande avec
 `--smoke` pour un test de bout en bout : il crée et supprime un conteneur
 jetable, ce qui confirme que tout le parcours fonctionne au-delà des
 vérifications statiques des prérequis. Pour Docker, il vérifie aussi
-une pièce jointe de répertoire temporaire. Il vérifie la copie sur écriture et le
+un répertoire temporaire attaché. Il vérifie la copie sur écriture et le
 nettoyage des volumes sur Docker Linux natif, et l'accès en lecture seule sur
 Docker adossé à une VM.
 
@@ -343,16 +343,16 @@ répertoire attaché a un mode d'accès :
 Podman et Docker construisent `cow` à partir d'OverlayFS, que certains systèmes
 de fichiers ne peuvent pas héberger. Lorsque Mjolnir trouve une source sur NFS,
 SMB, FUSE, un système de fichiers de la famille FAT ou une autre surcouche,
-l'assistant ne propose pas `cow` pour elle, et une pièce jointe `cow` existante est
-montée en lecture seule à la place, avec un avis pendant le lancement de la
+l'assistant ne propose pas `cow` pour elle, et un répertoire attaché `cow` existant est
+monté en lecture seule à la place, avec un avis pendant le lancement de la
 session. Apple container et Docker via un partage de fichiers de VM montent eux
-aussi les pièces jointes `cow` en lecture seule, sur les hôtes locaux comme SSH.
-Les pièces jointes `rw` explicites restent inscriptibles.
+aussi les répertoires attachés `cow` en lecture seule, sur les hôtes locaux comme SSH.
+Les répertoires attachés `rw` explicites restent inscriptibles.
 
 Les nouveaux conteneurs de session Podman sans root s'exécutent avec l'uid et le
 gid `0:0` dans l'espace de noms utilisateur par défaut de Podman. L'uid 0 du
 conteneur correspond au compte qui exécute Mjolnir, de sorte que les
-pièces jointes en lecture-écriture, l'espace de travail et le cache mbx sont
+répertoires attachés en lecture-écriture, l'espace de travail et le cache mbx sont
 inscriptibles et que les fichiers qui y sont créés vous appartiennent sur
 l'hôte. Mjolnir définit `HOME=/home/hel` lors de la création de ces conteneurs.
 Un shell de connexion root peut réinitialiser `HOME` à `/root`, le répertoire

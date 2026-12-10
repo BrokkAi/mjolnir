@@ -597,17 +597,17 @@ répertoire parent lorsque l'agent n'a besoin que d'un seul enfant, et
 n'utilisez jamais un choix en lecture seule comme contrôle de confidentialité —
 il empêche les écritures, pas les lectures.
 
-Podman, Docker et Podman via SSH présentent normalement les pièces jointes
+Podman, Docker et Podman via SSH présentent normalement les répertoires attachés
 inscriptibles au travers d'une surcouche en copie sur écriture. Les écritures de
 l'agent vont dans un stockage appartenant à la session et ne modifient pas le
 répertoire source. Une source sur un système de fichiers connu pour être
 incompatible, comme NFS, SMB, FUSE, FAT ou une autre surcouche, est rétrogradée
 en lecture seule et le lancement le signale. Les conteneurs Apple utilisent des
-pièces jointes en lecture seule. EC2 reçoit une copie du répertoire de ressources
+répertoires attachés en lecture seule. EC2 reçoit une copie du répertoire de ressources
 plutôt qu'un montage de l'hôte. Les cibles bare locales et bare SSH n'acceptent
 pas de répertoires supplémentaires.
 
-Le stockage des pièces jointes n'est pas le périmètre de récupération. Placez les
+Le stockage des répertoires attachés n'est pas le périmètre de récupération. Placez les
 résultats durables dans l'espace de travail du projet de la session ou faites-en
 un push vers un dépôt avant l'arrêt. Consultez
 [Cibles conteneur](/fr/containers/) pour le comportement propre à chaque environnement d'exécution.
