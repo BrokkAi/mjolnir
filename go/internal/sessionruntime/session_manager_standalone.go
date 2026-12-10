@@ -916,16 +916,16 @@ func (s *StandaloneSession) syncReads(ctx context.Context, actor *GuardianReadAc
 		behindRetention := afterOrdinal < s.Operational.Get().RetainedEventOrdinal()
 		if err := s.RepairProjection(ctx); err != nil {
 			if behindRetention {
-				return syncReadsResult{}, fmt.Errorf("controller store is behind the worker's retained journal for %s at ordinal %d: %v: %w", s.Materialized.SessionID, afterOrdinal, result, err)
+				return syncReadsResult{}, s.repairDesyncFailure(result, afterOrdinal+1, fmt.Errorf("controller store is behind the worker's retained journal for %s at ordinal %d: %v: %w", s.Materialized.SessionID, afterOrdinal, result, err))
 			}
-			return syncReadsResult{}, fmt.Errorf("controller projection for %s cannot catch up from ordinal %d: %v: %w", s.Materialized.SessionID, afterOrdinal, result, err)
+			return syncReadsResult{}, s.repairDesyncFailure(result, afterOrdinal+1, fmt.Errorf("controller projection for %s cannot catch up from ordinal %d: %v: %w", s.Materialized.SessionID, afterOrdinal, result, err))
 		}
 		repaired = true
 		// Repair rebuilds from the same durable checkpoint every time. If
 		// catch-up still desyncs there, another repair cannot help.
 		frontier := s.Materialized.AppliedEventOrdinal
 		if _, seen := repairedFrontiers[frontier]; seen {
-			return syncReadsResult{}, fmt.Errorf("controller projection for %s cannot catch up: relay history is unreadable and rebuilding from checkpoint frontier %d does not get past it", s.Materialized.SessionID, frontier)
+			return syncReadsResult{}, s.repairDesyncFailure(result, afterOrdinal+1, fmt.Errorf("controller projection for %s cannot catch up: relay history is unreadable and rebuilding from checkpoint frontier %d does not get past it", s.Materialized.SessionID, frontier))
 		}
 		repairedFrontiers[frontier] = struct{}{}
 	}
@@ -964,6 +964,23 @@ func unreadableHistoryRefusal(err error) (core.RelayErrorDetailDesynchronized, b
 	}
 	detail, ok := rejected.Err.Detail.(core.RelayErrorDetailDesynchronized)
 	return detail, ok && detail.UnreadableHistory
+}
+
+// repairDesyncFailure classifies err, a failure to catch up past an
+// ordinary desynchronized refusal, for an older-build worker. Such a
+// worker predates the unreadable_history flag: its refusal carries no
+// permission to skip, and repair from below the damage hits the same
+// refusal — but the worker answered, and replacing it with the current
+// build (which sends the flag, or now current falls back to the ordinary
+// error above) is the way past it. Only the older build is classified
+// this way, so the classification cannot loop; a current-build worker
+// keeps today's ordinary error. ordinal is the first event the daemon
+// could not get. No message text is matched.
+func (s *StandaloneSession) repairDesyncFailure(result error, ordinal uint64, err error) error {
+	if RelayDesynchronized(result) && !workerBuildIsCurrent(s.Client.WorkerBuild()) {
+		return &RelayEventVerificationError{Ordinal: ordinal, Err: err}
+	}
+	return err
 }
 
 // skipUnreadableHistoryEvent tombstones the one event the worker refused

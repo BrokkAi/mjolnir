@@ -98,6 +98,11 @@ To see it working: install the build, and the three stuck sessions on the owner'
   Date/Author: 2026-12-10, review-fix implementer.
 
 
+- Decision (review fix #1935): an ordinary desynchronized refusal that survives repair classifies as a verification failure for older-build workers only. In `syncReads`, the three catch-up failure returns after repair (both `RepairProjection`-failed descriptives and the rebuilt-from-checkpoint-frontier one) go through `repairDesyncFailure`: when the refusal is desynchronized and `workerBuildIsCurrent(hello build)` is false, the existing descriptive error is wrapped as `RelayEventVerificationError{Ordinal: first ungottable ordinal (afterOrdinal+1), Err: descriptive}`. The flag remains the only permission to skip an event; nothing matches on message text. `connectStandaloneInner` attaches the snapshot via `withVerificationObservation` and `tickFailed` classifies it through the same `RelayEventVerificationFailure` detector, so both paths publish `unverified_events` and the idle replacement runs. A current-build worker keeps the ordinary error, so classification cannot loop.
+  Rationale: every Go worker since v2.86.0 self-validates outbox events; an older build holding a Rust-written row refuses Attach with an ordinary Desynchronized and no flag, repair replays from below the row and fails the same way, and the actor previously published nothing the supervisor could act on (#1935). Replacing the worker is the only way past it, and only a non-current build needs replacing.
+  Date/Author: 2026-12-10, review-fix implementer.
+
+
 ## Outcomes & Retrospective
 
 Not yet started.

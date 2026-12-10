@@ -339,6 +339,156 @@ func TestConnectCarriesHelloAndStatusOnVerificationFailure(t *testing.T) {
 	}
 }
 
+// An older-build Go worker (before the unreadable_history flag existed)
+// refuses Attach with an ordinary Desynchronized when its journal holds
+// a row this build cannot verify. Repair replays from genesis and hits
+// the same refusal, so sync fails after repair: for a non-current hello
+// build that failure must classify as a verification failure carrying
+// the connect's snapshot (so the unverified lease can replace the idle
+// worker), while a current-build worker with the same refusal keeps
+// today's ordinary error.
+func TestRepairDesyncClassifiesAsVerificationForOlderBuild(t *testing.T) {
+	if !isolatedProjectionChild(t, "MJ_TEST_DESYNC_REPAIR_UNVERIFIED_CHILD") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() { _ = writer.Shutdown() }()
+	RegisterLeasedRelaySession()
+	record := store.CheckpointTestSession(core.LeasedRelaySession)
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	durable, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldBuild := "old-build"
+	durable.SetWorkerBuild(&oldBuild)
+	if _, err := durable.RecordObservation(core.RelayObservationWarning{Message: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	storedState := durable.OperationalState()
+	stored := core.MaterializedSessionEmpty(core.LeasedRelaySession)
+	stored.AppliedEventOrdinal = storedState.LatestOrdinal
+	stored.AppliedEventDigest = storedState.LatestDigest
+	stored.Transcript = append(stored.Transcript, &core.TranscriptItem{
+		StableID:        "stored-1",
+		Position:        1,
+		CreatedAtMs:     1,
+		LastChangedAtMs: 1,
+		Body:            core.TranscriptBodySystem{Text: "stored transcript"},
+	})
+	if err := store.SaveMaterializedSession(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := durable.RecordObservation(core.RelayObservationWarning{Message: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	latestDigest := durable.OperationalState().LatestDigest
+	target := LeasedRelayTarget(root)
+
+	connect := func(build *string) error {
+		t.Helper()
+		controller, peerConn := bufferedDuplex(t)
+		relayClient := duplexRelayClient(controller, core.LeasedRelaySession)
+		relayClient.workerBuild = build
+		peerDone := make(chan struct{})
+		go func() {
+			defer close(peerDone)
+			reader := bufio.NewReader(peerConn)
+			for {
+				line, err := reader.ReadBytes('\n')
+				if err != nil {
+					return
+				}
+				var request core.RelayRequestEnvelope
+				if err := json.Unmarshal(line, &request); err != nil {
+					t.Errorf("decode relay request: %v", err)
+					return
+				}
+				var response core.RelayResponseEnvelope
+				switch {
+				case isAttachRequest(request):
+					// The older worker's ordinary refusal: desynchronized,
+					// with no unreadable_history flag.
+					response = core.RelayResponseEnvelope{
+						RequestID:       request.RequestID,
+						ProtocolVersion: request.ProtocolVersion,
+						Body: core.RelayResponseBodyError{Error: core.RelayProtocolError{
+							Code:      core.RelayErrorCodeDesynchronized,
+							Message:   "relay cursor is desynchronized",
+							Retryable: false,
+							Detail: core.RelayErrorDetailDesynchronized{
+								EarliestAvailable: 2,
+								EarliestDigest:    latestDigest,
+							},
+						}},
+					}
+				case isAwayRequest(request):
+					response = core.RelayResponseEnvelope{
+						RequestID:       request.RequestID,
+						ProtocolVersion: request.ProtocolVersion,
+						Body:            core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadStatus{State: durable.OperationalState()}},
+					}
+				default:
+					response = durable.Handle(request)
+				}
+				if err := core.WriteRelayFrame(peerConn, response); err != nil {
+					return
+				}
+			}
+		}()
+		_, err := connectStandaloneInner(context.Background(), &target, relayClient, nil)
+		<-peerDone
+		return err
+	}
+
+	err = connect(&oldBuild)
+	failure, ok := RelayEventVerificationFailure(err)
+	if !ok {
+		t.Fatalf("older-build desync surviving repair must classify as verification: %v", err)
+	}
+	if failure.Ordinal != 2 {
+		t.Fatalf("failure ordinal = %d, want the first event the daemon could not get (2)", failure.Ordinal)
+	}
+	if !strings.Contains(err.Error(), "cannot catch up from ordinal 1") {
+		t.Fatalf("descriptive error lost: %v", err)
+	}
+	if failure.Snapshot == nil {
+		t.Fatal("the failure must carry the connect's snapshot")
+	}
+	if failure.Snapshot.WorkerBuild == nil || *failure.Snapshot.WorkerBuild != oldBuild {
+		t.Fatalf("carried build = %+v, want the hello build", failure.Snapshot.WorkerBuild)
+	}
+	if got := failure.Snapshot.Operational.Get(); got == nil || got.SessionID != core.LeasedRelaySession {
+		t.Fatalf("carried operational = %+v, want the Status state", got)
+	}
+	transcript := failure.Snapshot.Materialized.Transcript
+	if len(transcript) != 1 || transcript[0].StableID != "stored-1" {
+		t.Fatalf("carried transcript = %+v, want the stored item", transcript)
+	}
+
+	currentBuild := core.WorkerBuildID()
+	err = connect(&currentBuild)
+	if _, isVerification := RelayEventVerificationFailure(err); isVerification {
+		t.Fatalf("current-build desync must keep the ordinary error: %v", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "cannot catch up from ordinal 1") {
+		t.Fatalf("current-build error = %v, want the ordinary catch-up failure", err)
+	}
+}
+
+func isAttachRequest(request core.RelayRequestEnvelope) bool {
+	_, ok := request.Request.(core.RelayRequestAttach)
+	return ok
+}
+
+func isAwayRequest(request core.RelayRequestEnvelope) bool {
+	_, ok := request.Request.(core.RelayRequestSetOperatorAway)
+	return ok
+}
+
 // unverifiedFakeRelay plays an older-build worker for the unverified lease:
 // hello with an old build, Status from the environment's state JSON, and
 // reserve_idle answered from MJ_TEST_RESERVE_OK. Every method it sees is
