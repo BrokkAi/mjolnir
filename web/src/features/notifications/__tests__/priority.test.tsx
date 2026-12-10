@@ -1487,7 +1487,17 @@ describe('Decisions tab', () => {
     render(<NotificationsView />);
 
     // While reviewer child detail is still loading, Decisions renders from the
-    // reviewed parent's prefixed `review.reviewer-1.perm-9` projection.
+    // reviewed parent's prefixed `review.reviewer-1.perm-9` projection, and
+    // Open Session navigates to that parent where Conversation exposes the form.
+    const card = screen.getByTestId('elicitation-card-parent-1');
+    fireEvent.click(within(card).getByRole('button', { name: 'Open Session ↗' }));
+    expect(useUiStore.getState().route).toEqual({
+      name: 'conversation',
+      sessionId: 'parent-1',
+      from: 'priority',
+    });
+    useUiStore.setState({ route: { name: 'priority' } });
+
     fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
     fireEvent.click(await screen.findByRole('radio', { name: /Allow/ }));
     fireEvent.click(screen.getByRole('button', { name: /Submit/ }));

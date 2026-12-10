@@ -2840,6 +2840,9 @@ func TestDecisionsInlineFormBindsToPublishedRequestID(t *testing.T) {
 	if session, ok := dashboard.NotificationFormSession(); !ok || session != "q1" {
 		t.Fatalf("NotificationFormSession() = (%q, %v), want (q1, true)", session, ok)
 	}
+	if gesture := dashboard.notificationGesture(CommandIdNotificationOpen); gesture == nil || gesture.sessionID != "q1" {
+		t.Fatalf("Go to Session gesture on metadata-only reviewer permission = %#v, want sessionID q1", gesture)
+	}
 	lines = terminal.drawCombined(dashboard, map[string]*chat.ActiveChat{
 		"q1": parentChat,
 		"q2": childChat,

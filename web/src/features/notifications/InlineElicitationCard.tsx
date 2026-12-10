@@ -118,8 +118,8 @@ export function InlineElicitationCard({
     };
   }, [attempt, fetchSessionId]);
 
-  const targetRow = holderRow ?? row;
-  const targetSessionId = holderRow ? holderId : row.id;
+  const targetRow = parentMatch ? row : (holderRow ?? row);
+  const targetSessionId = parentMatch ? row.id : (holderRow ? holderId : row.id);
   const resume = openRouteFor(targetRow) === 'resume';
   // Keep ElicitationHost mounted for the same published request even while a
   // background detail refresh runs, so typing focus and open mobile sheets are

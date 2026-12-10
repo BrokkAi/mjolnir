@@ -969,8 +969,11 @@ func (d *DashboardState) notificationDestination(entry *NotificationEntry) strin
 	if entry.decision != nil {
 		return entry.sessionID
 	}
-	if entry.published != nil {
-		return entry.published.ItemDestination(entry.sessionID, d.selectedNotificationItem(entry))
+	if card := entry.published; card != nil {
+		if d.cardFormRequested(entry) && card.Form != nil {
+			return d.notificationFormDestination(entry)
+		}
+		return card.ItemDestination(entry.sessionID, d.selectedNotificationItem(entry))
 	}
 	return d.notificationContentSession(entry.sessionID, entry.level)
 }
