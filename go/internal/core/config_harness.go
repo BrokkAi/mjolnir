@@ -1789,6 +1789,7 @@ func (p QuotaProviderOther) DisplayName() string {
 		return l10n.F("%s (resolving)", p.Value)
 	case QuotaProviderUnavailable:
 		return l10n.F("%s (provider unavailable)", p.Value)
+	case QuotaProviderNamed:
 	}
 	return p.Value
 }
@@ -1810,6 +1811,7 @@ func (p QuotaProviderOther) MarshalJSON() ([]byte, error) {
 		name += quotaProviderResolvingSuffix
 	case QuotaProviderUnavailable:
 		name += quotaProviderUnavailableSuffix
+	case QuotaProviderNamed:
 	}
 	return json.Marshal(map[string]string{"Other": name})
 }

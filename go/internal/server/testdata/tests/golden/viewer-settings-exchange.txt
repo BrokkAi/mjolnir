@@ -2864,7 +2864,7 @@
                 ],
                 "label": "Interface",
                 "control": "page",
-                "summary": "Midnight · barre latérale gauche"
+                "summary": "Minuit · barre latérale gauche"
               },
               {
                 "path": [
