@@ -1,5 +1,6 @@
 import { BarChart3, Bell, LayoutGrid, LogOut, Gauge, Monitor, Moon, Server, Settings, Sun } from 'lucide-react';
 import type { ComponentType } from 'react';
+import { t, tc, tn } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { effectiveRoute } from '../../stores/selectors';
 import { useUiStore, type Route, type Theme } from '../../stores/useUiStore';
@@ -7,18 +8,19 @@ import { useAttentionCount } from './useSessionSelectors';
 
 export interface NavItem {
   name: Route['name'];
-  label: string;
+  /** Translated where it is drawn: the table outlives a change of language. */
+  label: () => string;
   route: Route;
   icon: ComponentType<{ className?: string; 'aria-hidden'?: boolean; strokeWidth?: number }>;
 }
 
 export const NAV_ITEMS: NavItem[] = [
-  { name: 'priority', label: 'Priority', route: { name: 'priority' }, icon: Bell },
-  { name: 'workspace', label: 'Sessions', route: { name: 'workspace' }, icon: LayoutGrid },
-  { name: 'targets', label: 'Targets', route: { name: 'targets' }, icon: Server },
-  { name: 'usage', label: 'Usage Dashboard', route: { name: 'usage' }, icon: BarChart3 },
-  { name: 'quota', label: 'Quota', route: { name: 'quota' }, icon: Gauge },
-  { name: 'settings', label: 'Settings', route: { name: 'settings', path: [] }, icon: Settings },
+  { name: 'priority', label: () => t('Priority'), route: { name: 'priority' }, icon: Bell },
+  { name: 'workspace', label: () => t('Sessions'), route: { name: 'workspace' }, icon: LayoutGrid },
+  { name: 'targets', label: () => t('Targets'), route: { name: 'targets' }, icon: Server },
+  { name: 'usage', label: () => t('Usage Dashboard'), route: { name: 'usage' }, icon: BarChart3 },
+  { name: 'quota', label: () => t('Quota'), route: { name: 'quota' }, icon: Gauge },
+  { name: 'settings', label: () => t('Settings'), route: { name: 'settings', path: [] }, icon: Settings },
 ];
 
 export function AttentionBadge({ count }: { count: number }) {
@@ -26,24 +28,24 @@ export function AttentionBadge({ count }: { count: number }) {
   return (
     <span
       className="ml-auto min-w-5 rounded-full bg-danger px-1.5 text-center text-[11px] font-semibold leading-5 text-white"
-      aria-label={`${count} need attention`}
+      aria-label={tn(count, '%d needs attention', '%d need attention', count)}
     >
       {count > 99 ? '99+' : count}
     </span>
   );
 }
 
-const THEMES: { value: Theme; label: string; icon: NavItem['icon'] }[] = [
-  { value: 'system', label: 'System', icon: Monitor },
-  { value: 'dark', label: 'Dark', icon: Moon },
-  { value: 'light', label: 'Light', icon: Sun },
+const THEMES: { value: Theme; label: () => string; icon: NavItem['icon'] }[] = [
+  { value: 'system', label: () => tc('theme', 'System'), icon: Monitor },
+  { value: 'dark', label: () => tc('theme', 'Dark'), icon: Moon },
+  { value: 'light', label: () => tc('theme', 'Light'), icon: Sun },
 ];
 
 function ThemePicker() {
   const theme = useUiStore(state => state.theme);
   const setTheme = useUiStore(state => state.setTheme);
   return (
-    <div role="radiogroup" aria-label="Theme" className="grid grid-cols-3 gap-1 rounded-lg bg-raised p-1">
+    <div role="radiogroup" aria-label={t('Theme')} className="grid grid-cols-3 gap-1 rounded-lg bg-raised p-1">
       {THEMES.map(({ value, label, icon: Icon }) => (
         <button
           key={value}
@@ -56,7 +58,7 @@ function ThemePicker() {
           }`}
         >
           <Icon className="size-3.5" aria-hidden />
-          {label}
+          {label()}
         </button>
       ))}
     </div>
@@ -98,7 +100,7 @@ export function NavContent() {
               }`}
             >
               <Icon className="size-[18px]" aria-hidden />
-              {item.label}
+              {item.label()}
               {item.name === 'priority' && <AttentionBadge count={attention} />}
             </button>
           );
@@ -112,7 +114,7 @@ export function NavContent() {
           className="flex h-11 items-center gap-3 rounded-lg px-3 text-sm font-medium text-muted hover:bg-raised/60 hover:text-fg"
         >
           <LogOut className="size-[18px]" aria-hidden />
-          Sign out
+          {t('Sign out')}
         </button>
         <p className="px-3 text-xs text-muted">{version ? `Mjolnir v${version}` : 'Mjolnir'}</p>
       </div>

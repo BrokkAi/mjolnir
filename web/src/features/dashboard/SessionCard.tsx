@@ -16,6 +16,7 @@ import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { notificationsIgnored, openRouteFor } from '../notifications/notificationsLogic';
+import { activeLocale } from '../../l10n';
 
 const OPERATION_LABELS: Record<string, string> = {
   create: 'Starting',
@@ -81,7 +82,7 @@ export function sessionActivityLabel(row: SessionRow, now = Date.now()): string 
   if (row.quota_recovery) {
     return row.quota_recovery.retry_at_ms == null
       ? 'Quota limit · reset time unknown'
-      : `Quota limit · resumes ${new Date(row.quota_recovery.retry_at_ms).toLocaleString()}`;
+      : `Quota limit · resumes ${new Date(row.quota_recovery.retry_at_ms).toLocaleString(activeLocale())}`;
   }
   if (row.capacity_retry) {
     const seconds = Math.max(0, Math.ceil((row.capacity_retry.retry_at_ms - now) / 1000));
