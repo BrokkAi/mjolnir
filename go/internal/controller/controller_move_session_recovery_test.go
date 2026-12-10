@@ -4,8 +4,10 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
@@ -319,4 +321,77 @@ func TestStartupPruneAndLiveReconcilePreserveConcurrentNewMoves(t *testing.T) {
 			t.Fatalf("the concurrent Move's user was pruned: %+v", live.Users)
 		}
 	})
+}
+
+// A handoff can interrupt before a parked source starts its checkpoint worker.
+func TestInterruptedParkedCrossTargetCaptureResumesWithoutCheckpoint(t *testing.T) {
+	operation := sampleCurrentOp(core.MovePhaseCapturing)
+	operation.DestinationTarget = nil
+	core.MoveMachineStep(&operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindCaptureStarted})
+	if operation.Checkpoint != nil || operation.SourceSnapshot != nil || operation.RecoverySession != nil {
+		t.Fatal("fixture unexpectedly has a captured source")
+	}
+	session := core.SessionRecord{State: core.SessionStateParked}
+	continuation := core.MoveMachineRecover(core.RecoveryImage{Operation: &operation, Session: &core.RecoverySession{Record: &session}}).Continuation
+	if continuation == nil || *continuation != core.RecoveryContinuationResumeCapture {
+		t.Fatalf("parked capture continuation = %v, want resume capture", continuation)
+	}
+	operation.CancellationRequested = true
+	if got := core.RecoveryContinuationOf(&operation, session.State); got != core.RecoveryContinuationRecoverCapture {
+		t.Fatalf("cancelled parked capture continuation = %v", got)
+	}
+	operation.CancellationRequested = false
+	operation.InPlace = true
+	if got := core.RecoveryContinuationOf(&operation, session.State); got != core.RecoveryContinuationRecoverCapture {
+		t.Fatalf("in-place parked capture continuation = %v", got)
+	}
+}
+
+func TestParkedRecoveryReusesRetainedCheckpoint(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	op := sampleCurrentOp(core.MovePhaseCapturing)
+	op.DestinationTarget = nil
+	op.Checkpoint = &core.CheckpointMetadata{ArchivePath: "retained"}
+	session := core.SessionRecord{ID: op.Selection.SessionID, State: core.SessionStateParked}
+	op.RecoverySession = &session
+	state := core.NewStateState()
+	state.Sessions.Insert(session.ID, session)
+	controller := Controller{State: state}
+	relay := MoveSourceRelay{}
+	err := controller.executeCrossTargetMove(context.Background(), nil, &op, nil, suspendCancellingFailingExecutor{}, nil, &relay)
+	if err == nil || !strings.Contains(err.Error(), "move cancelled after source capture") {
+		t.Fatalf("expected retained checkpoint to reach post-capture cancellation, got %v", err)
+	}
+}
+
+func TestParkedRetainedMoveResumeValidation(t *testing.T) {
+	source := core.SessionRecord{ID: "parked-source", State: core.SessionStateParked, Target: recoveryTestTarget("source")}
+	move := sampleCurrentOp(core.MovePhaseTransferring)
+	move.RecoverySession = &source
+	move.Checkpoint = &core.CheckpointMetadata{ArchivePath: "verified-checkpoint"}
+	if err := validateResumeSourceState(&source, &move, false); err != nil {
+		t.Fatal(err)
+	}
+	move.Checkpoint = nil
+	if err := validateResumeSourceState(&source, &move, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateResumeSourceState(&source, &move, false); err == nil {
+		t.Fatal("accepted parked source without capture")
+	}
+	if err := validateResumeSourceState(&source, nil, true); err == nil {
+		t.Fatal("ordinary resume accepted parked source")
+	}
+	move.InPlace = true
+	if err := validateResumeSourceState(&source, &move, true); err == nil {
+		t.Fatal("in-place move accepted parked source")
+	}
+	move.InPlace = false
+	move.RecoverySession = nil
+	if err := validateResumeSourceState(&source, &move, true); err == nil {
+		t.Fatal("accepted source without retained environment")
+	}
 }

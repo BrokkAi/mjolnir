@@ -568,11 +568,21 @@ func readMountHistory(connection Queryer) (map[string][]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	seen := map[string]map[string]struct{}{}
 	for _, location := range catalog.Locations {
 		key := "project:" + location.Host
-		// PathBuf equality, as in Rust: `/p/` and `/p` are the same directory.
-		if !slices.ContainsFunc(history[key], func(existing string) bool { return core.HostPathEqual(existing, location.CheckoutRoot) }) {
+		paths, ok := seen[key]
+		if !ok {
+			paths = make(map[string]struct{}, len(history[key]))
+			for _, existing := range history[key] {
+				paths[core.HostPathKey(existing)] = struct{}{}
+			}
+			seen[key] = paths
+		}
+		pathKey := core.HostPathKey(location.CheckoutRoot)
+		if _, ok := paths[pathKey]; !ok {
 			history[key] = append(history[key], location.CheckoutRoot)
+			paths[pathKey] = struct{}{}
 		}
 	}
 	return history, nil
@@ -786,8 +796,8 @@ func writeMaterializedSession(tx *sql.Tx, materialized *core.MaterializedSession
              session_id, applied_event_ordinal, applied_event_digest, execution_state,
              running_started_at_ms, session_title, configuration_json, last_activity_at_ms,
              pending_elicitations_json, active_turn_json, last_turn_outcome_json, last_command_result_json,
-             input_required_event_frontier
-         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?13,?2)
+             input_required_event_frontier, last_agent_text_at_ms
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?13,?2,?14)
          ON CONFLICT(session_id) DO UPDATE SET
              projection_generation = materialized_sessions.projection_generation + ?12,
              input_required_event_frontier = max(materialized_sessions.input_required_event_frontier,
@@ -799,6 +809,7 @@ func writeMaterializedSession(tx *sql.Tx, materialized *core.MaterializedSession
              session_title = excluded.session_title,
              configuration_json = excluded.configuration_json,
              last_activity_at_ms = excluded.last_activity_at_ms,
+             last_agent_text_at_ms = CASE WHEN excluded.last_agent_text_at_ms IS NULL THEN materialized_sessions.last_agent_text_at_ms WHEN materialized_sessions.last_agent_text_at_ms IS NULL OR materialized_sessions.last_agent_text_at_ms < excluded.last_agent_text_at_ms THEN excluded.last_agent_text_at_ms ELSE materialized_sessions.last_agent_text_at_ms END,
              pending_elicitations_json = excluded.pending_elicitations_json,
              active_turn_json = excluded.active_turn_json,
              last_turn_outcome_json = excluded.last_turn_outcome_json,
@@ -816,6 +827,7 @@ func writeMaterializedSession(tx *sql.Tx, materialized *core.MaterializedSession
 		lastTurnOutcome,
 		advanceGeneration,
 		lastCommandResult,
+		materialized.LastAgentTextAtMs,
 	); err != nil {
 		return err
 	}
@@ -2625,16 +2637,28 @@ func LoadOperatorPresence() (core.OperatorPresence, error) {
 // SetOperatorAway: the shared database writer owns transition and no-op
 // decisions.
 func SetOperatorAway(away bool, autoAfkWindow time.Duration) (bool, error) {
-	changed, err := submitDatabaseWrite("operator away setting", func(connection *Connection) (bool, error) {
-		return setWith(connection, away, autoAfkWindow)
-	})
-	if err != nil {
-		return false, err
+	type outcome struct {
+		changed bool
+		wake    bool
 	}
-	if changed {
+	result, err := submitDatabaseWrite("operator away setting", func(connection *Connection) (outcome, error) {
+		changed, err := setWith(connection, away, autoAfkWindow)
+		if err != nil || !changed {
+			return outcome{changed: changed}, err
+		}
+		active, err := pushHasActiveStateWith(connection)
+		if err != nil {
+			return outcome{changed: true, wake: true}, err
+		}
+		return outcome{changed: true, wake: active}, nil
+	})
+	if result.changed {
 		NotifyMailboxOutboxChanged()
 	}
-	return changed, nil
+	if result.wake {
+		Wake()
+	}
+	return result.changed, err
 }
 
 // RecordOperatorAwayWorkerProtocol persists the last negotiated worker

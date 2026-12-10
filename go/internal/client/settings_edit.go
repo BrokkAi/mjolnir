@@ -8,7 +8,6 @@
 package client
 
 import (
-	"fmt"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -56,14 +55,21 @@ type SettingInputChoice struct{ Value any }
 func (SettingInputText) isSettingInput()   {}
 func (SettingInputChoice) isSettingInput() {}
 
-// errSettingGone is the failure of an edit whose setting is no longer in the
+// settingGone is the failure of an edit whose setting is no longer in the
 // draft.
-const errSettingGone = settingsError("This setting no longer exists.")
+func (s SettingsText) settingGone() error {
+	return settingsError(s.loc.T("This setting no longer exists."))
+}
 
 // ApplyValue sets the scalar at path from what was typed or chosen. Returns
 // the text the field now holds when applying it rewrote the text, as
 // expanding `~` in a local path does.
 func ApplyValue(draft *any, path []string, input SettingInput) (*string, error) {
+	return settingsHere().ApplyValue(draft, path, input)
+}
+
+// ApplyValue is ApplyValue with its refusals in s's language.
+func (s SettingsText) ApplyValue(draft *any, path []string, input SettingInput) (*string, error) {
 	var text string
 	var choice any
 	hasChoice := false
@@ -77,7 +83,7 @@ func ApplyValue(draft *any, path []string, input SettingInput) (*string, error) 
 	parent := path[:len(path)-1]
 	parentValue, found := settingsPointer(*draft, Pointer(parent))
 	if !found {
-		return nil, errSettingGone
+		return nil, s.settingGone()
 	}
 	key := path[len(path)-1]
 	isPrefix := slices.Equal(path, []string{"interface", "prefix"})
@@ -106,7 +112,7 @@ func ApplyValue(draft *any, path []string, input SettingInput) (*string, error) 
 					return nil, settingsError(err.Error())
 				}
 				if needs {
-					return nil, settingsError("Repository destinations must be safe relative paths; ~ is not supported.")
+					return nil, settingsError(s.loc.T("Repository destinations must be safe relative paths; ~ is not supported."))
 				}
 			default:
 			}
@@ -114,7 +120,7 @@ func ApplyValue(draft *any, path []string, input SettingInput) (*string, error) 
 	}
 	old, found := settingsPointer(*draft, Pointer(path))
 	if !found {
-		return nil, errSettingGone
+		return nil, s.settingGone()
 	}
 	old = settingsClone(old)
 	var value any
@@ -126,7 +132,7 @@ func ApplyValue(draft *any, path []string, input SettingInput) (*string, error) 
 	case hasChoice:
 		value = choice
 	case isNumber:
-		parsed, err := ParseWholeNumber(number, text)
+		parsed, err := s.ParseWholeNumber(number, text)
 		if err != nil {
 			return nil, err
 		}
@@ -138,10 +144,10 @@ func ApplyValue(draft *any, path []string, input SettingInput) (*string, error) 
 		} else {
 			gigabytes, err := parseRustUint64(trimmed)
 			if err != nil {
-				return nil, settingsError("Enter a whole number of gigabytes.")
+				return nil, settingsError(s.loc.T("Enter a whole number of gigabytes."))
 			}
 			if gigabytes == 0 {
-				return nil, settingsError("Enter at least 1 GB, or clear the field to use the default.")
+				return nil, settingsError(s.loc.T("Enter at least 1 GB, or clear the field to use the default."))
 			}
 			value = core.BuildCacheSizeFromGigabytes(gigabytes)
 		}
@@ -183,7 +189,7 @@ func ApplyValue(draft *any, path []string, input SettingInput) (*string, error) 
 		}
 	}
 	if clear && !settingsHasNull(defaults, key) && !isPrefix && !(isNumber && number.Defaulted) {
-		return nil, settingsError("This setting is required. Choose a value instead of clearing it.")
+		return nil, settingsError(s.loc.T("This setting is required. Choose a value instead of clearing it."))
 	}
 	changed := !wiretypes.SettingsEqual(old, value)
 	if key == "kind" {
@@ -240,27 +246,32 @@ func settingsObjectGet(value any, key string) (any, bool) {
 // anything else is typed, so it is checked and rewritten exactly as typing
 // it would be. A nil value (JSON null) clears the field.
 func Stage(draft *any, path []string, value any) error {
+	return settingsHere().Stage(draft, path, value)
+}
+
+// Stage is Stage with its refusals in s's language.
+func (s SettingsText) Stage(draft *any, path []string, value any) error {
 	current, found := settingsPointer(*draft, Pointer(path))
 	if !found {
-		return settingsError("there is no such setting")
+		return settingsError(s.loc.T("there is no such setting"))
 	}
 	if settingsIsObject(current) || settingsIsArray(current) {
-		return settingsError("this is a page of settings; name one of the settings on it")
+		return settingsError(s.loc.T("this is a page of settings; name one of the settings on it"))
 	}
 	for depth := 1; depth < len(path); depth++ {
 		parent := path[:depth]
 		parentValue, found := settingsPointer(*draft, Pointer(parent))
 		if !found {
-			return settingsError("This setting no longer exists.")
+			return s.settingGone()
 		}
 		if HiddenKey(parent, parentValue, path[depth]) {
-			return settingsError("Settings does not offer this setting here")
+			return settingsError(s.loc.T("Settings does not offer this setting here"))
 		}
 	}
 	if wanted, ok := value.(bool); ok {
 		if held, ok := current.(bool); ok {
 			if held != wanted {
-				if _, err := Toggle(draft, path); err != nil {
+				if _, err := s.Toggle(draft, path); err != nil {
 					return err
 				}
 			}
@@ -276,9 +287,9 @@ func Stage(draft *any, path []string, value any) error {
 					listed = append(listed, settingsDisplay(choice))
 				}
 			}
-			return settingsError(fmt.Sprintf("%s is not one of %s", settingsDisplay(value), strings.Join(listed, ", ")))
+			return settingsError(s.loc.F("%s is not one of %s", settingsDisplay(value), strings.Join(listed, ", ")))
 		}
-		_, err := ApplyValue(draft, path, SettingInputChoice{Value: value})
+		_, err := s.ApplyValue(draft, path, SettingInputChoice{Value: value})
 		return err
 	}
 	var text string
@@ -287,11 +298,11 @@ func Stage(draft *any, path []string, value any) error {
 	case string:
 		text = typed
 	case jsonvalue.Object, []any:
-		return settingsError("give one value; set a list or table one setting at a time")
+		return settingsError(s.loc.T("give one value; set a list or table one setting at a time"))
 	default:
 		text = settingsDisplay(value)
 	}
-	_, err := ApplyValue(draft, path, SettingInputText{Value: text})
+	_, err := s.ApplyValue(draft, path, SettingInputText{Value: text})
 	return err
 }
 
@@ -300,8 +311,13 @@ func Stage(draft *any, path []string, value any) error {
 // use the stored spelling of an Interface setting (`theme`, `keys.prefix`).
 // Returns the page path of each edit, in order.
 func StageAll(draft *any, edits []wiretypes.SettingEdit) ([][]string, error) {
+	return settingsHere().StageAll(draft, edits)
+}
+
+// StageAll is StageAll with its refusals in s's language.
+func (s SettingsText) StageAll(draft *any, edits []wiretypes.SettingEdit) ([][]string, error) {
 	if len(edits) == 0 {
-		return nil, settingsError("name at least one setting to change")
+		return nil, settingsError(s.loc.T("name at least one setting to change"))
 	}
 	staged := settingsClone(*draft)
 	paths := make([][]string, 0, len(edits))
@@ -311,12 +327,12 @@ func StageAll(draft *any, edits []wiretypes.SettingEdit) ([][]string, error) {
 		if len(edit.Value) > 0 {
 			parsed, err := jsonvalue.Parse(edit.Value)
 			if err != nil {
-				return nil, settingsError(fmt.Sprintf("%s: %v", edit.Dotted(), err))
+				return nil, settingsError(s.loc.F("%s: %v", edit.Dotted(), err))
 			}
 			value = parsed
 		}
-		if err := Stage(&staged, path, value); err != nil {
-			return nil, settingsError(fmt.Sprintf("%s: %v", edit.Dotted(), err))
+		if err := s.Stage(&staged, path, value); err != nil {
+			return nil, settingsError(s.loc.F("%s: %v", edit.Dotted(), err))
 		}
 		paths = append(paths, path)
 	}
@@ -325,7 +341,7 @@ func StageAll(draft *any, edits []wiretypes.SettingEdit) ([][]string, error) {
 		err = config.Validate()
 	}
 	if err != nil {
-		return nil, settingsError(fmt.Sprintf("these settings would not save: %v", err))
+		return nil, settingsError(s.loc.F("these settings would not save: %v", err))
 	}
 	*draft = staged
 	return paths, nil
@@ -349,19 +365,24 @@ func ProfileChangeNotice(before, after any, capabilities *core.ProfileCapabiliti
 // Toggle flips the checkbox at path, returning a notice for a disabled
 // profile.
 func Toggle(draft *any, path []string) (*string, error) {
+	return settingsHere().Toggle(draft, path)
+}
+
+// Toggle is Toggle in s's language.
+func (s SettingsText) Toggle(draft *any, path []string) (*string, error) {
 	var failure error
 	enabled := false
 	found := settingsPointerMut(draft, Pointer(path), func(value *any) {
 		held, ok := (*value).(bool)
 		if !ok {
-			failure = settingsError("This setting is not a checkbox.")
+			failure = settingsError(s.loc.T("This setting is not a checkbox."))
 			return
 		}
 		enabled = !held
 		*value = enabled
 	})
 	if !found {
-		return nil, errSettingGone
+		return nil, s.settingGone()
 	}
 	if failure != nil {
 		return nil, failure
@@ -369,7 +390,7 @@ func Toggle(draft *any, path []string) (*string, error) {
 	if len(path) != 3 || path[0] != "profiles" || path[2] != "enabled" || enabled {
 		return nil, nil
 	}
-	notice := fmt.Sprintf("Disabled profile %s.", buildIdentityDebug(path[1]))
+	notice := s.loc.F("Disabled profile %s.", buildIdentityDebug(path[1]))
 	return &notice, nil
 }
 
@@ -380,23 +401,28 @@ func Toggle(draft *any, path []string) (*string, error) {
 // and names the machine after its host (AddPrompt says which a collection
 // asks for). Returns the new entry's path.
 func EditAddEntry(draft *any, collection []string, name *string) ([]string, error) {
+	return settingsHere().EditAddEntry(draft, collection, name)
+}
+
+// EditAddEntry is EditAddEntry with its refusals in s's language.
+func (s SettingsText) EditAddEntry(draft *any, collection []string, name *string) ([]string, error) {
 	isReviewers := slices.Equal(collection, []string{"review", "reviewers"})
 	if _, found := settingsPointer(*draft, Pointer(collection)); isReviewers && !found {
 		review, ok := settingsGet(*draft, "review").(jsonvalue.Object)
 		if !ok {
-			return nil, settingsError("This list no longer exists.")
+			return nil, settingsError(s.loc.T("This list no longer exists."))
 		}
 		review.Set("reviewers", []any{})
 		settingsPointerMut(draft, "/review", func(value *any) { *value = review })
 	}
 	value, found := settingsPointer(*draft, Pointer(collection))
 	if !found {
-		return nil, settingsError("This list no longer exists.")
+		return nil, settingsError(s.loc.T("This list no longer exists."))
 	}
 	path := slices.Clone(collection)
 	if array, ok := value.([]any); ok {
 		if isReviewers && len(array) >= core.MaxReviewers {
-			return nil, settingsError("At most three reviewers are allowed.")
+			return nil, settingsError(s.loc.T("At most three reviewers are allowed."))
 		}
 		isSubagentList := len(collection) == 2 && collection[0] == "subagents" && isSettingsTask(collection[1])
 		var entry any
@@ -418,14 +444,14 @@ func EditAddEntry(draft *any, collection []string, name *string) ([]string, erro
 	}
 	object, ok := value.(jsonvalue.Object)
 	if !ok {
-		return nil, settingsError("Entries cannot be added here.")
+		return nil, settingsError(s.loc.T("Entries cannot be added here."))
 	}
 	entryName := ""
 	if name != nil {
 		entryName = strings.TrimSpace(*name)
 	}
 	if isMachines(collection) {
-		machineID, entry, err := machineFromDestination(*draft, entryName)
+		machineID, entry, err := s.machineFromDestination(*draft, entryName)
 		if err != nil {
 			return nil, err
 		}
@@ -434,10 +460,10 @@ func EditAddEntry(draft *any, collection []string, name *string) ([]string, erro
 		return append(path, machineID), nil
 	}
 	if entryName == "" {
-		return nil, settingsError("Choose a name for the new entry.")
+		return nil, settingsError(s.loc.T("Choose a name for the new entry."))
 	}
 	if _, exists := object.Get(entryName); exists {
-		return nil, settingsError(fmt.Sprintf("An entry named %s already exists.", buildIdentityDebug(entryName)))
+		return nil, settingsError(s.loc.F("An entry named %s already exists.", buildIdentityDebug(entryName)))
 	}
 	path = append(path, entryName)
 	var entry any
@@ -458,18 +484,21 @@ func isMachines(collection []string) bool {
 // AddPrompt is what a named collection asks for when an entry is added to
 // it. A machine is added by what a person would hand ssh, which is the one
 // thing they know about it; every other collection takes the entry's name.
-func AddPrompt(collection []string) string {
+func AddPrompt(collection []string) string { return settingsHere().AddPrompt(collection) }
+
+// AddPrompt is AddPrompt in s's language.
+func (s SettingsText) AddPrompt(collection []string) string {
 	if isMachines(collection) {
-		return "SSH destination: user@host, or a Host from your SSH config"
+		return s.loc.T("SSH destination: user@host, or a Host from your SSH config")
 	}
-	return "Name for the new entry"
+	return s.loc.T("Name for the new entry")
 }
 
 // machineFromDestination is the SSH machine a destination describes, with
 // the id it gets. The machine is named after the host, so the one answer
 // gives it a name, a host, a user and a port.
-func machineFromDestination(draft any, destination string) (string, jsonvalue.Object, error) {
-	connection, err := ParseSSHDestination(destination)
+func (s SettingsText) machineFromDestination(draft any, destination string) (string, jsonvalue.Object, error) {
+	connection, err := s.ParseSSHDestination(destination)
 	if err != nil {
 		return "", nil, err
 	}
@@ -486,7 +515,7 @@ func machineFromDestination(draft any, destination string) (string, jsonvalue.Ob
 		// The configuration refuses two machines that are one connection;
 		// it decides what one connection is.
 		if ssh, ok := machine.(core.MachineSsh); ok && core.SSHConnectionEqual(ssh.SSH, connection) {
-			return "", nil, settingsError(fmt.Sprintf("Machine %s already connects to %s.", member.Key, destination))
+			return "", nil, settingsError(s.loc.F("Machine %s already connects to %s.", member.Key, destination))
 		}
 	}
 	// A machine's bare runtime takes the machine's own id, so an id a
@@ -521,18 +550,24 @@ func machineFromDestination(draft any, destination string) (string, jsonvalue.Ob
 // is only a host: Mjolnir hands it to scp as well, which reads anything after
 // a colon as a path.
 func ParseSSHDestination(destination string) (core.SshConnection, error) {
+	return settingsHere().ParseSSHDestination(destination)
+}
+
+// ParseSSHDestination is ParseSSHDestination with its refusals in s's
+// language.
+func (s SettingsText) ParseSSHDestination(destination string) (core.SshConnection, error) {
 	destination = strings.TrimSpace(destination)
 	notDestination := func() (core.SshConnection, error) {
-		return core.SshConnection{}, settingsError(fmt.Sprintf(
+		return core.SshConnection{}, settingsError(s.loc.F(
 			"%s is not an SSH destination. Enter user@host, host:port, or a Host from your SSH config.",
 			buildIdentityDebug(destination)))
 	}
 	switch {
 	case destination == "":
-		return core.SshConnection{}, settingsError("Enter the machine's SSH destination: user@host, or a Host from your SSH config.")
+		return core.SshConnection{}, settingsError(s.loc.T("Enter the machine's SSH destination: user@host, or a Host from your SSH config."))
 	// ssh would read it as an option, and nothing else here may either.
 	case strings.HasPrefix(destination, "-"):
-		return core.SshConnection{}, settingsError("An SSH destination cannot start with '-'.")
+		return core.SshConnection{}, settingsError(s.loc.T("An SSH destination cannot start with '-'."))
 	case strings.ContainsFunc(destination, unicode.IsSpace):
 		return notDestination()
 	}
@@ -543,7 +578,7 @@ func ParseSSHDestination(destination string) (core.SshConnection, error) {
 			return notDestination()
 		}
 		if _, hasPassword := parsed.User.Password(); hasPassword {
-			return core.SshConnection{}, settingsError("Leave the password out of the destination: Mjolnir connects with your SSH keys.")
+			return core.SshConnection{}, settingsError(s.loc.T("Leave the password out of the destination: Mjolnir connects with your SSH keys."))
 		}
 		user, host, port = parsed.User.Username(), parsed.Hostname(), parsed.Port()
 	} else {
@@ -662,16 +697,21 @@ func Removable(draft any, path []string) bool {
 
 // RemoveEntry removes the collection entry at path.
 func RemoveEntry(draft *any, path []string) (Removal, error) {
+	return settingsHere().RemoveEntry(draft, path)
+}
+
+// RemoveEntry is RemoveEntry in s's language.
+func (s SettingsText) RemoveEntry(draft *any, path []string) (Removal, error) {
 	if len(path) == 0 {
-		return Removal{}, settingsError("The settings themselves cannot be removed.")
+		return Removal{}, settingsError(s.loc.T("The settings themselves cannot be removed."))
 	}
 	key, parent := path[len(path)-1], path[:len(path)-1]
 	if value, found := settingsPointer(*draft, Pointer(parent)); !found || !IsCollection(parent, value) {
-		return Removal{}, settingsError("Only entries of a list can be removed.")
+		return Removal{}, settingsError(s.loc.T("Only entries of a list can be removed."))
 	}
 	isMachines := slices.Equal(parent, []string{"machines"})
 	if isMachines && key == core.LocalMachineID {
-		return Removal{}, settingsError("This machine is always available.")
+		return Removal{}, settingsError(s.loc.T("This machine is always available."))
 	}
 	// A runtime cannot outlive the machine it names, so removing a machine
 	// takes its runtimes with it. Left behind, they would make the next save
@@ -692,7 +732,7 @@ func RemoveEntry(draft *any, path []string) (Removal, error) {
 		case []any:
 			index, err := parseRustUint64(key)
 			if err != nil || index >= uint64(len(typed)) {
-				failure = settingsError("This list entry does not exist.")
+				failure = settingsError(s.loc.T("This list entry does not exist."))
 				return
 			}
 			*target = slices.Delete(typed, int(index), int(index)+1)
@@ -716,13 +756,14 @@ func RemoveEntry(draft *any, path []string) (Removal, error) {
 		settingsSet(draft, targets, "targets")
 		var text string
 		if len(runtimes) == 1 {
-			text = fmt.Sprintf("Removed machine %s and its runtime %s.", buildIdentityDebug(key), buildIdentityDebug(runtimes[0]))
+			text = s.loc.F("Removed machine %s and its runtime %s.", buildIdentityDebug(key), buildIdentityDebug(runtimes[0]))
 		} else {
 			quoted := make([]string, len(runtimes))
 			for i, runtime := range runtimes {
 				quoted[i] = buildIdentityDebug(runtime)
 			}
-			text = fmt.Sprintf("Removed machine %s and its %d runtimes %s.", buildIdentityDebug(key), len(runtimes), strings.Join(quoted, ", "))
+			text = s.loc.Count(int64(len(runtimes)), "Removed machine %s and its %d runtime %s.", "Removed machine %s and its %d runtimes %s.",
+				buildIdentityDebug(key), len(runtimes), strings.Join(quoted, ", "))
 		}
 		notice = &text
 	}

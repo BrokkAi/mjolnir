@@ -53,7 +53,7 @@ func liveAcceptedSuspend(t *testing.T, root string) (core.AcceptedSuspend, bool)
 }
 
 func TestAcceptedStopObservationFailureStaysClosingUntilRecovery(t *testing.T) {
-	liveSkipOnWindows(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedLiveParentTest(t, "accepted_stop_observation_failure_stays_closing_until_recovery") {
 		return
 	}
@@ -114,7 +114,7 @@ func TestAcceptedStopObservationFailureStaysClosingUntilRecovery(t *testing.T) {
 
 // Legacy archives preserve commits available only in the session clone.
 func TestLegacyArchiveRestorePreservesAClonesUnpushedWork(t *testing.T) {
-	liveSkipOnWindows(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedLiveParentTest(t, "legacy_archive_restore_preserves_a_clones_unpushed_work") {
 		return
 	}
@@ -134,7 +134,7 @@ func TestLegacyArchiveRestorePreservesAClonesUnpushedWork(t *testing.T) {
 }
 
 func TestSealedSuspendRetainsItsCheckpointWhenCaptureContactFails(t *testing.T) {
-	liveSkipOnWindows(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedLiveParentTest(t, "sealed_suspend_retains_its_checkpoint_when_capture_contact_fails") {
 		return
 	}
@@ -280,7 +280,7 @@ func TestSealedSuspendRetainsItsCheckpointWhenCaptureContactFails(t *testing.T) 
 // Legacy archives restore durable review refs while omitting the obsolete
 // review-baseline pin.
 func TestLegacyArchiveRestorePreservesAPublishedClonesDurableReviewRefs(t *testing.T) {
-	liveSkipOnWindows(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedLiveParentTest(t, "legacy_archive_restore_preserves_a_published_clones_durable_review_refs") {
 		return
 	}

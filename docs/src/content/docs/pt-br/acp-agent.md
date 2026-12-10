@@ -9,11 +9,11 @@ programa que fale o [Agent Client Protocol](https://agentclientprotocol.com/).
 O programa inicia `mj acp` em vez de um harness como `codex` ou
 `claude-agent-acp`, e cada sessão que ele cria é uma sessão do Mjolnir: ela é
 executada em um destino configurado, aparece em `mj sessions` e no
-visualizador web, é indexada para pesquisa e pode ser direcionada, ter o ponto
+visualizador web, é indexada para pesquisa e pode ser redirecionada, ter o ponto
 de controle salvo e ser retomada como qualquer outra.
 
 Isto é para programas que conduzem um agente por conta própria — um
-escalonador, um bot ou um editor que aceita um comando de agente
+agendador, um bot ou um editor que aceita um comando de agente
 personalizado. Se você conduz os agentes manualmente, o que você quer é a
 [interface do terminal](/pt-br/terminal-surface/).
 
@@ -58,9 +58,9 @@ mj acp --workspace town --profile codex-work --target builder --bundle product \
 
 `--at` exige `--bundle` e sempre faz o checkout do repositório principal do
 bundle; os outros repositórios usam os padrões deles. Omitir `--branch` deixa o
-HEAD destacado. `--base <revision>` define uma base de diff diferente; o padrão
+HEAD desanexado. `--base <revision>` define uma base de diff diferente; o padrão
 é `--at`. Sem `--at`, `--branch` indica uma branch existente para fazer
-checkout. Consulte o [contrato de criação de sessão](/pt-br/api-reference/#create-a-session)
+checkout. Consulte o [contrato de criação de sessão](/pt-br/api-reference/#criar-uma-sessão)
 para a semântica de falha, de nova tentativa e de recibo. O `session/new`
 espera a preparação e informa uma falha antes que um prompt possa ser
 executado. O ID de sessão retornado em caso de sucesso é o ID de sessão do
@@ -142,7 +142,7 @@ uma resposta que nunca virá.
 
 O adaptador termina quando o programa fecha o lado dele do pipe. Qualquer turno
 ainda em execução é interrompido primeiro, porque nada mais pode acompanhá-lo
-nem direcioná-lo. O que acontece com as sessões em seguida é escolha da
+nem redirecioná-lo. O que acontece com as sessões em seguida é escolha da
 política de saída, e a política cobre todas as sessões que este processo
 `mj acp` criou, qualquer que tenha sido o fim dos turnos delas: terminados,
 recusados, com falha, cancelados ou cortados quando o pipe foi fechado.
@@ -150,12 +150,12 @@ recusados, com falha, cancelados ou cortados quando o pipe foi fechado.
 | `--on-exit` | Cada sessão fica | Use para |
 | --- | --- | --- |
 | `keep` (padrão) | exatamente como estava, ativa no destino dela | um programa cujas sessões uma pessoa acompanha depois |
-| `suspend` | com o ponto de controle salvo, com o worker e o destino liberados; `mj resume --session <id>` a traz de volta | um escalonador que quer as execuções guardadas, mas não em execução |
-| `destroy` | com o ambiente e o arquivo de recuperação removidos; a conversa indexada no índice de histórico; a branch de origem legada mantida | um escalonador de execução única que obtém a resposta do turno |
+| `suspend` | com o ponto de controle salvo, com o worker e o destino liberados; `mj resume --session <id>` a traz de volta | um agendador que quer as execuções guardadas, mas não em execução |
+| `destroy` | com o ambiente e o arquivo de recuperação removidos; a conversa indexada no índice de histórico; a branch de origem legada mantida | um agendador de execução única que obtém a resposta do turno |
 
-Um escalonador de execução única — um que inicia o `mj acp` para um único
+Um agendador de execução única — um que inicia o `mj acp` para um único
 prompt, lê a resposta e termina — deve usar `destroy`, ou `suspend` se uma
-pessoa puder querer examinar uma execução depois. Com `keep`, um escalonador
+pessoa puder querer examinar uma execução depois. Com `keep`, um agendador
 assim deixa para trás uma sessão, um worker e um espaço de trabalho ativos a
 cada execução, e não tem mais nenhum id para limpá-los depois que o adaptador
 termina.

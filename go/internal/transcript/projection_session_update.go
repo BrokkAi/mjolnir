@@ -448,6 +448,13 @@ func pushStreamChunk(
 		return err
 	}
 	ordinal := event.Ordinal
+	// Only text the agent writes moves the session's agent-text time; closing
+	// the stream later or appending an image does not.
+	if agent && chunk.Content.Text != nil && strings.TrimSpace(chunk.Content.Text.Text) != "" &&
+		(mutation.LastAgentTextAtMs == nil || event.RecordedAtMs > *mutation.LastAgentTextAtMs) {
+		at := event.RecordedAtMs
+		mutation.LastAgentTextAtMs = &at
+	}
 	if existing != nil {
 		item := cloneTranscriptItem(existing)
 		switch body := item.Body.(type) {

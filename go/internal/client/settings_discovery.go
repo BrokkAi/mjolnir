@@ -27,6 +27,12 @@ const EffortsPending = "efforts_pending"
 // discovery could not reach; a draft that is not a configuration yet is
 // left as it is.
 func FillSubagentOptions(draft *any, capabilities *core.ProfileCapabilitiesSnapshot) (*string, error) {
+	return settingsHere().FillSubagentOptions(draft, capabilities)
+}
+
+// FillSubagentOptions is FillSubagentOptions saying what discovery could not
+// reach in s's language.
+func (s SettingsText) FillSubagentOptions(draft *any, capabilities *core.ProfileCapabilitiesSnapshot) (*string, error) {
 	config, err := ConfigFromDraft(*draft)
 	if err != nil {
 		return nil, err
@@ -46,8 +52,7 @@ func FillSubagentOptions(draft *any, capabilities *core.ProfileCapabilitiesSnaps
 				effortsPending := false
 				if options != nil {
 					if efforts := capabilities.Options(&config, model); efforts != nil {
-						options.Efforts = efforts.Efforts
-						options.Unavailable = efforts.Unavailable
+						options.TakeEffortsFrom(efforts)
 					} else {
 						effortsPending = true
 					}
@@ -55,7 +60,7 @@ func FillSubagentOptions(draft *any, capabilities *core.ProfileCapabilitiesSnaps
 				var value any
 				if options != nil {
 					if len(options.Unavailable) > 0 && unreachable == nil {
-						text := "Discovery: " + strings.Join(options.Unavailable, "; ")
+						text := s.loc.F("Discovery: %s", strings.Join(options.Unavailable, "; "))
 						unreachable = &text
 					}
 					value = subagentOptionsValue(options)
@@ -83,6 +88,8 @@ func cloneSubagentOptions(options *core.SubagentOptions) *core.SubagentOptions {
 		Models:      slices.Clone(options.Models),
 		Efforts:     slices.Clone(options.Efforts),
 		Unavailable: slices.Clone(options.Unavailable),
+		Pending:     slices.Clone(options.Pending),
+		Failed:      slices.Clone(options.Failed),
 	}
 	return &cloned
 }
@@ -110,19 +117,11 @@ func subagentOptionsValue(options *core.SubagentOptions) any {
 	return value
 }
 
-// unavailablePending is whether an options value names a reason that
+// unavailablePending is whether an options value names a profile whose
 // discovery is still pending.
 func unavailablePending(value any) bool {
-	reasons, ok := settingsArray(settingsGet(value, "unavailable"))
-	if !ok {
-		return false
-	}
-	for _, reason := range reasons {
-		if text, ok := settingsString(reason); ok && strings.Contains(text, "pending") {
-			return true
-		}
-	}
-	return false
+	pending, ok := settingsArray(settingsGet(value, "pending"))
+	return ok && len(pending) != 0
 }
 
 // FillReviewerOptions fills reviewer choices from the same profile catalog
@@ -152,8 +151,7 @@ func FillReviewerOptions(draft *any, capabilities *core.ProfileCapabilitiesSnaps
 				options.Set(strconv.Itoa(index), value)
 				continue
 			}
-			current.Efforts = efforts.Efforts
-			current.Unavailable = efforts.Unavailable
+			current.TakeEffortsFrom(efforts)
 		}
 		value := subagentOptionsValue(current)
 		if unavailablePending(value) {

@@ -140,20 +140,17 @@ func (r *RuntimeState) wakeMailboxActorChange(id string, old, next mailboxActorD
 	if old == next || r.ownerField == nil {
 		return
 	}
-	parents := withOwner(r, func(owner *runtimeStateOwner) []string {
-		var ids []string
+	withOwner(r, func(owner *runtimeStateOwner) struct{} {
 		if _, ok := owner.indexes.reportParents.Get(id); ok &&
 			(old.connected != next.connected || old.hasSnapshot != next.hasSnapshot || old.requests != next.requests || old.completions != next.completions || old.queueError != next.queueError) {
-			ids = append(ids, id)
+			r.mailboxWake.wakeParents(id)
 		}
-		// Keep requests, completions, and queueError in the child comparison
-		// because childHandbackPending reads the child's delegation queue.
+		// The child's delegation queue also affects its handback.
 		if relation := owner.controller().State.Subagents.GetShared(id); relation != nil {
-			ids = append(ids, relation.ParentSessionID)
+			r.mailboxWake.wakeChild(relation.ParentSessionID, id)
 		}
-		return ids
+		return struct{}{}
 	})
-	r.mailboxWake.wakeParents(parents...)
 }
 
 // RunDaemonProcess runs the daemon until it is asked to stop. ctx is the
@@ -266,6 +263,13 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 		maintainDaemonLaunchSidecar(sidecar, nil, nil)
 	}
 	return outcome.Err
+}
+
+func imageRefreshFailureNotice(report daemonfeed.ImageRefreshReportFailed) string {
+	if report.Platform != "" {
+		return l10n.F("Could not pull image %s for %s on %s: %s", report.Image, report.Platform, report.Host, report.Error)
+	}
+	return l10n.F("Could not pull image %s on %s: %s", report.Image, report.Host, report.Error)
 }
 
 // listenerAddress is `listener.local_addr()`.
@@ -912,7 +916,16 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 			case daemonfeed.ImageRefreshReportPulled:
 				text = fmt.Sprintf("Image %s is ready on %s.", report.Image, report.Host)
 			case daemonfeed.ImageRefreshReportFailed:
-				text = fmt.Sprintf("Could not pull image %s on %s: %s", report.Image, report.Host, report.Error)
+				text = imageRefreshFailureNotice(report)
+			case daemonfeed.ImageRefreshReportHostFailed:
+				switch report.Step {
+				case refreshStepPrepare:
+					text = l10n.F("Could not prepare the image refresh on %s: %s", report.Host, report.Error)
+				case refreshStepEngineStatus:
+					text = l10n.F("Could not check the container engine on %s: %s", report.Host, report.Error)
+				case refreshStepReconcile:
+					text = l10n.F("Could not reconcile Nitro sandbox images on %s: %s", report.Host, report.Error)
+				}
 			}
 			state.pushNotice("", text)
 		},

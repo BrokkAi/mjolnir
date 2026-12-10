@@ -1,12 +1,12 @@
 // Priority: Decision Cards, live vanilla elicitations, and every session
 // that needs the person in one newest-first feed, with AFK and this
-// device's push controls in the header. Activity is a pure feed; Decisions
+// device's push controls in the header. Decisions
 // groups the cards and elicitations by session.
 // The shell reports activity for auto-AFK; `operatorPresence` owns the AFK
 // request so this button and the desktop app's controls agree.
 
 import { CheckCircle2 } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { SessionRow } from '../../api/types';
 import { PushBanner } from '../push/PushBanner';
 import { useSessionStore } from '../../stores/useSessionStore';
@@ -14,9 +14,15 @@ import { useUiStore, type PriorityAnchor, type PriorityTab } from '../../stores/
 import { DecisionCardItem } from './DecisionCardItem';
 import { InlineElicitationCard } from './InlineElicitationCard';
 import { NotificationItem } from './NotificationItem';
-import { AFK_EXPLANATION, setOperatorAway, useOperatorAway } from './operatorPresence';
+import { afkExplanation, setOperatorAway, useOperatorAway } from './operatorPresence';
+import { t, tf, tn } from '../../l10n';
 import {
+  acceptedMatches,
   decisionSessionGroups,
+  dismissalTarget,
+  notificationsIgnored,
+  publishedDismissal,
+  type AcceptedDismissal,
   flattenDecisionGroups,
   hasLiveElicitation,
   inboxItems,
@@ -101,10 +107,25 @@ export default function NotificationsView(_props: NotificationsViewProps) {
   const meta = useSessionStore(state => state.meta);
   const sessionsById = useSessionStore(state => state.sessionsById);
   const decisionCards = useSessionStore(state => state.decisionCards);
+  const dispatchAction = useSessionStore(state => state.dispatchAction);
   const navigate = useUiStore(state => state.navigate);
   const tab = useUiStore(state => state.priorityTab);
   const setTab = useUiStore(state => state.setPriorityTab);
 
+  const [accepted, setAccepted] = useState<Record<string, AcceptedDismissal>>({});
+  // Retire optimistic dismissals once the server stream moves past the dismissed target.
+  useEffect(() => {
+    setAccepted(current => {
+      let changed = false;
+      const next: Record<string, AcceptedDismissal> = {};
+      for (const [id, seen] of Object.entries(current)) {
+        const row = sessionsById[id];
+        if (!row || !acceptedMatches(row, { [id]: seen })) changed = true;
+        else next[id] = seen;
+      }
+      return changed ? next : current;
+    });
+  }, [sessionsById]);
   const rootRef = useRef<HTMLDivElement>(null);
   const navRef = useRef<HTMLDivElement>(null);
   const activeDecisionId = useUiStore(state => state.activeDecisionId);
@@ -113,7 +134,7 @@ export default function NotificationsView(_props: NotificationsViewProps) {
 
   const rows = useMemo<SessionRow[]>(() => Object.values(sessionsById), [sessionsById]);
 
-  const items = useMemo(() => inboxItems(rows), [rows]);
+  const items = useMemo(() => inboxItems(rows, accepted), [accepted, rows]);
   const rowMap = useMemo(() => new Map(rows.map(row => [row.id, row])), [rows]);
   const visibleCards = useMemo(() => visibleDecisionCards(decisionCards, rowMap), [decisionCards, rowMap]);
   const elicitationRows = useMemo(() => rows.filter(hasLiveElicitation), [rows]);
@@ -226,16 +247,56 @@ export default function NotificationsView(_props: NotificationsViewProps) {
   const { away, pending: afkPending, error: afkError } = useOperatorAway();
   const toggleAway = () => setOperatorAway(!away);
 
+  const onDismiss = useCallback(
+    async (row: SessionRow) => {
+      const target = dismissalTarget(row);
+      if (!target) throw new Error(t('This notification cannot be dismissed.'));
+      await dispatchAction({
+        action: 'dismiss-notification',
+        session_id: row.id,
+        target,
+      });
+      const entry: AcceptedDismissal = {
+        target: JSON.stringify(publishedDismissal(row)),
+        card: Boolean(row.notification_card),
+      };
+      const latest = useSessionStore.getState().sessionsById[row.id];
+      if (!latest || !acceptedMatches(latest, { [row.id]: entry })) return;
+      setAccepted(current => ({ ...current, [row.id]: entry }));
+    },
+    [dispatchAction],
+  );
+
+  const onMute = useCallback(
+    async (row: SessionRow) => {
+      await dispatchAction({
+        action: 'set-session-notifications-ignored',
+        session_id: row.id,
+        ignored: !notificationsIgnored(row),
+      });
+    },
+    [dispatchAction],
+  );
+
+  const awaitingCount = useMemo(() => {
+    const shownIds = new Set(items.map(item => item.row.id));
+    let unshownElicitations = 0;
+    for (const row of elicitationRows) {
+      if (!shownIds.has(row.id)) unshownElicitations += 1;
+    }
+    return entries.length + unshownElicitations;
+  }, [elicitationRows, entries.length, items]);
+
   return (
     <div ref={rootRef} className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-4 p-4 pb-8">
       <header className="flex min-w-0 flex-col gap-3">
         <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
           <div className="min-w-0">
-            <h1 className="text-xl font-semibold text-fg">Priority</h1>
+            <h1 className="text-xl font-semibold text-fg">{t('Priority')}</h1>
             <p className="mt-0.5 text-sm text-muted">
-              {entries.length === 0
-                ? 'Nothing needs you right now.'
-                : `${entries.length} awaiting you`}
+              {awaitingCount === 0
+                ? t('Nothing needs you right now.')
+                : tn(awaitingCount, '%d awaiting you', '%d awaiting you', awaitingCount)}
             </p>
           </div>
           <button
@@ -243,7 +304,7 @@ export default function NotificationsView(_props: NotificationsViewProps) {
             onClick={() => void toggleAway()}
             disabled={afkPending !== null}
             aria-pressed={away}
-            title={away ? 'End AFK: questions go to you again.' : `Go AFK: ${AFK_EXPLANATION}`}
+            title={away ? t('End AFK: questions go to you again.') : tf('Go AFK: %s', afkExplanation())}
             className={`min-h-11 rounded-lg border px-4 text-sm font-semibold disabled:opacity-60 ${
               away
                 ? 'border-warn/60 bg-warn/15 text-warn'
@@ -251,18 +312,17 @@ export default function NotificationsView(_props: NotificationsViewProps) {
             }`}
           >
             {afkPending === true
-              ? 'Going AFK…'
+              ? t('Going AFK…')
               : afkPending === false
-                ? 'Ending AFK…'
+                ? t('Ending AFK…')
                 : away
-                  ? 'End AFK'
-                  : 'Go AFK'}
+                  ? t('End AFK')
+                  : t('Go AFK')}
           </button>
         </div>
         {away && (
           <p role="status" className="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-[13px] text-fg">
-            Operator away is on. New questions are skipped once so the agent can keep moving; they
-            still wait here for you.
+            {t('Operator away is on. New questions are skipped once so the agent can keep moving; they still wait here for you.')}
           </p>
         )}
         {afkError && (
@@ -271,11 +331,11 @@ export default function NotificationsView(_props: NotificationsViewProps) {
           </p>
         )}
         <PushBanner />
-        <div role="tablist" aria-label="Priority views" className="flex flex-wrap gap-2">
+        <div role="tablist" aria-label={t('Priority views')} className="flex flex-wrap gap-2">
           {(
             [
-              ['activity', `Activity (${entries.length})`],
-              ['decisions', `Decisions (${decisionCount})`],
+              ['activity', tf('Activity (%d)', entries.length)],
+              ['decisions', tf('Decisions (%d)', decisionCount)],
             ] as [PriorityTab, string][]
           ).map(([value, label]) => (
             <button
@@ -294,35 +354,35 @@ export default function NotificationsView(_props: NotificationsViewProps) {
         </div>
       </header>
 
-      {entries.length === 0 ? (
+      {entries.length === 0 && decisionCount === 0 ? (
         <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
           <CheckCircle2 className="size-9 text-ok" aria-hidden />
-          <h2 className="text-lg font-semibold text-fg">All caught up</h2>
+          <h2 className="text-lg font-semibold text-fg">{t('All caught up')}</h2>
           <p className="max-w-sm text-sm text-muted">
-            Nothing is waiting for you. Start a new session or check on a workspace.
+            {t('Nothing is waiting for you. Start a new session or check on a workspace.')}
           </p>
           <button
             type="button"
             onClick={() => navigate({ name: 'workspace' })}
             className="min-h-11 rounded-lg bg-accent px-5 text-sm font-semibold text-accent-fg"
           >
-            Open Workspaces
+            {t('Open Workspaces')}
           </button>
         </section>
       ) : tab === 'decisions' ? (
-        <div role="tabpanel" aria-label="Decisions" className="flex min-w-0 flex-col gap-4">
+        <div role="tabpanel" aria-label={t('Decisions')} className="flex min-w-0 flex-col gap-4">
           {decisionCount === 0 ? (
             <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
-              <h2 className="text-lg font-semibold text-fg">No decisions waiting</h2>
+              <h2 className="text-lg font-semibold text-fg">{t('No decisions waiting')}</h2>
               <p className="max-w-sm text-sm text-muted">
-                {entries.length} other {entries.length === 1 ? 'item needs' : 'items need'} you.
+                {tn(entries.length, '%d other item needs you.', '%d other items need you.', entries.length)}
               </p>
               <button
                 type="button"
                 onClick={() => setTab('activity')}
                 className="min-h-11 rounded-lg bg-accent px-5 text-sm font-semibold text-accent-fg"
               >
-                View Activity ({entries.length})
+                {tf('View Activity (%d)', entries.length)}
               </button>
             </section>
           ) : (
@@ -330,7 +390,7 @@ export default function NotificationsView(_props: NotificationsViewProps) {
               <div
                 ref={navRef}
                 role="navigation"
-                aria-label="Decision navigation"
+                aria-label={t('Decision navigation')}
                 className="sticky top-0 z-10 flex items-center justify-between gap-2 rounded-xl border border-line bg-surface px-3 py-2"
               >
                 <button
@@ -339,7 +399,7 @@ export default function NotificationsView(_props: NotificationsViewProps) {
                   disabled={orderedDecisions.length <= 1 || activeIndex <= 0}
                   className="min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50"
                 >
-                  ‹ Previous
+                  {t('‹ Previous')}
                 </button>
                 <span className="text-sm text-muted" aria-live="polite">
                   {activeIndex + 1} / {orderedDecisions.length}
@@ -350,7 +410,7 @@ export default function NotificationsView(_props: NotificationsViewProps) {
                   disabled={orderedDecisions.length <= 1 || activeIndex >= orderedDecisions.length - 1}
                   className="min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50"
                 >
-                  Next ›
+                  {t('Next ›')}
                 </button>
               </div>
               {groups.map(group => {
@@ -365,10 +425,10 @@ export default function NotificationsView(_props: NotificationsViewProps) {
                       <h2 className="min-w-0 truncate font-semibold text-fg">{row.title || row.id}</h2>
                       {workspaceName && <span className="text-muted">{workspaceName}</span>}
                       <span className="rounded-full border border-line px-2 py-0.5 text-xs text-muted">
-                        {group.entries.length === 1 ? '1 decision' : `${group.entries.length} decisions`}
+                        {tn(group.entries.length, '%d decision', '%d decisions', group.entries.length)}
                       </span>
                       <span className="text-xs text-muted">
-                        {suspended ? 'Suspended' : row.attention === 'working' ? '● working' : 'Idle'}
+                        {suspended ? t('Suspended') : row.attention === 'working' ? t('● working') : t('Idle')}
                       </span>
                       {suspended && row.workspace_id ? (
                         <button
@@ -376,7 +436,7 @@ export default function NotificationsView(_props: NotificationsViewProps) {
                           onClick={() => navigate({ name: 'resume', workspaceId: row.workspace_id!, sessionId: row.id, from: 'priority' })}
                           className="ml-auto min-h-10 rounded-lg border border-line px-3 text-sm font-medium"
                         >
-                          Resume
+                          {t('Resume')}
                         </button>
                       ) : (
                         <button
@@ -384,7 +444,7 @@ export default function NotificationsView(_props: NotificationsViewProps) {
                           onClick={() => navigate({ name: 'conversation', sessionId: row.id, from: 'priority' })}
                           className="ml-auto min-h-10 rounded-lg border border-line px-3 text-sm font-medium"
                         >
-                          Open Session ↗
+                          {t('Open Session ↗')}
                         </button>
                       )}
                     </header>
@@ -422,29 +482,45 @@ export default function NotificationsView(_props: NotificationsViewProps) {
           )}
         </div>
       ) : (
-        <div role="tabpanel" aria-label="Activity">
-          <ul role="list" className="flex min-w-0 flex-col gap-3">
-            {entries.map(entry => {
-              if (entry.kind === 'decision') {
-                const row = rowMap.get(entry.card.session_id)!;
+        <div role="tabpanel" aria-label={t('Activity')}>
+          {entries.length === 0 ? (
+            <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
+              <CheckCircle2 className="size-9 text-ok" aria-hidden />
+              <h2 className="text-lg font-semibold text-fg">{t('All caught up')}</h2>
+              <button
+                type="button"
+                onClick={() => setTab('decisions')}
+                className="min-h-11 rounded-lg bg-accent px-5 text-sm font-semibold text-accent-fg"
+              >
+                {tf('Decisions (%d)', decisionCount)}
+              </button>
+            </section>
+          ) : (
+            <ul role="list" className="flex min-w-0 flex-col gap-3">
+              {entries.map(entry => {
+                if (entry.kind === 'decision') {
+                  const row = rowMap.get(entry.card.session_id)!;
+                  return (
+                    <li key={`decision:${entry.id}`} role="listitem" data-priority-entry={`decision:${entry.id}`}>
+                      <DecisionCardItem card={entry.card} row={row} workspaceName={row.workspace_id ? workspaceNames[row.workspace_id] : undefined} now={now} />
+                    </li>
+                  );
+                }
+                const { item } = entry;
                 return (
-                  <li key={`decision:${entry.id}`} role="listitem" data-priority-entry={`decision:${entry.id}`}>
-                    <DecisionCardItem card={entry.card} row={row} workspaceName={row.workspace_id ? workspaceNames[row.workspace_id] : undefined} now={now} />
+                  <li key={`notification:${entry.id}`} role="listitem" className="min-w-0" data-priority-entry={`notification:${entry.id}`}>
+                    <NotificationItem
+                      item={item}
+                      workspaceName={item.row.workspace_id ? workspaceNames[item.row.workspace_id] : undefined}
+                      now={now}
+                      onDismiss={onDismiss}
+                      onMute={onMute}
+                    />
                   </li>
                 );
-              }
-              const { item } = entry;
-              return (
-                <li key={`notification:${entry.id}`} role="listitem" className="min-w-0" data-priority-entry={`notification:${entry.id}`}>
-                  <NotificationItem
-                    item={item}
-                    workspaceName={item.row.workspace_id ? workspaceNames[item.row.workspace_id] : undefined}
-                    now={now}
-                  />
-                </li>
-              );
-            })}
-          </ul>
+              })}
+            </ul>
+          )}
         </div>
       )}
     </div>

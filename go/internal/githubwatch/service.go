@@ -640,47 +640,53 @@ func pollCycleWithBackoff(ctx context.Context, host GithubWatchHost, snapshot Gi
 				"error", result.err.Error(), "retry_seconds", uint64(delay/time.Second))
 		}
 	}
-	var visitedActors map[string]struct{}
-	if scannedAboveCursor != nil {
-		visitedActors = make(map[string]struct{}, state.Sessions.Len())
-	}
-	for actor := range state.Sessions.Values() {
-		if ctx.Err() != nil {
-			return nil
-		}
-		if actor.State == core.SessionStateDestroyedWithDataLoss {
-			continue
-		}
-		owner, ok := resolveSubscriptionOwner(state, actor.ID)
-		if !ok {
-			continue
-		}
-		var scanned *actorToolScanState
+	candidates, err := blockingDB(store.LoadGithubScanCandidateSessions)
+	if err != nil {
+		slog.Warn("GitHub tool scan failed", "error", err.Error())
+	} else {
+		var visitedActors map[string]struct{}
 		if scannedAboveCursor != nil {
-			visitedActors[actor.ID] = struct{}{}
-			scanned = scannedAboveCursor[actor.ID]
-			if scanned == nil {
-				scanned = &actorToolScanState{}
+			visitedActors = make(map[string]struct{}, len(candidates))
+		}
+		for _, id := range slices.Sorted(maps.Keys(candidates)) {
+			if ctx.Err() != nil {
+				return nil
+			}
+			actor, ok := state.Sessions.Get(id)
+			if !ok || actor.State == core.SessionStateDestroyedWithDataLoss {
+				continue
+			}
+			owner, ok := resolveSubscriptionOwner(state, actor.ID)
+			if !ok {
+				continue
+			}
+			var scanned *actorToolScanState
+			if scannedAboveCursor != nil {
+				visitedActors[actor.ID] = struct{}{}
+				scanned = scannedAboveCursor[actor.ID]
+				if scanned == nil {
+					scanned = &actorToolScanState{}
+				}
+			}
+			err := scanActor(ctx, host, &config, control, &actor, &owner, scanned)
+			if scannedAboveCursor != nil {
+				if len(scanned.skip.Seen) > 0 {
+					scannedAboveCursor[actor.ID] = scanned
+				} else {
+					delete(scannedAboveCursor, actor.ID)
+				}
+			}
+			if err != nil {
+				if isGithubEventsDisabled(err) {
+					return err
+				}
+				slog.Warn("GitHub tool scan failed", "session", actor.ID, "error", err.Error())
 			}
 		}
-		err := scanActor(ctx, host, &config, control, actor, &owner, scanned)
-		if scannedAboveCursor != nil {
-			if len(scanned.skip.Seen) > 0 {
-				scannedAboveCursor[actor.ID] = scanned
-			} else {
-				delete(scannedAboveCursor, actor.ID)
+		for id := range scannedAboveCursor {
+			if _, ok := visitedActors[id]; !ok {
+				delete(scannedAboveCursor, id)
 			}
-		}
-		if err != nil {
-			if isGithubEventsDisabled(err) {
-				return err
-			}
-			slog.Warn("GitHub tool scan failed", "session", actor.ID, "error", err.Error())
-		}
-	}
-	for id := range scannedAboveCursor {
-		if _, ok := visitedActors[id]; !ok {
-			delete(scannedAboveCursor, id)
 		}
 	}
 	watched, err := blockingDB(store.LoadGithubWatchedRepositories)

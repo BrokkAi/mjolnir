@@ -106,7 +106,7 @@ func liveSuspendRequest(withoutCheckpoint bool) client.SessionLifecycleRequestSu
 // record lists what was stopped for its model. A child that cannot be
 // stopped retains its ownership and prevents shared-file retirement.
 func TestSuspendingAParentStopsItsSubAgentsAndListsThemOnTheParent(t *testing.T) {
-	liveSkipOnWindows(t)
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_SUSPEND_STOPS_SUBAGENTS"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		directory := t.TempDir()
@@ -297,7 +297,6 @@ func TestSuspendingAParentStopsItsSubAgentsAndListsThemOnTheParent(t *testing.T)
 
 // Hard-won: #1709: parent suspension could reconcile an ineligible Error child.
 func TestParentSuspensionSkipsErrorOwnedChildWithoutReconcilingMove(t *testing.T) {
-	liveSkipOnWindows(t)
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -341,7 +340,7 @@ func TestParentSuspensionSkipsErrorOwnedChildWithoutReconcilingMove(t *testing.T
 
 // Borrowed children are stopped before capture and reported if capture fails.
 func TestAFailedFinalSyncReportsTheStoppedBorrowedSubAgent(t *testing.T) {
-	liveSkipOnWindows(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedLiveParentTest(t, "a_failed_final_sync_reports_the_stopped_borrowed_sub_agent") {
 		return
 	}
@@ -414,7 +413,7 @@ func TestAFailedFinalSyncReportsTheStoppedBorrowedSubAgent(t *testing.T) {
 }
 
 func TestOldCheckpointWorkerUpgradeRefusalOffersWithoutCheckpoint(t *testing.T) {
-	liveSkipOnWindows(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedLiveParentTest(t, "old_checkpoint_worker_upgrade_refusal_offers_without_checkpoint") {
 		return
 	}
@@ -436,7 +435,7 @@ func TestOldCheckpointWorkerUpgradeRefusalOffersWithoutCheckpoint(t *testing.T) 
 
 // Discarding the changes since a recovery copy stops the parent's sub-agents.
 func TestDiscardingChangesSinceACheckpointStopsTheSubAgents(t *testing.T) {
-	liveSkipOnWindows(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedLiveParentTest(t, "discarding_changes_since_a_checkpoint_stops_the_sub_agents") {
 		return
 	}
@@ -548,7 +547,7 @@ func TestDiscardingChangesSinceACheckpointStopsTheSubAgents(t *testing.T) {
 
 // Hard-won: #1507: an accepted Discard failure disappeared when its observer left.
 func TestAcceptedSuspendFailureIsPublishedWithoutAnObserver(t *testing.T) {
-	liveSkipOnWindows(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedLiveParentTest(t, "accepted_suspend_failure_is_published_without_an_observer") {
 		return
 	}
@@ -683,7 +682,7 @@ func TestAcceptedSuspendFailureIsPublishedWithoutAnObserver(t *testing.T) {
 
 // Hard-won: #1507: an accepted Discard had no durable teardown intent before target removal.
 func TestDiscardIntentRecoversWithoutCheckpointingAndReconcilesChildren(t *testing.T) {
-	liveSkipOnWindows(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedLiveParentTest(t, "discard_intent_recovers_without_checkpointing_and_reconciles_children") {
 		return
 	}
@@ -761,7 +760,7 @@ func TestDiscardIntentRecoversWithoutCheckpointingAndReconcilesChildren(t *testi
 //
 // Hard-won: d705260d: the failed-suspend path did not tell a live parent which children had stopped.
 func TestAFailedSuspendTellsALiveParentAtOnceWhichSubAgentsWereStopped(t *testing.T) {
-	liveSkipOnWindows(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedLiveParentTest(t, "a_failed_suspend_tells_a_live_parent_at_once_which_sub_agents_were_stopped") {
 		return
 	}
@@ -805,7 +804,7 @@ func TestAFailedSuspendTellsALiveParentAtOnceWhichSubAgentsWereStopped(t *testin
 //
 // Hard-won: 6bfe27a7: a child stopped by parent suspend appeared as Destroying and cancellable.
 func TestASubAgentItsParentsSuspendStopsIsShownStoppingNotDestroying(t *testing.T) {
-	liveSkipOnWindows(t)
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_SUSPEND_SHOWS_STOPPING"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
@@ -869,7 +868,7 @@ func TestASubAgentItsParentsSuspendStopsIsShownStoppingNotDestroying(t *testing.
 }
 
 func TestSuspendingAParentStopsSubAgentsConcurrentlyBeforeFinishingParentClose(t *testing.T) {
-	liveSkipOnWindows(t)
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_SUSPEND_CONCURRENT_SUBAGENTS"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
@@ -953,7 +952,7 @@ func TestSuspendingAParentStopsSubAgentsConcurrentlyBeforeFinishingParentClose(t
 
 // Hard-won: #1765: queued worker prompts must prevent a destructive suspend.
 func TestCloseRefusesWorkerPromptWithoutHoldingBarrier(t *testing.T) {
-	liveSkipOnWindows(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedLiveParentTest(t, "close_refuses_worker_prompt_without_holding_barrier") {
 		return
 	}
@@ -991,7 +990,7 @@ func TestCloseRefusesWorkerPromptWithoutHoldingBarrier(t *testing.T) {
 
 // Hard-won: #1765: a legacy worker cannot provide atomic suspend admission.
 func TestCloseRefusesLegacyWorkerWithoutDisconnectingIt(t *testing.T) {
-	liveSkipOnWindows(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedLiveParentTest(t, "close_refuses_legacy_worker_without_disconnecting_it") {
 		return
 	}

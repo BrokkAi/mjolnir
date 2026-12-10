@@ -13,12 +13,14 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -237,6 +239,10 @@ func TestSettingsRoutesHideLiteralSecretsAndSaveThroughTheSharedModel(t *testing
 		{pageURI, `{"path": ["machines"]}`},
 		{editURI, `{"page": ["machines"], "edit": {"kind": "add", "path": ["machines"], "name": "ops@builder.example.test"}}`},
 		{saveURI, `{"page": ["subagents", "straightforward"]}`},
+		// A browser in French: the page and the refusal come back in its
+		// language.
+		{pageURI, `{"path": [], "language": "fr"}`},
+		{editURI, `{"page": ["subagents"], "edit": {"kind": "set", "path": ["subagents", "max_concurrent"], "text": "99"}, "language": "fr"}`},
 	}
 	saves := 0
 	for _, step := range steps {
@@ -665,13 +671,14 @@ func (b *machineProbeBackend) MachineDiscoverSetup(_ context.Context, request cl
 	return detection, nil
 }
 
-// The web Settings page asks a machine what it runs through the settings
+// The web Settings page asks machines what they run through the settings
 // edit route, as the terminal's Settings asks through the machine route. The
 // two sides change independently: the browser holds a draft whose secrets are
-// hidden, sends it with the Test action, and must get back the same draft
-// with the machine's runtimes added, the answer to show, and no secret.
-func TestTheWebSettingsTestActionAddsWhatAMachineRunsAndSaysWhyOneDidNot(t *testing.T) {
-	if !inIsolatedStore(t, "TestTheWebSettingsTestActionAddsWhatAMachineRunsAndSaysWhyOneDidNot") {
+// hidden, sends it with a machine's Test or the Runtimes page's Detect
+// runtimes, and must get back the same draft with the runtimes found added,
+// the answer to show, and no secret.
+func TestTheWebSettingsMachineActionsAddWhatMachinesRunAndSayWhyOneDidNot(t *testing.T) {
+	if !inIsolatedStore(t, "TestTheWebSettingsMachineActionsAddWhatMachinesRunAndSayWhyOneDidNot") {
 		return
 	}
 	const secret = "sk-literal-secret-0d93e1"
@@ -765,5 +772,108 @@ func TestTheWebSettingsTestActionAddsWhatAMachineRunsAndSaysWhyOneDidNot(t *test
 	}
 	if runtime := valueMember(valueMember(draft, "targets"), "refuser"); runtime != nil {
 		t.Fatalf("a machine that did not answer gained a runtime: %v", runtime)
+	}
+
+	// Detect runtimes on the Runtimes page asks every machine in the draft
+	// at once and says, a line each, what it left out and why.
+	backend.asked = nil
+	detected := edit([]string{"targets"}, `{"kind": "action", "id": "targets.detect"}`)
+	if len(backend.asked) != 1 || backend.asked[0].Scope != client.DetectScopeRuntimes ||
+		len(backend.asked[0].Machines) != 2 || backend.asked[0].Machines[0].First != "builder" || backend.asked[0].Machines[1].First != "refuser" {
+		t.Fatalf("asked %+v, want builder and refuser for runtimes", backend.asked)
+	}
+	const detectedWant = "Every usable runtime found is already listed.\n\nLeft out:\n" +
+		"Podman on builder: Podman is not installed.\n" +
+		"refuser: `ssh refuser true` failed: Permission denied (publickey). Fix: Install your public key on the host with `ssh-copy-id refuser`."
+	if got := answer(detected, "notice"); got != detectedWant {
+		t.Fatalf("notice = %q\nwant      %q", got, detectedWant)
+	}
+}
+
+// The daemon draws each browser's settings in that browser's language while
+// its own stays English. French and English requests made at the same time
+// each get exactly the page they would get alone, so no request's language
+// reaches another's text.
+func TestSettingsPagesAreDrawnInTheLanguageOfEachRequest(t *testing.T) {
+	if !inIsolatedStore(t, "TestSettingsPagesAreDrawnInTheLanguageOfEachRequest") {
+		return
+	}
+	writeConfig(t, core.ConfigPath(), fmt.Sprintf("version = %d\n", core.ConfigVersion))
+	app := serve(newTestServer(t, anySnapshot()).options)
+	cookie := loginCookie(t, app)
+	status, body := settingsRequest(app, cookie, "/api/v1/settings", nil)
+	if status != http.StatusOK {
+		t.Fatalf("%d %s", status, body)
+	}
+	draft := valueMember(mustParse(t, body), "draft")
+
+	type call struct{ uri, body string }
+	pageAt := func(language any, path ...any) call {
+		request := jsonvalue.Object{{Key: "draft", Value: draft}, {Key: "path", Value: append([]any{}, path...)}}
+		if language != nil {
+			request.Set("language", language)
+		}
+		return call{"/api/v1/settings/page", mustMarshal(t, request)}
+	}
+	page := func(language any) call { return pageAt(language) }
+	// A refused edit answers with a reason, which is the model's own text.
+	edit := func(language any) call {
+		request := jsonvalue.Object{
+			{Key: "draft", Value: draft},
+			{Key: "page", Value: []any{"subagents"}},
+			{Key: "edit", Value: mustParse(t, `{"kind": "set", "path": ["subagents", "max_concurrent"], "text": "99"}`)},
+		}
+		if language != nil {
+			request.Set("language", language)
+		}
+		return call{"/api/v1/settings/edit", mustMarshal(t, request)}
+	}
+	answer := func(c call) string {
+		status, body := settingsRequest(app, cookie, c.uri, &c.body)
+		if status != http.StatusOK {
+			t.Errorf("%s: %d %s", c.uri, status, body)
+		}
+		return body
+	}
+	// What each request answers when it is the only one.
+	// The Interface page words the theme from core's labels, which take the
+	// request's language like the rest of the page.
+	calls := []call{page("fr"), page(nil), page("xx"), page(nil), edit("fr"), edit(nil), pageAt("fr", "interface"), pageAt(nil, "interface")}
+	alone := make([]string, len(calls))
+	for i, c := range calls {
+		alone[i] = answer(c)
+	}
+	if !strings.Contains(alone[0], `"breadcrumb":["Paramètres"]`) || !strings.Contains(alone[4], `"error":"Saisissez un nombre entier de 1 à 64."`) {
+		t.Fatalf("the French requests were not answered in French:\n%s\n%s", alone[0], alone[4])
+	}
+	if !strings.Contains(alone[1], `"breadcrumb":["Settings"]`) || !strings.Contains(alone[5], `"error":"Enter a whole number from 1 to 64."`) {
+		t.Fatalf("the requests without a language were not answered in English:\n%s\n%s", alone[1], alone[5])
+	}
+	if !strings.Contains(alone[6], "Minuit") || !strings.Contains(alone[7], "Midnight") || strings.Contains(alone[7], "Minuit") {
+		t.Fatalf("the Interface page did not word the theme in each request's language:\n%s\n%s", alone[6], alone[7])
+	}
+	if alone[2] != alone[1] {
+		t.Fatalf("a language without a catalog was not answered in English:\n%s", alone[2])
+	}
+	status, body = settingsRequest(app, cookie, "/api/v1/settings?language=fr", nil)
+	if status != http.StatusOK || !strings.Contains(body, `"breadcrumb":["Paramètres"]`) {
+		t.Fatalf("opening Settings in French: %d %s", status, body)
+	}
+
+	var wait sync.WaitGroup
+	for round := range 8 {
+		for i, c := range calls {
+			wait.Add(1)
+			go func() {
+				defer wait.Done()
+				if got := answer(c); got != alone[i] {
+					t.Errorf("round %d: %s %s answered\n%s\nwhen alone it answers\n%s", round, c.uri, c.body, got, alone[i])
+				}
+			}()
+		}
+	}
+	wait.Wait()
+	if got := l10n.Active(); got != l10n.English {
+		t.Fatalf("the daemon's own language became %s", got)
 	}
 }

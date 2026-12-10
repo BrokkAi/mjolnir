@@ -322,7 +322,7 @@ func TestDraftsEncodeTextAsSerdeJSONDoes(t *testing.T) {
 
 	chat := newTestChat()
 	chat.setInput("<a> & b\u2028c")
-	chat.beginSubmission("pending-1", SubmissionKindPrompt, PromptPayloadText("x<y>&\u2029"), "Sending")
+	chat.beginSubmission("pending-1", SubmissionKindPrompt, PromptPayloadText("x<y>&\u2029"), pendingSending)
 	saved := chat.Draft()
 	for _, raw := range []string{`{"text":"<a> & b` + "\u2028" + `c","images":[],"pending":[`, `"payload":{"text":"x<y>&` + "\u2029" + `","images":[]}`} {
 		if !strings.Contains(saved, raw) {

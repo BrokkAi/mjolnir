@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func submit(chat *ChatState, id string, text string) {
@@ -124,7 +125,7 @@ func TestFailedReceiptPreparationPreservesBytesIdentityAndVisibleDraft(t *testin
 		"original",
 		SubmissionKindPrompt,
 		payload,
-		"Sending…",
+		pendingSending,
 	)
 	chat.unconfirmSubmission("original", "connection reset")
 	chat.setInput("new draft")
@@ -147,8 +148,8 @@ func TestFailedReceiptPreparationPreservesBytesIdentityAndVisibleDraft(t *testin
 	if !reflect.DeepEqual(chat.pendingSubmissions[0].payload, payload) {
 		t.Fatalf("payload = %#v", chat.pendingSubmissions[0].payload)
 	}
-	if !strings.Contains(chat.pendingSubmissions[0].status, "install refused") {
-		t.Fatalf("status = %q", chat.pendingSubmissions[0].status)
+	if status := chat.pendingSubmissions[0].status.text(); !strings.Contains(status, "install refused") {
+		t.Fatalf("status = %q", status)
 	}
 	if len(chat.composerRuntime.preparedReceiptRetries) != 0 {
 		t.Fatalf("prepared retries = %v", chat.composerRuntime.preparedReceiptRetries)
@@ -258,8 +259,51 @@ func TestAnUnconfirmedStatusDoesNotRepeatItsPrefix(t *testing.T) {
 	chat := newSubmissionChat()
 	submit(chat, "one", "hello")
 	chat.unconfirmSubmission("one", "delivery unconfirmed: channel closed")
-	if status := chat.pendingSubmissions[0].status; status != "Delivery unconfirmed: channel closed" {
+	if status := chat.pendingSubmissions[0].status.text(); status != "Delivery unconfirmed: channel closed" {
 		t.Fatalf("status = %q", status)
+	}
+}
+
+// A saved draft records a pending row's status in English, the words older
+// builds wrote and read, whatever language the row was shown in; a draft an
+// older build saved restores each unconfirmed reason it recorded.
+func TestSavedDraftsRecordPendingStatusesInEnglish(t *testing.T) {
+	t.Cleanup(func() { l10n.Configure("") })
+	l10n.Configure("fr")
+	older := ChatDraftPrefix + `{"text":"","images":[],"pending":[` +
+		`{"id":"startup","kind":"Prompt","payload":{"text":"first","images":[]},"status":"Delivery unconfirmed: checking queued prompt",` +
+		`"startup_origin":{"inherited_draft":null,"move_operation_id":null},"represented":false,"finished":true,"recorded_at_ms":1,"submitted_after":0},` +
+		`{"id":"images","kind":"Prompt","payload":{"text":"second","images":[]},"status":"Delivery unconfirmed: image preparation failed: install refused",` +
+		`"represented":false,"finished":true,"recorded_at_ms":2,"submitted_after":0},` +
+		`{"id":"lost","kind":"Prompt","payload":{"text":"third","images":[]},"status":"Delivery unconfirmed: channel closed",` +
+		`"represented":false,"finished":true,"recorded_at_ms":3},` +
+		`{"id":"sending","kind":"Shell","payload":{"text":"pwd","images":[]},"status":"Sending…",` +
+		`"represented":false,"finished":false,"recorded_at_ms":4,"submitted_after":0}]}`
+	chat := newSubmissionChat()
+	chat.restoreDraft(older)
+	screen := submissionScreen(chat)
+	for _, shown := range []string{
+		"Envoi non confirmé : vérification du prompt en file d'attente",
+		"Envoi non confirmé : échec de la préparation des images : install refused",
+		"Envoi non confirmé : channel closed",
+	} {
+		if !strings.Contains(screen, shown) {
+			t.Fatalf("the restored rows lack %q:\n%s", shown, screen)
+		}
+	}
+	saved := chat.encodedDraft()
+	for _, stored := range []string{
+		`"status":"Delivery unconfirmed: checking queued prompt"`,
+		`"status":"Delivery unconfirmed: image preparation failed: install refused"`,
+		`"status":"Delivery unconfirmed: channel closed"`,
+		`"status":"Delivery unconfirmed"`,
+	} {
+		if !strings.Contains(saved, stored) {
+			t.Fatalf("the saved draft lacks %s:\n%s", stored, saved)
+		}
+	}
+	if strings.Contains(saved, "Envoi") {
+		t.Fatalf("the saved draft holds shown text:\n%s", saved)
 	}
 }
 
@@ -364,7 +408,7 @@ func TestRefusedShellKeepsContentInTheConversationAndRestoresThePrefix(t *testin
 		"shell",
 		SubmissionKindShell,
 		PromptPayloadText("pwd"),
-		"Sending…",
+		pendingSending,
 	)
 	applyChatRemoteResult(
 		chat,
@@ -416,7 +460,7 @@ func TestAnImageOnlyPendingSubmissionKeepsItsMarkerAndImageOnRefusal(t *testing.
 		"image",
 		SubmissionKindPrompt,
 		payload,
-		"Sending…",
+		pendingSending,
 	)
 	if screen := submissionScreen(chat); !strings.Contains(screen, "[image 1]") {
 		t.Fatal(screen)

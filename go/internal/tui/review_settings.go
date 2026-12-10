@@ -18,6 +18,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ReviewSettingsFocus is one control of the review settings editor. Every
@@ -239,13 +240,13 @@ func sessionConfigChoicesOffer(choices []core.SessionConfigChoice, value string)
 func adjustedEffortsNotice(adjustments []core.EffortAdjustment) string {
 	parts := make([]string, 0, len(adjustments))
 	for _, item := range adjustments {
-		used := "default"
+		used := l10n.Tc("reviewer effort", "default")
 		if item.Used != nil {
 			used = *item.Used
 		}
-		parts = append(parts, fmt.Sprintf("%s: %s → %s", item.Model, item.Requested, used))
+		parts = append(parts, l10n.F("%s: %s → %s", item.Model, item.Requested, used))
 	}
-	return "Adjusted reviewer efforts: " + strings.Join(parts, ", ")
+	return l10n.F("Adjusted reviewer efforts: %s", strings.Join(parts, ", "))
 }
 
 func (d *ReviewSettingsDialog) prepareDialogState() {
@@ -322,9 +323,12 @@ func (d *ReviewSettingsDialog) updateChoices(config *core.Config, snapshot *core
 					continue
 				}
 				choice.Effort = nil
-				for _, reason := range blockers {
-					if strings.Contains(reason, "discovery pending") {
-						reason = strings.ReplaceAll(reason, ": effort discovery pending", "") + " (timed out)"
+				for _, blocker := range blockers {
+					// A failure's reason is core's English text; a pending
+					// discovery is worded here.
+					reason := blocker.String()
+					if blocker.Pending() {
+						reason = l10n.F("%s (timed out)", blocker.Profile)
 					}
 					if !slices.Contains(failures, reason) {
 						failures = append(failures, reason)
@@ -332,7 +336,7 @@ func (d *ReviewSettingsDialog) updateChoices(config *core.Config, snapshot *core
 				}
 			}
 			if len(failures) > 0 {
-				notices = append(notices, fmt.Sprintf(
+				notices = append(notices, l10n.F(
 					"Reviewer effort discovery failed: %s; using defaults.",
 					strings.Join(failures, "; "),
 				))
@@ -447,7 +451,7 @@ func reviewSettingsDialogValidationError(snapshot *ReviewSettingsValidation, rev
 		return "", false
 	}
 	if len(review.Reviewers) > core.MaxReviewers {
-		return "Choose at most 3 reviewers.", true
+		return l10n.T("Choose at most 3 reviewers."), true
 	}
 	if !subagentChoicesEqual(snapshot.reviewers, review.Reviewers) {
 		return "", false
@@ -455,16 +459,19 @@ func reviewSettingsDialogValidationError(snapshot *ReviewSettingsValidation, rev
 	for index, reviewer := range review.Reviewers {
 		if strings.TrimSpace(reviewer.Model) == "" ||
 			(snapshot.modelsKnown && !sessionConfigChoicesOffer(snapshot.models, reviewer.Model)) {
-			return fmt.Sprintf("Reviewer %d model is unavailable.", index+1), true
+			return l10n.F("Reviewer %d model is unavailable.", index+1), true
 		}
 		if reviewer.Effort != nil && index < len(snapshot.effortsKnown) && snapshot.effortsKnown[index] &&
 			!sessionConfigChoicesOffer(snapshot.efforts[index], *reviewer.Effort) {
-			return fmt.Sprintf("Reviewer %d effort is unavailable.", index+1), true
+			return l10n.F("Reviewer %d effort is unavailable.", index+1), true
 		}
 	}
 	return "", false
 }
 
+// choices is a selector's values and the selected index. An effort
+// selector's first value leaves the effort unset and is drawn as
+// reviewSettingsDefaultEffort.
 func (d *ReviewSettingsDialog) choices(id ReviewSettingsFocus) ([]string, int) {
 	switch id := id.(type) {
 	case ReviewSettingsFocusModel:
@@ -479,7 +486,7 @@ func (d *ReviewSettingsDialog) choices(id ReviewSettingsFocus) ([]string, int) {
 		return values, max(slices.Index(values, current), 0)
 	case ReviewSettingsFocusEffort:
 		current := d.review.Reviewers[id].Effort
-		values := []string{"Default"}
+		values := []string{string(reviewSettingsDefaultEffort)}
 		if int(id) < len(d.efforts) {
 			for _, choice := range d.efforts[id] {
 				values = append(values, choice.Value)
@@ -501,18 +508,26 @@ func (d *ReviewSettingsDialog) choices(id ReviewSettingsFocus) ([]string, int) {
 func (d *ReviewSettingsDialog) selectors() []reviewSettingsSelector {
 	selectors := []reviewSettingsSelector{}
 	for i := range d.review.Reviewers {
+		reviewer := l10n.F("Reviewer %d", i+1)
 		selectors = append(selectors,
-			reviewSettingsSelector{ReviewSettingsFocusModel(i), fmt.Sprintf("Reviewer %d model", i+1)},
-			reviewSettingsSelector{ReviewSettingsFocusEffort(i), fmt.Sprintf("Reviewer %d effort", i+1)},
+			reviewSettingsSelector{ReviewSettingsFocusModel(i), l10n.F("Reviewer %d model", i+1), reviewer},
+			reviewSettingsSelector{ReviewSettingsFocusEffort(i), l10n.F("Reviewer %d effort", i+1), reviewer},
 		)
 	}
 	return selectors
 }
 
-// reviewSettingsSelector is one combo box of the editor and its label.
+// reviewSettingsDefaultEffort is the effort selector's first choice, which
+// leaves the reviewer's effort unset.
+const reviewSettingsDefaultEffort l10n.Text = "Default"
+
+// reviewSettingsSelector is one combo box of the editor, its label, and the
+// reviewer it belongs to, which labels the reviewer's row when its model and
+// effort share one.
 type reviewSettingsSelector struct {
-	id    ReviewSettingsFocus
-	label string
+	id       ReviewSettingsFocus
+	label    string
+	reviewer string
 }
 
 func (d *ReviewSettingsDialog) prepare() {
@@ -674,7 +689,7 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 	title := dismissibleModalTitle(
 		&form.Form,
 		popup,
-		"Settings › Code Review",
+		l10n.T("Settings › Code Review"),
 		chat.Title(true),
 		!setupSaving && !dialog.saving && !comboOpen,
 	)
@@ -686,17 +701,17 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 	var notes string
 	switch {
 	case dialog.pendingAutoconfigure != nil:
-		notes = "Checking reviewer efforts…"
+		notes = l10n.T("Checking reviewer efforts…")
 	case dialog.effortNotice != nil:
 		notes = *dialog.effortNotice
 	case !dialog.modelsKnown:
-		notes = "Loading review models…"
+		notes = l10n.T("Loading review models…")
 	case !suggested:
-		notes = "Autoconfigure unavailable: no supported models"
+		notes = l10n.T("Autoconfigure unavailable: no supported models")
 	case slices.Contains(dialog.effortsKnown, false):
-		notes = "Loading effort choices…"
+		notes = l10n.T("Loading effort choices…")
 	default:
-		notes = "Review runs before push when reviewers are set."
+		notes = l10n.T("Review runs before push when reviewers are set.")
 	}
 	// A roomy dialog keeps each reviewer's three controls together. On a
 	// narrow terminal, preserve the same focus order in three adjacent rows.
@@ -736,7 +751,15 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 		selected int
 	}
 	var expanded *expandedCombo
-	const comboTitle = " values · ↑/↓ select · Tab/Enter accept "
+	comboTitle := l10n.T(" values · ↑/↓ select · Tab/Enter accept ")
+	// Each label column fits the widest label it holds in this language.
+	inlineLabelWidth, stackedLabelWidth := 0, 0
+	for _, selector := range selectors {
+		inlineLabelWidth = max(inlineLabelWidth, chat.RawLine(selector.reviewer).Width()+2)
+		stackedLabelWidth = max(stackedLabelWidth, chat.RawLine(selector.label).Width()+3)
+	}
+	removeLabel := l10n.T("Remove")
+	removeWidth := chat.RawLine(removeLabel).Width() + 4
 	for _, selector := range selectors {
 		id, label := selector.id, selector.label
 		var index int
@@ -752,23 +775,18 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 		area := row(index)
 		var field uv.Rectangle
 		if inline {
-			const labelWidth = 12
+			labelWidth := inlineLabelWidth
 			remaining := max(area.Dx()-labelWidth, 0)
-			const removeWidth = 10
 			const effortWidth = 18
 			modelWidth := max(remaining-(removeWidth+effortWidth+2), 0)
 			if _, model := id.(ReviewSettingsFocusModel); model {
-				reviewer := label
-				for strings.HasSuffix(reviewer, " model") {
-					reviewer = strings.TrimSuffix(reviewer, " model")
-				}
-				frame.RenderWidget(chat.RawLine(reviewer), uv.Rect(area.Min.X, area.Min.Y, labelWidth, 1))
+				frame.RenderWidget(chat.RawLine(selector.reviewer), uv.Rect(area.Min.X, area.Min.Y, labelWidth, 1))
 				field = uv.Rect(area.Min.X+labelWidth, area.Min.Y, modelWidth, 1)
 			} else {
 				field = uv.Rect(area.Min.X+labelWidth+modelWidth+1, area.Min.Y, effortWidth, 1)
 			}
 		} else {
-			labelWidth := min(20, area.Dx())
+			labelWidth := min(max(20, stackedLabelWidth), area.Dx())
 			frame.RenderWidget(chat.RawLine(label), uv.Rect(area.Min.X, area.Min.Y, labelWidth, 1))
 			field = uv.Rect(area.Min.X+labelWidth, area.Min.Y, area.Dx()-labelWidth, 1)
 		}
@@ -778,8 +796,15 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 		if selected >= 0 && selected < len(values) {
 			value = values[selected]
 		}
+		_, effortSelector := id.(ReviewSettingsFocusEffort)
+		if effortSelector && selected == 0 {
+			value = l10n.T(reviewSettingsDefaultEffort)
+		}
 		options := make([]chat.Line, 0, len(values))
-		for _, value := range values {
+		for index, value := range values {
+			if effortSelector && index == 0 {
+				value = l10n.T(reviewSettingsDefaultEffort)
+			}
 			options = append(options, chat.RawLine(value))
 		}
 		chat.ComboBoxRender(
@@ -803,18 +828,18 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 		if effort, ok := id.(ReviewSettingsFocusEffort); ok {
 			i := int(effort)
 			removeArea := row(index + 1)
-			removeLabel := fmt.Sprintf("Remove reviewer %d", i+1)
+			label := l10n.F("Remove reviewer %d", i+1)
 			if inline {
-				removeArea = uv.Rect(max(area.Max.X-10, 0), area.Min.Y, min(10, area.Dx()), 1)
-				removeLabel = "Remove"
+				removeArea = uv.Rect(max(area.Max.X-removeWidth, 0), area.Min.Y, min(removeWidth, area.Dx()), 1)
+				label = removeLabel
 			}
 			form.RenderActions(frame, removeArea, []chat.ButtonSpec[ReviewSettingsFocus]{
-				{ID: ReviewSettingsFocusRemove(i), Label: removeLabel, Enabled: !dialog.saving},
+				{ID: ReviewSettingsFocusRemove(i), Label: label, Enabled: !dialog.saving},
 			})
 			if dialog.effortUnavailable(i) || dialog.effortFailures[i] != "" {
 				reason := dialog.effortFailures[i]
 				if reason == "" {
-					reason = "Effort unavailable for this model"
+					reason = l10n.T("Effort unavailable for this model")
 				}
 				frame.RenderWidget(
 					chat.StyledLine(reason, chat.Style{}.Foreground(chat.ThemePalette().Warning)),
@@ -826,10 +851,10 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 	form.RenderActions(frame, row(actionsRow), []chat.ButtonSpec[ReviewSettingsFocus]{
 		{
 			ID:      ReviewSettingsFocusAdd{},
-			Label:   "Add reviewer",
+			Label:   l10n.T("Add reviewer"),
 			Enabled: !dialog.saving && len(dialog.review.Reviewers) < core.MaxReviewers && len(dialog.models) > 0,
 		},
-		{ID: ReviewSettingsFocusAutoconfigure{}, Label: "Autoconfigure", Enabled: !dialog.saving && suggested},
+		{ID: ReviewSettingsFocusAutoconfigure{}, Label: l10n.T("Autoconfigure"), Enabled: !dialog.saving && suggested},
 	})
 	frame.RenderWidget(
 		chat.StyledLine(notes, chat.Style{}.Foreground(chat.ThemePalette().Muted)),
@@ -846,13 +871,13 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 		footerHeight = 1
 	}
 	footer := uv.Rect(inner.Min.X, max(inner.Max.Y-1, 0), inner.Dx(), footerHeight)
-	saveLabel := "Save Settings"
+	saveLabel := l10n.T("Save Settings")
 	if dialog.saving {
-		saveLabel = "Saving…"
+		saveLabel = l10n.T("Saving…")
 	}
 	form.RenderActions(frame, footer, []chat.ButtonSpec[ReviewSettingsFocus]{
-		{ID: ReviewSettingsFocusBack{}, Label: "Back", Enabled: true},
-		{ID: ReviewSettingsFocusCancel{}, Label: "Cancel", Enabled: true},
+		{ID: ReviewSettingsFocusBack{}, Label: l10n.T("Back"), Enabled: true},
+		{ID: ReviewSettingsFocusCancel{}, Label: l10n.T("Cancel"), Enabled: true},
 		{ID: ReviewSettingsFocusSave{}, Label: saveLabel, Enabled: dialog.canSave()},
 	})
 	if expanded != nil {

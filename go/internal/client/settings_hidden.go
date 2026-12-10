@@ -11,11 +11,12 @@
 package client
 
 import (
-	"fmt"
 	"iter"
 	"strings"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 const markerKey = "mj_hidden_value"
@@ -33,8 +34,9 @@ func IsMarker(value any) bool {
 // environmentOwner is a configuration section whose named entries each
 // hold an environment map.
 type environmentOwner struct {
-	// label is what the error messages call one entry.
-	label string
+	// changed is the refusal of a hidden value another client changed: the
+	// variable, then the entry's name.
+	changed l10n.Text
 	// collection is the entries' parent, from the configuration root.
 	collection []string
 	// field is the environment map's key inside one entry.
@@ -42,9 +44,18 @@ type environmentOwner struct {
 }
 
 var environmentOwners = []environmentOwner{
-	{label: "profile", collection: []string{"profiles"}, field: "environment"},
-	{label: "runtime", collection: []string{"targets"}, field: "environment"},
-	{label: "MCP server", collection: []string{"mcp", "servers"}, field: "env"},
+	{
+		changed:    "The hidden value of %s in profile %s was changed or removed in another client. Reopen Settings, then enter it again.",
+		collection: []string{"profiles"}, field: "environment",
+	},
+	{
+		changed:    "The hidden value of %s in runtime %s was changed or removed in another client. Reopen Settings, then enter it again.",
+		collection: []string{"targets"}, field: "environment",
+	},
+	{
+		changed:    "The hidden value of %s in MCP server %s was changed or removed in another client. Reopen Settings, then enter it again.",
+		collection: []string{"mcp", "servers"}, field: "env",
+	},
 }
 
 // hiddenEnvironment is one environment map of a configuration value, with
@@ -152,6 +163,11 @@ func RehideRestored(value *any, incoming any) {
 // can keep them out of anything else it sends. A marker whose value the file
 // no longer holds is refused: saving it would write a value nobody entered.
 func Restore(value *any, stored any) ([]string, error) {
+	return settingsHere().Restore(value, stored)
+}
+
+// Restore is Restore with its refusals in s's language.
+func (s SettingsText) Restore(value *any, stored any) ([]string, error) {
 	var restored []string
 	for environment := range environments(value) {
 		for i := range environment.entries {
@@ -161,9 +177,7 @@ func Restore(value *any, stored any) ([]string, error) {
 			key := environment.entries[i].Key
 			literal, ok := settingsString(environment.environmentEntry(stored, key))
 			if !ok {
-				return nil, settingsError(fmt.Sprintf(
-					"The hidden value of %s in %s %s was changed or removed in another client. Reopen Settings, then enter it again.",
-					key, environment.owner.label, buildIdentityDebug(environment.id)))
+				return nil, settingsError(s.loc.F(environment.owner.changed, key, buildIdentityDebug(environment.id)))
 			}
 			restored = append(restored, literal)
 			environment.entries[i].Value = literal
@@ -176,7 +190,7 @@ func Restore(value *any, stored any) ([]string, error) {
 		}
 		literal, ok := settingsString(settingsPath(stored, "jev", "fastino_key"))
 		if !ok {
-			failure = settingsError("The hidden Fastino key was changed or removed in another client. Reopen Settings, then enter it again.")
+			failure = settingsError(s.loc.T("The hidden Fastino key was changed or removed in another client. Reopen Settings, then enter it again."))
 			return
 		}
 		restored = append(restored, literal)
@@ -186,7 +200,7 @@ func Restore(value *any, stored any) ([]string, error) {
 		return nil, failure
 	}
 	if containsMarker(*value) {
-		return nil, settingsError("A hidden value is not where Settings left it. Reopen Settings.")
+		return nil, settingsError(s.loc.T("A hidden value is not where Settings left it. Reopen Settings."))
 	}
 	if restored == nil {
 		restored = []string{}
@@ -196,10 +210,10 @@ func Restore(value *any, stored any) ([]string, error) {
 
 // Scrub is message with every one of secrets replaced, for a failure that
 // might quote a value it was given.
-func Scrub(message string, secrets []string) string {
+func (s SettingsText) Scrub(message string, secrets []string) string {
 	for _, secret := range secrets {
 		if secret != "" {
-			message = strings.ReplaceAll(message, secret, "(hidden)")
+			message = strings.ReplaceAll(message, secret, s.loc.T("(hidden)"))
 		}
 	}
 	return message

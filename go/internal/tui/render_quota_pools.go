@@ -15,6 +15,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -184,7 +185,7 @@ func readsFiles(profile *core.HarnessProfile) bool {
 }
 
 func providerUnavailable(profile *core.HarnessProfile) core.QuotaProvider {
-	return core.QuotaProviderOther{Value: fmt.Sprintf("%s (provider unavailable)", profile.Kind.DisplayName())}
+	return core.QuotaProviderOther{Value: profile.Kind.DisplayName(), Placeholder: core.QuotaProviderUnavailable}
 }
 
 // providerDiscoveryStart is ProviderDiscovery::start: discovery with a task
@@ -309,7 +310,7 @@ func (d *ProviderDiscovery) poll(config *core.Config) (string, bool) {
 	if len(failed) == 0 {
 		return "", false
 	}
-	return fmt.Sprintf("Quota provider discovery failed for %s; refresh profiles to retry.", strings.Join(failed, ", ")), true
+	return l10n.F("Quota provider discovery failed for %s; refresh profiles to retry.", strings.Join(failed, ", ")), true
 }
 
 // settle waits for every task in flight and publishes it. Only tests use
@@ -360,7 +361,10 @@ func compareQuotaProviders(a, b core.QuotaProvider) int {
 	}
 	otherA, _ := a.(core.QuotaProviderOther)
 	otherB, _ := b.(core.QuotaProviderOther)
-	return cmp.Compare(otherA.Value, otherB.Value)
+	if c := cmp.Compare(otherA.Value, otherB.Value); c != 0 {
+		return c
+	}
+	return cmp.Compare(otherA.Placeholder, otherB.Placeholder)
 }
 
 // PoolPeriod is the period of an allowance. Period identity keeps unrelated
@@ -371,7 +375,8 @@ type PoolPeriod interface {
 	isPoolPeriod()
 	// ordinal is the variant's position in declaration order, for Ord.
 	ordinal() int
-	// label is the period's name in a pool heading.
+	// label is the period's name in a pool heading, in the interface's
+	// language.
 	label() string
 }
 
@@ -397,9 +402,9 @@ func (PoolPeriodMonth) ordinal() int    { return 1 }
 func (PoolPeriodFiveHour) ordinal() int { return 2 }
 func (PoolPeriodOther) ordinal() int    { return 3 }
 
-func (PoolPeriodWeek) label() string     { return "week" }
-func (PoolPeriodMonth) label() string    { return "Month" }
-func (PoolPeriodFiveHour) label() string { return "5H" }
+func (PoolPeriodWeek) label() string     { return l10n.Tc("quota period", "week") }
+func (PoolPeriodMonth) label() string    { return l10n.Tc("quota period", "Month") }
+func (PoolPeriodFiveHour) label() string { return l10n.T("5H") }
 func (p PoolPeriodOther) label() string  { return p.Label }
 
 // comparePoolPeriods is PoolPeriod's derived Ord.
@@ -586,7 +591,7 @@ func selectableRows(providers []ProviderQuota, expanded []QuotaGroup) []QuotaRow
 // while a check runs, otherwise its label.
 func profileStatus(id, label string, refreshing map[string]struct{}) string {
 	if _, ok := refreshing[id]; ok {
-		return "refreshing" + chat.ThemeGlyphs().Ellipsis
+		return l10n.T("refreshing") + chat.ThemeGlyphs().Ellipsis
 	}
 	return label
 }
@@ -631,6 +636,9 @@ type ProviderQuota struct {
 type ProfileText struct {
 	ID   string
 	Text string
+	// CheckRefused is whether Text says the provider refused the quota
+	// check, which the minimized row shortens.
+	CheckRefused bool
 }
 
 // textHeader is the status summary row of a provider that has text rows
@@ -781,30 +789,31 @@ func providerPools(config *core.Config, quotas map[string]wiretypes.ProfileQuota
 	for id, profile := range config.EnabledProfiles() {
 		if profile.Kind == core.HarnessKindCodex || profile.Kind == core.HarnessKindOpenCode {
 			if _, known := providers.provider(id, &profile); !known {
-				heading := core.QuotaProviderOther{Value: fmt.Sprintf("%s (resolving)", profile.Kind.DisplayName())}
+				heading := core.QuotaProviderOther{Value: profile.Kind.DisplayName(), Placeholder: core.QuotaProviderResolving}
 				group := groupFor(heading)
-				group.Text = append(group.Text, ProfileText{ID: id, Text: "resolving provider" + ellipsis})
+				group.Text = append(group.Text, ProfileText{ID: id, Text: l10n.T("resolving provider") + ellipsis})
 				continue
 			}
 		}
 		group := groupFor(profileProvider(id, &profile, providers))
 		quota, ok := quotas[id]
 		if !ok {
-			group.Text = append(group.Text, ProfileText{ID: id, Text: "refreshing" + ellipsis})
+			group.Text = append(group.Text, ProfileText{ID: id, Text: l10n.T("refreshing") + ellipsis})
 			continue
 		}
-		label, hasLabel := "", true
+		label, hasLabel, refused := "", true, false
 		switch {
 		case quota.IsUsagePriced():
-			label = "pay-per-use"
+			label = l10n.T("pay-per-use")
 		case quota.IsNotReported() || (quota.Extra != nil && *quota.Extra == "n/a"):
-			label = "not reported"
+			label = l10n.T("not reported")
 		case quota.IsIdleWithoutReading():
-			label = "idle; usage shows after the next request"
+			label = l10n.T("idle; usage shows after the next request")
 		case quota.Error != nil:
-			var known bool
-			if label, known = quota.RefusedCheckWithoutReading(now); !known {
-				if label, known = quota.ErrorLabel(); !known {
+			label, refused = quota.RefusedCheckWithoutReading(now)
+			if !refused {
+				var known bool
+				if label, known = quota.DisplayErrorLabel(); !known {
 					panic("errored report has a label")
 				}
 			}
@@ -815,7 +824,7 @@ func providerPools(config *core.Config, quotas map[string]wiretypes.ProfileQuota
 			if quota.Extra != nil && !quota.IsUsagePriced() && !quota.IsIdleWithoutReading() {
 				label = label + " · " + *quota.Extra
 			}
-			group.Text = append(group.Text, ProfileText{ID: id, Text: label})
+			group.Text = append(group.Text, ProfileText{ID: id, Text: label, CheckRefused: refused})
 			continue
 		}
 		type scopedReport struct {
@@ -915,10 +924,10 @@ func providerPools(config *core.Config, quotas map[string]wiretypes.ProfileQuota
 				for i := range report.Windows {
 					window := &report.Windows[i]
 					if _, ok := quotaRemainingPercent(window); window.ModelScope == nil && !ok {
-						notes = append(notes, window.Label+" unknown")
+						notes = append(notes, l10n.F("%s unknown", window.Label))
 					}
 				}
-				rate, hasRate := quota.RateLimitLabel(now)
+				rate, hasRate := quota.DisplayRateLimitLabel(now)
 				switch {
 				case hasRate && quota.Extra != nil:
 					notes = append(notes, rate+" · "+*quota.Extra)
@@ -935,9 +944,9 @@ func providerPools(config *core.Config, quotas map[string]wiretypes.ProfileQuota
 			}
 		}
 		if !added {
-			text := "unavailable"
+			text := l10n.T("unavailable")
 			if quota.Extra != nil {
-				text = "unavailable · " + *quota.Extra
+				text += " · " + *quota.Extra
 			}
 			group.Text = append(group.Text, ProfileText{ID: id, Text: text})
 		}
@@ -1139,7 +1148,7 @@ func profileProvider(id string, profile *core.HarnessProfile, providers *Provide
 		return provider
 	}
 	if profile.Kind == core.HarnessKindCodex || profile.Kind == core.HarnessKindOpenCode {
-		return core.QuotaProviderOther{Value: fmt.Sprintf("%s (resolving)", profile.Kind.DisplayName())}
+		return core.QuotaProviderOther{Value: profile.Kind.DisplayName(), Placeholder: core.QuotaProviderResolving}
 	}
 	return profile.QuotaProvider()
 }

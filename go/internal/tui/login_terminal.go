@@ -21,6 +21,7 @@ import (
 	"github.com/charmbracelet/x/vt"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 const (
@@ -113,7 +114,7 @@ func NewLoginPane(profile string, cols int, rows int) *LoginPane {
 		replies: replies,
 		modes:   modes,
 		profile: profile,
-		status:  "Connecting to the daemon…",
+		status:  l10n.T("Connecting to the daemon…"),
 	}
 	// vt100 hands the queries it does not implement to the Replies callback,
 	// which answers only these; register them ahead of the emulator's own
@@ -275,7 +276,7 @@ func (p *LoginPane) Key(key tea.KeyMsg) []byte {
 func (p *LoginPane) Render(frame *chat.Frame, screen uv.Rectangle) {
 	popup := LoginPaneModalArea(screen)
 	frame.RenderWidget(chat.Clear{}, popup)
-	block := chat.Modal().WithTitle(chat.RawLine(fmt.Sprintf(" Sign in · %s ", p.profile)))
+	block := chat.Modal().WithTitle(chat.RawLine(l10n.F(" Sign in · %s ", p.profile)))
 	inner := block.Inner(popup)
 	frame.RenderWidget(block, popup)
 	areas := chat.VerticalLayout(
@@ -289,7 +290,7 @@ func (p *LoginPane) Render(frame *chat.Frame, screen uv.Rectangle) {
 		areas[1],
 	)
 	frame.RenderWidget(
-		chat.NewParagraph(chat.RawText("Ctrl+] cancels · Ctrl+Q quits")).WithStyle(chat.Muted()),
+		chat.NewParagraph(chat.RawText(l10n.T("Ctrl+] cancels · Ctrl+Q quits"))).WithStyle(chat.Muted()),
 		areas[2],
 	)
 }

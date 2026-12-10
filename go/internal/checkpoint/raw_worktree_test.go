@@ -12,6 +12,7 @@ import (
 //
 // Hard-won: #1942: a restore wrote dirty files through Git's line-ending conversion, so LF came back as CRLF and CRLF as LF.
 func TestDirtyFilesRestoreByteForByteWhateverTheLineEndingConfiguration(t *testing.T) {
+	t.Parallel()
 	// Each file differs from what the configuration's checkout writes.
 	dirty := map[string][]byte{
 		"lf.txt":          []byte("one\nTWO\n"),
@@ -32,6 +33,7 @@ func TestDirtyFilesRestoreByteForByteWhateverTheLineEndingConfiguration(t *testi
 		{name: "info attributes text with core.eol crlf", config: [][2]string{{"core.autocrlf", "false"}, {"core.eol", "crlf"}}, info: "* text\n"},
 	} {
 		t.Run(setting.name, func(t *testing.T) {
+			t.Parallel()
 			directory := t.TempDir()
 			origin := filepath.Join(directory, "origin")
 			initializeRepository(t, origin)

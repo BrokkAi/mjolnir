@@ -71,6 +71,10 @@ func scheduleMemorySync(target *sessiontypes.RelaySessionTarget, connection *Sta
 	*pending = false
 	ctx, cancel := context.WithCancel(turn)
 	task.cancel = cancel
+	if connection.memoryMetaCache == nil {
+		connection.memoryMetaCache = &core.CanonicalMemoryMetaCache{}
+	}
+	metaCache := connection.memoryMetaCache
 	sessionID := target.SessionID
 	memory = &sessiontypes.ProjectMemorySyncTarget{CanonicalRoot: memory.CanonicalRoot, Relay: memory.Relay}
 	task.task = core.Spawn(func() struct{} {
@@ -99,7 +103,7 @@ func scheduleMemorySync(target *sessiontypes.RelaySessionTarget, connection *Sta
 			}
 			defer relay.Close()
 			if relay.ProtocolVersion() >= core.RelayProjectMemoryTurnSyncProtocol {
-				if _, err := SyncTurnProjectMemory(ctx, relay, memory, sessionID, &loaded.Value); err != nil {
+				if _, err := syncTurnProjectMemory(ctx, relay, memory, sessionID, &loaded.Value, metaCache); err != nil {
 					return err
 				}
 			}
@@ -457,8 +461,8 @@ type sessionActor struct {
 	// memory is the project-memory or live sync task; its cancellation ends
 	// it when the actor does, and the task keeps the slot until all
 	// already-started blocking filesystem work has completed.
-	memory        syncTask
-	memoryPending bool
+	memory              syncTask
+	memoryPending       bool
 	livePending         *string
 	liveFailures        uint32
 	liveRetryAt         time.Time
@@ -466,9 +470,9 @@ type sessionActor struct {
 	finalActive         *async.OneshotSender[async.Result[FinalSyncReceipt]]
 	finalCoversLive     bool
 	finalCoveredPending *string
-	liveResult    *async.OneshotReceiver[async.Result[*FinalSyncReceipt]]
-	projection    *async.Unbounded[ProjectionRequest]
-	liveLastError *lastSyncError
+	liveResult          *async.OneshotReceiver[async.Result[*FinalSyncReceipt]]
+	projection          *async.Unbounded[ProjectionRequest]
+	liveLastError       *lastSyncError
 	// late holds events a blocking wait consumed from its source while the
 	// loop chose another event: they still have to be handled.
 	late []actorEvent

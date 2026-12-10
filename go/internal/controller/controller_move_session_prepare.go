@@ -269,7 +269,8 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if err != nil {
 		return none, err
 	}
-	if !(!isSubagent || (inPlace && targetID == source.TargetTemplateID)) {
+	standaloneOrchestrator := subagentRecord != nil && subagentRecord.Orchestrator && ownsEnvironmentKnown(&c.State, source.ID)
+	if isSubagent && !standaloneOrchestrator && !(inPlace && targetID == source.TargetTemplateID) {
 		detail := "environment unavailable"
 		if targetID != source.TargetTemplateID {
 			detail = "target changed"
@@ -430,7 +431,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	var suspendPreflight *core.SuspendPreflight
 	var skipKeepSizes []core.SkipKeepSize
 	if !keepsWorkspace &&
-		(source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected) &&
+		core.CrossTargetMoveCapturesSource(source.State) &&
 		source.Target != nil {
 		keep, err := c.moveKeepSelection(source, &selection, executor)
 		var preflight core.SuspendPreflight
@@ -616,7 +617,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		checked.StopsSubagents = prepared.StopsSubagents
 		source := *c.State.Sessions.Index(id)
 		if !checked.InPlace && !checked.SourceUnavailable && source.Target != nil &&
-			(source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected) {
+			core.CrossTargetMoveCapturesSource(source.State) {
 			if checked.SuspendPreflight == nil {
 				return none, errors.New("Move could not inventory the source checkout; restore access and prepare Move again")
 			}
@@ -722,7 +723,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		}
 		operation.CaptureContainerSettings(&source)
 		core.MoveMachineStep(&operation, core.MoveMachineEventAccepted(&checked, request.AcknowledgeInterruption))
-		if err := store.AcceptMoveOperation(&operation); err != nil {
+		if err := store.AcceptMoveOperation(&operation, retry == nil); err != nil {
 			return none, err
 		}
 		onAccepted()

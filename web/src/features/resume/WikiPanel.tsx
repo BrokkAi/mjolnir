@@ -20,6 +20,7 @@ import type {
   WikiSyncStatus,
 } from '../../api/types';
 import { MarkdownContent } from '../../components/MarkdownContent';
+import { t, tf, tn } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 
@@ -35,9 +36,9 @@ function describe(error: unknown): string {
 function wikiStatusNote(status: WikiIndexState | undefined): string {
   switch (status) {
     case 'indexing':
-      return 'The index is updating; results may be incomplete.';
+      return t('The index is updating; results may be incomplete.');
     case 'version_mismatch':
-      return 'This index was written by an older daemon. Run Sync to rebuild it.';
+      return t('This index was written by an older daemon. Run Sync to rebuild it.');
     default:
       return '';
   }
@@ -46,9 +47,9 @@ function wikiStatusNote(status: WikiIndexState | undefined): string {
 function syncProgress(status: WikiSyncStatus): string {
   const running = status.running;
   if (!running) {
-    if (status.outcome === 'succeeded') return 'Sync finished.';
-    if (status.outcome && typeof status.outcome === 'object') return `Sync failed: ${status.outcome.failed}`;
-    return 'Sync started.';
+    if (status.outcome === 'succeeded') return t('Sync finished.');
+    if (status.outcome && typeof status.outcome === 'object') return tf('Sync failed: %s', status.outcome.failed);
+    return t('Sync started.');
   }
   const count = running.total === null ? `${running.done}` : `${running.done} / ${running.total}`;
   return `${running.phase} · ${running.tool} · ${count} (${running.adapter}/${running.adapters})`;
@@ -79,12 +80,14 @@ function HitBlockView({ block }: { block: WikiHitBlock }) {
     <div className="flex flex-col gap-1 rounded-lg border border-line bg-raised p-3">
       <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">{block.role}</p>
       {block.omitted_before > 0 && (
-        <p className="text-xs text-muted">… {block.omitted_before} earlier messages omitted</p>
+        <p className="text-xs text-muted">
+          {tn(block.omitted_before, '… %d earlier message omitted', '… %d earlier messages omitted', block.omitted_before)}
+        </p>
       )}
       <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-fg">
         <Highlighted text={block.text} hits={block.hits} />
       </pre>
-      {block.truncated && <p className="text-xs text-muted">This message is truncated.</p>}
+      {block.truncated && <p className="text-xs text-muted">{t('This message is truncated.')}</p>}
     </div>
   );
 }
@@ -272,10 +275,10 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
         setSyncStatus(next);
       }
       if (status.outcome && status.outcome !== 'succeeded') {
-        setSyncError(`Sync failed: ${status.outcome.failed}`);
+        setSyncError(tf('Sync failed: %s', status.outcome.failed));
         return;
       }
-      pushToast('success', 'History index synced.');
+      pushToast('success', t('History index synced.'));
       await runSearch(query);
     } catch (error) {
       if (!controller.signal.aborted) setSyncError(describe(error));
@@ -298,7 +301,7 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
     if (restoreEffort) body.effort = restoreEffort;
     try {
       const result = await restoreWikiSession(selectedId, body);
-      pushToast('success', 'Restored the archived session.');
+      pushToast('success', t('Restored the archived session.'));
       navigate({ name: 'conversation', sessionId: result.session_id });
     } catch (error) {
       setRestoreError(describe(error));
@@ -342,7 +345,7 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
           className="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-line px-3 text-sm text-fg hover:bg-raised disabled:opacity-50"
         >
           {syncing ? <LoaderCircle className="size-4 animate-spin" aria-hidden /> : <RefreshCw className="size-4" aria-hidden />}
-          Sync index
+          {t('Sync index')}
         </button>
         {syncStatus && <span className="text-xs text-muted">{syncProgress(syncStatus)}</span>}
       </div>
@@ -363,11 +366,11 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
             role="search"
           >
             <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-muted">
-              <span>Search session history</span>
+              <span>{t('Search session history')}</span>
               <input
                 value={query}
                 onChange={event => setQuery(event.target.value)}
-                placeholder="Project, title, or message text"
+                placeholder={t('Project, title, or message text')}
                 className="min-w-0 rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg placeholder:text-muted/70"
               />
             </label>
@@ -376,14 +379,14 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
               className="inline-flex min-h-9 items-center gap-1.5 self-end rounded-md bg-accent px-3 text-sm font-medium text-accent-fg"
             >
               <Search className="size-4" aria-hidden />
-              Search
+              {t('Search')}
             </button>
           </form>
           {statusNote && <p className="text-xs text-warn">{statusNote}</p>}
           {searching && (
             <p className="flex items-center gap-2 text-sm text-muted" role="status">
               <LoaderCircle className="size-4 animate-spin" aria-hidden />
-              Searching the archive…
+              {t('Searching the archive…')}
             </p>
           )}
           {searchError && (
@@ -391,7 +394,7 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
               {searchError}
             </p>
           )}
-          <ul className="flex flex-col gap-1.5" aria-label="Session history results">
+          <ul className="flex flex-col gap-1.5" aria-label={t('Session history results')}>
             {results.map(row => (
               <li key={row.id}>
                 <button
@@ -402,13 +405,13 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
                   <span className="flex items-baseline justify-between gap-2">
                     <span className="truncate text-sm font-medium text-fg">{row.title || row.id}</span>
                     <span className="shrink-0 text-xs text-muted">
-                      {row.tool} · {row.msgs} message{row.msgs === 1 ? '' : 's'}
-                      {row.archived ? ' · archived' : ''}
+                      {row.tool} · {tn(row.msgs, '%d message', '%d messages', row.msgs)}
+                      {row.archived ? ` · ${t('archived')}` : ''}
                     </span>
                   </span>
                   <span className="truncate text-xs text-muted">
                     {row.project}
-                    {row.started ? ` · started ${row.started}` : ''}
+                    {row.started ? ` · ${tf('started %s', row.started)}` : ''}
                   </span>
                   {(row.snippet || row.preview) && (
                     <span className="mt-0.5 line-clamp-2 text-xs text-fg/80">{row.snippet || row.preview}</span>
@@ -419,7 +422,7 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
           </ul>
           {!searching && !searchError && searchRan && !results.length && (
             <p className="rounded-lg border border-line bg-surface p-4 text-sm text-muted">
-              No archived sessions match this search.
+              {t('No archived sessions match this search.')}
             </p>
           )}
         </>
@@ -434,12 +437,12 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
               className="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-line px-2.5 text-xs text-fg hover:bg-raised"
             >
               <ArrowLeft className="size-3.5" aria-hidden />
-              Back to search
+              {t('Back to search')}
             </button>
             {info?.status && <span className="text-xs text-muted">{info.status}</span>}
           </div>
           <div>
-            <h2 className="text-base font-semibold text-fg">{title || 'Archived session'}</h2>
+            <h2 className="text-base font-semibold text-fg">{title || t('Archived session')}</h2>
             <p className="mt-0.5 text-xs text-muted">
               {[project, tool, info?.status].filter(Boolean).join(' · ')}
             </p>
@@ -448,7 +451,7 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
           {detailLoading && (
             <p className="flex items-center gap-2 text-sm text-muted" role="status">
               <LoaderCircle className="size-4 animate-spin" aria-hidden />
-              Loading the archived session…
+              {t('Loading the archived session…')}
             </p>
           )}
           {detailError && (
@@ -458,12 +461,12 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
           )}
           {info?.nothing_to_restore && (
             <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
-              This transcript has no restorable conversation content.
+              {t('This transcript has no restorable conversation content.')}
             </p>
           )}
 
           <section className="flex flex-col gap-1.5">
-            <h3 className="text-sm font-semibold text-fg">Brief</h3>
+            <h3 className="text-sm font-semibold text-fg">{t('Brief')}</h3>
             {briefError && (
               <p className="text-sm text-danger" role="alert">
                 {briefError}
@@ -474,13 +477,13 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
                 <MarkdownContent text={brief.markdown} />
               </div>
             ) : (
-              !briefError && <p className="text-xs text-muted">Loading the briefing…</p>
+              !briefError && <p className="text-xs text-muted">{t('Loading the briefing…')}</p>
             )}
           </section>
 
           {hitQuery && (
             <section className="flex flex-col gap-1.5">
-              <h3 className="text-sm font-semibold text-fg">Search hits for “{hitQuery}”</h3>
+              <h3 className="text-sm font-semibold text-fg">{tf('Search hits for “%s”', hitQuery)}</h3>
               {hitsError && (
                 <p className="text-sm text-danger" role="alert">
                   {hitsError}
@@ -490,20 +493,22 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
                 <HitBlockView key={index} block={block} />
               ))}
               {(hits?.omitted_after ?? 0) > 0 && (
-                <p className="text-xs text-muted">… {hits?.omitted_after} later messages omitted</p>
+                <p className="text-xs text-muted">
+                  {tn(hits?.omitted_after ?? 0, '… %d later message omitted', '… %d later messages omitted', hits?.omitted_after ?? 0)}
+                </p>
               )}
-              {hits && !hits.blocks.length && <p className="text-sm text-muted">No matching passages.</p>}
+              {hits && !hits.blocks.length && <p className="text-sm text-muted">{t('No matching passages.')}</p>}
             </section>
           )}
 
           <section className="flex flex-col gap-2">
-            <h3 className="text-sm font-semibold text-fg">Restore</h3>
+            <h3 className="text-sm font-semibold text-fg">{t('Restore')}</h3>
             <p className="text-xs text-muted">
-              Restoring starts a new session that opens with a summary of this archived conversation.
+              {t('Restoring starts a new session that opens with a summary of this archived conversation.')}
             </p>
             <div className="grid gap-2 sm:grid-cols-2">
               <label className="flex flex-col gap-1 text-xs text-muted">
-                <span>Profile</span>
+                <span>{t('Profile')}</span>
                 <select
                   value={restoreProfile}
                   onChange={event => {
@@ -513,7 +518,7 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
                   }}
                   className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
                 >
-                  {!meta?.profiles.length && <option value="">No profiles configured</option>}
+                  {!meta?.profiles.length && <option value="">{t('No profiles configured')}</option>}
                   {meta?.profiles.map(profile => (
                     <option key={profile.id} value={profile.id}>
                       {profile.id} ({profile.harness_kind})
@@ -522,13 +527,13 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
                 </select>
               </label>
               <label className="flex flex-col gap-1 text-xs text-muted">
-                <span>Target</span>
+                <span>{t('Target')}</span>
                 <select
                   value={restoreTarget}
                   onChange={event => setRestoreTarget(event.target.value)}
                   className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
                 >
-                  {!targetOptions.length && <option value="">No targets configured</option>}
+                  {!targetOptions.length && <option value="">{t('No targets configured')}</option>}
                   {targetOptions.map(target => (
                     <option key={target.id} value={target.id} disabled={target.availability.status === 'missing'}>
                       {target.id} ({target.kind})
@@ -537,23 +542,23 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
                 </select>
               </label>
               <label className="flex flex-col gap-1 text-xs text-muted sm:col-span-2">
-                <span>Project directory (optional)</span>
+                <span>{t('Project directory (optional)')}</span>
                 <input
                   value={restoreDirectory}
                   onChange={event => setRestoreDirectory(event.target.value)}
-                  placeholder="Only for targets that open an existing directory"
+                  placeholder={t('Only for targets that open an existing directory')}
                   spellCheck={false}
                   className="rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-sm text-fg"
                 />
               </label>
               <label className="flex flex-col gap-1 text-xs text-muted">
-                <span>Model</span>
+                <span>{t('Model')}</span>
                 <select
                   value={restoreModel}
                   onChange={event => setRestoreModel(event.target.value)}
                   className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
                 >
-                  <option value="">Profile default</option>
+                  <option value="">{t('Profile default')}</option>
                   {models.map(choice => (
                     <option key={choice.value} value={choice.value}>
                       {choice.name || choice.value}
@@ -562,13 +567,13 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
                 </select>
               </label>
               <label className="flex flex-col gap-1 text-xs text-muted">
-                <span>Effort</span>
+                <span>{t('Effort')}</span>
                 <select
                   value={restoreEffort}
                   onChange={event => setRestoreEffort(event.target.value)}
                   className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
                 >
-                  <option value="">Profile default</option>
+                  <option value="">{t('Profile default')}</option>
                   {efforts.map(choice => (
                     <option key={choice.value} value={choice.value}>
                       {choice.name || choice.value}
@@ -589,7 +594,7 @@ export function WikiPanel({ workspaceId, wikiId }: WikiPanelProps) {
               className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg disabled:opacity-50"
             >
               {restoring && <LoaderCircle className="size-4 animate-spin" aria-hidden />}
-              Restore session
+              {t('Restore session')}
             </button>
           </section>
         </article>

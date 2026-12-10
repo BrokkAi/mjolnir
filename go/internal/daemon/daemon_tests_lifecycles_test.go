@@ -10,7 +10,6 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -27,9 +26,6 @@ import (
 
 // Hard-won: 352a87453: a review hold blocked foreground work and daemon handoff.
 func TestResumableLifecyclesReleaseAdmissionAndReacquireNamedControl(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	const child = "MJ_TEST_RESUMABLE_ADMISSION_CHILD"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).

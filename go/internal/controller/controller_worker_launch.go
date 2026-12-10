@@ -79,7 +79,11 @@ func (c *Controller) DiagnoseWorkerControlled(sessionID string, executor core.Co
 // dead session worker without touching its durable relay files. The
 // session manager runs both off its async actor.
 func (c *Controller) WorkerRecoveryPlan(ctx context.Context, sessionID string, operation *core.MoveOperation) (sessiontypes.WorkerRecoveryPlan, error) {
-	return workerlaunch.WorkerRecoveryPlan(ctx, &c.Config, &c.State, sessionID, operation)
+	return c.WorkerRecoveryPlanWithResolver(ctx, sessionID, operation, nil)
+}
+
+func (c *Controller) WorkerRecoveryPlanWithResolver(ctx context.Context, sessionID string, operation *core.MoveOperation, resolver *core.CodexProviderResolver) (sessiontypes.WorkerRecoveryPlan, error) {
+	return workerlaunch.WorkerRecoveryPlanWithResolver(ctx, &c.Config, &c.State, sessionID, operation, resolver)
 }
 
 func (c *Controller) currentWorkerLaunchConfig(sessionID string, backend *core.TargetsTargetLocator) (core.WorkerLaunchConfig, error) {

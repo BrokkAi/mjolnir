@@ -1,7 +1,7 @@
 ---
 title: Démarrage rapide
 description: Configurer Mjolnir, vérifier l'installation et lancer votre première session de harness.
-sourceHash: "a65ddd1aaf0b"
+sourceHash: "9b8890a0d31f"
 ---
 
 import { Image } from 'astro:assets';
@@ -58,7 +58,7 @@ le dossier.
 ### Si aucun agent de code n'est installé
 
 Choisissez **Configurer un agent géré** dans l'accueil du premier lancement, ou ouvrez
-Paramètres (`prefix+s`) → **Profils d'agent** → **Configurer en mode géré**. Choisissez l'agent
+Paramètres (`prefix+s`) → **Profils d'agent** → **Configurer un agent géré**. Choisissez l'agent
 que vous voulez utiliser. Mjolnir crée un profil dans son propre répertoire de configuration,
 l'enregistre, installe exactement la version épinglée du harness et ouvre le parcours de connexion de ce
 harness. Vous n'avez pas besoin de choisir un répertoire personnel ni d'installer la CLI de l'agent.
@@ -82,7 +82,7 @@ qui pointe vers votre propre répertoire personnel d'agent ; `mj login --cli` ut
 `PATH`.
 
 Codex, Claude Code et Muse Code réutilisent Node.js 22 ou une version plus récente avec npm lorsqu'il est
-disponible. Mjolnir gère `@brokkai/dsh-acp@0.8.2` et a besoin pour cela de Node.js 24.9 ou
+disponible. Mjolnir gère `@brokkai/dsh-acp@0.8.4` et a besoin pour cela de Node.js 24.9 ou
 d'une version plus récente ; si nécessaire, Mjolnir fournit un Node.js 24.22.1 géré. Un
 `dsh-acp` compatible déjà présent dans `PATH` peut être réutilisé. Les artefacts des harness sont
 téléchargés par Mjolnir lui-même et vérifiés par SHA-256 ; la configuration ne nécessite ni
@@ -261,7 +261,7 @@ Pour tout arrêter, suspendez ou détruisez d'abord chaque session, puis exécut
 
 Pour désinstaller ensuite :
 
-1. Supprimez les programmes. L'installateur des versions publiées a placé `mj`,
+1. Supprimez les programmes. Le programme d'installation des versions publiées a placé `mj`,
    `mj-voice-worker` et les fichiers `mj-worker*` dans `~/.local/bin` (ou
    `MJOLNIR_INSTALL_DIR`). Pour npm, exécutez `npm uninstall -g @brokkai/mjolnir`.
 2. Supprimez le répertoire de configuration : `~/.config/mjolnir` sous Linux, ou le
@@ -280,8 +280,8 @@ Pour désinstaller ensuite :
    avec les agents : `~/.local/share/sessionwiki` sous Linux, ou
    `~/Library/Application Support/sessionwiki` sous macOS. Il indexe aussi les
    sessions que vous avez exécutées en dehors de Mjolnir. Conservez-le si vous utilisez SessionWiki indépendamment.
-7. Supprimez le cache des sommes de contrôle de l'installateur : `~/.cache/mjolnir-installer`.
-8. Si vous avez laissé l'installateur modifier le fichier de profil de votre shell (par exemple
+7. Supprimez le cache des sommes de contrôle du programme d'installation : `~/.cache/mjolnir-installer`.
+8. Si vous avez laissé le programme d'installation modifier le fichier de profil de votre shell (par exemple
    `~/.bashrc`), supprimez les deux lignes qu'il a ajoutées : `# Added by mjolnir installer`
    et la ligne `export PATH=...` qui la suit.
 9. Mjolnir 2.21.0 et les versions antérieures laissaient des dossiers `projects/hel-<key>-<session>` dans

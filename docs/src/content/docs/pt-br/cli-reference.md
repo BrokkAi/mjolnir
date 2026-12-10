@@ -1,7 +1,7 @@
 ---
 title: Referência da CLI
 description: Comandos públicos do mj para o dashboard, a configuração, o diagnóstico, o login, a importação, os pontos de controle, o controle do daemon e a recuperação.
-sourceHash: "5abad645894a"
+sourceHash: "43d1ee3e725d"
 ---
 
 Executar `mj` sem um subcomando inicia o daemon do usuário quando necessário e abre o dashboard no terminal. Se não existir nenhum espaço de trabalho, ele cria um com o nome do diretório atual e o deixa pronto para uma nova sessão explícita. Caso contrário, ele abre o espaço de trabalho pedido ou o espaço de trabalho aberto mais recentemente. A interface do terminal precisa de pelo menos 60 colunas, e de 80 para que a barra lateral Sessões fique ao lado da conversa.
@@ -144,7 +144,7 @@ mj github-token --repo <owner>/<repository> [--repo <owner>/<repository> ...]
 Exibe um token de instalação válido no momento para o GitHub App configurado.
 O daemon é dono do cache de tokens compartilhado; este comando não precisa da
 chave privada no host de quem o chama. `--owner` retorna um token válido para a
-instalação inteira. Uma ou mais opções `--repo` descobrem uma instalação e
+instalação inteira. Uma ou mais flags `--repo` descobrem uma instalação e
 limitam o token a esses repositórios; todos os repositórios selecionados
 precisam pertencer à mesma instalação. O comando falha com uma mensagem clara
 quando nenhum GitHub App está configurado. Trate a saída dele como um segredo.
@@ -298,7 +298,7 @@ suprime o progresso no stdout e emite um único objeto final contendo o ID da
 operação, o ID da sessão, o perfil e o destino resolvidos, o resultado e
 qualquer orientação de recuperação. As falhas retornam um status diferente de
 zero. Ctrl-C pede o cancelamento ao daemon; desconectar um cliente não cancela
-um move desacoplado.
+um move desconectado.
 
 ## Fazer upgrade do contêiner de uma sessão
 
@@ -331,7 +331,7 @@ mj recover destroy --session <id> --target <id> --confirm <id> [--all-instances]
 - `adopt` sonda um worker e o adiciona de volta ao estado. `--profile` e `--bundle` só são necessárias para workers current-v1 mais antigos, criados antes que os marcadores de posse fossem registrados. Adotar um worker de outra instância ou de uma instância desconhecida exige `--all-instances`.
 - `destroy` exclui um recurso gerenciado não rastreado. `--confirm` precisa repetir exatamente o ID da sessão para dificultar exclusões acidentais, e um worker de outra instância ou de uma instância desconhecida é recusado sem `--all-instances`.
 
-Inspecione a saída de `scan` antes de adotar ou destruir qualquer coisa. Consulte [recuperação de sessões](/pt-br/sessions/#recover-an-orphaned-worker) e [durabilidade](/pt-br/durability/) para as garantias relacionadas.
+Inspecione a saída de `scan` antes de adotar ou destruir qualquer coisa. Consulte [recuperação de sessões](/pt-br/sessions/#recuperar-um-worker-órfão) e [durabilidade](/pt-br/durability/) para as garantias relacionadas.
 
 ## Conduzir uma sessão a partir de outro agente
 
@@ -414,7 +414,7 @@ combinada com uma sessão executada diretamente no diretório selecionado.
 completo até esse commit e o commit de `--base`, e nada posterior. Use-o quando
 o agente não puder ver o que aconteceu depois de um commit, por exemplo para
 revisar um pull request como ele estava. Consulte
-[Iniciar sem o histórico posterior](/pt-br/api-reference/#start-without-later-history) para
+[Iniciar sem o histórico posterior](/pt-br/api-reference/#iniciar-sem-o-histórico-posterior) para
 saber o que o espaço de trabalho contém e o que o agente ainda pode alcançar.
 `--base` precisa então ser um ID de commit completo, e o bundle precisa ter um
 único repositório. `mj resume` e `mj move` mantêm o limite: o espaço de
@@ -448,9 +448,9 @@ mj new --workspace eval --bundle product --target builder \
   Mjolnir esteja disponível.
   Um perfil nomeado do Antigravity recusa uma escolha `native` explícita.
   Todos os perfis aceitam `none`, que desativa a delegação.
-  A delegação do Mjolnir aceita sessões pai do Claude, Codex, DSH, OpenCode e
+  A delegação do Mjolnir aceita sessões principais do Claude, Codex, DSH, OpenCode e
   Antigravity e exige uma escolha em `[subagents.straightforward]` ou uma
-  substituição da sessão. A escolha subtle é opcional. Configure as escolhas
+  substituição da sessão. A escolha para o tipo sutil é opcional. Configure as escolhas
   globais em config.toml ou na TUI, em Configurações → Subagentes.
   `--subagent-straightforward M` e `--subagent-subtle M` substituem apenas o
   tipo de tarefa indicado; um tipo não especificado usa a escolha global dele.
@@ -461,10 +461,10 @@ mj new --workspace eval --bundle product --target builder \
   `--subagent-effort` falham com uma orientação para usar as quatro flags por
   tipo. `single-model` e `all-models` continuam sendo rejeitados.
   Quando os dois tipos estão configurados, cada criação de subagente seleciona
-  `straightforward` ou `subtle`. Com apenas straightforward configurado, a
+  `straightforward` ou `subtle`. Com apenas o tipo simples configurado, a
   ferramenta de criação omite o campo de tipo de tarefa, e todos os filhos usam
-  a escolha straightforward. Consulte os [tipos de tarefa dos
-  subagentes](/pt-br/profiles/) para ver como as sessões pai encaminham o
+  a escolha do tipo simples. Consulte os [tipos de tarefa dos
+  subagentes](/pt-br/profiles/) para ver como as sessões principais encaminham o
   trabalho. O Mjolnir escolhe pela cota um perfil ativado que ofereça o modelo
   e o esforço dela.
 - Quando `[subagents].oracle` está configurado, todas as sessões que possuem um espaço de trabalho recebem automaticamente o consultor somente leitura acessível pela ferramenta `ask_oracle`, independentemente da política de delegação ou do harness. `--subagent-oracle M` substitui o modelo nesta sessão; `--subagent-oracle-effort` o exige, e `adaptive` é inválido.
@@ -500,7 +500,7 @@ mj new --workspace eval --bundle product --target builder \
 - Por padrão, o `mj transcript` omite as entradas `tool` e `terminal`. Repita
   `--role` para selecionar vários tipos de entrada entre `user`, `agent`,
   `thought`, `tool`, `terminal`, `plan`, `plan_proposal` e `system`. Para
-  incluir todos os tipos, liste os oito papéis; não existe uma opção
+  incluir todos os tipos, liste os oito papéis; não existe uma flag
   `--all-roles`. `--finished-only` seleciona mensagens do agente fechadas e só
   pode ser combinada com `--role agent`; ela implica o papel `agent` quando
   nenhum papel é informado.
@@ -551,7 +551,7 @@ mj new --workspace eval --bundle product --target builder \
   credencial em `secrets.toml`. As novas sessões recebem uma alteração
   automaticamente; aplique-a a uma sessão em execução com `mj restart` ou a uma
   parada com `mj resume`. Um servidor precisa estar instalado no destino da
-  sessão. Consulte [servidores MCP](/pt-br/profiles/#mcp-servers).
+  sessão. Consulte [servidores MCP](/pt-br/profiles/#servidores-mcp).
 - O `mj ui` altera o que um dashboard aberto mostra, como se você tivesse
   pressionado as teclas, para que um agente a quem você pede para "maximize the
   Profiles pane" ou "turn the bell off" possa fazer isso por você. `pane` define
@@ -884,4 +884,4 @@ A maior parte do comportamento pertence à [configuração](/pt-br/configuration
 
 Definir `MJ_WORKER_URL` exige `MJ_WORKER_SHA256`; um worker baixado sem verificação não é aceito. Um digest definido sem URL é ignorado.
 
-Execute `mj <command> --help` para ver a grafia do Clap na versão instalada e o resumo das opções. Continue em [solução de problemas](/pt-br/troubleshooting/) para os logs, o diagnóstico de destinos e as falhas comuns de comandos.
+Execute `mj <command> --help` para ver a grafia exata da versão instalada e o resumo das opções. Continue em [solução de problemas](/pt-br/troubleshooting/) para os logs, o diagnóstico de destinos e as falhas comuns de comandos.

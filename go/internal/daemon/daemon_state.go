@@ -137,6 +137,11 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 	}
 	profileCatalog := new(async.OnceLock[*profilecatalog.ProfileCatalog])
 	reviewerRuntime := new(async.OnceLock[*RuntimeState])
+	wakeMailbox := func() {
+		if runtime, ok := reviewerRuntime.Get(); ok && runtime != nil {
+			runtime.mailboxWake.wakeUnchecked()
+		}
+	}
 	reviewHost := spawnNotifying(
 		sessionManager,
 		func(sessionID string) core.ReviewConfig {
@@ -155,10 +160,12 @@ func runtimeStateNewWithControllerLoader(sessionManager sessionruntime.SessionMa
 		},
 		func() {
 			revisions.publish()
-			if runtime, ok := reviewerRuntime.Get(); ok && runtime != nil {
-				runtime.mailboxWake.wakeUnchecked()
-			}
+			wakeMailbox()
 		},
+		// Startup recovery ending and the host stopping change what the host
+		// admits, which report reconciliation reads, and no projected state:
+		// they must not move the runtime feed's cursor.
+		wakeMailbox,
 		sessionGate,
 		reviewerRuntime,
 	)
@@ -1165,7 +1172,11 @@ func (r *RuntimeState) startPersistedStartupDelivery(delivery store.StartupDeliv
 	// One owned task: cancelling and joining it also settles the producer
 	// before a cancellation releases its durable command receipts.
 	task := core.Spawn(func() struct{} {
-		backoff := time.Second
+		initialBackoff := r.startupRetryBackoff
+		if initialBackoff == 0 {
+			initialBackoff = time.Second
+		}
+		backoff := initialBackoff
 		failedRounds := uint32(0)
 		for {
 			r.drainStartupQueueRecovering(work, sessionID, cancelCtx)
@@ -1181,7 +1192,7 @@ func (r *RuntimeState) startPersistedStartupDelivery(delivery store.StartupDeliv
 			if failedRounds >= startupStepAttempts {
 				r.abandonStartupStep(work, sessionID)
 				failedRounds = 0
-				backoff = time.Second
+				backoff = initialBackoff
 			}
 			select {
 			case <-cancelCtx.Done():

@@ -124,7 +124,6 @@ func (f *podmanContainerWireFake) ExecuteWithoutDeadline(command *core.CommandSp
 }
 
 func TestPodmanManagedWorkspaceOriginDeltaAndCutoffQuiescenceRoutesThroughContainerExec(t *testing.T) {
-	partDRequireUnix(t)
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -222,7 +221,6 @@ func TestPodmanManagedWorkspaceOriginDeltaAndCutoffQuiescenceRoutesThroughContai
 }
 
 func TestSuspendWaitIsWorkerOwnedReturnsTrueWithoutIoForUnreachableSshAndPodmanTargets(t *testing.T) {
-	partDRequireUnix(t)
 	sshID := "0123456789abcdef0123456789abcde3"
 	sshSession := store.CheckpointTestSession(sshID)
 	sshSession.State = core.SessionStateClosing
@@ -354,7 +352,6 @@ func (f *waitForStopUncancelledTargetFake) ExecuteWithoutDeadline(command *core.
 }
 
 func TestWaitForStopRunsShutdownOnlyCommandsAfterCancellationOnNonLocalTarget(t *testing.T) {
-	partDRequireUnix(t)
 	ctx := t.Context()
 
 	sessionID := "0123456789abcdef0123456789abcde5"
@@ -527,7 +524,6 @@ func (f *remotePreflightStageFake) PauseDeadline() *core.DeadlinePause {
 }
 
 func TestRemoteSuspendPreflightStagesCurrentWorkerWhenInstalledWorkerLacksSubcommand(t *testing.T) {
-	partDRequireUnix(t)
 	const child = "MJ_TEST_REMOTE_PREFLIGHT_STAGED_WORKER"
 	var directory string
 	if _, ok := os.LookupEnv(child); !ok {
@@ -599,7 +595,7 @@ func TestRemoteSuspendPreflightStagesCurrentWorkerWhenInstalledWorkerLacksSubcom
 }
 
 func TestCheckpointReportRootsFollowTheEnvironmentBindingAfterOwnedChildRegistration(t *testing.T) {
-	partDRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -613,6 +609,7 @@ func TestCheckpointReportRootsFollowTheEnvironmentBindingAfterOwnedChildRegistra
 	relation := failedSubagentRelation(ownedID)
 	relation.ParentSessionID = parentID
 	relation.RequestKey = "own-environment-report"
+	relation.Orchestrator = true
 	owned := store.CheckpointTestSession(ownedID)
 	project := filepath.Join(root, "owned-project")
 	requireNoError(t, os.Mkdir(project, 0o777))
@@ -692,7 +689,7 @@ func TestCheckpointReportRootsFollowTheEnvironmentBindingAfterOwnedChildRegistra
 // report trigger, whose `INSERT OR IGNORE` still raised the environment
 // ledger's UNIQUE constraint and left the session in Error.
 func TestRestartAfterAFailedInPlaceMoveRecordsAnUnchangedReportDirectoryOnce(t *testing.T) {
-	partDRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -818,7 +815,6 @@ func (p *parkingQuiescentSessionProbe) PauseDeadline() *core.DeadlinePause {
 // a handoff that closed admission leaves `Parked` unwritten for the next
 // daemon.
 func TestParkingAQuiescentSessionYieldsAdmissionAndStopsBoundedBeforeAnyWrite(t *testing.T) {
-	partDRequireUnix(t)
 	const sessionID = "parked-rollback-bounds"
 	if !inIsolatedStore(t) {
 		return

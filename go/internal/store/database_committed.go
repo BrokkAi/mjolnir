@@ -430,11 +430,15 @@ func committedStateBootstrap(connection *Connection, sessionsRoot string) (*Comm
 		}
 	}
 	startupGroups := core.NewSnapshotMap[string, StartupGroupStatus]()
-	sessionIDs, err := committedStrings(transaction, "SELECT DISTINCT session_id FROM startup_steps WHERE group_id IS NOT NULL")
+	sessionIDs, err := committedStrings(transaction, `SELECT s.session_id FROM sessions s
+         WHERE EXISTS (SELECT 1 FROM startup_steps st WHERE st.session_id = s.session_id AND st.group_id IS NOT NULL)`)
 	if err != nil {
 		return nil, err
 	}
 	for _, sessionID := range sessionIDs {
+		if !state.Sessions.ContainsKey(sessionID) {
+			continue
+		}
 		group, err := loadLatestStartupStatusWith(transaction, sessionID)
 		if err != nil {
 			return nil, err
@@ -444,11 +448,15 @@ func committedStateBootstrap(connection *Connection, sessionsRoot string) (*Comm
 		}
 	}
 	subagentReports := core.NewSnapshotMap[string, core.SubagentReport]()
-	children, err := committedStrings(transaction, "SELECT child_session_id FROM subagent_handbacks")
+	children, err := committedStrings(transaction, `SELECT s.session_id FROM sessions s
+         WHERE EXISTS (SELECT 1 FROM subagent_handbacks h WHERE h.child_session_id = s.session_id)`)
 	if err != nil {
 		return nil, err
 	}
 	for _, child := range children {
+		if !state.Sessions.ContainsKey(child) {
+			continue
+		}
 		report, err := loadSubagentReportWith(transaction, child)
 		if err != nil {
 			return nil, err
@@ -571,8 +579,11 @@ func finishOperation(connection *Connection, previous *CommittedState, sessionsR
 	subagentReports := previous.SubagentReports
 	turns := previous.Turns
 	changedHistory := core.NewStateState()
+	var mountHistory map[string][]string
 	changed := false
 	relations := map[string]struct{}{}
+	startupKeys := map[string]struct{}{}
+	reportKeys := map[string]struct{}{}
 	retiredAllocations := previous.RetiredContainerAllocations
 	environmentOwners := map[string]struct{}{}
 	for _, change := range keys {
@@ -723,6 +734,8 @@ func finishOperation(connection *Connection, previous *CommittedState, sessionsR
 			// A formerly unsupported parent/child may now be readable.
 			// Re-evaluate only its indexed relationships, not all history.
 			if membershipChanged {
+				startupKeys[key] = struct{}{}
+				reportKeys[key] = struct{}{}
 				children, err := committedStrings(transaction, `SELECT child_session_id FROM subagent_sessions
                          WHERE parent_session_id=?1 OR child_session_id=?1`, key)
 				if err != nil {
@@ -800,12 +813,15 @@ func finishOperation(connection *Connection, previous *CommittedState, sessionsR
 				changed = true
 			}
 		case "mount_history":
-			history, err := readMountHistory(transaction)
-			if err != nil {
-				return nil, err
+			if mountHistory == nil {
+				var err error
+				mountHistory, err = readMountHistory(transaction)
+				if err != nil {
+					return nil, err
+				}
 			}
 			var paths *[]string
-			if found := history[key]; len(found) > 0 {
+			if found := mountHistory[key]; len(found) > 0 {
 				paths = &found
 			}
 			current := state.MountHistory.GetShared(key)
@@ -839,33 +855,47 @@ func finishOperation(connection *Connection, previous *CommittedState, sessionsR
 				changed = true
 			}
 		case "startup":
-			group, err := loadLatestStartupStatusWith(transaction, key)
-			if err != nil {
-				return nil, err
-			}
-			if !committedRecordEqual(startupGroups.GetShared(key), group) {
-				if group != nil {
-					startupGroups.Insert(key, *group)
-				} else {
-					startupGroups.Remove(key)
-				}
-				changed = true
-			}
+			startupKeys[key] = struct{}{}
 		case "report":
-			report, err := loadSubagentReportWith(transaction, key)
-			if err != nil {
-				return nil, err
-			}
-			if !committedRecordEqual(subagentReports.GetShared(key), report) {
-				if report != nil {
-					subagentReports.Insert(key, *report)
-				} else {
-					subagentReports.Remove(key)
-				}
-				changed = true
-			}
+			reportKeys[key] = struct{}{}
 		default:
 			return nil, fmt.Errorf("unknown committed record kind %s", kind)
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(startupKeys)) {
+		var group *StartupGroupStatus
+		if state.Sessions.ContainsKey(key) {
+			var err error
+			group, err = loadLatestStartupStatusWith(transaction, key)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !committedRecordEqual(startupGroups.GetShared(key), group) {
+			if group != nil {
+				startupGroups.Insert(key, *group)
+			} else {
+				startupGroups.Remove(key)
+			}
+			changed = true
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(reportKeys)) {
+		var report *core.SubagentReport
+		if state.Sessions.ContainsKey(key) {
+			var err error
+			report, err = loadSubagentReportWith(transaction, key)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !committedRecordEqual(subagentReports.GetShared(key), report) {
+			if report != nil {
+				subagentReports.Insert(key, *report)
+			} else {
+				subagentReports.Remove(key)
+			}
+			changed = true
 		}
 	}
 	sortedRelations := slices.Sorted(maps.Keys(relations))

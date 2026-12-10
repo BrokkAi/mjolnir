@@ -349,7 +349,9 @@ const (
 	// RelaySessionTerminalProtocol: the worker hosts the session terminal, a
 	// shell a viewer holds open in the session's working directory.
 	RelaySessionTerminalProtocol uint32 = 115
-	RelayProtocolVersion         uint32 = RelaySessionTerminalProtocol
+	// RelayReviewCheckinCardProtocol adds the card check-in target; older workers receive daemon-rendered verdict text.
+	RelayReviewCheckinCardProtocol uint32 = 116
+	RelayProtocolVersion           uint32 = RelayReviewCheckinCardProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

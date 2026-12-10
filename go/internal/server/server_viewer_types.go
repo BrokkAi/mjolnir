@@ -593,6 +593,9 @@ func ViewerSnapshotFromConfigRecords(
 			ResourceAllocationKind: core.ResourceAllocationKindFrom(target),
 			DefaultCandidate:       config.IsDefaultTarget(id),
 		}
+		if machine, ok := config.TemplateMachineID(id); ok {
+			viewerTarget.Machine = string(machine)
+		}
 		if mode, ok := target.PermissionModeWith(config.Guardian.ContainerPermissions); ok {
 			viewerTarget.PermissionMode = &mode
 		}
@@ -893,7 +896,8 @@ type ViewerSession struct {
 	// the browser transcript was recorded, in epoch milliseconds. Tool calls
 	// and status lines do not move it. Absent when the transcript holds no
 	// such message with a recording time.
-	LastMessageAtMs *int64 `json:"last_message_at_ms,omitempty" serde:"default"`
+	LastMessageAtMs   *int64 `json:"last_message_at_ms,omitempty" serde:"default"`
+	LastAgentTextAtMs *int64 `json:"last_agent_text_at_ms,omitempty"`
 	// ActivityDetails is the structured live activity, absent when no
 	// operational relay snapshot is available for this session.
 	ActivityDetails *ViewerActivityDetails `json:"activity_details,omitempty" serde:"default"`
@@ -1256,6 +1260,10 @@ func ViewerTargetStorageList(views []*core.TargetStorageView, fleet bool) []View
 type ViewerTarget struct {
 	ID   string `json:"id"`
 	Kind string `json:"kind"`
+	// Machine is the id of the machine the target runs on (`local` for this
+	// computer), so a surface can list runtimes by machine. Empty when the
+	// target names a machine the configuration no longer has.
+	Machine string `json:"machine,omitempty" serde:"default"`
 	// PermissionMode is the approval mode of a bare target; nil for an
 	// isolated runtime.
 	PermissionMode *core.PermissionMode `json:"permission_mode,omitempty" serde:"default"`

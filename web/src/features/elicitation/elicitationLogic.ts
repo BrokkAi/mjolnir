@@ -20,6 +20,7 @@ import type {
   ElicitationValue,
 } from '../../api/types';
 import { ALONGSIDE_OPTION } from '../../api/types';
+import { tf, tn } from '../../l10n';
 
 /** The radio value of a single-select's free-text alternative; it picks no option. */
 export const FREE_TEXT_CHOICE = '\u001ffree-text';
@@ -176,10 +177,22 @@ function validateText(field: ElicitationField, value: string): string | null {
   const length = [...text].length;
   if (field.kind !== 'text') return null;
   if (field.min_length != null && length < field.min_length) {
-    return `${field.title} must be at least ${field.min_length} character${field.min_length === 1 ? '' : 's'}.`;
+    return tn(
+      field.min_length,
+      '%s must be at least %d character.',
+      '%s must be at least %d characters.',
+      field.title,
+      field.min_length,
+    );
   }
   if (field.max_length != null && length > field.max_length) {
-    return `${field.title} must be at most ${field.max_length} character${field.max_length === 1 ? '' : 's'}.`;
+    return tn(
+      field.max_length,
+      '%s must be at most %d character.',
+      '%s must be at most %d characters.',
+      field.title,
+      field.max_length,
+    );
   }
   if (field.pattern) {
     let matches = true;
@@ -190,7 +203,7 @@ function validateText(field: ElicitationField, value: string): string | null {
       // block an answer the harness can still accept.
       matches = true;
     }
-    if (!matches) return `${field.title} does not match the required format.`;
+    if (!matches) return tf('%s does not match the required format.', field.title);
   }
   switch (field.format) {
     case 'email': {
@@ -198,7 +211,7 @@ function validateText(field: ElicitationField, value: string): string | null {
       const local = at >= 0 ? text.slice(0, at) : '';
       const domain = at >= 0 ? text.slice(at + 1) : '';
       if (!local || !domain.includes('.') || domain.startsWith('.')) {
-        return `${field.title} must be an email address.`;
+        return tf('%s must be an email address.', field.title);
       }
       break;
     }
@@ -207,17 +220,17 @@ function validateText(field: ElicitationField, value: string): string | null {
         // eslint-disable-next-line no-new
         new URL(text);
       } catch {
-        return `${field.title} must be a URI.`;
+        return tf('%s must be a URI.', field.title);
       }
       break;
     case 'date':
       if (!/^\d{4}-\d{2}-\d{2}$/.test(text) || Number.isNaN(Date.parse(`${text}T00:00:00Z`))) {
-        return `${field.title} must be a YYYY-MM-DD date.`;
+        return tf('%s must be a YYYY-MM-DD date.', field.title);
       }
       break;
     case 'date-time':
       if (!/^\d{4}-\d{2}-\d{2}T/.test(text) || Number.isNaN(Date.parse(text))) {
-        return `${field.title} must be an RFC 3339 date-time.`;
+        return tf('%s must be an RFC 3339 date-time.', field.title);
       }
       break;
     default:
@@ -234,29 +247,29 @@ function validateNumber(
   const text = raw.trim();
   if (!text) return {};
   if (integer && !/^[+-]?\d+$/.test(text)) {
-    return { error: `${field.title} must be a whole number.` };
+    return { error: tf('%s must be a whole number.', field.title) };
   }
   const value = Number(text);
-  if (!Number.isFinite(value)) return { error: `${field.title} must be a number.` };
-  if (integer && !Number.isInteger(value)) return { error: `${field.title} must be a whole number.` };
+  if (!Number.isFinite(value)) return { error: tf('%s must be a number.', field.title) };
+  if (integer && !Number.isInteger(value)) return { error: tf('%s must be a whole number.', field.title) };
   if (
     (field.kind === 'integer' || field.kind === 'number') &&
     ((field.minimum != null && value < field.minimum) ||
       (field.maximum != null && value > field.maximum))
   ) {
-    const range =
+    const error =
       field.minimum != null && field.maximum != null
-        ? `between ${field.minimum} and ${field.maximum}`
+        ? tf('%s must be between %v and %v.', field.title, field.minimum, field.maximum)
         : field.minimum != null
-          ? `at least ${field.minimum}`
-          : `at most ${field.maximum}`;
-    return { error: `${field.title} must be ${range}.` };
+          ? tf('%s must be at least %v.', field.title, field.minimum)
+          : tf('%s must be at most %v.', field.title, field.maximum ?? '');
+    return { error };
   }
   return { value };
 }
 
 function invalidOption(field: ElicitationField): string {
-  return `${field.title} is not one of the offered options.`;
+  return tf('%s is not one of the offered options.', field.title);
 }
 
 function validateParent(question: LogicalQuestion, values: DraftValues): FieldErrors {
@@ -267,7 +280,7 @@ function validateParent(question: LogicalQuestion, values: DraftValues): FieldEr
     case 'text': {
       const text = typeof value === 'string' ? normalizedText(field, value) : '';
       if (!text) {
-        if (field.required) errors[field.id] = `${field.title} is required.`;
+        if (field.required) errors[field.id] = tf('%s is required.', field.title);
       } else {
         const message = validateText(field, typeof value === 'string' ? value : '');
         if (message) errors[field.id] = message;
@@ -277,7 +290,7 @@ function validateParent(question: LogicalQuestion, values: DraftValues): FieldEr
     case 'single_select': {
       const selected = typeof value === 'string' ? value : '';
       if (!selected) {
-        if (field.required) errors[field.id] = `${field.title} is required.`;
+        if (field.required) errors[field.id] = tf('%s is required.', field.title);
       } else if (!selectedOptions(field).some(option => option.value === selected)) {
         errors[field.id] = invalidOption(field);
       }
@@ -287,12 +300,24 @@ function validateParent(question: LogicalQuestion, values: DraftValues): FieldEr
       const selected = listValue(value);
       const minimum = field.required ? Math.max(1, field.min_items ?? 1) : field.min_items;
       if (selected.length === 0) {
-        if (field.required) errors[field.id] = `${field.title} is required.`;
+        if (field.required) errors[field.id] = tf('%s is required.', field.title);
       } else {
         if (minimum != null && selected.length < minimum) {
-          errors[field.id] = `${field.title} needs at least ${minimum} selection${minimum === 1 ? '' : 's'}.`;
+          errors[field.id] = tn(
+            minimum,
+            '%s needs at least %d selection.',
+            '%s needs at least %d selections.',
+            field.title,
+            minimum,
+          );
         } else if (field.max_items != null && selected.length > field.max_items) {
-          errors[field.id] = `${field.title} allows at most ${field.max_items} selection${field.max_items === 1 ? '' : 's'}.`;
+          errors[field.id] = tn(
+            field.max_items,
+            '%s allows at most %d selection.',
+            '%s allows at most %d selections.',
+            field.title,
+            field.max_items,
+          );
         } else if (!selected.every(item => selectedOptions(field).some(option => option.value === item))) {
           errors[field.id] = invalidOption(field);
         }
@@ -300,12 +325,12 @@ function validateParent(question: LogicalQuestion, values: DraftValues): FieldEr
       break;
     }
     case 'boolean':
-      if (typeof value !== 'boolean') errors[field.id] = `${field.title} is required.`;
+      if (typeof value !== 'boolean') errors[field.id] = tf('%s is required.', field.title);
       break;
     case 'integer':
     case 'number': {
       if (typeof value !== 'string' || value.trim() === '') {
-        if (field.required) errors[field.id] = `${field.title} is required.`;
+        if (field.required) errors[field.id] = tf('%s is required.', field.title);
         break;
       }
       const result = validateNumber(field, value, field.kind === 'integer');
@@ -331,7 +356,7 @@ function validateCompanion(question: LogicalQuestion, values: DraftValues): Fiel
     return false;
   })();
   if (alternative && !text) {
-    errors[companion.id] = `${companion.title} is required when it answers the question.`;
+    errors[companion.id] = tf('%s is required when it answers the question.', companion.title);
     return errors;
   }
   if (
@@ -340,7 +365,7 @@ function validateCompanion(question: LogicalQuestion, values: DraftValues): Fiel
     question.field.required &&
     !text
   ) {
-    errors[question.field.id] = `${question.field.title} is required.`;
+    errors[question.field.id] = tf('%s is required.', question.field.title);
     return errors;
   }
   if (text) {
@@ -349,7 +374,7 @@ function validateCompanion(question: LogicalQuestion, values: DraftValues): Fiel
       if (message) errors[companion.id] = message;
     }
   } else if (companion.required && !parentMissing) {
-    errors[companion.id] = `${companion.title} is required.`;
+    errors[companion.id] = tf('%s is required.', companion.title);
   }
   return errors;
 }

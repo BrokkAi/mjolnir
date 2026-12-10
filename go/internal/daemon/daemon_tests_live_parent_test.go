@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"testing"
 	"weak"
@@ -192,9 +191,6 @@ const standInExport = "MJ_TEST_STAND_IN_EXPORT"
 // stand-in worker of the quiesced clone fixture, because unit
 // tests have no worker binary. It does nothing unless that stand-in runs it.
 func TestStandInWorkerExportsACheckpoint(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if _, set := os.LookupEnv(standInExport); !set {
 		return
 	}
@@ -379,13 +375,5 @@ func quiescedCloneWithAnUnpushedCommit(t *testing.T) *liveClone {
 		relayRoot:      relayRoot,
 		channels:       channels,
 		state:          state,
-	}
-}
-
-// liveSkipOnWindows skips a test of a unix-only Rust test.
-func liveSkipOnWindows(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
 	}
 }

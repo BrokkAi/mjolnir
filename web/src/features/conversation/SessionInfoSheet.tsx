@@ -2,7 +2,8 @@ import type { ReactNode } from 'react';
 import { isSummaryRow, type SessionRow } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { OverlaySheet } from './OverlaySheet';
-import { formatBytes } from './format';
+import { formatBytes, formatNumber } from './format';
+import { t, tc, tf } from '../../l10n';
 
 /**
  * Read-only facts about the session: where it runs, what it consumes, and
@@ -35,75 +36,75 @@ export function SessionInfoSheet({ session, onClose }: SessionInfoSheetProps) {
   const resource = session.resource_allocation;
   const allocation = resource
     ? resource.kind === 'container'
-      ? `${resource.cpus} CPU · ${formatBytes(resource.memory_bytes)}`
-      : `${resource.instance_type} · ${resource.vcpus} vCPU · ${formatBytes(resource.memory_bytes)}`
-    : 'Default for the target';
+      ? tf('%s CPU · %s', formatNumber(resource.cpus, 2), formatBytes(resource.memory_bytes))
+      : tf('%s · %s vCPU · %s', resource.instance_type, formatNumber(resource.vcpus, 2), formatBytes(resource.memory_bytes))
+    : t('Default for the target');
 
   const notices: { label: string; text: string; danger?: boolean }[] = [];
   if (session.configuration_issue) {
-    notices.push({ label: 'Configuration', text: session.configuration_issue, danger: true });
+    notices.push({ label: t('Configuration'), text: session.configuration_issue, danger: true });
   }
-  if (session.launch_error) notices.push({ label: 'Launch', text: session.launch_error, danger: true });
-  if (session.storage_problem) notices.push({ label: 'Storage', text: session.storage_problem, danger: true });
+  if (session.launch_error) notices.push({ label: tc('session notice', 'Launch'), text: session.launch_error, danger: true });
+  if (session.storage_problem) notices.push({ label: t('Storage'), text: session.storage_problem, danger: true });
   if (full?.review_unavailable) {
-    notices.push({ label: 'Review', text: full.review_unavailable, danger: true });
+    notices.push({ label: tc('session notice', 'Review'), text: full.review_unavailable, danger: true });
   }
   if (full?.move_recovery?.failure_notice) {
-    notices.push({ label: 'Move', text: full.move_recovery.failure_notice, danger: true });
+    notices.push({ label: tc('session notice', 'Move'), text: full.move_recovery.failure_notice, danger: true });
   }
   if (full?.quota_recovery) {
-    notices.push({ label: 'Quota', text: full.quota_recovery.notice, danger: true });
+    notices.push({ label: t('Quota'), text: full.quota_recovery.notice, danger: true });
   }
   if (session.has_error) {
-    notices.push({ label: 'Session', text: 'The session reported an error.', danger: true });
+    notices.push({ label: t('Session'), text: t('The session reported an error.'), danger: true });
   }
 
   return (
-    <OverlaySheet title="Session info" subtitle={session.title || session.id} onClose={onClose} testId="session-info-sheet">
+    <OverlaySheet title={t('Session info')} subtitle={session.title || session.id} onClose={onClose} testId="session-info-sheet">
       <dl className="divide-y divide-line/60">
-        <Row label="Session">{session.id}</Row>
-        <Row label="Lifecycle">
+        <Row label={t('Session')}>{session.id}</Row>
+        <Row label={t('Lifecycle')}>
           {session.lifecycle}
-          {session.transitioning && <span className="ml-1 text-warn">(transitioning)</span>}
-          {session.chat_phase !== 'idle' && <span className="ml-1 text-muted">· chat {session.chat_phase}</span>}
+          {session.transitioning && <span className="ml-1 text-warn">{t('(transitioning)')}</span>}
+          {session.chat_phase !== 'idle' && <span className="ml-1 text-muted">{tf('· chat %s', session.chat_phase)}</span>}
         </Row>
-        <Row label="Attention">{session.attention}</Row>
-        <Row label="Target">
+        <Row label={t('Attention')}>{session.attention}</Row>
+        <Row label={t('Target')}>
           {target ? `${target.id} (${target.kind})` : session.target_id}
         </Row>
-        <Row label="Profile">
+        <Row label={t('Profile')}>
           {profile ? `${profile.id} (${profile.harness_kind})` : session.profile_id}
         </Row>
-        <Row label="Bundle">{bundle ? bundle.primary_repository : session.bundle_id}</Row>
-        <Row label="Workspace">{workspace?.name || session.workspace_id || '—'}</Row>
-        <Row label="Location">{session.display_location || '—'}</Row>
-        <Row label="Allocation">{allocation}</Row>
+        <Row label={t('Bundle')}>{bundle ? bundle.primary_repository : session.bundle_id}</Row>
+        <Row label={t('Workspace')}>{workspace?.name || session.workspace_id || '—'}</Row>
+        <Row label={t('Location')}>{session.display_location || '—'}</Row>
+        <Row label={t('Allocation')}>{allocation}</Row>
         {full?.branch && (
-          <Row label="Branch">
+          <Row label={t('Branch')}>
             <span className="font-mono text-[12px]">{full.branch}</span>
           </Row>
         )}
         {full?.at && (
-          <Row label="At">
+          <Row label={t('At')}>
             <span className="font-mono text-[12px]">{full.at}</span>
           </Row>
         )}
         {full?.base && (
-          <Row label="Base">
+          <Row label={t('Base')}>
             <span className="font-mono text-[12px]">{full.base}</span>
-            {full.no_later_history && <span className="ml-1 text-muted">(no later history)</span>}
+            {full.no_later_history && <span className="ml-1 text-muted">{t('(no later history)')}</span>}
           </Row>
         )}
-        {full?.publication_state && <Row label="Publication">{full.publication_state}</Row>}
-        {full?.managed_checkout_kind && <Row label="Checkout">{full.managed_checkout_kind}</Row>}
-        <Row label="Checkpoint">{full?.has_checkpoint ? 'Present' : 'None'}</Row>
-        <Row label="Created">{session.created_at}</Row>
-        <Row label="Updated">{session.updated_at}</Row>
+        {full?.publication_state && <Row label={t('Publication')}>{full.publication_state}</Row>}
+        {full?.managed_checkout_kind && <Row label={t('Checkout')}>{full.managed_checkout_kind}</Row>}
+        <Row label={t('Checkpoint')}>{full?.has_checkpoint ? tc('checkpoint', 'Present') : tc('checkpoint', 'None')}</Row>
+        <Row label={t('Created')}>{session.created_at}</Row>
+        <Row label={t('Updated')}>{session.updated_at}</Row>
       </dl>
 
       {full && full.additional_mounts && full.additional_mounts.length > 0 && (
         <section className="mt-4">
-          <h3 className="mb-1 text-[11px] uppercase tracking-wide text-muted">Additional mounts</h3>
+          <h3 className="mb-1 text-[11px] uppercase tracking-wide text-muted">{t('Additional mounts')}</h3>
           <ul className="space-y-1">
             {full.additional_mounts.map((mount, index) => (
               <li
@@ -114,7 +115,7 @@ export function SessionInfoSheet({ session, onClose }: SessionInfoSheetProps) {
                 <span className="shrink-0 text-muted">→</span>
                 <span className="min-w-0 flex-1 truncate">{mount.destination}</span>
                 <span className="shrink-0 rounded bg-raised px-1.5 py-0.5 text-[10px] text-muted">
-                  {mount.access ?? (mount.read_only ? 'ro' : 'cow')}
+                  {mount.access ?? (mount.read_only ? 'ro' : 'cow')} {/* l10n-ignore: mount access values, as written in the configuration */}
                 </span>
               </li>
             ))}
@@ -124,7 +125,7 @@ export function SessionInfoSheet({ session, onClose }: SessionInfoSheetProps) {
 
       {notices.length > 0 && (
         <section className="mt-4 space-y-1.5">
-          <h3 className="text-[11px] uppercase tracking-wide text-muted">Notices</h3>
+          <h3 className="text-[11px] uppercase tracking-wide text-muted">{t('Notices')}</h3>
           {notices.map((notice, index) => (
             <div
               key={`${notice.label}:${index}`}

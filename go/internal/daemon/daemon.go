@@ -255,17 +255,19 @@ type surfaceNotice struct {
 }
 
 type RuntimeState struct {
-	mailboxWake      mailboxReconcileWake
-	launchID         *string
-	attachmentsField async.Mutex[map[string]attachment]
-	phoneStatusField async.Mutex[client.WebViewerStatus]
-	WebViewer        *ViewerControl
-	apiCredential    async.OnceLock[string]
-	everAttached     atomic.Bool
-	revisions        runtimeRevisions
-	workspacesTx     *async.WatchSender[[]core.WorkspaceRecord]
-	workspaceRefresh async.Mutex[struct{}]
-	sessionManager   sessionruntime.SessionManagerControl
+	forceDestroyPreemptTimeout time.Duration
+	startupRetryBackoff        time.Duration
+	mailboxWake                mailboxReconcileWake
+	launchID                   *string
+	attachmentsField           async.Mutex[map[string]attachment]
+	phoneStatusField           async.Mutex[client.WebViewerStatus]
+	WebViewer                  *ViewerControl
+	apiCredential              async.OnceLock[string]
+	everAttached               atomic.Bool
+	revisions                  runtimeRevisions
+	workspacesTx               *async.WatchSender[[]core.WorkspaceRecord]
+	workspaceRefresh           async.Mutex[struct{}]
+	sessionManager             sessionruntime.SessionManagerControl
 	// Shared with the role-assignment sync task, which invalidates the
 	// owner's last persisted snapshot when a write fails.
 	ownerField   *async.Mutex[runtimeStateOwner]
@@ -397,11 +399,6 @@ func (r *runtimeRevisions) publishAllocated(revision uint64) {
 		}
 		return false
 	})
-}
-
-func (r *runtimeRevisions) notifier() func() {
-	revisions := *r
-	return func() { revisions.publish() }
 }
 
 func (r *runtimeRevisions) subscribe() *async.WatchReceiver[uint64] {

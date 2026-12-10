@@ -15,6 +15,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ProjectTab is the project picker's source: recent projects, GitHub, or a
@@ -249,7 +250,7 @@ func (d *DashboardState) recentProjectEntries() []core.ProjectEntry {
 		}
 		description := source
 		if current {
-			description = "Current project · " + source
+			description = l10n.F("Current project · %s", source)
 		}
 		entries = append(entries, core.ProjectEntry{
 			Name:        name,
@@ -392,16 +393,16 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 	inner := chat.DialogShellPaddedInner(popup)
 	layout := chat.DialogShellLayout(inner, 1)
 	ready := !wizard.bundleCreationInFlight
-	title := dismissibleModalTitle(&form.Form, popup, "Choose a project", chat.Title(true), ready)
+	title := dismissibleModalTitle(&form.Form, popup, l10n.T("Choose a project"), chat.Title(true), ready)
 	frame.RenderWidget(chat.Modal().WithTitle(title), popup)
 	var descriptionText string
 	switch picker.tab {
 	case ProjectTabRecent:
-		descriptionText = "Pick up a recent project, or find another on GitHub or by URL or path."
+		descriptionText = l10n.T("Pick up a recent project, or find another on GitHub or by URL or path.")
 	case ProjectTabGithub:
-		descriptionText = "Your GitHub repositories. Search by name or owner/repository."
+		descriptionText = l10n.T("Your GitHub repositories. Search by name or owner/repository.")
 	default:
-		descriptionText = "Git URL, GitHub owner/repo, or local path. HTTP credentials are removed."
+		descriptionText = l10n.T("Git URL, GitHub owner/repo, or local path. HTTP credentials are removed.")
 	}
 	description := chat.WrapLines([]chat.Line{chat.StyledLine(descriptionText, chat.Muted())}, inner.Dx())
 	inputRow := len(description) + 3
@@ -420,16 +421,16 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 	var messageLines []chat.Line
 	switch {
 	case picker.loading:
-		messageLines = []chat.Line{chat.RawLine("Loading projects…")}
+		messageLines = []chat.Line{chat.RawLine(l10n.T("Loading projects…"))}
 	case errorText != nil:
 		messageLines = []chat.Line{chat.RawLine(*errorText)}
 	case len(picker.entries) == 0 && picker.tab != ProjectTabUrl:
-		empty := "No projects found."
+		empty := l10n.T("No projects found.")
 		switch picker.tab {
 		case ProjectTabRecent:
-			empty = "No recent projects yet. Choose GitHub or URL or path above to get started."
+			empty = l10n.T("No recent projects yet. Choose GitHub or URL or path above to get started.")
 		case ProjectTabGithub:
-			empty = "No matching repositories. Try another search or paste a repository URL."
+			empty = l10n.T("No matching repositories. Try another search or paste a repository URL.")
 		default:
 		}
 		messageLines = []chat.Line{chat.RawLine(empty)}
@@ -454,9 +455,9 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 	var statusLines []chat.Line
 	switch {
 	case wizard.bundleCreationInFlight:
-		statusLines = []chat.Line{chat.StyledLine("Preparing project…", chat.Muted())}
+		statusLines = []chat.Line{chat.StyledLine(l10n.T("Preparing project…"), chat.Muted())}
 	case picker.truncated:
-		statusLines = []chat.Line{chat.StyledLine("Showing the first matches. Search or browse further to narrow the list.", chat.Muted())}
+		statusLines = []chat.Line{chat.StyledLine(l10n.T("Showing the first matches. Search or browse further to narrow the list."), chat.Muted())}
 	}
 	status := chat.WrapLines(statusLines, inner.Dx())
 	statusRow := listRow + listHeight + boolRows(listHeight > 0)
@@ -511,9 +512,9 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 		label string
 		tab   ProjectTab
 	}{
-		{WizardControlProjectRecent, "Recent", ProjectTabRecent},
+		{WizardControlProjectRecent, l10n.Tc("project source", "Recent"), ProjectTabRecent},
 		{WizardControlProjectGithub, "GitHub", ProjectTabGithub},
-		{WizardControlProjectUrl, "URL or Path", ProjectTabUrl},
+		{WizardControlProjectUrl, l10n.T("URL or Path"), ProjectTabUrl},
 	}
 	var actions []chat.ButtonSpec[WizardControl]
 	for _, tab := range tabs {
@@ -537,7 +538,7 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 	case ProjectTabGithub:
 		chat.PathFieldRenderWithin(frame, layout.Body, row(inputRow), &picker.query, &form.Form, WizardControlProjectQuery)
 		form.RenderActions(frame, row(inputRow+2), []chat.ButtonSpec[WizardControl]{
-			{ID: WizardControlProjectSearch, Label: "Search", Enabled: ready},
+			{ID: WizardControlProjectSearch, Label: l10n.T("Search"), Enabled: ready},
 		})
 	case ProjectTabUrl:
 		chat.PathFieldRenderWithin(frame, layout.Body, row(inputRow), &wizard.newBundleSource, &form.Form, WizardControlNewBundleSource)
@@ -573,43 +574,48 @@ func renderProjectPicker(frame *chat.Frame, area uv.Rectangle, wizard *NewWizard
 	}
 	if errorText != nil {
 		form.RenderActions(frame, row(retryRow), []chat.ButtonSpec[WizardControl]{
-			{ID: WizardControlProjectRetry, Label: "Retry", Enabled: ready},
+			{ID: WizardControlProjectRetry, Label: l10n.T("Retry"), Enabled: ready},
 		})
 	}
 	for index, line := range status {
 		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(line)), row(statusRow+index))
 	}
-	chat.CheckboxRender(frame, row(multipleRow), "Use several repositories together", picker.multiple, ready, &form.Form, WizardControlProjectMultiple)
+	chat.CheckboxRender(frame, row(multipleRow), l10n.T("Use several repositories together"), picker.multiple, ready, &form.Form, WizardControlProjectMultiple)
 	if picker.multiple {
+		// Both roles take the wider one's width, so the sources line up.
+		mainRole, alsoRole := l10n.Tc("repository role", "Main"), l10n.Tc("repository role", "Also")
+		roleWidth := max(chat.RawLine(mainRole).Width(), chat.RawLine(alsoRole).Width())
 		rows := make([]chat.Line, 0, len(wizard.newBundleRepositories))
 		for index, source := range wizard.newBundleRepositories {
-			role := "Also"
+			role := alsoRole
 			if index == 0 {
-				role = "Main"
+				role = mainRole
 			}
-			rows = append(rows, chat.RawLine(fmt.Sprintf("%s  %s", role, source)))
+			padding := strings.Repeat(" ", max(roleWidth-chat.RawLine(role).Width(), 0))
+			rows = append(rows, chat.RawLine(fmt.Sprintf("%s%s  %s", role, padding, source)))
 		}
 		chat.ChoiceListRender(frame, viewport.Row(basketRow, basketHeight), rows, wizard.newBundleSelected, &form.Form, WizardControlNewBundleRepositories)
 		form.RenderActions(frame, row(repoActionsRow), []chat.ButtonSpec[WizardControl]{
 			{
 				ID:      WizardControlAdd,
-				Label:   "Add repository",
+				Label:   l10n.T("Add repository"),
 				Enabled: ready && picker.tab == ProjectTabUrl && strings.TrimSpace(wizard.newBundleSource.Value()) != "",
 			},
-			{ID: WizardControlProjectMakePrimary, Label: "Make main", Enabled: ready && len(wizard.newBundleRepositories) > 1},
-			{ID: WizardControlNewBundleRemove, Label: "Remove", Enabled: ready && len(wizard.newBundleRepositories) > 0},
+			{ID: WizardControlProjectMakePrimary, Label: l10n.T("Make main"), Enabled: ready && len(wizard.newBundleRepositories) > 1},
+			{ID: WizardControlNewBundleRemove, Label: l10n.T("Remove"), Enabled: ready && len(wizard.newBundleRepositories) > 0},
 		})
 	}
-	useLabel := "Use project"
+	useLabel := l10n.T("Use project")
 	switch {
 	case wizard.bundleCreationInFlight:
-		useLabel = "Preparing…"
+		useLabel = l10n.T("Preparing…")
 	case picker.multiple && len(wizard.newBundleRepositories) > 0:
-		useLabel = "Use " + counted(len(wizard.newBundleRepositories), "repository", "repositories")
+		count := len(wizard.newBundleRepositories)
+		useLabel = l10n.Count(count, "Use %d repository", "Use %d repositories", count)
 	}
 	form.RenderActions(frame, layout.Actions, []chat.ButtonSpec[WizardControl]{
-		{ID: WizardControlBack, Label: "Back", Enabled: ready},
-		{ID: WizardControlCancel, Label: "Cancel", Enabled: ready},
+		{ID: WizardControlBack, Label: l10n.T("Back"), Enabled: ready},
+		{ID: WizardControlCancel, Label: l10n.T("Cancel"), Enabled: ready},
 		{ID: WizardControlNext, Label: useLabel, Enabled: ready && wizard.projectCanUse()},
 	})
 	wizard.declareProjectControls(form)

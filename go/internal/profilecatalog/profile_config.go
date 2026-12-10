@@ -219,12 +219,12 @@ func SubagentOptionsWith(ctx context.Context, config *core.Config, parent string
 	for index, result := range results {
 		id := candidates[index]
 		if result.err != nil {
-			options.Unavailable = append(options.Unavailable, fmt.Sprintf("%s: %s", id, result.err.Error()))
+			options.Note(core.DiscoveryBlocker{Profile: id, Kind: core.DiscoveryBlockerFailed, Error: result.err.Error()})
 			continue
 		}
 		options.Models = append(options.Models, result.models...)
 		if result.effortsErr != nil {
-			options.Unavailable = append(options.Unavailable, fmt.Sprintf("%s: %s", id, result.effortsErr.Error()))
+			options.Note(core.DiscoveryBlocker{Profile: id, Kind: core.DiscoveryBlockerFailed, Error: result.effortsErr.Error()})
 			continue
 		}
 		for _, choice := range result.efforts {

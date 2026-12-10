@@ -487,7 +487,7 @@ func TestSubagentPlacementFailureKeepsUnverifiableCleanupPending(t *testing.T) {
 
 // A child that fails to stop owns its live slot across reopening the store.
 func TestFailedStartupCleanupRetainsCapacityAndResumesWithoutRelaunching(t *testing.T) {
-	skipOnWindowsLocalBare(t)
+	skipLocalBareOnWindows(t)
 	if !checkpointTestsInChild(t, "MJ_TEST_PENDING_STARTUP_CLEANUP", func(test *targets.IsolatedTest, root string) {
 		test.IsolatedStore(root)
 	}) {
@@ -554,7 +554,7 @@ func TestFailedStartupCleanupRetainsCapacityAndResumesWithoutRelaunching(t *test
 
 // Hard-won: #1876: a borrowed child's retry was refused because attempt 1's restart intent outlived the worker the retry cleanup stopped
 func TestBorrowedRetryCleanupRetiresAttemptOneRestartIntent(t *testing.T) {
-	skipOnWindowsLocalBare(t)
+	skipLocalBareOnWindows(t)
 	if !checkpointTestsInChild(t, "MJ_TEST_BORROWED_RETRY_INTENT", func(test *targets.IsolatedTest, root string) {
 		test.IsolatedStore(root)
 	}) {
@@ -640,7 +640,7 @@ func TestBorrowedRetryCleanupRetiresAttemptOneRestartIntent(t *testing.T) {
 }
 
 func TestBorrowedRetryCleanupStopsAndRemovesRoots(t *testing.T) {
-	skipOnWindowsLocalBare(t)
+	skipLocalBareOnWindows(t)
 	if !checkpointTestsInChild(t, "MJ_TEST_BORROWED_RETRY_ROOTS_REMOVAL", func(test *targets.IsolatedTest, root string) {
 		test.IsolatedStore(root)
 	}) {
@@ -712,7 +712,7 @@ func cancelledLaunch() *ctlTestExecutor {
 }
 
 func TestACancelledChildLaunchStillStopsWithAnIndependentExecutor(t *testing.T) {
-	skipOnWindowsLocalBare(t)
+	skipLocalBareOnWindows(t)
 	if !checkpointTestsInChild(t, "MJ_TEST_CANCELLED_CHILD_CLEANUP", func(test *targets.IsolatedTest, root string) {
 		test.Env("MJ_WORKER_BINARY", core.TestWorkerExecutable()).IsolatedStore(root)
 	}) {
@@ -768,7 +768,7 @@ func TestACancelledChildLaunchStillStopsWithAnIndependentExecutor(t *testing.T) 
 }
 
 func TestFailedOwnedChildStartupRetiresItsEnvironmentAndKeepsTheRelation(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !checkpointTestsInChild(t, "MJ_TEST_OWNED_CHILD_CLEANUP", func(test *targets.IsolatedTest, root string) {
 		test.IsolatedStore(root)
 	}) {

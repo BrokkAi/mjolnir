@@ -88,6 +88,7 @@ func registrations(paths ...string) string {
 }
 
 func TestOnlyCheckedOutRegisteredSubmodulesAreInspectedAndUnregisteredGitlinksAreNamed(t *testing.T) {
+	t.Parallel()
 	top := t.TempDir()
 	project := filepath.Join(top, "project")
 	clean := filepath.Join(top, "vendor/clean")
@@ -146,6 +147,7 @@ func TestOnlyCheckedOutRegisteredSubmodulesAreInspectedAndUnregisteredGitlinksAr
 }
 
 func TestAGitFailureWhileInspectingSubmodulesKeepsItsStderr(t *testing.T) {
+	t.Parallel()
 	top := t.TempDir()
 	git := newScriptedGit(
 		scriptedGitAnswer{top, "rev-parse", scriptedAnswer(top + "\n")},
@@ -177,6 +179,7 @@ func initRepository(t testing.TB, path string) {
 // session's project directory was a subdirectory of that checkout.
 // Hard-won: 4d80f0eb: checkpointing a checkout with an unregistered gitlink failed with Git's missing-URL error.
 func TestARealCheckoutRefusesADirtySubmoduleButNotAnUnregisteredGitlink(t *testing.T) {
+	t.Parallel()
 	temp := t.TempDir()
 	top := filepath.Join(temp, "checkout")
 	project := filepath.Join(top, "project")
@@ -221,6 +224,7 @@ func TestARealCheckoutRefusesADirtySubmoduleButNotAnUnregisteredGitlink(t *testi
 }
 
 func TestAnEmptyRegularFileAtGitModulesIsIgnoredButNothingElseNotADirectoryIs(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("a file is not reported as ENOTDIR on Windows")
 	}
@@ -232,6 +236,7 @@ func TestAnEmptyRegularFileAtGitModulesIsIgnoredButNothingElseNotADirectoryIs(t 
 		return inspection.admin(admin, false)
 	}
 	t.Run("empty read-only file", func(t *testing.T) {
+		t.Parallel()
 		err := inspect(t, func(modules string) {
 			if err := os.WriteFile(modules, nil, 0o444); err != nil {
 				t.Fatal(err)
@@ -242,6 +247,7 @@ func TestAnEmptyRegularFileAtGitModulesIsIgnoredButNothingElseNotADirectoryIs(t 
 		}
 	})
 	t.Run("non-empty file", func(t *testing.T) {
+		t.Parallel()
 		err := inspect(t, func(modules string) {
 			if err := os.WriteFile(modules, []byte("x"), 0o644); err != nil {
 				t.Fatal(err)
@@ -252,6 +258,7 @@ func TestAnEmptyRegularFileAtGitModulesIsIgnoredButNothingElseNotADirectoryIs(t 
 		}
 	})
 	t.Run("symlink to an empty file", func(t *testing.T) {
+		t.Parallel()
 		err := inspect(t, func(modules string) {
 			target := modules + ".target"
 			if err := os.WriteFile(target, nil, 0o444); err != nil {
@@ -266,6 +273,7 @@ func TestAnEmptyRegularFileAtGitModulesIsIgnoredButNothingElseNotADirectoryIs(t 
 		}
 	})
 	t.Run("empty file at worktrees", func(t *testing.T) {
+		t.Parallel()
 		admin := t.TempDir()
 		if err := os.WriteFile(filepath.Join(admin, "worktrees"), nil, 0o444); err != nil {
 			t.Fatal(err)

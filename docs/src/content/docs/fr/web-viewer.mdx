@@ -1,7 +1,7 @@
 ---
 title: Interface web
 description: Piloter les sessions durables de Mjolnir depuis un navigateur de bureau ou un téléphone.
-sourceHash: "aa4bbdf46ee7"
+sourceHash: "eb7dea75f0ab"
 ---
 
 import { Image } from 'astro:assets';
@@ -99,8 +99,14 @@ installée.
 
 **Cibles** affiche les cibles d'exécution configurées, leur disponibilité et leur
 capacité. Son bouton **Ajouter une machine** ouvre Paramètres → Machines, où une destination SSH
-comme `user@host` ajoute un autre ordinateur sur lequel exécuter des sessions ; Nouvelle
-session propose le même lien sous sa liste de cibles. **Quota** affiche les limites des profils
+comme `user@host` ajoute un autre ordinateur sur lequel exécuter des sessions. La
+machine est aussitôt interrogée sur ce qu'elle peut exécuter, et **Tester** sur sa page l'interroge de nouveau.
+Son bouton **Détecter les environnements d'exécution** ouvre Paramètres → Environnements d'exécution et demande à cet ordinateur et
+à chaque machine ce qu'ils peuvent exécuter, ajoute ce qui est nouveau et indique, une ligne par élément,
+pourquoi quelque chose a été écarté. Nouvelle session propose les deux liens sous sa liste de cibles
+et, après l'enregistrement, **Retour à Nouvelle session** y ramène. Nouvelle session commence
+sur votre cible par défaut enregistrée, ou sur cet ordinateur, lorsqu'elle peut exécuter une session,
+et sinon sur la première cible qui le peut. **Quota** affiche les limites des profils
 et les fenêtres de réinitialisation. **Tableau de bord d'utilisation**
 est disponible depuis le tiroir de navigation ; il affiche le rythme des fournisseurs, les rôles
 dépliables, le coût estimé et une chronologie d'utilisation sur 24 heures avec sélection. Consultez
@@ -111,7 +117,7 @@ dépliables, le coût estimé et une chronologie d'utilisation sur 24 heures ave
 Le parcours **Nouvelle session** repensé choisit une cible, une allocation de ressources,
 un projet ou un bundle, et un profil, avant une vérification préalable et un récapitulatif final. Les cibles
 conteneur permettent de dimensionner le CPU et la mémoire ; les cibles compatibles permettent d'attacher des répertoires
-de l'hôte et de choisir un accès en lecture seule, en copie à l'écriture ou en lecture-écriture. Les options
+de l'hôte et de choisir un accès en lecture seule, en copie sur écriture ou en lecture-écriture. Les options
 avancées comprennent le titre de la session, le point de départ Git, la délégation, la relecture et les désactivations.
 Les choix configurés de sous-agents Mjolnir et d'Oracle peuvent inclure des sélecteurs de modèle et
 d'effort. Une restauration depuis l'historique des sessions peut choisir le modèle et l'effort de la session
@@ -139,7 +145,7 @@ machine ; consultez [Qui transcrit](/fr/terminal-surface/#qui-transcrit).
 
 L'en-tête de la conversation ouvre les informations de la session et le diff des fichiers modifiés.
 Son volet des sous-agents et des relecteurs comporte les onglets **Sous-agents (n)** et **Relecteurs (n)** ;
-choisissez un enfant pour ouvrir sa conversation. Les formulaires de sollicitation en attente apparaissent
+choisissez un enfant pour ouvrir sa conversation. Les formulaires d'élicitation en attente apparaissent
 dans la zone d'ancrage de la conversation, ce qui vous permet de répondre à une question sans quitter la
 session. Les détails de la session et de la relecture du tour restent accessibles pendant que le worker
 poursuit en arrière-plan.
@@ -180,7 +186,7 @@ phase actuelle et des conseils de récupération à la reconnexion.
 Le dimensionnement des ressources est hérité et les répertoires attachés restent fixés à
 l'espace de travail. La confirmation comporte une case à cocher explicite **Effacer le dimensionnement des ressources hérité**
 pour revenir aux valeurs par défaut de la destination. Si un déplacement échoue ou est annulé
-après avoir conservé son point de contrôle, le tableau de bord propose **Relancer le déplacement** avec la
+après avoir conservé son point de contrôle, le tableau de bord propose **Réessayer le déplacement** avec la
 destination enregistrée et **Reprendre avec les paramètres précédents** avec le profil et la cible
 de la source. Une admission partielle dans la file est épinglée à sa destination d'origine
 et à son choix de file, de sorte qu'une nouvelle tentative ne peut pas rejouer des prompts acceptés sur une nouvelle
@@ -242,7 +248,7 @@ bind = "127.0.0.1:3765"
 tailscale_detect = true
 ```
 
-Définissez `enabled = false` pour désactiver l'interface web. Un `bind` autre que l'interface de bouclage est refusé
+Définissez `enabled = false` pour désactiver l'interface web. Un `bind` autre que l'adresse de bouclage est refusé
 à moins que `tls_cert` et `tls_key` soient tous deux configurés.
 
 ## Y accéder via Tailscale
@@ -253,7 +259,7 @@ sert HTTPS sur toutes les interfaces, sur le même port. Le premier certificat p
 prendre environ 30 secondes. Mjolnir le renouvelle chaque jour sans redémarrer le démon.
 
 Si la détection ne peut pas obtenir de certificat de confiance, `mj daemon status` garde
-l'interface web sur l'interface de bouclage et en explique la raison. Après avoir modifié le paramètre du tailnet, exécutez :
+l'interface web sur l'adresse de bouclage et en explique la raison. Après avoir modifié le paramètre du tailnet, exécutez :
 
 ```console
 mj daemon restart
@@ -284,7 +290,7 @@ l'[application de bureau](/fr/desktop/#ouvrir-sur-votre-téléphone), et pour so
 
 Consultez [Limites de sécurité](/fr/security/) pour le modèle de confiance complet,
 la [référence de configuration](/fr/configuration/#visionneuse-web-phone) pour chaque champ,
-et [Dépannage](/fr/troubleshooting/) lorsque l'interface web reste limitée à l'interface de bouclage
+et [Dépannage](/fr/troubleshooting/) lorsque l'interface web reste limitée à l'adresse de bouclage
 ou que le navigateur ne peut pas l'ouvrir.
 
 **Suspendre la session…** confirme l'enregistrement d'une copie de récupération et la libération de

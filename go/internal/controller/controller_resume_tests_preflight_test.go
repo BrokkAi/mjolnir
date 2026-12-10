@@ -7,7 +7,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -54,9 +53,6 @@ func preflightReady(t *testing.T, preflight core.ResumeRepositorySourcePreflight
 }
 
 func TestRawInPlacePreflightDoesNotRequireItsSyntheticBundle(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 	if !preflightIsolatedRestoreSource(t) {
 		return
 	}

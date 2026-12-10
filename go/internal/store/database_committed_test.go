@@ -134,7 +134,7 @@ func TestBindingChangesPublishIndependentlyOfSessionAndRelationRows(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(withB.State.EnvironmentOwners, loaded.EnvironmentOwners) {
+	if !withB.State.EnvironmentOwners.Equal(loaded.EnvironmentOwners, func(a, b *string) bool { return *a == *b }) {
 		t.Fatal("published owners differ from the store")
 	}
 	if err := owner.Shutdown(); err != nil {
@@ -727,5 +727,74 @@ func TestDeletingASessionPublishesItsAbsenceAndKeepsAHeldSnapshot(t *testing.T) 
 	}
 	if !before.State.Sessions.ContainsKey("selected") {
 		t.Fatal("a held snapshot must keep the session")
+	}
+}
+
+func TestOrphanedStartupGroupsAndHandbacksExcluded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "controller.sqlite")
+	committedSaveSessions(t, path, "kept", "deleted")
+	owner := committedTestWriter(t, path)
+	if err := committedExecute(owner.writer, "seed startup and handbacks", func(connection *Connection) error {
+		if _, err := connection.Exec(`INSERT INTO startup_steps(session_id,group_id,command_id,step_json,phase)
+             VALUES ('kept','g-kept','kept:p','{}','done'),
+                    ('deleted','g-del','del:p','{}','done'),
+                    ('orphan','g-orph','orph:p','{}','done')`); err != nil {
+			return err
+		}
+		_, err := connection.Exec(`INSERT INTO subagent_handbacks(child_session_id,handback_command_id,handback_message,handback_recorded_at_ms)
+             VALUES ('kept','c1','ok',1),
+                    ('deleted','c2','gone',2),
+                    ('orphan','c3','stale',3)`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snap := committedSnapshot(t, owner.writer)
+	if snap.StartupGroups.ContainsKey("orphan") || snap.SubagentReports.ContainsKey("orphan") {
+		t.Fatal("orphaned rows must not be published incrementally")
+	}
+	if !snap.StartupGroups.ContainsKey("kept") || !snap.SubagentReports.ContainsKey("kept") {
+		t.Fatal("live session rows must remain published")
+	}
+	if err := deleteSessionFrom(path, "deleted"); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := openReader(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	for _, query := range []string{
+		"SELECT COUNT(*) FROM startup_steps WHERE session_id='deleted'",
+		"SELECT COUNT(*) FROM subagent_handbacks WHERE child_session_id='deleted'",
+	} {
+		var count int
+		if err := reader.QueryRow(query).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("%s = (%d, %v), want (0, nil)", query, count, err)
+		}
+	}
+	owner = committedTestWriter(t, path)
+	bootstrapped := committedSnapshot(t, owner.writer)
+	for _, absent := range []string{"deleted", "orphan"} {
+		if bootstrapped.StartupGroups.ContainsKey(absent) || bootstrapped.SubagentReports.ContainsKey(absent) {
+			t.Fatalf("bootstrapped snapshot must exclude %s", absent)
+		}
+	}
+	if !bootstrapped.StartupGroups.ContainsKey("kept") || !bootstrapped.SubagentReports.ContainsKey("kept") {
+		t.Fatal("bootstrapped snapshot must keep live session rows")
+	}
+	// Direct SQL deletion of a session without touching auxiliary tables must also evict them.
+	if err := committedExecute(owner.writer, "raw session delete", func(connection *Connection) error {
+		_, err := connection.Exec("DELETE FROM sessions WHERE session_id='kept'")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	evicted := committedSnapshot(t, owner.writer)
+	if evicted.StartupGroups.ContainsKey("kept") || evicted.SubagentReports.ContainsKey("kept") {
+		t.Fatal("direct session deletion must evict startup group and report")
 	}
 }

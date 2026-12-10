@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // targetIsSized says whether the target step sets a size for target:
@@ -59,29 +60,33 @@ func targetStepChoices[W WizardDraft](dashboard *DashboardState, wizard W, sizin
 		status := pickerCellBlank()
 		switch {
 		case rejected:
-			status = pickerCellStyled("unavailable", warning)
+			status = pickerCellStyled(l10n.T("unavailable"), warning)
 		case selected && sizingError != nil:
-			status = pickerCellStyled("sizing failed", warning)
+			status = pickerCellStyled(l10n.T("sizing failed"), warning)
 		}
 		// A row this draft cannot use cannot be selected, so each one's
 		// reason is listed under the table rather than only the selected
 		// row's.
 		if rejected {
-			help = append(help, chat.StyledLine(id+": "+rejection, warning))
+			help = append(help, chat.StyledLine(l10n.F("%s: %s", id, rejection), warning))
 		}
 		if selected {
 			if core.IsContainerTarget(target) {
 				if capacity := dashboard.hostContainerCapacity(id); capacity != nil {
-					remaining := "RAM left unavailable (live container sizing unknown)"
+					remaining := l10n.T("RAM left unavailable (live container sizing unknown)")
 					if capacity.Complete {
-						remaining = fmt.Sprintf(
+						remaining = l10n.Count(
+							capacity.Remaining.Cpus,
+							"%d CPU · %s GiB RAM left",
 							"%d CPUs · %s GiB RAM left",
 							capacity.Remaining.Cpus,
 							capacityGibText(capacity.Remaining.MemoryBytes),
 						)
 					}
 					help = append(help, chat.StyledLine(
-						fmt.Sprintf(
+						l10n.Count(
+							capacity.Total.Cpus,
+							"Host: %d CPU · %s GiB RAM · committed; %s",
 							"Host: %d CPUs · %s GiB RAM · committed; %s",
 							capacity.Total.Cpus,
 							capacityGibText(capacity.Total.MemoryBytes),
@@ -92,20 +97,20 @@ func targetStepChoices[W WizardDraft](dashboard *DashboardState, wizard W, sizin
 					// The Host line already says when the RAM left is unknown.
 					if capacity.Complete {
 						if allocation := wizard.ResourceAllocation(); allocation != nil {
-							if message, ok := capacity.OvercommitWarning(allocation); ok {
+							if message, ok := capacity.DisplayOvercommitWarning(allocation); ok {
 								help = append(help, chat.StyledLine(message, warning))
 							}
 						}
 					}
 				} else if dashboard.hostLimits(id) == nil {
 					help = append(help, chat.StyledLine(
-						"Host totals unavailable; resource limits cannot be checked.",
+						l10n.T("Host totals unavailable; resource limits cannot be checked."),
 						warning,
 					))
 				}
 			}
 			if sizingError != nil && !rejected {
-				help = append(help, chat.StyledLine("Sizing: "+*sizingError, warning))
+				help = append(help, chat.StyledLine(l10n.F("Sizing: %s", *sizingError), warning))
 			}
 		}
 		row := pickerChoiceTable([]PickerCell{
@@ -135,7 +140,9 @@ func targetStepChoices[W WizardDraft](dashboard *DashboardState, wizard W, sizin
 	// wrong for all of them: then nothing here says a container is possible.
 	if dashboard.noContainerEngineHere() {
 		help = append(help, chat.StyledLine(
-			"No container engine was found on this computer. "+installEngineHint+"; its runtime is then listed.",
+			// Mjolnir adds a container runtime itself once an engine is
+			// there.
+			l10n.T("No container engine was found on this computer. Install Podman or Docker to run sessions in a container here; its runtime is then listed."),
 			chat.Muted(),
 		))
 	}
@@ -148,7 +155,7 @@ func targetStepChoices[W WizardDraft](dashboard *DashboardState, wizard W, sizin
 // run today; Add machine… is how another computer gets onto it.
 func targetStepActions() []chat.ButtonSpec[WizardControl] {
 	return []chat.ButtonSpec[WizardControl]{
-		{ID: WizardControlAddMachine, Label: "Add machine…", Enabled: true},
+		{ID: WizardControlAddMachine, Label: l10n.T("Add machine…"), Enabled: true},
 	}
 }
 
@@ -191,7 +198,7 @@ func newWizardProfileRows(dashboard *DashboardState, wizard *NewWizard) []Picker
 			profileCell, weekly, fiveHour := predictedCells(dashboard.predictedAutoPrimaryProfile())
 			rows = append(rows, pickerChoiceTable([]PickerCell{
 				pickerCellBlank(),
-				pickerCellText("Auto"),
+				pickerCellText(l10n.T("Auto")),
 				profileCell,
 				weekly,
 				fiveHour,
@@ -293,7 +300,7 @@ func stepCounter[W WizardDraft](position int, total int, targetHidden bool, wiza
 // failure that stopped the launch, nil while prerequisites are checked.
 func renderLaunching(frame *chat.Frame, area uv.Rectangle, form *chat.Dialog[WizardControl], surfaces *chat.FrameSurfaces, title string, err *string) {
 	popup := wizardModal(frame, surfaces, area)
-	text := "Checking prerequisites…"
+	text := l10n.T("Checking prerequisites…")
 	if err != nil {
 		text = *err
 	}
@@ -303,9 +310,9 @@ func renderLaunching(frame *chat.Frame, area uv.Rectangle, form *chat.Dialog[Wiz
 	frame.RenderWidget(chat.Modal().WithTitle(titleLine), popup)
 	layout := chat.DialogShellLayout(inner, 1)
 	frame.RenderWidget(dialogsParagraph(lines), layout.Body)
-	buttons := []chat.ButtonSpec[WizardControl]{{ID: WizardControlCancel, Label: "Cancel", Enabled: true}}
+	buttons := []chat.ButtonSpec[WizardControl]{{ID: WizardControlCancel, Label: l10n.T("Cancel"), Enabled: true}}
 	if err != nil {
-		buttons = append(buttons, chat.ButtonSpec[WizardControl]{ID: WizardControlSubmit, Label: "Retry", Enabled: true})
+		buttons = append(buttons, chat.ButtonSpec[WizardControl]{ID: WizardControlSubmit, Label: l10n.T("Retry"), Enabled: true})
 	}
 	form.RenderActions(frame, layout.Actions, buttons)
 }
@@ -339,14 +346,14 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 	targetHidden := targetStepHidden(dashboard, wizard)
 	config := dashboard.config.Get()
 	if wizard.step == WizardStepLaunching {
-		renderLaunching(frame, area, form, surfaces, "Creating session", wizardsLaunchError(wizard.LaunchError()))
+		renderLaunching(frame, area, form, surfaces, l10n.T("Creating session"), wizardsLaunchError(wizard.LaunchError()))
 		form.EndFrame(initial)
 		return
 	}
 	if wizard.step == WizardStepReview {
 		targetID := wizard.target
 		rawProject := core.IsBareProjectTarget(config.Targets[targetID])
-		title := fmt.Sprintf(" New session · %s review ", stepCounter(4, 4, targetHidden, wizard))
+		title := l10n.F(" New session · %s review ", stepCounter(4, 4, targetHidden, wizard))
 		bundleID := ""
 		if !rawProject {
 			bundleID = nthBundleKey(config, dashboard.launchRecency, wizard.bundle)
@@ -361,17 +368,17 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 				available: hasOptions && options.Available,
 			}
 		}
-		projectLabel, project, projectNote := "Project", bundleID, ""
+		projectLabel, project, projectNote := l10n.T("Project:"), bundleID, ""
 		if rawProject {
-			projectLabel = "Project directory"
+			projectLabel = l10n.T("Project directory:")
 			project = strings.TrimSpace(wizard.projectDirectory.Value())
 			if launchDirectoryChosen(dashboard, wizard) {
-				projectNote = "  (the repository mj was started in)"
+				projectNote = "  " + l10n.T("(the repository mj was started in)")
 			}
 		}
-		submitLabel := "Create"
+		submitLabel := l10n.T("Create")
 		if wizard.remotePreflightError != nil {
-			submitLabel = "Retry"
+			submitLabel = l10n.T("Retry")
 		}
 		_, subagentError := wizard.subagents.error()
 		var reviewNotice *string
@@ -415,7 +422,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		return
 	}
 	if wizard.step == WizardStepMounts {
-		renderMountWizard(frame, area, dashboard, wizard.Target(dashboard), &wizard.mounts, form, " Add attached directory ", surfaces)
+		renderMountWizard(frame, area, dashboard, wizard.Target(dashboard), &wizard.mounts, form, l10n.T("Add attached directory"), surfaces)
 		form.EndFrame(initial)
 		return
 	}
@@ -431,12 +438,12 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 	var control WizardControl
 	switch wizard.step {
 	case WizardStepProfile:
-		title = fmt.Sprintf(" New session · %s profile ", stepCounter(1, 4, targetHidden, wizard))
+		title = l10n.F(" New session · %s profile ", stepCounter(1, 4, targetHidden, wizard))
 		choices = newWizardProfileRows(dashboard, wizard)
 		selected = wizard.ProfileListSelected(dashboard)
 		control = WizardControlProfileList
 	case WizardStepBundle:
-		title = fmt.Sprintf(" New session · %s choose a project ", stepCounter(3, 4, targetHidden, wizard))
+		title = l10n.F(" New session · %s choose a project ", stepCounter(3, 4, targetHidden, wizard))
 		ids := bundleIDsByRecentCreation(config, dashboard.launchRecency)
 		if wizard.bundle >= 0 && wizard.bundle < len(ids) {
 			id := ids[wizard.bundle]
@@ -450,10 +457,10 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 				summary = compactPath(repositorySource(&bundle.Repositories[0]))
 			}
 			if len(bundle.Repositories) > 1 {
-				summary += fmt.Sprintf("  +%d more", len(bundle.Repositories)-1)
+				summary += "  " + l10n.F("+%d more", len(bundle.Repositories)-1)
 			}
 			if len(dashboard.missingProjectDirectories(&bundle)) > 0 {
-				summary += "  (unavailable)"
+				summary += "  " + l10n.T("(unavailable)")
 			}
 			choices = append(choices, pickerChoiceTable([]PickerCell{
 				pickerCellText(id),
@@ -465,7 +472,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 	case WizardStepTarget:
 		var rows []PickerChoice
 		rows, stepHelp, selected = targetStepChoices(dashboard, wizard, wizard.sizingError)
-		title = fmt.Sprintf(" New session · %s target ", stepCounter(2, 4, targetHidden, wizard))
+		title = l10n.F(" New session · %s target ", stepCounter(2, 4, targetHidden, wizard))
 		choices = rows
 		control = WizardControlTargetList
 	default:
@@ -478,7 +485,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 	if wizard.step == WizardStepBundle {
 		var feedback *string
 		if wizard.bundleRemovalInFlight {
-			removing := "Removing project…"
+			removing := l10n.T("Removing project…")
 			feedback = &removing
 		} else {
 			feedback = wizard.bundleRemovalOutcome
@@ -509,11 +516,11 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		// the only way forward.
 		nextEnabled = len(config.Bundles) > 0
 		sideActions = []chat.ButtonSpec[WizardControl]{
-			{ID: WizardControlAdd, Label: "Add…", Enabled: true},
-			{ID: WizardControlRemoveBundle, Label: "Remove", Enabled: len(config.Bundles) > 0},
+			{ID: WizardControlAdd, Label: l10n.T("Add…"), Enabled: true},
+			{ID: WizardControlRemoveBundle, Label: l10n.T("Remove"), Enabled: len(config.Bundles) > 0},
 		}
 		if len(config.Bundles) == 0 {
-			hint := "Choose a project to get started."
+			hint := l10n.T("Choose a project to get started.")
 			emptyHint = &hint
 		}
 	default:
@@ -558,9 +565,9 @@ func renderNewWizardProjectDirectory(
 	_, local := config.Targets[targetID].(core.TargetTemplateLocalBare)
 	popup := wizardModal(frame, surfaces, area)
 	width := max(popup.Dx()-4, 0)
-	introText := "Absolute project directory on the remote machine:"
+	introText := l10n.T("Absolute project directory on the remote machine:")
 	if local {
-		introText = "Absolute project directory on this machine:"
+		introText = l10n.T("Absolute project directory on this machine:")
 	}
 	intro := chat.WrapLines([]chat.Line{chat.RawLine(introText)}, width)
 	fieldRow := len(intro) + 1
@@ -568,21 +575,21 @@ func renderNewWizardProjectDirectory(
 
 	if wizard.projectDirectoryError != nil {
 		details = append(details, chat.WrapLines([]chat.Line{chat.StyledLine(
-			"Error: "+*wizard.projectDirectoryError,
+			l10n.F("Error: %s", *wizard.projectDirectoryError),
 			chat.Style{}.Foreground(chat.ThemePalette().Error),
 		)}, width)...)
 		details = append(details, chat.RawLine(""))
 	}
 	if local && launchDirectoryChosen(dashboard, wizard) {
 		details = append(details, chat.WrapLines([]chat.Line{chat.StyledLine(
-			"Filled in with the repository mj was started in.",
+			l10n.T("Filled in with the repository mj was started in."),
 			chat.Style{}.Foreground(chat.ThemePalette().Warning),
 		)}, width)...)
 		details = append(details, chat.RawLine(""))
 	}
 	var recentRows []wizardsRecentProjectRow
 	if len(wizard.projectHistory) > 0 {
-		details = append(details, chat.StyledLine("Recent on this host:", chat.Muted()), chat.RawLine(""))
+		details = append(details, chat.StyledLine(l10n.T("Recent on this host:"), chat.Muted()), chat.RawLine(""))
 		for index, directory := range wizard.projectHistory[:min(len(wizard.projectHistory), 5)] {
 			start := fieldRow + 1 + len(details)
 			marker := " "
@@ -629,14 +636,14 @@ func renderNewWizardProjectDirectory(
 		}
 	}
 	viewport := form.Viewport(layout.Body, height, focusedRow)
-	locality := "remote"
+	titleText := l10n.F("New session · %s remote project", stepCounter(3, 4, targetHidden, wizard))
 	if local {
-		locality = "local"
+		titleText = l10n.F("New session · %s local project", stepCounter(3, 4, targetHidden, wizard))
 	}
 	title := dismissibleModalTitle(
 		&form.Form,
 		popup,
-		fmt.Sprintf("New session · %s %s project", stepCounter(3, 4, targetHidden, wizard), locality),
+		titleText,
 		chat.Title(true),
 		true,
 	)
@@ -659,16 +666,16 @@ func renderNewWizardProjectDirectory(
 		WizardControlProjectDirectory,
 	)
 	form.SetFieldUsesVerticalKeys(WizardControlProjectDirectory, len(wizard.projectHistory) > 0)
-	buttons := []chat.ButtonSpec[WizardControl]{{ID: WizardControlCancel, Label: "Cancel", Enabled: true}}
+	buttons := []chat.ButtonSpec[WizardControl]{{ID: WizardControlCancel, Label: l10n.T("Cancel"), Enabled: true}}
 	if wizard.HasBack() {
-		buttons = append(buttons, chat.ButtonSpec[WizardControl]{ID: WizardControlBack, Label: "Back", Enabled: true})
+		buttons = append(buttons, chat.ButtonSpec[WizardControl]{ID: WizardControlBack, Label: l10n.T("Back"), Enabled: true})
 	}
 	if addMachine {
 		buttons = append(buttons, targetStepActions()...)
 	}
-	next := "Next"
+	next := l10n.T("Next")
 	if wizard.SkipsReview() {
-		next = "Create"
+		next = l10n.T("Create")
 	}
 	buttons = append(buttons, chat.ButtonSpec[WizardControl]{ID: WizardControlNext, Label: next, Enabled: true})
 	form.RenderActions(frame, layout.Actions, buttons)
@@ -752,8 +759,9 @@ func compactPath(source string) string {
 // project list so a long path or a second repository is never cut off.
 // missing lists the project's local directories that do not exist.
 func bundleDetails(id string, bundle *core.ProjectBundle, missing []string) []chat.Line {
+	count := len(bundle.Repositories)
 	lines := []chat.Line{chat.StyledLine(
-		fmt.Sprintf("%s · %s", id, counted(len(bundle.Repositories), "repository", "repositories")),
+		l10n.Count(count, "%s · %d repository", "%s · %d repositories", id, count),
 		chat.Muted(),
 	)}
 	multiple := len(bundle.Repositories) > 1
@@ -762,12 +770,12 @@ func bundleDetails(id string, bundle *core.ProjectBundle, missing []string) []ch
 		lines = append(lines, chat.RawLine(""))
 		primary := ""
 		if multiple && repository.ID == bundle.PrimaryRepo {
-			primary = "  (primary)"
+			primary = "  " + l10n.T("(primary)")
 		}
 		lines = append(lines, chat.RawLine("  "+repositorySource(repository)+primary))
 		if repository.Local != nil && slices.Contains(missing, *repository.Local) {
 			lines = append(lines, chat.StyledLine(
-				fmt.Sprintf("  Unavailable: the directory %s does not exist.", *repository.Local),
+				"  "+l10n.F("Unavailable: the directory %s does not exist.", *repository.Local),
 				chat.Style{}.Foreground(chat.ThemePalette().Error),
 			))
 		}
@@ -794,8 +802,9 @@ type reviewWizardQueue struct {
 type ReviewWizardView struct {
 	// worktree is the isolated-checkout choice; nil when the target always
 	// provides the workspace.
-	worktree     *reviewWizardWorktree
-	profileID    string
+	worktree  *reviewWizardWorktree
+	profileID string
+	// projectLabel names the project row, with its colon.
 	projectLabel string
 	project      string
 	projectNote  string
@@ -880,21 +889,21 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	blank := chat.RawLine("")
 	lines := []chat.Line{
 		chat.LineFrom(
-			chat.StyledSpan("Profile: ", muted),
+			chat.StyledSpan(l10n.T("Profile:")+" ", muted),
 			chat.StyledSpan(view.profileID, chat.Style{}.Foreground(chat.ThemePalette().Secondary).Bold()),
 		),
 		chat.LineFrom(
-			chat.StyledSpan(view.projectLabel+": ", muted),
+			chat.StyledSpan(view.projectLabel+" ", muted),
 			chat.StyledSpan(view.project, chat.Style{}.Foreground(chat.ThemePalette().Text).Bold()),
 			chat.StyledSpan(view.projectNote, muted),
 		),
 		chat.LineFrom(
-			chat.StyledSpan("Target: ", muted),
+			chat.StyledSpan(l10n.T("Target:")+" ", muted),
 			chat.StyledSpan(view.targetID, chat.Style{}.Foreground(chat.ThemePalette().Accent)),
 			chat.StyledSpan(reviewTargetLabel(target), muted),
 		),
 		chat.LineFrom(
-			chat.StyledSpan("Compute: ", muted),
+			chat.StyledSpan(l10n.T("Compute:")+" ", muted),
 			chat.RawSpan(resourceAllocationDescription(view.allocation)),
 		),
 	}
@@ -902,47 +911,46 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		lines = append(lines, blank, chat.StyledLine(view.addMachineNote, muted))
 	}
 	if moving && view.sourceRecovery != nil {
-		kind := "checkpoint archive"
+		notice := l10n.F("Source host is gone. Restore from the checkpoint archive taken at %s; later work is not included.", view.sourceRecovery.CreatedAt)
 		if view.sourceRecovery.LiveCheckpoint {
-			kind = "live checkpoint"
+			notice = l10n.F("Source host is gone. Restore from the live checkpoint taken at %s; later work is not included.", view.sourceRecovery.CreatedAt)
 		}
-		lines = append(lines, blank, chat.StyledLine(
-			fmt.Sprintf("Source host is gone. Restore from the %s taken at %s; later work is not included.", kind, view.sourceRecovery.CreatedAt),
-			warning,
-		))
+		lines = append(lines, blank, chat.StyledLine(notice, warning))
 	} else if moving && view.sourceUnavailable {
 		lines = append(lines, blank, chat.StyledLine(
-			"Source is unavailable; Move will recover its saved data without starting its old harness.",
+			l10n.T("Source is unavailable; Move will recover its saved data without starting its old harness."),
 			warning,
 		))
 	}
 	if moving && view.destinationChecksPending {
-		lines = append(lines, blank, chat.StyledLine(core.EC2MovePreparationNotice, muted))
+		lines = append(lines, blank, chat.StyledLine(core.EC2MovePreparationNotice.T(), muted))
 	}
 	if moving && view.inPlaceMove {
 		lines = append(lines, blank, chat.StyledLine(
-			"Only the harness and profile are replaced; the environment and workspace are kept.",
+			l10n.T("Only the harness and profile are replaced; the environment and workspace are kept."),
 			muted,
 		))
 	}
 	if moving && view.stoppedSubagents > 0 {
 		lines = append(lines, blank, chat.StyledLine(
-			fmt.Sprintf(
-				"%s will be stopped; the session is told which when it resumes.",
-				counted(view.stoppedSubagents, "working sub-agent", "working sub-agents"),
+			l10n.Count(
+				view.stoppedSubagents,
+				"%d working sub-agent will be stopped; the session is told which when it resumes.",
+				"%d working sub-agents will be stopped; the session is told which when it resumes.",
+				view.stoppedSubagents,
 			),
 			warning,
 		))
 	}
 	if moving && view.activeInterruption && view.preparationError == nil {
-		interruption := "Active work will be interrupted; the session is restored into a fresh environment."
+		interruption := l10n.T("Active work will be interrupted; the session is restored into a fresh environment.")
 		if view.inPlaceMove {
-			interruption = "Active work will be interrupted; the session keeps its environment."
+			interruption = l10n.T("Active work will be interrupted; the session keeps its environment.")
 		}
 		lines = append(lines, blank, chat.StyledLine(interruption, warning))
 		if view.clearResourceAllocation {
 			lines = append(lines, blank, chat.StyledLine(
-				"Fixed/default destination resources will replace the source sizing.",
+				l10n.T("Fixed/default destination resources will replace the source sizing."),
 				warning,
 			))
 		}
@@ -955,12 +963,12 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	}
 	if moving {
 		if view.preparing {
-			lines = append(lines, blank, chat.StyledLine("Checking move destination…", mutedForeground))
+			lines = append(lines, blank, chat.StyledLine(l10n.T("Checking move destination…"), mutedForeground))
 		} else if view.preparationError != nil {
 			var message string
 			switch issue := view.preparationError.(type) {
 			case PreparationIssueFailed:
-				message = "Move preparation failed: " + string(issue)
+				message = l10n.F("Move preparation failed: %s", string(issue))
 			case PreparationIssueRecoveryHint:
 				message = string(issue)
 			}
@@ -968,27 +976,27 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 				blank,
 				chat.StyledLine(message, errorStyle),
 				blank,
-				chat.StyledLine("Press Retry to check the destination again.", mutedForeground),
+				chat.StyledLine(l10n.T("Press Retry to check the destination again."), mutedForeground),
 			)
 		}
 	}
 	switch {
 	case view.remotePreflightInFlight:
-		lines = append(lines, blank, chat.StyledLine("Checking prerequisites…", mutedForeground))
+		lines = append(lines, blank, chat.StyledLine(l10n.T("Checking prerequisites…"), mutedForeground))
 	case view.remotePreflightError != nil:
-		lines = append(lines, blank, chat.StyledLine("Prerequisite check failed: "+*view.remotePreflightError, errorStyle))
+		lines = append(lines, blank, chat.StyledLine(l10n.F("Prerequisite check failed: %s", *view.remotePreflightError), errorStyle))
 	case view.remoteRepositories != nil:
-		plan := "Network clone plan:"
+		plan := l10n.T("Network clone plan:")
 		if view.localChangesExcluded {
-			plan = "Network clone plan (local commits and dirty files excluded):"
+			plan = l10n.T("Network clone plan (local commits and dirty files excluded):")
 		}
 		lines = append(lines, blank, chat.StyledLine(plan, muted))
 		for _, repository := range *view.remoteRepositories {
-			pushes := "none"
+			pushes := l10n.Tc("push destinations", "none")
 			if len(repository.PushURLs) > 0 {
 				pushes = strings.Join(repository.PushURLs, ", ")
 			}
-			lines = append(lines, chat.RawLine(fmt.Sprintf(
+			lines = append(lines, chat.RawLine(l10n.F(
 				"  %s: fetch %s @ %s; push %s",
 				repository.RepositoryID, repository.FetchURL, repository.DefaultBranch, pushes,
 			)))
@@ -1000,9 +1008,9 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		lines = append(lines, blank)
 		worktreeRow = len(lines)
 		lines = append(lines, blank)
-		explanation := "Use the selected directory directly."
+		explanation := l10n.T("Use the selected directory directly.")
 		if worktree.create && worktree.available {
-			explanation = "Create a separate session-owned clone on the selected or default branch."
+			explanation = l10n.T("Create a separate session-owned clone on the selected or default branch.")
 		}
 		lines = append(lines, chat.StyledLine(explanation, muted))
 	}
@@ -1010,12 +1018,12 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		lines = append(lines, blank, chat.StyledLine(*view.reviewNotice, warning))
 	}
 	if view.queue != nil {
-		lines = append(lines, blank, chat.RawLine(fmt.Sprintf("Queued prompts: %d", view.queue.count)))
+		lines = append(lines, blank, chat.RawLine(l10n.F("Queued prompts: %d", view.queue.count)))
 	}
 	lines = append(lines, blank)
 	if canAttach {
 		lines = append(lines, chat.LineFrom(
-			chat.StyledSpan("Attached directories: ", muted),
+			chat.StyledSpan(l10n.T("Attached directories:")+" ", muted),
 			chat.StyledSpan(strconv.Itoa(len(mounts.mounts)), chat.Title(false)),
 		), blank)
 	}
@@ -1104,7 +1112,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		chat.CheckboxRender(
 			frame,
 			viewport.Row(worktreeRow, 1),
-			"Create isolated checkout",
+			l10n.T("Create isolated checkout"),
 			worktree.create && worktree.available,
 			worktree.available,
 			&form.Form,
@@ -1115,7 +1123,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		chat.CheckboxRender(
 			frame,
 			viewport.Row(orchestratorsRow, 1),
-			"Orchestrators",
+			l10n.T("Orchestrators"),
 			subagents.policy.OrchestratorsEnabled(),
 			true,
 			&form.Form,
@@ -1134,16 +1142,21 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		}
 		selectors := []selector{{
 			id:        WizardControlSubagents,
-			label:     "Sub-agents",
+			label:     l10n.T("Sub-agents"),
 			row:       subagentRow,
 			values:    subagents.policies(),
 			committed: subagents.policyIndex(),
 			enabled:   true,
 		}}
 		_, unavailable := subagents.unavailableReason()
+		// The label column fits the widest label in this language.
+		selectorLabelWidth := 11
+		for _, selector := range selectors {
+			selectorLabelWidth = max(selectorLabelWidth, chat.RawLine(selector.label).Width()+1)
+		}
 		for _, selector := range selectors {
 			row := viewport.Row(selector.row, 1)
-			labelWidth := min(11, row.Dx())
+			labelWidth := min(selectorLabelWidth, row.Dx())
 			frame.RenderWidget(chat.RawLine(selector.label), uv.Rect(row.Min.X, row.Min.Y, labelWidth, row.Dy()))
 			field := uv.Rect(row.Min.X+labelWidth, row.Min.Y, row.Dx()-labelWidth, row.Dy())
 			selected := subagents.combo.Selection(selector.id, selector.committed)
@@ -1168,7 +1181,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 				selected,
 				false,
 				selector.enabled,
-				" Values ",
+				l10n.T(" Values "),
 				chat.PopupSideBelow,
 				chat.ComboBoxDefaultMaxVisibleRows,
 				&form.Form,
@@ -1197,17 +1210,21 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	}
 	if queue := view.queue; queue != nil {
 		queueArea := viewport.Row(summaryHeight+listHeight, 1)
-		verb, when := "Start", "on resume"
-		if queue.discard {
-			verb = "Discard"
-		}
-		if moving {
-			when = "after move"
+		var label string
+		switch {
+		case queue.discard && moving:
+			label = l10n.Count(queue.count, "Discard %d queued command after move", "Discard %d queued commands after move", queue.count)
+		case queue.discard:
+			label = l10n.Count(queue.count, "Discard %d queued command on resume", "Discard %d queued commands on resume", queue.count)
+		case moving:
+			label = l10n.Count(queue.count, "Start %d queued command after move", "Start %d queued commands after move", queue.count)
+		default:
+			label = l10n.Count(queue.count, "Start %d queued command on resume", "Start %d queued commands on resume", queue.count)
 		}
 		chat.CheckboxRender(
 			frame,
 			queueArea,
-			fmt.Sprintf("%s %s %s", verb, counted(queue.count, "queued command", "queued commands"), when),
+			label,
 			queue.discard,
 			true,
 			&form.Form,
@@ -1215,17 +1232,13 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		)
 		entryWidth := max(inner.Dx()-4, 0)
 		for index, entry := range view.queuedEntries {
-			text := "[empty command]"
+			text := l10n.T("[empty command]")
 			if strings.TrimSpace(entry.Text) != "" {
 				text = strings.ReplaceAll(entry.Text, "\n", " ")
 			}
 			attachmentNote := ""
-			switch count := len(entry.Attachments); count {
-			case 0:
-			case 1:
-				attachmentNote = " · 1 attachment"
-			default:
-				attachmentNote = fmt.Sprintf(" · %d attachments", count)
+			if count := len(entry.Attachments); count > 0 {
+				attachmentNote = l10n.Count(count, " · %d attachment", " · %d attachments", count)
 			}
 			text = truncateToCells(text, entryWidth, TruncateSummary)
 			frame.RenderWidget(
@@ -1237,17 +1250,23 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			)
 		}
 		for index, entry := range view.preparedEntries {
-			kind, text := "prompt", ""
+			config, text := false, ""
 			switch command := entry.Kind.(type) {
 			case core.QueuedCommandKindSetConfig:
-				kind, text = "config", core.ConfigCommandText(command.Key, command.Value)
+				config, text = true, core.ConfigCommandText(command.Key, command.Value)
 			default:
 				text = core.MaterializedContentText(wizardsContentRaw(entry.Content))
 			}
-			if strings.TrimSpace(text) == "" {
-				text = "[" + kind + "]"
-			} else {
-				text = kind + ": " + strings.ReplaceAll(text, "\n", " ")
+			flattened := strings.ReplaceAll(text, "\n", " ")
+			switch {
+			case strings.TrimSpace(text) == "" && config:
+				text = l10n.T("[config]")
+			case strings.TrimSpace(text) == "":
+				text = l10n.T("[prompt]")
+			case config:
+				text = l10n.F("config: %s", flattened)
+			default:
+				text = l10n.F("prompt: %s", flattened)
 			}
 			text = truncateToCells(text, entryWidth, TruncateSummary)
 			row := len(view.queuedEntries) + index
@@ -1259,11 +1278,11 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	}
 	_, ec2 := target.(core.TargetTemplateAwsEc2)
 	buttons := []chat.ButtonSpec[WizardControl]{
-		{ID: WizardControlCancel, Label: "Cancel", Enabled: true},
-		{ID: WizardControlBack, Label: "Back", Enabled: true},
+		{ID: WizardControlCancel, Label: l10n.T("Cancel"), Enabled: true},
+		{ID: WizardControlBack, Label: l10n.T("Back"), Enabled: true},
 	}
 	if canAttach {
-		buttons = append(buttons, chat.ButtonSpec[WizardControl]{ID: WizardControlAdd, Label: "Add directory…", Enabled: true})
+		buttons = append(buttons, chat.ButtonSpec[WizardControl]{ID: WizardControlAdd, Label: l10n.T("Add directory…"), Enabled: true})
 	}
 	if view.addMachineNote != "" {
 		buttons = append(buttons, targetStepActions()...)
@@ -1288,7 +1307,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			combo.selected,
 			true,
 			combo.enabled,
-			" Values ",
+			l10n.T(" Values "),
 			chat.PopupSideBelow,
 			chat.ComboBoxDefaultMaxVisibleRows,
 			&form.Form,
@@ -1314,11 +1333,11 @@ func accessChoices(overlayUnavailable bool) []core.MountAccess {
 func accessDescription(access core.MountAccess) string {
 	switch access {
 	case core.MountAccessCow:
-		return "cow · container-private copy-on-write"
+		return l10n.T("cow · container-private copy-on-write")
 	case core.MountAccessRw:
-		return "rw · writes reach the host directory"
+		return l10n.T("rw · writes reach the host directory")
 	default:
-		return "ro · read-only"
+		return l10n.T("ro · read-only")
 	}
 }
 
@@ -1354,7 +1373,7 @@ func renderAccessCombo[K comparable](frame *chat.Frame, bounds uv.Rectangle, fie
 	for _, choice := range choices {
 		options = append(options, chat.RawLine(accessDescription(choice)))
 	}
-	chat.ComboBoxRender(frame, bounds, field, value, options, selected, expanded, true, " Access ",
+	chat.ComboBoxRender(frame, bounds, field, value, options, selected, expanded, true, l10n.T(" Access "),
 		chat.PopupSideBelow, chat.ComboBoxDefaultMaxVisibleRows, form, id)
 }
 
@@ -1370,17 +1389,17 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 	var protection string
 	switch target.(type) {
 	case core.TargetTemplateAppleContainer, core.TargetTemplateSshAppleContainer:
-		protection = "Apple container mounts copy-on-write attachments read-only. Read-write is available."
+		protection = l10n.T("Apple container mounts copy-on-write attachments read-only. Read-write is available.")
 	case core.TargetTemplateLocalPodman, core.TargetTemplateSshPodman:
-		protection = "Podman uses :O copy-on-write overlays; read-only skips the overlay."
+		protection = l10n.T("Podman uses :O copy-on-write overlays; read-only skips the overlay.")
 	case core.TargetTemplateLocalDocker, core.TargetTemplateSshDocker:
-		protection = "Docker uses session-owned OverlayFS volumes on the Docker host; read-only skips the overlay."
+		protection = l10n.T("Docker uses session-owned OverlayFS volumes on the Docker host; read-only skips the overlay.")
 	case core.TargetTemplateAwsEc2:
-		protection = "EC2 directories stream as tar.gz through one SSH connection into the destination."
+		protection = l10n.T("EC2 directories stream as tar.gz through one SSH connection into the destination.")
 	case core.TargetTemplateSshNitro:
 		// Reachable when a wizard that already holds attachments moves to a
 		// sandbox: the launch drops them and says so.
-		protection = "Nitro sandboxes cannot attach host directories; these are dropped when the session starts."
+		protection = l10n.T("Nitro sandboxes cannot attach host directories; these are dropped when the session starts.")
 	case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
 		panic("bare targets do not attach resources")
 	}
@@ -1388,12 +1407,12 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 		protection = reason
 	}
 	lines := []chat.Line{
-		chat.RawLine(fmt.Sprintf("Target: %s (%s)", targetID, targetLabel(target))),
+		chat.RawLine(l10n.F("Target: %s (%s)", targetID, targetLabel(target))),
 		chat.RawLine(""),
 		chat.StyledLine(protection, chat.Style{}.Foreground(chat.ThemePalette().Warning)),
 	}
 	if len(mounts.mounts) > 0 {
-		lines = append(lines, chat.RawLine(""), chat.RawLine("Already attached:"))
+		lines = append(lines, chat.RawLine(""), chat.RawLine(l10n.T("Already attached:")))
 		for _, mount := range mounts.mounts {
 			lines = append(lines, chat.RawLine(fmt.Sprintf(
 				"  %s → %s%s",
@@ -1446,32 +1465,40 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 	// A completion popup may cover the rows below its field, but not the
 	// button row and not the dialog's frame.
 	popupBounds := uv.Rect(inner.Min.X, inner.Min.Y, inner.Dx(), body.Dy())
-	fieldWidth := max(inner.Dx()-12, 0)
+	// The label column fits the widest label and a space, so no label is
+	// cut and every field starts in the same column.
+	sourceLabel, destinationLabel, accessLabel := l10n.T("Source:"), l10n.T("Destination:"), l10n.T("Access:")
+	labelWidth := 1 + max(
+		chat.RawLine(sourceLabel).Width(),
+		chat.RawLine(destinationLabel).Width(),
+		chat.RawLine(accessLabel).Width(),
+	)
+	fieldWidth := max(inner.Dx()-labelWidth-2, 0)
 	sourceRow := viewport.Row(infoHeight, 1)
-	frame.RenderWidget(dialogsTextParagraph("Source:"), uv.Rect(sourceRow.Min.X, sourceRow.Min.Y, min(10, sourceRow.Dx()), sourceRow.Dy()))
-	sourceField := uv.Rect(sourceRow.Min.X+10, sourceRow.Min.Y, fieldWidth, sourceRow.Dy())
+	frame.RenderWidget(dialogsTextParagraph(sourceLabel), uv.Rect(sourceRow.Min.X, sourceRow.Min.Y, min(labelWidth, sourceRow.Dx()), sourceRow.Dy()))
+	sourceField := uv.Rect(sourceRow.Min.X+labelWidth, sourceRow.Min.Y, fieldWidth, sourceRow.Dy())
 	chat.PathFieldRenderWithin(frame, popupBounds, sourceField, &mounts.source, &form.Form, WizardControlMountSource)
 	destinationRow := viewport.Row(infoHeight+2, 1)
 	frame.RenderWidget(
-		dialogsTextParagraph("Destination:"),
-		uv.Rect(destinationRow.Min.X, destinationRow.Min.Y, min(10, destinationRow.Dx()), destinationRow.Dy()),
+		dialogsTextParagraph(destinationLabel),
+		uv.Rect(destinationRow.Min.X, destinationRow.Min.Y, min(labelWidth, destinationRow.Dx()), destinationRow.Dy()),
 	)
 	chat.PathFieldRenderWithin(
 		frame,
 		popupBounds,
-		uv.Rect(destinationRow.Min.X+10, destinationRow.Min.Y, fieldWidth, destinationRow.Dy()),
+		uv.Rect(destinationRow.Min.X+labelWidth, destinationRow.Min.Y, fieldWidth, destinationRow.Dy()),
 		&mounts.destination,
 		&form.Form,
 		WizardControlMountDestination,
 	)
 	accessRow := viewport.Row(infoHeight+4, 1)
-	frame.RenderWidget(dialogsTextParagraph("Access:"), uv.Rect(accessRow.Min.X, accessRow.Min.Y, min(10, accessRow.Dx()), accessRow.Dy()))
-	accessField := uv.Rect(accessRow.Min.X+10, accessRow.Min.Y, fieldWidth, accessRow.Dy())
+	frame.RenderWidget(dialogsTextParagraph(accessLabel), uv.Rect(accessRow.Min.X, accessRow.Min.Y, min(labelWidth, accessRow.Dx()), accessRow.Dy()))
+	accessField := uv.Rect(accessRow.Min.X+labelWidth, accessRow.Min.Y, fieldWidth, accessRow.Dy())
 	choices := mounts.accessChoices()
 	renderAccessCombo(frame, inner, accessField, mounts.access, choices, &mounts.accessCombo, false, &form.Form, WizardControlMountAccess)
 	if len(history) > 0 {
 		label := viewport.Row(infoHeight+6, 1)
-		frame.RenderWidget(dialogsParagraph([]chat.Line{chat.StyledLine("Recent on this host:", chat.Muted())}), label)
+		frame.RenderWidget(dialogsParagraph([]chat.Line{chat.StyledLine(l10n.T("Recent on this host:"), chat.Muted())}), label)
 		rows := make([]chat.Line, 0, len(history))
 		for _, path := range history {
 			rows = append(rows, chat.RawLine(path))
@@ -1480,9 +1507,9 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 		chat.ChoiceListRender(frame, list, rows, min(mounts.historySelection, len(rows)-1), &form.Form, WizardControlMountHistory)
 	}
 	form.RenderActions(frame, chat.DialogShellLayout(inner, 1).Actions, []chat.ButtonSpec[WizardControl]{
-		{ID: WizardControlCancel, Label: "Cancel", Enabled: true},
-		{ID: WizardControlBack, Label: "Back", Enabled: true},
-		{ID: WizardControlAdd, Label: "Add directory", Enabled: true},
+		{ID: WizardControlCancel, Label: l10n.T("Cancel"), Enabled: true},
+		{ID: WizardControlBack, Label: l10n.T("Back"), Enabled: true},
+		{ID: WizardControlAdd, Label: l10n.T("Add directory"), Enabled: true},
 	})
 	// The completion popup hangs over the rows below the source, so it is
 	// drawn again once those rows are on the screen.
@@ -1501,11 +1528,11 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 func resumeWizardTitle(wizard *ResumeWizard, step string, movingStep string) string {
 	switch {
 	case wizard.moving:
-		return fmt.Sprintf(" Move · %s ", movingStep)
+		return l10n.F(" Move · %s ", movingStep)
 	case wizard.source == ResumeSourceArchive:
-		return fmt.Sprintf(" Restore · %s ", step)
+		return l10n.F(" Restore · %s ", step)
 	default:
-		return fmt.Sprintf(" Resume · %s ", step)
+		return l10n.F(" Resume · %s ", step)
 	}
 }
 
@@ -1514,9 +1541,9 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	initial := stepInitial(wizard.step)
 	beginFormFrame(form, initial)
 	if wizard.step == WizardStepLaunching {
-		title := "Opening session"
+		title := l10n.T("Opening session")
 		if wizard.moving {
-			title = "Moving session"
+			title = l10n.T("Moving session")
 		}
 		renderLaunching(frame, area, form, surfaces, title, wizardsLaunchError(wizard.LaunchError()))
 		form.EndFrame(initial)
@@ -1528,7 +1555,7 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		return
 	}
 	if wizard.step == WizardStepMounts {
-		renderMountWizard(frame, area, dashboard, wizard.target, &wizard.mounts, form, " Add attached directory ", surfaces)
+		renderMountWizard(frame, area, dashboard, wizard.target, &wizard.mounts, form, l10n.T("Add attached directory"), surfaces)
 		form.EndFrame(initial)
 		return
 	}
@@ -1550,7 +1577,7 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		for _, profile := range profiles {
 			choice := dashboard.profileChoice(profile.ID, profile.Kind)
 			if sessionHarness != nil && *sessionHarness != profile.Kind {
-				choice = choice.withNote("(lossy: text-only transcript)")
+				choice = choice.withNote(l10n.T("(lossy: text-only transcript)"))
 			}
 			rows = append(rows, choice)
 		}
@@ -1560,19 +1587,19 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		selectedIsLossy := wizard.profile >= 0 && wizard.profile < len(profiles) &&
 			sessionHarness != nil && *sessionHarness != profiles[wizard.profile].Kind
 		if selectedIsLossy {
-			help = append(help, pickerHelp("Lossy: text only; tool calls + reasoning dropped."))
+			help = append(help, pickerHelp(l10n.T("Lossy: text only; tool calls + reasoning dropped.")))
 		} else if sessionHarness != nil {
-			help = append(help, pickerHelp("Same agent: the conversation continues natively."))
+			help = append(help, pickerHelp(l10n.T("Same agent: the conversation continues natively.")))
 		}
 		help = append(help, missingProfileHelp(dashboard)...)
-		step := fmt.Sprintf("%s profile (cross-harness supported)", stepCounter(1, 3, targetHidden, wizard))
+		step := l10n.F("%s profile (cross-harness supported)", stepCounter(1, 3, targetHidden, wizard))
 		title = resumeWizardTitle(wizard, step, step)
 		choices = profileTable(rows)
 		selected = wizard.profile
 		control = WizardControlProfileList
 	case WizardStepTarget:
 		choices, help, selected = targetStepChoices(dashboard, wizard, wizard.sizingError)
-		step := fmt.Sprintf("%s new target", stepCounter(2, 3, targetHidden, wizard))
+		step := l10n.F("%s new target", stepCounter(2, 3, targetHidden, wizard))
 		title = resumeWizardTitle(wizard, step, step)
 		control = WizardControlTargetList
 	default:
@@ -1581,7 +1608,7 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	if wizard.source == ResumeSourceArchive {
 		// An archived session has no record to read a name from, so the
 		// title the index kept is shown beside the choices.
-		help = append([]chat.Line{pickerHelp("Restoring: " + wizard.title)}, help...)
+		help = append([]chat.Line{pickerHelp(l10n.F("Restoring: %s", wizard.title))}, help...)
 	}
 	var moreActions []chat.ButtonSpec[WizardControl]
 	if wizard.step == WizardStepTarget {
@@ -1612,12 +1639,12 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, wizard *ResumeWizard, surfaces *chat.FrameSurfaces) {
 	config := dashboard.config.Get()
 	profiles := dashboard.resumeWizardProfiles(wizard)
-	profileID := "unknown"
+	profileID := l10n.T("unknown")
 	if wizard.profile >= 0 && wizard.profile < len(profiles) {
 		profileID = profiles[wizard.profile].ID
 	}
 	session := dashboard.SessionRecord(wizard.sessionID)
-	bundleID := "unknown"
+	bundleID := l10n.T("unknown")
 	if session != nil {
 		bundleID = session.BundleID
 	}
@@ -1636,23 +1663,23 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 	}
 	// An archived session has no record here, so its own title is what
 	// identifies it; a plain resume names the project it reopens.
-	projectLabel, project, projectNote := "Project", bundleID, ""
+	projectLabel, project, projectNote := l10n.T("Project:"), bundleID, ""
 	switch {
 	case wizard.source == ResumeSourceArchive:
-		projectLabel, project = "Archived session", wizard.title
+		projectLabel, project = l10n.T("Archived session:"), wizard.title
 	case reusedProjectDirectory != nil:
-		projectLabel, project, projectNote = "Project directory", *reusedProjectDirectory, " (reused)"
+		projectLabel, project, projectNote = l10n.T("Project directory:"), *reusedProjectDirectory, " "+l10n.T("(reused)")
 	}
 	counter := stepCounter(3, 3, targetStepHidden(dashboard, wizard), wizard)
-	reviewTitle := resumeWizardTitle(wizard, counter+" review", counter+" confirm")
-	submitLabel := "Resume"
+	reviewTitle := resumeWizardTitle(wizard, l10n.F("%s review", counter), l10n.F("%s confirm", counter))
+	submitLabel := l10n.T("Resume")
 	switch {
 	case wizard.moving && wizard.preparationError != nil:
-		submitLabel = "Retry"
+		submitLabel = l10n.T("Retry")
 	case wizard.moving:
-		submitLabel = "Move"
+		submitLabel = l10n.T("Move")
 	case wizard.source == ResumeSourceArchive:
-		submitLabel = "Restore"
+		submitLabel = l10n.T("Restore")
 	}
 	_, subagentError := wizard.subagents.error()
 	preparation := wizard.preparation

@@ -6,6 +6,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -57,14 +58,12 @@ func preflightLostHostSession(t *testing.T, checkout string) core.SessionRecord 
 }
 
 func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 	if !preflightIsolatedRestoreSource(t) {
 		return
 	}
 	skipWhenUnported(t, func() {
 		installIsolatedWriter(t)
+		providePortableLinuxWorker(t)
 		ctx := context.Background()
 		checkout, _, remote := CheckoutWithNetworkRemote(t)
 		executor := &FixtureRemoteExecutor{remote: remote}
@@ -286,14 +285,12 @@ func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T
 }
 
 func TestLostRawLegacyArchiveRestoresHistoryOnFreshOrigin(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 	if !preflightIsolatedRestoreSource(t) {
 		return
 	}
 	skipWhenUnported(t, func() {
 		installIsolatedWriter(t)
+		providePortableLinuxWorker(t)
 		ctx := context.Background()
 		checkout, _, remote := CheckoutWithNetworkRemote(t)
 		executor := &FixtureRemoteExecutor{remote: remote}
@@ -401,9 +398,11 @@ func TestLostRawLegacyArchiveRestoresHistoryOnFreshOrigin(t *testing.T) {
 		if head := store.TestGit(target, []string{"rev-parse", "HEAD"}); head != originHead {
 			t.Fatalf("HEAD = %s, want %s", head, originHead)
 		}
+		// The lost edit and commit are gone: the file is origin's, as this
+		// host's Git checked it out.
 		restored, err := os.ReadFile(filepath.Join(target, "nested", "file.txt"))
 		requireNoError(t, err)
-		if string(restored) != "base\n" {
+		if string(restored) != checkedOut(t, target, "nested/file.txt", []byte("base\n")) {
 			t.Fatalf("nested/file.txt = %q", restored)
 		}
 		history, err := os.ReadFile(filepath.Join(home, nativePath))
@@ -428,4 +427,18 @@ func TestLostRawLegacyArchiveRestoresHistoryOnFreshOrigin(t *testing.T) {
 			t.Fatalf("history-only Resume did not admit conversion: %v", resumeErr)
 		}
 	})
+}
+
+// providePortableLinuxWorker gives a container resume the portable Linux
+// worker of this build, as a release archive does beside mj. On Linux the
+// test binary is one (a static Linux build carrying this build's stamp); on
+// any other controller the preflight rightly finds none.
+func providePortableLinuxWorker(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "linux" {
+		return
+	}
+	worker := filepath.Join(t.TempDir(), "mj-worker-x86_64-unknown-linux-musl")
+	requireNoError(t, os.WriteFile(worker, workerstaging.StampedWorker([]byte("portable linux worker")), 0o777))
+	t.Setenv("MJ_WORKER_BINARY", worker)
 }

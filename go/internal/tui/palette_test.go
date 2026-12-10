@@ -931,11 +931,13 @@ func TestGoldenCommandPalette(t *testing.T) {
 // names, descriptions, group headings, the session's facts (whose value
 // column starts after the widest French label) and the footer hints. A
 // query finds a command by its French name, and still by the English name
-// the documentation uses.
+// the documentation uses. The dashboard around it is French too: a working
+// session with a sub-agent, a target, the Sessions buttons and filter, the
+// footer's chord prefix, a notice, a session being resumed and the
+// too-narrow screen.
 func TestCommandPaletteInFrenchGolden(t *testing.T) {
 	t.Cleanup(func() { l10n.Configure("") })
-	french := func(session core.SessionRecord) *DashboardState {
-		dashboard := dashboardWithSession(session)
+	inFrench := func(dashboard *DashboardState) *DashboardState {
 		config := *dashboard.config.Get()
 		config.Language = "fr"
 		*dashboard.config.Mut() = config
@@ -944,12 +946,30 @@ func TestCommandPaletteInFrenchGolden(t *testing.T) {
 		drawn(dashboard, 120, 44)
 		return dashboard
 	}
+	french := func(session core.SessionRecord) *DashboardState {
+		return inFrench(dashboardWithSession(session))
+	}
 	var output strings.Builder
 
 	dashboard := french(runningSession())
 	paletteGoldenState(&output, "dashboard footer", 120, 44, drawn(dashboard, 120, 44))
 	openPalette(dashboard)
 	paletteGoldenState(&output, "palette", 120, 44, drawn(dashboard, 120, 44))
+
+	working, parent := dashboardWithOneSubagent()
+	inFrench(working)
+	serveAttention(working, []string{parent}, core.SessionAttentionWorking)
+	working.setDeploymentCapacityTargets([]core.DeploymentCapacityTarget{testCapacityTarget()})
+	paletteGoldenState(&output, "working session with a sub-agent", 120, 44, drawn(working, 120, 44))
+	working.RouteBoundKey(prefixKey())
+	working.RouteBoundKey(tea.KeyPressMsg{Code: tea.KeyF12})
+	paletteGoldenState(&output, "notice for an unbound chord", 120, 44, drawn(working, 120, 44))
+	paletteGoldenState(&output, "too narrow", 50, 12, drawn(working, 50, 12))
+
+	resuming := french(runningSession())
+	resuming.BeginSessionOperation("session-1", SessionOperationKindResuming, nil)
+	pinCombinedGoldenOperationClock(t, resuming)
+	paletteGoldenState(&output, "resuming session", 120, 44, renderCombinedGolden(resuming, 120, 44))
 
 	for _, search := range []struct{ label, query string }{
 		{"French name", "suspendre"},

@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -446,13 +445,14 @@ func TestCapacityResultsAreRevalidatedAfterOutputBackpressure(t *testing.T) {
 //
 // Hard-won: 1b36c736: SSH MaxSessions refusal abandoned capacity probing for the session
 func TestACapacityProbeRefusedASharedSessionIsRetried(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust compiles this test for Unix only")
-	}
 	delay := 5 * time.Millisecond
 	core.SetSSHRetryBackoffForTest(&delay)
 	t.Cleanup(func() { core.SetSSHRetryBackoffForTest(nil) })
 	directory := t.TempDir()
+	// The probe a deployment host runs is a POSIX script; this host runs it
+	// with its own POSIX shell (on Windows, Git's).
+	shell, err := core.POSIXShell()
+	requireNoError(t, err)
 	probe := func(name, refusal string, exit int) (core.CommandSpec, string) {
 		counter := filepath.Join(directory, name)
 		script := fmt.Sprintf(`
@@ -463,8 +463,8 @@ if [ "$count" -eq 0 ]; then
   exit %[3]d
 fi
 echo sampled
-`, counter, refusal, exit)
-		command := core.NewCommandSpec("sh", []string{"-c", script}).
+`, core.PosixQuote(counter), refusal, exit)
+		command := core.NewCommandSpec(shell, []string{"-c", script}).
 			WithSSHDestination("ubuntu@203.0.113.9").
 			WithPurpose("sample deployment host capacity")
 		return command, counter

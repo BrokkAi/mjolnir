@@ -1791,7 +1791,7 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 				lines = append(lines, chat.RawLine(""))
 			}
 			lines = append(lines, chat.StyledLine(
-				l10n.Count(len(blocker.Paths), "%d. %s (%d items)", "%d. %s (%d items)", index+1, blocker.Title(), len(blocker.Paths)),
+				l10n.Count(len(blocker.Paths), "%d. %s (%d item)", "%d. %s (%d items)", index+1, blocker.DisplayTitle(), len(blocker.Paths)),
 				chat.Style{}.Foreground(chat.ThemePalette().Warning),
 			))
 			limit := 5
@@ -1865,12 +1865,12 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 		}
 		if preflight.KeepDirBytes > 0 {
 			lines = append(lines, chat.RawLine(l10n.Count(preflight.KeepDirBytes,
-				".mj/keep/ size: %d bytes (not saved on suspend)",
+				".mj/keep/ size: %d byte (not saved on suspend)",
 				".mj/keep/ size: %d bytes (not saved on suspend)",
 				preflight.KeepDirBytes)))
 		}
 	}
-	if warningText, ok := core.OwningChildrenSuspendWarning(preflight.OwningChildrenToSuspend); ok {
+	if warningText, ok := core.DisplayOwningChildrenSuspendWarning(preflight.OwningChildrenToSuspend); ok {
 		lines = append(lines, chat.StyledLine(warningText, warning))
 	}
 	if preflight.Interrupting {

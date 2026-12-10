@@ -1779,6 +1779,28 @@ func resolveNewSessionProjectTarget(
 // the target, and the project directory, reading the daemon's launch options
 // and the current folder. It refuses, naming every missing flag at once,
 // when it cannot settle them.
+// refuseUnknownTarget refuses a --target that names none of the daemon's
+// targets with its own sentence, naming the targets there are, instead of
+// asking for a project directory or bundle the named target would not have
+// needed.
+func refuseUnknownTarget(named string, targets []server.LaunchTarget) error {
+	ids := make([]string, 0, len(targets))
+	for _, target := range targets {
+		if target.ID == named {
+			return nil
+		}
+		ids = append(ids, target.ID)
+	}
+	why := ""
+	if named == "localhost" && !core.HostRunsWorkers {
+		why = " A Windows machine runs no sessions itself, so it has no localhost target; run them in a container or on an SSH host."
+	}
+	if len(ids) == 0 {
+		return fmt.Errorf("mj new: there is no target named %q.%s This instance has no targets (see `mj hosts`).", named, why)
+	}
+	return fmt.Errorf("mj new: there is no target named %q.%s Pass --target with one of: %s", named, why, strings.Join(ids, ", "))
+}
+
 func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspace *string) (
 	api *apiClient,
 	workspaceID string,
@@ -1838,6 +1860,11 @@ func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspac
 			return nil, "", nil, nil, nil, err
 		}
 		launch = &read
+	}
+	if launch != nil && args.target != nil {
+		if err := refuseUnknownTarget(*args.target, launch.Targets); err != nil {
+			return nil, "", nil, nil, nil, err
+		}
 	}
 	var selectedTarget *server.LaunchTarget
 	if launch != nil {

@@ -11,14 +11,19 @@ import (
 	"unicode/utf8"
 )
 
-// FileURLPath is the local file a `file://` URL names (text starts with
-// `file://` in any case), as the url crate's
-// Url::parse and Url::to_file_path find it: the query and fragment are
-// dropped, `.` and `..` segments are resolved, and each segment is
-// percent-decoded (an invalid escape stays literal). A host other than
-// `localhost` names another machine, which only Windows opens, as a UNC
-// path. As the URL parser does first, leading and trailing C0 controls and
+// FileURLPath is the file a `file://` URL names (text starts with
+// `file://` in any case), as the url crate's Url::parse and Url::to_file_path
+// find it: the query and fragment are dropped, `.` and `..` segments are
+// resolved, and each segment is percent-decoded (an invalid escape stays
+// literal). As the URL parser does first, leading and trailing C0 controls and
 // spaces are trimmed and every ASCII tab and newline is removed.
+//
+// The URL's shape, not this machine, decides the spelling, because a
+// recorded URL can come from a harness on Linux, macOS or Windows: one whose
+// first segment is a drive (`file:///C:/…`, `file://C:/…`,
+// `file:///c%3A/…`) names a Windows path (`C:\…`), and any other names a
+// POSIX path (`/…`). A host other than `localhost` names another machine,
+// which only Windows opens, as a UNC path.
 func FileURLPath(text string) (string, bool) {
 	text = strings.TrimFunc(text, func(r rune) bool { return r <= ' ' })
 	text = strings.Map(func(r rune) rune {
@@ -59,7 +64,8 @@ func FileURLPath(text string) (string, bool) {
 					segments = append(segments, "")
 				}
 			case fileURLIsDoubleDot(segment):
-				if len(segments) > 0 {
+				// `..` does not climb above a drive.
+				if len(segments) > 0 && !(len(segments) == 1 && fileURLIsDriveSegment(segments[0])) {
 					segments = segments[:len(segments)-1]
 				}
 				if last {
@@ -73,20 +79,19 @@ func FileURLPath(text string) (string, bool) {
 	if len(segments) == 0 {
 		segments = []string{""}
 	}
-	if runtime.GOOS == "windows" {
+	if host != "" {
+		if runtime.GOOS != "windows" {
+			return "", false
+		}
 		return fileURLWindowsPath(host, segments)
 	}
-	if host != "" {
-		return "", false
+	if fileURLIsDriveSegment(segments[0]) {
+		return fileURLWindowsPath("", segments)
 	}
 	var bytes []byte
 	for _, segment := range segments {
 		bytes = append(bytes, '/')
 		bytes = append(bytes, fileURLPercentDecode(segment)...)
-	}
-	// A windows drive letter must end with a slash.
-	if n := len(bytes); n > 2 && fileURLIsAlpha(bytes[n-2]) && (bytes[n-1] == ':' || bytes[n-1] == '|') {
-		bytes = append(bytes, '/')
 	}
 	return string(bytes), true
 }
@@ -98,15 +103,14 @@ func fileURLWindowsPath(host string, segments []string) (string, bool) {
 	if host != "" {
 		path.WriteString(`\\` + host)
 	} else {
-		first := segments[0]
-		segments = segments[1:]
-		switch {
-		case len(first) == 2 && fileURLIsAlpha(first[0]) && first[1] == ':':
-			path.WriteString(first)
-		case len(first) == 4 && fileURLIsAlpha(first[0]) && first[1] == '%' && first[2] == '3' && (first[3] == 'a' || first[3] == 'A'):
-			path.WriteString(first[:1] + ":")
-		default:
+		if !fileURLIsDriveSegment(segments[0]) {
 			return "", false
+		}
+		path.WriteString(segments[0][:1] + ":")
+		segments = segments[1:]
+		if len(segments) == 0 {
+			// `C:` alone is the drive's current directory, not its root.
+			segments = []string{""}
 		}
 	}
 	for _, segment := range segments {
@@ -118,6 +122,18 @@ func fileURLWindowsPath(host string, segments []string) (string, bool) {
 		path.Write(decoded)
 	}
 	return path.String(), true
+}
+
+// fileURLIsDriveSegment is whether a path segment names a Windows drive:
+// `C:`, `C|`, or `C%3A` as VS Code and its forks write it.
+func fileURLIsDriveSegment(segment string) bool {
+	switch len(segment) {
+	case 2:
+		return fileURLIsAlpha(segment[0]) && (segment[1] == ':' || segment[1] == '|')
+	case 4:
+		return fileURLIsAlpha(segment[0]) && fileURLEqualFold(segment[1:], "%3a")
+	}
+	return false
 }
 
 func fileURLIsDriveLetter(text string) bool {

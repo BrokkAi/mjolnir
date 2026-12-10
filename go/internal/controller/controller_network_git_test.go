@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -36,14 +35,6 @@ func bundleFromManifest(manifest *core.ArchiveManifest) (core.ProjectBundleSpec,
 // networkGitLocalBare is `TargetLocator::LocalBare { worker_root }`.
 func networkGitLocalBare(workerRoot string) *core.TargetsTargetLocator {
 	return &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: workerRoot}
-}
-
-// skipOnWindowsLocalBare is Rust's `#[cfg_attr(windows, ignore = "#1291: ...")]`.
-func skipOnWindowsLocalBare(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("#1291: local bare fixture; a Windows controller runs no local bare sessions")
-	}
 }
 
 // fixtureTransport is `FixtureTransport`. Substitute transport only:
@@ -168,7 +159,7 @@ func (f *exactFixture) prepare(executor core.CommandExecutor) error {
 }
 
 func TestExactCheckoutStartsAtAOnANewPrivateBranchWhileOriginIsAtB(t *testing.T) {
-	skipOnWindowsLocalBare(t)
+	skipLocalBareOnWindows(t)
 	fixture := newExactFixture(t)
 	sourceRefs := store.TestGit(fixture.host, []string{"show-ref"})
 	if err := fixture.prepare(core.ProcessExecutor{}); err != nil {
@@ -198,7 +189,7 @@ func TestExactCheckoutStartsAtAOnANewPrivateBranchWhileOriginIsAtB(t *testing.T)
 }
 
 func TestExactCheckoutFetchesANewExactObjectAndCanLeaveHeadDetached(t *testing.T) {
-	skipOnWindowsLocalBare(t)
+	skipLocalBareOnWindows(t)
 	fixture := newExactFixture(t)
 	store.TestGit(fixture.host, []string{"commit", "--allow-empty", "-m", "after clone"})
 	fixture.selection.Commit = store.TestGit(fixture.host, []string{"rev-parse", "HEAD"})
@@ -266,9 +257,7 @@ func interruptAfterSwitch() *ctlTestExecutor {
 }
 
 func TestExactCheckoutRetriesInterruptionButRefusesSubsequentBranchMovementOrDirtyWork(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("#1296: process cancellation and relay recovery assume Unix")
-	}
+	skipLocalBareOnWindows(t)
 	for _, change := range []string{"none", "commit", "dirty", "selection"} {
 		fixture := newExactFixture(t)
 		err := fixture.prepare(interruptAfterSwitch())
@@ -300,7 +289,7 @@ func TestExactCheckoutRetriesInterruptionButRefusesSubsequentBranchMovementOrDir
 }
 
 func TestCompletedExactCheckoutDoesNotResetAMovedPrivateBranch(t *testing.T) {
-	skipOnWindowsLocalBare(t)
+	skipLocalBareOnWindows(t)
 	fixture := newExactFixture(t)
 	if err := fixture.prepare(core.ProcessExecutor{}); err != nil {
 		t.Fatal(err)
@@ -320,7 +309,7 @@ func TestCompletedExactCheckoutDoesNotResetAMovedPrivateBranch(t *testing.T) {
 }
 
 func TestExactCheckoutAndItsBaseApplyOnlyToTheCheckedOutRepository(t *testing.T) {
-	skipOnWindowsLocalBare(t)
+	skipLocalBareOnWindows(t)
 	fixture := newExactFixture(t)
 	other := CommittedRepository(t)
 	otherCommit := store.TestGit(other, []string{"rev-parse", "HEAD"})
@@ -418,7 +407,7 @@ func (c *countingExecutor) executor() *ctlTestExecutor {
 }
 
 func TestAFreshWorkspaceTakesTwoCommandsAndARetryOne(t *testing.T) {
-	skipOnWindowsLocalBare(t)
+	skipLocalBareOnWindows(t)
 	host := CommittedRepository(t)
 	root := t.TempDir()
 	sessionID := "11111111-1111-4111-8111-111111111111"
@@ -502,7 +491,7 @@ func TestAFreshWorkspaceTakesTwoCommandsAndARetryOne(t *testing.T) {
 }
 
 func TestTheRepositoriesOfABundleInitializeConcurrently(t *testing.T) {
-	skipOnWindowsLocalBare(t)
+	skipLocalBareOnWindows(t)
 	first := CommittedRepository(t)
 	second := CommittedRepository(t)
 	workspace := filepath.Join(t.TempDir(), exactSession)
@@ -541,7 +530,7 @@ func TestTheRepositoriesOfABundleInitializeConcurrently(t *testing.T) {
 }
 
 func TestALaunchBaseSetsDiffBaseWithoutMovingSelectedBranch(t *testing.T) {
-	skipOnWindowsLocalBare(t)
+	skipLocalBareOnWindows(t)
 	host := CommittedRepository(t)
 	initial := store.TestGit(host, []string{"rev-parse", "HEAD"})
 	if err := os.WriteFile(filepath.Join(host, "nested", "file.txt"), []byte("later\n"), 0o666); err != nil {
@@ -602,7 +591,7 @@ func TestALaunchBaseSetsDiffBaseWithoutMovingSelectedBranch(t *testing.T) {
 }
 
 func TestIsolatedSessionsStartAtRemoteDefaultAndPublishWithoutChangingTheHost(t *testing.T) {
-	skipOnWindowsLocalBare(t)
+	skipLocalBareOnWindows(t)
 	host := CommittedRepository(t)
 	root := t.TempDir()
 	fetch := filepath.Join(root, "fetch.git")
@@ -911,9 +900,7 @@ func inventory(directory string, commits []string) ([]string, []string) {
 }
 
 func TestCutoffWorkspaceSurvivesProfileMoveAndCheckpointResume(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("local bare Git fixture")
-	}
+	skipLocalBareOnWindows(t)
 	fixture := newCutoffFixture(t)
 	fixture.clone(t, &fixture.base, nil)
 	branch := "town/run-123"
@@ -1038,7 +1025,7 @@ func TestCutoffWorkspaceSurvivesProfileMoveAndCheckpointResume(t *testing.T) {
 }
 
 func TestACheckoutWithoutLaterHistoryHoldsExactlyTheHeadAndBaseAncestry(t *testing.T) {
-	skipOnWindowsLocalBare(t)
+	skipLocalBareOnWindows(t)
 	fixture := newCutoffFixture(t)
 	hostRefs := store.TestGit(fixture.host, []string{"show-ref"})
 	fixture.clone(t, &fixture.base, nil)
@@ -1109,7 +1096,7 @@ func TestACheckoutWithoutLaterHistoryHoldsExactlyTheHeadAndBaseAncestry(t *testi
 }
 
 func TestADetachedCheckoutWithoutLaterHistoryAndBaseKeepsNoRefs(t *testing.T) {
-	skipOnWindowsLocalBare(t)
+	skipLocalBareOnWindows(t)
 	fixture := newCutoffFixture(t)
 	fixture.clone(t, nil, nil)
 	if err := fixture.initialize(nil, nil); err != nil {
@@ -1138,7 +1125,7 @@ func TestADetachedCheckoutWithoutLaterHistoryAndBaseKeepsNoRefs(t *testing.T) {
 }
 
 func TestACheckoutSharedFromACutoffRepositoryHoldsExactlyTheHeadAndBaseAncestry(t *testing.T) {
-	skipOnWindowsLocalBare(t)
+	skipLocalBareOnWindows(t)
 	fixture := newCutoffFixture(t)
 	repository := t.TempDir()
 	store.TestGit(repository, []string{"init", "--quiet", "--bare"})
@@ -1172,7 +1159,7 @@ func TestACheckoutSharedFromACutoffRepositoryHoldsExactlyTheHeadAndBaseAncestry(
 }
 
 func TestInitializationOfACheckoutWithoutLaterHistoryNeverFetchesFromOrigin(t *testing.T) {
-	skipOnWindowsLocalBare(t)
+	skipLocalBareOnWindows(t)
 	fixture := newCutoffFixture(t)
 	store.TestGit(fixture.root, []string{"init", "--quiet", fixture.directory})
 	store.TestGit(fixture.directory, []string{"remote", "add", "origin", fixture.host})
@@ -1276,6 +1263,27 @@ func TestACheckpointOfACheckoutWithoutLaterHistoryRecordsTheSessionSourceAsOrigi
 			}
 			if want := core.Join(layout.WorkspaceRoot, "second"); live[1].Checkout != want {
 				t.Fatalf("second checkout = %s, want %s", live[1].Checkout, want)
+			}
+		}
+		if sessionID == "child-session" {
+			metadata := *state.Subagents.Index(child.ID)
+			metadata.Orchestrator = true
+			controller.State.Subagents.Insert(child.ID, metadata)
+			controller.State.EnvironmentOwners.Insert(child.ID, child.ID)
+			for _, sessionState := range []core.SessionState{core.SessionStateRunning, core.SessionStateParked} {
+				controller.State.Sessions.GetMut(child.ID).State = sessionState
+				live, err := controller.LiveSyncRepositories(child.ID, core.ProcessExecutor{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(live) != 2 {
+					t.Fatalf("%v: live repositories = %d", sessionState, len(live))
+				}
+				for _, repository := range live {
+					if repository.Borrowed {
+						t.Fatalf("%v: owned orchestrator repository marked borrowed: %+v", sessionState, repository)
+					}
+				}
 			}
 		}
 		return layout.Repositories[0].OriginOverride

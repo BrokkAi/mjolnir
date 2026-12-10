@@ -105,6 +105,10 @@ func TestPastedImagePathsAreRecognizedInEveryFormTerminalsProduce(t *testing.T) 
 	assertFoundPastedPaths(t, `C:\My Pictures\shot.jpg`, []foundPastedPath{
 		{`C:\My Pictures\shot.jpg`, windowsPastedPath(`C:\My Pictures\shot.jpg`)},
 	})
+	// A drive URL names the same Windows path, on a Unix client too.
+	assertFoundPastedPaths(t, "file:///C:/My%20Pictures/shot.jpg", []foundPastedPath{
+		{"file:///C:/My%20Pictures/shot.jpg", windowsPastedPath(`C:\My Pictures\shot.jpg`)},
+	})
 	if runtime.GOOS != "windows" {
 		// macOS terminals escape spaces and drop several files on one line;
 		// GNOME quotes with single quotes and adds a trailing space.

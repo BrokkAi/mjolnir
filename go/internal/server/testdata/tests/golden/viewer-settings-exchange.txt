@@ -2730,5 +2730,367 @@
         "removable": false
       }
     }
+  },
+  {
+    "uri": "/api/v1/settings/page",
+    "request": {
+      "path": [],
+      "language": "fr"
+    },
+    "status": 200,
+    "response": {
+      "page": {
+        "path": [],
+        "breadcrumb": [
+          "Paramètres"
+        ],
+        "help": "Les modifications restent dans ce brouillon jusqu'à l'enregistrement.",
+        "groups": [
+          {
+            "heading": "Configuration",
+            "rows": [
+              {
+                "path": [
+                  "profiles"
+                ],
+                "label": "Profils d'agent",
+                "help": "Ajoutez un profil, puis choisissez Se connecter. Détecter les profils trouve les agents installés.",
+                "control": "page",
+                "summary": "claude"
+              },
+              {
+                "path": [
+                  "bundles"
+                ],
+                "label": "Projets",
+                "help": "Un projet peut contenir un ou plusieurs dépôts. Choisissez le dépôt principal où l'agent démarre.",
+                "control": "page",
+                "summary": "Rien pour l'instant"
+              },
+              {
+                "path": [
+                  "targets"
+                ],
+                "label": "Environnements d'exécution",
+                "help": "Ajoutez un environnement d'exécution et choisissez sa machine, ou utilisez Détecter les environnements d'exécution pour sonder chaque machine. Ajoutez les hôtes SSH sous Machines.",
+                "control": "page",
+                "summary": "apple-container, docker, +3 autres"
+              },
+              {
+                "path": [
+                  "machines"
+                ],
+                "label": "Machines",
+                "help": "Ajoutez tout ordinateur accessible en SSH ; l'enregistrer ajoute les environnements d'exécution trouvés dessus. Ses environnements d'exécution partagent ses paramètres de cache de compilation.",
+                "control": "page",
+                "summary": "builder, local"
+              },
+              {
+                "path": [
+                  "daemon"
+                ],
+                "label": "Démon",
+                "help": "Où s'exécute le démon d'arrière-plan. Enregistrer un changement l'y déplace ; les sessions en cours continuent.",
+                "control": "page",
+                "summary": "Hôte"
+              }
+            ]
+          },
+          {
+            "heading": "Sessions",
+            "rows": [
+              {
+                "path": [
+                  "guardian"
+                ],
+                "label": "Gardien",
+                "help": "Examiner les demandes d'autorisation avec le classificateur local et la relecture utility/ACP.",
+                "control": "page",
+                "summary": "Activé · classificateur local"
+              },
+              {
+                "path": [
+                  "review"
+                ],
+                "label": "Relecture de code",
+                "help": "Relecteurs pour la relecture de code avant le push. Sans relecteur, la relecture est désactivée.",
+                "control": "page",
+                "summary": "Désactivé"
+              },
+              {
+                "path": [
+                  "subagents"
+                ],
+                "label": "Sous-agents",
+                "help": "Ajoutez des paires (modèle, effort) par catégorie (une par fournisseur). Simple active les sous-agents de Mjolnir.",
+                "control": "page",
+                "summary": "Jusqu'à 8 à la fois"
+              },
+              {
+                "path": [
+                  "mcp"
+                ],
+                "label": "Serveurs MCP",
+                "help": "Serveurs MCP stdio que reçoit chaque nouvelle session, quel que soit le harness. Les sessions en cours gardent les serveurs avec lesquels elles ont démarré.",
+                "control": "page",
+                "summary": "docs"
+              },
+              {
+                "path": [
+                  "sessionwiki"
+                ],
+                "label": "Historique des sessions",
+                "help": "Les sessions sont toujours indexées pour la recherche. L'archivage supprime les anciens points de contrôle et conserve les transcriptions.",
+                "control": "page",
+                "summary": "Conserve toutes les sessions"
+              },
+              {
+                "path": [
+                  "phone"
+                ],
+                "label": "Accès web",
+                "help": "Les changements d'accès web prennent effet au prochain démarrage du serveur d'arrière-plan. L'accès à distance nécessite un certificat et une clé.",
+                "control": "page",
+                "summary": "Désactivé"
+              }
+            ]
+          },
+          {
+            "heading": "Affichage",
+            "rows": [
+              {
+                "path": [
+                  "interface"
+                ],
+                "label": "Interface",
+                "control": "page",
+                "summary": "Minuit · barre latérale gauche"
+              },
+              {
+                "path": [
+                  "notify"
+                ],
+                "label": "Notifications",
+                "help": "Comment être averti quand une session que vous ne regardez pas pose une question, échoue ou se termine.",
+                "control": "page",
+                "summary": "Terminal"
+              },
+              {
+                "path": [
+                  "advanced"
+                ],
+                "label": "Avancé",
+                "help": "Options d'affichage, chronomètres d'activité, ordre des sessions, symboles, appels d'outil et absence automatique.",
+                "control": "page",
+                "summary": "Tout désactivé"
+              }
+            ]
+          },
+          {
+            "heading": "Confidentialité",
+            "rows": [
+              {
+                "path": [
+                  "jev"
+                ],
+                "label": "Jev (service hébergé)",
+                "help": "Envoie le texte des tours à un classificateur hébergé ; la récupération de quota en a besoin. Désactivé arrête les deux ; les sessions suivent à la reprise ou au redémarrage.",
+                "control": "page",
+                "summary": "Activé · envoie le texte des tours pour classification"
+              }
+            ]
+          },
+          {
+            "heading": "Autres",
+            "rows": [
+              {
+                "path": [
+                  "github"
+                ],
+                "label": "Événements GitHub",
+                "help": "Recevoir l'activité des issues et pull requests GitHub surveillées. Ce réglage ne contrôle que la source d'événements GitHub. Les hooks de boîte aux lettres, les messages entre pairs et les rapports des enfants restent disponibles aux limites d'outil et lors des réveils d'inactivité.",
+                "control": "page",
+                "summary": "Activé · activité GitHub"
+              }
+            ]
+          }
+        ],
+        "removable": false
+      },
+      "subagent_options": {
+        "primary": {},
+        "straightforward": {
+          "0": {
+            "models": [
+              {
+                "value": "opus",
+                "name": "Opus",
+                "description": null
+              },
+              {
+                "value": "sonnet",
+                "name": "Sonnet",
+                "description": null
+              }
+            ],
+            "efforts": [
+              {
+                "value": "high",
+                "name": "High",
+                "description": null
+              },
+              {
+                "value": "max",
+                "name": "Max",
+                "description": null
+              }
+            ],
+            "unavailable": []
+          }
+        },
+        "subtle": {
+          "0": {
+            "models": [
+              {
+                "value": "opus",
+                "name": "Opus",
+                "description": null
+              },
+              {
+                "value": "sonnet",
+                "name": "Sonnet",
+                "description": null
+              }
+            ],
+            "efforts": [
+              {
+                "value": "high",
+                "name": "High",
+                "description": null
+              },
+              {
+                "value": "max",
+                "name": "Max",
+                "description": null
+              }
+            ],
+            "unavailable": []
+          }
+        },
+        "oracle": {}
+      }
+    }
+  },
+  {
+    "uri": "/api/v1/settings/edit",
+    "request": {
+      "page": [
+        "subagents"
+      ],
+      "edit": {
+        "kind": "set",
+        "path": [
+          "subagents",
+          "max_concurrent"
+        ],
+        "text": "99"
+      },
+      "language": "fr"
+    },
+    "status": 200,
+    "response": {
+      "draft_environments": {
+        "profiles.claude": {
+          "ANTHROPIC_API_KEY": {
+            "mj_hidden_value": true
+          },
+          "PROXY_TOKEN": {
+            "from_secret": "PROXY_TOKEN"
+          }
+        },
+        "targets.lab": {
+          "LAB_TOKEN": {
+            "mj_hidden_value": true
+          }
+        },
+        "mcp.servers.docs": {
+          "DOCS_KEY": {
+            "mj_hidden_value": true
+          },
+          "DOCS_TOKEN": {
+            "from_secret": "DOCS_TOKEN"
+          }
+        }
+      },
+      "page": {
+        "path": [
+          "subagents"
+        ],
+        "breadcrumb": [
+          "Paramètres",
+          "Sous-agents"
+        ],
+        "help": "Ajoutez des paires (modèle, effort) par catégorie (une par fournisseur). Simple active les sous-agents de Mjolnir.",
+        "groups": [
+          {
+            "rows": [
+              {
+                "path": [
+                  "subagents",
+                  "max_concurrent"
+                ],
+                "label": "Nombre maximal de sessions enfants simultanées",
+                "control": "text",
+                "value": "8",
+                "placeholder": "8 (par défaut)",
+                "number": true
+              },
+              {
+                "path": [
+                  "subagents",
+                  "primary"
+                ],
+                "label": "Principal et orchestrateur",
+                "help": "Facultatif. Sessions principales de premier niveau (`mj new` seul) et orchestrateurs.",
+                "control": "page",
+                "summary": "0 entrée"
+              },
+              {
+                "path": [
+                  "subagents",
+                  "straightforward"
+                ],
+                "label": "Simple",
+                "help": "Travail dont la méthode est claire. Ajoutez une ou plusieurs paires (modèle, effort).",
+                "control": "page",
+                "summary": "1 entrée"
+              },
+              {
+                "path": [
+                  "subagents",
+                  "subtle"
+                ],
+                "label": "Délicat",
+                "help": "Facultatif. Travail qui demande du jugement. Utilisez un modèle plus intelligent ou un effort plus élevé que pour Simple.",
+                "control": "page",
+                "summary": "1 entrée"
+              },
+              {
+                "path": [
+                  "subagents",
+                  "oracle"
+                ],
+                "label": "Oracle",
+                "help": "Facultatif. Conseiller en lecture seule pour les questions difficiles, consulté pour un second avis quand la relecture avant le push s'arrête pour un point d'étape.",
+                "control": "page",
+                "summary": "0 entrée"
+              }
+            ]
+          }
+        ],
+        "removable": false
+      },
+      "error": "Saisissez un nombre entier de 1 à 64."
+    }
   }
 ]

@@ -11,6 +11,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // SubagentDiscovery is what configuration says about Mjolnir sub-agents for
@@ -54,11 +55,11 @@ const (
 func (m DelegationMode) label() string {
 	switch m {
 	case DelegationModeNative:
-		return "Native"
+		return l10n.Tc("sub-agent policy", "Native")
 	case DelegationModeMjolnir:
 		return "Mjolnir"
 	default:
-		return "None"
+		return l10n.Tc("sub-agent policy", "None")
 	}
 }
 
@@ -160,17 +161,16 @@ func (d *SubagentDraft) policies() []string {
 		if choice == nil {
 			return "", false
 		}
-		effort := ""
 		if choice.Effort != nil {
-			effort = ", " + *choice.Effort
+			return l10n.F("%s: %s, %s", name, choice.Model, *choice.Effort), true
 		}
-		return fmt.Sprintf("%s: %s%s", name, choice.Model, effort), true
+		return l10n.F("%s: %s", name, choice.Model), true
 	}
 	var overrides []string
-	if text, ok := label("straightforward", remembered.OverrideChoice(core.SubagentTaskTypeStraightforward)); ok {
+	if text, ok := label(l10n.T("straightforward"), remembered.OverrideChoice(core.SubagentTaskTypeStraightforward)); ok {
 		overrides = append(overrides, text)
 	}
-	if text, ok := label("subtle", remembered.OverrideChoice(core.SubagentTaskTypeSubtle)); ok {
+	if text, ok := label(l10n.T("subtle"), remembered.OverrideChoice(core.SubagentTaskTypeSubtle)); ok {
 		overrides = append(overrides, text)
 	}
 	mjolnir := "Mjolnir"
@@ -382,12 +382,12 @@ func (d *SubagentDraft) updateChoices(profile string, config *core.Config) {
 	harness, known := config.Profiles[profile]
 	switch {
 	case !autoPrimary && !(known && harness.Kind.SupportsDelegationTools()):
-		result = client.DaemonErr[core.SubagentOptions]("Mjolnir sub-agents need a Claude, Codex, DSH, or OpenCode profile")
+		result = client.DaemonErr[core.SubagentOptions](l10n.T("Mjolnir sub-agents need a Claude, Codex, DSH, or OpenCode profile"))
 	case len(config.Subagents.EffectiveChoices(policy, core.SubagentTaskTypeStraightforward)) > 0:
 		// Subtle and Oracle are optional; straightforward alone enables Mjolnir.
 		result = client.DaemonOk(core.SubagentOptions{})
 	default:
-		result = client.DaemonErr[core.SubagentOptions]("Set up Mjolnir sub-agents in Settings -> Sub-agents")
+		result = client.DaemonErr[core.SubagentOptions](l10n.T("Set up Mjolnir sub-agents in Settings -> Sub-agents"))
 	}
 	d.discovery = &SubagentDiscovery{Result: &result}
 }

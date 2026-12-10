@@ -344,6 +344,7 @@ func (m coexistModel) Key(s coexState) string { return modelKey(s) }
 func (m coexistModel) ValueKey(s coexState) any { return s }
 
 func TestCorrectionAndConfirmedPeerReceiptCanCoexist(t *testing.T) {
+	t.Parallel()
 	model := coexistModel{fakeReceipt: false}
 	modelAssertAcyclic(t, model)
 	checker := modelCheck(model, 0)
@@ -353,6 +354,7 @@ func TestCorrectionAndConfirmedPeerReceiptCanCoexist(t *testing.T) {
 }
 
 func TestFabricatedReceiptAllowsTwoRowsMutant(t *testing.T) {
+	t.Parallel()
 	checker := modelCheck(coexistModel{fakeReceipt: true}, 0)
 	hbAssertFaultWitnesses(t, checker)
 	t.Logf("model_metrics states=%d unique=%d", checker.StateCount(), checker.UniqueStateCount())

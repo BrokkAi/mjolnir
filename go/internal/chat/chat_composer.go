@@ -13,6 +13,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 const maxAttachmentTasks = 2
@@ -710,11 +711,11 @@ type clipboardReadResult struct {
 
 func (c *ChatState) readClipboard() {
 	if c.composerRuntime.pasteInFlight {
-		c.SetNotice("Clipboard read already in progress…")
+		c.SetNotice(l10n.T("Clipboard read already in progress…"))
 		return
 	}
 	c.composerRuntime.pasteInFlight = true
-	c.SetNotice("Reading clipboard…")
+	c.SetNotice(l10n.T("Reading clipboard…"))
 	updates := c.composerRuntime.tx
 	textOnly := c.clipboardIsTextOnly()
 	generation := c.InputGeneration()
@@ -753,7 +754,7 @@ func (c *ChatState) readClipboard() {
 func (c *ChatState) KeepDeferredSubmissionAsDraft() {
 	if c.composerRuntime.submitWhenReady != nil {
 		c.composerRuntime.submitWhenReady = nil
-		c.SetNotice("The operation ended before the prompt was ready; the draft is kept.")
+		c.SetNotice(l10n.T("The operation ended before the prompt was ready; the draft is kept."))
 	}
 }
 
@@ -851,11 +852,11 @@ func (c *ChatState) applyComposerUpdate(update composerIoUpdate) {
 		}
 		if update.err != nil {
 			slog.Warn("clipboard read failed and was shown in the UI", "error", update.err)
-			policy := ""
-			if !(c.standby || c.promptImagesSupported) {
-				policy = "; this agent accepts only clipboard text"
+			if c.standby || c.promptImagesSupported {
+				c.SetNotice(l10n.F("Paste failed: %v", update.err))
+			} else {
+				c.SetNotice(l10n.F("Paste failed: %v; this agent accepts only clipboard text", update.err))
 			}
-			c.SetNotice(fmt.Sprintf("Paste failed: %v%s", update.err, policy))
 		} else {
 			switch content := update.result.(type) {
 			case ClipboardContentImage:
@@ -979,7 +980,7 @@ func (c *ChatState) pumpAttachmentQueue() {
 			select {
 			case result = <-done:
 			case <-ctx.Done():
-				failure := attachmentFailureError("attachment cancelled")
+				failure := attachmentFailureError(l10n.T("attachment cancelled"))
 				result = preparation{err: &failure}
 			}
 			if err := updates.Send(composerIoUpdateAttachmentFinished{

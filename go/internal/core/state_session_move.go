@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
@@ -99,11 +100,13 @@ const (
 	RoutePreviewDirectOrDaemonStream RoutePreview = "direct_or_daemon_stream"
 )
 
+// Label is the route in the interface's language; only `mj move --dry-run`
+// prints it.
 func (r RoutePreview) Label() string {
 	if r == RoutePreviewSameHost {
-		return "same-host pipe"
+		return l10n.T("same-host pipe")
 	}
-	return "direct host-to-host (or daemon stream fallback)"
+	return l10n.T("direct host-to-host (or daemon stream fallback)")
 }
 
 func (r *RoutePreview) UnmarshalText(text []byte) error {
@@ -234,18 +237,19 @@ func (p *RawConversionPreview) UnmarshalJSON(data []byte) error {
 }
 
 // SummaryLine is the one line every surface shows: what is cloned, where it
-// lands, which branch the session continues on, and where git push goes.
+// lands, which branch the session continues on, and where git push goes. It
+// is in the interface's language; the terminal and the command line show it.
 func (p *RawConversionPreview) SummaryLine() string {
 	push := p.FetchURL
 	if len(p.PushURLs) > 0 {
 		push = strings.Join(p.PushURLs, ", ")
 	}
-	branch := "a detached head"
-	if p.Branch != nil {
-		branch = *p.Branch
+	if p.Branch == nil {
+		return l10n.F("Clone %s (default branch %s) into %s on branch a detached head; push to %s.",
+			p.FetchURL, p.DefaultBranch, p.Destination, push)
 	}
-	return fmt.Sprintf("Clone %s (default branch %s) into %s on branch %s; push to %s.",
-		p.FetchURL, p.DefaultBranch, p.Destination, branch, push)
+	return l10n.F("Clone %s (default branch %s) into %s on branch %s; push to %s.",
+		p.FetchURL, p.DefaultBranch, p.Destination, *p.Branch, push)
 }
 
 // WarningLines is what a person needs to read before the checkout moves:
@@ -253,7 +257,9 @@ func (p *RawConversionPreview) SummaryLine() string {
 // behind.
 //
 // Every surface renders these in its own warning style, so the wording
-// lives here rather than in each of the TUI, the CLI, and the browser.
+// lives here rather than in each of the TUI, the CLI, and the browser. They
+// are in the interface's language; the terminal and the command line show
+// them.
 func (p *RawConversionPreview) WarningLines() []string {
 	if p.CaptureDescription != nil {
 		return []string{*p.CaptureDescription}
@@ -261,27 +267,23 @@ func (p *RawConversionPreview) WarningLines() []string {
 	var lines []string
 	dirty := p.StagedFiles + p.UnstagedFiles + p.UntrackedFiles
 	if dirty > 0 {
-		noun := "files"
-		if dirty == 1 {
-			noun = "file"
-		}
-		lines = append(lines, fmt.Sprintf("%d staged, %d unstaged, and %d untracked %s (%s) will be copied into the container. "+
-			"Ignored files such as build output, .env, and node_modules will not.",
-			p.StagedFiles, p.UnstagedFiles, p.UntrackedFiles, noun, formatConversionBytes(p.UntrackedBytes)))
+		lines = append(lines, l10n.Count(dirty,
+			"%d staged, %d unstaged, and %d untracked file (%s) will be copied into the container. "+
+				"Ignored files such as build output, .env, and node_modules will not.",
+			"%d staged, %d unstaged, and %d untracked files (%s) will be copied into the container. "+
+				"Ignored files such as build output, .env, and node_modules will not.",
+			p.StagedFiles, p.UnstagedFiles, p.UntrackedFiles, formatConversionBytes(p.UntrackedBytes)))
 	}
 	if p.UnpushedCommits > 0 {
-		noun, verb := "commits", "travel"
-		if p.UnpushedCommits == 1 {
-			noun, verb = "commit", "travels"
-		}
-		line := fmt.Sprintf("%d %s not on %s %s in the checkpoint.", p.UnpushedCommits, noun, p.FetchURL, verb)
+		line := l10n.Count(p.UnpushedCommits, "%d commit not on %s travels in the checkpoint.",
+			"%d commits not on %s travel in the checkpoint.", p.UnpushedCommits, p.FetchURL)
 		if p.UnpushedCommits > 200 {
-			line += " That is a large history; consider pushing first."
+			line += l10n.T(" That is a large history; consider pushing first.")
 		}
 		lines = append(lines, line)
 	}
 	if p.HostCheckoutRetained {
-		lines = append(lines, fmt.Sprintf("%s stays on this machine and will no longer track this session. "+
+		lines = append(lines, l10n.F("%s stays on this machine and will no longer track this session. "+
 			"Edits made in the container do not come back automatically; "+
 			"push the branch or move the session back.", p.Checkout))
 	}
@@ -296,12 +298,14 @@ func formatConversionBytes(bytes uint64) string {
 	const mb = kb * 1024.0
 	value := float64(bytes)
 	if value < mb {
-		return fmt.Sprintf("%.1f KB", value/kb)
+		return l10n.F("%.1f KB", value/kb)
 	}
-	return fmt.Sprintf("%.1f MB", value/mb)
+	return l10n.F("%.1f MB", value/mb)
 }
 
-const EC2MovePreparationNotice = "The EC2 instance will be created and checked after you confirm Move."
+// EC2MovePreparationNotice tells a person when a Move to EC2 checks its
+// destination.
+const EC2MovePreparationNotice l10n.Text = "The EC2 instance will be created and checked after you confirm Move."
 
 type DestinationChecks string
 
@@ -1136,7 +1140,13 @@ func (s *InPlaceMoveState) AbortFence() {
 	}
 }
 
+// MoveSourceReport records the active source pointer, including a nil pointer.
+type MoveSourceReport struct {
+	Directory *string `json:"directory"`
+}
+
 type MoveOperation struct {
+	SourceReport    *MoveSourceReport         `json:"source_report,omitempty"`
 	AcceptedOrigins map[string]AcceptedOrigin `json:"accepted_origins,omitempty"`
 	// QuotaStopReason is the daemon-owned continuation after an automatic
 	// quota profile switch.

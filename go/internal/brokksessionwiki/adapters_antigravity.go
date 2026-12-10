@@ -18,6 +18,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -778,50 +779,17 @@ func antigravityParseSpaced(s string) (time.Time, bool) {
 	return moment.Add(-time.Duration(offset) * time.Second).UTC(), true
 }
 
-// antigravityFileURI is the local path a `file://` URI names, percent-decoded; a Windows
-// drive path loses its leading slash.
+// antigravityFileURI is the path a recorded `file://` URI names
+// (core.FileURLPath), when it is valid UTF-8.
 func antigravityFileURI(uri string) (string, bool) {
-	path, ok := strings.CutPrefix(uri, "file://")
-	if !ok {
+	if len(uri) < len("file://") || !strings.EqualFold(uri[:len("file://")], "file://") {
 		return "", false
 	}
-	path = strings.TrimPrefix(path, "localhost")
-	if !strings.HasPrefix(path, "/") {
+	path, ok := core.FileURLPath(uri)
+	if !ok || !utf8.ValidString(path) {
 		return "", false
 	}
-	var decoded []byte
-	for i := 0; i < len(path); {
-		if path[i] == '%' && i+2 < len(path) {
-			high, highOK := antigravityHexDigit(path[i+1])
-			low, lowOK := antigravityHexDigit(path[i+2])
-			if highOK && lowOK {
-				decoded = append(decoded, high*16+low)
-				i += 3
-				continue
-			}
-		}
-		decoded = append(decoded, path[i])
-		i++
-	}
-	if !utf8.Valid(decoded) {
-		return "", false
-	}
-	if len(decoded) > 2 && decoded[2] == ':' {
-		return string(decoded[1:]), true
-	}
-	return string(decoded), true
-}
-
-func antigravityHexDigit(b byte) (byte, bool) {
-	switch {
-	case b >= '0' && b <= '9':
-		return b - '0', true
-	case b >= 'a' && b <= 'f':
-		return b - 'a' + 10, true
-	case b >= 'A' && b <= 'F':
-		return b - 'A' + 10, true
-	}
-	return 0, false
+	return path, true
 }
 
 func antigravityWorkspaceCwd(v any) (string, bool) {

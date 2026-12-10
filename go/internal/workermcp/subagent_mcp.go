@@ -1510,29 +1510,32 @@ func fetchTool() jsonvalue.Object {
 	))
 }
 
-const decisionToolDescription = "Non-blocking: use only for genuine decisions you will not make yourself, not optional offers with workable defaults. Headline and options are immutable; append_decision_context only appends evidence and Q&A. If the question or options change, withdraw and propose a new card. The user's answer arrives via mailbox, mid-turn on supported mailbox-hook launches and at turn-end otherwise; continue independent work while waiting."
-
 func decisionContextProperties() (jsonvalue.Object, jsonvalue.Object) {
-	str := subagentObject("type", "string")
-	stringsArray := subagentObject("type", "array", "items", str)
-	table := subagentObject("type", "object", "properties", subagentObject("type", subagentObject("const", "table"), "title", str, "headers", stringsArray, "rows", subagentObject("type", "array", "items", stringsArray), "note", str), "required", []any{"type", "headers", "rows"}, "additionalProperties", false)
-	markdown := subagentObject("type", "object", "properties", subagentObject("type", subagentObject("const", "markdown"), "title", str, "text", str), "required", []any{"type", "text"}, "additionalProperties", false)
-	evidence := subagentObject("type", "array", "items", subagentObject("oneOf", []any{table, markdown}))
-	qa := subagentObject("type", "array", "items", subagentObject("type", "object", "properties", subagentObject("id", str, "question", str, "answer", str, "citation", str), "required", []any{"question", "answer"}, "additionalProperties", false))
+	str := func(description string) jsonvalue.Object {
+		return subagentObject("type", "string", "description", description)
+	}
+	stringsArray := subagentObject("type", "array", "items", str("A table cell."))
+	table := subagentObject("type", "object", "properties", subagentObject("type", subagentObject("const", "table", "description", "Evidence block type."), "title", str("Optional table title."), "headers", subagentObject("type", "array", "items", str("A column heading."), "description", "Table column headings."), "rows", subagentObject("type", "array", "items", stringsArray, "description", "Table rows."), "note", str("Optional table note.")), "required", []any{"type", "headers", "rows"}, "additionalProperties", false)
+	markdown := subagentObject("type", "object", "properties", subagentObject("type", subagentObject("const", "markdown", "description", "Evidence block type."), "title", str("Optional evidence title."), "text", str("Markdown evidence.")), "required", []any{"type", "text"}, "additionalProperties", false)
+	evidence := subagentObject("type", "array", "description", "Optional markdown or table evidence blocks, including findings, measurements, and file:line anchors.", "items", subagentObject("oneOf", []any{table, markdown}))
+	qa := subagentObject("type", "array", "description", "Optional anticipatory question and answer entries.", "items", subagentObject("type", "object", "properties", subagentObject("id", str("Optional stable question ID."), "question", str("The anticipated question."), "answer", str("The answer."), "citation", str("Optional supporting citation.")), "required", []any{"question", "answer"}, "additionalProperties", false))
 	return evidence, qa
 }
 func proposeDecisionTool() jsonvalue.Object {
-	str := subagentObject("type", "string")
+	str := func(description string) jsonvalue.Object {
+		return subagentObject("type", "string", "description", description)
+	}
 	evidence, qa := decisionContextProperties()
-	options := subagentObject("type", "array", "minItems", 1, "maxItems", 9, "items", subagentObject("type", "object", "properties", subagentObject("id", str, "label", str, "consequence", str, "recommended", subagentObject("type", "boolean")), "required", []any{"id", "label"}, "additionalProperties", false))
-	return readOnly(tool("propose_decision", decisionToolDescription, subagentObject("type", "object", "properties", subagentObject("headline", str, "recommendation", str, "summary", str, "options", options, "evidence", evidence, "context_qa", qa), "required", []any{"headline", "options"}, "additionalProperties", false)))
+	options := subagentObject("type", "array", "description", "One to nine concrete, mutually exclusive choices tailored to this situation.", "minItems", 1, "maxItems", 9, "items", subagentObject("type", "object", "properties", subagentObject("id", str("Short alphanumeric slug ([a-zA-Z0-9]+(?:[-_][a-zA-Z0-9]+)*), for example ship_v1 or drop_cache."), "label", str("Short button label naming the concrete choice."), "consequence", str("Concrete impact, scope, or trade-off if chosen."), "recommended", subagentObject("type", "boolean", "description", "Mark true on your recommended option.")), "required", []any{"id", "label"}, "additionalProperties", false))
+	description := "Non-blocking: returns immediately while the user decides in Priority (Decisions); the answer arrives via mailbox. Use only for genuine decisions you will not make yourself. Write concrete, situation-specific options with explicit trade-offs in consequence, avoiding generic labels when concrete paths exist, and mark your preferred choice recommended. Set review_checkin: true for a Round-3/6/9 review design check-in, and review_root when multiple roots are paused, so the answer unlocks the gate. Headline and options are immutable: append_decision_context for late evidence or Q&A, or withdraw_decision and propose a new card if options change."
+	return readOnly(tool("propose_decision", description, subagentObject("type", "object", "properties", subagentObject("headline", str("Short, specific title naming the exact question or trade-off."), "recommendation", str("Preferred option and concise rationale."), "summary", str("Brief framing of the problem and constraints."), "options", options, "evidence", evidence, "context_qa", qa, "review_checkin", subagentObject("type", "boolean", "description", "Bind this card to a paused review design check-in so the user's answer unlocks request_review and override_review."), "review_root", str("Worktree root of the paused review gate; optional when exactly one root is paused. Setting this implies review_checkin.")), "required", []any{"headline", "options"}, "additionalProperties", false)))
 }
 func appendDecisionContextTool() jsonvalue.Object {
 	evidence, qa := decisionContextProperties()
-	return readOnly(tool("append_decision_context", decisionToolDescription, subagentObject("type", "object", "properties", subagentObject("decision_id", subagentObject("type", "string"), "evidence", evidence, "context_qa", qa), "required", []any{"decision_id"}, "additionalProperties", false)))
+	return readOnly(tool("append_decision_context", "Append late evidence or Q&A to an open card without changing its headline or options.", subagentObject("type", "object", "properties", subagentObject("decision_id", subagentObject("type", "string", "description", "ID of the open card to enrich."), "evidence", evidence, "context_qa", qa), "required", []any{"decision_id"}, "additionalProperties", false)))
 }
 func withdrawDecisionTool() jsonvalue.Object {
-	return readOnly(tool("withdraw_decision", decisionToolDescription, subagentObject("type", "object", "properties", subagentObject("decision_id", subagentObject("type", "string")), "required", []any{"decision_id"}, "additionalProperties", false)))
+	return readOnly(tool("withdraw_decision", "Withdraw an open card. For a review check-in, the review gate stays paused so you can propose a revised card.", subagentObject("type", "object", "properties", subagentObject("decision_id", subagentObject("type", "string", "description", "ID of the card to withdraw.")), "required", []any{"decision_id"}, "additionalProperties", false)))
 }
 
 func handbackTool() jsonvalue.Object {

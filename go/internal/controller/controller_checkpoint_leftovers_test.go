@@ -52,7 +52,6 @@ func leftoverSetModified(t *testing.T, path string, modified time.Time) {
 // worker root holds stays.
 // Hard-won: 8de4dde8d: startup garbage collection deleted an archive retained for a Move retry.
 func TestTheSweepRemovesOnlyCheckpointFilesNothingCanStillOwn(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	directory := t.TempDir()
 	workers := filepath.Join(directory, "workers")
 	started := time.Now()
@@ -132,7 +131,6 @@ func TestTheSweepRemovesOnlyCheckpointFilesNothingCanStillOwn(t *testing.T) {
 }
 
 func TestExpiredHostSnapshotCacheSweepDeletesOverdueAndKeepsFresh(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !hostCacheInIsolatedStore(t, "MJ_HOST_CACHE_SWEEP_CHILD") {
 		return
 	}
@@ -281,7 +279,6 @@ func leftoverRows(t *testing.T, session string) int {
 // Each host is swept on its own thread: a host that has not answered yet
 // never holds back one that has.
 func TestASlowHostDoesNotDelayTheSweepOfAHealthyOne(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !hostCacheInIsolatedStore(t, "MJ_HOST_SWEEP_CONCURRENT_CHILD") {
 		return
 	}
@@ -308,7 +305,6 @@ func TestASlowHostDoesNotDelayTheSweepOfAHealthyOne(t *testing.T) {
 // left alone until its backoff expires; backoff grows with each failure
 // and a success forgets it. Time is the sweep's `now`.
 func TestAnUnreachableHostIsSkippedUntilItsBackoffExpires(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !hostCacheInIsolatedStore(t, "MJ_HOST_SWEEP_BACKOFF_CHILD") {
 		return
 	}
@@ -398,7 +394,6 @@ func (l localRemoteShell) ExecuteWithStdinWithoutDeadline(command *core.CommandS
 // other copies: they are still removed in the same sweep, and the host is
 // not backed off.
 func TestAPathSpecificRemovalFailureOnAReachableHostDoesNotStarveItsOtherRows(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !hostCacheInIsolatedStore(t, "MJ_HOST_SWEEP_PATH_FAILURE_CHILD") {
 		return
 	}

@@ -1094,6 +1094,35 @@ func TestSlopcopWrapperRunsWithThePersonsConfigHome(t *testing.T) {
 	}
 }
 
+// Hard-won: ac7ada0c: a fake git that ran the credential-free wrapper again forked without end and exhausted host memory.
+func TestCredentialFreeGitWrapperStopsWhenTheGitOnPathRunsItAgain(t *testing.T) {
+	worker := t.TempDir()
+	home := t.TempDir()
+	environment := map[string]string{"PATH": os.Getenv("PATH"), "HOME": home}
+	runtimeRelayMust(t, ConfigureGithubCLI(worker, environment, &home, nil, true))
+	wrapper, err := runtimeRelayLookPath("git", environment["PATH"])
+	runtimeRelayMust(t, err)
+
+	// The shape of a test fixture that wraps whatever `git` it finds: it runs
+	// the session wrapper by absolute path from ahead of it on PATH. The depth
+	// cap keeps a regression to a few processes instead of a fork storm.
+	fake := t.TempDir()
+	core.InstallFakeCommand(fake, "git", fmt.Sprintf(`#!/bin/sh
+depth=${FAKE_GIT_DEPTH:-0}
+if [ "$depth" -ge 20 ]; then echo "fake git recursed" >&2; exit 99; fi
+FAKE_GIT_DEPTH=$((depth + 1)) exec %s "$@"
+`, core.PosixQuote(wrapper)))
+	environment["PATH"] = fake + string(os.PathListSeparator) + environment["PATH"]
+
+	command := exec.Command(filepath.Join(fake, "git"), "status")
+	command.Env = runtimeRelayEnvironList(environment)
+	command.Dir = t.TempDir()
+	output := runtimeRelayRun(t, command, nil)
+	if output.Status.ExitCode() != 2 || !strings.Contains(string(output.Stderr), "runs the session git wrapper again") {
+		t.Fatalf("status %v, stderr %q", output.Status, output.Stderr)
+	}
+}
+
 // Hard-won: 50963cae: a harness scrubbed credential-shaped Git config names and broke every Git command.
 func TestGitHelpersSurviveHarnessLoginShellsAndCredentialShapedNameScrubs(t *testing.T) {
 	worker := t.TempDir()

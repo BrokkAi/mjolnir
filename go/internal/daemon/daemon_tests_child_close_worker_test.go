@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -33,9 +32,6 @@ import (
 // `#[ignore]`d.
 func childCloseWorkerBinary(t *testing.T) string {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	workerBinary := os.Getenv("MJ_WORKER_BINARY")
 	if workerBinary == "" {
 		t.Skip("requires a matching built mj-worker via MJ_WORKER_BINARY")

@@ -8,6 +8,7 @@
 
 import { useEffect, useState } from 'react';
 import { isSummaryRow, type ElicitationRequest, type SessionRow, type ViewerSession } from '../../api/types';
+import { t, tf } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { parseReviewerQuestionId, useUiStore } from '../../stores/useUiStore';
 import { ElicitationHost } from '../elicitation/ElicitationHost';
@@ -37,10 +38,6 @@ export interface InlineElicitationCardProps {
   workspaceName?: string;
   now?: number;
   active?: boolean;
-  /** Standalone Decisions card, or a section nested in an Activity card. */
-  variant?: 'standalone' | 'embedded';
-  /** Activity cards already carry their Open button; Decisions show their own. */
-  showOpenButton?: boolean;
 }
 
 export function InlineElicitationCard({
@@ -48,8 +45,6 @@ export function InlineElicitationCard({
   workspaceName,
   now,
   active = false,
-  variant = 'standalone',
-  showOpenButton = true,
 }: InlineElicitationCardProps) {
   const navigate = useUiStore(state => state.navigate);
   // The published row may be an ancestor; the holder owns the request.
@@ -157,7 +152,6 @@ export function InlineElicitationCard({
     }
   };
 
-  const standalone = variant === 'standalone';
   const button =
     'min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50';
 
@@ -176,20 +170,20 @@ export function InlineElicitationCard({
       {error ? (
         <div className="mt-2 rounded-lg border border-danger/40 bg-danger/10 p-2">
           <p role="alert" className="break-words text-[13px] text-danger">
-            Could not load the question: {error}
+            {tf('Could not load the question: %s', error)}
           </p>
           <button
             type="button"
             onClick={() => setAttempt(value => value + 1)}
             className="mt-1 min-h-9 rounded border border-line bg-surface px-2 text-xs font-semibold text-fg"
           >
-            Retry
+            {t('Retry')}
           </button>
         </div>
       ) : (
         loading && (
           <p role="status" className="mt-1 text-[13px] text-muted">
-            Loading question…
+            {t('Loading question…')}
           </p>
         )
       )}
@@ -204,62 +198,46 @@ export function InlineElicitationCard({
       <p className="mt-1 text-[13px] text-muted">
         {activeRequest
           ? resume
-            ? 'Resume the session to answer.'
-            : 'This session cannot be answered here.'
-          : 'This question is no longer waiting.'}
+            ? t('Resume the session to answer.')
+            : t('This session cannot be answered here.')
+          : t('This question is no longer waiting.')}
       </p>
     </div>
   );
 
   const content = (
     <>
-      {standalone ? (
-        <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
-          <span className="rounded-full border border-accent/50 px-2 py-1 font-semibold text-accent">
-            Elicitation
-          </span>
-          {workspaceName && <span>{workspaceName}</span>}
-          <span>{row.title || row.id}</span>
-          {now !== undefined && <span>{relativeTime(elicitationTimestamp(row), now)}</span>}
-          <span>
-            {resume
-              ? 'Suspended — resume to answer'
-              : targetRow.attention === 'working'
-                ? '● working'
-                : 'Idle'}
-          </span>
-        </div>
-      ) : (
-        <p className="text-[13px] font-medium text-fg">Question waiting</p>
-      )}
-      <div className={standalone ? 'mt-3 min-w-0' : 'mt-2 min-w-0'}>{body}</div>
-      {((standalone && showOpenButton) || (!standalone && !canAnswer && resume && targetSessionId !== row.id)) && (
-        <div className="mt-3 flex gap-2">
-          <button type="button" className={button} onClick={open}>
-            {resume ? 'Resume' : 'Open Session ↗'}
-          </button>
-        </div>
-      )}
+      <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+        <span className="rounded-full border border-accent/50 px-2 py-1 font-semibold text-accent">
+          {t('Elicitation')}
+        </span>
+        {workspaceName && <span>{workspaceName}</span>}
+        <span>{row.title || row.id}</span>
+        {now !== undefined && <span>{relativeTime(elicitationTimestamp(row), now)}</span>}
+        <span>
+          {resume
+            ? t('Suspended — resume to answer')
+            : targetRow.attention === 'working'
+              ? t('● working')
+              : t('Idle')}
+        </span>
+      </div>
+      <div className="mt-3 min-w-0">{body}</div>
+      <div className="mt-3 flex gap-2">
+        <button type="button" className={button} onClick={open}>
+          {resume ? t('Resume') : t('Open Session ↗')}
+        </button>
+      </div>
     </>
   );
 
-  if (standalone) {
-    return (
-      <article
-        tabIndex={0}
-        data-testid={`elicitation-card-${row.id}`}
-        className={`min-w-0 rounded-2xl border bg-surface p-4 ${active ? 'border-accent/60 ring-1 ring-accent/40' : 'border-line'}`}
-      >
-        {content}
-      </article>
-    );
-  }
   return (
-    <section
+    <article
+      tabIndex={0}
       data-testid={`elicitation-card-${row.id}`}
-      className="min-w-0 rounded-lg border border-line bg-raised p-2.5"
+      className={`min-w-0 rounded-2xl border bg-surface p-4 ${active ? 'border-accent/60 ring-1 ring-accent/40' : 'border-line'}`}
     >
       {content}
-    </section>
+    </article>
   );
 }

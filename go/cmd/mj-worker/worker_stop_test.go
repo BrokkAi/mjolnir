@@ -138,6 +138,26 @@ while True:
 	return command
 }
 
+// cooperativeLockHolder models a worker that exits on TERM without descendants.
+func cooperativeLockHolder(t *testing.T, root string) *exec.Cmd {
+	t.Helper()
+	const script = `
+import fcntl, os, sys, time
+root = sys.argv[1]
+lock = open(os.path.join(root, "worker.lock"), "w")
+fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+open(os.path.join(root, "ready"), "w").write("1")
+while True:
+    time.sleep(1)
+`
+	command := exec.Command("python3", "-c", script, root)
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := core.SpawnChild(command); err != nil {
+		t.Fatalf("start lock holder: %v", err)
+	}
+	return command
+}
+
 func recordWorker(t *testing.T, root string, pid int, birth string) {
 	t.Helper()
 	data, err := json.Marshal(map[string]any{"pid": pid, "process_birth": birth})
@@ -467,8 +487,8 @@ func TestControlContractGolden(t *testing.T) {
 	}
 	// A worker holds the lock; the current build answers for it.
 	installHel(t, root, workerExecutable)
-	holder := lockHolderWithDetachedDescendant(t, root, false)
-	cleanup(t, []int{holder.Process.Pid}, []string{filepath.Join(root, "descendant")})
+	holder := cooperativeLockHolder(t, root)
+	cleanup(t, []int{holder.Process.Pid}, nil)
 	waitFor(t, filepath.Join(root, "ready"))
 	recordWorker(t, root, holder.Process.Pid, processBirth(t, holder.Process.Pid))
 	holderPid := strconv.Itoa(holder.Process.Pid)
@@ -496,8 +516,8 @@ func TestACurrentRootStopsThroughItsOwnHelAndStagesNothing(t *testing.T) {
 	scratch := t.TempDir()
 	root := filepath.Join(scratch, "worker")
 	installHel(t, root, workerExecutable)
-	holder := lockHolderWithDetachedDescendant(t, root, false)
-	cleanup(t, []int{holder.Process.Pid}, []string{filepath.Join(root, "descendant")})
+	holder := cooperativeLockHolder(t, root)
+	cleanup(t, []int{holder.Process.Pid}, nil)
 	waitFor(t, filepath.Join(root, "ready"))
 	recordWorker(t, root, holder.Process.Pid, processBirth(t, holder.Process.Pid))
 	names := func() []string {

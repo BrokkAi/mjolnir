@@ -1,0 +1,565 @@
+---
+title: Interface do terminal
+description: Navegar pelo dashboard do Mjolnir, redimensionar painéis, escrever prompts, executar comandos e usar a paleta de comandos.
+sourceHash: "286d9b745e16"
+---
+
+import { Image } from 'astro:assets';
+import shotDashboard from '../../../assets/screenshots/dashboard.svg';
+import shotCommandPalette from '../../../assets/screenshots/command-palette.svg';
+import shotSetup from '../../../assets/screenshots/setup.svg';
+
+A TUI do Mjolnir é uma interface de controle única para as conversas e a infraestrutura por trás delas. Ela continua respondendo enquanto as sessões iniciam, são retomadas, são suspensas ou executam trabalho em segundo plano.
+
+<figure class="shot">
+  <a class="shot__zoom" href={shotDashboard.src} aria-label="Abrir a captura de tela em tamanho real: dashboard do Mjolnir no terminal">
+    <Image src={shotDashboard} alt="Dashboard do Mjolnir no terminal com uma barra lateral Sessões de altura total ao lado de Conversa, Prompt, Destinos e Cota" />
+  </a>
+  <figcaption>O seletor de espaço de trabalho fica acima de Sessões, ao lado da conversa, do prompt, dos destinos e da cota. Configurações permite colocar a barra lateral em qualquer um dos lados.</figcaption>
+</figure>
+
+Na inicialização, o Mjolnir abre a sessão ativa com atividade mais recente no
+espaço de trabalho selecionado, quando houver uma. O Mjolnir nunca cria uma sessão
+na inicialização: um espaço de trabalho sem sessões ativas continua vazio até que
+você escolha **Criar**. Trocar de aba de espaço de trabalho apenas filtra a lista de
+sessões ativas e nunca cria uma sessão; cada espaço de trabalho continua em execução
+de forma independente.
+O histórico suspenso está disponível em **Abrir**, incluindo sessões que foram
+arquivadas anteriormente por um provedor. Os metadados de arquivamento do provedor
+são somente leitura.
+
+O painel Espaços de trabalho tem uma linha de abas delimitada por duas bordas acima
+de Sessões. Clique em uma aba para trocar imediatamente, ou coloque o foco em
+Espaços de trabalho e use as teclas de seta para selecionar um espaço de trabalho
+sem abrir um gerenciador. O botão fixo `≡` à direita da linha de abas abre o
+gerenciamento de espaços de trabalho para criar, renomear, recuperar ou excluir
+espaços de trabalho. O comando Espaços de trabalho continua disponível na paleta de
+comandos. O espaço de trabalho selecionado também determina onde **Criar** vincula a
+nova sessão.
+
+**Criar** abre o assistente completo de criação de sessão, e **Abrir** abre a caixa
+de diálogo de sessões, que começa nas sessões em execução e mantém o histórico
+suspenso nas outras abas. A paleta de comandos abre com `prefix+:` ou
+pela dica clicável `: palette` no rodapé; ela continua disponível enquanto você digita e enquanto um aviso
+substitui o rodapé. Cada linha de sessão tem um botão **⋯** para as ações dela.
+As dicas de atalho exibidas no dashboard são clicáveis, incluindo os atalhos globais
+no rodapé da caixa de mensagem. A ajuda aceita rolagem com a roda do mouse e tem um
+botão **Fechar**.
+
+Abra Configurações (`prefix+s`) para escolher Auto, Midnight (o padrão), Light,
+Darcula, High Contrast, High Contrast Light, Colorblind Dark, Colorblind Light,
+Catppuccin Mocha, Catppuccin Latte, Campbell, One Half Dark, One Half Light,
+Solarized Dark, Solarized Light, Terminal Dark, Terminal Light ou Monochrome.
+Salvar aplica a paleta ao dashboard, à conversa e às caixas de diálogo e a preserva
+para as próximas execuções. Auto pergunta ao terminal a cor de fundo dele quando o mj
+inicia e desenha Midnight em um fundo escuro e Light em um fundo claro;
+Configurações informa a paleta escolhida e a cor que o terminal informou. Um
+terminal que não responde, e o Windows fora do WSL, recebem Midnight, e Auto não
+acompanha um terminal que muda de esquema enquanto o mj está em execução. Colorblind
+Dark e Colorblind Light mostram sucesso em azul, avisos e atividade em amarelo e
+falhas em laranja ou carmesim escuro, para que as falhas continuem distinguíveis com
+daltonismo vermelho-verde ou azul-amarelo. High Contrast Light é preto sobre branco.
+Catppuccin Mocha e Latte pintam a cor base do próprio sabor. Campbell, One Half e
+Solarized correspondem aos esquemas do Windows Terminal com o mesmo nome, incluindo o
+fundo, para que o dashboard se integre à janela no WSL. Terminal Dark e Terminal
+Light não pintam fundos e usam as 16 cores do próprio terminal, com um cinza neutro
+para o texto secundário, de modo que acompanham qualquer esquema que o terminal use;
+escolha o que corresponde a um esquema escuro ou claro. Assim como Monochrome, eles
+indicam a seleção com vídeo inverso. Monochrome não pinta nenhuma cor e indica o foco
+e a seleção com negrito e vídeo inverso; definir a variável de ambiente `NO_COLOR` o
+seleciona, seja qual for a configuração.
+**Configurações → Avançado → Símbolos** troca todas as marcas de status, bordas,
+barras de gráfico e separadores do rodapé por ASCII simples para um terminal que não
+consegue mostrar Unicode; sem definição, o dashboard faz isso sozinho no console do
+Linux ou sem uma localidade UTF-8. Configurações agrupa a tecla de prefixo, o tema, o
+indicador de atividade e a posição da barra lateral Sessões em **Interface**. Ela
+também edita as opções de exibição avançadas e as configurações de revisão
+integradas; consulte [Configuração](/pt-br/configuration/).
+
+## Foco e rolagem
+
+`Tab` move o foco por **Espaços de trabalho → Sessões → Conversa → Prompt → Destinos → Perfis**.
+`Shift+Tab` faz o caminho inverso. A transcrição da conversa vem depois da lista
+Sessões, portanto `Tab` a partir de uma linha selecionada vai para a saída dela; ela
+pode ser lida e rolada sem o ponteiro, e a caixa de mensagem mantém o rascunho
+enquanto a transcrição está com o foco. Quando Espaços de trabalho está com o foco,
+`↑` e `↓` selecionam imediatamente a aba de espaço de trabalho anterior ou seguinte;
+`Enter` abre as ações do gerenciador dele.
+
+Com o foco na transcrição, `↑` / `↓` ou `j` / `k` rolam uma linha,
+`Page Up` / `Page Down` rolam uma página, `Ctrl+U` / `Ctrl+D` rolam meia
+página, `Home` / `End` ou `g` / `G` saltam para a saída mais antiga ou mais recente,
+e `Alt+Page Up` / `Alt+Page Down` saltam entre as suas mensagens. `Page Up` e
+`Page Down` também rolam a transcrição enquanto a caixa de mensagem está com o foco.
+A roda do mouse rola a área sob o ponteiro. Clicar em uma linha a seleciona, e clicar
+duas vezes em uma sessão a abre. Arrastar sobre o texto da transcrição ou de um
+painel copia a seleção dessa área para a área de transferência do sistema ou do
+terminal disponível.
+
+Via SSH, a cópia da seleção usa apenas a área de transferência do terminal que se conecta, por meio de OSC 52. O seu terminal precisa aceitar e permitir gravações na área de transferência por OSC 52; qualquer multiplexador de terminal também precisa deixá-las passar.
+
+Cada lista aceita as mesmas teclas de navegação:
+
+| Teclas | Ação |
+| --- | --- |
+| `↑` / `↓` ou `j` / `k` | Selecionar a linha anterior ou a seguinte |
+| `Ctrl+P` / `Ctrl+N` | Selecionar a linha anterior ou a seguinte |
+| `Ctrl+D` / `Ctrl+U` | Descer ou subir oito linhas |
+| `Home` / `End` ou `G` | Selecionar a primeira ou a última linha |
+
+Essas teclas funcionam nos painéis auxiliares, nas caixas de diálogo e nos
+assistentes. Um campo de texto com o foco as trata como texto, portanto digitar `j`
+ou `Ctrl+U` em um campo de pesquisa ou de nome edita o campo em vez de mover a
+seleção.
+
+O painel Sessões mantém **Criar** e **Abrir** acima da lista de sessões. Eles
+continuam disponíveis quando a lista está vazia ou filtrada. Os dois atalhos de
+Criar abrem o assistente de criação completo; Abrir abre a caixa de diálogo de
+sessões descrita abaixo.
+
+`prefix+g`, o botão **Abrir** e o comando **Sessões** abrem a mesma caixa de
+diálogo sobre o dashboard. Ela abre em **Ativas**: todas as sessões em execução, de
+todos os espaços de trabalho, em uma única lista, com a atividade mais recente
+primeiro, e cada linha nomeia o espaço de trabalho ao qual pertence, onde as outras
+abas nomeiam um perfil e um destino. `Enter` em uma linha vai para essa sessão,
+trocando primeiro de aba de espaço de trabalho quando ela pertence a outro espaço de
+trabalho. `←` e `→` chegam às três listas de histórico à direita, **Mjolnir**,
+**Importação** e **Arquivadas**, que listam as sessões que você poderia ter, e não
+as que você já tem.
+
+A caixa de diálogo abre com o foco na lista, portanto `j`, `k` e `Enter` funcionam
+imediatamente, assim como as letras abaixo; pressione `/` para ir para a caixa de
+pesquisa. A caixa de pesquisa funciona em Ativas sem esperar o índice de pesquisa,
+porque compara o nome da sessão, o ID dela e o nome do espaço de trabalho dela com o
+que o dashboard já sabe. As letras `a`, `b`, `w`, `i` e `d` restringem a lista
+Ativas por estado exatamente como restringem o painel Sessões, e o título da lista
+diz qual estado está valendo. Elas não fazem nada nas outras abas, cujas sessões não
+têm estado atual. O painel de pré-visualização abaixo da lista é alimentado pelo
+índice de pesquisa, portanto só mostra a conversa de uma sessão em execução quando
+uma pesquisa no índice encontrou essa sessão.
+
+Pressione `/` em Sessões para pesquisar a lista de sessões ativas. Digitar a
+restringe às sessões cujo nome, projeto, perfil ou destino contém o texto, e o
+título do painel mostra a consulta. `Enter` mantém o filtro e devolve as letras ao
+painel; `Esc` limpa o texto, e um segundo `Esc` limpa o filtro inteiro. As letras
+`b`, `w`, `i` e `d` mantêm apenas as sessões bloqueadas (aguardando ou com falha),
+trabalhando, ociosas ou concluídas (não lidas), `a` mostra todas novamente, e um
+filtro de estado se combina com o texto da pesquisa. O rodapé mostra essas letras ao
+lado da tecla `/`, e o título do painel informa quantas sessões o filtro está
+ocultando quando há espaço para a contagem. Enquanto um filtro está ativo, o título
+termina com `×` (`x` com símbolos ASCII), e clicar nele limpa o filtro inteiro, o
+texto da pesquisa e o estado juntos. Trocar de espaço de trabalho limpa o filtro,
+assim como saltar com `prefix+o` para uma sessão que o filtro ocultaria.
+
+As linhas de sessão normais usam quatro linhas: o nome da sessão, uma linha de
+metadados e duas linhas de saída com quebra. Os metadados reúnem o perfil, o destino
+e os detalhes úteis de status; a saída mostra a última resposta, a atividade de
+ferramentas ou o prompt. Um painel Sessões minimizado usa duas linhas por item,
+mantendo o status e a contagem da fila na forma compacta.
+
+A linha de metadados também mostra a branch da cópia de trabalho depois que ela é
+lida, como `⎇ feature/x ↑1 ↓2 ±4`: a branch, os commits à frente e atrás do upstream
+dela e o número de arquivos alterados. O Mjolnir lê a cópia de trabalho de uma sessão
+ativa visível no destino dela cerca de uma vez por minuto, portanto a branch está
+correta mesmo depois que o agente troca de branch. `prefix+d` abre a lista completa
+da sessão selecionada: cada arquivo com o tipo dele e as linhas adicionadas e
+removidas, `r` ou **Atualizar** para ler novamente e `Esc` para fechar.
+
+As barras de rolagem do terminal são finas de propósito. A transcrição, os painéis de
+lista e as caixas de diálogo mantêm os trilhos de rolagem para rolar com o mouse e o
+teclado sem deixar que o trilho tire espaço do conteúdo.
+
+As ações específicas de cada painel são deliberadamente poucas:
+
+| Foco | Tecla | Ação |
+| --- | --- | --- |
+| Sessões | `Enter` | Abrir a sessão selecionada |
+| Espaços de trabalho | `↑` / `↓` | Selecionar imediatamente a aba de espaço de trabalho anterior ou seguinte |
+| Sessões | `n` / `N` | Abrir o assistente completo de criação de sessão |
+| Sessões | `Space` | Recolher ou expandir o projeto selecionado |
+| Sessões | `1`–`9` | Recolher ou expandir o projeto numerado |
+| Sessões | `/` | Pesquisar sessões por nome, projeto, perfil ou destino |
+| Sessões | `b` / `w` / `i` / `d` / `a` | Mostrar apenas as sessões bloqueadas, trabalhando, ociosas ou concluídas, ou todas |
+| Sessões | `Esc` | Limpar o texto da pesquisa e depois o filtro inteiro |
+| Destinos | `Enter` ou `e` | Abrir as ações do destino, incluindo testar e renomear |
+| Destinos | `.` | Abrir o menu sob o título Destinos |
+| Perfis | `Enter` ou `e` | Editar o ID de configuração do perfil selecionado |
+| Perfis | `.` | Abrir o menu sob o título Perfis |
+
+Os títulos Destinos e Perfis também são menus, marcados com `▾`. Clique em um
+título, ou pressione `.` enquanto o painel dele está com o foco, para abrir o menu
+sob ele. **Atualizar** pergunta novamente a cada destino a capacidade e a
+disponibilidade dele e a cada perfil a cota dele, o mesmo que `prefix+shift+r`. No
+menu Destinos, **Adicionar máquina…** pede o endereço SSH de outro computador para
+executar sessões, **Ambientes de execução…** abre Configurações na página Ambientes
+de execução e **Máquinas…** a abre na página Máquinas. O painel Destinos também tem
+**Adicionar máquina** à direita da linha de cabeçalho. Consulte
+[Executar em outra máquina](/pt-br/targets/#executar-em-outra-máquina).
+No menu Perfis, **Configurações…** abre Configurações na página Perfis de agente.
+As teclas numéricas escolhem uma entrada diretamente: `1` é Atualizar, e assim por
+diante, descendo pelo menu. `Esc` fecha o menu sem fazer nada.
+
+## Tamanhos dos painéis
+
+A barra lateral com bordas de Espaços de trabalho e Sessões tem 20 colunas de largura
+quando minimizada. No tamanho padrão, ela usa um terço da largura do terminal,
+limitada a 40–80 colunas; maximizada, usa metade, limitada a 40–100 colunas. Os dois
+ficam dentro da metade do terminal em telas estreitas. O painel Espaços de trabalho
+mantém uma linha de abas com bordas acima da lista Sessões em todos os tamanhos da
+barra lateral. Sessões, Destinos e Perfis têm, cada um, controles na barra de título
+para minimizado (`▁`), padrão (`▄`) e maximizado (`□`).
+Clique em um controle, ou coloque o foco em um painel auxiliar e pressione `prefix+shift+z` para alternar entre
+os tamanhos dele. Maximizado fica oculto quando não acrescenta espaço em relação a
+Padrão. A barra lateral precisa de pelo menos 80 colunas, portanto padrão e
+maximizado têm ambos 40 colunas nessa largura.
+
+- Um painel Destinos ou Perfis minimizado vira um resumo de uma linha.
+- Uma barra lateral minimizada estreita as abas de espaço de trabalho e mostra duas linhas por sessão.
+- Apenas um painel auxiliar pode ser maximizado por vez.
+- Sessões maximizado alarga a barra lateral. Destinos ou Perfis maximizado recebe o espaço vertical disponível abaixo de Prompt.
+
+Destinos e Perfis ficam juntos. Quando as duas tabelas completas cabem ao lado de uma barra lateral maximizada, elas aparecem abaixo da conversa. Caso contrário, passam para baixo de Sessões e da conversa e ocupam toda a largura do terminal. Perfis mantém as porcentagens exatas de cota e os horários de redefinição.
+
+Entre 60 e 79 colunas, como em um celular via SSH, não há espaço para uma barra lateral: as abas de espaço de trabalho e uma lista Sessões compacta se empilham acima da conversa, Destinos e Perfis viram uma linha de resumo cada abaixo dela, e todas as teclas e cliques funcionam como antes. Abaixo de 60 colunas, o dashboard mostra o tamanho de que precisa.
+
+`prefix+b` alterna uma predefinição do dashboard. Quando todos os painéis estão no tamanho padrão, ele minimiza Sessões, Destinos e Perfis. Quando os tamanhos foram personalizados, ele restaura os três para o padrão. `Tab` só muda o foco e nunca muda o tamanho de um painel.
+
+## Prioridade e a área de visualização da sessão
+
+A **Prioridade** fica fixada na linha 0 de Sessões em todos os espaços de trabalho, com uma contagem ao vivo dos itens em espera. A aba **Atividade**, de altura total, é um fluxo cronológico e rolável de notificações, perguntas, falhas e cartões de decisão totalmente expandidos. **Decisões** é um fluxo rolável de cartões de decisão totalmente expandidos, agrupados sob os cabeçalhos das sessões deles. As duas mostram as opções e a Resposta rápida em linha. Use `Alt+a` para trocar de aba e `Alt+[` / `Alt+]` (Anterior / Próxima, `‹` / `›`) para passar de uma decisão a outra. Use `Alt+1`–`Alt+9` para destacar uma opção e `Alt+q` seguido de `1`–`9` para expandir ou recolher as perguntas e respostas de contexto. Envie uma Resposta rápida ou escolha **Ir para a sessão**, **Dispensar** ou **Pular**, quando disponíveis.
+
+Selecione uma sessão para ver a conversa dela na mesma área de visualização principal. A borda dela tem um indicador clicável **N em espera**; `prefix+shift+p` também volta diretamente para a Prioridade, preservando a seleção, a rolagem, o filtro e os rascunhos não enviados. As sessões continuam trabalhando enquanto você decide. Consulte [Prioridade e cartões de decisão](/pt-br/notifications/).
+
+## Tecla de prefixo
+
+O Mjolnir usa uma tecla de prefixo no estilo do tmux em vez de um atalho direto por comando: pressione o prefixo, solte-o e depois pressione uma segunda tecla. O rodapé mostra um banner `PREFIX` enquanto o prefixo pressionado está pendente. O prefixo padrão é `ctrl+b`, o mesmo do tmux e do [herdr](https://github.com/herdrdev/herdr), portanto a mesma memória muscular continua valendo. `Esc` cancela um prefixo pendente sem enviar nada; uma tecla sem atribuição depois do prefixo mostra um aviso no rodapé em vez de não fazer nada em silêncio.
+
+Os comandos abaixo funcionam em qualquer painel do dashboard e na caixa de mensagem, depois que o prefixo é pressionado. Eles aparecem aqui como `prefix+<key>` porque todos eles, incluindo o próprio prefixo, podem ser reatribuídos. A tabela lista todos os comandos que têm uma tecla padrão; a [referência de `[keys]`](/pt-br/configuration/#teclas-keys) também lista os que não têm:
+
+| Tecla | Ação |
+| --- | --- |
+| `prefix+?` | Abrir a ajuda; `?` também a abre quando um painel que não seja Prompt está com o foco |
+| `prefix+:` | Abrir a paleta de comandos |
+| `prefix+s` | Abrir Configurações |
+| `prefix+c` | Abrir o assistente completo de criação de sessão |
+| `prefix+g` | Abrir a caixa de diálogo de sessões: todas as sessões em execução, de todos os espaços de trabalho, com as listas de retomada, importação e arquivamento nas abas à direita |
+| `prefix+shift+n` | Abrir o gerenciamento de espaços de trabalho |
+| `prefix+w` | Colocar o foco na linha de abas de espaço de trabalho |
+| `prefix+n` / `prefix+p` | Selecionar o espaço de trabalho seguinte ou o anterior |
+| `prefix+1`–`prefix+9` | Selecionar um espaço de trabalho pelo número |
+| `prefix+tab` | Colocar o foco no próximo painel |
+| `prefix+shift+tab` | Colocar o foco no painel anterior |
+| `prefix+shift+z` | Alternar o tamanho do painel auxiliar com o foco |
+| `prefix+b` | Alternar a predefinição de painéis do dashboard |
+| `prefix+shift+r` | Atualizar todos os dados de capacidade dos destinos e de cota dos perfis |
+| `prefix+shift+c` | Cancelar a operação de inicialização, retomada ou suspensão em andamento da sessão selecionada |
+| `prefix+a` | Marcar como lida a atividade não lida das sessões |
+| `prefix+o` / `prefix+shift+o` | Abrir a sessão seguinte ou a anterior que precisa de você, em qualquer espaço de trabalho |
+| `prefix+u` | Mostrar o endereço e o código de acesso da interface web |
+| `prefix+shift+t` | Renomear a sessão selecionada |
+| `prefix+t` | Alternar a transcrição entre texto renderizado e bruto |
+| `prefix+d` | Listar os arquivos alterados, a branch e a distância do upstream da sessão selecionada |
+| `prefix+m` | Iniciar ou parar o ditado quando a entrada de voz está disponível |
+| `prefix+shift+x` | Confirmar a suspensão da sessão selecionada |
+| `prefix+.` | Abrir o menu de ações da sessão selecionada (**Ações da sessão…**); `.` faz o mesmo no painel Sessões |
+| `prefix+shift+a` | Mostrar os subagentes da sessão selecionada |
+| `prefix+i` | Interromper o turno em execução da sessão selecionada; `Esc` na caixa de mensagem faz o mesmo |
+| `prefix+shift+w` | Renomear o espaço de trabalho atual |
+| `prefix+shift+d` | Fechar o espaço de trabalho atual |
+| `prefix+q` | Desconectar este terminal enquanto o daemon e as sessões continuam |
+
+Uma sessão parada cuja falha precisa de você continua em Sessões até que você a retome, dispense a notificação ou a destrua. `prefix+o` seleciona a linha dela. Enter a retoma, e `.` abre as ações dela, que incluem **Dispensar a notificação** e **Destruir a sessão**.
+
+`Esc` não é uma tecla para desconectar. Ela fecha uma caixa de diálogo ou, a partir da conversa, cancela o turno ativo do agente ou o comando de shell. `prefix+shift+c` é diferente: ele cancela uma operação de ciclo de vida, como a inicialização ou a retomada. Use `prefix+shift+x` ou **Suspender a sessão** na paleta de comandos para salvar uma cópia de recuperação e liberar o ambiente. A suspensão pede confirmação quando um turno está em execução ou um subagente ainda está trabalhando, porque suspender para os subagentes da sessão. Reiniciar, Mover, Destruir a sessão, as configurações do contêiner e o gerenciamento de perfis ou destinos não têm tecla padrão.
+
+Pressionar o prefixo duas vezes envia a tecla literal para o que estiver com o foco em vez de executar um comando. Na caixa de mensagem, é assim que você ainda chega a `Ctrl-B`, que volta um caractere: pressione `ctrl+b ctrl+b`.
+
+Todas as atribuições acima, incluindo o próprio prefixo, podem ser editadas em `config.toml`, na seção `[keys]`; consulte [Configuração](/pt-br/configuration/#teclas-keys).
+
+## Sessões que precisam de você
+
+Cada sessão tem um nível de atenção: com falha, inacessível, aguardando a sua
+entrada, não lida, trabalhando ou ociosa. `prefix+o` abre a sessão que mais precisa
+de uma pessoa, e `prefix+shift+o` percorre a mesma lista de trás para a frente. As
+falhas vêm primeiro, depois as sessões cujo worker não pode ser alcançado, depois as
+perguntas e, por fim, as respostas concluídas que você não leu; dentro de um nível, a
+atividade mais recente vem na frente. O percurso continua a partir da sessão
+selecionada quando ela está na lista, dá a volta nas duas pontas e atravessa as abas
+de espaço de trabalho, expandindo pelo caminho um projeto recolhido. Quando nada está
+esperando, o rodapé informa isso. Enquanto algo estiver, o rodapé mostra a tecla com
+o mesmo selo das abas, por exemplo
+`o next (!2)`.
+
+Um selo é o símbolo do nível mais urgente seguido do número de sessões nesse nível:
+`×1` para uma falha não vista, `!2` para duas perguntas, `✓3` para três respostas não
+lidas. Ver a explicação de uma sessão com falha limpa o aviso de falha dela no
+terminal atual; a linha da sessão continua mostrando que ela falhou. Um erro que
+mudou ou outra falha após a recuperação é sinalizado novamente.
+Vermelho significa que algo quebrou; a cor de atenção significa que algo está apenas
+esperando por você. Cada aba de espaço de trabalho traz o selo das próprias sessões,
+o cabeçalho de um projeto recolhido traz um para as linhas ocultas dele, e um painel
+Sessões minimizado traz um no título.
+
+Quando uma sessão que você não está vendo passa a precisar de você, o Mjolnir toca o
+sinal sonoro do terminal após um curto atraso e mantém o título da janela do terminal
+como `mj · 2 waiting · 1 unread`, para que uma aba em segundo plano ou uma janela do
+tmux mostre a contagem sem que você precise ir até ela. As sessões com falha e
+inacessíveis são contadas com as próprias palavras, por exemplo `mj · 1 unreachable · 2 waiting`. **Configurações → Notificações** desativa o sinal sonoro,
+adiciona uma notificação na área de trabalho ou altera o atraso; consulte
+[Configuração](/pt-br/configuration/#notificações-notify).
+
+**Configurações → Avançado → Ordem das sessões** muda a forma como o painel Sessões
+ordena. `project` (o padrão) agrupa as sessões sob um cabeçalho por projeto, na ordem
+de criação. `priority` remove os cabeçalhos e lista as sessões por nível de atenção,
+de modo que uma pergunta fica sempre no topo; as teclas numéricas de recolher não
+fazem nada nessa ordem.
+
+## Ficar ausente
+
+Quando você se afastar, escolha **Ficar ausente** na paleta de comandos (`prefix+:`).
+Enquanto você está ausente, um agente que faz uma pergunta ou precisa de permissão é
+avisado de que você está ausente e instruído a fazer primeiro outro trabalho útil. Se
+ele perguntar a mesma coisa novamente, a solicitação aguarda por você, e a tela de
+ausência lista as sessões que estão esperando. Use a ação de retorno da tela de
+ausência para voltar. A presença ausente é armazenada no banco de dados do daemon,
+portanto desconectar ou fechar a janela do terminal deixa o modo ausente ativo até
+que você volte pela tela de ausência, o desative na Prioridade da web ou execute
+`mj daemon afk off`.
+
+Para ficar ausente automaticamente, defina **Configurações → Avançado → Ausente
+automaticamente após (minutos)**: o Mjolnir entra no modo ausente após essa quantidade de
+minutos sem entrada informada do operador (pelo dashboard do terminal, ou pela
+interface web enquanto a **Prioridade** está aberta), e `0` (o padrão) desativa isso.
+A configuração equivalente é `[advanced] auto_afk_minutes`. Mesmo com o Jev
+desativado, o worker ainda responde à primeira pergunta ACP ou solicitação de
+permissão de cada tipo enquanto você está ausente; o Jev
+([Sessões](/pt-br/sessions/)) distingue as perguntas seguintes das já respondidas,
+para que as perguntas realmente novas também possam ser tratadas em vez de aguardar
+imediatamente. Consulte [Notificações](/pt-br/notifications/) para os controles de
+entrega.
+
+## Paleta de comandos
+
+Clique em **Comandos** ou pressione `prefix+:` para ver tanto as ações com atalho quanto as que existem apenas na paleta. Os comandos da sessão selecionada vêm primeiro, seguidos dos comandos do painel com o foco e, depois, dos comandos globais. Clique em um comando e em **Executar** para executá-lo, ou em **Fechar** para fechar a paleta. O botão **⋯** de uma linha de sessão abre uma paleta limitada às ações dessa sessão.
+
+<figure class="shot">
+  <a class="shot__zoom" href={shotCommandPalette.src} aria-label="Abrir a captura de tela em tamanho real: paleta de comandos do Mjolnir">
+    <Image src={shotCommandPalette} alt="Paleta de comandos do Mjolnir com as ações da sessão selecionada, do painel e globais agrupadas sobre o dashboard" />
+  </a>
+  <figcaption>Digite para filtrar os comandos. As ações indisponíveis continuam visíveis com o motivo pelo qual não podem ser executadas.</figcaption>
+</figure>
+
+A correspondência é aproximada: `cre` encontra **Criar sessão** e `mvs` encontra **Mover a sessão**; primeiro vem um comando cujo rótulo começa com a consulta, depois as correspondências em ordem no rótulo e, por fim, os comandos cuja descrição contém o texto. Com a consulta vazia, os cinco últimos comandos que você executou aparecem em **Recentes** antes dos grupos. Criar, Sessões e Espaços de trabalho são listados como qualquer outro comando, portanto uma pesquisa os encontra, embora eles também tenham botões.
+
+Use `↑` / `↓` ou `Ctrl+P` / `Ctrl+N` para selecionar um comando, `Enter` para executá-lo e `Esc` para fechar a paleta. As ações da sessão selecionada incluem Renomear a sessão, Configurações do contêiner para sessões em contêiner, Mover, Suspender a sessão, Reiniciar e Destruir a sessão. **Suspender a sessão** salva uma cópia de recuperação e libera o ambiente para uma retomada posterior; os clones gerenciados pedem confirmação quando a publicação não foi verificada, e um turno em execução ou um subagente ainda trabalhando também exige confirmação, já que suspender para os subagentes da sessão. O atalho é `prefix+shift+x`.
+
+**Mover** abre a preparação e a confirmação para um perfil ou destino compatível, mantendo a sessão lógica. Reiniciar é executado imediatamente quando a sessão está ociosa e pergunta antes no meio de um turno. **Destruir a sessão** remove permanentemente o registro da sessão, o ambiente e o arquivo de recuperação após a confirmação, mantendo a conversa indexada no índice de histórico. Restaurar essa conversa não recupera arquivos excluídos do espaço de trabalho. As sessões antigas com árvore de trabalho vinculada também oferecem a opção de excluir a branch gerenciada delas. Manter essa branch não salva o trabalho mantido apenas no ambiente. Após uma suspensão com falha, **Descartar as alterações desde o ponto de controle…** exige uma segunda confirmação que identifica a cópia de recuperação e avisa que o trabalho mais recente será perdido. Cada confirmação mostra uma letra para cada botão, por exemplo `c Cancel · d Destroy session`; `Esc` escolhe a resposta segura.
+
+## Nova sessão e Configurações
+
+Pressione **Criar**, `n`, `N` ou `prefix+c` para abrir o assistente completo de
+criação de sessão. Ele pede o perfil, depois o destino, depois o projeto e termina em
+uma etapa de revisão com opções de inicialização, incluindo subagentes, oracle,
+orquestradores, esforço e cópia de trabalho isolada, quando disponíveis. A etapa de destino é pulada
+quando há apenas um destino disponível e ele não tem tamanho a definir. Depois, o
+assistente provisiona a sessão no espaço de trabalho selecionado. A nova linha
+aparece imediatamente, com o progresso da inicialização em segundo plano. Criar deixa
+a conversa atual e o foco do teclado onde estavam; selecione a nova linha para abrir
+a conversa dela e colocar um primeiro prompt na fila enquanto ela inicia. Concluir
+Criar ou Mover também não altera a sua seleção nem o foco. Uma conversa movida que já
+está aberta em um painel se reconecta nesse painel. Não existe mais um caminho rápido
+separado nem uma caixa de diálogo de entrada de tarefas.
+
+Pressione `prefix+s` para editar toda a configuração em Configurações: contas, destinos e máquinas
+remotas, projetos, as configurações de Interface (tecla de prefixo, posição da barra
+lateral, animação de atividade e tema), as opções de exibição avançadas, revisão,
+acesso web, Subagentes, Histórico de sessões, Daemon e Jev. Enter abre uma seção ou
+edita um valor. As escolhas fixas abrem em um menu compacto sobre a página; os
+valores de texto livre abrem o editor completo.
+Os controles da página ficam empilhados em uma coluna na borda direita dela.
+**Adicionar** e **Remover** gerenciam as entradas, e, em Projetos, **Criar** cria um
+novo bundle de projeto.
+Em **Perfis de agente**, cada perfil salvo mostra o status de login dele (`signed in`,
+`signed out`, `credential expired` ou o caso de chave de API/sem login), e
+**Entrar** passa o terminal para o fluxo de login do perfil selecionado.
+**Detectar perfis** descobre os agentes instalados nesta máquina e os ambientes de
+execução locais utilizáveis. O dashboard executa a detecção de perfis em cada
+execução de `mj` sem argumentos (não em `mj go`, `mj workspaces` nem na reexecução
+após um upgrade), portanto um perfil removido de um agente instalado volta; em vez
+disso, desative o perfil para deixar de usá-lo. A detecção automática deixa de lado o
+diretório home convencional de um harness quando esse harness já tem um perfil,
+porque o harness ou a inicialização gerenciada dele pode criar esse diretório sem uma
+segunda instalação. Um diretório home indicado pela variável de ambiente do próprio
+harness, ou um **Detectar perfis** explícito, pode adicionar outra instalação. As
+configurações de revisão fazem parte do mesmo
+rascunho: a descoberta verifica os recursos de modelo e esforço do perfil de revisor
+selecionado e filtra os perfis incompatíveis. **Salvar e fechar** ou Ctrl+S
+valida e salva o rascunho completo. Os erros mantêm as suas edições no lugar. `Esc`
+cancela um menu de escolha aberto; caso contrário, `Esc`, o `×` da barra de título ou
+Cancelar fecham Configurações e descartam as edições de configuração e de revisão não salvas. As alterações no listener web
+entram em vigor na próxima inicialização dele.
+
+Os relógios de atividade detalhados vêm desativados por padrão. Ative-os em
+**Configurações → Avançado → Relógios de atividade detalhados** quando quiser que as
+linhas de sessão normais e o cabeçalho da conversa mostrem relógios separados de
+turno, de etapa e de segundo plano. O status comum **Em execução** cobre
+continuamente o turno de origem e o trabalho em segundo plano que vem depois dele,
+portanto não é zerado nem fica ocioso entre as fases.
+**Configurações → Avançado → Chamadas de ferramenta** define como a conversa mostra
+as chamadas de ferramenta. **Agrupadas**, o padrão, recolhe uma sequência de chamadas
+concluídas em uma linha de nomes curtos e mantém apenas o pensamento mais recente.
+**Com a saída** funciona como o Codex: cada chamada tem a própria linha com
+o comando completo, todos os pensamentos permanecem e, sob cada chamada, você vê as
+primeiras e as últimas linhas da saída dela, com a contagem das linhas
+intermediárias. Leituras e pesquisas não mostram saída, a menos que falhem.
+**Linhas de saída das ferramentas** define quantas linhas de saída cada chamada em
+linha mostra (5 por padrão; 0 oculta a saída). Clique em uma chamada concluída para
+ver toda a saída dela.
+A transcrição bruta (`prefix+t`) é a mesma nos dois modos.
+
+O indicador de atividade configurado aparece no canto superior direito da caixa de
+mensagem Prompt apenas enquanto a sessão selecionada está de fato ocupada; uma sessão
+ociosa ou suspensa não é animada.
+
+As sessões suspensas não aparecem no painel Sessões. Elas continuam disponíveis por
+meio de **Abrir**, que as lista para retomada.
+
+<figure class="shot">
+  <Image src={shotSetup} alt="Janela modal Configurações com todas as seções de configuração e um controle Salvar e fechar empilhado na borda direita" />
+  <figcaption>Configure o Mjolnir sem sair do terminal nem editar um arquivo.</figcaption>
+</figure>
+
+O [Dashboard de uso](/pt-br/usage-and-quota/) mostra o uso, o ritmo dos provedores e a cota.
+
+## Editor de prompt
+
+O painel Prompt é um editor de várias linhas com controles de preenchimento,
+histórico e transcrição. Um `>` marca a entrada editável. O botão de microfone, `mic`, ocupa o
+canto superior esquerdo da caixa de mensagem, seguido de **Modelo** e **Esforço**. O
+indicador de atividade da sessão selecionada aparece no canto superior direito
+enquanto há trabalho em andamento. Ele desaparece quando a sessão está ociosa, parada
+ou esperando sem trabalho ativo.
+
+A borda inferior contém **Ver tarefas (N)**. Com o cursor na última linha da entrada,
+pressione `↓` para colocar o foco nesse controle; pressione `Enter` para abrir a
+caixa de diálogo de tarefas e `Esc` para fechá-la. A caixa de diálogo lista as
+tarefas na fila e ativas da sessão sem alterar o rascunho do prompt.
+
+| Tecla | Ação |
+| --- | --- |
+| `Enter` | Enviar agora, ou colocar na fila enquanto o turno ativo está em execução |
+| `Shift+Enter` / `Alt+Enter` | Inserir uma nova linha |
+| `Tab` | Aceitar um preenchimento, ou ir para o próximo painel quando nenhum é oferecido |
+| `Esc` | Cancelar o turno ou o comando de shell em execução |
+| `Page Up` / `Page Down` | Rolar a transcrição |
+| `Ctrl+Page Up` | Percorrer as páginas anteriores da conversa; Enter carrega uma página anterior e Esc volta para a conversa ao vivo |
+| `↑` / `↓` | Mover-se na entrada de várias linhas ou percorrer os prompts anteriores desta sessão |
+| `Ctrl+R` | Pesquisar no histórico de prompts; `Alt+R` restringe a pesquisa de todos os projetos para este projeto e para esta sessão, e depois volta a todos os projetos |
+| `Ctrl+V` | Colar a área de transferência do sistema |
+| `Ctrl+A` / `Ctrl+E` | Ir para o início ou o fim da linha |
+| `Ctrl+B` / `Ctrl+F` | Voltar ou avançar um caractere |
+| `Alt+B` / `Alt+F` | Voltar ou avançar uma palavra |
+| `Ctrl+H` / `Ctrl+D` | Excluir antes ou depois do cursor |
+| `Ctrl+W` / `Alt+D` | Excluir a palavra antes ou depois do cursor |
+| `Ctrl+U` / `Ctrl+K` | Excluir até o início ou o fim da linha |
+| `Ctrl+Y` | Colar o texto recortado mais recentemente |
+| `Ctrl+C` | Salvar o rascunho atual no histórico e limpar o Prompt |
+| `Ctrl+P` / `Ctrl+N` | Ir para a linha anterior ou a seguinte e depois percorrer os prompts anteriores desta sessão |
+
+A pesquisa no histórico começa em todos os projetos e encontra o que você digita em qualquer parte de um prompt anterior, sem diferenciar maiúsculas de minúsculas, depois que você digita pelo menos 3 caracteres. As correspondências desta sessão vêm primeiro, depois o restante deste projeto e depois os outros projetos, e cada grupo começa pelas mais recentes. O histórico guarda os prompts que você envia às sessões de nível superior; as instruções dos subagentes e os prompts de sessões destruídas não são guardados. Dentro da pesquisa no histórico, `Ctrl+R` ou `↑` seleciona uma correspondência mais antiga, `Ctrl+S` ou `↓` seleciona uma mais recente, `Enter` a aceita, e `Esc` ou `Ctrl+C` cancela a pesquisa.
+
+Alternar a transcrição entre texto renderizado e bruto (`prefix+t`) e iniciar ou parar o ditado (`prefix+m`) são comandos de prefixo, não teclas exclusivas da caixa de mensagem; consulte [Tecla de prefixo](#tecla-de-prefixo). Eles agem sobre a conversa da sessão que estiver visível, inclusive a partir de um painel que não seja Prompt.
+
+## Ditado por voz
+
+Pressione `prefix+m` para começar a gravar e novamente para terminar; o botão de
+microfone também alterna a gravação. O ditado precisa do `mj-voice-worker` opcional
+ao lado do `mj`, ou de um caminho indicado em `MJ_VOICE_WORKER`, além de acesso ao
+microfone. O auxiliar captura o áudio no cliente; o daemon o transcreve, e o texto
+retornado entra no prompt. Consulte [Segurança](/pt-br/security/) para o fluxo de
+dados e [Solução de problemas](/pt-br/troubleshooting/) para problemas de configuração.
+
+### O que faz a transcrição
+
+O daemon transcreve para o terminal, para o [aplicativo para desktop](/pt-br/desktop/)
+e para a [interface web](/pt-br/web-viewer/) da mesma forma, com o primeiro destes que
+tiver:
+
+1. **Um perfil do Codex com login feito com uma conta do ChatGPT.** O perfil da
+   própria sessão é tentado primeiro, depois os outros.
+2. **Um perfil do Codex que se autentica com uma chave de API da OpenAI**: um com
+   login no Codex feito com uma chave, ou um cujo provedor é a própria API da OpenAI.
+   A OpenAI cobra a chave por cada transcrição.
+3. **Um mecanismo de fala na própria máquina do daemon.** Ele não precisa de conta, e
+   a gravação não sai dessa máquina. O primeiro ditado o baixa do GitHub: cerca de
+   250 MB, o mecanismo [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)
+   e um modelo Whisper multilíngue, cada um conferido com um digest fixado no Mjolnir
+   e guardado no diretório de cache do Mjolnir. Esse primeiro ditado espera o
+   download; os seguintes não. O mecanismo é mais lento e menos preciso que os outros
+   dois e descobre o idioma sozinho. Ele funciona no Linux e no macOS (x86-64 e ARM64)
+   e no Windows (x86-64).
+
+## Imagens da área de transferência
+
+`Ctrl+V` lê a área de transferência da máquina que executa o cliente de terminal.
+`Cmd+V` também funciona se o seu terminal repassar essa tecla ao Mjolnir. Quando o
+agente ativo anuncia suporte a imagens, o Mjolnir prefere uma imagem a um texto e
+insere um marcador editável `[image N]`. Exclua o marcador para remover o anexo. `/attach <path>` adiciona uma imagem do sistema de arquivos dessa máquina, sob a
+mesma regra de capacidade.
+
+Uma colagem composta apenas de caminhos absolutos para arquivos PNG, JPEG ou WebP
+anexa esses arquivos em vez de enviar os caminhos como texto, já que uma sessão em
+contêiner ou remota não consegue abrir um caminho na sua máquina. Isso abrange soltar
+arquivos no terminal, o “Copiar como caminho” do Explorador, caminhos entre aspas ou
+escapados com barra invertida, URLs `file://` e caminhos de unidade ou UNC do
+Windows, que o WSL converte com o `wslpath`. `/attach` aceita as mesmas formas.
+Copiar arquivos em um gerenciador de arquivos e pressionar `Ctrl+V` cola os caminhos
+deles, que são anexados da mesma forma. Se um arquivo não puder ser lido como imagem,
+o caminho dele volta ao rascunho como texto e um aviso diz por quê.
+
+Os agentes que não anunciaram suporte a imagens, os campos de resposta a perguntas e
+a pesquisa no histórico recebem apenas a representação em texto da área de
+transferência. Se nenhuma estiver disponível, o aviso inclui o erro da área de
+transferência. Outros textos colados pelo seu terminal continuam sendo texto. Se o
+suporte a imagens desaparecer, os rascunhos com imagens existentes são mantidos;
+remova os marcadores deles ou espere o suporte voltar antes de enviar. `prefix+m`
+continua sendo o atalho do ditado.
+
+O macOS e o Windows nativos usam as áreas de transferência do sistema. O Linux
+precisa de acesso a uma área de transferência X11 ou Wayland funcional; um shell sem
+interface gráfica, sozinho, não consegue ler a área de transferência da sua área de
+trabalho. O WSL usa o Windows PowerShell para ler a área de transferência do Windows.
+Via SSH, o Mjolnir é executado na máquina remota e não consegue ler a imagem da área
+de transferência do seu laptop por meio de uma colagem de texto comum. Execute o
+cliente de terminal localmente quando precisar colar uma imagem local em uma sessão
+remota. As atribuições de teclas do terminal e do tmux podem interceptar os atalhos
+da área de transferência; configure-as para repassar a tecla. O suporte a cópia por
+OSC 52 não permite ler imagens da área de transferência.
+
+## Comandos de shell
+
+Comece uma mensagem com `!` para executar o restante por meio de `bash -lc` dentro do destino e do espaço de trabalho da sessão selecionada:
+
+```text
+!git status --short
+```
+
+O comando é executado independentemente de um turno ativo do agente, portanto não bloqueia o harness. O Mjolnir transmite uma saída ao vivo de tamanho limitado para a transcrição e salva o resultado ali. Depois que o comando termina, o resultado dele é incluído uma única vez como contexto oculto no próximo prompt que você enviar, permitindo que o agente responda ao que o comando encontrou sem que você copie a saída para o Prompt.
+
+Um comando de shell termina quando o shell termina, e o código de saída e a duração dele são os do shell. Depois, o Mjolnir coleta a saída que ainda está chegando por até 2 segundos e para qualquer processo em segundo plano que o comando tenha deixado em execução, como `(sleep 300 &)`, para que um processo iniciado assim não sobreviva ao comando.
+
+Pressione `Esc` para cancelar um comando de shell em execução. A mesma sintaxe `!` funciona na [interface web](/pt-br/web-viewer/), onde um botão Cancelar substitui a tecla do terminal. Um comando de shell tem as permissões do destino selecionado, portanto revise os comandos destrutivos como faria em um shell conectado diretamente.
+
+## Ajuda, rodapé e configuração do terminal
+
+Pressione `prefix+?` para ver a ajuda contextual rolável e `Esc` para fechá-la. O rodapé é gerado a partir do mesmo registro de comandos: os comandos locais do painel aparecem primeiro e depois o grupo de atalhos de prefixo ativos, portanto o rodapé nunca mostra uma tecla que não esteja de fato atribuída.
+
+O filtro da ajuda recebe o foco assim que a ajuda abre. Digitar restringe as linhas àquelas cuja tecla, nome de comando ou descrição contém o que você digitou; `Ctrl+U` limpa o texto do filtro; `Esc` limpa o filtro, e um segundo `Esc` fecha a ajuda; `Enter` a fecha em qualquer um dos estados. As teclas de seta e de página continuam rolando enquanto o filtro está com o foco, e `Ctrl+P` e `Ctrl+N` sobem e descem uma linha, o mesmo par a que a paleta de comandos responde.
+
+Se você executar o Mjolnir dentro do tmux ou do GNU screen com o prefixo padrão `ctrl+b`, o multiplexador vê o `ctrl+b` primeiro e o prefixo do Mjolnir nunca é acionado. Pressione `ctrl+b` duas vezes para repassá-lo, como faria com o próprio prefixo do tmux, ou defina `prefix` como outra tecla em `[keys]`. O dashboard percebe isso na primeira execução dentro de um multiplexador e avisa uma vez no rodapé.
+
+Dentro da ajuda, `Esc` limpa o texto do filtro, se houver algum, e, caso contrário, fecha a ajuda. Em um painel, `Esc` limpa o aviso do rodapé.
+
+O rodapé mostra um aviso por vez. Quando uma segunda falha chega antes que a primeira tenha ficado legível por alguns segundos, a barra mostra `2 failures · latest: …`, para que nada se perca em silêncio, e **Mensagens recentes**, na paleta de comandos, lista os trinta últimos avisos, os mais recentes primeiro, com as falhas na cor de aviso.
+
+Para os estados das sessões e o comportamento de recuperação, continue em [sessões](/pt-br/sessions/). A [referência da CLI](/pt-br/cli-reference/) cobre os comandos não interativos, enquanto a [solução de problemas](/pt-br/troubleshooting/) cobre o tratamento de teclas, as falhas de destino e a conectividade do visualizador.

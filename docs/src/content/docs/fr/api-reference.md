@@ -1,7 +1,7 @@
 ---
 title: Référence de l'API HTTP
-description: Piloter des sessions Mjolnir depuis un autre programme avec les routes /api/v1 documentées, l'authentification par jeton bearer et les sous-commandes mj qui s'appuient sur elles.
-sourceHash: "a1c18876723d"
+description: Piloter des sessions Mjolnir depuis un autre programme avec les routes /api/v1 documentées, l'authentification par bearer token et les sous-commandes mj qui s'appuient sur elles.
+sourceHash: "df25fca49d10"
 ---
 
 Le démon de Mjolnir sert une API HTTP documentée à côté de la visionneuse web.
@@ -27,7 +27,7 @@ mj api-info
 ```
 
 Cette commande affiche l'URL de base et la version du contrat. `mj api-token`
-affiche explicitement le jeton bearer destiné aux clients externes :
+affiche explicitement le bearer token destiné aux clients externes :
 
 ```text
 base url   http://127.0.0.1:3765/api/v1
@@ -44,7 +44,7 @@ et `mj daemon status` indique l'état de la visionneuse.
 
 ## S'authentifier
 
-Envoyez le jeton comme jeton bearer :
+Envoyez le jeton comme bearer token :
 
 ```console
 curl -sS -H "Authorization: Bearer $(mj api-token)" \
@@ -91,8 +91,8 @@ tâche global qu'aucun profil activé ne propose.
 
 | Statut | Signification |
 | --- | --- |
-| `400` | La requête était mal formée : un prompt vide, un délai hors de l'intervalle 1–3600 secondes, un chemin de fichier absolu ou contenant `..`. |
-| `401` | Aucun jeton bearer et aucun cookie de visionneuse valide. |
+| `400` | La requête était mal formée : un prompt vide, un délai hors de l'intervalle 1–3 600 secondes, un chemin de fichier absolu ou contenant `..`. |
+| `401` | Aucun bearer token et aucun cookie de visionneuse valide. |
 | `404` | Aucune session de ce type, ou aucune transcription enregistrée pour elle. |
 | `409` | La session ne peut pas faire cela maintenant : pas de capacité de prompt, pas de cible active, un tour encore en cours, aucun commit à mettre dans un bundle, aucune base enregistrée pour un diff, aucun dépôt distant de push configuré. |
 | `500` | L'opération a été tentée et a échoué. Le message indique ce qui a échoué. |
@@ -102,7 +102,7 @@ Les messages sont écrits pour vous, le propriétaire du démon, et ils nomment 
 vrais profils, de vraies cibles et de vraies erreurs git. Traitez-les comme des
 diagnostics, pas comme des chaînes à comparer.
 
-Les routes des paramètres de l'interface web et les routes `/viewer` (détails de connexion du téléphone, dictée et terminal de l'application de bureau) nécessitent un cookie de session de visionneuse authentifié ; le jeton bearer des agents n'y donne pas accès. Les routes du terminal et du tableau de bord sont des interfaces clientes internes privées. Certaines routes de brouillon et d'accusé de réception du routeur bearer nécessitent en outre une authentification du terminal, comme indiqué ci-dessous.
+Les routes des paramètres de l'interface web et les routes `/viewer` (détails de connexion du téléphone, dictée et terminal de l'application de bureau) nécessitent un cookie de session de visionneuse authentifié ; le bearer token des agents n'y donne pas accès. Les routes du terminal et du tableau de bord sont des interfaces clientes internes privées. Certaines routes de brouillon et d'accusé de réception du routeur bearer nécessitent en outre une authentification du terminal, comme indiqué ci-dessous.
 
 ## Routes
 
@@ -212,12 +212,12 @@ défaut ; `mj sessions --all` inclut les sous-agents.
 `chat_phase` vaut `idle`, `running`, `closing` ou `closed`.
 
 Le détail d'une session et la session intégrée aux réponses d'attente incluent
-aussi un `background_work` facultatif, tiré de l'instantané actuel du worker
+aussi un `background_work` facultatif, tiré du snapshot actuel du worker
 connecté. Son champ `known` vaut `true` lorsque l'état en arrière-plan est
 synchronisé, `false` lorsqu'il ne l'est pas encore, et `null` lorsque le worker
 ne signale pas cette capacité. `tasks` contient les enregistrements des tâches
 connues (`id`, `started_at_ms`, `command`, `can_stop`). Le champ entier est
-omis lorsqu'aucun instantané connecté n'est disponible.
+omis lorsqu'aucun snapshot connecté n'est disponible.
 
 Toutes les réponses de session incluent aussi `background_tasks`, tiré de la
 projection actuelle du démon. Chaque enregistrement comporte `id`, `command`,
@@ -477,7 +477,7 @@ de postérieur, puis extrait `at`. L'espace de travail contient alors :
 - l'historique complet jusqu'à `at` et `base` : les deux commits et chaque
   commit, arbre et blob ancêtre, avec leurs véritables ID d'objet. Il n'est pas superficiel. `base` n'a pas besoin d'être un ancêtre de `at` ; il est conservé comme la référence
   `refs/mj/base`.
-- la `branch` que vous avez nommée, ou un HEAD détaché.
+- la `branch` que vous avez nommée, ou une HEAD détachée.
 - aucun dépôt distant `origin`, aucune branche de suivi distante, aucune
   étiquette ni aucune autre référence.
 
@@ -770,7 +770,7 @@ peut pas dépasser 3600. Les deux formes répondent à des questions différente
   sur ce prompt : l'attente se poursuit tant que le worker s'apprête à renvoyer
   la même requête (une nouvelle tentative par le serveur, qui répond pour le
   tour lorsqu'elle se termine), tant que Jev lit encore la réponse, et tant
-  qu'un sous-agent enfant doit encore rendre son rapport. Elle n'attend rien de
+  qu'un sous-agent enfant doit encore rendre son compte rendu. Elle n'attend rien de
   ce qui démarre un nouveau travail : un tour que l'agent démarre de lui-même,
   un travail en arrière-plan, une poursuite attendue, un prompt ultérieur ou un objectif. Pour savoir quand le tour de votre prompt s'est terminé, passez son
   `turn_id`, ou utilisez `mj prompt`.
@@ -950,7 +950,7 @@ POST /api/v1/sessions/{session_id}/destroy
 POST /api/v1/sessions/{session_id}/interrupt-turn
 ```
 
-Ces points de terminaison répondent `202` lorsque la demande est acceptée. La
+Ces endpoints répondent `202` lorsque la demande est acceptée. La
 destruction et l'interruption du tour répondent sans contenu ; la suspension
 répond avec le corps ci-dessous. L'acceptation ne signifie pas que l'opération
 est terminée : examinez le cycle de vie et l'erreur de la session, ou utilisez
@@ -962,7 +962,7 @@ l'environnement. Une fois cette copie vérifiée, elle arrête les sous-agents
 Mjolnir actifs de la session, sans copie de récupération qui leur soit propre,
 et suspend la session seule. Une suspension qui échoue avant ce stade laisse
 les sous-agents en cours d'exécution. Un sous-agent qui n'a pas rendu
-son rapport perd le travail qu'il n'a pas rapporté. La réponse indique combien
+son compte rendu perd le travail qu'il n'y a pas consigné. La réponse indique combien
 de sous-agents la suspension arrête et avertit au sujet de ceux-là :
 
 ```json
@@ -974,7 +974,7 @@ de sous-agents la suspension arrête et avertit au sujet de ceux-là :
 }
 ```
 
-`warning` est omis lorsque chaque sous-agent arrêté avait rendu son rapport.
+`warning` est omis lorsque chaque sous-agent arrêté avait rendu son compte rendu.
 Le champ `acknowledge_active_subagents` qu'envoient les clients plus anciens
 est accepté et ignoré. Pour un clone indépendant dont la publication n'est pas
 vérifiée, fournissez `{"acknowledge_unpublished_work": true}` après avoir
@@ -994,8 +994,8 @@ conversation, pas à partir de l'archive de récupération supprimée.
 L'interruption du tour conserve l'environnement et la session disponibles pour
 d'autres prompts. Pour une session encore en cours de démarrage, elle retire
 les prompts retenus pour celle-ci.
-Il n'existe ni point de terminaison `/close` ni paramètre `force`. La
-destruction n'est disponible que par son point de terminaison authentifié
+Il n'existe ni endpoint `/close` ni paramètre `force`. La
+destruction n'est disponible que par son endpoint authentifié
 dédié, pas par les actions génériques de la visionneuse.
 
 ### Relecture avant push
@@ -1034,8 +1034,8 @@ nomme le rôle, son libellé, son id de commande, l'id de la session enfant du
 relecteur, le profil, le modèle et l'effort du relecteur, le verdict du rôle,
 et le tour du relecteur avec son utilisation de jetons. `handback` transporte
 le texte à partir duquel le résultat du rôle a été établi : il n'est donc
-présent que lorsque ce relecteur a rendu son rapport et que la relecture a
-utilisé ce rapport ; un rôle en échec, en attente ou annulé n'en a pas. La
+présent que lorsque ce relecteur a rendu son compte rendu et que la relecture a
+utilisé ce compte rendu ; un rôle en échec, en attente ou annulé n'en a pas. La
 session enfant peut ne plus exister ; le tour est lu depuis la comptabilité
 conservée.
 
@@ -1344,13 +1344,14 @@ que le tableau de bord et la visionneuse ne listent pas. Le `mj new` de la CLI
 nomme toujours son espace de travail. `GET /api/v1/workspaces` et
 `POST /api/v1/workspaces` sont les routes permettant de choisir délibérément.
 
-`close` est accepté pendant le provisionnement ou pendant qu'une autre
-opération du cycle de vie est en cours. Il annule le travail annulable, empêche
-le prompt initial, attend que l'ancienne opération libère la propriété, puis
-effectue le nettoyage. Les fermetures répétées rejoignent la même opération.
+La suspension (`POST /api/v1/sessions/{session_id}/suspend`) est acceptée pendant
+le provisionnement ou pendant qu'une autre opération du cycle de vie est en
+cours. Elle annule le travail annulable, empêche le prompt initial, attend que
+l'ancienne opération libère la propriété, puis effectue le nettoyage. Les
+suspensions répétées rejoignent la même opération.
 Le `wait` d'une session en cours de suspension renvoie `stopped`, y compris
 lorsqu'une initialisation antérieure a échoué. Les erreurs de nettoyage restent
-visibles dans l'état de la session. Une fermeture dont le redémarrage du worker
+visibles dans l'état de la session. Une suspension dont le redémarrage du worker
 échoue laisse la session en `error`, avec l'échec enregistré dans son état.
 Réessayez la suspension après avoir résolu l'erreur. N'utilisez `mj destroy`
 que si vous avez l'intention d'abandonner l'environnement et la copie de
@@ -1379,7 +1380,7 @@ La portée de l'utilisation vaut `turn`, `last_request` ou `unspecified`.
 L'adaptateur Claude géré signale le tour entier. L'adaptateur Codex géré 1.11.2
 signale la consommation sur l'ensemble des requêtes au modèle d'un prompt, y
 compris en cas d'annulation. Les références inconnues après une reprise, les
-rapports manquants ou les remises à zéro de compteurs conservent une couverture
+rapports manquants ou les réinitialisations de compteurs conservent une couverture
 incomplète (`unspecified`). Les adaptateurs Codex plus anciens et les rapports
 historiques conservent la portée `last_request`. Les métadonnées natives du
 registre des prompts de Grok et les notifications de fin correspondantes
@@ -1567,7 +1568,7 @@ pas accéder à ce stockage mis à niveau.
 Les démarrages et les fins de prompts, ainsi que les transitions explicites de
 saisie, sont journalisés dans la transaction de projection du relais, y
 compris les transitions intermédiaires au sein d'un même lot de projection.
-L'activité est remise à partir de l'instantané actuel de l'interface après le
+L'activité est remise à partir du snapshot actuel de l'interface après le
 rattrapage durable, à chaque connexion et chaque fois qu'elle change. Une
 activité intermédiaire brève peut être fusionnée. Les trames d'activité n'ont
 pas d'`id` SSE ; leur `seq` JSON est la position durable atteinte par ce flux,
@@ -1604,13 +1605,13 @@ et il est supprimé lorsque sa session est oubliée. L'enregistrement commence
 avec cette version ; les anciennes transitions ne sont pas reconstituées. Les
 consommateurs doivent enregistrer le dernier ID traité et dédupliquer les ID
 rejoués après une reconnexion. L'activité, elle, se resynchronise à partir de
-l'instantané actuel lors de la reconnexion et ne promet pas le rejeu des états
+le snapshot actuel lors de la reconnexion et ne promet pas le rejeu des états
 intermédiaires. Les lecteurs lents sont mis en mémoire tampon dans des limites
 fixes et ne peuvent pas bloquer l'exécution des sessions. Les commentaires de
-maintien de connexion ne portent aucun événement applicatif. Un échec de
+keepalive ne portent aucun événement applicatif. Un échec de
 stockage peut envoyer une trame `stream_error` non numérotée et mettre fin au
 flux ; reconnectez-vous à partir du dernier ID traité. La visionneuse web
-s'abonne aux mises à jour d'instantané sur `/api/v1/viewer/events`.
+s'abonne aux mises à jour de snapshot sur `/api/v1/viewer/events`.
 
 ```sh
 mj events --session SESSION --after-seq 0
@@ -1671,9 +1672,9 @@ demande en attente avant de construire la réponse. Ces demandes explicites
 émettent `input_required`, et leur résolution émet `input_resolved` dans le
 flux d'événements. Une question de l'assistant écrite uniquement dans le texte
 de la discussion n'est pas une élicitation ACP. Lorsque Jev identifie avec
-assurance une telle question pendant un tour silencieux, un événement
+assurance une telle question pendant un tour au repos, un événement
 `input_required` sans `request` précède `turn_ended` ; répondez par un nouveau
-prompt plutôt que par le point de terminaison de réponse aux élicitations.
+prompt plutôt que par l'endpoint de réponse aux élicitations.
 
 La réponse est vérifiée par rapport à la demande réelle, y compris les champs
 obligatoires et les choix autorisés, avant d'être transmise. Une transmission
@@ -1746,11 +1747,11 @@ Tous les chemins ci-dessous sont relatifs à `/api/v1`. Ces routes acceptent l'a
 | `POST /workspaces/{id}/touch` | Marque l'espace de travail comme récemment utilisé ; renvoie 204. |
 | `POST /workspaces/{id}/close` | Suspend les sessions membres et ferme l'espace de travail, en renvoyant 204 une fois la fermeture terminée (ou une erreur si la suspension d'une session membre échoue). |
 | `DELETE /workspaces/{id}/close` | Annule une fermeture en cours ; renvoie 204. |
-| `GET /workspaces/drafts` | Authentification du terminal requise. Renvoie les groupes de brouillons des espaces de travail. |
-| `POST /workspaces/{id}/drafts/discard` | Authentification du terminal requise. Le JSON `{"draft_id":null}` abandonne tous les brouillons détachés de l'espace de travail ; fournissez un ID pour n'en abandonner qu'un. Renvoie `{"count":N}`. |
-| `GET /drafts/{id}` | Authentification du terminal requise. Renvoie `session_id`, `text` et une `revision` nullable. |
-| `PUT /sessions/{id}/terminal-draft` | Authentification du terminal requise. Champs JSON `client_id`, `owner_pid`, `revision` et `draft` ; renvoie 204. |
-| `POST /sessions/{id}/read-receipt` | Authentification du terminal requise. Champs JSON `client_id`, `workspace_id` et `through` ; renvoie `{"ordinal":N}`. Consultez [notifications](/fr/notifications/). |
+| `GET /workspaces/drafts` | Authentification du terminal obligatoire. Renvoie les groupes de brouillons des espaces de travail. |
+| `POST /workspaces/{id}/drafts/discard` | Authentification du terminal obligatoire. Le JSON `{"draft_id":null}` abandonne tous les brouillons détachés de l'espace de travail ; fournissez un ID pour n'en abandonner qu'un. Renvoie `{"count":N}`. |
+| `GET /drafts/{id}` | Authentification du terminal obligatoire. Renvoie `session_id`, `text` et une `revision` nullable. |
+| `PUT /sessions/{id}/terminal-draft` | Authentification du terminal obligatoire. Champs JSON `client_id`, `owner_pid`, `revision` et `draft` ; renvoie 204. |
+| `POST /sessions/{id}/read-receipt` | Authentification du terminal obligatoire. Champs JSON `client_id`, `workspace_id` et `through` ; renvoie `{"ordinal":N}`. Consultez [notifications](/fr/notifications/). |
 | `GET /profiles/login-errors` | Renvoie les erreurs de connexion des profils. |
 | `GET /profiles/{id}/subagent-options` | Requête `model` facultative ; renvoie les options de modèle et d'effort des sous-agents pour un profil. |
 | `GET /wiki/search` | `q` et `limit` facultatifs ; renvoie une page de recherche dans l'index de l'historique. |

@@ -150,6 +150,7 @@ type StandaloneSession struct {
 	LatestCredentialSyncSignal *core.CredentialSyncSignal
 	ProjectMemory              *sessiontypes.ProjectMemorySyncTarget
 	memorySyncTrigger          bool
+	memoryMetaCache            *core.CanonicalMemoryMetaCache
 	liveSyncTrigger            *string
 	SubagentRequests           core.SharedSnapshot[[]core.SubagentToolRequest]
 	SubagentCompletions        core.SharedSnapshot[[]core.SubagentCompletion]
@@ -1856,7 +1857,10 @@ func (s *StandaloneSession) syncProjectMemoryOn(ctx context.Context, relay *Rela
 		return nil
 	}
 	if relay.ProtocolVersion() >= core.RelayProjectMemoryTurnSyncProtocol {
-		completed, err := SyncTurnProjectMemory(ctx, relay, target, s.Materialized.SessionID, config)
+		if s.memoryMetaCache == nil {
+			s.memoryMetaCache = &core.CanonicalMemoryMetaCache{}
+		}
+		completed, err := syncTurnProjectMemory(ctx, relay, target, s.Materialized.SessionID, config, s.memoryMetaCache)
 		if err != nil {
 			return err
 		}
@@ -1911,8 +1915,15 @@ func (s *StandaloneSession) syncProjectMemoryOn(ctx context.Context, relay *Rela
 // surrounding sync. Returns false when cancelled or when a tool prevented the
 // Snapshot.
 func SyncTurnProjectMemory(ctx context.Context, relay *RelayClient, target *sessiontypes.ProjectMemorySyncTarget, sessionID string, config *core.Config) (bool, error) {
+	return syncTurnProjectMemory(ctx, relay, target, sessionID, config, nil)
+}
+
+func syncTurnProjectMemory(ctx context.Context, relay *RelayClient, target *sessiontypes.ProjectMemorySyncTarget, sessionID string, config *core.Config, cache *core.CanonicalMemoryMetaCache) (bool, error) {
+	if cache == nil {
+		cache = &core.CanonicalMemoryMetaCache{}
+	}
 	if relay.SupportsProjectMemoryDelta() {
-		return syncTurnProjectMemoryDelta(ctx, relay, target, sessionID, config)
+		return syncTurnProjectMemoryDelta(ctx, relay, target, sessionID, config, cache)
 	}
 	resolver := NewUtilityModelConflictResolver(config)
 	resolutions := NewConflictResolutionSession(ctx)
@@ -1926,18 +1937,14 @@ func SyncTurnProjectMemory(ctx context.Context, relay *RelayClient, target *sess
 	dirtyRound := false
 snapshot:
 	for {
-		canonical, ok, err := readCanonical()
+		version, absorbed, loaded, ok, err := readCanonicalMetaCancellable(ctx, target.CanonicalRoot, sessionID, cache)
 		if err != nil {
 			return false, err
 		}
 		if !ok || ctx.Err() != nil {
 			return false, nil
 		}
-		var absorbed *string
-		if value, found := canonical.Absorbed[sessionID]; found {
-			absorbed = &value
-		}
-		taken, err := relay.ProjectMemoryTurnSnapshot(ctx, absorbed, canonical.Version)
+		taken, err := relay.ProjectMemoryTurnSnapshot(ctx, absorbed, version)
 		if err != nil {
 			return false, err
 		}
@@ -1953,6 +1960,21 @@ snapshot:
 			base, id, replica = result.Base, result.ID, result.Tree
 		default:
 			return false, fmt.Errorf("unexpected project-memory turn snapshot %T", taken)
+		}
+		var canonical core.CanonicalMemory
+		if loaded != nil {
+			canonical = *loaded
+		} else {
+			canonical, ok, err = readCanonical()
+			if err != nil {
+				return false, err
+			}
+			if !ok || ctx.Err() != nil {
+				return false, nil
+			}
+			if !canonicalAbsorbedMatches(canonical, sessionID, absorbed) {
+				continue snapshot
+			}
 		}
 		for {
 			if ctx.Err() != nil {
@@ -2020,6 +2042,31 @@ snapshot:
 	}
 }
 
+func canonicalAbsorbedMatches(state core.CanonicalMemory, session string, absorbed *string) bool {
+	value, found := state.Absorbed[session]
+	return found == (absorbed != nil) && (!found || value == *absorbed)
+}
+
+func readCanonicalMetaCancellable(ctx context.Context, root, session string, cache *core.CanonicalMemoryMetaCache) (core.TreeVersion, *string, *core.CanonicalMemory, bool, error) {
+	type result struct {
+		version  core.TreeVersion
+		absorbed *string
+		loaded   *core.CanonicalMemory
+		err      error
+	}
+	results := make(chan result, 1)
+	go func() {
+		version, absorbed, loaded, err := core.ReadCanonicalMemoryMeta(root, session, cache)
+		results <- result{version, absorbed, loaded, err}
+	}()
+	select {
+	case <-ctx.Done():
+		return "", nil, nil, false, nil
+	case r := <-results:
+		return r.version, r.absorbed, r.loaded, true, r.err
+	}
+}
+
 // readCanonicalCancellable reads the canonical state off the caller's
 // goroutine; false when ctx ended first.
 func readCanonicalCancellable(ctx context.Context, root string) (core.CanonicalMemory, bool, error) {
@@ -2050,7 +2097,7 @@ func readCanonicalCancellable(ctx context.Context, root string) (core.CanonicalM
 // the merge reads and sends back only the merged contents the worker does not
 // already hold. The merge, the compare-and-swap commit and the
 // handout/absorption rules are the same.
-func syncTurnProjectMemoryDelta(ctx context.Context, relay *RelayClient, target *sessiontypes.ProjectMemorySyncTarget, sessionID string, config *core.Config) (bool, error) {
+func syncTurnProjectMemoryDelta(ctx context.Context, relay *RelayClient, target *sessiontypes.ProjectMemorySyncTarget, sessionID string, config *core.Config, cache *core.CanonicalMemoryMetaCache) (bool, error) {
 	resolver := NewUtilityModelConflictResolver(config)
 	resolutions := NewConflictResolutionSession(ctx)
 	defer resolutions.Close()
@@ -2060,18 +2107,14 @@ func syncTurnProjectMemoryDelta(ctx context.Context, relay *RelayClient, target 
 	dirtyRound := false
 snapshot:
 	for {
-		canonical, ok, err := readCanonicalCancellable(ctx, target.CanonicalRoot)
+		version, absorbed, loaded, ok, err := readCanonicalMetaCancellable(ctx, target.CanonicalRoot, sessionID, cache)
 		if err != nil {
 			return false, err
 		}
 		if !ok || ctx.Err() != nil {
 			return false, nil
 		}
-		var absorbed *string
-		if value, found := canonical.Absorbed[sessionID]; found {
-			absorbed = &value
-		}
-		taken, err := relay.ProjectMemoryTurnManifest(ctx, absorbed, canonical.Version)
+		taken, err := relay.ProjectMemoryTurnManifest(ctx, absorbed, version)
 		if err != nil {
 			return false, err
 		}
@@ -2085,6 +2128,21 @@ snapshot:
 			manifest = result.Manifest
 		default:
 			return false, fmt.Errorf("unexpected project-memory turn manifest %T", taken)
+		}
+		var canonical core.CanonicalMemory
+		if loaded != nil {
+			canonical = *loaded
+		} else {
+			canonical, ok, err = readCanonicalCancellable(ctx, target.CanonicalRoot)
+			if err != nil {
+				return false, err
+			}
+			if !ok || ctx.Err() != nil {
+				return false, nil
+			}
+			if !canonicalAbsorbedMatches(canonical, sessionID, absorbed) {
+				continue snapshot
+			}
 		}
 		id := manifest.ID
 		baseManifest := manifest.Base

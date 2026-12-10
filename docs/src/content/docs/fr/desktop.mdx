@@ -1,7 +1,7 @@
 ---
 title: Application de bureau
 description: Une fenêtre de bureau pour Mjolnir, avec une boîte de réception classée selon l'attention requise, des sessions côte à côte, un terminal dans l'espace de travail de chaque session, la dictée, et un panneau pour les modifications, la relecture et les sous-agents.
-sourceHash: "86f54e07b110"
+sourceHash: "c0404c18b984"
 ---
 
 import { Image } from 'astro:assets';
@@ -34,17 +34,17 @@ Il y a deux façons de commencer, et chacune vous donne à la fois l'application
 mj app
 ```
 
-Cela ouvre l'application de bureau. La première fois, la commande télécharge l'installateur correspondant à votre
+Cela ouvre l'application de bureau. La première fois, la commande télécharge le programme d'installation correspondant à votre
 version de `mj`, le vérifie avec la somme de contrôle publiée avec la version, puis
 l'ouvre. Sous Linux, c'est tout ; sous macOS et Windows, terminez l'installation puis
 exécutez de nouveau `mj app`. L'application ouverte utilise le même `mj`, et la même
 `--instance`, que ceux que vous avez exécutés.
 
-**Vous commencez par l'application.** Téléchargez un installateur ci-dessous et ouvrez-le.
+**Vous commencez par l'application.** Téléchargez un programme d'installation ci-dessous et ouvrez-le.
 Si Mjolnir n'est pas présent sur l'ordinateur, l'application propose de l'installer avec le propre
-[installateur](/fr/install/) de Mjolnir, puis se connecte.
+[programme d'installation](/fr/install/) de Mjolnir, puis se connecte.
 
-Les installateurs sont joints à chaque [version publiée sur GitHub](https://github.com/BrokkAi/mjolnir/releases),
+Les programmes d'installation sont joints à chaque [version publiée sur GitHub](https://github.com/BrokkAi/mjolnir/releases),
 à partir de la première version après 3.1.0 :
 
 | Système | Fichier |
@@ -78,7 +78,7 @@ l'identifiant qu'affiche `mj daemon endpoint`, et non avec le code à six chiffr
 pas besoin de l'[interface web](/fr/web-viewer/) et se connecte même lorsque l'interface web est encore
 en cours de démarrage, est désactivée, ou ne peut pas écouter parce que son port est occupé.
 
-Elle cherche `mj` dans votre `PATH` et dans les répertoires qu'utilisent les installateurs
+Elle cherche `mj` dans votre `PATH` et dans les répertoires qu'utilisent les programmes d'installation
 (`~/.local/bin`, `~/.cargo/bin`, Homebrew et
 `%LOCALAPPDATA%\Programs\Mjolnir\bin`). Définissez `MJ_BIN` sur le chemin complet de `mj`
 pour en utiliser un autre ; `mj app` le définit pour vous. Démarrez l'application avec
@@ -88,20 +88,33 @@ pour en utiliser un autre ; `mj app` le définit pour vous. Démarrez l'applicat
 Si le démon redémarre, par exemple pour une mise à niveau, la barre d'état affiche
 **reconnexion** et l'application le retrouve d'elle-même.
 
-### Un démon sur une autre machine
+### Mjolnir sur un autre ordinateur
 
-Le nom de la connexion dans la barre d'état ouvre **Connexions au démon**. Ajoutez
-l'adresse de la visionneuse web d'un autre démon, par exemple son adresse Tailscale obtenue avec
-[Démon via SSH](/fr/daemon-ssh/), puis connectez-vous. L'application demande ensuite le code
-de visionneuse de ce démon, qu'affiche `mj daemon status` sur cette machine.
+**Changer…** dans la section **Où s'exécutent les sessions** de la barre latérale, le nom de la connexion dans
+la barre d'état, et **Passer à Mjolnir sur un autre ordinateur…** dans la fenêtre vide
+et dans la palette de commandes ouvrent tous **Mjolnir sur d'autres ordinateurs**. Ajoutez
+l'adresse de la visionneuse web de ce Mjolnir, par exemple son adresse Tailscale obtenue avec
+[Démon via SSH](/fr/daemon-ssh/), puis connectez-vous. L'application demande ensuite son code
+de visionneuse, qu'affiche `mj daemon status` sur cet ordinateur.
 
-Une fenêtre affiche un seul démon à la fois. Un seul démon gère déjà les sessions sur
+Une fenêtre affiche un seul Mjolnir à la fois. Un seul Mjolnir gère déjà les sessions sur
 toutes les [cibles](/fr/targets/) qu'il connaît : les sessions locales, en conteneur, SSH et EC2
-apparaissent donc ensemble.
+apparaissent donc ensemble. Pour exécuter les sessions de ce Mjolnir sur un autre ordinateur, ajoutez plutôt
+cet ordinateur ; voir ci-dessous.
+
+### Où s'exécutent les sessions
+
+Le bas de la barre latérale, **Où s'exécutent les sessions**, liste chaque environnement d'exécution selon la
+machine sur laquelle il s'exécute, en commençant par cet ordinateur, chacun avec un point indiquant s'il
+peut accepter une session maintenant ; un environnement d'exécution qui ne le peut pas en indique la raison lorsque vous le
+survolez. **Ajouter une machine** demande la destination SSH d'un autre ordinateur, puis
+ce qu'il peut exécuter ; **Détecter les environnements d'exécution** demande à cet ordinateur et à chaque machine
+ce qu'ils exécutent maintenant et ajoute ce qui est nouveau. La fenêtre vide propose aussi **Ajouter une
+machine…**, et la palette de commandes propose les deux.
 
 ## La fenêtre
 
-**Boîte de réception.** La barre latérale liste toutes les sessions, dans l'ordre **Vous attend**,
+**Réception.** La barre latérale liste toutes les sessions, dans l'ordre **Vous attendent**,
 **Non lues**, **Au travail**, **Calmes** et **Suspendues**. Elle peut aussi les regrouper par projet
 ou par cible. Les sous-agents et les relecteurs se placent sous leur parent et restent
 repliés jusqu'à ce que l'un d'eux ait besoin de vous. Le champ de filtre recherche dans les titres,
@@ -109,7 +122,7 @@ les projets et la dernière ligne.
 
 **Conversation.** La transcription, les appels d'outil, les questions et la zone de saisie sont
 les mêmes que dans l'interface web, y compris les pièces jointes, le mode plan, le modèle et l'effort,
-les prompts en file d'attente et le pilotage. Commencez une ligne par `!` pour exécuter une commande shell dans
+les prompts en file d'attente et la réorientation. Commencez une ligne par `!` pour exécuter une commande shell dans
 l'espace de travail de la session.
 
 **Dictée.** Le bouton micro de la zone de saisie enregistre ce que vous dites ;

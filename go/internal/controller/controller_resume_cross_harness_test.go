@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -480,9 +479,7 @@ func TestCrossHarnessProvisionCancellationStopsTheNextCommand(t *testing.T) {
 }
 
 func TestResolveMoveKeepDirMatchesWorkerStartupForSubdirsNestedReposAndPlainDirs(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("#1291: local bare fixture; a Windows controller runs no local bare sessions")
-	}
+	skipLocalBareOnWindows(t)
 	temp := t.TempDir()
 	repo := filepath.Join(temp, "repo")
 	sub := filepath.Join(repo, "packages/app")

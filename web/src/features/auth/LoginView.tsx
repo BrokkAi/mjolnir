@@ -1,12 +1,13 @@
 import { LoaderCircle } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { ApiError } from '../../api/client';
+import { t, tc, tf } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 
 function failureText(error: unknown): string {
   if (error instanceof ApiError) {
-    if (error.status === 401) return 'That code is not correct. Check the six digits and try again.';
-    if (error.status === 429) return error.message || 'Too many incorrect codes. Wait a moment and try again.';
+    if (error.status === 401) return t('That code is not correct. Check the six digits and try again.');
+    if (error.status === 429) return error.message || t('Too many incorrect codes. Wait a moment and try again.');
     return error.message;
   }
   return error instanceof Error ? error.message : String(error);
@@ -18,6 +19,8 @@ export function LoginView({ notice }: { notice?: string }) {
   const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // One sentence for the translator; the command is set in code where %s stands.
+  const [before, after] = tf('Enter the six-digit code shown by %s or in the dashboard’s Web viewer dialog.', '\u0000').split('\u0000');
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -40,7 +43,7 @@ export function LoginView({ notice }: { notice?: string }) {
       >
         <div className="flex items-center gap-3">
           <img src="/icon.svg" alt="" className="size-9" />
-          <h1 className="text-xl font-semibold tracking-tight">Unlock Mjolnir</h1>
+          <h1 className="text-xl font-semibold tracking-tight">{t('Unlock Mjolnir')}</h1>
         </div>
         {notice && (
           <p role="status" className="rounded-lg bg-warn/15 px-3 py-2 text-sm text-warn">
@@ -48,11 +51,12 @@ export function LoginView({ notice }: { notice?: string }) {
           </p>
         )}
         <p className="text-sm text-muted">
-          Enter the six-digit code shown by <code className="rounded bg-raised px-1 py-0.5">mj daemon status</code> or
-          in the dashboard&rsquo;s Web viewer dialog.
+          {before}
+          <code className="rounded bg-raised px-1 py-0.5">mj daemon status</code> {/* l10n-ignore: the command a person types */}
+          {after}
         </p>
         <label className="flex flex-col gap-1.5 text-sm font-medium">
-          Code
+          {t('Code')}
           <input
             value={code}
             onChange={event => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
@@ -79,7 +83,7 @@ export function LoginView({ notice }: { notice?: string }) {
           className="flex h-12 items-center justify-center gap-2 rounded-lg bg-accent font-semibold text-accent-fg disabled:opacity-50"
         >
           {busy && <LoaderCircle className="size-4 animate-spin" aria-hidden />}
-          Enter
+          {tc('sign in', 'Enter')}
         </button>
       </form>
     </main>

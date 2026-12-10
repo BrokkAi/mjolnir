@@ -11,6 +11,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -115,7 +116,7 @@ func (d *DashboardState) BeginGo(mode GoMode, setup bool, startup *core.SessionR
 		if d.goMode != nil && d.goMode.Recipe != nil {
 			return DashboardActionGoLaunch{Recipe: *d.goMode.Recipe}
 		}
-		d.SetFailureNotice("Simple mode has no launch recipe; run `mj simple` again.")
+		d.SetFailureNotice(l10n.T("Simple mode has no launch recipe; run `mj simple` again."))
 		return DashboardActionNone{}
 	}
 	switch {
@@ -153,7 +154,7 @@ func goSimpleStartupEligible(session *core.SessionRecord) bool {
 func (d *DashboardState) GoConversationTitle(sessionID string) string {
 	session := d.state.Get().Sessions.GetShared(sessionID)
 	if session == nil {
-		return "Conversation"
+		return l10n.T("Conversation")
 	}
 	if session.HasGivenName() {
 		return session.ListedTitle()
@@ -166,7 +167,7 @@ func (d *DashboardState) GoConversationTitle(sessionID string) string {
 	}
 	slices.SortStableFunc(sessions, func(a, b *core.SessionRecord) int { return a.CompareByCreation(b) })
 	number := max(slices.IndexFunc(sessions, func(other *core.SessionRecord) bool { return other.ID == sessionID }), 0) + 1
-	return fmt.Sprintf("Conversation %d", number)
+	return l10n.F("Conversation %d", number)
 }
 
 func (d *DashboardState) GoMode() *GoMode {
@@ -318,28 +319,28 @@ func (d *DashboardState) goContext() []string {
 	}
 	lines := []string{
 		core.GoPreferencesDirectoryLabel(mode.Directory),
-		fmt.Sprintf("Source: %s", mode.Directory),
+		l10n.F("Source: %s", mode.Directory),
 	}
 	if session := d.selectedSession(); session != nil {
 		lines[0] = fmt.Sprintf("%s · %s · %s", lines[0], session.LastProfile, session.TargetTemplateID)
-		sharing := "isolated checkout"
+		sharing := l10n.T("isolated checkout")
 		if checkout, err := d.state.Get().Checkout(session.ID); err == nil {
 			switch checkout.(type) {
 			case core.CheckoutManagedWorktree:
-				sharing = "separate checkout"
+				sharing = l10n.T("separate checkout")
 			case core.CheckoutAttached, core.CheckoutBorrowed:
-				sharing = "shared folder"
+				sharing = l10n.T("shared folder")
 			case core.CheckoutManagedWorkspace:
-				sharing = "isolated checkout"
+				sharing = l10n.T("isolated checkout")
 			}
 		}
 		switch context, ok := d.goContexts[session.ID]; {
 		case ok && context.Err == nil:
-			lines = append(lines, fmt.Sprintf("Working: %s · branch: %s · %s", context.Ok.First, context.Ok.Second, sharing))
+			lines = append(lines, l10n.F("Working: %s · branch: %s · %s", context.Ok.First, context.Ok.Second, sharing))
 		case ok:
-			lines = append(lines, fmt.Sprintf("Working location unavailable: %s", *context.Err))
+			lines = append(lines, l10n.F("Working location unavailable: %s", *context.Err))
 		default:
-			lines = append(lines, fmt.Sprintf("Checking working location… · %s", sharing))
+			lines = append(lines, l10n.F("Checking working location… · %s", sharing))
 		}
 	} else if recipe := mode.Recipe; recipe != nil {
 		lines[0] = fmt.Sprintf("%s · %s · %s", lines[0], recipe.ProfileID, recipe.TargetID)

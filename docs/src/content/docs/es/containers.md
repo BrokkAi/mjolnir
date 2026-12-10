@@ -1,7 +1,7 @@
 ---
 title: Destinos de contenedor
 description: Configurar un destino de contenedor desechable para Mjolnir e iniciar tu primera sesión aislada.
-sourceHash: "9557b0affffb"
+sourceHash: "712c3a0d6979"
 ---
 
 ## Qué ofrecen los destinos de contenedor
@@ -16,7 +16,7 @@ la política de ejecución `unconstrained` de Mjolnir. El ajuste `permissions`
 solo está disponible para un entorno de ejecución bare en una máquina SSH.
 Mjolnir traduce la política al control propio del harness seleccionado:
 `agent-full-access` de Codex, `bypassPermissions` de Claude Code, `auto` de Kimi
-Code, la opción de lanzamiento `--always-approve` de Grok Build, el ajuste de
+Code, la opción de inicio `--always-approve` de Grok Build, el ajuste de
 configuración `"permission": "allow"` de OpenCode o `permission_mode` `allow`
 de DSH.
 Muse prepara `:ask-me`, selecciona las aprobaciones `allowAll`, desactiva la
@@ -42,14 +42,14 @@ máquina puede, aun así, moverse o reanudarse en un contenedor: Mjolnir vuelve 
 tomar una instantánea de esa copia de trabajo, el contenedor clona el propio
 remoto de red de la copia de trabajo y la instantánea restaura sobre el clon,
 en `/workspace/<session id>/<directory name>`, los commits sin push de la copia
-de trabajo y sus archivos preparados, no preparados y sin seguimiento. Cada
+de trabajo y sus archivos preparados, sin preparar y sin seguimiento. Cada
 sesión obtiene su propio directorio en `/workspace`, de modo que dos sesiones en
 un mismo host nunca trabajan en la misma ruta; las sesiones cuyo contenedor se
 creó antes de esta versión conservan el `/workspace` compartido. Los archivos
 que Git ignora y todo lo que está fuera de la copia de trabajo no se trasladan,
 y una copia de trabajo sin remoto de red no puede convertirse en un espacio de
 trabajo de contenedor. Consulta
-[Reanudar una sesión local en un contenedor](/es/sessions/#resume-a-local-session-into-a-container).
+[Reanudar una sesión local en un contenedor](/es/sessions/#reanudar-una-sesión-local-en-un-contenedor).
 
 Suspender una sesión primero escribe y verifica un archivo de recuperación y
 luego elimina exactamente ese contenedor. Ningún espacio de trabajo mutable de
@@ -202,8 +202,7 @@ volver a comprobarlo.
 
 Usa **prefix+s Configuración → Entornos de ejecución** para sustituir la imagen
 del contenedor, los recursos predeterminados o el entorno, o para agregar una
-conexión SSH o EC2. El comando de configuración opcional de la CLI sigue
-disponible.
+conexión SSH o EC2.
 
 Una imagen básica como `ubuntu:24.04` también funciona si la introduces aquí:
 Mjolnir instala Git y GitHub CLI mediante el gestor de paquetes de la imagen y
@@ -213,7 +212,7 @@ que ralentiza el inicio de la sesión. Una imagen de proyecto precompilada evita
 repetir la instalación de las herramientas del proyecto.
 
 Los destinos de contenedor usan `pull_policy = "auto"` de forma predeterminada.
-Con ese valor predeterminado, los lanzamientos de Podman y Docker no esperan a
+Con ese valor predeterminado, los inicios de Podman y Docker no esperan a
 un registro: arrancan a partir de la imagen que el host ya tiene y solo la
 descargan cuando el host no tiene ninguna copia.
 
@@ -226,7 +225,7 @@ una descarga y «La imagen ... está lista» cuando termina. Si creas una
 sesión mientras su imagen aún se está descargando, la sesión muestra una etapa
 «Descargar la imagen» y espera a esa descarga en lugar de iniciar una segunda.
 
-El daemon también actualiza una vez por hora las imágenes remotas `:latest`
+El daemon también refresca una vez por hora las imágenes remotas `:latest`
 elegibles y elimina las imágenes huérfanas que deja cada descarga. Las
 etiquetas con versión y las referencias por digest se descargan una vez si no
 están y después solo se comprueban, porque su contenido no puede cambiar. Una
@@ -235,7 +234,7 @@ lo informa una sola vez en lugar de cada hora.
 
 Establece `pull_policy` junto a `image` en `always`, `newer`, `missing` o
 `never` cuando un destino necesite una política explícita. En Podman y Docker,
-`always` o `newer` descarga la imagen durante el lanzamiento y la actualiza
+`always` o `newer` descarga la imagen durante el inicio y la refresca
 cada hora en segundo plano. Apple evalúa la política durante el
 aprovisionamiento. Solo `never` mantiene una imagen completamente fuera de la
 descarga de arranque. Los contenedores existentes en ejecución nunca se
@@ -246,7 +245,7 @@ reemplazan in situ.
 Podman local, Docker local, Podman por SSH, Docker por SSH, Apple container y
 Apple container en una máquina SSH guardan en caché los objetos de los
 repositorios de GitHub en `~/.cache/mjolnir/git` del usuario del host de
-contenedores. Antes del lanzamiento, Mjolnir actualiza un espejo bare y crea una
+contenedores. Antes del inicio, Mjolnir refresca un espejo bare y crea una
 instantánea aislada de la sesión cuyos objetos inmutables se comparten mediante
 enlaces duros normales del sistema de archivos. La instantánea se monta en solo
 lectura y el clon normal dentro del contenedor toma prestados sus objetos, de
@@ -256,20 +255,14 @@ Git propio de la imagen no cambian.
 Es una optimización, no un requisito previo. Si Git en el host, las
 credenciales o la clonación local con enlaces duros no están disponibles,
 Mjolnir informa del fallo de caché y usa el clon normal por red. El primer
-lanzamiento llena igualmente el espejo completo. Mjolnir elimina las
+inicio llena igualmente el espejo completo. Mjolnir elimina las
 instantáneas de sesión después de su contenedor, elimina los espejos que no se
 han usado en 30 días y aplica un límite flexible de 20 GiB que descarta primero
 lo usado menos recientemente. La caché puede contener objetos de repositorios
 privados y se crea con permisos solo para el usuario. Puedes eliminar
-`~/.cache/mjolnir/git/mirrors` mientras ningún lanzamiento lo esté
+`~/.cache/mjolnir/git/mirrors` mientras ningún inicio lo esté
 actualizando; no elimines el directorio `sessions` mientras haya contenedores
 gestionados en ejecución.
-
-Después muestra un resumen de lo que va a escribir y te pide confirmación antes
-de escribir `config.toml`. Cuando confirmas, ejecuta una prueba de humo: crea un
-contenedor desechable a partir de la imagen configurada, ejecuta en él un
-comando trivial y lo elimina, para demostrar que el entorno de ejecución
-funciona de verdad antes de que inicies una sesión real.
 
 ## Verificar con `mj doctor`
 
@@ -306,10 +299,10 @@ Esto abre la interfaz del terminal de Mjolnir. Pulsa **Crear** o **prefix+c**
 desde cualquier parte para abrir el asistente completo de nueva sesión.
 Te guía para elegir un perfil, un destino y un bundle.
 
-Antes del lanzamiento, puedes ajustar la asignación de CPU y memoria del
+Antes del inicio, puedes ajustar la asignación de CPU y memoria del
 contenedor. El asistente empieza con la asignación recordada para ese host
 físico, o con 4 CPU y 8 GiB cuando no se ha recordado ninguna. La asignación
-mínima aceptada es de 2 CPU y 4 GiB. Marca **Guardar como tamaño
+mínima aceptada es de 2 CPU y 4 GiB. Marca **Guardar como dimensionamiento
 predeterminado** para recordar el tamaño seleccionado para ese host físico;
 déjalo sin marcar para conservar el valor predeterminado anterior:
 
@@ -318,22 +311,22 @@ déjalo sin marcar para conservar el valor predeterminado anterior:
 | `+` | Duplica la asignación actual |
 | `-` | Reduce a la mitad la asignación actual |
 | `c` | Agrega 8 CPU |
-| `m` | Agrega un 50% más de memoria |
+| `m` | Agrega un 50 % más de memoria |
 | `r` | Restablece la base de 4 CPU/8 GiB |
-
-El asistente termina en una pantalla de revisión donde puedes agregar, editar o
-quitar directorios adjuntos antes del lanzamiento. Cada directorio adjunto tiene
-un modo de acceso:
 
 Mjolnir también muestra cuánta CPU y RAM queda después de contar todos los
 contenedores activos del host físico y una reserva para el sistema operativo del
-host. La sobreasignación de CPU produce una advertencia y el lanzamiento
+host. La sobreasignación de CPU produce una advertencia y el inicio
 continúa. Docker y Podman también permiten la sobreasignación de RAM con una
 advertencia, incluso en un Mac: sus límites son techos, no memoria reservada por
 contenedores inactivos. Solo los destinos `container` de Apple rechazan la
 sobreasignación de RAM, porque sus VM no devuelven a macOS la memoria liberada.
 Crear, reanudar y mover aplican la misma política. Mjolnir no detiene sesiones
 automáticamente.
+
+El asistente termina en una pantalla de revisión donde puedes agregar, editar o
+quitar directorios adjuntos antes del inicio. Cada directorio adjunto tiene
+un modo de acceso:
 
 | Modo | Efecto |
 | --- | --- |
@@ -357,18 +350,18 @@ adjuntos de lectura y escritura, el espacio de trabajo y la caché de mbx son
 escribibles y los archivos creados allí te pertenecen en el host. Mjolnir
 establece `HOME=/home/hel` al crear estos contenedores. Un shell de inicio de
 sesión de root puede restablecer `HOME` a `/root`, el directorio personal de la
-cuenta root en passwd; Mjolnir escribe la identidad de Git heredada y los
-ajustes de comportamiento en `/home/hel/.gitconfig`. La configuración de Git
+cuenta root en passwd; Mjolnir escribe la identidad de Git heredada y la
+configuración de comportamiento en `/home/hel/.gitconfig`. La configuración de Git
 global de la sesión del worker incluye ese archivo por su ruta absoluta, con
 independencia del `HOME` del worker o del harness. La ruta incluida se guarda
-con la configuración de lanzamiento del worker y se aplica cuando un worker se
+con la configuración de inicio del worker y se aplica cuando un worker se
 reinicia, se reanuda o se actualiza. Los perfiles de harness siguen preparados
 en `/var/lib/hel/profiles/<session>`. Así se evita copiar las capas de la
 imagen y cambiar su propietario. Los contenedores existentes conservan el
 usuario y el HOME registrados al crearse; Podman exec usa esos valores
 predeterminados guardados cuando se reanuda una sesión antigua detenida, y se
 aplica la misma inclusión absoluta de la configuración de Git. Docker y Apple
-Container conservan su comportamiento actual de usuario de imagen.
+container conservan su comportamiento actual de usuario de imagen.
 
 ## Caché de compilación (mbx)
 
@@ -382,8 +375,9 @@ primera.
 
 Mjolnir lo activa para una sesión cuando se cumplen todas estas condiciones:
 
-- El destino es Podman o Docker, local o por SSH. Los destinos `container` de
-  Apple, los destinos bare y los destinos EC2 nunca tienen caché de compilación.
+- El destino es Podman o Docker, local o por SSH, incluido el destino Podman de
+  un host EC2 creado con `mj ec2 create`. Los destinos `container` de Apple y
+  los destinos bare nunca tienen caché de compilación.
 - El repositorio principal tiene un `Cargo.toml` en su raíz. No se detecta un
   espacio de trabajo de Cargo en un subdirectorio.
 - El directorio de caché resuelto está en un sistema de archivos que admite
@@ -400,7 +394,7 @@ nada más en él. Cada sesión obtiene su propia copia del ejecutable del host e
 el host de contenedores (nunca a través de la máquina que ejecuta Mjolnir),
 comprueba en el contenedor que tiene la versión esperada y la coloca en su
 sitio con un cambio de nombre antes de instalar el lanzador de Cargo de mbx. La
-copia se actualiza cada vez que el worker de la sesión se inicia, se actualiza
+copia se refresca cada vez que el worker de la sesión se inicia, se actualiza
 o se restaura, de modo que una actualización de mbx en el host llega a una
 sesión en ejecución en su siguiente reinicio de ese tipo; una compilación en
 curso conserva el ejecutable que ya abrió. Si el mbx nativo no está o es
@@ -433,7 +427,7 @@ default = "mold@2.42.1"
 ### Configuración
 
 El almacenamiento en caché está activado de forma predeterminada donde se
-admite. Configúralo en **Máquinas → [máquina] → Caché de compilación (mbx)**
+admite. Configúralo en **Máquinas → [máquina] → Cachés de compilación**
 dentro de Configuración, o busca **mbx**, **cache** o **build cache**. Cada
 máquina controla la caché que comparten sus entornos de ejecución de
 contenedores:

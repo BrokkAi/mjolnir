@@ -34,12 +34,13 @@ import {
   type ViewerProfile,
   type ViewerTarget,
 } from '../../api/types';
+import { t, tc, tf, tn } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { NoContainerEngine } from '../../components/NoContainerEngine';
 import { MountsEditor } from './MountsEditor';
 import { PathInput } from './PathInput';
-import { GIB, formatGiB, parseGiB } from '../gib';
+import { GIB, displayGiB, formatGiB, parseGiB } from '../gib';
 
 /** Props the shell passes. Keep this shape when replacing the placeholder. */
 export type NewSessionViewProps = { workspaceId: string };
@@ -73,6 +74,28 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * The targets a session can be started on. A runtime Mjolnir supplies by
+ * default whose engine this host does not have is left out, as the launch
+ * options ask: the user has no such runtime and never asked for it.
+ */
+function listedTargets(options: LaunchOptions | null): LaunchTarget[] {
+  return (options?.targets ?? []).filter(target => !(target.runtime_missing && target.default_candidate));
+}
+
+/**
+ * The target New session starts on: the saved default, else this computer,
+ * while it can run a session; else the first listed target that can.
+ */
+function initialTarget(listed: LaunchTarget[], preferred: string | undefined): string {
+  const offered = (id: string | undefined) =>
+    listed.some(target => target.id === id && target.availability !== 'unavailable');
+  return [preferred, 'localhost'].find(offered)
+    ?? listed.find(target => target.availability !== 'unavailable')?.id
+    ?? listed[0]?.id
+    ?? '';
+}
+
 function targetAvailability(target: LaunchTarget | undefined): {
   status: LaunchAvailability;
   reason?: string;
@@ -96,6 +119,13 @@ function profileAvailability(profile: ViewerProfile | undefined): {
   }
 }
 
+const BADGE_LABEL: Record<LaunchAvailability, () => string> = {
+  ready: () => tc('launch availability', 'ready'),
+  stale: () => tc('launch availability', 'stale'),
+  unavailable: () => tc('launch availability', 'unavailable'),
+  unknown: () => tc('launch availability', 'unknown'),
+};
+
 const BADGE_CLASS: Record<LaunchAvailability, string> = {
   ready: 'border-ok/40 bg-ok/10 text-ok',
   stale: 'border-warn/40 bg-warn/10 text-warn',
@@ -113,7 +143,7 @@ function AvailabilityBadge({
   return (
     <span className="flex flex-col gap-0.5">
       <span className={`inline-flex w-fit items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${BADGE_CLASS[status]}`}>
-        {status}
+        {BADGE_LABEL[status]()}
       </span>
       {reason && <span className="text-xs text-warn">{reason}</span>}
     </span>
@@ -156,6 +186,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const pushToast = useUiStore(state => state.pushToast);
   const navigate = useUiStore(state => state.navigate);
   const addMachine = useUiStore(state => state.addMachine);
+  const detectRuntimes = useUiStore(state => state.detectRuntimes);
 
   const [options, setOptions] = useState<LaunchOptions | null>(null);
   const [projects, setProjects] = useState<ProjectCatalogView | null>(null);
@@ -301,11 +332,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     );
     const preferred = options.profiles.find(profile => profile.id === preferredProfile) ?? (!options.primary_configured ? options.profiles[0] : undefined);
     if (preferred && providers[preferred.id]) setExpandedProviders([JSON.stringify(providers[preferred.id])]);
-    setTargetId(
-      preferredTarget && options.targets.some(target => target.id === preferredTarget)
-        ? preferredTarget
-        : (options.targets[0]?.id ?? ''),
-    );
+    setTargetId(initialTarget(listedTargets(options), preferredTarget));
   }, [options, providers, providersLoaded]);
 
   useEffect(() => {
@@ -355,7 +382,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   }, [options, providers]);
   const ungroupedProfiles = (options?.profiles ?? []).filter(profile => !providers[profile.id]);
   const providerNotice = providerLookupError ?? (providersLoaded && ungroupedProfiles.length
-    ? `No provider returned for ${ungroupedProfiles.map(profile => profile.id).join(', ')}.`
+    ? tf('No provider returned for %s.', ungroupedProfiles.map(profile => profile.id).join(', '))
     : null);
 
   useEffect(() => {
@@ -480,14 +507,18 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const allocationError = useMemo(() => {
     if (resourceKind !== 'container') return '';
     const cpus = Number(cpuText);
-    if (!Number.isInteger(cpus) || cpus < MIN_CPUS) return `CPU must be a whole number of at least ${MIN_CPUS}.`;
+    if (!Number.isInteger(cpus) || cpus < MIN_CPUS) {
+      return tf('CPU must be a whole number of at least %d.', MIN_CPUS);
+    }
     const memory = parseGiB(memoryText);
-    if (memory === null) return 'Memory must be a positive number of GiB.';
-    if (memory < MIN_MEMORY) return 'Memory must be at least 4 GiB.';
+    if (memory === null) return t('Memory must be a positive number of GiB.');
+    if (memory < MIN_MEMORY) return tf('Memory must be at least %s GiB.', displayGiB(MIN_MEMORY));
     const limit = viewerTarget?.container_capacity?.total ?? viewerTarget?.container_host_limits;
-    if (limit && cpus > limit.cpus) return `CPU exceeds the ${limit.cpus} CPUs on this host.`;
+    if (limit && cpus > limit.cpus) {
+      return tn(limit.cpus, 'CPU exceeds the %d CPU on this host.', 'CPU exceeds the %d CPUs on this host.', limit.cpus);
+    }
     if (limit && memory > limit.memory_bytes) {
-      return `Memory exceeds the ${formatGiB(limit.memory_bytes)} GiB on this host.`;
+      return tf('Memory exceeds the %s GiB on this host.', displayGiB(limit.memory_bytes));
     }
     const remaining = viewerTarget?.container_capacity?.remaining;
     if (
@@ -496,8 +527,8 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
         (remaining && memory > remaining.memory_bytes))
     ) {
       return viewerTarget.container_capacity?.complete
-        ? `This host has ${formatGiB(remaining?.memory_bytes ?? 0)} GiB of RAM left; choose less.`
-        : 'Mjolnir cannot compute the RAM left on this host because a live container has no recorded size.';
+        ? tf('This host has %s GiB of RAM left; choose less.', displayGiB(remaining?.memory_bytes ?? 0))
+        : t('Mjolnir cannot compute the RAM left on this host because a live container has no recorded size.');
     }
     return '';
   }, [resourceKind, cpuText, memoryText, viewerTarget]);
@@ -664,7 +695,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
       .map(source => source.trim())
       .filter(Boolean);
     if (!sources.length) {
-      setProjectError('Enter a Git URL, GitHub owner/repository, or a checkout path.');
+      setProjectError(t('Enter a Git URL, GitHub owner/repository, or a checkout path.'));
       return;
     }
     setCreatingBundle(true);
@@ -709,7 +740,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const runDiscovery = useCallback(async (path: string) => {
     const directory = path.trim();
     if (!directory) {
-      setDiscoveryError('Enter a folder to browse.');
+      setDiscoveryError(t('Enter a folder to browse.'));
       return;
     }
     setDiscoveryLoading(true);
@@ -814,7 +845,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     if (title.trim()) action.title = title.trim();
     try {
       await dispatchAction(action);
-      pushToast('success', 'Session launch requested.');
+      pushToast('success', t('Session launch requested.'));
       navigate({ name: 'workspace', workspaceId });
     } catch (error) {
       setLaunchError(describe(error));
@@ -859,7 +890,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
 
   if (loading) {
     return (
-      <div className="grid h-full place-items-center text-muted" role="status" aria-label="Loading launch options">
+      <div className="grid h-full place-items-center text-muted" role="status" aria-label={t('Loading launch options')}>
         <LoaderCircle className="size-6 animate-spin" aria-hidden />
       </div>
     );
@@ -868,7 +899,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   if (loadError) {
     return (
       <section className="mx-auto flex max-w-2xl flex-col gap-3 p-4">
-        <h1 className="text-lg font-semibold text-fg">New session</h1>
+        <h1 className="text-lg font-semibold text-fg">{t('New session')}</h1>
         <p className="text-sm text-danger" role="alert">
           {loadError}
         </p>
@@ -892,7 +923,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
           className="inline-flex min-h-9 w-fit items-center gap-1.5 rounded-md border border-line px-3 text-sm text-fg hover:bg-raised"
         >
           <RefreshCw className="size-4" aria-hidden />
-          Retry
+          {t('Retry')}
         </button>
       </section>
     );
@@ -910,9 +941,9 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   return (
     <section className="mx-auto flex w-full max-w-3xl flex-col gap-3 p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
       <div>
-        <h1 className="text-lg font-semibold tracking-tight text-fg">New session</h1>
+        <h1 className="text-lg font-semibold tracking-tight text-fg">{t('New session')}</h1>
         <p className="mt-0.5 text-xs text-muted">
-          Pick where the work runs and what it starts from. Nothing launches until you confirm.
+          {t('Pick where the work runs and what it starts from. Nothing launches until you confirm.')}
         </p>
       </div>
 
@@ -925,21 +956,21 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
             className="mt-2 inline-flex min-h-8 items-center gap-1.5 rounded-md border border-danger/40 px-2.5 text-xs"
           >
             <RefreshCw className="size-3.5" aria-hidden />
-            Retry project catalog
+            {t('Retry project catalog')}
           </button>
         </div>
       )}
 
-      <Section title="1 · Target" description="Choose where the session runs.">
+      <Section title={t('1 · Target')} description={t('Choose where the session runs.')}>
           <div className="flex flex-col gap-1">
-            <Field label="Target">
+            <Field label={t('Target')}>
               <select
                 value={targetId}
                 onChange={event => { providerGeneration.current += 1; setTargetId(event.target.value); }}
                 className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
               >
-                {!options?.targets.length && <option value="">No targets configured</option>}
-                {options?.targets.map(target => (
+                {!listedTargets(options).length && <option value="">{t('No targets configured')}</option>}
+                {listedTargets(options).map(target => (
                   <option key={target.id} value={target.id} disabled={target.availability === 'unavailable'}>
                     {target.id} — {target.kind}
                   </option>
@@ -949,29 +980,38 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
             <AvailabilityBadge status={targetBadge.status} reason={targetBadge.reason} />
             {meta?.no_container_engine && <NoContainerEngine />}
             {/* The select lists only where a session can run today. */}
-            <button
-              type="button"
-              onClick={() => addMachine({ name: 'new', workspaceId })}
-              className="self-start text-xs font-medium text-accent hover:underline"
-            >
-              Add machine…
-            </button>
+            <div className="flex flex-wrap gap-x-4 gap-y-1">
+              <button
+                type="button"
+                onClick={() => addMachine({ name: 'new', workspaceId })}
+                className="text-xs font-medium text-accent hover:underline"
+              >
+                {t('Add machine…')}
+              </button>
+              <button
+                type="button"
+                onClick={() => detectRuntimes({ name: 'new', workspaceId })}
+                className="text-xs font-medium text-accent hover:underline"
+              >
+                {t('Detect runtimes…')}
+              </button>
+            </div>
           </div>
       </Section>
 
       {(resourceKind === 'container' || !requiresProjectDirectory) && (
         <Section
-          title="Resources"
+          title={t('Resources')}
           description={
             resourceKind === 'container'
-              ? 'Container size is committed on the host before the session starts.'
-              : 'Attached host directories are available for this target.'
+              ? t('Container size is committed on the host before the session starts.')
+              : t('Attached host directories are available for this target.')
           }
         >
           {resourceKind === 'container' && (
             <div className="flex flex-col gap-2">
               <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="CPU cores">
+                <Field label={t('CPU cores')}>
                   <input
                     type="number"
                     min={MIN_CPUS}
@@ -982,7 +1022,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                     className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
                   />
                 </Field>
-                <Field label="Memory (GiB)">
+                <Field label={t('Memory (GiB)')}>
                   <input
                     type="number"
                     min={4}
@@ -996,14 +1036,42 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
               </div>
               <p className="text-xs text-muted">
                 {capacity?.complete
-                  ? `Host: ${capacity.total.cpus} CPUs and ${formatGiB(capacity.total.memory_bytes)} GiB RAM · left: ${capacity.remaining.cpus} CPUs and ${formatGiB(capacity.remaining.memory_bytes)} GiB RAM.`
+                  ? tf(
+                      'Host: %s · left: %s.',
+                      tn(
+                        capacity.total.cpus,
+                        '%d CPU and %s GiB RAM',
+                        '%d CPUs and %s GiB RAM',
+                        capacity.total.cpus,
+                        displayGiB(capacity.total.memory_bytes),
+                      ),
+                      tn(
+                        capacity.remaining.cpus,
+                        '%d CPU and %s GiB RAM',
+                        '%d CPUs and %s GiB RAM',
+                        capacity.remaining.cpus,
+                        displayGiB(capacity.remaining.memory_bytes),
+                      ),
+                    )
                   : limits
-                    ? `Host: ${limits.cpus} CPUs and ${formatGiB(limits.memory_bytes)} GiB RAM. RAM left is unavailable until the capacity probe answers.`
-                    : 'Host capacity is not available; the daemon still enforces its provisioning limits.'}
+                    ? tf(
+                        'Host: %s. RAM left is unavailable until the capacity probe answers.',
+                        tn(
+                          limits.cpus,
+                          '%d CPU and %s GiB RAM',
+                          '%d CPUs and %s GiB RAM',
+                          limits.cpus,
+                          displayGiB(limits.memory_bytes),
+                        ),
+                      )
+                    : t('Host capacity is not available; the daemon still enforces its provisioning limits.')}
               </p>
               {remaining && parseGiB(memoryText) !== null && (parseGiB(memoryText) ?? 0) > remaining.memory_bytes && !allocationError && (
                 <p className="text-xs text-warn">
-                  This asks for more RAM than the {formatGiB(remaining.memory_bytes)} GiB left on the host; it can still start.
+                  {tf(
+                    'This asks for more RAM than the %s GiB left on the host; it can still start.',
+                    displayGiB(remaining.memory_bytes),
+                  )}
                 </p>
               )}
               {allocationError && (
@@ -1017,13 +1085,13 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                   checked={rememberSize}
                   onChange={event => setRememberSize(event.target.checked)}
                 />
-                Remember this size for this host
+                {t('Remember this size for this host')}
               </label>
             </div>
           )}
           {!requiresProjectDirectory && (
             <div className="flex flex-col gap-2 border-t border-line pt-3">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">Additional mounts</h3>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">{t('Additional mounts')}</h3>
               <MountsEditor mounts={mounts} onChange={setMounts} />
             </div>
           )}
@@ -1031,17 +1099,17 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
       )}
 
       <Section
-        title="2 · Project"
+        title={t('2 · Project')}
         description={
           requiresProjectDirectory
-            ? 'This target runs directly in a directory on its host.'
-            : 'Choose a saved project or create a bundle from a repository.'
+            ? t('This target runs directly in a directory on its host.')
+            : t('Choose a saved project or create a bundle from a repository.')
         }
       >
         {requiresProjectDirectory ? (
           <>
             {(viewerTarget?.recent_project_directories?.length ?? 0) > 0 && (
-              <Field label="Recent directories">
+              <Field label={t('Recent directories')}>
                 <select
                   value=""
                   onChange={event => {
@@ -1049,7 +1117,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                   }}
                   className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
                 >
-                  <option value="">Choose a recent project…</option>
+                  <option value="">{t('Choose a recent project…')}</option>
                   {viewerTarget?.recent_project_directories?.map(directory => (
                     <option key={directory} value={directory}>
                       {directory}
@@ -1060,23 +1128,23 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
             )}
             <PathInput
               id="new-project-directory"
-              label="Project directory"
+              label={t('Project directory')}
               value={projectDirectory}
               onChange={setDirectory}
               targetId={targetId}
               kind="directories"
-              placeholder="~/projects/app"
-              hint="The directory must exist on the selected target's host."
+              placeholder="~/projects/app" // l10n-ignore: an example path, not words
+              hint={t("The directory must exist on the selected target's host.")}
             />
           </>
         ) : (
           <>
             {selectedBundle && <div className="flex items-center gap-2 rounded-lg border border-line bg-raised p-3">
-              <div className="min-w-0 flex-1"><p className="text-xs text-muted">Selected bundle</p><p className="truncate text-sm text-fg">{selectedBundle.id} · {selectedBundle.repositories.join(' · ')}</p></div>
-              <button type="button" aria-label={`Delete bundle ${selectedBundle.id}`} onClick={() => void handleDeleteBundle(selectedBundle.id)} className="text-muted hover:text-danger"><Trash2 className="size-4" aria-hidden /></button>
+              <div className="min-w-0 flex-1"><p className="text-xs text-muted">{t('Selected bundle')}</p><p className="truncate text-sm text-fg">{selectedBundle.id} · {selectedBundle.repositories.join(' · ')}</p></div>
+              <button type="button" aria-label={tf('Delete bundle %s', selectedBundle.id)} onClick={() => void handleDeleteBundle(selectedBundle.id)} className="text-muted hover:text-danger"><Trash2 className="size-4" aria-hidden /></button>
             </div>}
-            <input aria-label="Search bundles" placeholder="Filter bundles or repositories…" value={bundleSearch} onChange={event => setBundleSearch(event.target.value)} className="rounded-lg border border-line bg-bg px-3 py-2 text-sm text-fg" />
-            <div role="listbox" aria-label="Project bundles" className="max-h-60 overflow-y-auto overscroll-contain rounded-lg border border-line"
+            <input aria-label={t('Search bundles')} placeholder={t('Filter bundles or repositories…')} value={bundleSearch} onChange={event => setBundleSearch(event.target.value)} className="rounded-lg border border-line bg-bg px-3 py-2 text-sm text-fg" />
+            <div role="listbox" aria-label={t('Project bundles')} className="max-h-60 overflow-y-auto overscroll-contain rounded-lg border border-line"
               onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocusedBundleId(null); }}>
               {filteredBundles.map((bundle, index) => <button key={bundle.id} type="button" role="option" aria-selected={bundle.id === bundleId}
                 tabIndex={bundle.id === tabBundleId ? 0 : -1}
@@ -1092,22 +1160,22 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                   event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="option"]')[next]?.focus();
                 }}
                 onClick={() => setBundleId(bundle.id)} className="flex w-full items-center gap-2 border-b border-line px-3 py-2 text-left last:border-b-0 hover:bg-raised">
-                <span className="min-w-0 flex-1"><span className="block truncate text-sm text-fg">{bundle.label} {recentBundleIds.has(bundle.id) && <span className="text-xs text-muted">Recent</span>}</span><span className="block truncate text-xs text-muted">{bundle.id} · {bundle.repositories.join(' · ')}</span></span>
+                <span className="min-w-0 flex-1"><span className="block truncate text-sm text-fg">{bundle.label} {recentBundleIds.has(bundle.id) && <span className="text-xs text-muted">{tc('recent bundle', 'Recent')}</span>}</span><span className="block truncate text-xs text-muted">{bundle.id} · {bundle.repositories.join(' · ')}</span></span>
                 {bundle.id === bundleId && <span aria-hidden>✓</span>}
               </button>)}
-              {!filteredBundles.length && <p className="p-3 text-sm text-muted">No bundles found.</p>}
+              {!filteredBundles.length && <p className="p-3 text-sm text-muted">{t('No bundles found.')}</p>}
             </div>
-            {(bundleSearch || bundleChoices.length > 5) && <p className="text-xs text-muted">{filteredBundles.length} of {bundleChoices.length} bundles</p>}
-            <button type="button" aria-expanded={createOpen ?? bundleChoices.length === 0} onClick={() => setCreateOpen(!(createOpen ?? bundleChoices.length === 0))} className="text-left text-sm text-accent">+ Create bundle from repository</button>
+            {(bundleSearch || bundleChoices.length > 5) && <p className="text-xs text-muted">{tn(bundleChoices.length, '%d of %d bundle', '%d of %d bundles', filteredBundles.length, bundleChoices.length)}</p>}
+            <button type="button" aria-expanded={createOpen ?? bundleChoices.length === 0} onClick={() => setCreateOpen(!(createOpen ?? bundleChoices.length === 0))} className="text-left text-sm text-accent">{t('+ Create bundle from repository')}</button>
             {projectError && <p className="text-sm text-danger" role="alert">{projectError}</p>}
             {(createOpen ?? bundleChoices.length === 0) && (
             <div className="flex flex-col gap-2 rounded-lg border border-line bg-raised p-3">
-              <Field label="Repository source">
+              <Field label={t('Repository source')}>
                 <textarea
                   value={newSource}
                   onChange={event => setNewSource(event.target.value)}
                   rows={2}
-                  placeholder={'One per line: owner/repo, https://…, or /path/to/checkout'}
+                  placeholder={t('One per line: owner/repo, https://…, or /path/to/checkout')}
                   spellCheck={false}
                   className="min-w-0 rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-sm text-fg placeholder:text-muted/70"
                 />
@@ -1118,7 +1186,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                   checked={includeProject}
                   onChange={event => setIncludeProject(event.target.checked)}
                 />
-                Save as a project in the catalog
+                {t('Save as a project in the catalog')}
               </label>
               <div className="flex flex-wrap gap-2">
                 <button
@@ -1128,7 +1196,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                   className="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-accent px-3 text-sm font-medium text-accent-fg disabled:opacity-50"
                 >
                   {creatingBundle && <LoaderCircle className="size-4 animate-spin" aria-hidden />}
-                  Create bundle
+                  {t('Create bundle')}
                 </button>
                 <button
                   type="button"
@@ -1137,16 +1205,16 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                   className="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-line px-3 text-sm text-fg hover:bg-surface"
                 >
                   <FolderSearch className="size-4" aria-hidden />
-                  Discover projects
+                  {t('Discover projects')}
                 </button>
               </div>
               {discoveryOpen && (
                 <div className="flex flex-col gap-2 border-t border-line pt-2">
-                  <Field label="Folder path">
+                  <Field label={t('Folder path')}>
                     <input
                       value={discoveryPath}
                       onChange={event => setDiscoveryPath(event.target.value)}
-                      placeholder="~/projects"
+                      placeholder="~/projects" // l10n-ignore: an example path, not words
                       spellCheck={false}
                       className="rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-sm text-fg"
                     />
@@ -1159,7 +1227,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                       className="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-line px-3 text-sm text-fg hover:bg-surface disabled:opacity-50"
                     >
                       {discoveryLoading && <LoaderCircle className="size-4 animate-spin" aria-hidden />}
-                      Browse folder
+                      {t('Browse folder')}
                     </button>
                     {discovery?.parent && (
                       <button
@@ -1170,7 +1238,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                         }}
                         className="inline-flex min-h-9 items-center rounded-md border border-line px-3 text-sm text-fg hover:bg-surface"
                       >
-                        Up
+                        {t('Up')}
                       </button>
                     )}
                   </div>
@@ -1188,13 +1256,14 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                     >
                       <span className="truncate text-sm text-fg">{entry.name}</span>
                       <span className="truncate text-xs text-muted">
-                        {entry.description || entry.source}
-                        {entry.kind === 'directory' ? ' · folder' : ' · repository'}
+                        {entry.kind === 'directory'
+                          ? tf('%s · folder', entry.description || entry.source)
+                          : tf('%s · repository', entry.description || entry.source)}
                       </span>
                     </button>
                   ))}
                   {discovery?.truncated && (
-                    <p className="text-xs text-muted">More entries exist; narrow the folder path.</p>
+                    <p className="text-xs text-muted">{t('More entries exist; narrow the folder path.')}</p>
                   )}
                 </div>
               )}
@@ -1204,43 +1273,43 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
         )}
       </Section>
 
-      <Section title="3 · Account" description="Availability is the daemon's last check.">
-        <div role="group" aria-label="Profile" className="flex flex-col gap-2">
-          {options?.primary_configured && <button type="button" aria-pressed={autoPrimary} onClick={() => { providerGeneration.current += 1; setAutoProvider(null); setProfileId(''); }} className="rounded-lg border border-line p-2 text-left text-sm">Auto (Primary)</button>}
+      <Section title={t('3 · Account')} description={t("Availability is the daemon's last check.")}>
+        <div role="group" aria-label={t('Profile')} className="flex flex-col gap-2">
+          {options?.primary_configured && <button type="button" aria-pressed={autoPrimary} onClick={() => { providerGeneration.current += 1; setAutoProvider(null); setProfileId(''); }} className="rounded-lg border border-line p-2 text-left text-sm">{t('Auto (Primary)')}</button>}
           {providerGroups.map(([key, group]) => {
             const label = providerLabel(group.provider);
             const selected = autoProvider !== null && JSON.stringify(autoProvider) === key;
             const expanded = expandedProviders.includes(key);
             return <div key={key} className="rounded-lg border border-line">
-              <div className="flex items-center"><button type="button" aria-pressed={selected} onClick={() => { if (!selected) { providerGeneration.current += 1; setResolvedTarget(null); setAutoProvider(group.provider); } else if (providerError || providerPending) { providerGeneration.current += 1; setProviderSelectRetryNonce(value => value + 1); } }} className="min-w-0 flex-1 p-2 text-left text-sm">Auto ({label}) {selected && (providerError ? '' : providerPending ? '· Resolving…' : `→ ${profileId}`)}</button>
-                <button type="button" aria-label={`${expanded ? 'Collapse' : 'Expand'} ${label} accounts`} aria-expanded={expanded} onClick={() => setExpandedProviders(current => expanded ? current.filter(value => value !== key) : [...current, key])} className="p-2 text-xs text-muted">{group.profiles.length} {group.profiles.length === 1 ? 'account' : 'accounts'} {expanded ? '▴' : '▾'}</button></div>
-              {selected && providerError && <div role="alert" className="flex items-center gap-2 px-2 pb-2 text-xs text-danger">Could not select an account: {providerError} <button type="button" onClick={() => { providerGeneration.current += 1; setProviderSelectRetryNonce(value => value + 1); }} className="underline">Retry</button></div>}
+              <div className="flex items-center"><button type="button" aria-pressed={selected} onClick={() => { if (!selected) { providerGeneration.current += 1; setResolvedTarget(null); setAutoProvider(group.provider); } else if (providerError || providerPending) { providerGeneration.current += 1; setProviderSelectRetryNonce(value => value + 1); } }} className="min-w-0 flex-1 p-2 text-left text-sm">{!selected || providerError ? tf('Auto (%s)', label) : providerPending ? tf('Auto (%s) · Resolving…', label) : tf('Auto (%s) → %s', label, profileId)}</button>
+                <button type="button" aria-label={expanded ? tf('Collapse %s accounts', label) : tf('Expand %s accounts', label)} aria-expanded={expanded} onClick={() => setExpandedProviders(current => expanded ? current.filter(value => value !== key) : [...current, key])} className="p-2 text-xs text-muted">{tn(group.profiles.length, '%d account', '%d accounts', group.profiles.length)} {expanded ? '▴' : '▾'}</button></div>
+              {selected && providerError && <div role="alert" className="flex items-center gap-2 px-2 pb-2 text-xs text-danger">{tf('Could not select an account: %s', providerError)} <button type="button" onClick={() => { providerGeneration.current += 1; setProviderSelectRetryNonce(value => value + 1); }} className="underline">{t('Retry')}</button></div>}
               {expanded && group.profiles.map(profile => <button key={profile.id} type="button" aria-pressed={!autoProvider && profileId === profile.id} onClick={() => { providerGeneration.current += 1; setAutoProvider(null); setProfileId(profile.id); }} className="block w-full border-t border-line px-4 py-2 text-left text-sm">{profile.id} ({profile.harness})</button>)}
             </div>;
           })}
-          {providerNotice && <div role="alert" className="text-xs text-danger">Could not load provider groups: {providerNotice} <button type="button" onClick={() => setProvidersReloadNonce(value => value + 1)} className="underline">Retry</button></div>}
+          {providerNotice && <div role="alert" className="text-xs text-danger">{tf('Could not load provider groups: %s', providerNotice)} <button type="button" onClick={() => setProvidersReloadNonce(value => value + 1)} className="underline">{t('Retry')}</button></div>}
           {providersLoaded && ungroupedProfiles.map(profile => <button key={profile.id} type="button" aria-pressed={!autoProvider && profileId === profile.id} onClick={() => { providerGeneration.current += 1; setAutoProvider(null); setProfileId(profile.id); }} className="rounded-lg border border-line p-2 text-left text-sm">{profile.id} ({profile.harness})</button>)}
         </div>
-        {autoPrimary ? <p className="text-xs text-muted">Load-balanced across configured primary models.</p> : !autoProvider && <AvailabilityBadge status={profileBadge.status} reason={profileBadge.reason} />}
-        {launchProfile && <p className="text-xs text-muted">{launchProfile.harness} via {launchTarget?.host || launchTarget?.kind || targetId}</p>}
+        {autoPrimary ? <p className="text-xs text-muted">{t('Load-balanced across configured primary models.')}</p> : !autoProvider && <AvailabilityBadge status={profileBadge.status} reason={profileBadge.reason} />}
+        {launchProfile && <p className="text-xs text-muted">{tf('%s via %s', launchProfile.harness, launchTarget?.host || launchTarget?.kind || targetId)}</p>}
       </Section>
 
       <details className="rounded-xl border border-line bg-surface p-4">
-        <summary className="cursor-pointer text-sm font-semibold text-fg">Advanced options</summary>
+        <summary className="cursor-pointer text-sm font-semibold text-fg">{t('Advanced options')}</summary>
         <div className="mt-3 flex flex-col gap-4">
-          <Field label="Session title">
+          <Field label={t('Session title')}>
             <input
               value={title}
               onChange={event => setTitle(event.target.value)}
-              placeholder="Derived from the project"
+              placeholder={t('Derived from the project')}
               className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
             />
           </Field>
 
           <div className="flex flex-col gap-2">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">Git start point</h3>
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">{t('Git start point')}</h3>
             <div className="grid gap-2 sm:grid-cols-3">
-              <Field label="At (commit)">
+              <Field label={t('At (commit)')}>
                 <input
                   value={at}
                   onChange={event => setAt(event.target.value)}
@@ -1248,7 +1317,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                   className="rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-sm text-fg"
                 />
               </Field>
-              <Field label="Branch">
+              <Field label={t('Branch')}>
                 <input
                   value={branch}
                   onChange={event => setBranch(event.target.value)}
@@ -1256,7 +1325,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                   className="rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-sm text-fg"
                 />
               </Field>
-              <Field label="Diff base">
+              <Field label={t('Diff base')}>
                 <input
                   value={base}
                   onChange={event => setBase(event.target.value)}
@@ -1271,7 +1340,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                 checked={noLaterHistory}
                 onChange={event => setNoLaterHistory(event.target.checked)}
               />
-              Keep only commits reachable from At and Diff base
+              {t('Keep only commits reachable from At and Diff base')}
             </label>
             <label className="flex items-center gap-2 text-sm text-fg">
               <input
@@ -1280,36 +1349,38 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                 checked={worktreeAvailable && createManagedWorktree}
                 onChange={event => setCreateManagedWorktree(event.target.checked)}
               />
-              Create an isolated managed checkout
+              {t('Create an isolated managed checkout')}
             </label>
             <p className="text-xs text-muted">
               {managedWorktree?.available
-                ? 'The daemon can isolate this directory into a session-owned checkout.'
-                : 'A managed checkout is only offered for a directory target where the daemon supports it.'}
+                ? t('The daemon can isolate this directory into a session-owned checkout.')
+                : t('A managed checkout is only offered for a directory target where the daemon supports it.')}
             </p>
           </div>
 
           <div className="flex flex-col gap-2">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">Delegation</h3>
-            <Field label="Sub-agent policy">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">{t('Delegation')}</h3>
+            <Field label={t('Sub-agent policy')}>
               <select
                 value={delegationMode}
                 onChange={event => setDelegationMode(event.target.value as DelegationMode)}
                 className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
               >
                 <option value="default">
-                  {rememberedDelegation ? `Use saved choice (${rememberedDelegation.mode})` : 'Use the launch default'}
+                  {rememberedDelegation
+                    ? tf('Use saved choice (%s)', rememberedDelegation.mode)
+                    : t('Use the launch default')}
                 </option>
-                <option value="native">Native</option>
-                <option value="mjolnir">Mjolnir</option>
-                <option value="none">None</option>
+                <option value="native">{tc('sub-agent policy', 'Native')}</option>
+                <option value="mjolnir">Mjolnir</option> {/* l10n-ignore: the product name */}
+                <option value="none">{tc('sub-agent policy', 'None')}</option>
               </select>
             </Field>
             {delegationMode === 'mjolnir' && (
               <div className="flex flex-col gap-2 rounded-lg border border-line bg-raised p-3">
                 {subagentOptionsLoading && (
                   <p className="text-xs text-muted" role="status">
-                    Loading delegation choices…
+                    {t('Loading delegation choices…')}
                   </p>
                 )}
                 {subagentOptionsError && (
@@ -1319,25 +1390,25 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                 )}
                 <div className="grid gap-2 sm:grid-cols-2">
                   <ChoiceSelect
-                    label="Straightforward model"
+                    label={t('Straightforward model')}
                     value={straightforwardModel}
                     choices={subagentOptions?.models ?? []}
                     onChange={setStraightforwardModel}
                   />
                   <ChoiceSelect
-                    label="Straightforward effort"
+                    label={t('Straightforward effort')}
                     value={straightforwardEffort}
                     choices={subagentOptions?.efforts ?? []}
                     onChange={setStraightforwardEffort}
                   />
                   <ChoiceSelect
-                    label="Subtle model"
+                    label={t('Subtle model')}
                     value={subtleModel}
                     choices={subagentOptions?.models ?? []}
                     onChange={setSubtleModel}
                   />
                   <ChoiceSelect
-                    label="Subtle effort"
+                    label={t('Subtle effort')}
                     value={subtleEffort}
                     choices={subagentOptions?.efforts ?? []}
                     onChange={setSubtleEffort}
@@ -1349,11 +1420,11 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                     checked={orchestrators}
                     onChange={event => setOrchestrators(event.target.checked)}
                   />
-                  Orchestrators
+                  {t('Orchestrators')}
                 </label>
                 {!meta?.orchestrators_configured && (
                   <p className="text-xs text-muted">
-                    Configure orchestrator models in mj&apos;s TUI Settings → Sub-agents.
+                    {t("Configure orchestrator models in mj's TUI Settings → Sub-agents.")}
                   </p>
                 )}
               </div>
@@ -1361,41 +1432,41 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
           </div>
 
           <div className="flex flex-col gap-2">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">Review and opt-outs</h3>
-            <Field label="Review mode">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">{t('Review and opt-outs')}</h3>
+            <Field label={t('Review mode')}>
               <select
                 value={reviewMode}
                 onChange={event => setReviewMode(event.target.value as ReviewMode)}
                 className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
               >
-                <option value="inherit">Inherit configuration</option>
-                <option value="push">Review on push</option>
-                <option value="off">Off</option>
+                <option value="inherit">{t('Inherit configuration')}</option>
+                <option value="push">{t('Review on push')}</option>
+                <option value="off">{t('Off')}</option>
               </select>
             </Field>
             <div className="grid gap-1.5 sm:grid-cols-2">
-              <Check checked={noProjectMemory} onChange={setNoProjectMemory} label="No project memory" />
-              <Check checked={noGithubEvents} onChange={setNoGithubEvents} label="No GitHub events" />
+              <Check checked={noProjectMemory} onChange={setNoProjectMemory} label={t('No project memory')} />
+              <Check checked={noGithubEvents} onChange={setNoGithubEvents} label={t('No GitHub events')} />
               <Check
                 checked={noGithubCredentials}
                 onChange={setNoGithubCredentials}
-                label="Withhold GitHub credentials"
+                label={t('Withhold GitHub credentials')}
               />
               <Check
                 checked={notificationsIgnored}
                 onChange={setNotificationsIgnored}
-                label="Start with notifications ignored"
+                label={t('Start with notifications ignored')}
               />
             </div>
           </div>
         </div>
       </details>
 
-      <Section title="4 · Preflight and launch">
+      <Section title={t('4 · Preflight and launch')}>
         {preflightLoading && (
           <p className="flex items-center gap-2 text-sm text-muted" role="status">
             <LoaderCircle className="size-4 animate-spin" aria-hidden />
-            Checking this project…
+            {t('Checking this project…')}
           </p>
         )}
         {preflightError && (
@@ -1407,25 +1478,30 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
               className="mt-2 inline-flex min-h-8 items-center gap-1.5 rounded-md border border-danger/40 px-2.5 text-xs"
             >
               <RefreshCw className="size-3.5" aria-hidden />
-              Retry check
+              {t('Retry check')}
             </button>
           </div>
         )}
         {!preflightLoading && !preflightError && !preflightRequest && (
           <p className="text-sm text-muted">
             {requiresProjectDirectory
-              ? 'Choose a project directory to run the preflight.'
-              : 'Choose a project to run the preflight.'}
+              ? t('Choose a project directory to run the preflight.')
+              : t('Choose a project to run the preflight.')}
           </p>
         )}
         {pendingRepairs.length > 0 && (
           <div className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
-            <p className="font-medium">Git tracking needs repair before this project can launch.</p>
+            <p className="font-medium">{t('Git tracking needs repair before this project can launch.')}</p>
             <ul className="mt-1 list-disc space-y-1 pl-5 text-xs">
               {pendingRepairs.map(repair => (
                 <li key={`${repair.path}:${repair.missing_remote}`}>
-                  {repair.path}: {repair.branch} tracks missing remote {repair.missing_remote}. Set its
-                  tracking remote to {repair.replacement_remote}.
+                  {tf(
+                    '%s: %s tracks missing remote %s. Set its tracking remote to %s.',
+                    repair.path,
+                    repair.branch,
+                    repair.missing_remote,
+                    repair.replacement_remote,
+                  )}
                 </li>
               ))}
             </ul>
@@ -1434,16 +1510,17 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
               onClick={() => void runPreflight(pendingRepairs)}
               className="mt-2 inline-flex min-h-8 items-center rounded-md border border-warn/50 px-2.5 text-xs"
             >
-              Repair tracking and recheck
+              {t('Repair tracking and recheck')}
             </button>
           </div>
         )}
         {dirtyRepositories.length > 0 && (
           <fieldset className="rounded-lg border border-warn/40 bg-warn/10 p-3">
-            <legend className="px-1 text-sm font-medium text-warn">Uncommitted changes found</legend>
+            <legend className="px-1 text-sm font-medium text-warn">{t('Uncommitted changes found')}</legend>
             <p className="text-xs text-muted">
-              These repositories have local changes. Acknowledge each to launch anyway; uncommitted work
-              stays in the existing checkout.
+              {t(
+                'These repositories have local changes. Acknowledge each to launch anyway; uncommitted work stays in the existing checkout.',
+              )}
             </p>
             <div className="mt-2 flex flex-col gap-1.5">
               {dirtyRepositories.map(repository => (
@@ -1455,7 +1532,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                       setAcknowledgement(current => ({ ...current, [repository]: event.target.checked }))
                     }
                   />
-                  I understand {repository} has uncommitted changes
+                  {tf('I understand %s has uncommitted changes', repository)}
                 </label>
               ))}
             </div>
@@ -1468,24 +1545,29 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
         )}
         {preflight?.local_changes_excluded && (
           <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
-            Unpublished commits and uncommitted local changes are excluded from the isolated workspace;
-            only commits reachable from the published remote are used.
+            {t(
+              'Unpublished commits and uncommitted local changes are excluded from the isolated workspace; only commits reachable from the published remote are used.',
+            )}
           </p>
         )}
         {(preflight?.remote_repositories?.length ?? 0) > 0 && (
           <div className="flex flex-col gap-1 rounded-lg border border-line bg-raised p-3 text-xs text-muted">
-            <p className="font-medium text-fg">Network sources</p>
+            <p className="font-medium text-fg">{t('Network sources')}</p>
             {preflight?.remote_repositories?.map(repository => (
               <p key={repository.id}>
-                <span className="text-fg">{repository.id}</span>: fetch {repository.fetch_url} ·{' '}
-                {repository.default_branch} · push{' '}
-                {repository.push_urls.length ? repository.push_urls.join(', ') : 'none'}
+                {tf(
+                  '%s: fetch %s · %s · push %s',
+                  repository.id,
+                  repository.fetch_url,
+                  repository.default_branch,
+                  repository.push_urls.length ? repository.push_urls.join(', ') : tc('push URLs', 'none'),
+                )}
               </p>
             ))}
           </div>
         )}
         {preflightFresh && !dirtyRepositories.length && pendingRepairs.length === 0 && (
-          <p className="text-sm text-ok">Preflight passed. This project is ready to launch.</p>
+          <p className="text-sm text-ok">{t('Preflight passed. This project is ready to launch.')}</p>
         )}
         {launchError && (
           <p className="text-sm text-danger" role="alert">
@@ -1499,16 +1581,16 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
           className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg disabled:opacity-50"
         >
           {launching && <LoaderCircle className="size-4 animate-spin" aria-hidden />}
-          Launch
+          {t('Launch')}
         </button>
         {!canLaunch && !launching && (
           <p className="text-center text-xs text-muted">
             {preflight?.remote_repairs?.length
-              ? 'Repair Git tracking before launching.'
+              ? t('Repair Git tracking before launching.')
               : dirtyRepositories.length && !dirtyAcknowledged
-                ? 'Acknowledge every repository with uncommitted changes.'
+                ? t('Acknowledge every repository with uncommitted changes.')
                 : allocationError || mountsIncomplete || !preflightFresh
-                  ? 'Finish the project and resource choices above.'
+                  ? t('Finish the project and resource choices above.')
                   : ''}
           </p>
         )}
@@ -1553,7 +1635,7 @@ function ChoiceSelect({
         onChange={event => onChange(event.target.value)}
         className="min-w-0 rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
       >
-        <option value="">Profile default</option>
+        <option value="">{t('Profile default')}</option>
         {choices.map(choice => (
           <option key={choice.value} value={choice.value}>
             {choice.name || choice.value}

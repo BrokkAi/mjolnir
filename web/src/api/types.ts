@@ -665,6 +665,7 @@ export interface ViewerSession {
   latest_event_ordinal: number;
   last_activity_at_ms?: number;
   last_message_at_ms?: number;
+  last_agent_text_at_ms?: number;
   activity_details?: ViewerActivityDetails;
   operation?: ViewerOperation;
   move_recovery?: ViewerMoveRecovery;
@@ -689,6 +690,7 @@ export type SummaryField =
   | 'notification_dismissal'
   | 'notification_card'
   | 'form_holder'
+  | 'notifications_ignored'
   | 'unread_frontier'
   | 'id'
   | 'workspace_id'
@@ -717,6 +719,7 @@ export type SummaryField =
   | 'verdict'
   | 'last_activity_at_ms'
   | 'last_message_at_ms'
+  | 'last_agent_text_at_ms'
   | 'capacity_retry'
   | 'retry_assessment_pending'
   | 'question_message'
@@ -808,6 +811,8 @@ export interface ViewerProfile {
 export interface ViewerTarget {
   id: string;
   kind: string;
+  /** The machine the target runs on (`local` for this computer). */
+  machine?: string;
   permission_mode?: PermissionMode;
   yolo: boolean;
   subagents_configured: boolean;

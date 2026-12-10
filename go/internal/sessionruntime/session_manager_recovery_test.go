@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,15 +34,39 @@ func recoverWorker(plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive boo
 	return RecoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, restartUnresponsive, nil)
 }
 
-func skipRecoveryOnWindows(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("#1296: process cancellation and relay recovery assume Unix")
+// recoveryShell is the POSIX shell the recovery fixtures run their target
+// commands with: the commands stand for what runs on a session's POSIX
+// target, and a Windows controller has none of these programs itself.
+var recoveryShell = sync.OnceValues(core.POSIXShell)
+
+// recoveryPOSIXPath is value spelled with `/` when it is a path on this
+// machine, for the POSIX shell; any other value (a script, a format) is left
+// as it is, since its backslashes are escapes.
+func recoveryPOSIXPath(value string) string {
+	if runtime.GOOS == "windows" && filepath.IsAbs(value) {
+		return filepath.ToSlash(value)
 	}
+	return value
 }
 
-// recoverySpec is a command with a purpose, as the Rust tests build them.
+// recoverySpec is a command with a purpose, as the Rust tests build them. The
+// program is a POSIX one (sh, printf, touch, true, false): on Windows it runs
+// under recoveryShell, with paths on this machine spelled with `/`.
 func recoverySpec(program string, purpose string, args ...string) core.CommandSpec {
+	if runtime.GOOS == "windows" {
+		shell, err := recoveryShell()
+		if err != nil {
+			panic(err)
+		}
+		posix := make([]string, 0, len(args)+4)
+		if program != "sh" {
+			posix = append(posix, "-c", `exec "$@"`, "recovery", program)
+		}
+		for _, arg := range args {
+			posix = append(posix, recoveryPOSIXPath(arg))
+		}
+		program, args = shell, posix
+	}
 	spec := core.NewCommandSpec(program, args)
 	if purpose != "" {
 		spec = spec.WithPurpose(purpose)
@@ -55,7 +80,7 @@ func withRecoveryEnv(spec core.CommandSpec, pairs ...string) core.CommandSpec {
 		env[key] = value
 	}
 	for index := 0; index+1 < len(pairs); index += 2 {
-		env[pairs[index]] = pairs[index+1]
+		env[pairs[index]] = recoveryPOSIXPath(pairs[index+1])
 	}
 	spec.Env = env
 	return spec
@@ -96,7 +121,6 @@ func expectOutcome(t *testing.T, plan sessiontypes.WorkerRecoveryPlan, restartUn
 
 // Hard-won: 9317fe87c: recovery exhausted its 30-second deadline during staging.
 func TestRecoveryAllowsPreparationLongerThanThePreviousThirtySecondDeadline(t *testing.T) {
-	skipRecoveryOnWindows(t)
 	directory := t.TempDir()
 	plan := sessiontypes.WorkerRecoveryPlan{
 		SourceTarget:  smRecoverySourceTarget(),
@@ -135,7 +159,6 @@ func TestOnlyDeadWorkerConnectionFailuresRequestARestart(t *testing.T) {
 }
 
 func TestRecoveryRestartsALiveWorkerOnlyAfterAFailedHandshake(t *testing.T) {
-	skipRecoveryOnWindows(t)
 	directory := t.TempDir()
 	restarted := filepath.Join(directory, "restarted")
 	recovery := func(liveness string) sessiontypes.WorkerRecoveryPlan {
@@ -167,7 +190,6 @@ func TestRecoveryRestartsALiveWorkerOnlyAfterAFailedHandshake(t *testing.T) {
 }
 
 func TestRecoveryReportsAMissingBareWorkspaceWithoutRestarting(t *testing.T) {
-	skipRecoveryOnWindows(t)
 	directory := t.TempDir()
 	missing := filepath.Join(directory, "removed-worktree")
 	restarted := filepath.Join(directory, "worker-restarted")
@@ -194,7 +216,6 @@ func TestRecoveryReportsAMissingBareWorkspaceWithoutRestarting(t *testing.T) {
 // Hard-won: e579584b9: a harness that failed to open on a full disk went to Error once space returned.
 // Hard-won: #1620: a room-for-the-worker-root sample restarted a worker whose workspace mount was still full.
 func TestRecoveryWaitsOnAFullDiskAndRestartsOnceSpaceIsMeasured(t *testing.T) {
-	skipRecoveryOnWindows(t)
 	// The storage board is per process; this host name is this test's own.
 	host := "full-disk-recovery-host"
 	directory := t.TempDir()
@@ -272,7 +293,6 @@ func TestRecoveryWaitsOnAFullDiskAndRestartsOnceSpaceIsMeasured(t *testing.T) {
 func ptrTo[T any](value T) *T { return &value }
 
 func TestRecoveryReplacesOnlyAStaleWorkerBinaryBeforeRestart(t *testing.T) {
-	skipRecoveryOnWindows(t)
 	directory := t.TempDir()
 	source := filepath.Join(directory, "current-worker")
 	refreshed := filepath.Join(directory, "worker-refreshed")
@@ -319,7 +339,6 @@ func TestRecoveryReplacesOnlyAStaleWorkerBinaryBeforeRestart(t *testing.T) {
 }
 
 func TestRecoveryRefreshesAStaleLaunchConfigBeforeRestart(t *testing.T) {
-	skipRecoveryOnWindows(t)
 	directory := t.TempDir()
 	refreshed := filepath.Join(directory, "launch-refreshed")
 	restarted := filepath.Join(directory, "worker-restarted")
@@ -346,7 +365,6 @@ func TestRecoveryRefreshesAStaleLaunchConfigBeforeRestart(t *testing.T) {
 }
 
 func TestRecoveryStartsAStoppedTargetBeforeProbingItsWorker(t *testing.T) {
-	skipRecoveryOnWindows(t)
 	directory := t.TempDir()
 	targetStarted := filepath.Join(directory, "target-started")
 	workerRestarted := filepath.Join(directory, "worker-restarted")
@@ -393,7 +411,6 @@ func TestRecoveryStartsAStoppedTargetBeforeProbingItsWorker(t *testing.T) {
 }
 
 func TestRecoveryReportsAMissingTargetWithoutRunningWorkerCommands(t *testing.T) {
-	skipRecoveryOnWindows(t)
 	plan := sessiontypes.WorkerRecoveryPlan{
 		SourceTarget: smRecoverySourceTarget(),
 		Target: &core.TargetRecoveryPlan{

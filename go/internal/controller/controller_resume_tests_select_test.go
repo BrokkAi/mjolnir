@@ -36,9 +36,6 @@ func unhashedManifestFile(path string, storage string, length int) checkpoint.Ma
 }
 
 func TestOriginlessCloneMirrorVerifiesAndRestoresOnItsSourceHost(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 	source := CommittedRepository(t)
 	session := ManagedCloneSession(source, "local-mirror")
 	worktree := session.ManagedWorktree
@@ -159,9 +156,6 @@ func requireMirrorSource(t *testing.T, selection restoreSelection) selectedMirro
 }
 
 func TestLocalFileOriginProbesThePathGitClones(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 	source := CommittedRepository(t)
 	session := ManagedCloneSession(source, "file-origin-probe")
 	worktree := session.ManagedWorktree
@@ -171,8 +165,10 @@ func TestLocalFileOriginProbesThePathGitClones(t *testing.T) {
 	elsewhere := filepath.Join(nested, "elsewhere")
 	requireNoError(t, os.MkdirAll(elsewhere, 0o777))
 	// URL parsing drops `session/..` and would name this decoy repository.
-	// Git follows the symlink to `nested/elsewhere`, so `session/..` is
-	// `nested` and the clone comes from `nested/origin.git`.
+	// On POSIX, Git follows the symlink to `nested/elsewhere`, so
+	// `session/..` is `nested` and the clone comes from `nested/origin.git`.
+	// Windows applies `..` to the path text before it follows a link, so
+	// there `session/..` is `outer` and Git clones the decoy.
 	decoy := filepath.Join(outer, "origin.git")
 	output, err := exec.Command("git", "init", "--bare", decoy).CombinedOutput()
 	if err != nil {
@@ -180,6 +176,8 @@ func TestLocalFileOriginProbesThePathGitClones(t *testing.T) {
 	}
 	store.TestGit(source, []string{"push", decoy, "HEAD:refs/heads/master"})
 	requireNoError(t, os.Symlink(elsewhere, filepath.Join(outer, "session")))
+	// On Windows this is `file://C:\…`: Git reads a drive where a URL has
+	// its host as the start of the path.
 	url := "file://" + outer + "/session/../origin.git"
 	err = validateSnapshotOrigin(
 		snapshotOriginConfigured{value: url},
@@ -188,7 +186,9 @@ func TestLocalFileOriginProbesThePathGitClones(t *testing.T) {
 		worktree.Target,
 		core.ProcessExecutor{},
 	)
-	if err == nil || !strings.Contains(alternateErrorText(err), "unavailable") {
+	if runtime.GOOS == "windows" {
+		requireNoError(t, err)
+	} else if err == nil || !strings.Contains(alternateErrorText(err), "unavailable") {
 		t.Fatalf("error = %v, want an unavailable origin", err)
 	}
 
@@ -208,9 +208,6 @@ func TestLocalFileOriginProbesThePathGitClones(t *testing.T) {
 }
 
 func TestLocalOriginReplacedByAPlainDirectoryRefuses(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 	source := CommittedRepository(t)
 	session := ManagedCloneSession(source, "plain-origin")
 	worktree := session.ManagedWorktree
@@ -244,9 +241,6 @@ func (e *batchProbeRecordingExecutor) Execute(command *core.CommandSpec) (core.C
 }
 
 func TestLocalOriginPrerequisitesUseOneBatchProbe(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 	source := CommittedRepository(t)
 	session := ManagedCloneSession(source, "batched-prerequisites")
 	worktree := session.ManagedWorktree
@@ -283,9 +277,6 @@ func TestLocalOriginPrerequisitesUseOneBatchProbe(t *testing.T) {
 }
 
 func TestLocalOriginMissingAPrerequisiteRefusesWithItsName(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
 	source := CommittedRepository(t)
 	session := ManagedCloneSession(source, "missing-prerequisite")
 	worktree := session.ManagedWorktree
@@ -718,9 +709,7 @@ func TestRestoreSourceVerificationFallsBackAndReportsEveryFailure(t *testing.T) 
 }
 
 func TestInPlaceSubagentPromptRosterUsesLatestChildState(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("#1291: local bare fixture; a Windows controller runs no local bare sessions")
-	}
+	skipLocalBareOnWindows(t)
 	const child = "MJ_IN_PLACE_ROSTER_FRESHNESS_TEST_CHILD"
 	if _, inChild := os.LookupEnv(child); !inChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("controller::resume::tests", t.Name())).

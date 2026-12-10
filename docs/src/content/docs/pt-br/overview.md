@@ -87,7 +87,7 @@ O Mjolnir deliberadamente não tenta ser nenhum dos itens a seguir:
   armazenamento de sessões. A interface web é um controle remoto pessoal com um
   único domínio de confiança de visualizador, não um sistema de autorização
   para uma equipe.
-- **Um escalonador.** O Mjolnir informa a capacidade dos destinos, mas não faz
+- **Um agendador.** O Mjolnir informa a capacidade dos destinos, mas não faz
   balanceamento de carga nem rejeita trabalho com base na utilização.
 - **Um gerenciador que modifica destinos no lugar.** Contêineres e instâncias
   descartáveis são reconstruídos a partir de arquivos de recuperação. Pacotes e
@@ -174,4 +174,4 @@ compatível; em vez disso, execute o Mjolnir no WSL2.
   sem restrições ou remoto.
 - Leia [Durabilidade e recuperação](/pt-br/durability/) antes de confiar em uma
   sessão para trabalho sem supervisão.
-- Explore [Notificações](/pt-br/notifications/), o [Dashboard de uso e a cota](/pt-br/usage-and-quota/), a [delegação](/pt-br/sessions/#how-mjolnir-sub-agents-work) e o [GitHub Watch](/pt-br/github-watch/).
+- Explore [Notificações](/pt-br/notifications/), o [Dashboard de uso e a cota](/pt-br/usage-and-quota/), a [delegação](/pt-br/sessions/#como-funcionam-os-subagentes-do-mjolnir) e o [GitHub Watch](/pt-br/github-watch/).

@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/tailscale/hujson"
 	"go.yaml.in/yaml/v4"
 )
@@ -1284,7 +1285,15 @@ func (k HarnessKind) InstallAdvice() string {
 // Messages that say no agent was found use it, so each one names every agent
 // Mjolnir looks for. The explicitly configured native Muse adapter is left
 // out.
+//
+// It is in English: the daemon's setup checks use it.
 func HarnessKindEveryDisplayNameOr() string {
+	return HarnessKindEveryDisplayNameOrIn(l10n.For(l10n.English))
+}
+
+// HarnessKindEveryDisplayNameOrIn is HarnessKindEveryDisplayNameOr joined in
+// l's language, for a sentence drawn in that language.
+func HarnessKindEveryDisplayNameOrIn(l l10n.Localizer) string {
 	names := make([]string, 0, len(HarnessKindAll))
 	for _, kind := range HarnessKindAll {
 		if kind.DiscoveredBySetup() {
@@ -1294,7 +1303,7 @@ func HarnessKindEveryDisplayNameOr() string {
 	if len(names) == 0 {
 		panic("a detected harness exists")
 	}
-	return strings.Join(names[:len(names)-1], ", ") + ", or " + names[len(names)-1]
+	return l.F("%s, or %s", strings.Join(names[:len(names)-1], ", "), names[len(names)-1])
 }
 
 // ExecutionEnforcement is how this harness realizes a target-level execution
@@ -1683,7 +1692,39 @@ type QuotaProviderMoonshot struct{}
 type QuotaProviderDeepSeek struct{}
 type QuotaProviderZai struct{}
 type QuotaProviderMeta struct{}
-type QuotaProviderOther struct{ Value string }
+
+// QuotaProviderOther is a provider that is not one of the named companies: a
+// custom endpoint, or a placeholder for a profile whose provider cannot be
+// named yet.
+type QuotaProviderOther struct {
+	// Value is the provider's name (a host or an id); for a placeholder, the
+	// name of the harness whose provider is unknown.
+	Value string
+	// Placeholder says why Value is not a provider's name yet. It is part of
+	// the provider's identity, which is why it is not folded into Value's
+	// text: the words shown for it are chosen where it is drawn.
+	Placeholder QuotaProviderPlaceholder
+}
+
+// QuotaProviderPlaceholder is what a QuotaProviderOther stands in for.
+type QuotaProviderPlaceholder uint8
+
+const (
+	// QuotaProviderNamed is an ordinary provider named by Value.
+	QuotaProviderNamed QuotaProviderPlaceholder = iota
+	// QuotaProviderResolving is a profile whose provider is still being read.
+	QuotaProviderResolving
+	// QuotaProviderUnavailable is a profile whose provider could not be read.
+	QuotaProviderUnavailable
+)
+
+// The wire form of a placeholder is the English sentence older builds wrote
+// as an ordinary provider's name; UnmarshalQuotaProviderJSON is the one place
+// that reads it back.
+const (
+	quotaProviderResolvingSuffix   = " (resolving)"
+	quotaProviderUnavailableSuffix = " (provider unavailable)"
+)
 
 func (QuotaProviderAnthropic) isQuotaProvider() {}
 func (QuotaProviderOpenAI) isQuotaProvider()    {}
@@ -1724,8 +1765,7 @@ func (p QuotaProviderOther) LaunchPreferenceKey() (string, bool) {
 }
 
 func quotaProviderLaunchPreferenceKey(provider QuotaProvider) (string, bool) {
-	if other, ok := provider.(QuotaProviderOther); ok &&
-		(strings.HasSuffix(other.Value, " (resolving)") || strings.HasSuffix(other.Value, " (provider unavailable)")) {
+	if other, ok := provider.(QuotaProviderOther); ok && other.Placeholder != QuotaProviderNamed {
 		return "", false
 	}
 	encoded, err := SerdeJSON(provider)
@@ -1743,7 +1783,16 @@ func (QuotaProviderMoonshot) DisplayName() string  { return "Moonshot" }
 func (QuotaProviderDeepSeek) DisplayName() string  { return "DeepSeek" }
 func (QuotaProviderZai) DisplayName() string       { return "Z.ai" }
 func (QuotaProviderMeta) DisplayName() string      { return "Meta" }
-func (p QuotaProviderOther) DisplayName() string   { return p.Value }
+func (p QuotaProviderOther) DisplayName() string {
+	switch p.Placeholder {
+	case QuotaProviderResolving:
+		return l10n.F("%s (resolving)", p.Value)
+	case QuotaProviderUnavailable:
+		return l10n.F("%s (provider unavailable)", p.Value)
+	case QuotaProviderNamed:
+	}
+	return p.Value
+}
 
 // QuotaProvider serializes as serde's externally tagged enum: a unit variant
 // is its name and Other is `{"Other": name}`.
@@ -1756,7 +1805,15 @@ func (QuotaProviderDeepSeek) MarshalJSON() ([]byte, error)  { return []byte(`"De
 func (QuotaProviderZai) MarshalJSON() ([]byte, error)       { return []byte(`"Zai"`), nil }
 func (QuotaProviderMeta) MarshalJSON() ([]byte, error)      { return []byte(`"Meta"`), nil }
 func (p QuotaProviderOther) MarshalJSON() ([]byte, error) {
-	return json.Marshal(map[string]string{"Other": p.Value})
+	name := p.Value
+	switch p.Placeholder {
+	case QuotaProviderResolving:
+		name += quotaProviderResolvingSuffix
+	case QuotaProviderUnavailable:
+		name += quotaProviderUnavailableSuffix
+	case QuotaProviderNamed:
+	}
+	return json.Marshal(map[string]string{"Other": name})
 }
 
 // UnmarshalQuotaProviderJSON reads serde's externally tagged QuotaProvider.
@@ -1797,6 +1854,12 @@ func UnmarshalQuotaProviderJSON(data []byte) (QuotaProvider, error) {
 		var value string
 		if err := json.Unmarshal(content, &value); err != nil {
 			return nil, err
+		}
+		if name, ok := strings.CutSuffix(value, quotaProviderResolvingSuffix); ok {
+			return QuotaProviderOther{Value: name, Placeholder: QuotaProviderResolving}, nil
+		}
+		if name, ok := strings.CutSuffix(value, quotaProviderUnavailableSuffix); ok {
+			return QuotaProviderOther{Value: name, Placeholder: QuotaProviderUnavailable}, nil
 		}
 		return QuotaProviderOther{Value: value}, nil
 	}
@@ -1933,7 +1996,7 @@ func codexQuotaSourceResolve(profile HarnessProfile) (CodexQuotaSource, QuotaPro
 	provider, err := profile.CodexProvider()
 	if err != nil {
 		slog.Warn("read quota provider", "home", profile.Home, "error", err.Error())
-		return CodexQuotaSourceUnreadable{Value: err.Error()}, QuotaProviderOther{Value: "Codex (provider unavailable)"}
+		return CodexQuotaSourceUnreadable{Value: err.Error()}, QuotaProviderOther{Value: "Codex", Placeholder: QuotaProviderUnavailable}
 	}
 	if provider == nil {
 		return CodexQuotaSourceChatGptLogin{}, QuotaProviderOpenAI{}
@@ -2336,10 +2399,14 @@ func (h HarnessProfile) ConfigureExecutionEnvironment(policy ExecutionPolicy, en
 // CodexProvider is the provider named in this profile's Codex configuration,
 // if any. Always nil for another harness, or when Codex uses its default.
 func (h HarnessProfile) CodexProvider() (*CodexProvider, error) {
+	return h.CodexProviderWithResolver(nil)
+}
+
+func (h HarnessProfile) CodexProviderWithResolver(resolver *CodexProviderResolver) (*CodexProvider, error) {
 	if h.Kind != HarnessKindCodex {
 		return nil, nil
 	}
-	return ReadCodexProvider(h.Home, h.CodexProfile)
+	return resolver.Resolve(h.Home, h.CodexProfile)
 }
 
 // ModelService is the service this profile's harness sends model requests
@@ -2388,7 +2455,9 @@ func (h HarnessProfile) DescribeCodexConfig() string {
 // provider that writes its key into its own `config.toml`; that file is
 // copied into the staged home, so the profile is just as set up as an
 // `env_key` one and needs no interactive login.
-func (h HarnessProfile) AuthScheme() AuthScheme {
+func (h HarnessProfile) AuthScheme() AuthScheme { return h.AuthSchemeWithResolver(nil) }
+
+func (h HarnessProfile) AuthSchemeWithResolver(resolver *CodexProviderResolver) AuthScheme {
 	if h.Kind.KeepsLoginsInDatabase() {
 		return AuthSchemeNativeLoginStore{}
 	}
@@ -2400,7 +2469,7 @@ func (h HarnessProfile) AuthScheme() AuthScheme {
 			return AuthSchemeAwsCredentialChain{}
 		}
 	}
-	provider, err := h.CodexProvider()
+	provider, err := h.CodexProviderWithResolver(resolver)
 	// An unreadable or malformed home is reported where it is read
 	// (EnsureReady, staging, doctor), not silently here.
 	if err != nil || provider == nil {
@@ -2465,8 +2534,10 @@ func (h HarnessProfile) codexProviderAPIKeyFrom(provider CodexProvider) (string,
 // whether the key lives in the profile environment or inline in that file. A
 // login kept in the harness's database (AuthSchemeNativeLoginStore) has no
 // such file in the profile home; this names where a staged home carries it.
-func (h HarnessProfile) AuthenticationMarker() string {
-	switch h.AuthScheme().(type) {
+func (h HarnessProfile) AuthenticationMarker() string { return h.AuthenticationMarkerWithResolver(nil) }
+
+func (h HarnessProfile) AuthenticationMarkerWithResolver(resolver *CodexProviderResolver) string {
+	switch h.AuthSchemeWithResolver(resolver).(type) {
 	case AuthSchemeApiKey:
 		// A harness that reads its key from its environment keeps no file
 		// that proves it; its kind's marker names where one would be.
@@ -2479,7 +2550,7 @@ func (h HarnessProfile) AuthenticationMarker() string {
 	case AuthSchemeNativeLogin, AuthSchemeNativeLoginStore:
 		return HarnessAuthenticationMarker(h.Kind, h.Home)
 	}
-	panic(fmt.Sprintf("unclassified auth scheme %T", h.AuthScheme()))
+	panic(fmt.Sprintf("unclassified auth scheme %T", h.AuthSchemeWithResolver(resolver)))
 }
 
 // CredentialFreshness: see CredentialFreshness. An API key does not expire or
@@ -3184,8 +3255,12 @@ func (h HarnessProfile) CodexLogin() (CodexLogin, bool) {
 // the worker adds the target's own login environment later and has to remove
 // them from that too.
 func (h HarnessProfile) ExcludeHarnessEnvironment(environment map[string]string) []string {
+	return h.ExcludeHarnessEnvironmentWithResolver(environment, nil)
+}
+
+func (h HarnessProfile) ExcludeHarnessEnvironmentWithResolver(environment map[string]string, resolver *CodexProviderResolver) []string {
 	builtInWithoutOpenAIAuth := false
-	if provider, err := h.CodexProvider(); err == nil && provider != nil {
+	if provider, err := h.CodexProviderWithResolver(resolver); err == nil && provider != nil {
 		if builtIn, ok := provider.BuiltIn(); ok && !builtIn.UsesCodexLogin() {
 			builtInWithoutOpenAIAuth = true
 		}

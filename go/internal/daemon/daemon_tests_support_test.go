@@ -10,7 +10,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -55,18 +54,6 @@ func isolatedTestStore(t *testing.T, module string) bool {
 func startupPromptTestStore(t *testing.T) bool {
 	t.Helper()
 	return isolatedTestStore(t, daemonTestsModule)
-}
-
-// skipWithoutLocalBareFixture skips, on a Windows host, a test whose fixture
-// is a local bare session with a worker root on this machine. A local bare
-// worker root is a POSIX path on every controller, and a Windows controller
-// runs no local bare sessions, so it can hold no such fixture. why says what
-// covering the test through a container or SSH session would take.
-func skipWithoutLocalBareFixture(t *testing.T, why string) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("#1291: local bare fixture, which a Windows controller runs no session on; " + why)
-	}
 }
 
 // unstartedLocalBareRoot is the worker root of a local bare session that a
@@ -392,4 +379,16 @@ func operationalView(id string, live core.RelayOperationalState) wiretypes.Runti
 	snapshot := core.NewSharedSnapshot(live)
 	view.Operational = &snapshot
 	return view
+}
+
+// skipLocalBareOnWindows skips a test whose fixture records a local bare
+// session, a worker on the controller's own machine. A Windows controller
+// runs none (core.HostRunsWorkers), so the store refuses the fixture's
+// worker root there. #1291: the test runs on Windows once it has a second
+// placement on the stand-in container, as the park and fenced Move tests do.
+func skipLocalBareOnWindows(t *testing.T) {
+	t.Helper()
+	if !core.HostRunsWorkers {
+		t.Skip("#1291: records a local bare session, which a Windows controller does not run; needs the stand-in container placement")
+	}
 }

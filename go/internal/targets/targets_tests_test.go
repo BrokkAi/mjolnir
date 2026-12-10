@@ -103,6 +103,40 @@ func (e *testExecutor) NotifyNotice(notice string) {
 
 // skipOnWindows is Rust's `#[cfg_attr(windows, ignore = ...)]` and
 // `#[cfg(unix)]` on a test.
+// targetsHelperKey names what TestTargetsHelperProcess does when this test
+// binary is started again as a command's child.
+const targetsHelperKey = "MJ_TARGETS_TEST_HELPER"
+
+// TestTargetsHelperProcess is not a test: helperCommand starts this binary
+// again to run it, a child every platform can start, where `sh -c` exists
+// only on Unix. It sleeps for 30 seconds without reading its input, or
+// prints `ready`.
+func TestTargetsHelperProcess(t *testing.T) {
+	switch os.Getenv(targetsHelperKey) {
+	case "":
+		return
+	case "sleep":
+		time.Sleep(30 * time.Second)
+	case "ready":
+		fmt.Print("ready")
+	}
+	os.Exit(0)
+}
+
+// helperCommand is a command that runs TestTargetsHelperProcess as action.
+func helperCommand(t *testing.T, action string) core.CommandSpec {
+	t.Helper()
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := core.NewCommandSpec(program, []string{"-test.run=^TestTargetsHelperProcess$"})
+	// A race-built binary sleeps atexit_sleep_ms (1000 by default) before it
+	// exits, so a child would not answer inside a one-second deadline.
+	command.Env = map[string]string{targetsHelperKey: action, "GORACE": "atexit_sleep_ms=0"}
+	return command
+}
+
 func skipOnWindows(t *testing.T, reason string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {

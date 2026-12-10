@@ -17,7 +17,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -147,6 +146,7 @@ func TestForceDestructionWaitsForATeardownAlreadyRunningInsteadOfCancellingIt(t 
 func TestForceDestructionCancelsATeardownThatOutlivesTheWait(t *testing.T) {
 	isolateTestStore(t)
 	state := testRuntimeState(t)
+	state.forceDestroyPreemptTimeout = 200 * time.Millisecond
 	started := make(chan struct{})
 	ctx, cancel := context.WithTimeout(t.Context(), resumeTestTimeout)
 	defer cancel()
@@ -156,7 +156,7 @@ func TestForceDestructionCancelsATeardownThatOutlivesTheWait(t *testing.T) {
 			close(started)
 			for !cancelled.Load() {
 				select {
-				case <-time.After(100 * time.Millisecond):
+				case <-time.After(5 * time.Millisecond):
 				case <-ctx.Done():
 					return nil, ctx.Err()
 				}
@@ -178,6 +178,7 @@ func TestForceDestructionCancelsATeardownThatOutlivesTheWait(t *testing.T) {
 func TestForceDestructionWaitsForACommittedCloseAndNeverCancelsIt(t *testing.T) {
 	isolateTestStore(t)
 	state := testRuntimeState(t)
+	state.forceDestroyPreemptTimeout = 200 * time.Millisecond
 	control := NewLifecycleControl()
 	ctx, cancel := context.WithTimeout(t.Context(), resumeTestTimeout)
 	defer cancel()
@@ -212,6 +213,7 @@ func TestForceDestructionWaitsForACommittedCloseAndNeverCancelsIt(t *testing.T) 
 func TestForceDestructionPreemptionTimesOutWithoutDestroying(t *testing.T) {
 	isolateTestStore(t)
 	state := testRuntimeState(t)
+	state.forceDestroyPreemptTimeout = 200 * time.Millisecond
 	ctx, cancel := context.WithTimeout(t.Context(), resumeTestTimeout)
 	defer cancel()
 	// A lifecycle that ignores cancellation forever.
@@ -383,9 +385,6 @@ func TestAttachedRunningSessionSkipsTargetLossClassification(t *testing.T) {
 }
 
 func TestAttachedChildPreventsOwnerTargetLoss(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if !resumeInIsolatedParkedTest(t) {
 		return
 	}
@@ -424,9 +423,6 @@ func TestAttachedChildPreventsOwnerTargetLoss(t *testing.T) {
 }
 
 func TestRunningLocalResumeSucceedsWhileWorkerReconnects(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if !resumeInIsolatedParkedTest(t) {
 		return
 	}
@@ -442,9 +438,6 @@ func TestRunningLocalResumeSucceedsWhileWorkerReconnects(t *testing.T) {
 }
 
 func TestDisconnectedLocalResumeDoesNotReturnEarly(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if !resumeInIsolatedParkedTest(t) {
 		return
 	}
@@ -509,9 +502,6 @@ func TestCancellingResumeRetiresItsWorkspaceWaitWithoutAdmission(t *testing.T) {
 }
 
 func TestArchiveParentWaitsForStoppedChild(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if !resumeInIsolatedParkedTest(t) {
 		return
 	}
@@ -555,9 +545,6 @@ func TestArchiveParentWaitsForStoppedChild(t *testing.T) {
 }
 
 func TestArchiveRefusesParentWithLiveOrResumeEligibleOwnedChild(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if !resumeInIsolatedParkedTest(t) {
 		return
 	}
@@ -598,9 +585,7 @@ func TestArchiveRefusesParentWithLiveOrResumeEligibleOwnedChild(t *testing.T) {
 
 // Hard-won: #1739: archive could remove the only recovery copy after the source disappeared.
 func TestArchiveMissingRepositoryPreservesRecoveryArchive(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
+	skipLocalBareOnWindows(t)
 	if !resumeInIsolatedParkedTest(t) {
 		return
 	}
@@ -807,9 +792,7 @@ func resumePublicNotices(state *RuntimeState) []wiretypes.RuntimeNotice {
 // automatic path may discard work: a checkout with uncommitted changes stays,
 // with its branch, and the notice says where it is.
 func TestDiscardingALostSessionRemovesItsRecordButKeepsADirtyCheckout(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_DISCARD_LOST_CHILD"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
@@ -875,9 +858,6 @@ func TestDiscardingALostSessionRemovesItsRecordButKeepsADirtyCheckout(t *testing
 }
 
 func TestArchivingOldChildrenNeedsNoIndexCopyAndPreservesTheParent(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	if !resumeInIsolatedLiveParentTest(t) {
 		return
 	}
@@ -948,9 +928,7 @@ func TestArchivingOldChildrenNeedsNoIndexCopyAndPreservesTheParent(t *testing.T)
 //
 // Hard-won: ab7d7f49: SessionWiki missed a prompted session created and destroyed between syncs.
 func TestADestroyedSessionIsStillFoundByItsID(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_DESTROY_INDEX_CHILD"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		directory := t.TempDir()
@@ -1179,9 +1157,6 @@ func TestADestroyedSessionIsStillFoundByItsID(t *testing.T) {
 }
 
 func TestLiveSyncDestroyCancelsWriterBeforeRemovingMirrors(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	const child = "MJ_TEST_LIVE_SYNC_DESTROY"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		directory := t.TempDir()
@@ -1372,9 +1347,7 @@ func TestRetiredHarnessChildIsStoppedBeforeItsParentSuspends(t *testing.T) {
 }
 
 func TestRetiredHarnessStopKeepsIndependentDescendants(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_RETIRED_HARNESS_INDEPENDENT_DESCENDANTS"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
@@ -1534,9 +1507,6 @@ func resumeTestMetadata(address netip.AddrPort) client.DaemonMetadata {
 }
 
 func TestRemovedHostObservationPreservesCheckpointAsError(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	const child = "MJ_TEST_REMOVED_HOST_OBSERVATION"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
@@ -1686,7 +1656,6 @@ func TestRemovedHostObservationPreservesCheckpointAsError(t *testing.T) {
 // provision with — provisioning never re-resolves against a fresher
 // capacity reading than the lease holds.
 func TestReserveResumeContainerCapacityResolvesTheSizelessDefaultOnce(t *testing.T) {
-	suspendSkipUnlessUnix(t)
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -1747,7 +1716,6 @@ func TestReserveResumeContainerCapacityResolvesTheSizelessDefaultOnce(t *testing
 // returned) allocation is clamped to those totals — not left unclamped
 // for the sampled admission to refuse.
 func TestReserveResumeContainerCapacityClampsToTheAdmissionSample(t *testing.T) {
-	suspendSkipUnlessUnix(t)
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -1821,7 +1789,6 @@ func TestReserveResumeContainerCapacityClampsToTheAdmissionSample(t *testing.T) 
 // sizeless default clamped to it is refused there — the same minimum a
 // fresh launch faces — instead of provisioning a size no launch may use.
 func TestReserveResumeContainerCapacityRefusesBelowMinimumSample(t *testing.T) {
-	suspendSkipUnlessUnix(t)
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -1890,9 +1857,7 @@ func TestReserveResumeContainerCapacityRefusesBelowMinimumSample(t *testing.T) {
 }
 
 func TestQueuedResumeRechecksStateAfterSuspendBeforeReservingCapacity(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_QUEUED_RESUME_CLEANUP"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		directory := t.TempDir()
@@ -2040,9 +2005,7 @@ esac
 //
 // Hard-won: bcbba06e: daemon restart during a non-durable destroy resurrected its parent session.
 func TestAGracefulStopWaitsForADestroyInFlight(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_STOP_DRAINS_DESTROY_CHILD"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		directory := t.TempDir()
@@ -2169,9 +2132,7 @@ func TestAGracefulStopWaitsForADestroyInFlight(t *testing.T) {
 }
 
 func TestParentSuspendRecordsOnlyChildrenItStopsAndResumeKeepsFailedChildrenEligible(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
+	skipLocalBareOnWindows(t)
 	if !resumeInIsolatedParkedTest(t) {
 		return
 	}
@@ -2431,9 +2392,7 @@ func resumeArchivableStoppedSession(t *testing.T) {
 
 // Hard-won: #1628: pre-admission teardown could make handoff wait on automatic cleanup.
 func TestDeferredCleanupSerializesQueuedDestroyAndArchiveWithoutHoldingHandoff(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
+	skipLocalBareOnWindows(t)
 	root, _, isChild := resumeDeferredCleanupTest(t, "queue")
 	if !isChild {
 		return
@@ -2527,9 +2486,7 @@ func TestDeferredCleanupSerializesQueuedDestroyAndArchiveWithoutHoldingHandoff(t
 
 // Hard-won: #1628: archive running retained storage cleanup before automatic cleanup held handoff admission.
 func TestDeferredCleanupInsideArchiveYieldsHandoffWithoutDestroyingSession(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
+	skipLocalBareOnWindows(t)
 	root, _, isChild := resumeDeferredCleanupTest(t, "archive")
 	if !isChild {
 		return
@@ -2623,9 +2580,7 @@ func TestDeferredCleanupInsideArchiveYieldsHandoffWithoutDestroyingSession(t *te
 
 // Hard-won: #1709: repeated close of an Error session cycled through Closing.
 func TestRepeatedErrorClosePreservesErrorAndResumeRepairs(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
+	skipLocalBareOnWindows(t)
 	if !inIsolatedLiveParentTest(t, "repeated_error_close_preserves_error_and_resume_repairs") {
 		return
 	}

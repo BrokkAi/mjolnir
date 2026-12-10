@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { DecisionCard, DecisionResponseKind, SessionRow } from '../../api/types';
 import { MarkdownContent } from '../../components/MarkdownContent';
+import { t, tc, tf } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { relativeTime } from './notificationsLogic';
@@ -43,14 +44,14 @@ export function DecisionCardItem({ card, row, workspaceName, now, active }: {
     if (option && !card.suspended && !pending) { event.preventDefault(); setSelected(option.id); }
   }}>
     <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
-      <span className="rounded-full border border-accent/50 px-2 py-1 font-semibold text-accent">Decision</span>
+      <span className="rounded-full border border-accent/50 px-2 py-1 font-semibold text-accent">{t('Decision')}</span>
       {checkin && <span className="rounded-full border border-warn/50 bg-warn/10 px-2 py-1 font-semibold text-warn">
-        Review check-in{card.review_round != null ? ` · Round ${card.review_round}` : ''}{card.review_root ? ` · ${card.review_root.split(/[\\/]/).filter(Boolean).pop()}` : ''}
+        {card.review_round != null ? tf('Review check-in · Round %d', card.review_round) : t('Review check-in')}{card.review_root ? ` · ${card.review_root.split(/[\\/]/).filter(Boolean).pop()}` : ''}
       </span>}
       {workspaceName && <span>{workspaceName}</span>} <span>{row.title || row.id}</span>
       <span>{relativeTime(card.created_at_ms, now)}</span>
-      <span>{card.suspended ? 'Suspended — resume to answer' : row.attention === 'working' ? '● working' : 'Idle'}</span>
-      {card.suspended && <button type="button" className={button} onClick={() => row.workspace_id && navigate({ name: 'resume', workspaceId: row.workspace_id, sessionId: row.id, from: 'priority' })}>Resume</button>}
+      <span>{card.suspended ? t('Suspended — resume to answer') : row.attention === 'working' ? t('● working') : t('Idle')}</span>
+      {card.suspended && <button type="button" className={button} onClick={() => row.workspace_id && navigate({ name: 'resume', workspaceId: row.workspace_id, sessionId: row.id, from: 'priority' })}>{t('Resume')}</button>}
     </div>
     <h2 className="mt-3 text-lg font-semibold text-fg">{card.headline}</h2>
     {card.recommendation && <div className="mt-2"><MarkdownContent text={card.recommendation} compact /></div>}
@@ -63,18 +64,18 @@ export function DecisionCardItem({ card, row, workspaceName, now, active }: {
       </>}
     </section>)}
     <div className="mt-3 space-y-2">{card.options.map((option, i) => <button key={option.id} type="button" disabled={card.suspended || pending} aria-pressed={selected === option.id} onClick={() => setSelected(option.id)} className={`block w-full rounded-lg border p-3 text-left disabled:opacity-50 ${selected === option.id ? 'border-accent bg-accent/10' : 'border-line'}`}>
-      <span className="font-semibold">{i + 1}. {option.label}</span> {option.recommended && <span className="text-xs text-accent">Recommended</span>}
-      {i < 9 && <span className="float-right text-xs text-muted">⌘{i + 1} / Ctrl+{i + 1}</span>}
+      <span className="font-semibold">{i + 1}. {option.label}</span> {option.recommended && <span className="text-xs text-accent">{tc('decision option', 'Recommended')}</span>}
+      {i < 9 && <span className="float-right text-xs text-muted">⌘{i + 1} / Ctrl+{i + 1}</span>} {/* l10n-ignore: key names */}
       {option.consequence && <span className="block text-sm text-muted">{option.consequence}</span>}
     </button>)}</div>
-    {selected && <button type="button" className={`${button} mt-2`} disabled={pending || card.suspended} onClick={() => void respond('option', selected)}>Confirm selection</button>}
+    {selected && <button type="button" className={`${button} mt-2`} disabled={pending || card.suspended} onClick={() => void respond('option', selected)}>{t('Confirm selection')}</button>}
     <div className="mt-3 flex flex-wrap gap-2">{card.context_qa?.map((qa, i) => { const qaKey = qa.id && qaCounts.get(qa.id) === 1 ? `id:${qa.id}` : `idx:${i}`; return <div key={qaKey} className="w-full"><button type="button" className={button} aria-expanded={expanded.includes(qaKey)} onClick={() => setExpanded(old => old.includes(qaKey) ? old.filter(id => id !== qaKey) : [...old, qaKey])}>? {i + 1} {qa.question}</button>{expanded.includes(qaKey) && <div className="p-2"><MarkdownContent text={qa.answer} compact />{qa.citation && <p className="text-sm text-muted">{qa.citation}</p>}</div>}</div>; })}</div>
     <form className="mt-3 flex gap-2" onSubmit={event => { event.preventDefault(); if (draft.trim()) void respond('note'); }}>
-      <input aria-label="Quick Reply" className="min-w-0 flex-1 rounded-lg border border-line bg-bg px-3 text-fg" value={draft} onChange={event => setDraft(event.target.value)} placeholder="Quick Reply" disabled={card.suspended || pending} />
-      <button className={button} disabled={card.suspended || pending || !draft.trim()}>Send</button>
+      <input aria-label={t('Quick Reply')} className="min-w-0 flex-1 rounded-lg border border-line bg-bg px-3 text-fg" value={draft} onChange={event => setDraft(event.target.value)} placeholder={t('Quick Reply')} disabled={card.suspended || pending} />
+      <button className={button} disabled={card.suspended || pending || !draft.trim()}>{t('Send')}</button>
     </form>
     {error && <p role="alert" className="mt-2 text-sm text-danger">{error}</p>}
-    <div className="mt-3 flex gap-2">{!checkin && <button type="button" className={button} disabled={card.suspended || pending} onClick={() => void respond('dismiss')}>Dismiss</button>}
-      <button type="button" className={button} onClick={() => navigate({ name: 'conversation', sessionId: row.id, from: 'priority' })}>Open Session ↗</button></div>
+    <div className="mt-3 flex gap-2">{!checkin && <button type="button" className={button} disabled={card.suspended || pending} onClick={() => void respond('dismiss')}>{t('Dismiss')}</button>}
+      <button type="button" className={button} onClick={() => navigate({ name: 'conversation', sessionId: row.id, from: 'priority' })}>{t('Open Session ↗')}</button></div>
   </article>;
 }

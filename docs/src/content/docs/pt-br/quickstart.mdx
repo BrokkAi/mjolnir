@@ -1,7 +1,7 @@
 ---
 title: Início rápido
 description: Configurar o Mjolnir, verificar a instalação e iniciar sua primeira sessão de harness.
-sourceHash: "a65ddd1aaf0b"
+sourceHash: "9b8890a0d31f"
 ---
 
 import { Image } from 'astro:assets';
@@ -58,7 +58,7 @@ a pasta.
 ### Se nenhum agente de código estiver instalado
 
 Escolha **Configurar um agente gerenciado** na tela de boas-vindas da primeira execução ou abra
-Configurações (`prefix+s`) → **Perfis de agente** → **Configurar gerenciado**. Escolha o agente
+Configurações (`prefix+s`) → **Perfis de agente** → **Configurar agente gerenciado**. Escolha o agente
 que você quer usar. O Mjolnir cria um perfil no próprio diretório de configuração,
 salva-o, instala exatamente a versão fixada do harness e abre o fluxo de login desse
 harness. Você não precisa escolher um diretório home nem instalar a CLI do agente.
@@ -82,7 +82,7 @@ que aponta para o seu próprio diretório home do agente; `mj login --cli` sempr
 `PATH`.
 
 Codex, Claude Code e Muse Code reutilizam o Node.js 22 ou mais recente com npm quando ele está
-disponível. O Mjolnir gerencia o `@brokkai/dsh-acp@0.8.2` e precisa do Node.js 24.9 ou
+disponível. O Mjolnir gerencia o `@brokkai/dsh-acp@0.8.4` e precisa do Node.js 24.9 ou
 mais recente para ele; quando necessário, o Mjolnir fornece um Node.js 24.22.1 gerenciado. Um
 `dsh-acp` compatível que já esteja no `PATH` pode ser reutilizado. Os artefatos dos harness são
 baixados pelo próprio Mjolnir e verificados por SHA-256; a configuração não exige
@@ -171,7 +171,7 @@ Controles úteis para a primeira execução:
 | `prefix+s` | Editar a configuração em Configurações |
 | `prefix+q` | Desconectar este terminal |
 
-O prefixo é `ctrl+b`, o mesmo do tmux: pressione-o, solte-o e depois pressione a segunda tecla. Todas as teclas daqui, incluindo o prefixo, podem ser editadas em `config.toml`, na seção `[keys]`; consulte [Interface do terminal](/pt-br/terminal-surface/#prefix-key) para a tabela padrão completa e [Configuração](/pt-br/configuration/#teclas-keys) para a sintaxe.
+O prefixo é `ctrl+b`, o mesmo do tmux: pressione-o, solte-o e depois pressione a segunda tecla. Todas as teclas daqui, incluindo o prefixo, podem ser editadas em `config.toml`, na seção `[keys]`; consulte [Interface do terminal](/pt-br/terminal-surface/#tecla-de-prefixo) para a tabela padrão completa e [Configuração](/pt-br/configuration/#teclas-keys) para a sintaxe.
 
 O [guia da interface do terminal](/pt-br/terminal-surface/) cobre o dimensionamento dos painéis, o mapa de teclas completo da caixa de mensagem, a paleta de comandos e os comandos de shell com `!`.
 
@@ -202,7 +202,7 @@ remoto, ou na branch que você indicar com `mj new --branch`), e o `origin` dele
 o mesmo remoto que o seu. A sua cópia de trabalho não é alterada: a branch, os arquivos
 e quaisquer alterações sem commit continuam como estão, e o Mjolnir não adiciona nenhuma branch ao
 seu repositório. Para que o agente edite diretamente a sua cópia de trabalho, desmarque
-**Criar cópia de trabalho isolada** na etapa de revisão do assistente. Os destinos de contêiner, SSH e
+**Criar uma cópia de trabalho isolada** na etapa de revisão do assistente. Os destinos de contêiner, SSH e
 EC2 também trabalham no próprio clone e não tocam na sua cópia de trabalho.
 
 Para extrair o trabalho:
@@ -236,9 +236,9 @@ sessão que você iniciou diretamente no Claude Code, Codex, Kimi Code, Grok Bui
 Muse Code, OpenCode, DSH ou Antigravity CLI. Do OpenCode são importadas sessões SQLite,
 e do DSH, registros de sessão do dsh-acp. A importação não altera
 o seu repositório. Para um projeto Git bare, a caixa de diálogo mostra as
-alterações sem commit e oferece **Criar cópia de trabalho isolada**. Marque essa opção para
+alterações sem commit e oferece **Criar uma cópia de trabalho isolada**. Marque essa opção para
 retomar em um clone gerenciado limpo ou desmarque-a para usar a cópia de trabalho original
-com os arquivos atuais. Consulte [sessões](/pt-br/sessions/#import-a-native-harness-session).
+com os arquivos atuais. Consulte [sessões](/pt-br/sessions/#importar-uma-sessão-nativa-de-harness).
 
 ## Parar e desinstalar
 

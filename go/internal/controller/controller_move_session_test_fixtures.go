@@ -500,11 +500,51 @@ const InPlaceDestinationProfile = "claude-destination"
 // store of the running test, so the caller runs in an isolated store.
 // Rust: #[cfg(unix)]
 func TestFixturesInPlaceFixture(destinationKind core.HarnessKind, sourceKind core.HarnessKind) InPlaceFixture {
+	return inPlaceFixture(destinationKind, sourceKind, nil)
+}
+
+// TestFixturesInPlaceFixtureInContainer is `in_place_fixture` with the source
+// in a Docker container, a target every controller runs (a Windows one runs
+// no local bare sessions). The container's file system is the directory
+// containerRoot of this machine: the fixture writes the worker root and the
+// checkout there, at their paths in the container, where a stand-in engine
+// that maps the container's paths onto containerRoot finds them. The
+// container's worker is its image's, so no stand-in `hel` is installed.
+// WorkerRoot and Checkout are where those are on this machine.
+func TestFixturesInPlaceFixtureInContainer(destinationKind core.HarnessKind, sourceKind core.HarnessKind, containerRoot string) InPlaceFixture {
+	return inPlaceFixture(destinationKind, sourceKind, &containerRoot)
+}
+
+// inPlaceFixture is `in_place_fixture` on a local bare worker, or in the
+// container whose file system is containerRoot when that is not nil.
+func inPlaceFixture(destinationKind core.HarnessKind, sourceKind core.HarnessKind, containerRoot *string) InPlaceFixture {
 	directory, err := os.MkdirTemp("", "mj-in-place-fixture-")
 	fixturePanic(err)
 	// A LocalBare worker root has to end in the session id.
 	workerRoot := filepath.Join(directory, core.LatchRelaySession)
 	checkout := filepath.Join(directory, "checkout")
+	targetTemplateID := "local-bare"
+	var targetTemplate core.TargetTemplate = core.TargetTemplateLocalBare{}
+	var target core.TargetLocator = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+	projectDirectory := checkout
+	if containerRoot != nil {
+		container, err := core.ResourceName(core.LatchRelaySession)
+		fixturePanic(err)
+		targetTemplateID = "docker"
+		targetTemplate = core.TargetTemplateLocalDocker{ContainerTemplate: core.ContainerTemplate{
+			Image:            core.DefaultSessionImage,
+			PullPolicy:       core.ImagePullPolicyAuto,
+			WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{},
+		}}
+		target = core.TargetLocatorLocalDocker{ContainerID: container}
+		backend, err := core.TargetsTargetLocatorFromRecordedTarget(core.RecordedTarget{Locator: target, SessionID: core.LatchRelaySession})
+		fixturePanic(err)
+		containerWorkerRoot, err := core.WorkerRoot(&backend, core.LatchRelaySession)
+		fixturePanic(err)
+		workerRoot = filepath.Join(*containerRoot, filepath.FromSlash(containerWorkerRoot))
+		projectDirectory = core.ContainerWorkspace
+		checkout = filepath.Join(*containerRoot, filepath.FromSlash(projectDirectory))
+	}
 	archives := filepath.Join(directory, "archives")
 	sourceHome := filepath.Join(directory, "source-profile")
 	destinationHome := filepath.Join(directory, "destination-profile")
@@ -552,7 +592,9 @@ func TestFixturesInPlaceFixture(destinationKind core.HarnessKind, sourceKind cor
 		// The source has a conversation, which a same-harness move continues.
 		true,
 	)
-	InstallInPlaceWorkerScript(workerRoot, checkpoint.EventFrontier, strings.Repeat("a", 64))
+	if containerRoot == nil {
+		InstallInPlaceWorkerScript(workerRoot, checkpoint.EventFrontier, strings.Repeat("a", 64))
+	}
 
 	// `validate_move_checkpoint` re-reads the configuration from disk, so the
 	// controller's configuration has to be the persisted one.
@@ -567,7 +609,7 @@ func TestFixturesInPlaceFixture(destinationKind core.HarnessKind, sourceKind cor
 		} {
 			config.Profiles[profile.id] = core.NewHarnessProfile(profile.kind, profile.home)
 		}
-		config.Targets["local-bare"] = core.TargetTemplateLocalBare{}
+		config.Targets[targetTemplateID] = targetTemplate
 		return struct{}{}, nil
 	})
 	fixturePanic(err)
@@ -575,9 +617,9 @@ func TestFixturesInPlaceFixture(destinationKind core.HarnessKind, sourceKind cor
 	session := store.CheckpointTestSession(core.LatchRelaySession)
 	session.HarnessKind = sourceKind
 	session.LastProfile = InPlaceSourceProfile
-	session.TargetTemplateID = "local-bare"
-	session.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
-	session.ProjectDirectory = &checkout
+	session.TargetTemplateID = targetTemplateID
+	session.Target = target
+	session.ProjectDirectory = &projectDirectory
 	session.State = core.SessionStateRunning
 	session.Checkpoint = &checkpoint
 	fixturePanic(store.SaveSession(&session))
@@ -598,7 +640,7 @@ func TestFixturesInPlaceFixture(destinationKind core.HarnessKind, sourceKind cor
 		"session_id":         core.LatchRelaySession,
 		"profile_id":         InPlaceSourceProfile,
 		"bundle_id":          "bundle",
-		"target_template_id": "local-bare",
+		"target_template_id": targetTemplateID,
 	})
 	fixturePanic(err)
 	fixturePanic(os.WriteFile(filepath.Join(workerRoot, "ownership.json"), ownership, 0o666))

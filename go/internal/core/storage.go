@@ -278,7 +278,10 @@ type MaterializedSessionMutation struct {
 	// LastActivityAtMs is the relay receipt time for this event. Persistence
 	// and the actor cache both take a monotonic maximum so removing detail
 	// rows cannot move activity backwards.
-	LastActivityAtMs    *int64
+	LastActivityAtMs *int64
+	// LastAgentTextAtMs is when this mutation's event carried non-blank
+	// agent text; nil for every other event.
+	LastAgentTextAtMs   *int64
 	Execution           *MaterializedExecutionState
 	SessionTitle        **string
 	Configuration       *SessionConfiguration
@@ -720,7 +723,7 @@ func (s *TurnReviewState) RecordSupervisorCheckin() bool {
 func (s *TurnReviewState) RecordSupervisorCheckinRoots() []string {
 	var roots []string
 	for root, chain := range s.ReviewChains {
-		if chain.IsArmed() && chain.CheckinDecisionID == nil {
+		if chain.IsArmed() && chain.CheckinDecisionID == nil && (chain.CheckinTarget == nil || *chain.CheckinTarget != ReviewCheckinTargetCard) {
 			chain.CheckedInRound = chain.Round
 			chain.CheckinTarget = nil
 			s.ReviewChains[root] = chain
@@ -735,7 +738,7 @@ func (s *TurnReviewState) ClearSupervisorRoots(roots []string) bool {
 	changed := false
 	for _, root := range roots {
 		chain, ok := s.ReviewChains[root]
-		if ok && chain.IsArmed() && chain.CheckinDecisionID == nil {
+		if ok && chain.IsArmed() && chain.CheckinDecisionID == nil && (chain.CheckinTarget == nil || *chain.CheckinTarget != ReviewCheckinTargetCard) {
 			chain.CheckedInRound = chain.Round
 			chain.CheckinTarget = nil
 			s.ReviewChains[root] = chain

@@ -8,31 +8,12 @@ import (
 	"context"
 	"os"
 	"os/exec"
-	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
-
-// lifecycleBRequireUnix is Rust's `#[cfg(unix)]` on a test: the test does not
-// exist on Windows.
-func lifecycleBRequireUnix(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
-}
-
-// lifecycleBIgnoreOnWindows is Rust's `#[cfg_attr(windows, ignore = reason)]`
-// on a test.
-func lifecycleBIgnoreOnWindows(t *testing.T, reason string) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip(reason)
-	}
-}
 
 // lifecycleBGit runs `git args...` in directory (the process's own directory
 // when empty) with environment added to the ambient one, as the tests'

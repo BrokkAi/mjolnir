@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -49,9 +48,6 @@ func serveInProcessLeasedRelay(lookup func(string) (string, bool), stdin io.Read
 // leases the connection.
 // Hard-won: #1562: the outer quota deadline expired while the worker was still accepting a command.
 func TestSlowQuotaSchedulingFinishesAndYieldsToAPersonsMove(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the Rust test is unix only")
-	}
 	const child = "MJ_TEST_SLOW_QUOTA_ADMISSION"
 	mode, isChild := os.LookupEnv(child)
 	if !isChild {

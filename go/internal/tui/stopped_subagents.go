@@ -10,11 +10,14 @@
 package tui
 
 import (
+	"strings"
+
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // StoppedSubagentPane is a stopped sub-agent's stored conversation.
@@ -77,7 +80,7 @@ func (d *DashboardState) renderStoppedSubagent(frame *chat.Frame, paneID PaneId,
 	if session := d.state.Get().Sessions.GetShared(id); session != nil {
 		name = session.ListedTitle()
 	}
-	title := childPaneTitle(d, paneID, transcriptArea.Dx(), name, []string{"stopped"})
+	title := childPaneTitle(d, paneID, transcriptArea.Dx(), name, []string{l10n.Tc("sub-agent state", "stopped")})
 	tools := chat.ToolDisplayFromConfig(&d.config.Get().Advanced)
 	pane, ok := d.stoppedSubagents[id]
 	if !ok {
@@ -90,17 +93,17 @@ func (d *DashboardState) renderStoppedSubagent(frame *chat.Frame, paneID PaneId,
 	case pane.errorText != nil:
 		frame.RenderWidget(
 			chat.NewParagraph(chat.RawText(
-				"Could not read this sub-agent's transcript: "+*pane.errorText+"\nOpen it again to retry.",
+				l10n.F("Could not read this sub-agent's transcript: %s\nOpen it again to retry.", *pane.errorText),
 			)).WithWrap(chat.Wrap{Trim: false}),
 			inner,
 		)
 	case pane.transcript == nil:
 		frame.RenderWidget(
-			chat.NewParagraph(chat.RawText("Loading this sub-agent's transcript"+chat.ThemeGlyphs().Ellipsis)),
+			chat.NewParagraph(chat.RawText(l10n.T("Loading this sub-agent's transcript")+chat.ThemeGlyphs().Ellipsis)),
 			inner,
 		)
 	case pane.empty:
-		frame.RenderWidget(chat.NewParagraph(chat.RawText("This sub-agent left no transcript.")), inner)
+		frame.RenderWidget(chat.NewParagraph(chat.RawText(l10n.T("This sub-agent left no transcript."))), inner)
 	default:
 		lines, scroll := pane.transcript.RichTailScrolled(inner.Dx(), inner.Dy(), pane.scroll, tools)
 		pane.scroll = scroll
@@ -108,9 +111,9 @@ func (d *DashboardState) renderStoppedSubagent(frame *chat.Frame, paneID PaneId,
 	}
 	frame.RenderWidget(
 		chat.NewParagraph(chat.RawText(
-			"This sub-agent has stopped; its conversation is read-only.\n"+
-				"PgUp/PgDn: scroll · End: latest",
-		)).WithBlock(chat.NewBlock().WithBorders(chat.BordersAll).WithTitle(chat.RawLine("Stopped sub-agent"))),
+			l10n.T("This sub-agent has stopped; its conversation is read-only.")+"\n"+
+				strings.Join([]string{l10n.T("PgUp/PgDn: scroll"), l10n.T("End: latest")}, " · "),
+		)).WithBlock(chat.NewBlock().WithBorders(chat.BordersAll).WithTitle(chat.RawLine(l10n.T("Stopped sub-agent")))),
 		promptArea,
 	)
 }

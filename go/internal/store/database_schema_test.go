@@ -205,6 +205,15 @@ func restorePre145ReviewColumns(t testing.TB, connection *Connection) {
              ALTER TABLE turn_review_state DROP COLUMN open_reviews;`)
 }
 
+// restorePre192AgentTextWatermark rewinds revision 192: the agent text
+// watermark column. Does nothing to a store that already has that shape.
+func restorePre192AgentTextWatermark(t testing.TB, connection *Connection) {
+	t.Helper()
+	if schemaTestExists(t, connection, "SELECT 1 FROM pragma_table_info('materialized_sessions') WHERE name='last_agent_text_at_ms'") {
+		schemaTestExec(t, connection, "ALTER TABLE materialized_sessions DROP COLUMN last_agent_text_at_ms;")
+	}
+}
+
 // restorePre191SubagentReportMarks rewinds revision 191: the report counters
 // and every trigger that moves them. Does nothing to a store that already has
 // that shape.
@@ -229,6 +238,7 @@ func restorePre190ReviewCheckinCards(t testing.TB, connection *Connection) {
 
 func restorePre189DecisionCards(t testing.TB, connection *Connection) {
 	t.Helper()
+	restorePre192AgentTextWatermark(t, connection)
 	if !schemaTestExists(t, connection, "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='decision_cards'") {
 		return
 	}
@@ -1844,12 +1854,12 @@ func TestRecentRevisionsUpgradeDirectlyAndPreserveUserData(t *testing.T) {
 		revision := strconv.FormatInt(revisionNumber, 10)
 		directory := t.TempDir()
 		path := filepath.Join(directory, "mj.sqlite3")
+		copyStoreTemplate(t, path, true)
 		connection := schemaTestOpen(t, path)
 		// Building the store as it stood at `revision` is fixture work
 		// that only this process reads. Flushed, it is one disk flush per
 		// historical step for every revision.
 		schemaTestExec(t, connection, "PRAGMA synchronous = OFF;")
-		schemaTestMust(t, createLegacyBaselineSchema(connection))
 		schemaTestExec(t, connection, `INSERT INTO session_contexts(session_id,bundle_id,created_at) VALUES ('old-session', 'project', '2026-01-01T00:00:00Z');
                  INSERT INTO sessions(session_id, title, harness_kind, last_profile,
                      target_template_id, state, updated_at, native_session_id)
@@ -2805,6 +2815,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < agentTextWatermarkRevision {
+		restorePre192AgentTextWatermark(t, connection)
+	}
 	if version < subagentReportMarksRevision {
 		restorePre191SubagentReportMarks(t, connection)
 	}
@@ -5170,10 +5183,6 @@ func TestIdleReaderPoolSweepsDeletedTempStores(t *testing.T) {
 }
 
 func TestOpenReaderBootstrapsMissingAndUnmigratedTestStoreThenPools(t *testing.T) {
-	previous := testsAllowUnpooledReaders
-	testsAllowUnpooledReaders = false
-	t.Cleanup(func() { testsAllowUnpooledReaders = previous })
-
 	missingPath := filepath.Join(t.TempDir(), "nested", "mj.sqlite3")
 	t.Cleanup(func() { discardIdleReaders(missingPath) })
 	first, err := openReader(missingPath)
@@ -5339,5 +5348,35 @@ func TestOpenReaderBootstrapsMissingAndUnmigratedTestStoreThenPools(t *testing.T
 	verifiedSchemas.Unlock()
 	if leakedLocks != 0 {
 		t.Fatalf("verifiedSchemas.locks retained %d entries after all opens finished, want 0", leakedLocks)
+	}
+}
+
+func TestReusedStrictReaderRejectsCompatibilityEdit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mj.sqlite3")
+	t.Cleanup(func() { discardIdleReaders(path) })
+	schemaTestMust(t, schemaTestWriter(t, path).Close())
+	schemaTestReader(t, path).Close()
+	reader := schemaTestReader(t, path)
+	if reader.home.dataVersion < 0 {
+		t.Fatal("reused reader did not record a validated data version")
+	}
+	version := reader.home.dataVersion
+	reader.Close()
+	reader = schemaTestReader(t, path)
+	if reader.home.dataVersion != version {
+		t.Fatal("unchanged database lost its validated data version")
+	}
+	reader.Close()
+	writer := schemaTestWriter(t, path)
+	schemaTestExec(t, writer, "DELETE FROM schema_compatibility")
+	schemaTestMust(t, writer.Close())
+	reader, err := openReaderStrict(path)
+	if err == nil {
+		reader.Close()
+		t.Fatal("reused reader accepted invalid compatibility metadata")
+	}
+	var mismatch core.StoreSchemaMismatch
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("expected schema mismatch, got %v", err)
 	}
 }

@@ -28,7 +28,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -42,14 +41,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
-
-// partDRequireUnix is Rust's `#[cfg(unix)]` on a test of this part.
-func partDRequireUnix(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("Rust: #[cfg(unix)]")
-	}
-}
 
 // lifecycleDRunChild runs the calling test alone in an exact child with its
 // own store and `marker` set (Rust: `IsolatedTest::new(test_name(module_path!(),
@@ -249,7 +240,7 @@ func lifecycleDController(config core.Config, sessions ...core.SessionRecord) Co
 }
 
 func TestLegacyClosingAndDestroyingSubagentRoutesThroughArchiveFreeCompletion(t *testing.T) {
-	partDRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_LEGACY_SUBAGENT_CLOSE"
 	if !lifecycleDRunChild(t, child, t.TempDir(), func(test *targets.IsolatedTest) {
 		test.Env("MJ_INSTANCE", "legacy-subagent-close")
@@ -393,7 +384,6 @@ func (f *sshBareTargetWireFake) ExecuteWithoutDeadline(command *core.CommandSpec
 }
 
 func TestSshBareOriginDeltaQuiescenceRoutesAllWireAndProcessOpsThroughTargetLocator(t *testing.T) {
-	partDRequireUnix(t)
 	const readRequest = "read suspend record suspend-request.json"
 	if !inIsolatedStore(t) {
 		return

@@ -412,9 +412,9 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                           │                                                                                  │                           │
 │                           │ Source:                                                                          │                           │
 │                           │                                                                                  │                           │
-│                           │ Destinatio                                                                       │                           │
+│                           │ Destination:                                                                     │                           │
 │                           │                                                                                  │                           │
-│                           │ Access:   ro · read-only ▾                                                       │                           │
+│                           │ Access:      ro · read-only ▾                                                    │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
@@ -627,9 +627,9 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                      │
   │ Source:                                              │
   │                                                      │
-  │ Destinatio                                           │
+  │ Destination:                                         │
   │                                                      │
-  │ Access:   ro · read-only ▾                           │
+  │ Access:      ro · read-only ▾                        │
   │                                                      │
   │                                                      │
   │                                                      │

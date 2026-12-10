@@ -70,6 +70,23 @@ func fencedIsolated(t *testing.T) bool {
 	return false
 }
 
+// fencedIsolatedOnEachPlacement is fencedIsolated, once on each placement
+// this host runs.
+func fencedIsolatedOnEachPlacement(t *testing.T) bool {
+	t.Helper()
+	if _, isChild := os.LookupEnv(fencedRecoveryChild); isChild {
+		return true
+	}
+	for _, placement := range fencedPlacements() {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(fencedRecoveryModule, t.Name())).
+			Env(fencedRecoveryChild, "1").
+			Env(fencedPlacementKey, string(placement)).
+			Env("MJ_INSTANCE", "fenced-recovery-test").
+			IsolatedStore(t.TempDir()))
+	}
+	return false
+}
+
 // installFencedWriter is `install_isolated_test_writer`: the writer goes when
 // the test ends.
 func installFencedWriter(t *testing.T) {
@@ -572,42 +589,59 @@ func TestSourceStopRecoveryRestoresRunningWithoutDaemonRestart(t *testing.T) {
 	const modeKey = "MJ_SOURCE_STOP_RECOVERY_MODE"
 	mode, isChild := os.LookupEnv(modeKey)
 	if !isChild {
-		for _, mode := range []string{"automatic", "cancel"} {
-			runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(fencedRecoveryModule, t.Name())).
-				Env(modeKey, mode).
-				Env("MJ_INSTANCE", "source-stop-recovery-test").
-				Env("MJ_TEST_LATCH_RELAY_MAX_PROTOCOL", fmt.Sprint(core.RelayProtocolVersion)).
-				IsolatedStore(t.TempDir()))
+		for _, placement := range fencedPlacements() {
+			for _, mode := range []string{"automatic", "cancel"} {
+				runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(fencedRecoveryModule, t.Name())).
+					Env(modeKey, mode).
+					Env(fencedPlacementKey, string(placement)).
+					Env("MJ_INSTANCE", "source-stop-recovery-test").
+					Env("MJ_TEST_LATCH_RELAY_MAX_PROTOCOL", fmt.Sprint(core.RelayProtocolVersion)).
+					IsolatedStore(t.TempDir()))
+			}
 		}
 		return
 	}
 	installFencedWriter(t)
 	capture := captureUnportedPanics(t)
 	skipWhenUnported(t, func() {
-		// The close-cut stand-in is a local bare session too.
-		skipWithoutLocalBareFixture(t, "the source-stop recovery reads and clears the worker root's "+
-			"accepted suspend with the daemon's own process executor, so covering it through a container "+
-			"or SSH session needs a stand-in engine or SSH host that runs the worker's control scripts "+
-			"against a worker root")
-		loaded, channels, _ := controller.CloseCutControllerWith(t.Context(), core.SessionStateClosing, false)
+		// The close-cut stand-in is a local bare session; the container
+		// placement records it in the stand-in container instead, before
+		// it is first saved, as a Windows controller records no local bare
+		// session.
+		var root string
+		var place func(*core.SessionRecord, *core.Config)
+		if currentFencedPlacement(t) == fencedInContainer {
+			place = func(session *core.SessionRecord, config *core.Config) {
+				root = placeInStandInContainer(t, config, session)
+			}
+		}
+		loaded, channels, _ := controller.CloseCutControllerPlaced(t.Context(), core.SessionStateClosing, false, place)
 		t.Cleanup(channels.Shutdown.Close)
 		id := core.LatchRelaySession
-		root := filepath.Join(core.CurrentDataLayout().Root(), "workers", id)
-		checkout := filepath.Join(root, "origin", ".mj/clones", id)
-		fencedMustNoError(t, "create the checkout", os.MkdirAll(checkout, 0o777))
 		session := loaded.State.Sessions.GetMut(id)
 		if session == nil {
 			t.Fatalf("the fixture has no session %s", id)
 		}
-		session.ProjectDirectory = &checkout
-		session.ManagedWorktree = &core.ManagedWorktree{
-			SourceRepository:       filepath.Join(root, "origin"),
-			SourceProjectDirectory: filepath.Join(root, "origin"),
-			WorktreeRoot:           checkout,
-			Branch:                 "main",
-			BaseCommit:             nil,
-			Kind:                   core.ManagedCheckoutKindClone,
-			Target:                 core.ManagedWorktreeTargetLocal{},
+		switch currentFencedPlacement(t) {
+		case fencedOnLocalBare:
+			root = filepath.Join(core.CurrentDataLayout().Root(), "workers", id)
+			checkout := filepath.Join(root, "origin", ".mj/clones", id)
+			fencedMustNoError(t, "create the checkout", os.MkdirAll(checkout, 0o777))
+			session.ProjectDirectory = &checkout
+			session.ManagedWorktree = &core.ManagedWorktree{
+				SourceRepository:       filepath.Join(root, "origin"),
+				SourceProjectDirectory: filepath.Join(root, "origin"),
+				WorktreeRoot:           checkout,
+				Branch:                 "main",
+				BaseCommit:             nil,
+				Kind:                   core.ManagedCheckoutKindClone,
+				Target:                 core.ManagedWorktreeTargetLocal{},
+			}
+		case fencedInContainer:
+			// The session keeps the fixture's bundle, a managed workspace
+			// in the container. The accepted suspend answers the probe
+			// before any checkout is read, so none is created.
+			fencedMustNoError(t, "create the worker root", os.MkdirAll(root, 0o777))
 		}
 		fencedMustNoError(t, "save the lifecycle session", store.SaveLifecycleSession(session))
 		operation := controller.SourceRecoveryOperation(session)
@@ -1269,18 +1303,23 @@ func TestCancelMoveWithoutAnIdBindsToTheMoveItSaw(t *testing.T) {
 // cancelling it must record the request, run recovery, and settle the row as
 // `Cancelled` without a Move failure error.
 func TestDormantFencedFailedMoveCancelSettlesCancelled(t *testing.T) {
-	if !fencedIsolated(t) {
+	if !fencedIsolatedOnEachPlacement(t) {
 		return
 	}
 	installFencedWriter(t)
 	capture := captureUnportedPanics(t)
 	skipWhenUnported(t, func() {
 		// The controller's `in_place_fixture`, which Rust compiles for Unix
-		// only: a local bare session whose worker is a shell script.
-		skipWithoutLocalBareFixture(t, "the recovery this cancel starts probes and releases the worker "+
-			"with the daemon's own process executor, so covering it through a container or SSH session "+
-			"needs a stand-in engine or SSH host that runs the worker's control scripts against a worker root")
-		fixture := controller.TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+		// only: a local bare session whose worker is a shell script, or the
+		// same session in the stand-in container.
+		var fixture controller.InPlaceFixture
+		switch currentFencedPlacement(t) {
+		case fencedOnLocalBare:
+			fixture = controller.TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+		case fencedInContainer:
+			fixture = controller.TestFixturesInPlaceFixtureInContainer(
+				core.HarnessKindClaude, core.HarnessKindClaude, installStandInContainer(t))
+		}
 		relayRoot := worker.SeedSourceRelay(fixture.WorkerRoot)
 		relay, err := worker.DurableRelayOpen(relayRoot, core.LatchRelaySession, "1.0.0")
 		fencedMustNoError(t, "open the source relay", err)
