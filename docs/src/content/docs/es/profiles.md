@@ -117,8 +117,8 @@ pueden informar de la misma asignación. Varias sondas pueden compartir una marc
 las distingue.
 
 El informe conserva todas las ventanas, incluidas las asignaciones específicas de modelos, los porcentajes
-restantes, el uso y los límites informados, las horas de restablecimiento y los restablecimientos acumulados cuando
-están disponibles. Son las lecturas de cuota normalizadas, antes de completar los datos de restablecimiento
+restantes, el uso y los límites informados, las horas de reinicio y los reinicios acumulados cuando
+están disponibles. Son las lecturas de cuota normalizadas, antes de completar los datos de reinicio
 que faltan a partir de la caché o de sustituir las ventanas anteriores tras una sonda
 fallida. También se conservan las lecturas sin cambios y los fallos. Los valores que faltan siguen siendo
 desconocidos; los perfiles facturados por API y los que no informan no tienen ventanas de cuota. Un lector
@@ -148,11 +148,11 @@ ORDER BY h.sampled_at_epoch_seconds, h.id, w.key;
 
 La unión izquierda incluye las sondas fallidas y los informes sin ventanas. Para el análisis
 de costes, compara las disminuciones dentro de la misma identidad de configuración, ventana,
-ámbito de modelos y período de restablecimiento con las estimaciones de coste de la API de **Uso por sesión**
+ámbito de modelos y período de reinicio con las estimaciones de coste de la API de **Uso por sesión**
 para ese perfil y ese período. Las asignaciones cortas y semanales se solapan; no las
-sumes. Los restablecimientos, el uso de restablecimientos acumulados, los porcentajes redondeados, los huecos entre
+sumes. Los reinicios, el uso de reinicios acumulados, los porcentajes redondeados, los huecos entre
 muestras, los informes de tokens incompletos y el uso de la cuenta fuera de Mjolnir limitan la
-precisión. Un restablecimiento entre sondas puede ocultar consumo. El historial no registra
+precisión. Un reinicio entre sondas puede ocultar consumo. El historial no registra
 el precio de la suscripción ni los cambios de plan, así que proporciónalos por separado. Dado un
 período comparable, el descuento efectivo es
 `1 - subscription cost / estimated API cost` cuando el coste estimado de la API es
@@ -1176,7 +1176,7 @@ un directorio que enlaza de vuelta a sí mismo, así que una skill enlazada form
 nunca en tu propio directorio `skills/`.
 
 Todo el árbol viaja como un único archivo comprimido con gzip, codificado en base64, en una
-sola trama de retransmisión de 8 MiB. Los límites de tamaño se aplican a los tamaños comprimidos:
+sola trama de relay de 8 MiB. Los límites de tamaño se aplican a los tamaños comprimidos:
 
 - **1 MiB por archivo, comprimido** (`MAX_SKILLS_FILE_BYTES`). Mjolnir mide un
   archivo comprimiéndolo por separado; un archivo de 1 MiB o menos siempre cabe. Un
@@ -1208,7 +1208,7 @@ recorta: la conciliación falla para todas las sesiones de ese perfil, incluida 
 de credenciales, hasta que el árbol vuelve a estar dentro de los límites.
 
 Una sesión cuyo worker procede de una versión anterior a los archivos comprimidos (protocolo
-de retransmisión 23) solo lee el formato sin comprimir. Hasta que ese worker se reemplace
+de relay 23) solo lee el formato sin comprimir. Hasta que ese worker se reemplace
 en el siguiente momento sin actividad de la sesión después de la actualización, Mjolnir le envía el árbol
 sin comprimir, con los límites contando los tamaños brutos: 1 MiB por archivo y 4 MiB por
 árbol. Un archivo de más de 1 MiB queda fuera de esa sesión, y la advertencia del daemon
@@ -1319,15 +1319,15 @@ mientras el panel tiene el foco. **Actualizar** ejecuta la misma actualización 
 
 | Harness | Origen de la cuota que muestra Mjolnir |
 | --- | --- |
-| Codex | Ventanas de uso y horas de restablecimiento del proveedor. Para un proveedor personalizado, las propias ventanas del proveedor cuando las publica. |
+| Codex | Ventanas de uso y horas de reinicio del proveedor. Para un proveedor personalizado, las propias ventanas del proveedor cuando las publica. |
 | Claude Code | Ventanas de suscripción de cinco horas y semanales, cuando se informan. |
 | Kimi Code | Ventanas de uso que devuelve el servicio de Kimi configurado. |
 | Grok Build | La extensión de facturación ACP del harness. |
-| Muse Code | Ventanas de uso de la suscripción nativa y horas de restablecimiento, cuando se informan. El daemon renueva él mismo el inicio de sesión de Muse, así que la lectura no depende de que Muse se haya ejecutado. |
+| Muse Code | Ventanas de uso de la suscripción nativa y horas de reinicio, cuando se informan. El daemon renueva él mismo el inicio de sesión de Muse, así que la lectura no depende de que Muse se haya ejecutado. |
 | OpenCode | No hay un endpoint de cuota publicado; el perfil muestra una lectura no disponible. |
 | DSH | No hay endpoint de cuota; DeepSeek factura por uso, así que el perfil muestra `API`. |
 
-`mj quota` muestra las mismas lecturas en el shell (`--refresh` vuelve a sondear; `--json` para scripts). Cuando una sesión se detiene porque su perfil se quedó sin cuota, Mjolnir calcula la hora de restablecimiento y reanuda entonces la sesión, salvo que Jev esté desactivado ([Sesiones](/es/sessions/)). También puedes mover la sesión a otro perfil al que le quede cuota.
+`mj quota` muestra las mismas lecturas en el shell (`--refresh` vuelve a sondear; `--json` para scripts). Cuando una sesión se detiene porque su perfil se quedó sin cuota, Mjolnir calcula la hora de reinicio y reanuda entonces la sesión, salvo que Jev esté desactivado ([Sesiones](/es/sessions/)). También puedes mover la sesión a otro perfil al que le quede cuota.
 
 Un perfil de Codex con un proveedor que no publica ningún endpoint de cuota, y un perfil
 de DSH, muestran `API` en lugar de una ventana, porque tienen precio por uso. Una

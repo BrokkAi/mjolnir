@@ -279,7 +279,7 @@ func (d *DashboardState) SetupSaved(generation uint64, config core.Config, revie
 		if err == nil {
 			d.SetConfig(config)
 			if reviewWithoutOracle {
-				d.SetNotice(l10n.F("Saved — %s", client.ReviewWithoutOracleWarning))
+				d.SetNotice(l10n.F("Saved — %s", client.ReviewWithoutOracleWarning.T()))
 			}
 		} else {
 			d.SetFailureNotice(l10n.F("Could not save Settings: %s", err.Error()))
@@ -313,7 +313,7 @@ func (d *DashboardState) SetupSaved(generation uint64, config core.Config, revie
 			prefix = l10n.T("Saved.")
 		}
 		if reviewWithoutOracle {
-			prefix = l10n.F("Saved — %s", client.ReviewWithoutOracleWarning)
+			prefix = l10n.F("Saved — %s", client.ReviewWithoutOracleWarning.T())
 		}
 		d.SetNotice(prefix + " " + detail)
 		// The feed can deliver the check's answer before this

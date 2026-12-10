@@ -124,7 +124,7 @@ Dos tipos de comandos solo *reutilizan* un master y nunca crean uno: las
 comprobaciones de validación de destinos (incluida la comprobación de conectividad de `mj doctor`) y el
 autocompletado remoto con Tab. Establecen un `ConnectTimeout` corto y un keepalive de un solo
 fallo para fallar rápido en lugar de bloquear la interfaz, y un master
-con esos ajustes cortaría todas las sesiones posteriores tras un bloqueo de
+con esa configuración cortaría todas las sesiones posteriores tras un bloqueo de
 un par de segundos. Llevan `ControlMaster=no` y la ruta de un master,
 así que se unen a él cuando está activo y, si no, abren su propia conexión
 directa. Una comprobación hace el recorrido como cualquier otro comando: `mj doctor` y el autocompletado con Tab
