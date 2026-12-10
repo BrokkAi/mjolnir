@@ -355,3 +355,48 @@ func TestSnapshotMapStringMarshalMatchesSerdeJSON(t *testing.T) {
 		t.Fatalf("MarshalJSON mismatch:\n got: %s\nwant: %s", got, want)
 	}
 }
+
+func TestSnapshotTreeNodeSliceCapacityBounded(t *testing.T) {
+	check := func(name string, root *snapshotNode) {
+		t.Helper()
+		var walk func(*snapshotNode)
+		walk = func(n *snapshotNode) {
+			if n == nil {
+				return
+			}
+			if cap(n.keys) > snapshotMaxEntries || cap(n.values) > snapshotMaxEntries || cap(n.children) > snapshotMaxEntries {
+				t.Fatalf("%s: node len=%d caps=(%d,%d,%d) exceed %d", name, len(n.keys), cap(n.keys), cap(n.values), cap(n.children), snapshotMaxEntries)
+			}
+			for _, c := range n.children {
+				walk(c)
+			}
+		}
+		walk(root)
+	}
+	var persistent SnapshotMap[int, int]
+	for i := range 2048 {
+		persistent.Insert(i, i)
+	}
+	check("persistent-insert", persistent.tree.root.node)
+	for i := 0; i < 1024; i += 2 {
+		persistent.Remove(i)
+	}
+	check("persistent-delete", persistent.tree.root.node)
+	var merged SnapshotMap[int, int]
+	for i := range snapshotMaxEntries + 1 {
+		merged.Insert(i, i)
+	}
+	merged.Insert(-1, -1)
+	merged.Remove(snapshotMaxEntries - 1)
+	merged.Remove(snapshotMaxEntries)
+	check("persistent-merge-17-15", merged.tree.root.node)
+	var built SnapshotMap[int, int]
+	built.Extend(func(yield func(int, int) bool) {
+		for i := range 2048 {
+			if !yield(i, i) {
+				return
+			}
+		}
+	})
+	check("builder", built.tree.root.node)
+}

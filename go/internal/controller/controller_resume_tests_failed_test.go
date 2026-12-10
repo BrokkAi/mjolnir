@@ -226,7 +226,7 @@ func failedRollbackPreviousSession() core.SessionRecord {
 		PublishedMirrorAtMs:       nil,
 		LifecycleGenerationPinned: false,
 		OracleChoice:              nil,
-		Oracle:                    true,
+
 		NotificationsIgnored:      false,
 		Project:                   nil,
 		TargetRuntime:             &runtimeSettings,

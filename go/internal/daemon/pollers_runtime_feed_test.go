@@ -23,7 +23,7 @@ import (
 
 func feedSessionRecord(id string) core.SessionRecord {
 	return core.SessionRecord{
-		Oracle:           true,
+
 		ID:               id,
 		WorkspaceID:      "workspace-1",
 		Title:            "Session " + id,

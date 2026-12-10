@@ -5,6 +5,7 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"sync"
@@ -32,9 +33,14 @@ func PackedTextPlain(text string) PackedText {
 // NewPackedText compresses text when its zstd frame is smaller (Rust's
 // From<String> and From<&str>).
 func NewPackedText(text string) PackedText {
+	if text == "" {
+		return PackedText{}
+	}
 	frame := packedTextEncoder().EncodeAll([]byte(text), nil)
 	if len(frame) < len(text) {
-		return PackedText{frame: frame, length: len(text)}
+		// EncodeAll preallocates dst to the uncompressed upper bound when
+		// passed nil; clone so retained text pins only its compressed bytes.
+		return PackedText{frame: bytes.Clone(frame), length: len(text)}
 	}
 	return PackedTextPlain(text)
 }
@@ -53,11 +59,36 @@ func (p PackedText) Text() string {
 	return string(text)
 }
 
+// transcriptZstdWindowBytes sets the sliding back-reference window for the
+// shared level-3 transcript codec. Across 430,750 measured running-session
+// materialized_transcript_items rows, body_json averaged 1,280 bytes with a
+// max of 151,416 bytes; zstd's default 8 MiB window otherwise pins a 16 MiB
+// history buffer per encoder for the lifetime of the process.
+const transcriptZstdWindowBytes = 256 << 10
+
+// CompressTranscriptZstd encodes src as a level-3 zstd frame using the shared
+// transcript codec.
+func CompressTranscriptZstd(src []byte) []byte {
+	return packedTextEncoder().EncodeAll(src, nil)
+}
+
+// DecompressTranscriptZstd decodes a transcript zstd frame into dst using the
+// shared unbounded-window decoder so frames written with larger windows still
+// decode.
+func DecompressTranscriptZstd(frame, dst []byte) ([]byte, error) {
+	return packedTextDecoder().DecodeAll(frame, dst)
+}
+
 // The shared codec (Rust kept one per thread); EncodeAll and DecodeAll are
 // safe for concurrent use.
 var (
 	packedTextEncoder = sync.OnceValue(func() *zstd.Encoder {
-		encoder, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.EncoderLevelFromZstd(3)), zstd.WithEncoderConcurrency(1))
+		encoder, err := zstd.NewWriter(
+			nil,
+			zstd.WithEncoderLevel(zstd.EncoderLevelFromZstd(3)),
+			zstd.WithEncoderConcurrency(1),
+			zstd.WithWindowSize(transcriptZstdWindowBytes),
+		)
 		if err != nil {
 			panic(fmt.Sprintf("zstd compressor: %v", err))
 		}

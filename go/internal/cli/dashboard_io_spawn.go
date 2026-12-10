@@ -1862,7 +1862,6 @@ func spawnDashboardCreateSession(
 			registered, err := blockOnResult(func(ctx context.Context) (client.RegisteredSession, error) {
 				return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (client.RegisteredSession, error) {
 					return daemonClient.StartCreateSession(ctx, client.CreateSessionRequest{
-						Oracle:                create.Oracle,
 						OracleChoice:          create.OracleChoice,
 						RememberLaunchChoices: true,
 						RememberContainerSize: create.RememberContainerSize,

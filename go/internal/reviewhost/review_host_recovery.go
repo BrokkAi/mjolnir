@@ -7,7 +7,6 @@ import (
 	"maps"
 	"math"
 	"slices"
-	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
@@ -89,7 +88,7 @@ func (s *HostState) RestoreGroup(sessionID string, open core.OpenReview) error {
 		// delivery reads the latest view's.
 		Protocol:   core.RelayProtocolVersion,
 		Delivery:   &Delivery{},
-		RetryDelay: time.Second,
+		RetryDelay: s.initialRetryDelay(),
 	}
 	s.Run(key, requests)
 	return nil

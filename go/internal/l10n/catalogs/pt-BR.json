@@ -110,10 +110,6 @@
       "Next": "Próxima",
       "Previous": "Anterior"
     },
-    "oracle": {
-      "disabled": "desativado",
-      "enabled": "ativado"
-    },
     "pace forecast": {
       "idle": "ocioso"
     },
@@ -2009,9 +2005,7 @@
     "Optional. Work needing judgment. Use a smarter model or higher effort than Straightforward.": "Opcional. Trabalho que exige julgamento. Use um modelo mais inteligente ou um esforço maior que em Simples.",
     "Options:": "Opções:",
     "Oracle": "Oráculo",
-    "Oracle availability for this session": "Disponibilidade do oráculo para esta sessão",
     "Oracle effort; requires --subagent-oracle": "Esforço do oráculo; requer --subagent-oracle",
-    "Oracle is not available (no oracle model is configured), so this session starts without it.": "O oráculo não está disponível (nenhum modelo de oráculo está configurado), então esta sessão começa sem ele.",
     "Oracle model for this session, independent of delegation": "Modelo do oráculo para esta sessão, independente da delegação",
     "Oracles": "Oráculos",
     "Orchestrators": "Orquestradores",
@@ -2113,8 +2107,7 @@
     "Print this message or the help of the given subcommand(s)": "Mostrar esta mensagem ou a ajuda dos subcomandos informados",
     "Print version": "Mostrar a versão",
     "Priority": "Prioridade",
-    "Priority (%d)": "Prioridade (%d)",
-    "Priority (%d) clearing…": "Prioridade (%d) limpando…",
+    "Priority · clearing…": "Prioridade · limpando…",
     "Priority: Activity / Decisions": "Prioridade: Atividade / Decisões",
     "Privacy": "Privacidade",
     "Private DNS name": "Nome DNS privado",
@@ -3428,7 +3421,6 @@
     "usage: /clear": "uso: /clear",
     "usage: /fast": "uso: /fast",
     "usage: /review [status]": "uso: /review [status]",
-    "use the selected provider's default": "usar o padrão do provedor selecionado",
     "value": "valor",
     "values": "valores",
     "view": "alternar",
