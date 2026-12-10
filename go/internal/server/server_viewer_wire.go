@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -124,6 +125,10 @@ var summaryFieldSet = func() map[string]struct{} {
 	}
 	return set
 }()
+
+func viewerSuspendedRow(row *ViewerSession) bool {
+	return row != nil && row.SubagentParentID == nil && (row.Lifecycle == sessionruntime.ViewerLifecycleCategorySuspended || row.Capabilities.Resume)
+}
 
 type browserFeedScope struct {
 	snapshot           *ViewerSnapshot

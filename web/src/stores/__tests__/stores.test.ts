@@ -166,6 +166,80 @@ describe('session store: snapshot and stream frames', () => {
     expect(sessions().suspendedCatalogEpoch).toBe(before + 2);
   });
 
+  it('invalidates only tracked on-demand details and refreshes or evicts them', async () => {
+    sessions().applySnapshot(snapshot([], { sequence: 1 }));
+    let missing = false;
+    mockFetch({ '/api/v1/sessions/stopped-1/row': () => missing
+      ? jsonResponse({ error: 'gone' }, { status: 404 })
+      : jsonResponse({ row: liveRow('stopped-1', { title: 'Updated' }) }) });
+    useSessionStore.setState({ onDemandSessionsById: { 'stopped-1': liveRow('stopped-1') }, onDemandOrder: ['stopped-1'] });
+    const before = sessions();
+    sessions().applyFrame(delta(1, 2, { detail_changed: ['stopped-1', 'unknown-stopped'] }));
+    expect(sessions().sessionsById).toBe(before.sessionsById);
+    expect(sessions().staleDetailIds['stopped-1']).toBe(true);
+    expect(sessions().detailEpochs['stopped-1']).toBe(1);
+    expect(sessions().detailEpochs['unknown-stopped']).toBeUndefined();
+    expect(sessions().staleDetailIds['unknown-stopped']).toBeUndefined();
+    await sessions().ensureSessionDetail('stopped-1');
+    expect(sessions().onDemandSessionsById['stopped-1'].title).toBe('Updated');
+    expect(sessions().staleDetailIds['stopped-1']).toBeUndefined();
+    missing = true;
+    sessions().applyFrame(delta(2, 3, { detail_changed: ['stopped-1'] }));
+    await expect(sessions().ensureSessionDetail('stopped-1')).rejects.toThrow();
+    expect(sessions().onDemandSessionsById['stopped-1']).toBeUndefined();
+    expect(sessions().staleDetailIds['stopped-1']).toBeUndefined();
+    expect(sessions().detailErrors['stopped-1']).toBeTruthy();
+    const current = sessions();
+    sessions().applyFrame(delta(3, 4, { detail_changed: ['unrelated'] }));
+    expect(sessions().sessionsById).toBe(current.sessionsById);
+    expect(sessions().staleDetailIds).toBe(current.staleDetailIds);
+    expect(sessions().detailEpochs).toBe(current.detailEpochs);
+  });
+
+  it('keeps on-demand detail stale when it changes during an in-flight fetch', async () => {
+    sessions().applySnapshot(snapshot([], { sequence: 1 }));
+    let release!: (response: Response) => void;
+    let count = 0;
+    mockFetch({ '/api/v1/sessions/stopped/row': () => ++count === 1
+      ? new Promise<Response>(resolve => { release = resolve; })
+      : jsonResponse({ row: liveRow('stopped', { title: 'Fresh' }) }) });
+    const pending = sessions().ensureSessionDetail('stopped');
+    sessions().applyFrame(delta(1, 2, { detail_changed: ['stopped'] }));
+    expect(sessions().detailEpochs.stopped).toBe(1);
+    release(jsonResponse({ row: liveRow('stopped', { title: 'Old' }) }));
+    await pending;
+    expect(sessions().staleDetailIds.stopped).toBe(true);
+    await sessions().ensureSessionDetail('stopped');
+    expect(sessions().onDemandSessionsById.stopped.title).toBe('Fresh');
+    expect(sessions().staleDetailIds.stopped).toBeUndefined();
+  });
+
+  it('does not clear reconnect staleness with an older in-flight response', async () => {
+    sessions().applySnapshot(snapshot([], { sequence: 1 }));
+    useSessionStore.setState({ onDemandSessionsById: { stopped: liveRow('stopped') }, onDemandOrder: ['stopped'] });
+    let release!: (response: Response) => void;
+    let count = 0;
+    mockFetch({ '/api/v1/sessions/stopped/row': () => ++count === 1
+      ? new Promise<Response>(resolve => { release = resolve; })
+      : jsonResponse({ row: liveRow('stopped', { title: 'Fresh' }) }) });
+    const pending = sessions().ensureSessionDetail('stopped');
+    sessions().applySnapshot(snapshot([], { sequence: 2 }));
+    release(jsonResponse({ row: liveRow('stopped', { title: 'Old' }) }));
+    await pending;
+    expect(sessions().staleDetailIds.stopped).toBe(true);
+    await sessions().ensureSessionDetail('stopped');
+    expect(sessions().onDemandSessionsById.stopped.title).toBe('Fresh');
+    expect(sessions().staleDetailIds.stopped).toBeUndefined();
+  });
+
+  it('marks remaining on-demand rows stale after reconnect but not initial boot', () => {
+    useSessionStore.setState({ onDemandSessionsById: { stopped: liveRow('stopped') }, onDemandOrder: ['stopped'] });
+    sessions().applySnapshot(snapshot([], { sequence: 1 }));
+    expect(sessions().staleDetailIds.stopped).toBeUndefined();
+    sessions().applySnapshot(snapshot([], { sequence: 2 }));
+    expect(sessions().staleDetailIds.stopped).toBe(true);
+  });
+
   it('installs a snapshot, expanding interned fields, and merges deltas without touching other rows', () => {
     const { capabilities, ...rest } = liveRow('s1');
     const wire = { ...rest, capabilities_ref: '1111111111111111' } as unknown as WireSessionRow;

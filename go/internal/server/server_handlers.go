@@ -224,6 +224,46 @@ func compareChildKey(a, b childCursor) int {
 	return strings.Compare(a.ID, b.ID)
 }
 
+func viewerSuspendedMatchesSearch(row *ViewerSession, needle string) bool {
+	matches := func(value string) bool { return strings.Contains(strings.ToLower(value), needle) }
+	for _, value := range []string{row.Title, row.ID, row.ProjectLabel, row.DisplayLocation, row.TargetID, string(row.Lifecycle), row.State, row.Activity} {
+		if matches(value) {
+			return true
+		}
+	}
+	for _, value := range []*string{row.QuestionMessage, row.LaunchError, row.StorageProblem} {
+		if value != nil && matches(*value) {
+			return true
+		}
+	}
+	if row.MoveRecovery != nil && row.MoveRecovery.FailureNotice != nil && matches(*row.MoveRecovery.FailureNotice) {
+		return true
+	}
+	if row.NotificationCard != nil {
+		for _, entry := range row.NotificationCard.Entries {
+			if found, ok := entry.Message.(core.EntryMessageFound); ok && matches(found.Value) {
+				return true
+			}
+		}
+	}
+	if row.Operation != nil {
+		if matches(string(row.Operation.Kind)) {
+			return true
+		}
+		for _, stage := range row.Operation.Stages {
+			if matches(stage.Label) {
+				return true
+			}
+		}
+	}
+	for _, line := range row.Preview {
+		if matches(line) {
+			return true
+		}
+	}
+	return false
+}
+
 // viewerSessions returns a page from the complete browser view.
 func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	q := r.URL.Query()
@@ -279,10 +319,10 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 	if scope == "suspended" {
 		search := strings.ToLower(q.Get("q"))
 		for row := range snapshot.Sessions.Iter() {
-			if row.SubagentParentID != nil || (row.Lifecycle != sessionruntime.ViewerLifecycleCategorySuspended && !row.Capabilities.Resume) || (workspaceID != "" && row.WorkspaceID != workspaceID) {
+			if !viewerSuspendedRow(row) || (workspaceID != "" && row.WorkspaceID != workspaceID) {
 				continue
 			}
-			if search != "" && !strings.Contains(strings.ToLower(row.Title), search) && !strings.Contains(strings.ToLower(row.ID), search) && !strings.Contains(strings.ToLower(row.ProjectLabel), search) && !strings.Contains(strings.ToLower(row.TargetID), search) {
+			if search != "" && !viewerSuspendedMatchesSearch(row, search) {
 				continue
 			}
 			rows = append(rows, row)

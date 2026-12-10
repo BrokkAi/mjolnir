@@ -81,6 +81,10 @@ You can observe the improvement both by opening the web viewer against a large s
   Rationale: Closes all five Round-4 review findings structurally: excluded-session mutations from other clients invalidate open pages immediately without unrelated subagent churn wiping or aborting multi-page pagination; live-to-stopped transcript transitions never stick on stale live cache; queued vs synchronous prompt history preserves exact FIFO order and draft deduplication; desktop menus on suspended sidebar rows open on the first click while still surfacing fetch errors.
   Date/Author: 2026-12-10 / Parent orchestrator (Round 4 review)
 
+- Decision: Share `viewerSuspendedRow` between `viewerSessions` and `viewerFeed.delta` so root sessions entering/leaving the suspended catalog while staying in the live feed still emit `suspended_sessions_changed`; emit changed/removed excluded session IDs in `detail_changed` (no stopped row payload) and mark only locally cached/in-flight on-demand rows stale in `useSessionStore` so open conversations, Move, Resume, desktop splits, and desktop menus refresh automatically; extend server-side `scope=suspended` search (`viewerSuspendedMatchesSearch`) to cover message-snippet and location fields; and sync desktop split transcripts in `useSplitConversation` on `historyOnly`/`readable` transitions.
+  Rationale: Closes all four Round-5 review findings without leaking stopped snapshots into browser state or bloating `detailEpochs` for untracked sessions.
+  Date/Author: 2026-12-10 / Parent orchestrator (Round 5 review)
+
 ## Outcomes & Retrospective
 
 All implementation milestones and Round 1–4 review refinements are complete and validated against Go tests (`store`, `server`, `daemon`), full web checks (`l10n`, `typecheck`, 34 Vitest files / 358 tests, production Vite bundle rebuild into `go/internal/server/data/web/dist`), and desktop `node:test` suites (10/10 passing; note `desktop/node_modules` could not install offline due to uncached `webcrypto-core-1.9.2`).

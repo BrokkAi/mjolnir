@@ -239,11 +239,15 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
  */
 export function useSplitConversation(id: string | null): void {
   const needsDetail = useSessionStore(state =>
-    id && state.sessionsById[id] ? state.sessionsById[id].detail === false || state.staleDetailIds[id] === true : false,
+    id ? state.sessionsById[id]?.detail === false || state.staleDetailIds[id] === true : false,
   );
+  const row = useSessionStore(state => (id ? selectSessionRow(state, id) : undefined));
+  const historyOnly = isHistoryOnly(row);
+  const readable = Boolean(row && row.capabilities.open && !row.verdict.transition);
   const version = useSessionStore(state => (id ? state.conversationVersions[id] : undefined));
   const live = useSessionStore(state => state.streamStatus === 'live');
   const hasEntry = useTranscriptStore(state => (id ? Boolean(state.entries[id]) : false));
+  const prior = useRef({ id, historyOnly, readable });
 
   useEffect(() => {
     if (!id || hasEntry) return;
@@ -259,6 +263,21 @@ export function useSplitConversation(id: string | null): void {
     if (!id || !needsDetail) return;
     useSessionStore.getState().ensureSessionDetail(id).catch(error => console.warn('Could not load session detail', error));
   }, [id, needsDetail]);
+
+  useEffect(() => {
+    const same = prior.current.id === id;
+    const becameHistoryOnly = historyOnly && (!same || !prior.current.historyOnly);
+    const becameReadable = readable && (!same || !prior.current.readable);
+    prior.current = { id, historyOnly, readable };
+    if (!id || !hasEntry) return;
+    const cached = useTranscriptStore.getState().entries[id];
+    if (!cached) return;
+    if (becameHistoryOnly && (!cached.historyLoaded || cached.blocked !== null)) {
+      void useTranscriptStore.getState().syncConversation(id, { force: true });
+    } else if (becameReadable && (cached.blocked !== null || cached.historyLoaded)) {
+      void useTranscriptStore.getState().syncConversation(id, { force: true });
+    }
+  }, [id, hasEntry, historyOnly, readable]);
 
   useEffect(() => {
     if (id && hasEntry && live) void useTranscriptStore.getState().syncConversation(id);

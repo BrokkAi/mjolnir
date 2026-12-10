@@ -581,26 +581,28 @@ func (f *viewerFeed) delta(
 	childrenChangedParents := map[string]struct{}{}
 	for _, id := range ids {
 		wasIn, nowIn := candidates[id], f.scope.includes(id)
+		prevRow, currRow := previous.Sessions.getShared(id), current.Sessions.getShared(id)
+		if viewerSuspendedRow(prevRow) || viewerSuspendedRow(currRow) {
+			suspendedChanged = true
+		}
 		if !wasIn || !nowIn {
-			for _, row := range []*ViewerSession{previous.Sessions.getShared(id), current.Sessions.getShared(id)} {
-				if row == nil {
-					continue
-				}
-				if row.SubagentParentID == nil {
-					suspendedChanged = true
-				} else {
+			for _, row := range []*ViewerSession{prevRow, currRow} {
+				if row != nil && row.SubagentParentID != nil {
 					childrenChangedParents[*row.SubagentParentID] = struct{}{}
 				}
 			}
 		}
 		if !wasIn && !nowIn {
+			if prevRow != currRow {
+				detailChanged = append(detailChanged, id)
+			}
 			continue
 		}
 		if !nowIn {
 			sessions = append(sessions, viewerDeltaSession{ID: id})
 			continue
 		}
-		nextRow := current.Sessions.getShared(id)
+		nextRow := currRow
 		if nextRow == nil {
 			continue
 		}

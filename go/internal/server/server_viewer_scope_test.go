@@ -385,3 +385,70 @@ func TestViewerFeedOnDemandListInvalidation(t *testing.T) {
 		t.Fatalf("live update: %v", delta)
 	}
 }
+
+func TestViewerFeedSuspendedRowRemainsLiveAndExcludedDetail(t *testing.T) {
+	root := feedRow(t, "root", "running")
+	child := feedRow(t, "child", "suspended")
+	child.State = "parked"
+	child.SubagentParentID = &root.ID
+	stopped := feedRow(t, "stopped", "suspended")
+	stopped.State = "suspended"
+	first := feedSnapshot(1, root, child, stopped)
+	first.DecisionCards.Insert("d", core.DecisionCard{DecisionID: "d", SessionID: root.ID, Status: core.DecisionCardStatusOpen})
+	var feed testFeed
+	frames, err := feed.update(first)
+	_ = mustEncode(t, frames, err)
+	root.State = "suspended"
+	root.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
+	child.Title = "renamed"
+	second := feedSnapshot(2, root, child)
+	second.DecisionCards.Insert("d", core.DecisionCard{DecisionID: "d", SessionID: root.ID, Status: core.DecisionCardStatusOpen})
+	frames, err = feed.update(second)
+	frames = mustEncode(t, frames, err)
+	delta := decodeFrame(t, frames[0])
+	if delta["suspended_sessions_changed"] != true || !reflect.DeepEqual(delta["children_changed_parents"], []any{"root"}) {
+		t.Fatalf("hints: %v", delta)
+	}
+	if !reflect.DeepEqual(delta["detail_changed"], []any{"child", "stopped"}) {
+		t.Fatalf("detail: %v", delta)
+	}
+	sessions := delta["sessions"].([]any)
+	if len(sessions) != 1 || sessions[0].([]any)[0] != "root" || sessions[0].([]any)[1] == nil {
+		t.Fatalf("sessions: %v", sessions)
+	}
+}
+
+func TestViewerSessionsSearchesSnippetAndLocation(t *testing.T) {
+	app := newViewerApp(t, nil, func(s *ViewerSnapshot) {
+		rows := []ViewerSession{}
+		for _, id := range []string{"question", "notification", "location", "preview"} {
+			row := feedRow(t, id, "suspended")
+			row.State = "suspended"
+			row.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
+			switch id {
+			case "question":
+				text := "QuestionZebra"
+				row.QuestionMessage = &text
+			case "notification":
+				row.NotificationCard = &wiretypes.NotificationCard{Entries: []core.NotificationStackEntry{{Message: core.EntryMessageFound{Value: "NoticeYak"}}}}
+			case "location":
+				row.DisplayLocation = "LocationOtter"
+			case "preview":
+				row.Preview = []string{"PreviewGiraffe"}
+			}
+			rows = append(rows, row)
+		}
+		s.Sessions = ViewerSessionsFromRows(rows)
+	}, nil)
+	cookie := loginCookie(t, app.handler)
+	for _, tc := range []struct{ query, id string }{{"questionzebra", "question"}, {"noticeyak", "notification"}, {"locationotter", "location"}, {"previewgiraffe", "preview"}} {
+		response := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=suspended&q="+tc.query, cookieHeader(cookie), "")
+		if response.Code != 200 {
+			t.Fatalf("%s: %d %s", tc.query, response.Code, response.Body.String())
+		}
+		rows := jsonBody(t, response)["sessions"].([]any)
+		if len(rows) != 1 || rows[0].(map[string]any)["id"] != tc.id {
+			t.Fatalf("%s: %v", tc.query, rows)
+		}
+	}
+}

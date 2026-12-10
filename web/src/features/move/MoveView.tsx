@@ -95,6 +95,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   }, [sessionId, live]);
   const meta = useSessionStore(state => state.meta);
   const ensureSessionDetail = useSessionStore(state => state.ensureSessionDetail);
+  const staleDetail = useSessionStore(state => state.staleDetailIds[sessionId] === true);
   const dispatchAction = useSessionStore(state => state.dispatchAction);
   const pushToast = useUiStore(state => state.pushToast);
   const navigate = useUiStore(state => state.navigate);
@@ -128,6 +129,10 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const initialized = useRef('');
   const allocationTarget = useRef('');
   const prepareController = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (staleDetail) void ensureSessionDetail(sessionId).catch(error => setLocalDetailError(describe(error)));
+  }, [sessionId, ensureSessionDetail, staleDetail]);
 
   useEffect(() => {
     void ensureSessionDetail(sessionId).catch(error => setLocalDetailError(describe(error)));

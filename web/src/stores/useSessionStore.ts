@@ -319,6 +319,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         ...Object.values(rows).filter(row => !state.sessionsById[row.id]),
       ];
       const catalog = catalogEpochs(state, membershipChanges, false, []);
+      const onDemandSessionsById = Object.fromEntries(Object.entries(state.onDemandSessionsById).filter(([id]) => !rows[id]));
       return {
       ...catalog,
       catalogResetEpoch: state.catalogResetEpoch + (state.meta !== null ? 1 : 0),
@@ -328,10 +329,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       sessionsById: rows,
       sessionRemovalEpoch: state.sessionRemovalEpoch + (Object.keys(state.sessionsById).some(id => !rows[id]) ? 1 : 0),
       ...derived(state, rows, Object.keys(rows), snapshot.decision_cards ?? state.decisionCards, meta.launch_failures, true),
-      onDemandSessionsById: Object.fromEntries(Object.entries(state.onDemandSessionsById).filter(([id]) => !rows[id])),
+      onDemandSessionsById,
       onDemandOrder: state.onDemandOrder.filter(id => !rows[id]),
-      staleDetailIds: {},
-      detailEpochs: Object.fromEntries([...new Set([...Object.keys(state.detailEpochs), ...Object.keys(rows)])].map(id => [id, (state.detailEpochs[id] ?? 0) + 1])),
+      staleDetailIds: state.meta !== null ? Object.fromEntries(Object.keys(onDemandSessionsById).map(id => [id, true as const])) : {},
+      detailEpochs: Object.fromEntries([...new Set([...Object.keys(state.detailEpochs), ...Object.keys(rows), ...Object.keys(onDemandSessionsById), ...detailRequests.keys()])].map(id => [id, (state.detailEpochs[id] ?? 0) + 1])),
       interned,
       cursor,
       // A snapshot frame lists every session; the REST snapshot lists none, so keep what is known.
@@ -432,10 +433,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     });
     if (frame.metadata.decision_cards !== undefined) decisionCardBatch = null;
     set(current => {
-      const rowsChanged = changes.length > 0 || (frame.detail_changed?.length ?? 0) > 0;
-      const sessionsById = rowsChanged ? { ...current.sessionsById } : current.sessionsById;
-      const staleDetailIds = rowsChanged ? { ...current.staleDetailIds } : current.staleDetailIds;
-      const detailEpochs = rowsChanged ? { ...current.detailEpochs } : current.detailEpochs;
+      const sessionsChanged = changes.length > 0;
+      const detailChangedIds = frame.detail_changed ?? [];
+      const sessionsById = sessionsChanged ? { ...current.sessionsById } : current.sessionsById;
+      let staleDetailIds = sessionsChanged ? { ...current.staleDetailIds } : current.staleDetailIds;
+      let detailEpochs = sessionsChanged ? { ...current.detailEpochs } : current.detailEpochs;
+      let staleCloned = sessionsChanged;
+      let epochsCloned = sessionsChanged;
       let conversationVersions = current.conversationVersions;
       let versionsCloned = false;
       let onDemandSessionsById = current.onDemandSessionsById;
@@ -486,10 +490,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       if (onDemandCloned) {
         onDemandOrder = onDemandOrder.filter(key => Boolean(onDemandSessionsById[key]));
       }
-      for (const id of frame.detail_changed ?? []) {
-        detailEpochs[id] = (detailEpochs[id] ?? 0) + 1;
+      for (const id of detailChangedIds) {
         const held = sessionsById[id];
-        if (held && held.detail !== false) staleDetailIds[id] = true;
+        if (!held && !onDemandSessionsById[id] && !detailRequests.has(id)) continue;
+        if (!epochsCloned) { detailEpochs = { ...detailEpochs }; epochsCloned = true; }
+        detailEpochs[id] = (detailEpochs[id] ?? 0) + 1;
+        if ((held && held.detail !== false) || (!held && onDemandSessionsById[id])) {
+          if (!staleCloned) { staleDetailIds = { ...staleDetailIds }; staleCloned = true; }
+          staleDetailIds[id] = true;
+        }
       }
       for (const [id, version] of Object.entries(frame.conversation_versions ?? {})) {
         if (sessionsById[id] && (conversationVersions[id]?.latest_seq !== version.latest_seq || conversationVersions[id]?.presentation_key !== version.presentation_key)) {
@@ -550,8 +559,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             const { [id]: _error, ...detailErrors } = state.detailErrors;
             const order = [...state.onDemandOrder.filter(key => key !== id), id];
             const cache = { ...state.onDemandSessionsById, [id]: row };
-            while (order.length > 64) delete cache[order.shift()!];
-            return { onDemandSessionsById: cache, onDemandOrder: order, detailErrors };
+            const staleDetailIds = { ...state.staleDetailIds };
+            if (changedMeanwhile) staleDetailIds[id] = true;
+            else delete staleDetailIds[id];
+            while (order.length > 64) {
+              const evicted = order.shift()!;
+              delete cache[evicted];
+              delete staleDetailIds[evicted];
+            }
+            return { onDemandSessionsById: cache, onDemandOrder: order, detailErrors, staleDetailIds };
           }
           changedMeanwhile = (state.detailEpochs[id] ?? 0) !== epoch;
           const { [id]: _error, ...detailErrors } = state.detailErrors;
@@ -584,7 +600,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         set(state => {
           if (error instanceof ApiError && error.status === 404 && !state.sessionsById[id]) {
             const { [id]: _missing, ...onDemandSessionsById } = state.onDemandSessionsById;
-            return { onDemandSessionsById, onDemandOrder: state.onDemandOrder.filter(key => key !== id), detailErrors: { ...state.detailErrors, [id]: describe(error) } };
+            const { [id]: _stale, ...staleDetailIds } = state.staleDetailIds;
+            return { onDemandSessionsById, onDemandOrder: state.onDemandOrder.filter(key => key !== id), staleDetailIds, detailErrors: { ...state.detailErrors, [id]: describe(error) } };
           }
           return { detailErrors: { ...state.detailErrors, [id]: describe(error) } };
         });
@@ -613,11 +630,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     return result;
   },
 
-  forgetDestroyedSession: id => set(state => {
-    const { [id]: _removed, ...onDemandSessionsById } = state.onDemandSessionsById;
-    const row = state.sessionsById[id] ?? state.onDemandSessionsById[id];
-    return { onDemandSessionsById, onDemandOrder: state.onDemandOrder.filter(key => key !== id), sessionRemovalEpoch: state.sessionRemovalEpoch + 1, ...catalogEpochs(state, row ? [row] : [], !row, []) };
-  }),
+  forgetDestroyedSession: id => {
+    cancelDetailRetry(id);
+    set(state => {
+      const { [id]: _removed, ...onDemandSessionsById } = state.onDemandSessionsById;
+      const { [id]: _stale, ...staleDetailIds } = state.staleDetailIds;
+      const row = state.sessionsById[id] ?? state.onDemandSessionsById[id];
+      return { onDemandSessionsById, onDemandOrder: state.onDemandOrder.filter(key => key !== id), staleDetailIds, sessionRemovalEpoch: state.sessionRemovalEpoch + 1, ...catalogEpochs(state, row ? [row] : [], !row, []) };
+    });
+  },
 
   noteConversationVersion: (id, version) =>
     set(state => {

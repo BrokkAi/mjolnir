@@ -195,6 +195,39 @@ describe('ConversationView', () => {
     expect(fetchMock.urls().some(url => url.startsWith('/api/v1/conversations/s1'))).toBe(true);
   });
 
+  it.each(['updated', 'destroyed'])('refreshes an open stopped session when detail changes: %s', async outcome => {
+    useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
+    useSessionStore.setState({ onDemandSessionsById: { s1: liveRow('s1', { title: 'Cached' }) }, onDemandOrder: ['s1'] });
+    useUiStore.setState({ route: { name: 'conversation', sessionId: 's1' }, implicitRoute: false });
+    let rowRequests = 0;
+    mockFetch({
+      '/api/v1/conversations/s1': () => jsonResponse({ latest_seq: 1, entries: [] }),
+      '/api/v1/sessions/s1/row': () => {
+        rowRequests++;
+        if (rowRequests > 1 && outcome === 'destroyed') return jsonResponse({ error: 'gone' }, { status: 404 });
+        return jsonResponse({ row: liveRow('s1', { title: rowRequests === 1 ? 'Cached' : 'Updated' }) });
+      },
+    });
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    function Harness() { useConversationRoute(); return null; }
+    render(<Harness />);
+    await waitFor(() => expect(rowRequests).toBe(1));
+    await waitFor(() => expect(useSessionStore.getState().detailLoadingIds.s1).toBeUndefined());
+    act(() => useSessionStore.getState().applyFrame({ kind: 'delta', from: cursor(1), cursor: cursor(2), metadata: { revision: 2, server_time_ms: 2, generated_at: 't2' }, sessions: [], detail_changed: ['s1'], interned: {} }));
+    await waitFor(() => expect(rowRequests).toBe(2));
+    await waitFor(() => expect(useSessionStore.getState().detailLoadingIds.s1).toBeUndefined());
+    const state = useSessionStore.getState();
+    expect(state.staleDetailIds.s1).toBeUndefined();
+    if (outcome === 'destroyed') {
+      expect(state.onDemandSessionsById.s1).toBeUndefined();
+      expect(state.detailErrors.s1).toBeTruthy();
+    } else {
+      expect(state.onDemandSessionsById.s1.title).toBe('Updated');
+      expect(state.detailErrors.s1).toBeUndefined();
+    }
+    warning.mockRestore();
+  });
+
   it('keeps the conversation, composer and focus mounted while detail refreshes after detail_changed', async () => {
     useSessionStore.getState().applyFrame({
       kind: 'snapshot',

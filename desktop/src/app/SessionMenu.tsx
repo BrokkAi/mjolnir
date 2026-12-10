@@ -374,6 +374,7 @@ export function SessionMenuHost() {
   const storeSession = useSessionStore(state => (menu ? selectSessionRow(state, menu.sessionId) : undefined));
   const pushing = useSessionStore(state => (pushId ? selectSessionRow(state, pushId) : undefined));
   const menuId = menu?.sessionId;
+  const menuStale = useSessionStore(state => (menuId ? state.staleDetailIds[menuId] === true : false));
   const menuLoading = useSessionStore(state => (menuId ? state.detailLoadingIds[menuId] === true : false));
   const menuError = useSessionStore(state => (menuId ? state.detailErrors[menuId] : undefined));
   const session = storeSession ?? (menuError ? undefined : menu?.row);
@@ -382,6 +383,9 @@ export function SessionMenuHost() {
     const store = useSessionStore.getState();
     if (!store.sessionsById[menuId]) void store.ensureSessionDetail(menuId).catch(() => {});
   }, [menuId]);
+  useEffect(() => {
+    if (menuId && menuStale) void useSessionStore.getState().ensureSessionDetail(menuId).catch(() => {});
+  }, [menuId, menuStale]);
   // A session that goes away takes its menu and its dialog with it.
   useEffect(() => {
     const current = useSessionStore.getState();
