@@ -1704,7 +1704,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		if saved {
 			config = c.controller.Config
 		}
-		c.dashboard.SetupSaved(update.generation, config, update.err)
+		c.dashboard.SetupSaved(update.generation, config, saved && update.config.ReviewWithoutOracle(), update.err)
 		if saved && update.loginProfile != nil {
 			c.dashboard.QueueSetupLogin(update.generation, *update.loginProfile)
 		}
@@ -2063,6 +2063,7 @@ func (c *dashboardContext) applyChatOpened(update dashboardIoUpdateChatOpened) {
 			c.criticalOperations,
 		)
 	}
+	opened.ShareElicitationSubmissions(c.dashboard.ElicitationSubmissions())
 	c.chats[sessionID] = opened
 	// The context travelled with the attach, which is asynchronous; anything
 	// the surface learned while it was in flight is handed over now.

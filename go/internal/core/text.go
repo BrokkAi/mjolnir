@@ -64,13 +64,14 @@ func RefreshAge(now, refreshed uint64) string {
 	if now > refreshed {
 		age = now - refreshed
 	}
+	// Counted, as the dashboard's other ages are: one message has one form.
 	switch {
 	case age < 60:
-		return l10n.F("%ds ago", age)
+		return l10n.Count(age, "%ds ago", "%ds ago", age)
 	case age < 3_600:
-		return l10n.F("%dm ago", age/60)
+		return l10n.Count(age/60, "%dm ago", "%dm ago", age/60)
 	default:
-		return l10n.F("%dh ago", age/3_600)
+		return l10n.Count(age/3_600, "%dh ago", "%dh ago", age/3_600)
 	}
 }
 

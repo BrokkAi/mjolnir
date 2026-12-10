@@ -306,6 +306,9 @@ func RecordStoredDelegationResult(parent string, storedResult StoredDelegationRe
 		}
 		return struct{}{}, transaction.Commit()
 	})
+	if err == nil {
+		NotifyReportTargetChanged(parent)
+	}
 	return err
 }
 
@@ -781,7 +784,7 @@ func EnqueueSubagentReportsWithLocallyReported(parent string, reports []Subagent
 		return err
 	}
 	if inserted {
-		NotifyMailboxOutboxChanged()
+		NotifyMailboxTargetChanged(parent)
 	}
 	return nil
 }
@@ -998,7 +1001,7 @@ func RetireLegacyWait(parent, request string) (*StoredDelegationResult, error) {
 		return nil, err
 	}
 	if retired != nil {
-		NotifyMailboxOutboxChanged()
+		NotifyMailboxTargetChanged(parent)
 	}
 	return retired, nil
 }

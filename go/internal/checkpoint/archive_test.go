@@ -76,8 +76,15 @@ func (g *collectionGit) Run(repository string, command *GitCommand) (GitOutput, 
 	// The collected directory is its checkout's top level.
 	case first == "rev-parse" && has("--show-toplevel"):
 		stdout = []byte(repository + "\n\n")
+	// One line for each directory asked for.
 	case first == "rev-parse" && has("--absolute-git-dir"):
-		stdout = []byte(repository + "\n" + repository + "\n")
+		stdout = []byte(repository + "\n")
+		if has("--git-common-dir") {
+			stdout = append(stdout, repository+"\n"...)
+		}
+	// The Git directory is the checkout, as --absolute-git-dir says.
+	case first == "rev-parse" && has("--git-path"):
+		stdout = []byte(filepath.Join(repository, arguments[len(arguments)-1]) + "\n")
 	case first == "show-ref":
 		status = 1
 	// Only the checkout itself: no linked worktrees.
@@ -103,15 +110,20 @@ func (g *collectionGit) Run(repository string, command *GitCommand) (GitOutput, 
 	case first == "bundle":
 		g.payloadBarrier.wait()
 		stdout = []byte("bundle")
+	case first == "write-tree":
+		stdout = []byte(strings.Repeat("d", 40) + "\n")
+	// No tracked file changed, so the index is the working tree.
+	case first == "diff" && has("--name-only"):
 	case first == "diff":
 		if g.payloadBarrier != nil {
 			g.payloadBarrier.wait()
 		}
-		if has("--cached") {
-			stdout = []byte("staged")
-		} else {
-			stdout = []byte("unstaged")
+		stdout = []byte("staged")
+	case first == "diff-tree":
+		if g.payloadBarrier != nil {
+			g.payloadBarrier.wait()
 		}
+		stdout = []byte("unstaged")
 	case first == "ls-files":
 		if g.payloadBarrier != nil {
 			g.payloadBarrier.wait()
@@ -1970,7 +1982,7 @@ func TestManagedCloneSnapshotRestoresSecondaryBranchAndFullStashStack(t *testing
 			t.Fatalf("%q differs", arguments)
 		}
 	}
-	if got := archiveReadFile(t, filepath.Join(destination, "main.txt")); string(got) != "main work\n" {
+	if got := archiveReadFile(t, filepath.Join(destination, "main.txt")); string(got) != checkedOut(t, destination, "main.txt", []byte("main work\n")) {
 		t.Fatalf("main.txt = %q", got)
 	}
 	if got := gitLine(destination, "rev-parse", "refs/heads/side"); got != sideTip {
@@ -2006,7 +2018,7 @@ const (
 func TestReviewRefsRoundTripWithNonCommitTipsAndRestoreConflicts(t *testing.T) {
 	for _, metadataOnly := range []bool{false, true} {
 		for _, tagged := range []bool{false, true} {
-			directory := reviewRefTempDir(t)
+			directory := t.TempDir()
 			origin := filepath.Join(directory, "origin")
 			initializeRepository(t, origin)
 			commitFile(t, origin, "tracked", []byte("base\n"), "base")
@@ -2114,7 +2126,7 @@ func TestReviewRefsRoundTripWithNonCommitTipsAndRestoreConflicts(t *testing.T) {
 }
 
 func TestSessionStartsAndExplicitReviewBasesFollowWorktreeNames(t *testing.T) {
-	directory := reviewRefTempDir(t)
+	directory := t.TempDir()
 	origin := filepath.Join(directory, "origin")
 	initializeRepository(t, origin)
 	commitFile(t, origin, "tracked", []byte("base\n"), "base")
@@ -2226,7 +2238,7 @@ func TestAMetadataOnlyCaptureWithoutReviewRefsNeverRestoresContents(t *testing.T
 // Hard-won: 0c78ec89f: capture and restore migrated, copied or wrote review baseline pins in the user's repository.
 func TestCaptureAndRestoreLeaveARepositorysOldReviewPinsAlone(t *testing.T) {
 	for _, metadataOnly := range []bool{false, true} {
-		directory := reviewRefTempDir(t)
+		directory := t.TempDir()
 		origin := filepath.Join(directory, "origin")
 		initializeRepository(t, origin)
 		commitFile(t, origin, "tracked", []byte("base\n"), "base")
@@ -2315,7 +2327,7 @@ func TestCaptureAndRestoreLeaveARepositorysOldReviewPinsAlone(t *testing.T) {
 
 // Hard-won: 0c78ec89f: an old checkpoint that carried a review baseline pin must still restore without writing it.
 func TestAnOldCheckpointCarryingAReviewBaselinePinRestoresWithoutIt(t *testing.T) {
-	directory := reviewRefTempDir(t)
+	directory := t.TempDir()
 	origin := filepath.Join(directory, "origin")
 	initializeRepository(t, origin)
 	commitFile(t, origin, "tracked", []byte("base\n"), "base")
@@ -2397,10 +2409,12 @@ func TestManagedCloneRestoreMatchesHeadIndexAndWorktree(t *testing.T) {
 					t.Fatalf("%q, detached=%v, dirty=%v", arguments, detached, dirty)
 				}
 			}
-			for _, path := range []string{"tracked", "added"} {
-				if !bytes.Equal(archiveReadFile(t, filepath.Join(destination, path)), archiveReadFile(t, filepath.Join(source, path))) {
-					t.Fatalf("%s differs", path)
-				}
+			if !bytes.Equal(archiveReadFile(t, filepath.Join(destination, "tracked")), archiveReadFile(t, filepath.Join(source, "tracked"))) {
+				t.Fatal("tracked differs")
+			}
+			// Committed and unchanged since: Git checks it out.
+			if got := archiveReadFile(t, filepath.Join(destination, "added")); string(got) != checkedOut(t, destination, "added", []byte("new committed file\n")) {
+				t.Fatalf("added = %q", got)
 			}
 			archiveAssertNotExists(t, filepath.Join(destination, "deleted"))
 			if dirty {
@@ -2443,7 +2457,7 @@ func TestSessionDeltaRestoreRequiresTheFetchedOriginHistory(t *testing.T) {
 	if got := gitLine(destination, "rev-parse", "HEAD"); got != head {
 		t.Fatalf("HEAD %q", got)
 	}
-	if got := archiveReadFile(t, filepath.Join(destination, "session.txt")); string(got) != "session\n" {
+	if got := archiveReadFile(t, filepath.Join(destination, "session.txt")); string(got) != checkedOut(t, destination, "session.txt", []byte("session\n")) {
 		t.Fatalf("session.txt = %q", got)
 	}
 }
@@ -2581,13 +2595,11 @@ func TestNestedWorktreeCheckpointNamesTheDirectoryAndExplicitScratchExclusion(t 
 	message := err.Error()
 	for _, text := range []string{
 		"nested Git repository directory",
-		filepath.ToSlash(filepath.Join(source, nested)),
+		filepath.Join(source, filepath.FromSlash(nested)),
 		".git/info/exclude",
 		"preserve its work separately",
 	} {
-		// Compared with one separator: on Windows the message names the
-		// directory as Git's top level (`C:/...`) with the path pushed onto it.
-		if !strings.Contains(filepath.ToSlash(message), text) {
+		if !strings.Contains(message, text) {
 			t.Fatalf("%q missing from %s", text, message)
 		}
 	}
@@ -2654,7 +2666,7 @@ func TestSystemGitRoundTripRestoresCommitsIndexWorktreeAndUntracked(t *testing.T
 	}
 
 	for path, want := range map[string]string{
-		"tracked.txt": "committed\n",
+		"tracked.txt": checkedOut(t, destination, "tracked.txt", []byte("committed\n")),
 		"dirty.txt":   "dirty\n",
 		"new.txt":     "untracked\n",
 	} {
@@ -3095,7 +3107,9 @@ func TestASessionPatchKeepsEveryByteAndAppliesToTheBase(t *testing.T) {
 	archiveWriteFile(t, patchFile, patch)
 	git(fresh, "apply", "--binary", patchFile)
 	for _, name := range []string{"latin.txt", "both.txt", "blob.bin"} {
-		if got, want := archiveReadFile(t, filepath.Join(fresh, name)), archiveReadFile(t, filepath.Join(root, name)); !bytes.Equal(got, want) {
+		// git apply writes the result as Git checks it out.
+		got, want := archiveReadFile(t, filepath.Join(fresh, name)), checkedOut(t, fresh, name, archiveReadFile(t, filepath.Join(root, name)))
+		if string(got) != want {
 			t.Fatalf("%s: got %q, want %q", name, got, want)
 		}
 	}
@@ -4000,7 +4014,11 @@ func TestPurgeReplacesPrimaryAndLinkedUntrackedFilesAndRestoresWithoutThem(t *te
 	if got := gitLine(destinationRepository, "rev-parse", "HEAD"); got != head {
 		t.Fatalf("HEAD %s, want %s", got, head)
 	}
-	for name, want := range map[string]string{"first.txt": "first\n", "staged.txt": "staged\n", "base.txt": "unstaged edit\n"} {
+	for name, want := range map[string]string{
+		"first.txt":  checkedOut(t, destinationRepository, "first.txt", []byte("first\n")),
+		"staged.txt": "staged\n",
+		"base.txt":   "unstaged edit\n",
+	} {
 		if got := archiveReadFile(t, filepath.Join(destinationRepository, name)); string(got) != want {
 			t.Fatalf("%s = %q, want %q", name, got, want)
 		}

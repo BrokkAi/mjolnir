@@ -2425,6 +2425,11 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 		switch child.progress.Report.(type) {
 		case core.ReportStatePending, core.ReportStateHeld:
 			reconciledChildren.memory[id] = struct{}{}
+			if child.progress.recheckAtMs > 0 {
+				if scheduler, ok := a.exports.(interface{ ScheduleMailboxRecheck(time.Time, string) }); ok {
+					scheduler.ScheduleMailboxRecheck(time.UnixMilli(child.progress.recheckAtMs), parentID)
+				}
+			}
 		case core.ReportStateDelivered, core.ReportStateFallback:
 			// A delivered or fallen-back report is settled: it rests on
 			// the stored handback and last turn, which the counters cover.
@@ -3375,7 +3380,8 @@ type childProgress struct {
 	// Stable terminal-failure generation even when the turn has no span.
 	LastCompletedOrdinal *uint64
 	// Where the child's report stands after its last finished turn.
-	Report core.ReportState
+	Report      core.ReportState
+	recheckAtMs int64
 	// The newest prompt the parent gave the child, by acceptance ordinal.
 	AwaitedOrdinal *uint64
 	// The outcome owning the child's answer.
@@ -3565,12 +3571,29 @@ func assembleChildProgress(facts childProgressFacts, liveness *core.Liveness) ch
 		held := *facts.last
 		answer = &held
 	}
+	evaluatedAtMs := core.EpochMillis()
+	report := core.ReportStateOf(facts.handbackTool, facts.report, facts.last, liveness, inFlight, evaluatedAtMs)
+	var recheckAtMs int64
+	switch state := report.(type) {
+	case core.ReportStatePending:
+		if !state.Remind && facts.report.Reminder != nil && !slices.Contains(inFlight, facts.report.Reminder.CommandID) {
+			if deadline := core.SaturatingAddInt64(facts.report.Reminder.SentAtMs, core.HandbackReminderGraceMs); deadline > evaluatedAtMs {
+				recheckAtMs = deadline
+			}
+		}
+	case core.ReportStateHeld:
+		if state.GiveUpAtMs > evaluatedAtMs {
+			recheckAtMs = state.GiveUpAtMs
+		}
+	case core.ReportStateDelivered, core.ReportStateFallback:
+	}
 	return childProgress{
+		recheckAtMs:          recheckAtMs,
 		reportView:           childReportSelectionUnloaded{},
 		unansweredEventKeys:  nil,
 		FinishedSpan:         finishedSpan,
 		LastCompletedOrdinal: lastCompleted,
-		Report:               core.ReportStateOf(facts.handbackTool, facts.report, facts.last, liveness, inFlight, core.EpochMillis()),
+		Report:               report,
 		AwaitedOrdinal:       facts.report.AwaitedOrdinal,
 		Answer:               answer,
 		state:                childStateNoFailure{},

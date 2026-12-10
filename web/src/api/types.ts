@@ -810,6 +810,8 @@ export interface ViewerProfile {
 export interface ViewerTarget {
   id: string;
   kind: string;
+  /** The machine the target runs on (`local` for this computer). */
+  machine?: string;
   permission_mode?: PermissionMode;
   yolo: boolean;
   subagents_configured: boolean;
@@ -947,6 +949,12 @@ export interface SnapshotMetadata {
   /** Counts presence changes; absent from daemons older than this field. */
   operator_away_revision?: number;
   auto_afk_minutes: number;
+  /**
+   * The configured interface language: `auto` or a language's tag
+   * (`config.toml`'s `language`). Absent from daemons older than this field,
+   * which the viewer treats as `auto`.
+   */
+  language?: string;
   profile_capabilities: ProfileCapabilitiesSnapshot;
   last_subagent_policies: Record<string, SubagentPolicy>;
   last_oracle_choices: Record<string, boolean>;
@@ -961,6 +969,8 @@ export interface SnapshotMetadata {
   profiles: ViewerProfile[];
   targets: ViewerTarget[];
   target_availability_notes?: AvailabilityNote[];
+  /** This computer has local container runtimes and none of their engines is installed. */
+  no_container_engine?: boolean;
   bundles: ViewerBundle[];
   review_config: ViewerReviewConfig;
   capacity?: ViewerTargetCapacity[];
@@ -1840,6 +1850,7 @@ export interface SettingsPage {
 }
 
 export interface SettingsDocument {
+  warnings?: string[];
   original: JsonValue;
   draft: JsonValue;
   page: SettingsPage;

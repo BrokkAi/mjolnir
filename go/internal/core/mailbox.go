@@ -1005,7 +1005,7 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 						n = *evidence.ChainRound
 					}
 					prefix := fmt.Sprintf("STOP — Round %d of this review chain without a clean verdict. Repeated rounds usually signal a fragile design, not just isolated bugs. Further `request_review` and `override_review` calls for %s are paused until", n, b.Repository)
-					options := "When you form options, look for: a structural change that removes the whole category of recurring findings by design, not one more patch per case; a simpler design that accepts a stated limitation in rare corner cases; paths that are almost the same and could become one shared path; and a clean subset that could be pushed first while the tricky pieces keep iterating."
+					options := "When you form options, look for: a structural change that removes the whole category of recurring findings by design, not one more patch per case; a simpler design that accepts a stated limitation in rare corner cases; paths that are almost the same and could become one shared path; and a clean subset that could be pushed first while the tricky pieces keep iterating. Say why your recommendation beats the strongest alternative after checking it against the code, and name what it gives up. If `ask_oracle` is available, consult it on your recommendation and the strongest alternative, and add its verdict to the check-in in one line (`Oracle: agree | conditional | flip — <reason>`)."
 					switch *evidence.Checkin {
 					case ReviewCheckinTargetUser:
 						if len(evidence.CheckinDecisionIDs) != 0 {

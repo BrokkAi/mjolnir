@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -25,7 +26,7 @@ func TestResultsFromAClosedSetupDoNotChangeTheNewDraft(t *testing.T) {
 	detected.Targets = maps.Clone(detected.Targets)
 	detected.Targets["stale-discovery"] = core.TargetTemplateLocalBare{}
 	dashboard.SetupDiscovered(old, setupDetection(DetectScopeRuntimes, detected), nil)
-	dashboard.SetupSaved(old, *dashboard.config.Get(), nil)
+	dashboard.SetupSaved(old, *dashboard.config.Get(), false, nil)
 	dialog := setupDialog(t, dashboard)
 	if dialog.generation != fresh {
 		t.Fatalf("generation = %d, want %d", dialog.generation, fresh)
@@ -105,6 +106,7 @@ func TestDetectionReportKeepsALongFixReachableUntilSettingsCloses(t *testing.T) 
 // describes a host the draft no longer names: it must add no runtime to the
 // draft and say nothing on the machine's page, which now shows another host.
 func TestAMachineAnswerForAnEditedConnectionIsDropped(t *testing.T) {
+	t.Run("a setting that is not the connection keeps the answer", aMachineAnswerSurvivesAnEditOfAnotherSetting)
 	dashboard := dashboardWithSession(stoppedSession())
 	dashboard.beginAddMachine()
 	dashboard.HandlePaste("dev@builder.example.test")
@@ -145,7 +147,7 @@ func TestAMachineAnswerForAnEditedConnectionIsDropped(t *testing.T) {
 		}},
 	}, nil)
 	dialog = setupDialog(t, dashboard)
-	if runtimes := dialog.machineRuntimeIDs("builder"); len(runtimes) != 0 {
+	if runtimes := client.MachineRuntimeIDs(dialog.draft, "builder"); len(runtimes) != 0 {
 		t.Fatalf("the old host's runtimes were added: %v", runtimes)
 	}
 	if lines := dialog.machineCheckLines(80); len(lines) != 0 {
@@ -206,5 +208,42 @@ func TestAMachineAnswerThatArrivesOverTheDiscardQuestionStillFinishesTheCheck(t 
 	}
 	if _, unreachable := dialog.machineUnreachable("builder"); !unreachable {
 		t.Fatal("the answer was dropped")
+	}
+}
+
+// An answer is about the connection it was asked over. The workspace
+// directory is no part of it, so editing it while the machine answers keeps
+// the answer: the page says why the machine did not answer, and its build
+// cache is not asked over the connection that just failed.
+func aMachineAnswerSurvivesAnEditOfAnotherSetting(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	dashboard.beginAddMachine()
+	dashboard.HandlePaste("dev@slow.example.test")
+	check, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionDiscoverSetup)
+	if !ok || len(check.Machines) != 1 {
+		t.Fatalf("adding a machine asks it what it runs, got %#v", check)
+	}
+	setupChoose(t, dashboard, "workspace_prefix")
+	dashboard.HandlePaste("-elsewhere")
+	dashboard.HandleKey(key(tea.KeyEnter))
+	dashboard.SetupDiscovered(check.Generation, SetupDetection{
+		ProfileReadiness: map[string]*string{},
+		Scope:            DetectScopeRuntimes,
+		Config:           core.DefaultConfig(),
+		Machines: []wiretypes.MachineRuntimeProbe{{
+			MachineID: "slow",
+			Machine:   check.Machines[0].Second,
+			Finding: wiretypes.MachineFindingUnreachable{
+				Detail:      "`ssh dev@slow.example.test true` failed: Connection timed out",
+				Remediation: "Check that slow.example.test is up.",
+			},
+		}},
+	}, nil)
+	dialog := setupDialog(t, dashboard)
+	if _, unreachable := dialog.machineUnreachable("slow"); !unreachable {
+		t.Fatal("the answer was dropped for an edit that is not the connection")
+	}
+	if action := dashboard.HandleKey(key(tea.KeyDown)); !setupActionIsNone(action) {
+		t.Fatalf("a machine that did not answer was asked about its build cache: %#v", action)
 	}
 }

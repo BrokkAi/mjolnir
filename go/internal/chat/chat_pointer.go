@@ -18,6 +18,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func (s *ChatState) setActiveUserShells(shells []core.ActiveUserShell) {
@@ -77,9 +78,9 @@ func (s *ChatState) activeUserShellIDs() []string {
 func (s *ChatState) ToggleRenderMode() {
 	s.renderMode = s.renderMode.Toggled()
 	if s.renderMode == client.TranscriptRenderModeRich {
-		s.SetNotice("Rich transcript rendering enabled")
+		s.SetNotice(l10n.T("Rich transcript rendering enabled"))
 	} else {
-		s.SetNotice("Raw transcript source enabled")
+		s.SetNotice(l10n.T("Raw transcript source enabled"))
 	}
 }
 

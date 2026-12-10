@@ -36,6 +36,7 @@ import {
 } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
+import { NoContainerEngine } from '../../components/NoContainerEngine';
 import { MountsEditor } from './MountsEditor';
 import { PathInput } from './PathInput';
 import { GIB, formatGiB, parseGiB } from '../gib';
@@ -70,6 +71,28 @@ function ownEntry<T>(values: Record<string, T> | undefined, key: string): T | un
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * The targets a session can be started on. A runtime Mjolnir supplies by
+ * default whose engine this host does not have is left out, as the launch
+ * options ask: the user has no such runtime and never asked for it.
+ */
+function listedTargets(options: LaunchOptions | null): LaunchTarget[] {
+  return (options?.targets ?? []).filter(target => !(target.runtime_missing && target.default_candidate));
+}
+
+/**
+ * The target New session starts on: the saved default, else this computer,
+ * while it can run a session; else the first listed target that can.
+ */
+function initialTarget(listed: LaunchTarget[], preferred: string | undefined): string {
+  const offered = (id: string | undefined) =>
+    listed.some(target => target.id === id && target.availability !== 'unavailable');
+  return [preferred, 'localhost'].find(offered)
+    ?? listed.find(target => target.availability !== 'unavailable')?.id
+    ?? listed[0]?.id
+    ?? '';
 }
 
 function targetAvailability(target: LaunchTarget | undefined): {
@@ -154,6 +177,8 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const dispatchAction = useSessionStore(state => state.dispatchAction);
   const pushToast = useUiStore(state => state.pushToast);
   const navigate = useUiStore(state => state.navigate);
+  const addMachine = useUiStore(state => state.addMachine);
+  const detectRuntimes = useUiStore(state => state.detectRuntimes);
 
   const [options, setOptions] = useState<LaunchOptions | null>(null);
   const [projects, setProjects] = useState<ProjectCatalogView | null>(null);
@@ -302,11 +327,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     );
     const preferred = options.profiles.find(profile => profile.id === preferredProfile) ?? (!options.primary_configured ? options.profiles[0] : undefined);
     if (preferred && providers[preferred.id]) setExpandedProviders([JSON.stringify(providers[preferred.id])]);
-    setTargetId(
-      preferredTarget && options.targets.some(target => target.id === preferredTarget)
-        ? preferredTarget
-        : (options.targets[0]?.id ?? ''),
-    );
+    setTargetId(initialTarget(listedTargets(options), preferredTarget));
   }, [options, providers, providersLoaded]);
 
   useEffect(() => {
@@ -966,8 +987,8 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                 onChange={event => { providerGeneration.current += 1; setTargetId(event.target.value); }}
                 className="rounded-md border border-line bg-bg px-2.5 py-2 text-sm text-fg"
               >
-                {!options?.targets.length && <option value="">No targets configured</option>}
-                {options?.targets.map(target => (
+                {!listedTargets(options).length && <option value="">No targets configured</option>}
+                {listedTargets(options).map(target => (
                   <option key={target.id} value={target.id} disabled={target.availability === 'unavailable'}>
                     {target.id} — {target.kind}
                   </option>
@@ -975,14 +996,24 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
               </select>
             </Field>
             <AvailabilityBadge status={targetBadge.status} reason={targetBadge.reason} />
+            {meta?.no_container_engine && <NoContainerEngine />}
             {/* The select lists only where a session can run today. */}
-            <button
-              type="button"
-              onClick={() => navigate({ name: 'settings', path: ['machines'] })}
-              className="self-start text-xs font-medium text-accent hover:underline"
-            >
-              Add machine…
-            </button>
+            <div className="flex flex-wrap gap-x-4 gap-y-1">
+              <button
+                type="button"
+                onClick={() => addMachine({ name: 'new', workspaceId })}
+                className="text-xs font-medium text-accent hover:underline"
+              >
+                Add machine…
+              </button>
+              <button
+                type="button"
+                onClick={() => detectRuntimes({ name: 'new', workspaceId })}
+                className="text-xs font-medium text-accent hover:underline"
+              >
+                Detect runtimes…
+              </button>
+            </div>
           </div>
       </Section>
 

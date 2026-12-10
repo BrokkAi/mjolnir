@@ -93,7 +93,7 @@ func spawnManagerTargetRefresher(targetsArg *async.WatchSender[[]sessiontypes.Re
 			inputs  *pollableWorkerInputs
 			schemes map[string]bool
 			closing closingSnapshot
-			staged  sessionruntime.StagedCredentialSessions
+			staged  *refresherStagedSources
 		}
 		var credentialInstalled *credentialKey
 		var auth providerAuthCache
@@ -224,6 +224,7 @@ func spawnManagerTargetRefresher(targetsArg *async.WatchSender[[]sessiontypes.Re
 				}
 				auth = refreshedCache
 				authProfiles = &profiles
+				state.mailboxWake.wakeUnchecked()
 			}
 			closing := withOwner(state, func(owner *runtimeStateOwner) closingSnapshot {
 				return owner.closingSessions()
@@ -244,17 +245,22 @@ func spawnManagerTargetRefresher(targetsArg *async.WatchSender[[]sessiontypes.Re
 				staged = &refresherStagedSources{inputs: inputs, staged: observed}
 			}
 			stagedNow := staged.staged
-			credentialsKey := credentialKey{
-				inputs:  inputs,
-				schemes: maps.Clone(auth.schemes),
-				closing: closing,
-				staged:  maps.Clone(stagedNow),
+			stagedChanged := credentialInstalled == nil || credentialInstalled.staged != staged
+			if stagedChanged && credentialInstalled != nil && credentialInstalled.staged != nil && core.ValueEqual(credentialInstalled.staged.staged, stagedNow) {
+				credentialInstalled.staged = staged
+				stagedChanged = false
 			}
 			if credentialInstalled == nil ||
 				credentialInstalled.inputs != inputs ||
 				!maps.Equal(credentialInstalled.schemes, auth.schemes) ||
 				!credentialInstalled.closing.equal(closing) ||
-				!core.ValueEqual(credentialInstalled.staged, stagedNow) {
+				stagedChanged {
+				credentialsKey := credentialKey{
+					inputs:  inputs,
+					schemes: maps.Clone(auth.schemes),
+					closing: closing,
+					staged:  staged,
+				}
 				schemes := maps.Clone(auth.schemes)
 				stagedCopy := maps.Clone(stagedNow)
 				prepared, joinErr, cancelled := awaitBlocking(cancellation, func() []core.CredentialSyncTarget {
@@ -411,7 +417,9 @@ func refreshDaemonConfiguration(
 	}
 	config, cache, recentChanged := refreshed.Value.config, refreshed.Value.cache, refreshed.Value.recentChanged
 	state.configureInactivity(inactivity, config.Advanced.AutoAfkMinutes)
-	*stagedSources = &refresherStagedSources{inputs: inputs, staged: observed}
+	if *stagedSources == nil || (*stagedSources).inputs != inputs || !core.ValueEqual((*stagedSources).staged, observed) {
+		*stagedSources = &refresherStagedSources{inputs: inputs, staged: observed}
+	}
 	*auth = cache
 	profiles := config.Profiles
 	*authProfiles = &profiles

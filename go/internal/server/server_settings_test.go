@@ -5,6 +5,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // settingsRequest is `settings_request`: a GET without a body, a POST with one,
@@ -274,6 +276,9 @@ func TestSettingsRoutesHideLiteralSecretsAndSaveThroughTheSharedModel(t *testing
 				if status != http.StatusOK {
 					t.Fatalf("%d %s", status, body)
 				}
+				if strings.Contains(body, `"warnings"`) {
+					t.Fatalf("unexpected warning when review is off: %s", body)
+				}
 			}
 		} else if status != http.StatusOK {
 			t.Fatalf("%s: %d %s", uri, status, body)
@@ -285,6 +290,27 @@ func TestSettingsRoutesHideLiteralSecretsAndSaveThroughTheSharedModel(t *testing
 	}
 	if saves != 3 {
 		t.Fatalf("saves = %d, want 3: subtle refusal, same-provider refusal, then a clean save", saves)
+	}
+
+	// Saving with push review enabled and no oracle returns a non-blocking warning.
+	openedAgainStatus, openedAgainBody := settingsRequest(app, cookie, "/api/v1/settings", nil)
+	if openedAgainStatus != http.StatusOK {
+		t.Fatal(openedAgainBody)
+	}
+	openedAgain := mustParse(t, openedAgainBody)
+	pushDraft := valueMember(openedAgain, "draft").(jsonvalue.Object)
+	pushDraft.Set("review", jsonvalue.Object{
+		{Key: "reviewers", Value: []any{jsonvalue.Object{{Key: "model", Value: "claude-sonnet-4-6"}}}},
+	})
+	pushRequest := jsonvalue.Object{
+		{Key: "original", Value: valueMember(openedAgain, "original")},
+		{Key: "draft", Value: pushDraft},
+		{Key: "page", Value: []any{}},
+	}
+	pushEncoded := mustMarshal(t, pushRequest)
+	pushStatus, pushBody := settingsRequest(app, cookie, saveURI, &pushEncoded)
+	if pushStatus != http.StatusOK || !strings.Contains(pushBody, "Before-push review is enabled by default") {
+		t.Fatalf("review on without oracle: %d %s", pushStatus, pushBody)
 	}
 
 	for _, body := range bodies {
@@ -615,5 +641,145 @@ func TestSettingsSaveAcceptsOmittedDefaultedSection(t *testing.T) {
 	}
 	if config.Phone.Enabled {
 		t.Fatal("phone.enabled was not saved")
+	}
+}
+
+// machineProbeBackend answers a machine check from the web Settings page the
+// way the daemon's probe would, and records what it was asked.
+type machineProbeBackend struct {
+	*profileBackend
+	findings map[core.MachineID]wiretypes.MachineFinding
+	asked    []client.DiscoverSetupRequest
+}
+
+func (b *machineProbeBackend) MachineDiscoverSetup(_ context.Context, request client.DiscoverSetupRequest) (client.SetupDetection, error) {
+	b.asked = append(b.asked, request)
+	detection := client.SetupDetection{ProfileReadiness: map[string]*string{}, Scope: request.Scope, Config: core.DefaultConfig()}
+	for _, machine := range request.Machines {
+		detection.Machines = append(detection.Machines, wiretypes.MachineRuntimeProbe{
+			MachineID: machine.First,
+			Machine:   machine.Second,
+			Finding:   b.findings[machine.First],
+		})
+	}
+	return detection, nil
+}
+
+// The web Settings page asks machines what they run through the settings
+// edit route, as the terminal's Settings asks through the machine route. The
+// two sides change independently: the browser holds a draft whose secrets are
+// hidden, sends it with a machine's Test or the Runtimes page's Detect
+// runtimes, and must get back the same draft with the runtimes found added,
+// the answer to show, and no secret.
+func TestTheWebSettingsMachineActionsAddWhatMachinesRunAndSayWhyOneDidNot(t *testing.T) {
+	if !inIsolatedStore(t, "TestTheWebSettingsMachineActionsAddWhatMachinesRunAndSayWhyOneDidNot") {
+		return
+	}
+	const secret = "sk-literal-secret-0d93e1"
+	path := core.ConfigPath()
+	home := filepath.Join(filepath.Dir(path), "claude-home")
+	if err := os.MkdirAll(home, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	writeConfig(t, path, fmt.Sprintf(
+		"version = %d\n\n[profiles.claude]\nkind = \"claude\"\nhome = %s\n\n[profiles.claude.environment]\nANTHROPIC_API_KEY = \"%s\"\n",
+		core.ConfigVersion, strconv.Quote(home), secret,
+	))
+	user := "dev"
+	builder := core.SshConnection{Host: "builder.example.test", User: &user, ExtraArgs: []string{}}
+	backend := &machineProbeBackend{
+		profileBackend: &profileBackend{},
+		findings: map[core.MachineID]wiretypes.MachineFinding{
+			"builder": wiretypes.MachineFindingAnswered{
+				Runtimes: []wiretypes.DaemonPair[string, core.TargetTemplate]{
+					{First: "builder", Second: core.TargetTemplateSshBare{SSH: builder, Permissions: core.PermissionModeGuardian, WorkspacePrefix: core.DefaultWorkspacePrefix}},
+					{First: "builder-docker", Second: core.TargetTemplateSshDocker{SSH: builder, ContainerTemplate: core.ContainerTemplate{
+						Image: client.DefaultImage, PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{},
+					}}},
+				},
+				Rejected: []wiretypes.RejectedRuntime{
+					{Kind: "podman", Label: "Podman", Detail: "Podman is not installed."},
+					{Kind: "apple-container", Label: "Apple container", Detail: "Apple container runs on macOS only.", Unsupported: true},
+				},
+			},
+			"refuser": wiretypes.MachineFindingUnreachable{
+				Detail:      "`ssh refuser true` failed: Permission denied (publickey).",
+				Remediation: "Install your public key on the host with `ssh-copy-id refuser`.",
+			},
+		},
+	}
+	server := apiOptionsWithClientState(t, &FakeBackend{dashboardBackend: backend}, nil, absentPreferencesPath(t), nil)
+	app := serve(server.options)
+	cookie := loginCookie(t, app)
+
+	status, body := settingsRequest(app, cookie, "/api/v1/settings", nil)
+	if status != http.StatusOK {
+		t.Fatalf("%d %s", status, body)
+	}
+	draft := valueMember(mustParse(t, body), "draft")
+	edit := func(page []string, change string) any {
+		t.Helper()
+		request := jsonvalue.Object{{Key: "draft", Value: draft}, {Key: "page", Value: mustParse(t, mustMarshal(t, page))}, {Key: "edit", Value: mustParse(t, change)}}
+		text := mustMarshal(t, request)
+		status, body := settingsRequest(app, cookie, "/api/v1/settings/edit", &text)
+		if status != http.StatusOK {
+			t.Fatalf("%v %s: %d %s", page, change, status, body)
+		}
+		if strings.Contains(body, secret) {
+			t.Fatalf("a literal secret reached the browser: %s", body)
+		}
+		response := mustParse(t, body)
+		draft = valueMember(response, "draft")
+		return response
+	}
+	answer := func(response any, field string) string {
+		text, _ := valueMember(response, field).(string)
+		return text
+	}
+
+	added := edit([]string{"machines"}, `{"kind": "add", "path": ["machines"], "name": "dev@builder.example.test"}`)
+	if !strings.Contains(mustMarshal(t, valueMember(valueMember(added, "page"), "actions")), `"machine.test"`) {
+		t.Fatalf("the new machine's page offers no Test: %s", mustMarshal(t, valueMember(added, "page")))
+	}
+	tested := edit([]string{"machines", "builder"}, `{"kind": "action", "id": "machine.test"}`)
+	if len(backend.asked) != 1 || len(backend.asked[0].Machines) != 1 || backend.asked[0].Machines[0].First != "builder" {
+		t.Fatalf("asked %+v, want builder alone", backend.asked)
+	}
+	if asked, ok := backend.asked[0].Machines[0].Second.(core.MachineSsh); !ok || asked.SSH.Host != "builder.example.test" || asked.SSH.User == nil || *asked.SSH.User != "dev" {
+		t.Fatalf("asked %+v, want the draft's connection", backend.asked[0].Machines[0].Second)
+	}
+	const want = "dev@builder.example.test answered. Added its runtimes: builder, builder-docker. Save to use them. " +
+		"Not available there: Podman. Detect runtimes on the Runtimes page says why."
+	if got := answer(tested, "notice"); got != want {
+		t.Fatalf("notice = %q\nwant      %q", got, want)
+	}
+	for _, runtime := range []string{"builder", "builder-docker"} {
+		if machine := valueMember(valueMember(valueMember(draft, "targets"), runtime), "machine"); machine != "builder" {
+			t.Fatalf("%s runs on %v, want builder", runtime, machine)
+		}
+	}
+
+	edit([]string{"machines"}, `{"kind": "add", "path": ["machines"], "name": "refuser"}`)
+	refused := edit([]string{"machines", "refuser"}, `{"kind": "action", "id": "machine.test"}`)
+	if got := answer(refused, "error"); !strings.Contains(got, "SSH to refuser failed.") || !strings.Contains(got, "ssh-copy-id refuser") {
+		t.Fatalf("error = %q", got)
+	}
+	if runtime := valueMember(valueMember(draft, "targets"), "refuser"); runtime != nil {
+		t.Fatalf("a machine that did not answer gained a runtime: %v", runtime)
+	}
+
+	// Detect runtimes on the Runtimes page asks every machine in the draft
+	// at once and says, a line each, what it left out and why.
+	backend.asked = nil
+	detected := edit([]string{"targets"}, `{"kind": "action", "id": "targets.detect"}`)
+	if len(backend.asked) != 1 || backend.asked[0].Scope != client.DetectScopeRuntimes ||
+		len(backend.asked[0].Machines) != 2 || backend.asked[0].Machines[0].First != "builder" || backend.asked[0].Machines[1].First != "refuser" {
+		t.Fatalf("asked %+v, want builder and refuser for runtimes", backend.asked)
+	}
+	const detectedWant = "Every usable runtime found is already listed.\n\nLeft out:\n" +
+		"Podman on builder: Podman is not installed.\n" +
+		"refuser: `ssh refuser true` failed: Permission denied (publickey). Fix: Install your public key on the host with `ssh-copy-id refuser`."
+	if got := answer(detected, "notice"); got != detectedWant {
+		t.Fatalf("notice = %q\nwant      %q", got, detectedWant)
 	}
 }

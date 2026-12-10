@@ -168,6 +168,7 @@ type ViewerSnapshot struct {
 	OperatorAway         bool                                                  `json:"operator_away" serde:"default"`
 	OperatorAwayRevision uint64                                                `json:"operator_away_revision" serde:"default"`
 	AutoAfkMinutes       uint32                                                `json:"auto_afk_minutes" serde:"default"`
+	Language             core.LanguageChoice                                   `json:"language" serde:"default"`
 	ProfileCapabilities  core.SharedSnapshot[core.ProfileCapabilitiesSnapshot] `json:"profile_capabilities" serde:"default"`
 	// LastSubagentPolicies is read through `core.DeserializePolicyMap` and
 	// also accepts the older member name `last_subagent_policy`.
@@ -199,7 +200,9 @@ type ViewerSnapshot struct {
 	DisabledProfileIDs      map[string]struct{}          `json:"-"`
 	Targets                 []ViewerTarget               `json:"targets"`
 	TargetAvailabilityNotes []wiretypes.AvailabilityNote `json:"target_availability_notes,omitempty" serde:"default"`
-	Bundles                 []ViewerBundle               `json:"bundles"`
+	// NoContainerEngine is the daemon's RuntimeAvailability.NoContainerEngine.
+	NoContainerEngine bool           `json:"no_container_engine,omitempty" serde:"default"`
+	Bundles           []ViewerBundle `json:"bundles"`
 	// ReviewConfig is the bounded part of `[review]` needed to report whether
 	// review is armed. Reviewer model and effort remain controller-private.
 	ReviewConfig ViewerReviewConfig `json:"review_config" serde:"default"`
@@ -371,6 +374,19 @@ func ViewerSnapshotFromConfigRecords(
 		targetLists[key] = ids
 		return ids
 	}
+	countSuspendable := func(parentID string) int {
+		direct := children.GetShared(parentID)
+		if direct == nil {
+			return 0
+		}
+		count := 0
+		for childID := range direct.Keys() {
+			if state.CanSuspendOwnedChild(childID) {
+				count++
+			}
+		}
+		return count
+	}
 	var sessions ViewerSessions
 	for session := range records {
 		if core.TestFixturesEnabled() {
@@ -483,7 +499,7 @@ func ViewerSnapshotFromConfigRecords(
 			NoLaterHistory:            start.NoLaterHistory,
 			ContainerUpgradeSupported: core.ContainerSettingsUpgradeSupported(session),
 			isSubagentSession:         state.IsSubagentSession(session.ID),
-			owningChildrenToSuspend:   len(state.SuspendableOwnedChildIDs(session.ID)),
+			owningChildrenToSuspend:   countSuspendable(session.ID),
 			ID:                        session.ID,
 			PublicationState:          publicationState,
 			ManagedCheckoutKind:       managedCheckoutKind,
@@ -579,6 +595,9 @@ func ViewerSnapshotFromConfigRecords(
 			ResourceAllocationKind: core.ResourceAllocationKindFrom(target),
 			DefaultCandidate:       config.IsDefaultTarget(id),
 		}
+		if machine, ok := config.TemplateMachineID(id); ok {
+			viewerTarget.Machine = string(machine)
+		}
 		if mode, ok := target.PermissionModeWith(config.Guardian.ContainerPermissions); ok {
 			viewerTarget.PermissionMode = &mode
 		}
@@ -638,6 +657,10 @@ func ViewerSnapshotFromConfigRecords(
 		}
 		bundles = append(bundles, viewerBundle)
 	}
+	language := config.Language
+	if language == "" {
+		language = core.DefaultLanguageChoice()
+	}
 	return ViewerSnapshot{
 		LastSubagentPolicies:    maps.Clone(state.LastSubagentPolicies),
 		LastOracleChoices:       maps.Clone(state.LastOracleChoices),
@@ -647,6 +670,7 @@ func ViewerSnapshotFromConfigRecords(
 		OperatorAway:            state.OperatorPresence.Away,
 		OperatorAwayRevision:    state.OperatorPresence.Revision,
 		AutoAfkMinutes:          config.Advanced.AutoAfkMinutes,
+		Language:                language,
 		SubagentsConfigured:     config.Subagents.IsConfigured(),
 		Revision:                revision,
 		GeneratedAt:             strconv.FormatUint(nowUnix(), 10),
@@ -1242,6 +1266,10 @@ func ViewerTargetStorageList(views []*core.TargetStorageView, fleet bool) []View
 type ViewerTarget struct {
 	ID   string `json:"id"`
 	Kind string `json:"kind"`
+	// Machine is the id of the machine the target runs on (`local` for this
+	// computer), so a surface can list runtimes by machine. Empty when the
+	// target names a machine the configuration no longer has.
+	Machine string `json:"machine,omitempty" serde:"default"`
 	// PermissionMode is the approval mode of a bare target; nil for an
 	// isolated runtime.
 	PermissionMode *core.PermissionMode `json:"permission_mode,omitempty" serde:"default"`

@@ -8,13 +8,13 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -351,13 +351,13 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 				errorStyle := chat.Style{}.Foreground(chat.ThemePalette().SessionError)
 				lines = append(lines,
 					chat.StyledLine(prefix+displayName, errorStyle),
-					chat.StyledLine("  Needs config repair", errorStyle))
+					chat.StyledLine("  "+l10n.T("Needs config repair"), errorStyle))
 				if form.Hint {
-					hint := "  Enter for repair details"
+					hint := l10n.T("Enter for repair details")
 					if key, ok := dashboard.FirstKeyLabel(CommandIdOpenConfig); ok {
-						hint = fmt.Sprintf("  Enter for repair details · %s settings", key)
+						hint = l10n.F("Enter for repair details · %s settings", key)
 					}
-					lines = append(lines, chat.RawLine(hint))
+					lines = append(lines, chat.RawLine("  "+hint))
 				}
 			case SessionRowFormTransition:
 				if !form.Failed {
@@ -377,7 +377,7 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 					spinner, width, titleWidth)
 			}
 			if presentation.outsideFilter {
-				lines = append(lines, chat.StyledLine("  Outside filter", chat.Muted()))
+				lines = append(lines, chat.StyledLine("  "+l10n.T("Outside filter"), chat.Muted()))
 			}
 			if selected {
 				skip := 0
@@ -558,7 +558,7 @@ func expandedSessionLines(
 		if excerpt, ok := currentAgentExcerpt(detail); ok {
 			message, hasMessage = excerpt, true
 		} else if detail.lastUserMessage != nil {
-			label, message, hasMessage, muted = "You: ", *detail.lastUserMessage, true, true
+			label, message, hasMessage, muted = l10n.T("You: "), *detail.lastUserMessage, true, true
 		}
 	}
 	outputPrefix := "  " + chat.ThemeGlyphs().RoleGutter
@@ -568,7 +568,7 @@ func expandedSessionLines(
 		output = detail.outputPreview.rows(label, message, outputWidth)
 	}
 	if len(output) == 0 {
-		output = append(output, chat.RawLine("No messages yet"))
+		output = append(output, chat.RawLine(l10n.T("No messages yet")))
 	}
 	for len(output) < 2 {
 		output = append(output, chat.Line{})
@@ -671,30 +671,34 @@ func sessionActivityLine(
 		return state.LastKnownState().Kind == kind
 	}
 	var status string
+	// unreachableStatus is whether status says the worker cannot be reached,
+	// which a narrow row says in a shorter word.
+	unreachableStatus := false
 	switch {
 	case operation != nil:
 		label, startedAt := operationStatus(operation)
 		status = label + " " + client.FormatClock(saturatingSubUint64(nowEpochSeconds, startedAt))
 	case facts.state == core.SessionStateError:
-		status = "Error"
+		status = l10n.T("Error")
 	case facts.state == core.SessionStateParked:
 		// A sub-agent whose turn ended: idle, with its processes stopped
 		// until its parent sends it more input.
-		status = "Parked"
+		status = l10n.T("Parked")
 	case session.State == core.SessionStateProvisioning:
 		startedAt, ok := sessionUpdatedAtEpochSeconds(session)
 		if !ok {
 			startedAt = nowEpochSeconds
 		}
-		status = "Launch " + client.FormatClock(saturatingSubUint64(nowEpochSeconds, startedAt))
+		status = l10n.F("Launch %s", client.FormatClock(saturatingSubUint64(nowEpochSeconds, startedAt)))
 	case facts.unreachable && diskFull:
-		status = "Disk full"
+		status = l10n.T("Disk full")
 	case facts.unreachable:
-		status = "Unreachable"
+		status = l10n.T("Unreachable")
+		unreachableStatus = true
 	case lastKnownActivity(core.ActivityStateCheckingQuota):
-		status = "Checking quota"
+		status = l10n.T("Checking quota")
 	case facts.needsInput() && waitingChild == nil:
-		status = "Question"
+		status = l10n.T("Question")
 	default:
 		if label, ok := reviewStatusLabel(reviews); ok {
 			status = label
@@ -707,16 +711,16 @@ func sessionActivityLine(
 			// DashboardState.AttentionLevel). Reviewers live in their own
 			// workspace, so the row says which.
 			if waitingChild != nil && *waitingChild == core.SubagentKindReviewer {
-				status = "Reviewer question"
+				status = l10n.T("Reviewer question")
 			} else {
-				status = "Sub-agent question"
+				status = l10n.T("Sub-agent question")
 			}
 		case lastKnownActivity(core.ActivityStateExpecting):
-			status = "expecting the agent to continue"
+			status = l10n.T("expecting the agent to continue")
 		case facts.state.IsActive():
 			if workingDescendants > 0 &&
 				(detail == nil || detail.activity.IsIdle(detail.currentTurnStartedAt)) {
-				status = counted(workingDescendants, "subagent", "subagents")
+				status = l10n.Count(workingDescendants, "%d subagent", "%d subagents", workingDescendants)
 			} else {
 				status = facts.clock(detailedActivityClocks)
 			}
@@ -727,16 +731,16 @@ func sessionActivityLine(
 	var queue *string
 	if detail != nil && len(detail.queuedPrompts) > 0 {
 		count := len(detail.queuedPrompts)
-		text := fmt.Sprintf("[Q %d]", count)
+		text := l10n.F("[Q %d]", count)
 		if width <= 24 {
-			text = fmt.Sprintf("Q%d", count)
+			text = l10n.F("Q%d", count)
 		}
 		queue = &text
 	}
 	// At the minimum sidebar width, retain both the attention marker and the
 	// queue count while using a compact status word.
-	if width <= 24 && status == "Unreachable" {
-		status = "Offline"
+	if width <= 24 && unreachableStatus {
+		status = l10n.T("Offline")
 	}
 	available := width
 	// A minimized cell's second line is reserved for activity and its
@@ -1216,7 +1220,10 @@ func (l *SessionsLayout) minimizedContentHeight() int {
 // contentHeight is the content rows the full form wants, including actions,
 // the pinned Priority row(s) with trailing spacing, and excluding its border.
 func (l *SessionsLayout) contentHeight(priorityRows int) int {
-	total := sessionActionsHeight + priorityRows + priorityRowSpacing
+	total := sessionActionsHeight + priorityRows
+	if priorityRows > 0 {
+		total += priorityRowSpacing
+	}
 	for _, height := range l.fullHeights {
 		total = min(total+min(height, math.MaxUint16), math.MaxUint16)
 	}
@@ -1266,7 +1273,9 @@ func offsetShowingSelected(offset int, selected int, content int, heights []int,
 
 // fullTitlePrefix is the pane name the title carries when there is room for
 // it beside a label.
-const fullTitlePrefix = " Sessions · "
+func fullTitlePrefix() string {
+	return " " + l10n.T("Sessions") + " · "
+}
 
 // titleEnd is what ends a Sessions title after its label: a closing space,
 // or, while a filter is in force, the chip that clears it (` × `, or ` x `
@@ -1285,8 +1294,7 @@ func titleEnd(clear bool) string {
 // clear chip.
 func labelKeepsFullPrefix(label string, width int, maximizeEnabled bool, clear bool) bool {
 	budget := paneTitleContentWidth(width, maximizeEnabled)
-	return utf8.RuneCountInString(fullTitlePrefix)+utf8.RuneCountInString(label)+
-		utf8.RuneCountInString(titleEnd(clear)) <= budget
+	return cellWidth(fullTitlePrefix())+cellWidth(label)+cellWidth(titleEnd(clear)) <= budget
 }
 
 // SessionsTitle is a Sessions pane title, and where its filter clear chip
@@ -1306,18 +1314,19 @@ func sessionsTitle(workspaceName string, width int, maximizeEnabled bool, clear 
 	if workspaceName == "" {
 		// Padded like every other pane title when it fits; a narrow
 		// minimized pane spends its few cells on letters instead.
-		title := " Sessions "
-		if len(title) > budget {
-			title = truncateToCells("Sessions", budget, TruncateSummary)
+		name := l10n.T("Sessions")
+		title := " " + name + " "
+		if cellWidth(title) > budget {
+			title = truncateToCells(name, budget, TruncateSummary)
 		}
 		return SessionsTitle{line: chat.RawLine(title)}
 	}
-	prefix := " S · "
+	prefix := " " + l10n.Tc("initial of the Sessions pane", "S") + " · "
 	if labelKeepsFullPrefix(workspaceName, width, maximizeEnabled, clear) {
-		prefix = fullTitlePrefix
+		prefix = fullTitlePrefix()
 	}
 	end := titleEnd(clear)
-	workspaceRoom := max(budget-(utf8.RuneCountInString(prefix)+utf8.RuneCountInString(end)), 0)
+	workspaceRoom := max(budget-(cellWidth(prefix)+cellWidth(end)), 0)
 	label := chat.StyledSpan(truncateToCells(workspaceName, workspaceRoom, TruncateSummary),
 		chat.Style{}.Foreground(chat.ThemePalette().Muted))
 	chipStart := chat.RawSpan(prefix).Width() + label.Width()
@@ -1351,7 +1360,7 @@ func sessionsTitleWithAttention(workspaceName string, width int, badgeLevel Atte
 	budget := paneTitleContentWidth(width, maximizeEnabled)
 	style := chat.Style{}.Foreground(attentionColor(badgeLevel)).Bold()
 	glyph := attentionGlyph(badgeLevel)
-	suffix := chat.StyledSpan(fmt.Sprintf(" · Attention: %d", badgeCount), style)
+	suffix := chat.StyledSpan(" · "+l10n.F("Attention: %d", badgeCount), style)
 	if base.line.Width()+suffix.Width() <= budget {
 		spans := append(slices.Clone(base.line.Spans), suffix)
 		return SessionsTitle{line: chat.LineFrom(spans...), clearChip: base.clearChip}
@@ -1360,7 +1369,7 @@ func sessionsTitleWithAttention(workspaceName string, width int, badgeLevel Atte
 	// the label follows in whatever room is left, and the clear chip always
 	// ends the title, so the label is what gives way first.
 	compactForms := []string{
-		fmt.Sprintf(" Sessions [%s%d]", glyph, badgeCount),
+		" " + l10n.F("Sessions [%s%d]", glyph, badgeCount),
 		fmt.Sprintf(" %s%d", glyph, badgeCount),
 	}
 	for _, form := range compactForms {
@@ -1466,13 +1475,13 @@ func sessionsEmptyStateParagraph(dashboard *DashboardState, clear bool) chat.Par
 	var lines []chat.Line
 	switch {
 	case dashboard.sessionsText.Get().isPending():
-		lines = []chat.Line{chat.RawLine("Searching conversations…")}
+		lines = []chat.Line{chat.RawLine(l10n.T("Searching conversations…"))}
 	case clear:
-		lines = []chat.Line{chat.RawLine("No sessions match · Esc clears the filter")}
+		lines = []chat.Line{chat.RawLine(l10n.T("No sessions match · Esc clears the filter"))}
 	default:
 		lines = []chat.Line{
-			chat.StyledLine("No sessions yet", chat.Title(false)),
-			chat.RawLine("Create new work or open a session."),
+			chat.StyledLine(l10n.T("No sessions yet"), chat.Title(false)),
+			chat.RawLine(l10n.T("Create new work or open a session.")),
 		}
 	}
 	return chat.NewParagraph(chat.TextFrom(lines...)).WithStyle(chat.Muted()).WithWrap(chat.Wrap{Trim: true})
@@ -1498,6 +1507,9 @@ func sessionsMinimumHeight(priorityRows int, hasSyncLine bool, hasSessions bool)
 // yields before the second Priority row and before core list content (a
 // session's heading, title, and status, or the wrapped empty-state guidance).
 func priorityHeaderLayout(areaHeight, priorityRows int, minimized, hasSyncLine, hasSessions bool, emptyLines int) (drawnRows, spacing int) {
+	if priorityRows == 0 {
+		return 0, 0
+	}
 	if priorityRows > priorityRowHeight && areaHeight < sessionsMinimumHeight(priorityRows, hasSyncLine, hasSessions) {
 		priorityRows = priorityRowHeight
 	}
@@ -1550,9 +1562,9 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	// that keeps both, the pane name is worth more than the number.
 	if hidden := dashboard.sessionsHiddenCount(); hidden != 0 {
 		// The count leads, so the label's tail is what a narrow title cuts.
-		counted := fmt.Sprintf("%d hidden", hidden)
+		counted := l10n.Count(hidden, "%d hidden", "%d hidden", hidden)
 		if filterLabel != "" {
-			counted = fmt.Sprintf("%d hidden · %s", hidden, filterLabel)
+			counted = l10n.Count(hidden, "%d hidden · %s", "%d hidden · %s", hidden, filterLabel)
 		}
 		if labelKeepsFullPrefix(counted, area.Dx(), maximizeEnabled, clear) {
 			filterLabel = counted
@@ -1630,7 +1642,9 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 
 	rowY := rowsArea.Min.Y
 	var rendered SessionRowsRendered
-	rendered.priorityRowArea = renderPriorityRow(frame, priorityArea, dashboard)
+	if priorityRows > 0 {
+		rendered.priorityRowArea = renderPriorityRow(frame, priorityArea, dashboard)
+	}
 	for i := range drawn {
 		row := &drawn[i]
 		headingRows := 0
@@ -1685,7 +1699,7 @@ func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 	if selected && dashboard.Focus() == FocusSessions {
 		style = style.Add(chat.ModifierBold)
 	}
-	left := caret + symbol + " Priority"
+	left := caret + symbol + " " + l10n.T("Priority")
 	first := uv.Rect(area.Min.X, area.Min.Y, area.Dx(), 1)
 	if summary.sessions == 0 {
 		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(chat.StyledLine(truncateToCells(left, area.Dx(), TruncateSummary), style))), first)
@@ -1694,13 +1708,9 @@ func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 	// The count goes at the right, in the longest form that leaves the name
 	// whole, and is left out before the name is cut.
 	count := ""
-	noun := "sessions"
-	if summary.sessions == 1 {
-		noun = "session"
-	}
 	for _, form := range []string{
-		fmt.Sprintf("%d %s", summary.sessions, noun),
-		fmt.Sprintf("%d sess", summary.sessions),
+		l10n.Count(summary.sessions, "%d session", "%d sessions", summary.sessions),
+		l10n.F("%d sess", summary.sessions),
 		fmt.Sprintf("%d", summary.sessions),
 	} {
 		if cellWidth(left)+1+cellWidth(form) <= area.Dx() {
@@ -1729,7 +1739,8 @@ func renderPriorityRow(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 
 // prioritySidebarDetail is the second row: `<age>  <title>  <M> open`, or
 // without the open count when no Decision Card waits. Only the title is cut to
-// fit; when the age and the count alone do not fit, the age drops its " ago".
+// fit; when the age and the count alone do not fit, the age takes its short
+// form.
 func prioritySidebarDetail(summary prioritySidebarSummary, nowMs int64, width int) string {
 	const indent = "  "
 	age := ""
@@ -1738,7 +1749,7 @@ func prioritySidebarDetail(summary prioritySidebarSummary, nowMs int64, width in
 	}
 	open := ""
 	if summary.open > 0 {
-		open = fmt.Sprintf("%d open", summary.open)
+		open = l10n.Count(summary.open, "%d open", "%d open", summary.open)
 	}
 	compose := func(age string) (string, int) {
 		fixed := cellWidth(indent)
@@ -1753,7 +1764,7 @@ func prioritySidebarDetail(summary prioritySidebarSummary, nowMs int64, width in
 	age, room := compose(age)
 	// A title cut to a few cells says nothing; the age gives way first.
 	if room < 4 && age != "" {
-		age, room = compose(strings.TrimSuffix(strings.Replace(age, "just now", "now", 1), " ago"))
+		age, room = compose(decisionAgeShort(nowMs, summary.recencyMs))
 	}
 	title := strings.Join(strings.Fields(core.SanitizeTerminalLine(summary.title)), " ")
 	parts := []string{}
@@ -1767,6 +1778,25 @@ func prioritySidebarDetail(summary prioritySidebarSummary, nowMs int64, width in
 		parts = append(parts, open)
 	}
 	return truncateToCells(indent+strings.Join(parts, "  "), width, TruncatePlain)
+}
+
+// decisionAgeShort is [decisionAge] without its "ago", for a row with no room
+// for the whole phrase.
+func decisionAgeShort(nowMs, createdMs int64) string {
+	if createdMs <= 0 {
+		return decisionAge(nowMs, createdMs)
+	}
+	seconds := max((nowMs-createdMs)/1000, 0)
+	switch {
+	case seconds < 60:
+		return l10n.Tc("short age", "now")
+	case seconds < 3600:
+		return l10n.F("%dm", seconds/60)
+	case seconds < 86400:
+		return l10n.F("%dh", seconds/3600)
+	default:
+		return l10n.F("%dd", seconds/86400)
+	}
 }
 
 // sessionTransitionLine is the single row used while a lifecycle owns a
@@ -1796,7 +1826,7 @@ func sessionTransitionLine(
 	} else if updated, ok := sessionUpdatedAtEpochSeconds(session); ok {
 		startedAt = updated
 	}
-	stages := "waiting"
+	stages := l10n.T("waiting")
 	if operation != nil && len(operation.activeStages) > 0 {
 		labels := make([]string, len(operation.activeStages))
 		for i, stage := range operation.activeStages {
@@ -1815,11 +1845,11 @@ func sessionTransitionLine(
 	// is a single line, so anything after it is what truncation drops first;
 	// sessions starting together on one target differ only by their names.
 	// Keep the name to half the row so the stage and clock always survive.
-	contentWidth := max(max(width-3, 0)-utf8.RuneCountInString(prefix), 0)
+	contentWidth := max(max(width-3, 0)-cellWidth(prefix), 0)
 	name := truncateToCells(displayName, max(contentWidth/2, 12), TruncatePlain)
 	failed := ""
 	if failure != nil {
-		failed = " · failed: " + core.SanitizeTerminalLine(*failure)
+		failed = " · " + l10n.F("failed: %s", core.SanitizeTerminalLine(*failure))
 	}
 	line := fmt.Sprintf("%s%s  %s · %s · %s  %s · %s%s",
 		prefix, name, transition.Label(), stages, elapsed, target, profile, failed)
@@ -1925,7 +1955,7 @@ func capacityTargetLabels(targetIDs []string, dashboard *DashboardState) chat.Li
 			spans = append(spans, chat.RawSpan(", "))
 		}
 		if _, missing := dashboard.targetMissingLine(targetID); missing {
-			spans = append(spans, chat.StyledSpan(targetID+" (unavailable)",
+			spans = append(spans, chat.StyledSpan(l10n.F("%s (unavailable)", targetID),
 				chat.Style{}.Foreground(chat.ThemePalette().Muted)))
 			continue
 		}
@@ -2058,7 +2088,7 @@ func sessionBandColor(level AttentionLevel, detail *SessionDetail, state core.Se
 func checkpointAge(nowEpochSeconds uint64, checkpointedAt string) string {
 	parsed, ok := core.ParseChronoRFC3339(checkpointedAt)
 	if !ok {
-		return "unknown"
+		return l10n.Tc("age", "unknown")
 	}
 	return checkpointAgeMs(nowEpochSeconds, parsed.UnixMilli())
 }
@@ -2069,13 +2099,13 @@ func checkpointAgeMs(nowEpochSeconds uint64, checkpointedAtMs int64) string {
 	age := max(nowEpochSeconds, at) - at
 	switch {
 	case age < 60:
-		return fmt.Sprintf("%ds", age)
+		return l10n.F("%ds", age)
 	case age < 3_600:
-		return fmt.Sprintf("%dm", age/60)
+		return l10n.F("%dm", age/60)
 	case age < 86_400:
-		return fmt.Sprintf("%dh", age/3_600)
+		return l10n.F("%dh", age/3_600)
 	default:
-		return fmt.Sprintf("%dd", age/86_400)
+		return l10n.F("%dd", age/86_400)
 	}
 }
 
@@ -2087,12 +2117,11 @@ func recoveryWarningName(session *core.SessionRecord, name string, nowEpochSecon
 	}
 	warning := chat.ThemeGlyphs().Warning
 	if time := session.LatestRecoveryCopyAtMs(); time != nil {
-		return fmt.Sprintf("%s  %s Recovery copy %s old", name, warning,
-			checkpointAgeMs(nowEpochSeconds, *time))
+		return name + "  " + warning + " " + l10n.F("Recovery copy %s old", checkpointAgeMs(nowEpochSeconds, *time))
 	}
 	if session.Checkpoint != nil {
-		return fmt.Sprintf("%s  %s Recovery copy %s old", name, warning,
-			checkpointAge(nowEpochSeconds, session.Checkpoint.CreatedAt))
+		return name + "  " + warning + " " +
+			l10n.F("Recovery copy %s old", checkpointAge(nowEpochSeconds, session.Checkpoint.CreatedAt))
 	}
-	return fmt.Sprintf("%s  %s Recovery unavailable", name, warning)
+	return name + "  " + warning + " " + l10n.T("Recovery unavailable")
 }

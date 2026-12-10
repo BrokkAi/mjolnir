@@ -3,7 +3,7 @@ import { ArrowLeft, LoaderCircle, Trash2 } from 'lucide-react';
 import { RouteErrorBoundary } from '@/components/shell/RouteOutlet';
 import { routeTitle } from '@/components/shell/routeMeta';
 import { useSessionStore } from '@/stores/useSessionStore';
-import { routeHash, type Route } from '@/stores/useUiStore';
+import { routeHash, useUiStore, type Route } from '@/stores/useUiStore';
 import { bridge, type ConnectionState } from './bridge';
 import { Button } from './ui';
 
@@ -86,9 +86,24 @@ export function ConnectionsDialog({ onClose }: { onClose: () => void }) {
   };
   return (
     <div className="fixed inset-0 z-[60] flex justify-center bg-black/40 pt-[10vh]" onMouseDown={onClose}>
-      <div role="dialog" aria-label="Daemon connections" className="h-fit w-[560px] rounded-lg border border-line bg-surface p-4 shadow-2xl" onMouseDown={event => event.stopPropagation()}>
-        <h2 className="text-[15px] font-semibold">Daemon connections</h2>
-        <p className="mt-1 text-[12px] text-muted">This window shows one Mjolnir daemon at a time. Each daemon already manages sessions on every target it knows.</p>
+      <div role="dialog" aria-label="Mjolnir on other computers" className="h-fit w-[560px] rounded-lg border border-line bg-surface p-4 shadow-2xl" onMouseDown={event => event.stopPropagation()}>
+        <h2 className="text-[15px] font-semibold">Mjolnir on other computers</h2>
+        <p className="mt-1 text-[12px] text-muted">
+          This window shows the sessions of one Mjolnir at a time. Connect to Mjolnir running on another computer to see and run its
+          sessions here.
+        </p>
+        <p className="mt-1 flex items-center gap-2 text-[12px] text-muted">
+          <span>To run this Mjolnir's sessions on another computer you can SSH to, add that computer instead.</span>
+          <Button
+            onClick={() => {
+              onClose();
+              const ui = useUiStore.getState();
+              ui.addMachine(ui.route);
+            }}
+          >
+            Add machine…
+          </Button>
+        </p>
         <ul className="mt-3 divide-y divide-line rounded border border-line">
           {state?.connections.map(item => (
             <li key={item.id} className="flex items-center gap-2 px-3 py-2">
@@ -112,7 +127,7 @@ export function ConnectionsDialog({ onClose }: { onClose: () => void }) {
           {state && state.connections.length === 0 && <li className="px-3 py-3 text-muted">No daemon found on this computer.</li>}
         </ul>
         {state?.error && <p role="alert" className="mt-2 text-[12px] text-danger">{state.error}</p>}
-        <h3 className="mt-4 text-[11px] font-semibold uppercase tracking-wide text-muted">Add a remote daemon</h3>
+        <h3 className="mt-4 text-[11px] font-semibold uppercase tracking-wide text-muted">Add Mjolnir on another computer</h3>
         <p className="mt-1 text-[12px] text-muted">
           On that machine, <code className="rounded bg-raised px-1">mj daemon status</code> prints the web viewer address and the viewer code.
           The address must be reachable from here; the code is asked for when you connect.

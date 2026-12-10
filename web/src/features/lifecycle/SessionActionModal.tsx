@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import type { SessionRow, ViewerSession, ViewerTarget, ViewerWorkspace } from '../../api/types';
+import { t, tf } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { ContainerSettingsDialog } from './ContainerSettingsDialog';
@@ -14,12 +15,12 @@ import { WorkspacePickerDialog } from './WorkspacePickerDialog';
 const EMPTY_WORKSPACES: ViewerWorkspace[] = [];
 const EMPTY_TARGETS: ViewerTarget[] = [];
 
-const TITLES: Record<SessionModalAction['kind'], string> = {
-  rename: 'Rename session',
-  'change-workspace': 'Change workspace',
-  suspend: 'Suspend session',
-  'container-settings': 'Container settings',
-  destroy: 'Destroy session',
+const TITLES: Record<SessionModalAction['kind'], () => string> = {
+  rename: () => t('Rename session'),
+  'change-workspace': () => t('Change workspace'),
+  suspend: () => t('Suspend session'),
+  'container-settings': () => t('Container settings'),
+  destroy: () => t('Destroy session'),
 };
 
 /**
@@ -66,22 +67,22 @@ export function SessionActionModal() {
   if (!session) {
     return (
       <ModalFrame
-        title={TITLES[modal.kind]}
+        title={TITLES[modal.kind]()}
         subtitle={modal.sessionId}
         onClose={closeModal}
-        footer={<DialogButton onClick={closeModal}>Close</DialogButton>}
+        footer={<DialogButton onClick={closeModal}>{t('Close')}</DialogButton>}
       >
         {detailError ? (
           <p role="alert" className="rounded-lg bg-danger/10 p-2.5 text-sm text-danger">
-            Could not load this session: {detailError}
+            {tf('Could not load this session: %s', detailError)}
           </p>
         ) : row === undefined && !detailLoading ? (
           <p className="text-sm text-muted">
-            This session is no longer available, so the action cannot be prepared.
+            {t('This session is no longer available, so the action cannot be prepared.')}
           </p>
         ) : (
           <p role="status" className="flex items-center gap-2 text-sm text-muted">
-            <LoaderCircle className="size-4 animate-spin" aria-hidden /> Loading session…
+            <LoaderCircle className="size-4 animate-spin" aria-hidden /> {t('Loading session…')}
           </p>
         )}
       </ModalFrame>

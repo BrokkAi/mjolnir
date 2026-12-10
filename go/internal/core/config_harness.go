@@ -1287,13 +1287,13 @@ func (k HarnessKind) InstallAdvice() string {
 // out.
 //
 // It is in English: the daemon's setup checks use it.
-func HarnessKindEveryDisplayNameOr() string { return harnessKindEveryNameOr(l10n.For(l10n.English)) }
+func HarnessKindEveryDisplayNameOr() string {
+	return HarnessKindEveryDisplayNameOrIn(l10n.For(l10n.English))
+}
 
-// DisplayHarnessKindEveryNameOr is HarnessKindEveryDisplayNameOr joined in
-// the interface's language, for the terminal.
-func DisplayHarnessKindEveryNameOr() string { return harnessKindEveryNameOr(l10n.Current()) }
-
-func harnessKindEveryNameOr(l l10n.Localizer) string {
+// HarnessKindEveryDisplayNameOrIn is HarnessKindEveryDisplayNameOr joined in
+// l's language, for a sentence drawn in that language.
+func HarnessKindEveryDisplayNameOrIn(l l10n.Localizer) string {
 	names := make([]string, 0, len(HarnessKindAll))
 	for _, kind := range HarnessKindAll {
 		if kind.DiscoveredBySetup() {

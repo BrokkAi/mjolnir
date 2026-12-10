@@ -241,6 +241,13 @@ func (s *HostState) Deliver(key ReviewKey, approval Approval) {
 			Synthesis:   findings.Synthesis,
 		})
 	}
+	loggedRounds := make(map[string]int, len(roots))
+	for _, root := range roots {
+		loggedRounds[root] = int(state.ReviewChains[root].Round)
+		if recorded {
+			loggedRounds[root]++
+		}
+	}
 	if recorded {
 		state.AdvanceReviewBases(roots)
 	}
@@ -254,15 +261,16 @@ func (s *HostState) Deliver(key ReviewKey, approval Approval) {
 			err = errors.New("review persistence stopped")
 		default:
 			commit := &DeliveryCommit{
-				SessionID:  key.SessionID,
-				Epoch:      epoch,
-				ReviewID:   key.ReviewID,
-				Events:     verdictEvents(key.SessionID, key.ReviewID, deltas, verdict, &state),
-				State:      state,
-				Verdict:    verdict,
-				Resolution: resolution,
-				Delivery:   delivery,
-				Admission:  admission,
+				SessionID:    key.SessionID,
+				Epoch:        epoch,
+				ReviewID:     key.ReviewID,
+				Events:       verdictEvents(key.SessionID, key.ReviewID, deltas, verdict, &state),
+				State:        state,
+				LoggedRounds: loggedRounds,
+				Verdict:      verdict,
+				Resolution:   resolution,
+				Delivery:     delivery,
+				Admission:    admission,
 			}
 			if sendErr := s.Persistence.Send(PersistenceRequestDeliver{Commit: commit}); sendErr != nil {
 				err = errors.New("review persistence stopped")
