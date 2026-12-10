@@ -95,7 +95,7 @@ Mjolnir, deliberadamente, no pretende ser nada de lo siguiente:
   paquetes y archivos fuera del espacio de trabajo declarado no forman parte
   del estado duradero del destino.
 - **Un conversor de formatos de mejor esfuerzo.** Los formatos de
-  retransmisión y de recuperación no compatibles se rechazan en lugar de
+  relay y de recuperación no compatibles se rechazan en lugar de
   restaurarse parcialmente.
 
 ## Harness compatibles

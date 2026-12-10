@@ -105,7 +105,7 @@ Normalmente, un turno termina cuando el harness responde. Si el proceso del puen
 
 El silencio es distinto. Un turno puede no enviar nada durante mucho tiempo y estar perfectamente sano, porque una compilación de veinte minutos no produce tráfico de protocolo. Salvo que el clasificador de turnos identifique con confianza una solicitud de tu respuesta, Mjolnir informa del silencio y te deja la decisión. Cuando un turno en curso lleva un minuto en silencio, `mj sessions --session <id>` muestra `running, no harness activity for about N minutes`, `mj wait` dice lo mismo en su mensaje de tiempo de espera agotado, y la fila de la sesión en las interfaces del terminal y web muestra un reloj `Quiet` junto a los relojes del turno y del paso. Si decides que el turno no va a volver, termínalo con `mj interrupt-turn` o `Esc`.
 
-En ocasiones, un adaptador puede escribir su mensaje final y hacer commit, y luego no enviar la respuesta que cierra el turno. Tras un silencio largo, cuando ya no hay nada en ejecución y la última respuesta parece una devolución del trabajo, el clasificador Jev (ver más abajo) puede terminar el turno al que se hace seguimiento. La conexión con el harness sigue abierta, así que una respuesta tardía todavía puede aparecer en la transcripción. La opción `MJ_TURN_STALL_TIMEOUT_MS` hace fallar un turno con el motivo `harness_inactive` tras el silencio configurado. Está desactivada de forma predeterminada porque también termina turnos sanos que simplemente son lentos.
+En ocasiones, un adaptador puede escribir su mensaje final y hacer commit, y luego no enviar la respuesta que cierra el turno. Tras un silencio largo, cuando ya no hay nada en ejecución y la última respuesta parece un informe de devolución, el clasificador Jev (ver más abajo) puede terminar el turno al que se hace seguimiento. La conexión con el harness sigue abierta, así que una respuesta tardía todavía puede aparecer en la transcripción. La opción `MJ_TURN_STALL_TIMEOUT_MS` hace fallar un turno con el motivo `harness_inactive` tras el silencio configurado. Está desactivada de forma predeterminada porque también termina turnos sanos que simplemente son lentos.
 
 Mjolnir pide a **Jev**, un clasificador alojado, que lea algunas cosas difíciles de saber solo a partir del harness: si el agente te está esperando, si se está deteniendo, si volvió a hacer la misma pregunta mientras estás ausente y si un proceso en segundo plano sigue importando. Jev es el clasificador GLiDE de Fastino, al que se accede a través de un proxy gestionado por Brokk, y no necesita ninguna clave tuya. Recibe texto reciente de la conversación, así que se puede desactivar: desmarca **Configuración → Privacidad → Jev (servicio alojado)**, o establece `enabled = false` en `[jev]` en `config.toml`. Consulta [Qué sale de esta máquina](/es/security/#qué-sale-de-esta-máquina-de-forma-predeterminada).
 
@@ -466,7 +466,7 @@ registra el nuevo destino. En el mismo lugar se conservan el contenedor o la ra�
 espacio de trabajo, los archivos sin seguimiento y las cachés de compilación. Un cambio de perfil
 compatible también conserva el worker instalado y los archivos de la conversación nativa:
 reemplaza la configuración y las credenciales del perfil, inicializa los metadatos de continuación
-de la retransmisión y reinicia el harness. No sube ni restaura el archivo
+del relay y reinicia el harness. No sube ni restaura el archivo
 de traspaso en el mismo destino. Un worker instalado más antiguo se actualiza cuando
 es necesario para leer la nueva configuración de inicio. Cambiar a un harness incompatible o
 recuperar un intercambio fallido restaura en su lugar el traspaso verificado. La confirmación
@@ -486,7 +486,7 @@ en ejecución cuando el harness de destino tiene las herramientas de subagentes 
 intercambio, una línea de la conversación enumera los subagentes que se conservaron, y
 se indica al agente que vuelva a recoger sus informes. Si el harness de destino
 de un traslado en el mismo lugar no tiene esas herramientas, el traslado se niega mientras haya un subagente
-en ejecución. Un worker de origen anterior al protocolo de retransmisión 32 no puede conservarlos, así que
+en ejecución. Un worker de origen anterior al protocolo de relay 32 no puede conservarlos, así que
 el traslado los detiene, y la confirmación lo advierte.
 
 Un traslado que reconstruye el entorno copia el espacio de trabajo con rsync, así que la
@@ -746,7 +746,7 @@ Consulta [Uso y cuota](/es/usage-and-quota/) para los detalles del tablero y de 
 
 Cuando un turno termina al alcanzar un límite de la suscripción, Mjolnir reanuda la sesión un minuto después de que se restablezca el límite, enviando un prompt fijo que pide al agente que continúe el trabajo que ya habías solicitado. Esto también se aplica a los turnos que el agente inició por su cuenta y a las sesiones que todavía tienen trabajo en segundo plano en ejecución. Si el límite de uso detuvo un objetivo de Codex, Mjolnir reanuda el objetivo en su lugar. Un objetivo que ha agotado su propio presupuesto de tokens nunca se reanuda automáticamente; reanúdalo tú. Una nueva entrada tuya o interrumpir la sesión cancela una recuperación pendiente.
 
-La sesión muestra **Comprobando la cuota** mientras Mjolnir calcula la hora de restablecimiento. La recuperación de cuota depende del clasificador Jev para reconocer una detención por cuota, así que sigue el interruptor **Configuración → Privacidad → Jev (servicio alojado)**: con `[jev] enabled = false` no se ejecuta. Omite las sesiones hijas. Los workers anteriores al protocolo de retransmisión 25 no se recuperan automáticamente hasta que se reemplazan.
+La sesión muestra **Comprobando la cuota** mientras Mjolnir calcula la hora de reinicio. La recuperación de cuota depende del clasificador Jev para reconocer una detención por cuota, así que sigue el interruptor **Configuración → Privacidad → Jev (servicio alojado)**: con `[jev] enabled = false` no se ejecuta. Omite las sesiones hijas. Los workers anteriores al protocolo de relay 25 no se recuperan automáticamente hasta que se reemplazan.
 
 La acción de API `set-container-settings` acepta `resource_allocation`, por ejemplo
 `{"kind":"container","cpus":4,"memory_bytes":8589934592}`, junto con `session_id`

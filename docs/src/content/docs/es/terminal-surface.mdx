@@ -208,7 +208,7 @@ necesita al menos 80 columnas, así que con ese ancho el tamaño estándar y el 
 - Solo se puede maximizar un panel de apoyo a la vez.
 - Sesiones maximizado ensancha la barra lateral. Destinos o Perfiles maximizado recibe el espacio vertical disponible debajo de Prompt.
 
-Destinos y Perfiles permanecen juntos. Cuando las dos tablas completas caben junto a una barra lateral maximizada, aparecen debajo de la conversación. Si no, se colocan debajo de Sesiones y de la conversación y ocupan todo el ancho del terminal. Perfiles conserva los porcentajes de cuota exactos y las horas de restablecimiento.
+Destinos y Perfiles permanecen juntos. Cuando las dos tablas completas caben junto a una barra lateral maximizada, aparecen debajo de la conversación. Si no, se colocan debajo de Sesiones y de la conversación y ocupan todo el ancho del terminal. Perfiles conserva los porcentajes de cuota exactos y las horas de reinicio.
 
 Entre 60 y 79 columnas, como en un teléfono por SSH, no hay sitio para una barra lateral: las pestañas de espacios de trabajo y una lista Sesiones compacta se apilan encima de la conversación, Destinos y Perfiles se convierten en una fila de resumen cada uno debajo de ella, y todas las teclas y los clics funcionan como antes. Por debajo de 60 columnas, el tablero muestra en su lugar qué tamaño necesita.
 
@@ -289,11 +289,11 @@ color de atención significa que algo solo te está esperando. Cada pestaña de 
 lleva la insignia de sus propias sesiones, el encabezado de un proyecto plegado lleva una
 para sus filas ocultas y un panel Sesiones minimizado lleva una en su título.
 
-Cuando una sesión que no estás mirando empieza a necesitarte, Mjolnir hace sonar el
-timbre del terminal tras un breve retraso y mantiene el título de la ventana del terminal en
+Cuando una sesión que no estás mirando empieza a necesitarte, Mjolnir emite el
+aviso sonoro del terminal tras un breve retraso y mantiene el título de la ventana del terminal en
 `mj · 2 waiting · 1 unread`, de modo que una pestaña en segundo plano o una ventana de tmux muestra el
 recuento sin tener que cambiar a ella. Las sesiones con fallo y las inaccesibles se cuentan
-con sus propias palabras, por ejemplo `mj · 1 unreachable · 2 waiting`. **Configuración → Notificaciones** desactiva el timbre,
+con sus propias palabras, por ejemplo `mj · 1 unreachable · 2 waiting`. **Configuración → Notificaciones** desactiva el aviso sonoro,
 agrega una notificación de escritorio o cambia el retraso; consulta
 [Configuración](/es/configuration/#notificaciones-notify).
 
@@ -357,7 +357,7 @@ está abierta en un panel se vuelve a conectar en ese panel. Ya no existe ningun
 de entrada de tareas.
 
 Pulsa `prefix+s` para editar toda la configuración en Configuración: cuentas, destinos y máquinas
-remotas, proyectos, ajustes de Interfaz (tecla de prefijo, posición de la barra lateral, animación
+remotas, proyectos, configuración de Interfaz (tecla de prefijo, posición de la barra lateral, animación
 de actividad y tema), opciones de visualización avanzadas, revisión, acceso web,
 Subagentes, Historial de sesiones, Daemon y Jev. Enter abre una
 sección o edita un valor. Las opciones fijas se abren en un menú compacto sobre la página;

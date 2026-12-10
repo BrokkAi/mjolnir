@@ -65,7 +65,7 @@ de 200 GiB formateado como XFS (`reflink=1`, montado en `/mnt/ebs`).
 `--disk-gib` establece el tamaño del disco de datos, `--disk-mbps` su
 rendimiento en MiB/s y `--disk-iops` sus IOPS aprovisionadas.
 Las opciones de rendimiento omitidas usan los valores predeterminados de gp3 de
-AWS (125 MiB/s y 3,000 IOPS). AWS valida la combinación de tamaño y rendimiento
+AWS (125 MiB/s y 3000 IOPS). AWS valida la combinación de tamaño y rendimiento
 solicitada frente a sus
 [límites de gp3](https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html).
 Por ejemplo:

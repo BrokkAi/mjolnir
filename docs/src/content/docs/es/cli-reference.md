@@ -573,7 +573,7 @@ mj new --workspace eval --bundle product --target builder \
   Consulta los [servidores MCP](/es/profiles/#servidores-mcp).
 - `mj ui` cambia lo que muestra un tablero abierto, como si hubieras pulsado las
   teclas, para que un agente al que pidas «maximiza el panel Perfiles» o
-  «desactiva la campana» pueda hacerlo por ti. `pane` establece el tamaño de un
+  «desactiva el aviso sonoro» pueda hacerlo por ti. `pane` establece el tamaño de un
   panel de apoyo. `show` abre una sesión en la conversación principal, o en un
   panel nuevo a su derecha o debajo. `settings` abre Configuración en la página
   del primer cambio, con todos los cambios rellenados pero sin guardar: revísalo
@@ -782,7 +782,7 @@ en cola, es un subagente o no tiene ningún revisor utilizable.
 `mj review status` imprime el estado de la revisión abierta, el rol del revisor
 y el veredicto, o `no review is open`. `mj review show` imprime la salida por
 revisor de una revisión terminada, incluidos el perfil, el modelo, el esfuerzo,
-la devolución completa, el veredicto y el uso de cada revisor. Sigue funcionando
+el informe de devolución completo, el veredicto y el uso de cada revisor. Sigue funcionando
 después de que se destruyan las sesiones de los revisores, lo que ocurre cuando
 termina su rol. Sin `--review`, muestra la revisión terminada más reciente; pasa
 el id de revisión que indica un mensaje de veredicto para leer una anterior. El
