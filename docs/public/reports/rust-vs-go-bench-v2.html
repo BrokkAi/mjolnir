@@ -572,7 +572,7 @@
   </figure>
 
   <h3>Stratified regimes &amp; <code>mbx</code> contention</h3>
-  <p>In v1, the wall-time benefit looked sharply bimodal—dramatic on the 4 heavy-rebuild tasks but nearly flat across the 13 narrower ones. With <code>dsh</code> noise removed, <code>#1926</code> fixed, and rounds carried to 8, Go wins <strong>every stratum</strong>, including <strong>13/13</strong> narrower tasks (<code>1.64×</code> active union, <code>1.68×</code> net) and <strong>10/10</strong> pairs where both arms ran all 8 rounds (<code>1.69×</code> active).</p>
+  <p>In v1, the wall-time benefit looked sharply bimodal—dramatic on the 4 heavy-rebuild tasks but nearly flat across the 13 narrower ones. With <code>dsh</code> noise removed, <code>#1926</code> fixed, and rounds carried to 8, Go wins <strong>every stratum</strong>, including <strong>13/13</strong> narrower tasks (<code>1.64×</code> active union, <code>1.68×</code> net) and <strong>10/10</strong> pairs where both arms stopped at the round-8 cap (excluding <code>#1869</code>, where Go cleared clean in round 8; <code>1.69×</code> active).</p>
 
   <figure>
     <svg viewBox="0 0 900 290" width="100%" role="img" aria-label="Stratified median net wall and build time across eight benchmark subsets">
