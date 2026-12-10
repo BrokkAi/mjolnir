@@ -7,7 +7,7 @@
 // place and behaves the same however Mjolnir was installed.
 
 import { spawn } from 'node:child_process';
-import type { Fetch } from './daemon.ts';
+import { readLines, type Fetch } from './daemon.ts';
 
 const SCRIPTS = 'https://raw.githubusercontent.com/BrokkAi/mjolnir/master';
 
@@ -52,18 +52,6 @@ export async function installMjolnir(
   return new Promise(resolve => {
     const tail: string[] = [];
     const child = spawn(command.program, command.args, { env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-    const collect = (stream: NodeJS.ReadableStream) => {
-      let pending = '';
-      stream.setEncoding('utf8');
-      stream.on('data', (chunk: string) => {
-        const lines = (pending + chunk).split(/\r?\n/);
-        pending = lines.pop() ?? '';
-        for (const line of lines) emit(line);
-      });
-      stream.on('end', () => {
-        if (pending) emit(pending);
-      });
-    };
     const emit = (line: string) => {
       tail.push(line);
       if (tail.length > 12) tail.shift();
@@ -71,8 +59,8 @@ export async function installMjolnir(
     };
     // Both pipes are read from the moment the process starts, so a script
     // that prints while it still reads its own text can never block.
-    collect(child.stdout);
-    collect(child.stderr);
+    readLines(child.stdout, emit);
+    readLines(child.stderr, emit);
     child.on('error', error => resolve(`Could not run ${command.program}: ${error.message}`));
     child.on('close', code => {
       if (code === 0) resolve(null);

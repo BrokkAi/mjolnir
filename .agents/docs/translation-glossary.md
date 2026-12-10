@@ -1,6 +1,6 @@
 # Translating Mjolnir's interface
 
-Read this before adding or changing an entry in `go/internal/l10n/catalogs/`. The mechanism is described in `.agents/plans/interface-languages.md`. The documentation site follows the same terms and rules; how to translate one of its pages is in `.agents/docs/docs-translation.md`.
+Read this before adding or changing an entry in `go/internal/l10n/catalogs/` or `web/src/l10n/catalogs/`. The mechanism is described in `.agents/plans/interface-languages.md`. A message both catalogs hold (a view's name, `Usage Dashboard`) reads the same in both. The documentation site follows the same terms and rules; how to translate one of its pages is in `.agents/docs/docs-translation.md`.
 
 ## Rules for every language
 
@@ -97,6 +97,21 @@ A counted message has one form per plural category of the language. French uses 
 | credentials | identifiants | credenciales | credenciais |
 | guardian (the Mjolnir guardian) | gardien | guardián | guardião |
 | commit / push (Git) | commit / push | commit / push | commit / push |
+| uncommitted / unpushed | non commité / sans push | sin commit / sin push | sem commit / sem push |
+| remote (Git) | dépôt distant | remoto | remoto |
+| raw target (runs on the host, without a container) | cible sans isolation | destino sin aislamiento | destino sem isolamento |
+| unconstrained / configured approvals (execution policies) | sans contrainte / approbations configurées | sin restricciones / aprobaciones configuradas | sem restrições / aprovações configuradas |
+| managed (target, agent, setup) | géré | gestionado | gerenciado |
+| disposable | jetable | desechable | descartável |
+| to provision | provisionner | aprovisionar | provisionar |
+| worker (session worker, `mj-worker`) | worker | worker | worker |
+| handoff (summary given to the next harness) | note de passation | traspaso | resumo de transição |
+| boundary (execution, session) | périmètre | límite | limite |
+| surface (terminal, web) | interface | interfaz | interface |
+| home directory (an agent's home) | répertoire personnel | directorio personal | diretório home |
+| smoke test | test de fumée | prueba de humo | teste de fumaça |
+| flag (command line) | option | opción | flag |
+| SSH destination (`user@host`) | destination SSH | dirección SSH | endereço SSH |
 
 ## Everyday interface words
 
@@ -161,6 +176,9 @@ Buttons, footer words and states recur in every file. Use these, so two workers 
 | tool call | appel d'outil | llamada a herramienta | chamada de ferramenta |
 | goal | objectif | objetivo | objetivo |
 | login / sign in | connexion / se connecter | inicio de sesión / iniciar sesión | login / entrar |
+| Sign out | Se déconnecter | Cerrar sesión | Sair |
+| upgrade (a new version of Mjolnir or a container) | mise à niveau / mettre à niveau | actualización / actualizar | upgrade / fazer upgrade |
+| Offline | Hors ligne | Sin conexión | Sem conexão |
 
 Session states (Idle, Working, Stopped…) describe a session, which is feminine in French, Spanish and Portuguese; the forms above agree with it. When the same English names something of another gender or number, translate it under a context (`l10n.Tc("<what it describes>", "Idle")`, see below) instead of bending the shared entry.
 

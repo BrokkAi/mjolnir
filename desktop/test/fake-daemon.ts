@@ -1,7 +1,9 @@
 // A stand-in for a Mjolnir daemon and for the `mj` command that finds it,
 // for testing the main process's connection handling. It speaks the same
-// routes the app uses to sign in: POST /auth/session with a viewer code
-// answers 204 and a session cookie; every /api route wants that cookie.
+// routes the app uses to sign in: POST /api/v1/terminal/viewer-session with
+// the loopback credential, and POST /auth/session with a viewer code, each
+// answer 204 and a session cookie; every other /api route wants that cookie.
+// `code` stands for both credentials, which change when the daemon restarts.
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { mkdtemp, writeFile } from 'node:fs/promises';
@@ -21,6 +23,8 @@ export interface FakeDaemon {
   received: Buffer[];
   /** Make the next accepted /api response renew the session cookie to this value. */
   renewTo: string | null;
+  /** Answer the local sign-in route with 404, as a daemon that predates it does. */
+  predatesLocalSignIn: boolean;
   close(): Promise<void>;
 }
 
@@ -46,6 +50,7 @@ export async function startFakeDaemon(code: string): Promise<FakeDaemon> {
     sessions: new Set(),
     received: [],
     renewTo: null,
+    predatesLocalSignIn: false,
     close: () => new Promise<void>(resolve => {
       server.closeAllConnections();
       server.close(() => resolve());
@@ -53,6 +58,21 @@ export async function startFakeDaemon(code: string): Promise<FakeDaemon> {
   };
   const handle = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const url = new URL(request.url ?? '/', 'http://daemon');
+    if (url.pathname === '/api/v1/terminal/viewer-session' && request.method === 'POST') {
+      if (daemon.predatesLocalSignIn) {
+        response.writeHead(404, { 'mj-api-version': '1' }).end();
+        return;
+      }
+      if (request.headers.authorization !== `Bearer ${daemon.code}`) {
+        response.writeHead(401, { 'content-type': 'application/json' }).end('{"error":"unauthorized"}');
+        return;
+      }
+      daemon.signIns += 1;
+      const value = `s${daemon.signIns}-${daemon.code}`;
+      daemon.sessions.add(value);
+      response.writeHead(204, { 'set-cookie': `mj_session=${value}; Path=/; HttpOnly; SameSite=Strict` }).end();
+      return;
+    }
     if (url.pathname === '/auth/session' && request.method === 'POST') {
       const body = JSON.parse((await read(request)).toString() || '{}') as { code?: string };
       if (body.code !== daemon.code) {
@@ -106,12 +126,18 @@ export async function startFakeDaemon(code: string): Promise<FakeDaemon> {
 }
 
 /**
- * A fake `mj`: a script run by this Node binary that answers `api-info --json`
- * and `daemon status` from a state file the test rewrites when "the daemon
- * restarts". It also counts its runs, so a test can tell how many discoveries
- * happened.
+ * A fake `mj`: a script run by this Node binary that answers `daemon endpoint
+ * --json` from a state file the test rewrites when "the daemon restarts". It
+ * counts its runs, so a test can tell how many discoveries happened. With
+ * `notices` in the state it first reports them on standard error, a line at a
+ * time, and waits for the test to remove them before it answers, as `mj` does
+ * while a daemon is slow to start.
  */
-export async function fakeMj(): Promise<{ command: MjCommand; point: (daemon: Pick<FakeDaemon, 'origin' | 'code'>) => Promise<void>; runs: () => Promise<number> }> {
+export async function fakeMj(): Promise<{
+  command: MjCommand;
+  point: (daemon: Pick<FakeDaemon, 'origin' | 'code'>, notices?: string[]) => Promise<void>;
+  runs: () => Promise<number>;
+}> {
   const directory = await mkdtemp(join(tmpdir(), 'mj-desktop-test-'));
   const state = join(directory, 'state.json');
   const counter = join(directory, 'runs');
@@ -120,13 +146,14 @@ export async function fakeMj(): Promise<{ command: MjCommand; point: (daemon: Pi
   await writeFile(
     script,
     `import { appendFileSync, readFileSync } from 'node:fs';
-const state = JSON.parse(readFileSync(${JSON.stringify(state)}, 'utf8'));
+const read = () => JSON.parse(readFileSync(${JSON.stringify(state)}, 'utf8'));
 const args = process.argv.slice(2).join(' ');
-if (args === 'api-info --json') {
+if (args === 'daemon endpoint --json') {
   appendFileSync(${JSON.stringify(counter)}, 'x');
-  console.log(JSON.stringify({ base_url: state.origin + '/api/v1' }));
-} else if (args === 'daemon status') {
-  console.log('Mjolnir daemon 1 (version 3.0.0) started now; 0 attached clients; web viewer ' + state.origin + '/; viewer code ' + state.code + '; local only');
+  for (const notice of read().notices ?? []) process.stderr.write(notice + String.fromCharCode(10));
+  while (read().notices) await new Promise(resolve => setTimeout(resolve, 20));
+  const state = read();
+  console.log(JSON.stringify({ protocol_version: 1, build_version: '3.0.0', control_address: '127.0.0.1:1', token: 'control', instance_id: 'i', api_address: state.origin.replace('http://', ''), api_token: state.code }));
 } else {
   console.error('unexpected arguments: ' + args);
   process.exit(2);
@@ -136,7 +163,7 @@ if (args === 'api-info --json') {
   const { readFile } = await import('node:fs/promises');
   return {
     command: { path: process.execPath, prefix: [script] },
-    point: daemon => writeFile(state, JSON.stringify({ origin: daemon.origin, code: daemon.code })),
+    point: (daemon, notices) => writeFile(state, JSON.stringify({ origin: daemon.origin, code: daemon.code, notices })),
     runs: async () => (await readFile(counter, 'utf8')).length,
   };
 }

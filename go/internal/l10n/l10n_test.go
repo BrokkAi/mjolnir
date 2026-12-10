@@ -263,7 +263,9 @@ func TestContextsAndLocalizersTranslateIndependently(t *testing.T) {
 	if got := english.T("None"); got != "None" {
 		t.Errorf("For(English).T(None) = %q while the process is French", got)
 	}
-	if got := For("fr").Count(2, "%d file", "%d files", 2); got != "2 files" {
+	// No catalog holds this message; a real one such as "%d file" would be
+	// translated as soon as some screen used it.
+	if got := For("fr").Count(2, "%d untranslated thing", "%d untranslated things", 2); got != "2 untranslated things" {
 		t.Errorf("an untranslated count reads %q", got)
 	}
 }

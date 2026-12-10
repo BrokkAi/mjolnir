@@ -17,12 +17,30 @@ export interface ConnectionState {
   error: string | null;
   /** The error is that Mjolnir is not installed on this computer. */
   notInstalled: boolean;
+  /** The error is that Mjolnir on this computer is older than this app. */
+  outdated: boolean;
+  /** Where finding the local daemon has got to, while it is under way. */
+  progress: ConnectionProgress | null;
+}
+
+export interface ConnectionProgress {
+  /** finding: looking for `mj`. daemon: `mj` is starting the daemon, or waiting for one to serve. signing-in: the daemon serves. */
+  step: 'finding' | 'daemon' | 'signing-in';
+  /** The last thing `mj` reported while it waited, if anything. */
+  detail: string | null;
+  /** When this attempt began, in milliseconds since the epoch. */
+  since: number;
 }
 
 export interface DesktopBridge {
   platform: 'darwin' | 'win32' | 'linux';
   appVersion: string;
+  /** The connection state once any discovery in flight has finished. */
   state(): Promise<ConnectionState>;
+  /** The connection state now, mid-discovery included. */
+  stateNow(): Promise<ConnectionState>;
+  /** Called with the connection state whenever it changes. */
+  onConnectionState(handler: (state: ConnectionState) => void): () => void;
   /** Connect to another daemon; the window reloads against it. */
   select(id: string): Promise<void>;
   /** Resolves with what went wrong, or null when the daemon answered. */
