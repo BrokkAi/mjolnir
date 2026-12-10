@@ -2620,8 +2620,7 @@ type renderReconciler struct {
 	trusted  map[string]renderedFile
 	// directories is every directory the tree needs, the root included.
 	directories map[string]struct{}
-	// folded is the documents by lowercased path, for caseAlias.
-	folded map[string][]string
+	children    map[string]map[string]string
 	// writable is the directories made writable for a change.
 	writable map[string]struct{}
 	// finish is the directories to make read-only again.
@@ -2659,6 +2658,7 @@ func (p PreparedMemoryTree) reconcile(root string, readOnly bool, trusted map[st
 		readOnly:    readOnly,
 		trusted:     trusted,
 		directories: map[string]struct{}{"": {}},
+		children:    map[string]map[string]string{},
 		writable:    map[string]struct{}{},
 		finish:      map[string]struct{}{},
 		rendered:    map[string]renderedFile{},
@@ -2671,8 +2671,48 @@ func (p PreparedMemoryTree) reconcile(root string, readOnly bool, trusted map[st
 			r.directories[parent] = struct{}{}
 		}
 	}
-	if err := r.walk(directory, ""); err != nil {
-		return nil, false, err
+	collision := false
+	for path := range r.directories {
+		if path != "" && r.addPlannedChild(path) {
+			collision = true
+		}
+	}
+	for path := range p.files {
+		if r.addPlannedChild(path) {
+			collision = true
+		}
+	}
+	if !collision {
+		err = r.walk(directory, "")
+		if errors.Is(err, errRenderCaseCollision) {
+			collision = true
+		} else if err != nil {
+			return nil, false, err
+		}
+	}
+	if collision {
+		// Rebuild through confined handles without reading stale documents.
+		if err := setRenderDirectoryWritable(directory); err != nil {
+			return nil, false, err
+		}
+		entries, err := directory.Entries()
+		if err != nil {
+			return nil, false, err
+		}
+		for _, entry := range entries {
+			if !strings.HasPrefix(entry.Name, ".") {
+				if err := removeRenderEntry(directory, entry); err != nil {
+					return nil, false, err
+				}
+			}
+		}
+		r.rendered = map[string]renderedFile{}
+		r.writable = map[string]struct{}{}
+		r.finish = map[string]struct{}{}
+		r.changed = true
+		if err := r.makeWritable(directory, ""); err != nil {
+			return nil, false, err
+		}
 	}
 	for _, relative := range p.sortedPaths() {
 		if _, ok := r.rendered[p.paths[relative]]; ok {
@@ -2731,6 +2771,21 @@ func (r *renderReconciler) walk(directory *ConfinedDir, relative string) error {
 	if err != nil {
 		return err
 	}
+	// Check all names before changing this directory, including stale entries.
+	names := maps.Clone(r.children[relative])
+	if names == nil {
+		names = map[string]string{}
+	}
+	for _, entry := range entries {
+		if relative == "" && strings.HasPrefix(entry.Name, ".") {
+			continue
+		}
+		key := renderFoldName(entry.Name)
+		if old, ok := names[key]; ok && old != entry.Name {
+			return errRenderCaseCollision
+		}
+		names[key] = entry.Name
+	}
 	for _, entry := range entries {
 		if relative == "" && strings.HasPrefix(entry.Name, ".") {
 			continue
@@ -2742,7 +2797,7 @@ func (r *renderReconciler) walk(directory *ConfinedDir, relative string) error {
 			}
 			continue
 		}
-		if entry.Kind == EntryKindDirectory {
+		if _, ok := r.directories[child]; ok && entry.Kind == EntryKindDirectory {
 			subdirectory, err := directory.OpenDir(entry.Name)
 			if err != nil {
 				return err
@@ -2750,32 +2805,12 @@ func (r *renderReconciler) walk(directory *ConfinedDir, relative string) error {
 			if subdirectory == nil {
 				continue
 			}
-			_, needed := r.directories[child]
-			if !needed {
-				needed, err = r.directoryAlias(subdirectory, child)
-			}
-			if err == nil && needed {
-				err = r.walk(subdirectory, child)
-			}
+			err = r.walk(subdirectory, child)
 			closeConfinedDir(subdirectory)
 			if err != nil {
 				return err
 			}
-			if needed {
-				continue
-			}
-		}
-		if entry.Kind == EntryKindFile {
-			alias, err := r.caseAlias(directory, child, entry.Name)
-			if err != nil {
-				return err
-			}
-			if alias != "" {
-				if err := r.keepIfTrusted(directory, alias, entry.Name, r.prepared.files[alias]); err != nil {
-					return err
-				}
-				continue
-			}
+			continue
 		}
 		if err := r.makeWritable(directory, relative); err != nil {
 			return err
@@ -2788,83 +2823,30 @@ func (r *renderReconciler) walk(directory *ConfinedDir, relative string) error {
 	return nil
 }
 
-// directoryAlias asks the filesystem whether a differently cased planned
-// directory resolves to the directory being walked.
-func (r *renderReconciler) directoryAlias(directory *ConfinedDir, relative string) (bool, error) {
-	info, err := directory.dir.Stat()
-	if err != nil {
-		return false, err
-	}
-	for candidate := range r.directories {
-		if !strings.EqualFold(candidate, relative) {
-			continue
+var errRenderCaseCollision = errors.New("case-folded render name collision")
+
+// renderFoldName uses the same Unicode simple-fold equivalence as EqualFold.
+func renderFoldName(name string) string {
+	return strings.Map(func(r rune) rune {
+		min := r
+		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+			if next < min {
+				min = next
+			}
 		}
-		other, err := openMemoryDirectory(r.root, candidate)
-		if errors.Is(err, syscall.ELOOP) {
-			continue
-		}
-		if err != nil {
-			return false, err
-		}
-		if other == nil {
-			continue
-		}
-		otherInfo, err := other.dir.Stat()
-		closeConfinedDir(other)
-		if err != nil {
-			return false, err
-		}
-		if os.SameFile(info, otherInfo) {
-			return true, nil
-		}
-	}
-	return false, nil
+		return min
+	}, name)
 }
 
-// caseAlias is the document that the file name in directory, at relative,
-// is on a case-insensitive filesystem: a document whose path differs only
-// in letter case and that the filesystem resolves to this same file, with
-// no other link to it. Empty when there is none, so a stale file is
-// removed. The filesystem decides, not a guess at its case rules; where
-// stamps are unavailable (Windows) there is never an alias.
-func (r *renderReconciler) caseAlias(directory *ConfinedDir, relative, name string) (string, error) {
-	if r.folded == nil {
-		r.folded = map[string][]string{}
-		for _, path := range r.prepared.sortedPaths() {
-			key := strings.ToLower(path)
-			r.folded[key] = append(r.folded[key], path)
-		}
+func (r *renderReconciler) addPlannedChild(path string) bool {
+	parent, name := documentLocation(path)
+	if r.children[parent] == nil {
+		r.children[parent] = map[string]string{}
 	}
-	candidates := r.folded[strings.ToLower(relative)]
-	if len(candidates) == 0 {
-		return "", nil
-	}
-	stamp, ok, err := renderedFileStampAt(directory, name)
-	if err != nil || !ok || stamp.Links != 1 {
-		return "", err
-	}
-	for _, candidate := range candidates {
-		parent, candidateName := documentLocation(candidate)
-		candidateDirectory, err := openMemoryDirectory(r.root, parent)
-		if errors.Is(err, syscall.ELOOP) {
-			continue
-		}
-		if err != nil {
-			return "", err
-		}
-		if candidateDirectory == nil {
-			continue
-		}
-		other, found, err := renderedFileStampAt(candidateDirectory, candidateName)
-		closeConfinedDir(candidateDirectory)
-		if err != nil {
-			return "", err
-		}
-		if found && other.Device == stamp.Device && other.Inode == stamp.Inode {
-			return candidate, nil
-		}
-	}
-	return "", nil
+	key := renderFoldName(name)
+	old, exists := r.children[parent][key]
+	r.children[parent][key] = name
+	return exists && old != name
 }
 
 // keepIfTrusted records the document at relative as rendered when the
@@ -2924,14 +2906,8 @@ func (r *renderReconciler) publish(relative string) error {
 	// earlier in this render under a name differing only in case, must
 	// accept the replacement (Windows refuses to replace a read-only file).
 	existing, err := lstatAt(directory.dir, name)
-	var replaced renderedFileStamp
-	var replacedIdentified bool
 	switch {
 	case err == nil && existing.IsRegular():
-		replaced, replacedIdentified, err = renderedFileStampAt(directory, name)
-		if err != nil {
-			return err
-		}
 		if err := setRenderFileWritable(directory, name); err != nil {
 			return err
 		}
@@ -2951,13 +2927,6 @@ func (r *renderReconciler) publish(relative string) error {
 	})
 	if err != nil {
 		return err
-	}
-	if replacedIdentified {
-		for path, file := range r.rendered {
-			if file.Stamp.Device == replaced.Device && file.Stamp.Inode == replaced.Inode {
-				delete(r.rendered, path)
-			}
-		}
 	}
 	r.changed = true
 	if err := finishRenderedFile(directory, name, r.readOnly); err != nil {

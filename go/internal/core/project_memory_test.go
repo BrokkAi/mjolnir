@@ -1039,67 +1039,6 @@ func TestCanonicalRenderRepairsPlantedLinkAndExtraFile(t *testing.T) {
 	}
 }
 
-// On a case-insensitive filesystem, "notes" names the "Notes" directory an
-// earlier render made read-only: publishing into it must succeed, and the
-// walk must recognize notes/b.md listed under "Notes". On a case-sensitive
-// one, a case variant is a different, stale file.
-func TestCanonicalRenderEvictsReplacedAliasesInSortedOrder(t *testing.T) {
-	if !executableMemoSupported {
-		t.Skip("file identities are unsupported")
-	}
-	root := filepath.Join(memoryRenderTempDir(t), "memory")
-	lower := filepath.Join(root, "a.md")
-	upper := filepath.Join(root, "A.md")
-	writeMemoryFixture(t, lower, "lower")
-	if err := os.Link(lower, upper); err != nil {
-		t.Skipf("hard links unavailable or names alias already: %v", err)
-	}
-	dir := mustMemory(ConfinedDirOpenRoot(root))
-	defer closeConfinedDir(dir)
-	stamp, ok, err := renderedFileStampAt(dir, "a.md")
-	if err != nil || !ok {
-		t.Fatalf("initial stamp: %v, %v", ok, err)
-	}
-	prepared := mustMemory(PrepareMemoryTree(&ProjectMemorySnapshot{Files: map[string]string{"/A.md": "upper", "/a.md": "lower"}}))
-	r := renderReconciler{prepared: &prepared, root: dir, readOnly: true,
-		writable: map[string]struct{}{}, finish: map[string]struct{}{},
-		rendered: map[string]renderedFile{"/a.md": {Stamp: stamp}}}
-	var published []string
-	for _, relative := range prepared.sortedPaths() {
-		if _, ok := r.rendered[prepared.paths[relative]]; ok {
-			continue
-		}
-		if err := r.publish(relative); err != nil {
-			t.Fatal(err)
-		}
-		published = append(published, relative)
-		if relative == "A.md" {
-			if _, ok := r.rendered["/a.md"]; ok {
-				t.Fatal("replacement did not evict the trusted alias")
-			}
-			// Simulate both names resolving to the newly published inode too.
-			if err := os.Remove(lower); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Link(upper, lower); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if len(published) != 2 || published[0] != "A.md" || published[1] != "a.md" {
-		t.Fatalf("publish order = %v", published)
-	}
-	if _, ok := r.rendered["/A.md"]; ok {
-		t.Fatal("second replacement did not evict the first alias")
-	}
-	if _, ok := r.rendered["/a.md"]; !ok {
-		t.Fatal("final document missing from manifest")
-	}
-	if got := readMemoryFixture(t, lower); got != "lower" {
-		t.Fatalf("final document = %q", got)
-	}
-}
-
 func TestCanonicalRenderSealsNewIntermediateDirectories(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows does not use Unix directory modes")
@@ -1115,97 +1054,62 @@ func TestCanonicalRenderSealsNewIntermediateDirectories(t *testing.T) {
 	}
 }
 
-func TestCanonicalRenderAliasProbeWithObstructedParent(t *testing.T) {
-	if !executableMemoSupported {
-		t.Skip("file identities are unsupported")
-	}
-	root := filepath.Join(memoryRenderTempDir(t), "memory")
-	writeMemoryFixture(t, filepath.Join(root, "Notes/b.md"), "stale")
-	if _, err := os.Stat(filepath.Join(root, "notes")); err == nil {
-		t.Skip("fixture requires distinct case variants")
-	}
-	writeMemoryFixture(t, filepath.Join(root, "notes"), "obstruction")
-	dir := mustMemory(ConfinedDirOpenRoot(root))
-	defer closeConfinedDir(dir)
-	prepared := mustMemory(PrepareMemoryTree(&ProjectMemorySnapshot{Files: map[string]string{"/notes/b.md": "correct"}}))
-	r := renderReconciler{root: dir, prepared: &prepared}
-	notes := mustMemory(dir.OpenDir("Notes"))
-	alias, err := r.caseAlias(notes, "Notes/b.md", "b.md")
-	closeConfinedDir(notes)
-	if err != nil || alias != "" {
-		t.Fatalf("obstructed alias = %q, %v", alias, err)
-	}
-	if err := prepared.Render(root, true); err != nil {
-		t.Fatal(err)
-	}
-	if got := readMemoryFixture(t, filepath.Join(root, "notes/b.md")); got != "correct" {
-		t.Fatalf("rendered document = %q", got)
+func TestCanonicalRenderRebuildsCaseCollisions(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+	}{
+		{"files", map[string]string{"/A.md": "upper", "/a.md": "lower"}},
+		{"directories", map[string]string{"/Notes/a.md": "a", "/notes/b.md": "b"}},
+		{"unicode", map[string]string{"/Σ.md": "one", "/ς.md": "two"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := filepath.Join(memoryRenderTempDir(t), "project/memory")
+			state := mustMemory(ReadCanonicalState(root))
+			tree := memorySnapshotOf(tc.files)
+			commitMemoryRender(t, root, &state, &tree, "first")
+			manifest := mustMemory(renderManifestFile(root))
+			before := mustMemory(os.Stat(manifest))
+			state = mustMemory(ReadCanonicalState(root))
+			commitMemoryRender(t, root, &state, &tree, "second")
+			after := mustMemory(os.Stat(manifest))
+			if os.SameFile(before, after) {
+				t.Fatal("collision did not rebuild manifest")
+			}
+			// On a case-insensitive filesystem the sorted last name wins.
+			if tc.name == "files" {
+				upper := filepath.Join(root, "A.md")
+				lower := filepath.Join(root, "a.md")
+				if os.SameFile(mustMemory(os.Stat(upper)), mustMemory(os.Stat(lower))) {
+					if got := readMemoryFixture(t, lower); got != "lower" {
+						t.Fatalf("last sorted document = %q", got)
+					}
+				} else if got := readMemoryFixture(t, upper); got != "upper" {
+					t.Fatalf("upper document = %q", got)
+				}
+			}
+		})
 	}
 }
 
-func TestCanonicalRenderPublishesIntoACaseAliasedDirectory(t *testing.T) {
-	dir := memoryRenderTempDir(t)
-	probe := filepath.Join(dir, "probe")
-	writeMemoryFixture(t, probe, "")
-	_, probeErr := os.Lstat(filepath.Join(dir, "PROBE"))
-	root := filepath.Join(dir, "project/memory")
+func TestCanonicalRenderRebuildsForStaleCaseCollision(t *testing.T) {
+	root := filepath.Join(memoryRenderTempDir(t), "project/memory")
 	state := mustMemory(ReadCanonicalState(root))
-	if probeErr != nil {
-		// Case-sensitive: a stale Notes/b.md beside the document
-		// notes/b.md is a different file and is removed.
-		tree := memorySnapshotOf(map[string]string{"/Notes/a.md": "a", "/notes/b.md": "b"})
-		commitMemoryRender(t, root, &state, &tree, "initial")
-		opened := mustMemory(ConfinedDirOpenRoot(filepath.Join(root, "Notes")))
-		err := setRenderDirectoryWritable(opened)
-		closeConfinedDir(opened)
-		if err != nil {
-			t.Fatal(err)
-		}
-		writeMemoryFixture(t, filepath.Join(root, "Notes/b.md"), "stale")
-		state = mustMemory(ReadCanonicalState(root))
-		commitMemoryRender(t, root, &state, &tree, "pull")
-		if _, err := os.Lstat(filepath.Join(root, "Notes/b.md")); !errors.Is(err, fs.ErrNotExist) {
-			t.Fatalf("stale Notes/b.md remains: %v", err)
-		}
-		if got := readMemoryFixture(t, filepath.Join(root, "notes/b.md")); got != "b" {
-			t.Fatalf("notes/b.md = %q", got)
-		}
-		return
+	tree := memorySnapshotOf(map[string]string{"/notes/b.md": "correct"})
+	dir := mustMemory(ConfinedDirOpenRoot(root))
+	if err := setRenderDirectoryWritable(dir); err != nil {
+		t.Fatal(err)
 	}
-	tree := memorySnapshotOf(map[string]string{"/Notes/a.md": "a"})
-	commitMemoryRender(t, root, &state, &tree, "initial")
-	state = mustMemory(ReadCanonicalState(root))
-	aliased := memorySnapshotOf(map[string]string{"/Notes/a.md": "a", "/notes/b.md": "b"})
-	commitMemoryRender(t, root, &state, &aliased, "aliased")
-	for path, want := range map[string]string{"Notes/a.md": "a", "notes/b.md": "b"} {
-		if got := readMemoryFixture(t, filepath.Join(root, path)); got != want {
-			t.Fatalf("%s = %q", path, got)
-		}
+	closeConfinedDir(dir)
+	// On a case-sensitive filesystem these coexist; on another filesystem
+	// the existing case variant alone still forces a rebuild.
+	writeMemoryFixture(t, filepath.Join(root, "Notes/b.md"), "stale")
+	if _, err := os.Stat(filepath.Join(root, "notes")); errors.Is(err, fs.ErrNotExist) {
+		writeMemoryFixture(t, filepath.Join(root, "notes"), "obstruction")
 	}
-	if runtime.GOOS != "windows" {
-		if mode := mustMemory(os.Lstat(filepath.Join(root, "Notes"))).Mode().Perm(); mode != 0o500 {
-			t.Fatalf("Notes mode = %o", mode)
-		}
-	}
-	if !executableMemoSupported {
-		return
-	}
-	// The walk lists b.md under "Notes"; it is the document notes/b.md, not
-	// a stale entry, so a pull-only commit leaves both files alone.
-	before := memoryRenderIdentities(t, root, aliased)
-	state = mustMemory(ReadCanonicalState(root))
-	commitMemoryRender(t, root, &state, &aliased, "pull")
-	for path, want := range before {
-		if got := memoryRenderIdentity(t, root, path); got != want {
-			t.Fatalf("pull changed %s identity: got %+v want %+v", path, got, want)
-		}
-	}
-	state = mustMemory(ReadCanonicalState(root))
-	survivor := memorySnapshotOf(map[string]string{"/notes/b.md": "b"})
-	beforeB := memoryRenderIdentity(t, root, "/notes/b.md")
-	commitMemoryRender(t, root, &state, &survivor, "delete-alias")
-	if got := memoryRenderIdentity(t, root, "/notes/b.md"); got != beforeB {
-		t.Fatalf("surviving aliased document changed identity: got %+v want %+v", got, beforeB)
+	commitMemoryRender(t, root, &state, &tree, "repair")
+	if got := readMemoryFixture(t, filepath.Join(root, "notes/b.md")); got != "correct" {
+		t.Fatalf("rendered document = %q", got)
 	}
 }
 
