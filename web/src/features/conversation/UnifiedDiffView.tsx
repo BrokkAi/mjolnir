@@ -1,4 +1,5 @@
 import type { DiffPatch } from '../../api/types';
+import { t } from '../../l10n';
 
 /**
  * A unified diff without wrapping and without reflow. Each line is its own
@@ -37,8 +38,8 @@ function PatchBlock({ patch }: { patch: DiffPatch }) {
       <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
         <span className="text-ok">+{patch.insertions}</span>
         <span className="text-danger">-{patch.deletions}</span>
-        {patch.created && <span className="rounded bg-raised px-1.5 py-0.5">new file</span>}
-        {patch.truncated && <span className="rounded bg-raised px-1.5 py-0.5 text-warn">truncated</span>}
+        {patch.created && <span className="rounded bg-raised px-1.5 py-0.5">{t('new file')}</span>}
+        {patch.truncated && <span className="rounded bg-raised px-1.5 py-0.5 text-warn">{t('truncated')}</span>}
       </div>
       <DiffLines text={patch.text} />
     </div>
