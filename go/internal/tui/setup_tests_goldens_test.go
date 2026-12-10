@@ -566,7 +566,7 @@ func TestGoldenMachinesWithoutRuntimes(t *testing.T) {
 	}, nil)
 	appendSetupState(&output, "Test asks again and adds nothing twice", dashboard, 140, 34)
 	dialog = setupDialog(t, dashboard)
-	if runtimes := dialog.machineRuntimeIDs("builder"); !slices.Equal(runtimes, []string{"builder", "builder-docker"}) {
+	if runtimes := client.MachineRuntimeIDs(dialog.draft, "builder"); !slices.Equal(runtimes, []string{"builder", "builder-docker"}) {
 		t.Fatalf("builder's runtimes = %v", runtimes)
 	}
 	core.AssertGolden(t, setupGoldenDirectory, "machines-without-runtimes", output.String())

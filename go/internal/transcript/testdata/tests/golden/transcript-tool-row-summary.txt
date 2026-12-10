@@ -46,6 +46,195 @@ git status
 === cargo registered verb (transcript row) ===
 cargo test
 
+=== go-dev shell command (transcript row) ===
+go-dev test
+
+=== go-dev argv command (transcript row) ===
+go-dev vet
+
+=== go directory option (transcript row) ===
+go test
+
+=== go double-dash directory option (transcript row) ===
+go build
+
+=== go double-dash equals directory option (transcript row) ===
+go vet
+
+=== go invalid attached directory option (transcript row) ===
+go
+
+=== go module command (transcript row) ===
+go mod tidy
+
+=== go workspace command (transcript row) ===
+go work sync
+
+=== go tool command (transcript row) ===
+go tool pprof
+
+=== go-dev module command (transcript row) ===
+go-dev mod download
+
+=== go-dev workspace command (transcript row) ===
+go-dev work sync
+
+=== go-dev tool command (transcript row) ===
+go-dev tool pprof
+
+=== golangci-lint shell command (transcript row) ===
+golangci-lint run
+
+=== golangci-lint argv command (transcript row) ===
+golangci-lint fmt
+
+=== go dry-run tool command (transcript row) ===
+go tool pprof
+
+=== go-dev dry-run tool command (transcript row) ===
+go-dev tool pprof
+
+=== CMake build (transcript row) ===
+cmake --build
+
+=== CMake install (transcript row) ===
+cmake --install
+
+=== CMake workflow (transcript row) ===
+cmake --workflow
+
+=== Make target (transcript row) ===
+make test
+
+=== Ninja target (transcript row) ===
+ninja install
+
+=== Meson subprojects (transcript row) ===
+meson subprojects download
+
+=== Conan profile (transcript row) ===
+conan profile detect
+
+=== vcpkg install (transcript row) ===
+vcpkg install
+
+=== dotnet build (transcript row) ===
+dotnet build
+
+=== dotnet tools (transcript row) ===
+dotnet tool restore
+
+=== NuGet restore (transcript row) ===
+nuget restore
+
+=== Maven test (transcript row) ===
+mvnw test
+
+=== Gradle Kotlin build (transcript row) ===
+gradlew build
+
+=== Ant target (transcript row) ===
+ant compile
+
+=== npx executable (transcript row) ===
+npx tsc
+
+=== Corepack package manager (transcript row) ===
+corepack pnpm install
+
+=== Deno task (transcript row) ===
+deno task check
+
+=== Composer install (transcript row) ===
+composer install
+
+=== Poetry environment (transcript row) ===
+poetry env info
+
+=== Pipenv sync (transcript row) ===
+pipenv sync
+
+=== Conda environment (transcript row) ===
+conda env list
+
+=== Hatch environment (transcript row) ===
+hatch env show
+
+=== PDM sync (transcript row) ===
+pdm sync
+
+=== Ruby Bundler (transcript row) ===
+bundle exec rspec
+
+=== Ruby gems (transcript row) ===
+gem install
+
+=== Rake task (transcript row) ===
+rake db:migrate
+
+=== Rails generator (transcript row) ===
+rails generate model
+
+=== Scala sbt (transcript row) ===
+sbt compile
+
+=== Scala CLI (transcript row) ===
+scala-cli test
+
+=== Coursier fetch (transcript row) ===
+cs fetch
+
+=== Make build variable (transcript row) ===
+make test
+
+=== Make parallel build (transcript row) ===
+make test
+
+=== Make jobs operand (transcript row) ===
+make test
+
+=== Make unlimited jobs (transcript row) ===
+make test
+
+=== Make long jobs option (transcript row) ===
+make test
+
+=== Make working directory (transcript row) ===
+make test
+
+=== Make unknown option (transcript row) ===
+make
+
+=== Ninja parallel build (transcript row) ===
+ninja install
+
+=== Maven quiet build (transcript row) ===
+mvn package
+
+=== Maven Windows wrapper (transcript row) ===
+mvnw.cmd test
+
+=== Gradle background option (transcript row) ===
+gradle build
+
+=== Gradle Windows wrapper (transcript row) ===
+gradlew.bat build
+
+=== npx without prompt (transcript row) ===
+npx tsc
+
+=== dotnet Windows executable (transcript row) ===
+dotnet.exe tool restore
+
+=== dotnet solution action deferred (transcript row) ===
+dotnet sln
+
+=== dotnet solution inspection deferred (transcript row) ===
+dotnet sln
+
+=== Ninja tool mode deferred (transcript row) ===
+ninja
+
 === gh registered namespace (transcript row) ===
 gh pr list
 
