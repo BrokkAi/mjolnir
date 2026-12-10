@@ -14,6 +14,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -272,11 +273,14 @@ func (d *DashboardState) SetupLoginFinished(generation uint64, profileID string,
 }
 
 // SetupSaved applies a Settings save: the saved configuration, or err.
-func (d *DashboardState) SetupSaved(generation uint64, config core.Config, err error) {
+func (d *DashboardState) SetupSaved(generation uint64, config core.Config, reviewWithoutOracle bool, err error) {
 	dialog := setupDialogMut(d.mode)
 	if dialog == nil || dialog.generation != generation {
 		if err == nil {
 			d.SetConfig(config)
+			if reviewWithoutOracle {
+				d.SetNotice(l10n.F("Settings saved. %s", client.ReviewWithoutOracleWarning(l10n.Current())))
+			}
 		} else {
 			d.SetFailureNotice(fmt.Sprintf("Could not save Settings: %s", err.Error()))
 		}
@@ -289,14 +293,24 @@ func (d *DashboardState) SetupSaved(generation uint64, config core.Config, err e
 		added := d.awaitAddedMachines(dialog)
 		d.SetConfig(config)
 		d.CancelModal()
+		warning := ""
+		if reviewWithoutOracle {
+			warning = client.ReviewWithoutOracleWarning(l10n.Current())
+		}
 		switch {
 		// What the person just did is add a machine, so the notice is
 		// about that machine: what it runs, or that it is being asked,
 		// with the answer to follow (reportAwaitedMachines).
+		case added != "" && warning != "":
+			d.SetNotice(l10n.F("Saved. %s %s", added, warning))
 		case added != "":
 			d.SetNotice("Saved. " + added)
+		case jevChanged && warning != "":
+			d.SetNotice(l10n.F("Settings saved. New sessions use these defaults and the new Jev setting; running sessions follow it after their next resume or restart. Web listener changes apply on its next start. %s", warning))
 		case jevChanged:
 			d.SetNotice("Settings saved. New sessions use these defaults and the new Jev setting; running sessions follow it after their next resume or restart. Web listener changes apply on its next start.")
+		case warning != "":
+			d.SetNotice(l10n.F("Settings saved. New sessions use these defaults. Web listener changes apply on its next start. %s", warning))
 		default:
 			d.SetNotice("Settings saved. New sessions use these defaults. Web listener changes apply on its next start.")
 		}

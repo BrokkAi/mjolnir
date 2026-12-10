@@ -1840,6 +1840,7 @@ export interface SettingsPage {
 }
 
 export interface SettingsDocument {
+  warnings?: string[];
   original: JsonValue;
   draft: JsonValue;
   page: SettingsPage;

@@ -97,6 +97,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Before-push review is enabled by default without a [[subagents.oracle]] model, so review check-in pauses will skip the oracle second opinion (individual sessions can override either setting).": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "Branch": {
       "in": [
         "internal/tui/palette.go"
@@ -599,6 +604,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Optional. Read-only advisor for hard questions, and consulted for a second opinion when before-push review pauses at a check-in.": {
+      "in": [
+        "internal/client/settings_schema.go"
+      ]
+    },
     "Organize": {
       "in": [
         "internal/tui/palette.go"
@@ -814,6 +824,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Saved. %s %s": {
+      "in": [
+        "internal/tui/setup_results.go"
+      ]
+    },
     "Saving %s spinner…": {
       "in": [
         "internal/tui/actions.go"
@@ -917,6 +932,21 @@
     "Settings": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Settings saved. %s": {
+      "in": [
+        "internal/tui/setup_results.go"
+      ]
+    },
+    "Settings saved. New sessions use these defaults and the new Jev setting; running sessions follow it after their next resume or restart. Web listener changes apply on its next start. %s": {
+      "in": [
+        "internal/tui/setup_results.go"
+      ]
+    },
+    "Settings saved. New sessions use these defaults. Web listener changes apply on its next start. %s": {
+      "in": [
+        "internal/tui/setup_results.go"
       ]
     },
     "Show Priority": {

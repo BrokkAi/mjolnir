@@ -4467,7 +4467,7 @@ func addMachineLeavesTheTargetStepForSettingsAndReturnsToIt(t *testing.T) {
 	wzNoWizardReturn(t, dashboard, "the save is in flight")
 	// The acknowledgement carries the controller's configuration, which the
 	// runtime feed has not brought up to the save yet.
-	dashboard.SetupSaved(save.Generation, *dashboard.config.Get(), nil)
+	dashboard.SetupSaved(save.Generation, *dashboard.config.Get(), false, nil)
 	wzNotice(t, dashboard, "Saved. Checking what builder can run…")
 	reopened, ok := dashboard.TakeWizardReturn()
 	if !ok {
@@ -4539,7 +4539,7 @@ func aSkippedTargetStepStillOffersAddMachineAndComesBackToTheStep(t *testing.T) 
 		t.Fatal("Ctrl-S saves the draft")
 	}
 	// Acknowledged with the controller's configuration, from before the save.
-	dashboard.SetupSaved(save.Generation, *dashboard.config.Get(), nil)
+	dashboard.SetupSaved(save.Generation, *dashboard.config.Get(), false, nil)
 	wzNotice(t, dashboard, "Saved. builder runs builder.")
 	reopened, ok := dashboard.TakeWizardReturn()
 	if !ok {
@@ -4674,7 +4674,7 @@ func TestASavedMachineReportsWhyItRunsNothingInEitherArrivalOrder(t *testing.T) 
 
 	t.Run("acknowledgement, then configuration, then answer", func(t *testing.T) {
 		dashboard, generation := saveBuilder(t)
-		dashboard.SetupSaved(generation, *dashboard.config.Get(), nil)
+		dashboard.SetupSaved(generation, *dashboard.config.Get(), false, nil)
 		wzNotice(t, dashboard, checking)
 		if _, check := dashboard.TakeAvailabilityCheck().(DashboardActionCheckAvailability); !check {
 			t.Fatal("the save asks what the new machine runs")
@@ -4704,14 +4704,14 @@ func TestASavedMachineReportsWhyItRunsNothingInEitherArrivalOrder(t *testing.T) 
 		if notice, _ := dashboard.Notice(); strings.Contains(notice, "no runtime") {
 			t.Fatalf("the reason was reported before the save was acknowledged: %s", notice)
 		}
-		dashboard.SetupSaved(generation, *dashboard.config.Get(), nil)
+		dashboard.SetupSaved(generation, *dashboard.config.Get(), false, nil)
 		notice, _ := dashboard.Notice()
 		wzContains(t, notice, reason)
 	})
 
 	t.Run("a machine that gained a runtime is not reported", func(t *testing.T) {
 		dashboard, generation := saveBuilder(t)
-		dashboard.SetupSaved(generation, *dashboard.config.Get(), nil)
+		dashboard.SetupSaved(generation, *dashboard.config.Get(), false, nil)
 		feed(dashboard, false, false, map[string]core.TargetTemplate{"builder": core.TargetTemplateSshBare{
 			SSH:             builder.SSH,
 			Permissions:     core.PermissionModeGuardian,

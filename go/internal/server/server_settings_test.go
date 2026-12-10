@@ -274,6 +274,9 @@ func TestSettingsRoutesHideLiteralSecretsAndSaveThroughTheSharedModel(t *testing
 				if status != http.StatusOK {
 					t.Fatalf("%d %s", status, body)
 				}
+				if strings.Contains(body, `"warnings"`) {
+					t.Fatalf("unexpected warning when review is off: %s", body)
+				}
 			}
 		} else if status != http.StatusOK {
 			t.Fatalf("%s: %d %s", uri, status, body)
@@ -285,6 +288,27 @@ func TestSettingsRoutesHideLiteralSecretsAndSaveThroughTheSharedModel(t *testing
 	}
 	if saves != 3 {
 		t.Fatalf("saves = %d, want 3: subtle refusal, same-provider refusal, then a clean save", saves)
+	}
+
+	// Saving with push review enabled and no oracle returns a non-blocking warning.
+	openedAgainStatus, openedAgainBody := settingsRequest(app, cookie, "/api/v1/settings", nil)
+	if openedAgainStatus != http.StatusOK {
+		t.Fatal(openedAgainBody)
+	}
+	openedAgain := mustParse(t, openedAgainBody)
+	pushDraft := valueMember(openedAgain, "draft").(jsonvalue.Object)
+	pushDraft.Set("review", jsonvalue.Object{
+		{Key: "reviewers", Value: []any{jsonvalue.Object{{Key: "model", Value: "claude-sonnet-4-6"}}}},
+	})
+	pushRequest := jsonvalue.Object{
+		{Key: "original", Value: valueMember(openedAgain, "original")},
+		{Key: "draft", Value: pushDraft},
+		{Key: "page", Value: []any{}},
+	}
+	pushEncoded := mustMarshal(t, pushRequest)
+	pushStatus, pushBody := settingsRequest(app, cookie, saveURI, &pushEncoded)
+	if pushStatus != http.StatusOK || !strings.Contains(pushBody, "Before-push review is enabled by default") {
+		t.Fatalf("review on without oracle: %d %s", pushStatus, pushBody)
 	}
 
 	for _, body := range bodies {

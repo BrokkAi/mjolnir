@@ -33,6 +33,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -48,6 +49,7 @@ type settingsDocument struct {
 	Original json.RawMessage     `json:"original"`
 	Draft    json.RawMessage     `json:"draft"`
 	Page     client.SettingsPage `json:"page"`
+	Warnings []string            `json:"warnings,omitempty"`
 }
 
 // settingsPageRequest is the body of the page render. Rust:
@@ -860,6 +862,9 @@ func saveDraftSettings(original, draft any, page []string, capabilities *core.Pr
 	document, err := settingsDocumentOf(&local, page, capabilities)
 	if err != nil {
 		return settingsDocument{}, unreadable(err)
+	}
+	if saved.ReviewWithoutOracle() {
+		document.Warnings = []string{client.ReviewWithoutOracleWarning(l10n.For(l10n.Language(saved.Language)))}
 	}
 	return document, nil
 }

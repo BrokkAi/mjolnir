@@ -1704,7 +1704,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		if saved {
 			config = c.controller.Config
 		}
-		c.dashboard.SetupSaved(update.generation, config, update.err)
+		c.dashboard.SetupSaved(update.generation, config, saved && update.config.ReviewWithoutOracle(), update.err)
 		if saved && update.loginProfile != nil {
 			c.dashboard.QueueSetupLogin(update.generation, *update.loginProfile)
 		}
