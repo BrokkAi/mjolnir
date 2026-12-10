@@ -880,6 +880,26 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "  1) Start a daemon on this computer": {
+      "in": [
+        "internal/cli/daemon_choice.go"
+      ]
+    },
+    "  1) Start a daemon on this computer (experimental on Windows)": {
+      "in": [
+        "internal/cli/daemon_choice.go"
+      ]
+    },
+    "  2) Connect to a daemon on another computer over SSH": {
+      "in": [
+        "internal/cli/daemon_choice.go"
+      ]
+    },
+    "  2) Connect to a daemon on another computer over SSH (recommended)": {
+      "in": [
+        "internal/cli/daemon_choice.go"
+      ]
+    },
     "  Fix: %s": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -1736,6 +1756,66 @@
         "internal/chat/chat_attachments.go"
       ]
     },
+    "%s could not create %s (%s): %s": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "%s could not create data volume %s (%s): %s": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "%s could not inspect container %s (%s): %s": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "%s could not list containers matching %s (%s): %s": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "%s could not list daemon containers (%s): %s": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "%s could not list processes in container %s (%s): %s": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "%s could not pull %s (%s): %s": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "%s could not read the published ports of %s (%s): %s": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "%s could not remove idle daemon container (%s): %s": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "%s could not start %s (%s): %s": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "%s could not start mj daemon-run in %s (%s): %s": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "%s could not stop %s (%s): %s": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
     "%s did not answer": {
       "in": [
         "internal/client/settings_machine_check.go"
@@ -1801,6 +1881,11 @@
         "internal/tui/availability.go"
       ]
     },
+    "%s is not installed on this computer": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
     "%s is not one of %s": {
       "in": [
         "internal/client/settings_edit.go"
@@ -1819,6 +1904,11 @@
     "%s is unavailable: %s.": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "%s listed multiple containers named %s": {
+      "in": [
+        "internal/cli/daemon_container.go"
       ]
     },
     "%s must be a number": {
@@ -1854,6 +1944,26 @@
     "%s quits": {
       "in": [
         "internal/tui/combined.go"
+      ]
+    },
+    "%s reported %s for image %s": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "%s reported an invalid published address for %s: %s: %w": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "%s reported an unexpected running state for container %s: %s": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "%s reported no mapping for %s port %d/tcp": {
+      "in": [
+        "internal/cli/daemon_container.go"
       ]
     },
     "%s review": {
@@ -1968,6 +2078,16 @@
         "internal/chat/chat.go"
       ]
     },
+    "%s. The Mjolnir daemon was not replaced; fix the configuration and try again.": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "%s. The Mjolnir daemon was not restarted; fix the configuration and try again.": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "%s: %s": {
       "in": [
         "internal/chat/chat_config_picker.go",
@@ -2012,6 +2132,16 @@
         "internal/tui/session_cpu_report.go"
       ]
     },
+    "%s; it reported:\n%s": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "%s; it wrote nothing to %s": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "%s; no reviewers": {
       "in": [
         "internal/chat/chat.go"
@@ -2037,6 +2167,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "(none)": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
     "(primary)": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -2055,6 +2190,21 @@
     "(unavailable)": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "(waiter PID %d)": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "(waiter PID unknown)": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "(waiter unit %s, PID unknown)": {
+      "in": [
+        "internal/cli/daemon.go"
       ]
     },
     "*[… %d message omitted …]*": {
@@ -2164,6 +2314,11 @@
     "A prompt can contain at most %d images": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "A readiness probe is still pending": {
+      "in": [
+        "internal/cli/daemon.go"
       ]
     },
     "A turn is currently running; suspend will ask before interrupting.": {
@@ -2525,6 +2680,7 @@
     },
     "An SSH destination cannot start with '-'.": {
       "in": [
+        "internal/cli/daemon_choice.go",
         "internal/client/settings_edit.go"
       ]
     },
@@ -3243,6 +3399,16 @@
         "internal/core/state.go"
       ]
     },
+    "Choose 1 or 2 [1]: ": {
+      "in": [
+        "internal/cli/daemon_choice.go"
+      ]
+    },
+    "Choose 1 or 2 [2]: ": {
+      "in": [
+        "internal/cli/daemon_choice.go"
+      ]
+    },
     "Choose 1–3 reviewers for automatic review.": {
       "in": [
         "internal/tui/setup_events.go"
@@ -3365,6 +3531,16 @@
       ],
       "other": "Cleared %d notifications; could not dismiss %d: %s"
     },
+    "Cleared the stale container daemon record in %s.": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "Cleared the unreadable container daemon record in %s.": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "Click this card, or move to it with Alt+[ and Alt+], to answer the form here; or use Go to Session.": {
       "in": [
         "internal/tui/priority_cards.go"
@@ -3383,6 +3559,21 @@
     "Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Enter all": {
       "in": [
         "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Client build: %s": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "Client config: %s": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "Client protocol: %d": {
+      "in": [
+        "internal/cli/daemon.go"
       ]
     },
     "Clipboard read already in progress…": {
@@ -3600,6 +3791,11 @@
     "Connecting": {
       "in": [
         "internal/tui/lib.go"
+      ]
+    },
+    "Connecting to %s, starting its daemon if needed... (Ctrl-C to cancel)": {
+      "in": [
+        "internal/cli/daemon_choice.go"
       ]
     },
     "Connecting to session relay…": {
@@ -4022,6 +4218,11 @@
         "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
+    "Could not use the daemon on %s: %s": {
+      "in": [
+        "internal/cli/daemon_choice.go"
+      ]
+    },
     "Coverage": {
       "in": [
         "internal/tui/session_usage_report.go"
@@ -4163,9 +4364,44 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Daemon build unavailable: %s": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "Daemon build: %s": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "Daemon host: %s": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "Daemon instance: %s": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "Daemon instance: the remote's own": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "Daemon profile to associate with the session. Needed when several enabled profiles run this harness": {
       "in": [
         "internal/cli/import.go"
+      ]
+    },
+    "Daemon protocol: %d": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "Daemon stderr:": {
+      "in": [
+        "internal/cli/daemon.go"
       ]
     },
     "Decisions": {
@@ -4870,6 +5106,11 @@
     "Enlarge this pane to answer here, or use Go to Session.": {
       "in": [
         "internal/tui/priority_cards.go"
+      ]
+    },
+    "Enter 1 or 2.": {
+      "in": [
+        "internal/cli/daemon_choice.go"
       ]
     },
     "Enter AFK after this many minutes without input in the terminal or web UI. Input resets the timer. 0 disables automatic AFK. Use the AFK return action to come back.": {
@@ -6061,6 +6302,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Last completed probe failed: %s": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "Launch %s": {
       "in": [
         "internal/tui/render_sessions.go"
@@ -6523,9 +6769,59 @@
         "internal/tui/setup_previews.go"
       ]
     },
+    "Mjolnir cannot tell which build is newer, so the daemon keeps running and this client uses it. Run `mj daemon restart` to replace it with this build.": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "Mjolnir cannot verify whether it exited. Verify that no container daemon is running, then run `mj daemon stop --force` to clear the stale record.": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "Mjolnir daemon %d is using an older development build; restarting it.": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "Mjolnir daemon %d runs build %s, not this build (%s). Another attached client started it. Close clients from the previous build, then run `mj daemon restart` again.": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "Mjolnir daemon %s exited before it was ready": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "Mjolnir daemon %s has been starting for %ds; still waiting.": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "Mjolnir daemon %s is still starting after %ds": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "Mjolnir daemon container %s has been starting for %ds; still waiting.": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "Mjolnir guardian": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Mjolnir is waiting for another client to finish the daemon handoff.": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "Mjolnir is waiting for another client to finish the daemon handoff; the running daemon is finishing: %s.": {
+      "in": [
+        "internal/cli/daemon.go"
       ]
     },
     "Mjolnir never destroys a harness's own session.": {
@@ -6536,6 +6832,21 @@
     "Mjolnir sub-agents need a Claude, Codex, DSH, or OpenCode profile": {
       "in": [
         "internal/tui/wizards_subagents.go"
+      ]
+    },
+    "Mjolnir upgrade is waiting for ongoing work; existing sessions remain available.": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "Mjolnir upgrade is waiting for: %s; existing sessions remain available.": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "Mjolnir upgraded; continuing with %s.": {
+      "in": [
+        "internal/cli/daemon.go"
       ]
     },
     "Mjolnir will permanently destroy the recovery archive and session record.": {
@@ -6871,6 +7182,11 @@
     "No Guardian reviews recorded yet.": {
       "in": [
         "internal/tui/setup_render.go"
+      ]
+    },
+    "No Mjolnir daemon has run on this computer. Where should it run?": {
+      "in": [
+        "internal/cli/daemon_choice.go"
       ]
     },
     "No active sessions.": {
@@ -8281,6 +8597,11 @@
         "internal/core/targets.go"
       ]
     },
+    "Pulling the daemon container image %s; the first start waits for it.": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
     "Purge every session the daemon holds": {
       "in": [
         "internal/cli/api_commands.go"
@@ -9332,6 +9653,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Run the daemon's build instead.": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "Running": {
       "in": [
         "internal/core/state.go"
@@ -9385,6 +9711,11 @@
     "SSH bare": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "SSH destination (user@host, or a Host from your SSH config; empty to go back): ": {
+      "in": [
+        "internal/cli/daemon_choice.go"
       ]
     },
     "SSH destination: user@host, or a Host from your SSH config": {
@@ -10027,6 +10358,21 @@
     "Settings has unsaved changes.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Settings run the Mjolnir daemon in %s, but %s. It runs on this computer instead.": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "Settings run the Mjolnir daemon in container %s; moving it there.": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "Settings run the Mjolnir daemon on this computer; moving it out of its container.": {
+      "in": [
+        "internal/cli/daemon.go"
       ]
     },
     "Settings saved.": {
@@ -11009,9 +11355,19 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "The Mjolnir daemon at %s has not answered for %ds and is still running; waiting for it to answer or exit.": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "The Mjolnir daemon is not reachable; the text remains in Prompt history": {
       "in": [
         "internal/chat/chat_history.go"
+      ]
+    },
+    "The Mjolnir daemon still owns its store and did not acknowledge the stop. Run `mj daemon stop --force` to stop it: %w": {
+      "in": [
+        "internal/cli/daemon.go"
       ]
     },
     "The active import has not finished.": {
@@ -11080,6 +11436,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "The connection works, but it could not be saved: %s": {
+      "in": [
+        "internal/cli/daemon_choice.go"
+      ]
+    },
     "The container already uses the selected image.": {
       "in": [
         "internal/tui/dialogs.go"
@@ -11098,6 +11459,26 @@
     "The daemon container's image. Blank uses this build's daemon image.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "The daemon was left running because its container owner record could not be established: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "The daemon's build is newer, so it keeps running and this client uses it.": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "The daemon's build is newer, so it was not restarted. Run `mj daemon restart` from the daemon's build, or run `mj daemon stop` first to start this older build instead.": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "The daemon.json record changed while stopping the Mjolnir daemon. Run the stop command again.": {
+      "in": [
+        "internal/cli/daemon.go"
       ]
     },
     "The dashboard remains responsive while the import runs.": {
@@ -11178,6 +11559,11 @@
     "The reviewer's request had already ended (answered elsewhere, withdrawn, or expired), so this answer was not delivered.": {
       "in": [
         "internal/chat/chat_remote.go"
+      ]
+    },
+    "The running daemon is build %s; this client is build %s. %s": {
+      "in": [
+        "internal/cli/daemon.go"
       ]
     },
     "The session command queue could not accept the resend; try again": {
@@ -11372,6 +11758,16 @@
         "internal/chat/chat_active_dispatch.go",
         "internal/chat/chat_input_state.go",
         "internal/chat/chat_remote.go"
+      ]
+    },
+    "This client's build is newer; replacing the daemon.": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "This computer will use the daemon on %s. To change that, edit [daemon] in %s.": {
+      "in": [
+        "internal/cli/daemon_choice.go"
       ]
     },
     "This draft has no associated session.": {
@@ -11907,6 +12303,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Verify that no container daemon is running, then run `mj daemon stop --force` to clear the unreadable daemon-container.json: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "Viewer code: ": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -12388,6 +12789,21 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "[daemon] host cannot be an SSH option": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "[daemon] host is required for SSH placement": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "[daemon] remote_command %s was not found on %s; install mj on that host through its own installation channel": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "[default: %s]": {
       "in": [
         "internal/cli/clapstyle.go"
@@ -12449,6 +12865,31 @@
         "internal/tui/resume.go"
       ]
     },
+    "`[daemon] mounts` entry %s does not exist on this computer": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "`[daemon] mounts` entry %s must be an absolute path": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "`mj daemon fence --to` needs a destination, such as the new host's name": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "a container": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "a newer daemon has not completed database initialization: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "a session transition is in progress": {
       "in": [
         "internal/tui/actions.go"
@@ -12499,6 +12940,11 @@
     "all projects": {
       "in": [
         "internal/chat/chat_history.go"
+      ]
+    },
+    "an earlier daemon container %s still runs workers; finish or destroy those sessions before changing the daemon container": {
+      "in": [
+        "internal/cli/daemon_container.go"
       ]
     },
     "an operation is in progress": {
@@ -12588,6 +13034,11 @@
         "internal/chat/chat_autocomplete.go"
       ]
     },
+    "check controller ownership after failing to read daemon.json: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "check refused": {
       "in": [
         "internal/tui/render_quotas.go"
@@ -12675,14 +13126,54 @@
         "internal/tui/session_cpu_report.go"
       ]
     },
+    "container %s": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "container %s was not listed by the engine": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "container listing was not valid UTF-8: %w": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "continue under the upgraded build %s: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "controlled by parent": {
       "in": [
         "internal/tui/native_agents.go"
       ]
     },
+    "controller store is still owned by another process after %ds; daemon startup was not attempted": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "could not inspect Git repo: %v": {
       "in": [
         "internal/cli/import_dashboard.go"
+      ]
+    },
+    "could not read daemon logs: %s": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "could not read the command line for Mjolnir daemon PID %d": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "could not verify release of the Mjolnir daemon at %s within %ds: deadline has elapsed": {
+      "in": [
+        "internal/cli/daemon.go"
       ]
     },
     "cow · container-private copy-on-write": {
@@ -12693,6 +13184,21 @@
     "create": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "create %s: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "create daemon launch lock: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "create daemon launch waiter lock: %w": {
+      "in": [
+        "internal/cli/daemon.go"
       ]
     },
     "credential expired": {
@@ -12713,6 +13219,46 @@
     "d: dismiss notification": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "daemon container %s disappeared before launch": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "daemon process %d is still running": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "daemon process %d is still running: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "daemon restart cancelled": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "daemon stopped; its exit waiter could not be confirmed": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "daemon store is still owned after the stop deadline": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "daemon.json records a container daemon (pid: 0) without a matching daemon-container.json owner record (%s).": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "daemon.json records a container daemon (pid: 0) without a matching daemon-container.json owner record.": {
+      "in": [
+        "internal/cli/daemon.go"
       ]
     },
     "data lost": {
@@ -12781,6 +13327,11 @@
         "internal/tui/render_sessions.go"
       ]
     },
+    "find current mj executable: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "first 50 matches · keep typing": {
       "in": [
         "internal/chat/components.go"
@@ -12794,6 +13345,11 @@
     "force-destroyed; nothing is left to restore": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "generate the daemon token: %v": {
+      "in": [
+        "internal/cli/daemon.go"
       ]
     },
     "give one value; set a list or table one setting at a time": {
@@ -12821,6 +13377,16 @@
         "internal/tui/render_quota_pools.go"
       ]
     },
+    "image %s carries Mjolnir revision %s, not this build's %s; `scripts/build-daemon-image.sh %s` builds one for this build from its checkout": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "image %s is not available": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
     "included in parent": {
       "in": [
         "internal/tui/session_cpu_report.go",
@@ -12837,6 +13403,16 @@
         "internal/chat/chat_attachments.go"
       ]
     },
+    "inspect container %s: %w": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "inspect development worker %s: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "instruction": {
       "in": [
         "internal/chat/chat_autocomplete.go"
@@ -12845,6 +13421,11 @@
     "interrupts": {
       "in": [
         "internal/chat/chat.go"
+      ]
+    },
+    "invalid daemon container name: %s": {
+      "in": [
+        "internal/cli/daemon_container.go"
       ]
     },
     "invalid value '%s' for '%s'": {
@@ -12903,6 +13484,16 @@
         "internal/chat/chat_autocomplete.go"
       ]
     },
+    "list containers matching %s: %w": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "list processes in container %s: %w": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
     "loading…": {
       "in": [
         "internal/tui/notifications_pane.go",
@@ -12924,6 +13515,31 @@
     "local bare": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "lock daemon exit waiter: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "lock daemon launch admission: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "lock daemon launch admission: try_lock failed because the operation would block": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "lock daemon startup: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "lock old daemon waiter: %w": {
+      "in": [
+        "internal/cli/daemon.go"
       ]
     },
     "login expired": {
@@ -13112,6 +13728,26 @@
         "internal/chat/chat_attachments.go"
       ]
     },
+    "open daemon exit waiter lock: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "open daemon log %s: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "open daemon startup lock: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "open old daemon waiter lock: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "open the conversation to interrupt its shell": {
       "in": [
         "internal/tui/actions.go"
@@ -13157,6 +13793,16 @@
     "panes": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "parse daemon build version: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "parse development daemon start time: %w": {
+      "in": [
+        "internal/cli/daemon.go"
       ]
     },
     "paste": {
@@ -13209,6 +13855,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "publish daemon metadata %s: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "queued %d: %s": {
       "in": [
         "internal/chat/chat.go"
@@ -13259,6 +13910,16 @@
         "internal/chat/chat_attachments.go"
       ]
     },
+    "read terminal response: %w": {
+      "in": [
+        "internal/cli/daemon_choice.go"
+      ]
+    },
+    "read the running daemon's identity: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "recover the failed transition first": {
       "in": [
         "internal/tui/actions.go"
@@ -13287,6 +13948,26 @@
         "internal/tui/render_quotas.go"
       ]
     },
+    "refusing to replace a newer daemon with this client: %s": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "remove %s: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "remove daemon launch lock: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "remove stale daemon admission %s: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "remove the goal without interrupting the current turn": {
       "in": [
         "internal/chat/chat_autocomplete.go"
@@ -13302,6 +13983,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "replace daemon metadata %s: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "reset due, awaiting reading": {
       "in": [
         "internal/tui/render_quotas.go"
@@ -13315,6 +14001,16 @@
     "restore": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "restore account login environment for the daemon: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "restrict daemon log permissions %s: %w": {
+      "in": [
+        "internal/cli/daemon.go"
       ]
     },
     "resume the existing goal": {
@@ -13350,6 +14046,16 @@
     "ro · read-only": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "run %s: %w": {
+      "in": [
+        "internal/cli/daemon_container.go"
+      ]
+    },
+    "run SSH command: %w": {
+      "in": [
+        "internal/cli/daemon.go"
       ]
     },
     "rw · writes reach the host directory": {
@@ -13520,6 +14226,11 @@
         "internal/core/targets_capacity_report.go"
       ]
     },
+    "start Mjolnir daemon; details are in %s: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "start a new conversation and clear pending mail, keeping workspace and history": {
       "in": [
         "internal/chat/chat_autocomplete.go"
@@ -13528,6 +14239,11 @@
     "steers next": {
       "in": [
         "internal/chat/chat.go"
+      ]
+    },
+    "stop superseded Mjolnir daemon: %w": {
+      "in": [
+        "internal/cli/daemon_signal_unix.go"
       ]
     },
     "straightforward": {
@@ -13577,6 +14293,26 @@
         "internal/tui/combined.go"
       ]
     },
+    "the container daemon no longer has a matching daemon-container.json owner record": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "the controller store is owned but daemon.json is unreadable: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "the daemon accepted the handoff but did not exit: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "the daemon accepted the stop but its release could not be verified: %w": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "the following required arguments were not provided:": {
       "in": [
         "internal/cli/clapparse.go"
@@ -13612,9 +14348,19 @@
         "internal/chat/chat_history.go"
       ]
     },
+    "this instance runs its daemon in a container, so its store is in the container's volume and `mj daemon fence` cannot mark it": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "this is a page of settings; name one of the settings on it": {
       "in": [
         "internal/client/settings_edit.go"
+      ]
+    },
+    "this mj build does not know its Git revision, so no image can be matched to it": {
+      "in": [
+        "internal/cli/daemon_container.go"
       ]
     },
     "this session has no recovery copy": {
@@ -13635,6 +14381,11 @@
     "tight · safe 7d": {
       "in": [
         "internal/tui/session_usage_report.go"
+      ]
+    },
+    "time out reading the legacy container daemon's identity: deadline has elapsed": {
+      "in": [
+        "internal/cli/daemon.go"
       ]
     },
     "tip:": {
@@ -13725,6 +14476,21 @@
         "internal/cli/clapparse.go"
       ]
     },
+    "unexpected daemon identity reply %s": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "unexpected startup reply %s": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "unexpected upgrade admission reply %s": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
     "unexpected value '%s' for '%s' found; no more were expected": {
       "in": [
         "internal/cli/clapparse.go"
@@ -13733,6 +14499,11 @@
     "unknown": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "unlock daemon exit waiter: %w": {
+      "in": [
+        "internal/cli/daemon.go"
       ]
     },
     "unmeasured": {
@@ -13809,6 +14580,16 @@
       "in": [
         "internal/tui/combined.go",
         "internal/tui/render_sessions.go"
+      ]
+    },
+    "waiting for the daemon exit waiter (pid %s) to finish": {
+      "in": [
+        "internal/cli/daemon.go"
+      ]
+    },
+    "waiting for the daemon exit waiter to finish": {
+      "in": [
+        "internal/cli/daemon.go"
       ]
     },
     "web": {

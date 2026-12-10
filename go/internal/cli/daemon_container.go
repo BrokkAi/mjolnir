@@ -25,7 +25,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/netip"
 	"os"
@@ -40,6 +39,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // containerInstanceLabel is the label carrying the instance identity,
@@ -104,11 +104,11 @@ func (containerPlacementHost) isContainerPlacement()      {}
 func resolveContainerPlacement(ctx context.Context, config *core.DaemonConfig) (containerPlacement, error) {
 	program, ok := config.Runtime.Engine()
 	if !ok {
-		return nil, errors.New("the daemon container launch needs a container runtime")
+		return nil, errors.New("the daemon container launch needs a container runtime") //l10n:ignore invariant: callers pass a container runtime
 	}
 	path, pathOK := os.LookupEnv("PATH")
 	if _, found := harnessinstall.FindProgramOnPath(program, path, pathOK); !found {
-		return containerPlacementHost{reason: program + " is not installed on this computer"}, nil
+		return containerPlacementHost{reason: l10n.F("%s is not installed on this computer", program)}, nil
 	}
 	image, unavailable, err := resolveImage(ctx, program, config)
 	if err != nil {
@@ -163,7 +163,7 @@ func launchContainerDaemon(ctx context.Context, spec *containerSpec, priorUnpubl
 				return nil, err
 			}
 			if !removed.Status.Success() {
-				return nil, containerFailure(program, "remove idle daemon container", &removed)
+				return nil, containerFailure(program, &removed, "%s could not remove idle daemon container (%s): %s")
 			}
 			if err := ensureContainerRunning(ctx, program, spec); err != nil {
 				return nil, err
@@ -273,7 +273,7 @@ func launchContainerID(ctx context.Context, spec *containerSpec) (string, error)
 		return "", err
 	}
 	if !found {
-		return "", fmt.Errorf("daemon container %s disappeared before launch", spec.name)
+		return "", l10n.Errorf("daemon container %s disappeared before launch", spec.name)
 	}
 	return id, nil
 }
@@ -320,7 +320,7 @@ type containerDaemonStatus struct {
 func resolveContainerID(ctx context.Context, runtime core.DaemonRuntime, name string) (string, bool, error) {
 	program, ok := runtime.Engine()
 	if !ok {
-		return "", false, errors.New("the daemon container has no engine")
+		return "", false, errors.New("the daemon container has no engine") //l10n:ignore invariant: a container runtime always has an engine
 	}
 	return resolveContainerIDByName(ctx, program, name)
 }
@@ -336,7 +336,7 @@ func resolveContainerIDByName(ctx context.Context, program, name string) (string
 			r == '.' || r == '-' || r == '_'))
 	})
 	if !valid {
-		return "", false, fmt.Errorf("invalid daemon container name: %s", core.RustDebugString(name))
+		return "", false, l10n.Errorf("invalid daemon container name: %s", core.RustDebugString(name))
 	}
 	pattern := strings.ReplaceAll(name, ".", "[.]")
 	listed, err := listContainers(ctx, program, "name=^/?"+pattern+"$", "{{.ID}}\t{{.Names}}")
@@ -366,7 +366,7 @@ func parseContainerIDForName(program, stdout, name string) (string, bool, error)
 		}
 	}
 	if len(ids) > 1 {
-		return "", false, fmt.Errorf("%s listed multiple containers named %s", program, name)
+		return "", false, l10n.Errorf("%s listed multiple containers named %s", program, name)
 	}
 	if len(ids) == 0 {
 		return "", false, nil
@@ -396,13 +396,13 @@ func listContainers(ctx context.Context, program, filter, format string) (string
 		[]string{"ps", "--all", "--no-trunc", "--filter", filter, "--format", format},
 		containerQueryTimeout)
 	if err != nil {
-		return "", fmt.Errorf("list containers matching %s: %w", filter, err)
+		return "", l10n.Errorf("list containers matching %s: %w", filter, err)
 	}
 	if !output.Status.Success() {
-		return "", containerFailure(program, "list containers matching "+filter, &output)
+		return "", containerFailure(program, &output, "%s could not list containers matching %s (%s): %s", filter)
 	}
 	if _, err := cliFromUTF8(output.Stdout); err != nil {
-		return "", fmt.Errorf("container listing was not valid UTF-8: %w", err)
+		return "", l10n.Errorf("container listing was not valid UTF-8: %w", err)
 	}
 	return string(output.Stdout), nil
 }
@@ -411,10 +411,10 @@ func containerIsRunning(ctx context.Context, program, id string) (bool, error) {
 	output, err := containerEngine(ctx, program,
 		[]string{"inspect", "--format={{.State.Running}}", id}, containerQueryTimeout)
 	if err != nil {
-		return false, fmt.Errorf("inspect container %s: %w", id, err)
+		return false, l10n.Errorf("inspect container %s: %w", id, err)
 	}
 	if !output.Status.Success() {
-		return false, containerFailure(program, "inspect container "+id, &output)
+		return false, containerFailure(program, &output, "%s could not inspect container %s (%s): %s", id)
 	}
 	switch state := strings.TrimSpace(core.LossyUTF8(output.Stdout)); state {
 	case "true":
@@ -422,7 +422,7 @@ func containerIsRunning(ctx context.Context, program, id string) (bool, error) {
 	case "false":
 		return false, nil
 	default:
-		return false, fmt.Errorf("%s reported an unexpected running state for container %s: %s",
+		return false, l10n.Errorf("%s reported an unexpected running state for container %s: %s",
 			program, id, core.RustDebugString(state))
 	}
 }
@@ -437,10 +437,10 @@ func containerTop(ctx context.Context, program, id, field string) (string, error
 	args = append(args, field)
 	output, err := containerEngine(ctx, program, args, containerQueryTimeout)
 	if err != nil {
-		return "", fmt.Errorf("list processes in container %s: %w", id, err)
+		return "", l10n.Errorf("list processes in container %s: %w", id, err)
 	}
 	if !output.Status.Success() {
-		return "", containerFailure(program, "list processes in container "+id, &output)
+		return "", containerFailure(program, &output, "%s could not list processes in container %s (%s): %s", id)
 	}
 	return core.LossyUTF8(output.Stdout), nil
 }
@@ -449,7 +449,7 @@ func probeContainerDaemon(ctx context.Context, runtime core.DaemonRuntime, conta
 	probe := func() (containerDaemonStatus, error) {
 		program, ok := runtime.Engine()
 		if !ok {
-			return containerDaemonStatus{}, errors.New("the daemon container has no engine")
+			return containerDaemonStatus{}, errors.New("the daemon container has no engine") //l10n:ignore invariant: a container runtime always has an engine
 		}
 		ids, err := listContainerIDs(ctx, program, "id="+containerID)
 		if err != nil {
@@ -555,14 +555,14 @@ func pathFileName(path string) (string, bool) {
 func stopContainer(ctx context.Context, runtime core.DaemonRuntime, name string) error {
 	program, ok := runtime.Engine()
 	if !ok {
-		return errors.New("the daemon container has no engine")
+		return errors.New("the daemon container has no engine") //l10n:ignore invariant: a container runtime always has an engine
 	}
 	output, err := containerEngine(ctx, program, []string{"stop", name}, containerQueryTimeout)
 	if err != nil {
 		return err
 	}
 	if !output.Status.Success() {
-		return containerFailure(program, "stop "+name, &output)
+		return containerFailure(program, &output, "%s could not stop %s (%s): %s", name)
 	}
 	return nil
 }
@@ -615,7 +615,7 @@ func execInContainer(ctx context.Context, args []string, interactive bool) (bool
 	}
 	program, ok := identity.Placement.Runtime.Engine()
 	if !ok {
-		return false, errors.New("the daemon container has no engine")
+		return false, errors.New("the daemon container has no engine") //l10n:ignore invariant: a container runtime always has an engine
 	}
 	engineArgs := []string{"exec"}
 	if interactive && term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd()) {
@@ -671,7 +671,7 @@ func inspectImage(ctx context.Context, program, image string) (id string, revisi
 	text := core.LossyUTF8(output.Stdout)
 	rawID, rawRevision, ok := strings.Cut(strings.TrimSpace(text), "|")
 	if !ok {
-		return "", nil, false, fmt.Errorf("%s reported %s for image %s", program, core.RustDebugString(text), image)
+		return "", nil, false, l10n.Errorf("%s reported %s for image %s", program, core.RustDebugString(text), image)
 	}
 	// Docker prints a missing label as `<no value>`, Podman as nothing.
 	if value := strings.TrimSpace(rawRevision); value != "" && value != "<no value>" {
@@ -687,7 +687,7 @@ func inspectImage(ctx context.Context, program, image string) (id string, revisi
 func resolveImage(ctx context.Context, program string, config *core.DaemonConfig) (id string, unavailable string, err error) {
 	wanted, ok := thisRevision()
 	if !ok {
-		return "", "this mj build does not know its Git revision, so no image can be matched to it", nil
+		return "", l10n.T("this mj build does not know its Git revision, so no image can be matched to it"), nil
 	}
 	candidate := core.ReleaseContainerImage
 	if config.Image != nil {
@@ -720,7 +720,7 @@ func resolveImage(ctx context.Context, program string, config *core.DaemonConfig
 	}
 	var pullError error
 	if !found {
-		startupNotice(fmt.Sprintf("Pulling the daemon container image %s; the first start waits for it.", candidate))
+		startupNotice(l10n.F("Pulling the daemon container image %s; the first start waits for it.", candidate))
 		pulled, err := containerEngine(ctx, program, []string{"pull", candidate}, containerPullTimeout)
 		if err != nil {
 			return "", "", err
@@ -731,23 +731,23 @@ func resolveImage(ctx context.Context, program string, config *core.DaemonConfig
 				return "", "", err
 			}
 		} else {
-			pullError = containerFailure(program, "pull "+candidate, &pulled)
+			pullError = containerFailure(program, &pulled, "%s could not pull %s (%s): %s", candidate)
 		}
 	}
 	switch {
 	case found && revision != nil && *revision == wanted:
 		return foundID, "", nil
 	case found:
-		carried := "(none)"
+		carried := l10n.T("(none)")
 		if revision != nil {
 			carried = *revision
 		}
-		return "", fmt.Sprintf("image %s carries Mjolnir revision %s, not this build's %s; "+
+		return "", l10n.F("image %s carries Mjolnir revision %s, not this build's %s; "+
 			"`scripts/build-daemon-image.sh %s` builds one for this build from its checkout",
 			candidate, carried, wanted, program), nil
 	}
 	if pullError == nil {
-		pullError = fmt.Errorf("image %s is not available", candidate)
+		pullError = l10n.Errorf("image %s is not available", candidate)
 	}
 	return "", pullError.Error(), nil
 }
@@ -789,10 +789,10 @@ func containerSpecForThisHost(engine core.DaemonRuntime, config *core.DaemonConf
 	var mounts []string
 	for _, mount := range config.Mounts {
 		if !filepath.IsAbs(mount) {
-			return nil, fmt.Errorf("`[daemon] mounts` entry %s must be an absolute path", mount)
+			return nil, l10n.Errorf("`[daemon] mounts` entry %s must be an absolute path", mount)
 		}
 		if _, err := os.Stat(mount); err != nil {
-			return nil, fmt.Errorf("`[daemon] mounts` entry %s does not exist on this computer", mount)
+			return nil, l10n.Errorf("`[daemon] mounts` entry %s does not exist on this computer", mount)
 		}
 		mounts = append(mounts, mount)
 	}
@@ -848,7 +848,7 @@ func publishedPort(ctx context.Context, program, name string, insidePort uint16)
 		return 0, err
 	}
 	if port == nil {
-		return 0, fmt.Errorf("%s reported no mapping for %s port %d/tcp", program, name, insidePort)
+		return 0, l10n.Errorf("%s reported no mapping for %s port %d/tcp", program, name, insidePort)
 	}
 	return *port, nil
 }
@@ -862,7 +862,7 @@ func publishedPortOptional(ctx context.Context, program, name string, insidePort
 		return nil, err
 	}
 	if !output.Status.Success() {
-		return nil, containerFailure(program, "read the published ports of "+name, &output)
+		return nil, containerFailure(program, &output, "%s could not read the published ports of %s (%s): %s", name)
 	}
 	text := core.LossyUTF8(output.Stdout)
 	mapping := strconv.Itoa(int(insidePort)) + "/tcp -> "
@@ -874,10 +874,10 @@ func publishedPortOptional(ctx context.Context, program, name string, insidePort
 		address, err := netip.ParseAddrPort(strings.TrimSpace(destination))
 		if err == nil && address.Addr().Zone() != "" {
 			// Rust's SocketAddr has no zone syntax.
-			err = errors.New("invalid socket address syntax")
+			err = errors.New("invalid socket address syntax") //l10n:ignore wrapped cause: stands in for the parser's own error text
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%s reported an invalid published address for %s: %s: %w",
+			return nil, l10n.Errorf("%s reported an invalid published address for %s: %s: %w",
 				program, name, core.RustDebugString(destination), err)
 		}
 		port := address.Port()
@@ -908,16 +908,18 @@ func containerEngineWithEnv(ctx context.Context, program string, args []string, 
 	}
 	output, err := core.RunBounded(ctx, command, containerOutputLimit, timeout)
 	if err != nil {
-		return core.ProcessOutput{}, fmt.Errorf("run %s: %w", program, err)
+		return core.ProcessOutput{}, l10n.Errorf("run %s: %w", program, err)
 	}
 	return output, nil
 }
 
 // containerFailure is the error of an engine command that did not succeed
-// (Rust `failure`).
-func containerFailure(program, action string, output *core.ProcessOutput) error {
-	return fmt.Errorf("%s could not %s (%s): %s", program, action,
-		client.ExitStatusDisplay(output.Status), strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+// (Rust `failure`). format is the whole sentence: it takes the engine's name,
+// then args, then the exit status and what the engine wrote to standard error.
+func containerFailure(program string, output *core.ProcessOutput, format l10n.Text, args ...any) error {
+	args = append([]any{program}, args...)
+	args = append(args, client.ExitStatusDisplay(output.Status), strings.TrimSpace(core.LossyUTF8(output.Stderr)))
+	return l10n.Errorf(format, args...)
 }
 
 // removeIdlePredecessors removes this instance's containers from earlier
@@ -935,7 +937,7 @@ func removeIdlePredecessors(ctx context.Context, program string, spec *container
 		return err
 	}
 	if !listed.Status.Success() {
-		return containerFailure(program, "list daemon containers", &listed)
+		return containerFailure(program, &listed, "%s could not list daemon containers (%s): %s")
 	}
 	for _, name := range rustLines(core.LossyUTF8(listed.Stdout)) {
 		name = strings.TrimSpace(name)
@@ -954,7 +956,7 @@ func removeIdlePredecessors(ctx context.Context, program string, spec *container
 			return err
 		}
 		if running && count > 1 {
-			return fmt.Errorf("an earlier daemon container %s still runs workers; finish or destroy those sessions before changing the daemon container", name)
+			return l10n.Errorf("an earlier daemon container %s still runs workers; finish or destroy those sessions before changing the daemon container", name)
 		}
 		removed, err := containerEngine(ctx, program, []string{"rm", "--force", id}, containerQueryTimeout)
 		if err != nil {
@@ -1016,7 +1018,7 @@ func ensureContainerRunning(ctx context.Context, program string, spec *container
 			return err
 		}
 		if !started.Status.Success() {
-			return containerFailure(program, "start "+spec.name, &started)
+			return containerFailure(program, &started, "%s could not start %s (%s): %s", spec.name)
 		}
 		slog.Info("restarted the daemon container", "container", spec.name)
 		return nil
@@ -1026,14 +1028,14 @@ func ensureContainerRunning(ctx context.Context, program string, spec *container
 		return err
 	}
 	if !volume.Status.Success() {
-		return containerFailure(program, "create data volume "+spec.volume, &volume)
+		return containerFailure(program, &volume, "%s could not create data volume %s (%s): %s", spec.volume)
 	}
 	created, err := containerEngine(ctx, program, spec.runCommand(), containerQueryTimeout)
 	if err != nil {
 		return err
 	}
 	if !created.Status.Success() {
-		return containerFailure(program, "create "+spec.name, &created)
+		return containerFailure(program, &created, "%s could not create %s (%s): %s", spec.name)
 	}
 	slog.Info("created the daemon container", "container", spec.name, "image", spec.image)
 	return nil
@@ -1079,7 +1081,7 @@ func execContainerDaemon(ctx context.Context, program string, spec *containerSpe
 		return err
 	}
 	if !output.Status.Success() {
-		return containerFailure(program, "start mj daemon-run in "+spec.name, &output)
+		return containerFailure(program, &output, "%s could not start mj daemon-run in %s (%s): %s", spec.name)
 	}
 	return nil
 }

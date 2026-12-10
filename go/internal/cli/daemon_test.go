@@ -1157,7 +1157,7 @@ func TestAConfigurationTheNewDaemonCannotReadRefusesTheReplacement(t *testing.T)
 		"version = %d\n\n[profiles.codex]\nkind = \"codex\"\nhome = \"/home/me/.codex\"\n\n"+
 			"[profiles.codex.environment]\nFAKE_TOKEN = { from_secret = \"\" }\n",
 		core.ConfigVersion)), 0o644))
-	err := ensureConfigLoads(path, "restarted")
+	err := ensureConfigLoads(path, configChangeRestart)
 	if err == nil {
 		t.Fatal("a configuration the daemon cannot read was accepted")
 	}
@@ -1187,7 +1187,7 @@ func TestAProfileThatCannotStartDoesNotRefuseTheReplacement(t *testing.T) {
 			"[profiles.other]\nkind = \"codex\"\nhome = \"/home/me/.codex\"\n\n"+
 			"[profiles.other.environment]\nFAKE_TOKEN = { from_secret = \"FAKE_TOKEN\" }\n",
 		core.ConfigVersion, core.RustDebugString(home))), 0o644))
-	check(t, ensureConfigLoads(path, "replaced"))
+	check(t, ensureConfigLoads(path, configChangeReplace))
 	config, err := core.ConfigLoadFrom(path)
 	check(t, err)
 	err = config.Profiles["codex"].EnsureReady("codex")
