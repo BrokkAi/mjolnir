@@ -7,6 +7,7 @@ package daemon
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -443,4 +444,18 @@ func (c *ControllerEnvironment) CommitSupervisorCheckin(sessionID string, state 
 
 func (c *ControllerEnvironment) RespondReviewCheckinDecision(in store.RespondDecisionInput, state *core.TurnReviewState) (store.RespondDecisionOutcome, error) {
 	return store.RespondReviewCheckinDecision(in, state)
+}
+
+func (c *ControllerEnvironment) LoadDecisionCard(sessionID, decisionID string) (core.DecisionCard, bool, error) {
+	card, err := store.LoadDecisionCard(sessionID, decisionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return card, false, nil
+	}
+	return card, err == nil, err
+}
+func (c *ControllerEnvironment) ProposeReviewCheckinDecision(in store.ProposeDecisionInput, root string, round uint32, state *core.TurnReviewState) (store.ProposeDecisionOutcome, error) {
+	return store.ProposeReviewCheckinDecision(in, root, round, state)
+}
+func (c *ControllerEnvironment) WithdrawReviewCheckinDecision(sessionID, decisionID string, state *core.TurnReviewState) (store.WithdrawDecisionOutcome, error) {
+	return store.WithdrawReviewCheckinDecision(sessionID, decisionID, state)
 }

@@ -43,7 +43,7 @@ Review requires a committed Git checkout. Tracked changes must be committed befo
 
 ## Round 3 check-in
 
-After three consecutive non-clean before-push review rounds on a top-level session's worktree root, reviewhost atomically arms the review state, returns STOP, and creates a non-dismissible, non-withdrawable **Review check-in · Round 3** Decision Card. It includes a synthesis and **Continue**, **Redesign**, and **Push a clean subset** options. The agent freezes edits to that root, enriches the card with `append_decision_context`, and continues independent work on other roots or tasks. Your answer atomically unlocks that exact root and round and delivers the reply through the durable mailbox. Sub-agents with `handback` check in with their parent; other sub-agents use the user-reply check-in path.
+After three consecutive non-clean before-push review rounds on a worktree root, reviewhost pauses further reviews of that root. The agent freezes edits, examines the recurring findings and proposes a review check-in Decision Card with concrete options, their trade-offs, evidence, and a recommendation. It can continue independent work while you decide. Your answer unlocks that root and round and reaches the agent through the durable mailbox. If options change, the agent may withdraw the card and propose another; the gate remains paused. The agent can instead ask in chat and wait for your direct reply before a card is opened. Sub-agents with `handback` check in with their parent.
 
 ## Request a review
 

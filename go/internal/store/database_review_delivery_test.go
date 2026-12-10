@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -71,11 +72,11 @@ func TestDeliverReviewVerdictAtomicAndRouting(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if result.changed != !tc.child {
+			if result.changed {
 				t.Fatalf("cards changed %v", result.changed)
 			}
 			var n int
-			if err = conn.QueryRow("SELECT count(*) FROM decision_cards").Scan(&n); err != nil || (n == 1) != !tc.child {
+			if err = conn.QueryRow("SELECT count(*) FROM decision_cards").Scan(&n); err != nil || n != 0 {
 				t.Fatalf("card count %d: %v", n, err)
 			}
 			var chains, encoded string
@@ -95,7 +96,7 @@ func TestDeliverReviewVerdictAtomicAndRouting(t *testing.T) {
 			if tc.handback {
 				wantTarget = core.ReviewCheckinTargetParent
 			}
-			if evidence.Checkin == nil || *evidence.Checkin != wantTarget || (len(evidence.CheckinDecisionIDs) != 0) != !tc.child {
+			if evidence.Checkin == nil || *evidence.Checkin != wantTarget || len(evidence.CheckinDecisionIDs) != 0 {
 				t.Fatalf("evidence %#v", evidence)
 			}
 			saved, err := turnReviewStateIn(path, "lead")
@@ -103,13 +104,13 @@ func TestDeliverReviewVerdictAtomicAndRouting(t *testing.T) {
 				t.Fatal(err)
 			}
 			chain := saved.ReviewChains["/repo"]
-			if chain.CheckinTarget == nil || *chain.CheckinTarget != wantTarget || (chain.CheckinDecisionID != nil) != !tc.child {
+			if chain.CheckinTarget == nil || *chain.CheckinTarget != wantTarget || chain.CheckinDecisionID != nil {
 				t.Fatalf("stored gate metadata: %#v", chain)
 			}
 			if !tc.child {
 				cleared, err := commitSupervisorCheckinWith(conn, "lead", &saved)
-				if err != nil || len(cleared) != 0 {
-					t.Fatalf("fresh card gate cleared by chat: %v %v", cleared, err)
+				if err != nil || len(cleared) != 1 {
+					t.Fatalf("uncarded gate was not cleared by chat: %v %v", cleared, err)
 				}
 			}
 			rendered := core.RenderMailboxEvent(&out)
@@ -135,7 +136,7 @@ func TestSupervisorCheckinSkipsOpenCardRoots(t *testing.T) {
 	for _, id := range []string{"one", "two", "three"} {
 		state.RecordFindingsRound([]string{"/card", "/legacy"}, id)
 	}
-	card, err := upsertReviewCheckinCardWith(conn, "lead", "three", "/card", 3, "finding")
+	card, err := makeReviewCheckinCard(conn, "lead", "three", "/card", 3, "finding")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +172,7 @@ func TestSupervisorCheckinIgnoresLeftoverCardFromOlderChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	card, err := upsertReviewCheckinCardWith(conn, "lead", "old", "/repo", 3, "old findings")
+	card, err := makeReviewCheckinCard(conn, "lead", "old", "/repo", 3, "old findings")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,6 +269,39 @@ func TestDeliverReviewVerdictReconcilesLegacyOutbox(t *testing.T) {
 				t.Fatalf("legacy chat did not clear: %v %v", cleared, err)
 			}
 
+		})
+	}
+}
+
+func TestReviewVerdictArmsWithoutCreatingCardAtEveryCheckin(t *testing.T) {
+	for _, round := range []uint32{3, 6, 9} {
+		t.Run(fmt.Sprint(round), func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "review.sqlite")
+			record := session("lead", "project")
+			if err := SaveSessionTo(path, &record); err != nil {
+				t.Fatal(err)
+			}
+			conn, err := open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			target := core.ReviewCheckinTargetUser
+			state := core.TurnReviewState{ReviewChains: map[string]core.ReviewChainState{"/repo": {Round: round, CheckedInRound: round - 3}}}
+			verdict := core.ReviewVerdictFindings{Synthesis: "finding", Evidence: core.ReviewPassEvidence{ChainRound: &round, Checkin: &target}}
+			event := core.MailboxEvent{Key: "verdict", Source: "review", Wake: true, Body: core.MailboxEventBodyReviewVerdict{ReviewID: "review", Repository: "/repo", Verdict: verdict}}
+			result, err := deliverReviewVerdictWith(conn, "lead", "review", &state, core.FinishedReviewResolutionCompleted, []core.MailboxEvent{event})
+			if err != nil {
+				t.Fatal(err)
+			}
+			chain := result.chains["/repo"]
+			if !chain.IsArmed() || chain.CheckinDecisionID != nil || chain.CheckinTarget == nil || *chain.CheckinTarget != target || result.changed {
+				t.Fatalf("gate: %#v", chain)
+			}
+			var count int
+			if err = conn.QueryRow("SELECT count(*) FROM decision_cards").Scan(&count); err != nil || count != 0 {
+				t.Fatalf("cards: %d %v", count, err)
+			}
 		})
 	}
 }

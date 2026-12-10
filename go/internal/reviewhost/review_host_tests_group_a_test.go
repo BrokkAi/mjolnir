@@ -1125,12 +1125,11 @@ func reviewChainTranscript(t *testing.T) string {
 				if _, err := host.OverridePush(testContext(t), session, nil, oneOverride("no")); err == nil {
 					t.Fatal("the override of a paused review is refused after the restart")
 				}
-				host.RecordSupervisorCheckin(session)
-				chain := gaChain(t, environment.storedState())
-				if chain.CheckinDecisionID == nil {
-					t.Fatal("missing check-in card")
+				card, err := host.ProposeReviewCheckin(testContext(t), store.ProposeDecisionInput{SessionID: session, RequestID: "checkin", Proposal: core.DecisionProposalInput{Headline: "Choose a design", Options: []core.DecisionOption{{ID: "continue", Label: "Keep current design"}}}})
+				if err != nil {
+					t.Fatal(err)
 				}
-				if _, err := host.RespondReviewCheckin(testContext(t), store.RespondDecisionInput{SessionID: session, DecisionID: *chain.CheckinDecisionID, Kind: core.DecisionResponseKindOption, OptionID: "continue"}, "/workspace/app", 3); err != nil {
+				if _, err := host.RespondReviewCheckin(testContext(t), store.RespondDecisionInput{SessionID: session, DecisionID: card.Card.DecisionID, Kind: core.DecisionResponseKindOption, OptionID: "continue"}, "/workspace/app", 3); err != nil {
 					t.Fatal(err)
 				}
 				overridden := make(chan error, 1)

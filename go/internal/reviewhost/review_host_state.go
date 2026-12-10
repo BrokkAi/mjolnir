@@ -393,13 +393,13 @@ func (s *HostState) CheckinRefusal(sessionID string, roots []string) error {
 	}
 	var clauses []string
 	if len(cards) > 0 {
-		clauses = append(clauses, fmt.Sprintf("Review paused for %s; freeze edits to paused roots, enrich the existing check-in card with `append_decision_context`, and continue independent work while waiting for the user to answer the card.", strings.Join(cards, ", ")))
+		clauses = append(clauses, fmt.Sprintf("Review paused for %s; freeze edits to paused roots and wait for the user to answer the open card; use `append_decision_context` for late evidence, or `withdraw_decision` and `propose_decision` with `review_checkin: true` if options must change. Continue independent work while waiting.", strings.Join(cards, ", ")))
 	}
 	if len(parent) > 0 {
 		clauses = append(clauses, fmt.Sprintf("Review paused for %s; wait for or close running workers, summarize recurring findings, evidence and your recommendation, and call `handback` to check in with your parent for approval.", strings.Join(parent, ", ")))
 	}
 	if len(direct) > 0 {
-		clauses = append(clauses, fmt.Sprintf("Review paused for %s; report recurring findings, evidence and options to the user, ask for approval on how to proceed, and end your turn (an answer to a question tool does not resume reviews).", strings.Join(direct, ", ")))
+		clauses = append(clauses, fmt.Sprintf("Review paused for %s; freeze edits to paused roots and call `propose_decision` with `review_checkin: true`, `review_root` when multiple roots are paused, and concrete situation-specific options, findings, evidence and your recommendation. Continue independent work while waiting. Alternatively report options in chat and end your turn to await a direct reply; an answer to a question tool does not resume reviews.", strings.Join(direct, ", ")))
 	}
 	if len(legacy) > 0 {
 		clauses = append(clauses, fmt.Sprintf("Review paused for %s; report to the user and end your turn (an answer to a question tool does not resume reviews), or hand back to your parent if you are a sub-agent with `handback`.", strings.Join(legacy, ", ")))
@@ -770,6 +770,10 @@ func refuse(event HostEvent, reason string) {
 		event.Reply.Send(async.Result[any]{Err: StartRefusal(reason)})
 	case HostEventSetPushBase:
 		event.Reply.Send(async.Result[any]{Err: StartRefusal(reason)})
+	case HostEventProposeReviewCheckin:
+		event.Reply.Send(async.Result[store.ProposeDecisionOutcome]{Err: fmt.Errorf("%s", reason)})
+	case HostEventWithdrawReviewCheckin:
+		event.Reply.Send(async.Result[store.WithdrawDecisionOutcome]{Err: fmt.Errorf("%s", reason)})
 	case HostEventRespondReviewCheckin:
 		event.Reply.Send(async.Result[store.RespondDecisionOutcome]{Err: fmt.Errorf("%s", reason)})
 	case HostEventRecordRootCheckin:

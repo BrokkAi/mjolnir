@@ -868,11 +868,12 @@ func TestDecisionReviewCheckinValidationAndDurableUnlock(t *testing.T) {
 	if err = store.SaveTurnReviewState(lead.ID, &review); err != nil {
 		t.Fatal(err)
 	}
-	card, err := store.UpsertReviewCheckinCard(lead.ID, "three", "/repo", 3, "recurring finding")
+	state := testRuntimeStateLoadingTheStore(t)
+	proposed, err := state.ProposeDecision(t.Context(), store.ProposeDecisionInput{SessionID: lead.ID, RequestID: "three", Proposal: core.DecisionProposalInput{Headline: "Choose a cache design", ReviewRoot: "/repo", Options: []core.DecisionOption{{ID: "continue", Label: "Keep cache", Consequence: "Lower latency"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := testRuntimeStateLoadingTheStore(t)
+	card := proposed.Card
 	lead.State = core.SessionStateStopped
 	if err = store.SaveSession(&lead); err != nil {
 		t.Fatal(err)
@@ -912,6 +913,15 @@ func TestDecisionReviewCheckinValidationAndDurableUnlock(t *testing.T) {
 	if _, err = state.RespondDecision(t.Context(), store.RespondDecisionInput{SessionID: lead.ID, DecisionID: card.DecisionID, Kind: core.DecisionResponseKindOption, OptionID: "continue"}); err != nil {
 		t.Fatal(err)
 	}
+	replay, err := state.ProposeDecision(t.Context(), store.ProposeDecisionInput{SessionID: lead.ID, RequestID: "three", Proposal: core.DecisionProposalInput{ReviewCheckin: true}})
+	if err != nil || replay.Card.Status != core.DecisionCardStatusAnswered {
+		t.Fatalf("answered replay: %#v %v", replay, err)
+	}
+	withdrawal, err := state.WithdrawDecision(t.Context(), lead.ID, card.DecisionID)
+	if err != nil || withdrawal.Status != "already_answered" {
+		t.Fatalf("answered withdrawal: %#v %v", withdrawal, err)
+	}
+
 	saved, err := store.TurnReviewState(lead.ID)
 	if err != nil || len(saved.ArmedRoots([]string{"/repo"})) != 0 {
 		t.Fatalf("gate not durably unlocked: %#v %v", saved, err)
@@ -934,6 +944,9 @@ func TestDecisionReviewCheckinValidationAndDurableUnlock(t *testing.T) {
 	body, ok := event.Body.(core.MailboxEventBodySessionMessage)
 	if !ok || body.From.Type != core.SenderUser {
 		t.Fatalf("sender: %#v", event.Body)
+	}
+	if text := core.RenderMailboxEvent(&event); !strings.Contains(text, "Keep cache") || !strings.Contains(text, "Lower latency") {
+		t.Fatalf("missing bespoke choice in mailbox: %s", text)
 	}
 }
 
@@ -959,11 +972,12 @@ func TestDecisionSupervisorCheckinPreservesGate(t *testing.T) {
 	if err = store.SaveTurnReviewState(lead.ID, &state); err != nil {
 		t.Fatal(err)
 	}
-	card, err := store.UpsertReviewCheckinCard(lead.ID, "three", "/repo", 3, "findings")
+	runtime := testRuntimeStateLoadingTheStore(t)
+	proposed, err := runtime.ProposeDecision(t.Context(), store.ProposeDecisionInput{SessionID: lead.ID, RequestID: "three", Proposal: core.DecisionProposalInput{Headline: "Choose a cache design", ReviewCheckin: true, Options: []core.DecisionOption{{ID: "continue", Label: "Keep cache", Consequence: "Lower latency"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	runtime := testRuntimeStateLoadingTheStore(t)
+	card := proposed.Card
 	runtime.reviewHost.RecordSupervisorCheckin(lead.ID)
 	_, err = runtime.RespondDecision(t.Context(), store.RespondDecisionInput{SessionID: lead.ID, DecisionID: card.DecisionID, Kind: core.DecisionResponseKindOption, OptionID: "continue"})
 	if err != nil {
@@ -978,4 +992,11 @@ func TestDecisionSupervisorCheckinPreservesGate(t *testing.T) {
 		t.Fatalf("answer did not clear gate: %#v %v", saved, err)
 	}
 
+}
+
+func TestReviewCheckinAwayNoteKeepsGatePaused(t *testing.T) {
+	note := decisionProposalNote(store.ProposeDecisionOutcome{Card: core.DecisionCard{Kind: core.DecisionCardKindReviewCheckin}, OperatorAway: true})
+	if !strings.Contains(note, "stay blocked") || strings.Contains(note, "withdraw_decision") || strings.Contains(note, "proceed") {
+		t.Fatalf("away note: %s", note)
+	}
 }

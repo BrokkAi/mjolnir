@@ -904,7 +904,7 @@ func TestACheckinDuringFailedFinalizationPreservesTheVerdictOnRetry(t *testing.T
 	})
 	state = environment.storedState()
 	chain, tracked := state.ReviewChains["/workspace/app"]
-	if !tracked || chain.Round != 3 || !chain.IsArmed() || chain.CheckinDecisionID == nil {
+	if !tracked || chain.Round != 3 || !chain.IsArmed() || chain.CheckinDecisionID != nil {
 		t.Fatalf("retry did not arm the card-backed round 3: %+v (tracked %v)", chain, tracked)
 	}
 	queued := environment.mailboxEvents()
@@ -916,10 +916,14 @@ func TestACheckinDuringFailedFinalizationPreservesTheVerdictOnRetry(t *testing.T
 		t.Fatalf("expected verdict, got %T", queued[0].Body)
 	}
 	findings, ok := firstBody.Verdict.(core.ReviewVerdictFindings)
-	if !ok || findings.Evidence.ChainRound == nil || *findings.Evidence.ChainRound != 3 || findings.Evidence.Checkin == nil || len(findings.Evidence.CheckinDecisionIDs) != 1 {
+	if !ok || findings.Evidence.ChainRound == nil || *findings.Evidence.ChainRound != 3 || findings.Evidence.Checkin == nil || len(findings.Evidence.CheckinDecisionIDs) != 0 {
 		t.Fatalf("retry lost the round 3 card-backed gate: %#v", firstBody.Verdict)
 	}
-	if _, err := host.RespondReviewCheckin(testContext(t), store.RespondDecisionInput{SessionID: session, DecisionID: *chain.CheckinDecisionID, Kind: core.DecisionResponseKindOption, OptionID: "continue"}, "/workspace/app", 3); err != nil {
+	card, err := host.ProposeReviewCheckin(testContext(t), store.ProposeDecisionInput{SessionID: session, RequestID: "checkin", Proposal: core.DecisionProposalInput{Headline: "Choose a design", Options: []core.DecisionOption{{ID: "continue", Label: "Keep current design"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := host.RespondReviewCheckin(testContext(t), store.RespondDecisionInput{SessionID: session, DecisionID: card.Card.DecisionID, Kind: core.DecisionResponseKindOption, OptionID: "continue"}, "/workspace/app", 3); err != nil {
 		t.Fatal(err)
 	}
 	child = openPush(t, manager, host, environment)

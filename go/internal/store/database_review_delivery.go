@@ -125,18 +125,8 @@ func deliverReviewVerdictWith(conn *Connection, sessionID, reviewID string, stat
 					if subagent != nil && subagent.HandbackTool {
 						target = core.ReviewCheckinTargetParent
 					}
-					var cardID *string
-					if !existing && subagent == nil && findings.Evidence.ChainRound != nil {
-						card, err := upsertReviewCheckinCardTx(tx, sessionID, reviewID, body.Repository, *findings.Evidence.ChainRound, findings.Synthesis)
-						if err != nil {
-							return result, err
-						}
-						cardID = &card.DecisionID
-						findings.Evidence.CheckinDecisionIDs = map[string]string{body.Repository: card.DecisionID}
-						result.changed = true
-					}
 					if chain, exists := updated.ReviewChains[body.Repository]; exists && findings.Evidence.ChainRound != nil && chain.Round == *findings.Evidence.ChainRound && chain.IsArmed() {
-						chain.CheckinDecisionID = cardID
+						chain.CheckinDecisionID = nil
 						chain.CheckinTarget = &target
 						updated.ReviewChains[body.Repository] = chain
 						result.chains[body.Repository] = chain

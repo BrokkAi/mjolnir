@@ -7,7 +7,7 @@ Mjolnir brings decisions and session attention together in **Priority** in the t
 
 ## Decision Cards
 
-Top-level agents use `propose_decision` to present an immutable headline and one to nine consequence-labeled options, an opinionated recommendation, structured Markdown and comparison tables, and pre-loaded context questions and answers with citations. `append_decision_context` adds evidence or Q&A without changing options; `withdraw_decision` withdraws a card. Managed sub-agents and orchestrators do not receive these tools: they check in with their lead.
+Top-level agents use `propose_decision` to present an immutable headline and one to nine consequence-labeled options, an opinionated recommendation, structured Markdown and comparison tables, and pre-loaded context questions and answers with citations. `append_decision_context` adds evidence or Q&A without changing options; `withdraw_decision` withdraws a card. For a paused review check-in the agent proposes a card with options tailored to the findings; withdrawing it leaves review paused until a replacement is answered or the user replies in chat while no card is open. Managed sub-agents and orchestrators do not receive these tools: they check in with their lead.
 
 Choose an option, send an inline Quick Reply, or dismiss an eligible card. The reply enters the session's durable mailbox as trusted user input: it reaches a running agent at its next tool boundary when hooks are configured, or wakes an idle session immediately. Agents can continue independent work while you decide. Decision Cards work independently of the GLiDE turn classifier.
 
