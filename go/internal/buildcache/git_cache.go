@@ -429,6 +429,8 @@ func MirrorRepoRelativePath(source string) string {
 	return cacheRelativeRoot + "/mirrors/" + repositoryCacheKey(source) + "/repo.git"
 }
 
+const defaultStaleLockAttempts = 1500
+
 const prepareRepositoryScript = `
 set -eu
 cache_root=$1
@@ -522,7 +524,7 @@ acquire_lock() {
                 fi
                 ;;
         esac
-        if [ "$stale_attempts" -ge 1500 ]; then
+        if [ "$stale_attempts" -ge __STALE_LOCK_ATTEMPTS__ ]; then
             echo "timed out waiting for clone-cache lock $1" >&2
             exit 75
         fi
@@ -652,11 +654,15 @@ chmod -R a+rX "$snapshot"
 chmod a+rx "$(dirname "$snapshot")"
 `
 
-func prepareRepository(host CacheHost, cacheRoot, engine, key, source, snapshot string, cutoff *core.HistoryCutoff, exact *string, githubToken *string, executor core.CommandExecutor) error {
-	return prepareRepositoryWithScript(host, cacheRoot, engine, key, source, snapshot, cutoff, exact, githubToken, executor, prepareRepositoryScript)
+func prepareRepositoryScriptForStaleCap(staleCap int) string {
+	return strings.ReplaceAll(prepareRepositoryScript, "__STALE_LOCK_ATTEMPTS__", strconv.Itoa(staleCap))
 }
 
-func prepareRepositoryWithScript(host CacheHost, cacheRoot, engine, key, source, snapshot string, cutoff *core.HistoryCutoff, exact *string, githubToken *string, executor core.CommandExecutor, script string) error {
+func prepareRepository(host CacheHost, cacheRoot, engine, key, source, snapshot string, cutoff *core.HistoryCutoff, exact *string, githubToken *string, executor core.CommandExecutor) error {
+	return prepareRepositoryWithStaleCap(host, cacheRoot, engine, key, source, snapshot, cutoff, exact, githubToken, executor, defaultStaleLockAttempts)
+}
+
+func prepareRepositoryWithStaleCap(host CacheHost, cacheRoot, engine, key, source, snapshot string, cutoff *core.HistoryCutoff, exact *string, githubToken *string, executor core.CommandExecutor, staleCap int) error {
 	exactRef := ""
 	if exact != nil {
 		if !core.IsObjectID(*exact) {
@@ -705,7 +711,7 @@ func prepareRepositoryWithScript(host CacheHost, cacheRoot, engine, key, source,
 		}
 		arguments = append(arguments, cutoff.Commits()...)
 	}
-	command := host.gitShellCommandWithAgentForwarding(script, arguments,
+	command := host.gitShellCommandWithAgentForwarding(prepareRepositoryScriptForStaleCap(staleCap), arguments,
 		fmt.Sprintf("prepare cached Git objects for %s", core.DisplayURL(source)))
 	if watchStdin {
 		command = command.WithKeepStdinOpen()

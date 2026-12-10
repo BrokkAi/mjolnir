@@ -390,7 +390,7 @@ exec "$REAL_GIT" "$@"
 		snapshot := filepath.Join(cache, "sessions/fixture/repository.git")
 		stopped := filepath.Join(cache, "stopped")
 		group := filepath.Join(cache, "group")
-		command := CacheHost{}.gitShellCommand(prepareRepositoryScript, []string{
+		command := CacheHost{}.gitShellCommand(prepareRepositoryScriptForStaleCap(defaultStaleLockAttempts), []string{
 			cache, "repository", source, snapshot, tokenFlag, "", "fixture-source", "0", "", "1", "", "podman",
 		}, "prepare isolated EOF-watched repository").WithKeepStdinOpen()
 		if hasToken {
@@ -494,7 +494,7 @@ func TestTheCloneCacheReachesSshRemotesWithTheControllersSshCommand(t *testing.T
 		{"ssh -o StrictHostKeyChecking=yes", "StrictHostKeyChecking=yes"},
 	} {
 		os.Remove(log)
-		command := CacheHost{}.gitShellCommand(prepareRepositoryScript, []string{
+		command := CacheHost{}.gitShellCommand(prepareRepositoryScriptForStaleCap(defaultStaleLockAttempts), []string{
 			filepath.Join(temporary, "cache"),
 			"repository",
 			"ssh://git.example.invalid/repository.git",
@@ -539,6 +539,7 @@ func TestTheCloneCacheReachesSshRemotesWithTheControllersSshCommand(t *testing.T
 // Hard-won: #1388: packing one session's history blocked every clone of the same repository.
 // Hard-won: 1bd051d40: a mkdir lock was acquired twice under uutils.
 func TestConcurrentSnapshotsShareARefreshAndSurviveMirrorEviction(t *testing.T) {
+	t.Parallel()
 	temporary := t.TempDir()
 	root := temporary
 	source := filepath.Join(root, "source with spaces")
@@ -617,17 +618,7 @@ exec "$CACHE_TEST_MKDIR" "$@"
 set -eu
 if [ "${CACHE_TEST_WAITER:-0}" = 1 ] && [ "$1" = "0.2" ]; then
     : > "$CACHE_TEST_ROOT/waiter-started"
-    count=0
-    if [ -f "$CACHE_TEST_ROOT/waiter-polls" ]; then
-        IFS= read -r count < "$CACHE_TEST_ROOT/waiter-polls"
-    fi
-    count=$((count + 1))
-    printf '%s\n' "$count" > "$CACHE_TEST_ROOT/waiter-polls"
-    # Thirty 0.2s polls represent six seconds, past the old five-second cap.
-    if [ "$count" -ge 30 ]; then
-        : > "$CACHE_TEST_ROOT/waiter-past-old-cap"
-    fi
-    exit 0
+
 fi
 exec "$CACHE_TEST_SLEEP" "$@"
 `
@@ -686,12 +677,11 @@ exec "$CACHE_TEST_SLEEP" "$@"
 	preparations.Add(1)
 	go func() { defer preparations.Done(); bDone <- prepare(snapshotB, second) }()
 	waitFor("waiter-started")
-	waitFor("waiter-past-old-cap")
-	// The refresh remains gated after more than five seconds of waiter polls.
+	// The old implementation abandons this accepted wait after five seconds.
 	select {
 	case err := <-bDone:
 		t.Fatalf("the waiter finished before the refresh was released: %v", err)
-	default:
+	case <-time.After(6 * time.Second):
 	}
 	if err := os.WriteFile(filepath.Join(root, "release-refresh"), nil, 0o666); err != nil {
 		t.Fatal(err)
@@ -835,14 +825,9 @@ func TestAcquireLockWaitsForLiveOwnerPastStaleCapAndTimesOutForStaleLock(t *test
 	}
 	lstart := strings.TrimRight(string(psOutput.Stdout), "\n")
 
-	// Keep the production default explicit; exercise the same script with a
-	// smaller threshold so both live and stale paths cross it quickly.
-	if strings.Count(prepareRepositoryScript, `"$stale_attempts" -ge 1500`) != 1 {
-		t.Fatal("production stale cap changed")
-	}
-	testScript := strings.Replace(prepareRepositoryScript, `"$stale_attempts" -ge 1500`, `"$stale_attempts" -ge 5`, 1)
+	// Exercise both live and stale paths with a small stale-poll cap.
 	prepare := func(snapshot string, executor core.CommandExecutor) error {
-		return prepareRepositoryWithScript(CacheHost{}, cache, "podman", "repository", source, snapshot, cutoff, nil, nil, executor, testScript)
+		return prepareRepositoryWithStaleCap(CacheHost{}, cache, "podman", "repository", source, snapshot, cutoff, nil, nil, executor, 5)
 	}
 	// Hold the lock through cap+5 live-owner polls.
 	if err := os.WriteFile(lock, []byte(fmt.Sprintf("%d\n%s\n", pid, lstart)), 0o666); err != nil {
