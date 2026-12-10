@@ -1226,6 +1226,8 @@ invocations:
 			break invocations
 		}
 		words = append(words, basename)
+		// Windows launchers use the same command grammar as their Unix names.
+		basename = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(basename, ".exe"), ".cmd"), ".bat")
 		if !isSummaryExecutable(basename) {
 			break invocations
 		}
@@ -1245,7 +1247,15 @@ invocations:
 			if !argument.literal {
 				break invocations
 			}
+			if (basename == "make" || basename == "gmake") && !strings.HasPrefix(argument.value, "-") && strings.Contains(argument.value, "=") {
+				index++
+				continue
+			}
 			if argument.value == "--" || strings.HasPrefix(argument.value, "-") {
+				if basename == "cmake" && slices.Contains([]string{"--build", "--install", "--workflow"}, argument.value) {
+					firstVerb = argument.value
+					break
+				}
 				if consumed, ok := knownOptionArguments(basename, nil, arguments, index); ok {
 					index += consumed
 					continue
@@ -1314,20 +1324,17 @@ invocations:
 		words = append(words, firstVerb)
 
 		if allowsSecondVerb(basename, firstVerb) {
-			// Clap's global options may also precede a group's subcommand.
-			if basename == "mj" {
-				group := firstVerb
-				for index+1 < len(arguments) {
-					argument := arguments[index+1]
-					if !argument.literal || !strings.HasPrefix(argument.value, "-") {
-						break
-					}
-					consumed, ok := knownOptionArguments("mj", &group, arguments, index+1)
-					if !ok {
-						break
-					}
-					index += consumed
+			group := firstVerb
+			for index+1 < len(arguments) {
+				argument := arguments[index+1]
+				if !argument.literal || !strings.HasPrefix(argument.value, "-") {
+					break
 				}
+				consumed, ok := knownOptionArguments(basename, &group, arguments, index+1)
+				if !ok {
+					break
+				}
+				index += consumed
 			}
 		}
 		if allowsSecondVerb(basename, firstVerb) && index+1 < len(arguments) {
@@ -1401,7 +1408,13 @@ func summarizeShellInvocation(shell string, arguments []invocationArgument, nest
 func isSummaryExecutable(basename string) bool {
 	switch basename {
 	case "git", "gh", "cargo", "rustup", "npm", "pnpm", "yarn", "bun", "uv", "pip", "pip3",
-		"docker", "podman", "nice", "timeout", "ssh", "mbx", "mj", "tmux", "go-dev":
+		"docker", "podman", "nice", "timeout", "ssh", "mbx", "mj", "tmux", "go", "go-dev", "golangci-lint":
+		return true
+	case "make", "gmake", "cmake", "ninja", "meson", "conan", "vcpkg",
+		"dotnet", "nuget", "mvn", "mvnw", "gradle", "gradlew", "ant",
+		"npx", "corepack", "deno", "composer", "artisan",
+		"poetry", "pipenv", "conda", "mamba", "hatch", "rye", "pdm",
+		"bundle", "bundler", "gem", "rake", "rails", "sbt", "scala", "scala-cli", "cs":
 		return true
 	}
 	return false
@@ -1445,6 +1458,31 @@ func allowsSecondVerb(basename, firstVerb string) bool {
 		return in("daemon", "doctor", "ec2", "image", "import", "recover", "review", "setup", "ui", "workspaces")
 	case "rustup":
 		return in("component", "override", "target", "toolchain")
+	case "go", "go-dev":
+		return in("mod", "work", "tool")
+	case "dotnet":
+		// sln accepts an optional solution operand before its action (#1944).
+		return in("nuget", "tool", "workload", "new")
+	case "meson":
+		return firstVerb == "subprojects"
+	case "conan":
+		return in("cache", "config", "profile", "remote")
+	case "corepack":
+		return in("npm", "pnpm", "yarn")
+	case "deno":
+		return firstVerb == "task"
+	case "poetry":
+		return in("cache", "env", "self", "source")
+	case "conda", "mamba":
+		return firstVerb == "env"
+	case "hatch":
+		return in("env", "python")
+	case "pdm":
+		return in("cache", "python", "self", "venv")
+	case "bundle", "bundler":
+		return firstVerb == "exec"
+	case "rails":
+		return in("generate", "destroy")
 	}
 	return false
 }
@@ -1469,6 +1507,23 @@ func knownOptionArguments(basename string, group *string, arguments []invocation
 			return 1, true
 		}
 		return 0, false
+	}
+	if basename == "make" || basename == "gmake" {
+		// Make's jobs option has an optional numeric operand; a target may follow -j directly.
+		if option == "-j" || option == "--jobs" {
+			if index+1 < len(arguments) && arguments[index+1].literal {
+				if _, err := strconv.ParseUint(arguments[index+1].value, 10, 64); err == nil {
+					return 2, true
+				}
+			}
+			return 1, true
+		}
+		for _, prefix := range []string{"-j", "--jobs="} {
+			if value, ok := strings.CutPrefix(option, prefix); ok && value != "" {
+				_, err := strconv.ParseUint(value, 10, 64)
+				return 1, err == nil
+			}
+		}
 	}
 	if basename == "ssh" {
 		// Short flags can be bundled; a value-taking option consumes the
@@ -1520,6 +1575,14 @@ func knownOptionArguments(basename string, group *string, arguments []invocation
 	switch basename {
 	case "git":
 		attachedShortValue = hasAnyPrefix("-C", "-c")
+	case "make", "gmake":
+		attachedShortValue = hasAnyPrefix("-C", "-f", "-I")
+	case "ninja":
+		attachedShortValue = hasAnyPrefix("-C", "-f", "-j", "-k", "-l")
+	case "mvn", "mvnw":
+		attachedShortValue = hasAnyPrefix("-D")
+	case "gradle", "gradlew":
+		attachedShortValue = hasAnyPrefix("-D", "-P")
 	case "gh":
 		attachedShortValue = hasAnyPrefix("-R")
 	case "docker", "podman":
@@ -1537,6 +1600,18 @@ func knownOptionArguments(basename string, group *string, arguments []invocation
 	case "git":
 		takesValue = isOneOf("-C", "-c", "--config-env", "--exec-path", "--git-dir", "--namespace",
 			"--super-prefix", "--work-tree")
+	case "go":
+		takesValue = isOneOf("-C", "--C")
+	case "make", "gmake":
+		takesValue = isOneOf("-C", "--directory", "-f", "--file", "--makefile", "-I", "--include-dir")
+	case "ninja":
+		takesValue = isOneOf("-C", "-f", "-j", "-k", "-l", "-d")
+	case "mvn", "mvnw":
+		takesValue = isOneOf("-f", "--file", "-s", "--settings", "-pl", "--projects", "-P", "--activate-profiles", "-D", "--define", "-T", "--threads")
+	case "gradle", "gradlew":
+		takesValue = isOneOf("-p", "--project-dir", "-g", "--gradle-user-home", "--console", "-I", "--init-script", "-D", "--system-prop", "-P", "--project-prop")
+	case "npx":
+		takesValue = isOneOf("-p", "--package", "--cache", "--registry")
 	case "gh":
 		takesValue = isOneOf("-R", "--hostname", "--repo", "--jq", "--template")
 	case "cargo":
@@ -1590,6 +1665,18 @@ func knownOptionArguments(basename string, group *string, arguments []invocation
 		knownFlag = optionName == "--no-splash" || (group != nil && *group == "ui" && optionName == "--json")
 	case "tmux":
 		knownFlag = isOneOf("-2", "-C", "-CC", "-D", "-l", "-N", "-u", "-v")
+	case "go", "go-dev":
+		knownFlag = group != nil && *group == "tool" && optionName == "-n"
+	case "make", "gmake":
+		knownFlag = isOneOf("-s", "--silent", "--quiet", "-n", "--just-print", "--dry-run", "-k", "--keep-going", "-B", "--always-make")
+	case "ninja":
+		knownFlag = isOneOf("-v", "--verbose", "-n", "--quiet")
+	case "mvn", "mvnw":
+		knownFlag = isOneOf("-q", "--quiet", "-B", "--batch-mode", "-e", "--errors", "-X", "--debug", "-o", "--offline", "-U", "--update-snapshots", "-ntp", "--no-transfer-progress")
+	case "gradle", "gradlew":
+		knownFlag = isOneOf("--no-daemon", "--daemon", "--offline", "-q", "--quiet", "-i", "--info", "-d", "--debug", "-s", "--stacktrace", "--parallel", "--no-parallel", "--build-cache", "--no-build-cache")
+	case "npx":
+		knownFlag = isOneOf("-y", "--yes", "--no", "-q", "--quiet")
 	case "timeout":
 		knownFlag = isOneOf("-f", "--foreground", "-p", "--preserve-status", "-v", "--verbose")
 	}
