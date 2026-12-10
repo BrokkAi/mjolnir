@@ -769,7 +769,7 @@ func TestGoldenMailboxDeliveryTranscript(t *testing.T) {
 
 	// A wake starts an autonomous turn, with no invented local user prompt.
 	projectionApplyObservation(t, &session, projectionStarted("mailbox-wake-mixed-events", 700))
-	projectionApplyObservation(t, &session, projectionUntaggedAgentChunk("Working on the delivered messages."))
+	projectionApplyObservation(t, &session, projectionUntaggedAgentChunk("Working on the delivered "))
 	// Hook acknowledgments can carry a batch, and a replay must retain each
 	// original position rather than append another copy.
 	hookMessages := []core.MailboxEvent{
@@ -792,7 +792,9 @@ func TestGoldenMailboxDeliveryTranscript(t *testing.T) {
 	delivered := projectionHookDelivery(hookMessages, "PostToolUse", "batch-lease")
 	projectionApplyObservation(t, &session, delivered)
 	projectionApplyObservation(t, &session, delivered)
-	projectionApplyObservation(t, &session, projectionUntaggedAgentChunk("Responding after delivery."))
+	// A delivery mid-stream does not split the agent's message: the rest of
+	// it joins the same row, and the delivered rows follow the message.
+	projectionApplyObservation(t, &session, projectionUntaggedAgentChunk("messages."))
 
 	question, err := core.ElicitationRequestFromACPParams("away-question", json.RawMessage(`{
 		"mode":"form", "sessionId":"session", "message":"Claude Code requests permission:\ntouch afk-created.txt",
