@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -44,6 +45,7 @@ func Defaults(path []string, value any) any {
 	switch {
 	case first == "":
 		return jsonvalue.Object{
+			{Key: "language", Value: "auto"},
 			{Key: "sessions_side", Value: "left"},
 			{Key: "spinner", Value: "scan"},
 			{Key: "theme", Value: "midnight"},
@@ -399,6 +401,7 @@ func IsLocalRuntime(draft any, target string) bool {
 var settingsLabels = map[string]string{
 	"interface":                          "Interface",
 	"prefix":                             "Prefix key",
+	"language":                           "Language",
 	"sessions_side":                      "Session sidebar position",
 	"spinner":                            "Activity animation",
 	"advanced":                           "Advanced",
@@ -811,6 +814,14 @@ func ChoiceLabel(path []string, value, draft any) string {
 		(subagent || (len(path) == 4 && path[0] == "review" && path[1] == "reviewers")) {
 		return "Select a model"
 	}
+	// A language is listed under its own name, which is how its speakers
+	// look for it; `auto` is also an image pull policy.
+	if slices.Equal(StoragePath(path), []string{"language"}) {
+		if text == string(core.LanguageChoiceAuto) {
+			return "Follow the system"
+		}
+		return l10n.Language(text).Name()
+	}
 	// Only the theme field: `auto` is also an image pull policy.
 	if slices.Equal(StoragePath(path), []string{"theme"}) {
 		encoded, _ := json.Marshal(text)
@@ -1027,6 +1038,10 @@ func Choices(path []string, draft any) []any {
 	}
 	var values []string
 	switch {
+	case key == "language" && len(path) == 1:
+		for _, choice := range core.LanguageChoiceAll() {
+			values = append(values, string(choice))
+		}
 	case key == "sessions_side":
 		values = []string{"left", "right"}
 	case key == "session_order":
@@ -1204,6 +1219,8 @@ func SpecificHelp(path []string) (string, bool) {
 	switch {
 	case last == "prefix" && first == "interface":
 		return "Key pressed before global shortcuts. Use ctrl, alt, or cmd/super with a key, or use a function key.", true
+	case last == "language" && len(path) <= 2:
+		return "Language of the dashboard. Translation is in progress: text not yet translated stays English, and Follow the system shows English until a language is complete.", true
 	case last == "theme":
 		return "Auto matches the terminal's background. Terminal Dark and Light use its own colors. Applies after saving.", true
 	case last == "profiles":

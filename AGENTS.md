@@ -471,6 +471,33 @@ linters and these checks over `go/` and `go/voice-worker`, and CI fails on any
 finding, so run `golangci-lint run ./...` from `go/` before pushing. Where a
 linter is wrong about a line, mark it `//nolint:<linter> // <why>`. Prefer clear package boundaries that match the existing runtime/UI split. Name Go files with `snake_case`. Keep comments short and useful, especially around async runtime behavior, terminal ownership, or protocol edge cases. Repository-facing text, code comments, and documentation should be written in English.
 
+## Interface text
+
+Text a person reads in the terminal, the web viewer, the desktop app and the
+docs is translated (plan: `.agents/plans/interface-languages.md`; terms:
+`.agents/docs/translation-glossary.md`).
+
+In Go, write interface text as `l10n.T("…")`, `l10n.F("… %s …", value)`,
+`l10n.Count(n, "%d file", "%d files", n)`, or an `l10n.Text` field of a table
+translated where it is drawn (`label.T()`). When one English word needs two
+translations, give it a context: `l10n.Tc("file list", "None")`. Code that
+the daemon runs to draw for a client (the web settings page) takes an
+`l10n.Localizer` for that client's language instead of the package functions,
+which use this process's language.
+
+Translate new text into every catalog in the same commit: run
+`go -C go/scripts/l10ncheck run . -update ../..`, then fill in the empty entries of
+the catalogs following the glossary. CI fails while any entry is empty.
+Write a sentence as one format string, never as fragments joined in code,
+and measure a label's width instead of assuming the English one. Text for the
+agent (prompts, tool descriptions), logs, and anything a person types or a
+file stores stay English.
+
+Catalogs merge entry by entry once a clone defines the driver that
+`.gitattributes` names; define it before merging:
+
+    git config merge.l10n-catalog.driver "python3 go/scripts/l10ncheck/merge.py %O %A %B"
+
 ## Testing Guidelines
 
 Always test new code in a separate named instance using `--instance <test-name>`.

@@ -1,0 +1,1410 @@
+{
+  "contexts": {
+    "sub-agent policy": {
+      "Native": {
+        "in": [
+          "internal/tui/palette.go"
+        ]
+      },
+      "None": {
+        "in": [
+          "internal/tui/palette.go"
+        ]
+      }
+    }
+  },
+  "messages": {
+    " · %d of %d working": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "%d CPU": {
+      "in": [
+        "internal/tui/palette.go"
+      ],
+      "other": "%d CPUs"
+    },
+    "%d command": {
+      "in": [
+        "internal/tui/palette.go"
+      ],
+      "other": "%d commands"
+    },
+    "%d mount": {
+      "in": [
+        "internal/tui/palette.go"
+      ],
+      "other": "%d mounts"
+    },
+    "%s (in place)": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "%s GiB memory": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "%s at %s": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "%s from %s": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "%s is retired: the main area shows one view at a time.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "%s is unavailable: %s.": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Add SSH hosts or EC2 launch templates and edit their shared settings.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Add a runtime (the engine or directory a target runs in) and choose the machine it runs on.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Add machine": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Add or edit agent accounts, harnesses, and environment settings.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Answer this request in the session.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Anywhere": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Branch": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "CPU": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "CPU by session": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Cancel operation": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Change Workspace": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Change fast-start setup": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Change workspace…": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Changed files": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Checkout": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Choose a new image while retaining workspace and build cache storage.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Choose and remember a new account, target, or isolation for this project.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Choose the profile, project, target, and mounts in the full wizard.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Clear & Next": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Clear & Next in the Priority view.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Clear the unread marker on every session in this workspace at once; questions, failures, and unreachable sessions stay flagged.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Clone of %s": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Close pane": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Command palette": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Commands": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Compare each parent session and its sub-agents by model and estimated API cost, highest total first; filter by parent profile and trailing hour, week or month.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Confirm suspending workspace sessions, preserving history, and discarding drafts.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Connect another computer over SSH so sessions can run there, bare or in its Podman or Docker.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Container": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Container settings": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Content": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Copy session ID": {
+      "in": [
+        "internal/tui/actions.go",
+        "internal/tui/palette.go"
+      ]
+    },
+    "Copy the selected session's full ID to the clipboard.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Create session": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Cycle activity animations: scan, pulse, wave, bars, shimmer, globe.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Cycle the focused pane through minimized, standard, and maximized.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Delete workspace…": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Destroy session…": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Destroy…": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Detach from this terminal": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Dictation": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Disk": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Dismiss notification": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Dismiss this notification without sending input or granting approval.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Dismissing notification": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Edit CPU, memory, and mounts for the next time the container is created.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Edit all configuration in the Settings modal.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Expand or collapse the selected provider pool's next 24 hours.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Expand quota pool": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "First-run settings": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Focus last pane": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Focus pane down": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Focus pane left": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Focus pane right": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Focus pane up": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Focus the workspace strip": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Fold project": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Give the selected session your own title.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Go AFK": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Go to Session": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Go to the sub-agent whose question or permission request makes this session wait.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Ignore": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Ignore Session": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Ignore notifications": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Interrupt all": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Interrupt all (parent + sub-agents)…": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Interrupt turn": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Jump to the session that most needs a person: a failure first, then a question, then unread activity, in any workspace.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Leave this terminal client; the daemon and its sessions keep running.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Lifecycle": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "List the files the selected session's checkout has changed, with the branch and its distance from upstream.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Manage agent profiles": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Manage machines": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Manage runtimes": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Mark all read": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Move queue admission is incomplete; retry Move first": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Move session…": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Move the keyboard to the next pane; Shift-Tab reverses it.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Move the keyboard to the previous pane.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Move the selected session, and its sub-agents, to another workspace, after you confirm.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Move this decision behind the others on the Priority Decisions tab.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Move…": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Native agents are owned by their parent session": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Next card": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Next message": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Next pane": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Next session needing you": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Next spinner style": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Next workspace": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "No active workspace": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "No dismissible notification is active": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "No matching command": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Nothing to cancel": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Open": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Open every running session, in every workspace, on one list. The tabs to its right list the sessions that can be resumed, imported, or restored from the search index.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Open reviewer question": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Open session": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Open settings": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Open sub-agent question": {
+      "in": [
+        "internal/tui/actions.go",
+        "internal/tui/palette.go"
+      ]
+    },
+    "Open the menu under the Profiles title: refresh targets and quotas, or open the profile settings. Clicking the title opens it too.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Open the menu under the Targets title: refresh targets and quotas, or open the runtime or machine settings. Clicking the title opens it too.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Open the notification session.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Open the selected session's actions menu, the same one the ⋯ on its row opens.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Open the selected target's filesystems, free space, and status. Clicking the Disks cell does the same.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Open the sub-agents of this session in their own list. Esc or the X on the workspace strip returns to the parent.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Open the workspace manager to add, rename, or delete a workspace.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Organize": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Pane preset": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Pane size": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Panes": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Permanently remove the selected session, its target, and its recovery archive.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Pin session…": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Previous card": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Previous message": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Previous pane": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Previous session needing you": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Previous workspace": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Priority": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Priority: Activity / Decisions": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Profiles pane": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Profiles pane menu": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Put the keyboard on the workspace tabs.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Re-probe every target's capacity and ask every profile for its quota again.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Recent": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Recent messages": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Refresh targets and quotas": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Rename profile": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Rename session": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Rename the active workspace.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Rename the selected profile's configuration id.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Rename workspace…": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Rename…": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Reply or open session": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Resize pane down": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Resize pane left": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Resize pane right": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Resize pane up": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Resize panes": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Restart": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Restart agent": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Restart the Mjolnir daemon": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Restart the worker and harness inside the existing environment.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Restore a retained unsent reply without submitting it.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Restore standard panes, or minimize all three for the conversation.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Restore the selected session on another profile and/or target.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Restore unsent": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Run": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Save a recovery copy and release the environment. Resume this session later.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Saving %s spinner…": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Scroll notification down": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Scroll notification up": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Scroll the selected card down.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Scroll the selected card up.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Search commands": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Search every command that applies right now and run one.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Search sessions": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Select the card above the selected one in Priority.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Select the card below the selected one in Priority.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Select the first to ninth workspace tab directly.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Select the next workspace tab.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Select the previous workspace tab.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Selected session": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Send": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Send a nonempty quick reply, otherwise open the session.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Send the quick reply to its session.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Session actions…": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Sessions": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Sessions pane": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Settings": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Show Priority": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Show disks": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Show everything waiting for you in the main view.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Show live sessions grouped by machine, with each session's CPU share over about the last hour, highest first.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Show the address and code for the browser and phone viewer.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Show the last notices the footer reported, newest first, including failures that replaced each other.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Show the next message on this notification card.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Show the previous message on this notification card.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Show the selected agent's conversation (read-only).": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Show the selected session's conversation and type in it.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Skip": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Skip this card and ignore all notifications from its session.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Space folds the selected session's project; 1 to 9 fold by number.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Split down": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Split right": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Start or stop dictating into the composer.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Stop ignoring": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Stop the agent's running turn, as Esc does in the composer. The session keeps running.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Stop the background daemon and start one from this build, then report which build came up.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Stop the launch, resume, or stop the selected session is in the middle of.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Stop the running turn of the selected session and of every sub-agent under it, after you confirm. The sessions keep running.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Sub-agents": {
+      "in": [
+        "internal/tui/actions.go",
+        "internal/tui/palette.go"
+      ]
+    },
+    "Suspend session…": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Suspend…": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Swap pane down": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Swap pane left": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Swap pane right": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Swap pane up": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Switch Priority between the Activity tab, every waiting card, and the Decisions tab, Decision Cards grouped by session.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Switch the conversation between rendered Markdown and raw text.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Switch to workspace by number": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Target actions": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Targets pane": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Targets pane menu": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Tell agents the operator is away until this window is closed.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Test or rename the selected target.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "The spinner preference is being saved": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "This session is no longer available.": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Toggle transcript rendering": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Toggle whether this session raises bell, desktop, and push notifications. Its attention state still renders.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Try a command name or a word from its description.": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Type to keep only the sessions whose name, project, profile, or target matches. The letters b, w, i, d, I, and a keep only blocked, working, idle, done, or not idle sessions, or all of them.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Upgrade container and restart…": {
+      "in": [
+        "internal/tui/actions.go",
+        "internal/tui/palette.go"
+      ]
+    },
+    "Usage Dashboard": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Waiting for the daemon to confirm your return": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Walk the sessions that need a person in the other direction.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Web viewer": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Workspaces": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Worktree of %s": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "Zoom pane": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "a session transition is in progress": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "actions": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "an operation is in progress": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "build cache": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "cancel %s": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "configure at least one profile and target first": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "create": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "detach": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "disk full": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "disk low": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "expand/collapse": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "menu": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "next": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "next (%s%d)": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "no turn is running": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "no turn is running here or in its sub-agents": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "open": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "open the conversation to interrupt its shell": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "palette": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "pane": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "panes": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "read": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "recover the failed transition first": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "refresh": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "rename profile": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "rendering": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "restore": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "retry Move to recover the retained environment": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "scroll": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "search (filter a/b/w/i/d)": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "select Sessions, Targets, or Profiles first": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "send": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "send/session": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "session": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "sessions": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "settings": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "skip": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "straightforward": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "sub-agents": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "subtle": {
+      "in": [
+        "internal/tui/palette.go"
+      ]
+    },
+    "the session's target is not running": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "there is no other workspace": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "this session has no recovery copy": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "this session has no sub-agents": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "this session is active": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "view": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "web": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    }
+  }
+}

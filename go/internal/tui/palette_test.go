@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -295,7 +296,7 @@ func TestANativeChildsMenuOffersOnlyWhatAppliesToIt(t *testing.T) {
 func TestOpenDescribesAReadOnlyConversationAsReadOnly(t *testing.T) {
 	readOnly := "Show the selected agent's conversation (read-only)."
 	dashboard, parentID, id := dashboardWithFinishedNativeChild()
-	if got := commandDescription(dashboard, CommandIdOpenSession); got != spec(CommandIdOpenSession).description {
+	if got := commandDescription(dashboard, CommandIdOpenSession); got != string(spec(CommandIdOpenSession).description) {
 		t.Fatalf("the parent itself is a session you can type in: %q", got)
 	}
 	dashboard.OpenSubagentWorkspace(parentID)
@@ -344,7 +345,7 @@ func TestPaletteShowsTheSelectedRowAndScrollsTheListOnAShortTerminal(t *testing.
 	if !ok {
 		t.Fatal("the palette chord should leave the palette open")
 	}
-	selectedLabel := spec(palette.entries[palette.selected].id).label
+	selectedLabel := spec(palette.entries[palette.selected].id).label.T()
 	if palette.selected != max(len(palette.entries)-1, 0) {
 		t.Fatal("End selects the final command")
 	}
@@ -924,4 +925,43 @@ func TestGoldenCommandPalette(t *testing.T) {
 	paletteGoldenState(&output, "dashboard after Escape", 120, 44, drawn(dashboard, 120, 44))
 
 	core.AssertGolden(t, "testdata", "command-palette", output.String())
+}
+
+// With `language = "fr"` the palette is French from the catalog: command
+// names, descriptions, group headings, the session's facts (whose value
+// column starts after the widest French label) and the footer hints. A
+// query finds a command by its French name, and still by the English name
+// the documentation uses.
+func TestCommandPaletteInFrenchGolden(t *testing.T) {
+	t.Cleanup(func() { l10n.Configure("") })
+	french := func(session core.SessionRecord) *DashboardState {
+		dashboard := dashboardWithSession(session)
+		config := *dashboard.config.Get()
+		config.Language = "fr"
+		*dashboard.config.Mut() = config
+		dashboard.FocusSessions()
+		// The language follows the configuration at the first draw.
+		drawn(dashboard, 120, 44)
+		return dashboard
+	}
+	var output strings.Builder
+
+	dashboard := french(runningSession())
+	paletteGoldenState(&output, "dashboard footer", 120, 44, drawn(dashboard, 120, 44))
+	openPalette(dashboard)
+	paletteGoldenState(&output, "palette", 120, 44, drawn(dashboard, 120, 44))
+
+	for _, search := range []struct{ label, query string }{
+		{"French name", "suspendre"},
+		{"English name", "suspend"},
+		{"word of a French description", "presse-papiers"},
+		{"no match", "zzz"},
+	} {
+		dashboard := french(runningSession())
+		openPalette(dashboard)
+		paletteTypeQuery(dashboard, search.query)
+		paletteGoldenState(&output, search.label, 120, 44, drawn(dashboard, 120, 44))
+	}
+
+	core.AssertGolden(t, "testdata", "command-palette-fr", output.String())
 }

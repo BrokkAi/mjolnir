@@ -57,14 +57,15 @@ func startupPromptTestStore(t *testing.T) bool {
 	return isolatedTestStore(t, daemonTestsModule)
 }
 
-// skipWithoutLocalBareFixture skips a test whose fixture is a local bare
-// session with a worker root on this machine. A local bare worker root is a
-// POSIX path on every controller, and a Windows controller runs no local
-// bare sessions, so it can hold no such fixture.
-func skipWithoutLocalBareFixture(t *testing.T) {
+// skipWithoutLocalBareFixture skips, on a Windows host, a test whose fixture
+// is a local bare session with a worker root on this machine. A local bare
+// worker root is a POSIX path on every controller, and a Windows controller
+// runs no local bare sessions, so it can hold no such fixture. why says what
+// covering the test through a container or SSH session would take.
+func skipWithoutLocalBareFixture(t *testing.T, why string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
-		t.Skip("#1291: local bare fixture; a Windows controller runs no local bare sessions")
+		t.Skip("#1291: local bare fixture, which a Windows controller runs no session on; " + why)
 	}
 }
 

@@ -340,12 +340,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                │unread marker                                                                       │                │
 │                │  Sessions pane  ─────────────────────────────────────────────────────────────────  │                │
 │                │› Mark all read                                                           ctrl+b a  │                │
-│                │Clear the unread marker on every session in this workspace at once; questions, failu│                │
+│                │Clear the unread marker on every session in this workspace at once; questions,      │                │
+│                │failures, and unreachable sessions stay flagged.                                    │                │
 │                │  Run                                                                               │                │
 │                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
 │                                                                                                                      │
 │                                                                                                                      │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
 │                                      │╭ No conversation open ────────────────────────────────────────────────────────╮

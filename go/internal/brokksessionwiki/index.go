@@ -993,7 +993,7 @@ func prepareIndex(conn *store.Connection, path string) error {
 // these with it.
 var fixupMarks = [...]string{
 	"codex_subagent_upto",
-	"project_case_upto",
+	"project_spelling_upto",
 	"gemini_project_upto",
 	"empty_archive_upto",
 	"large_provenance_reparsed",
@@ -1381,8 +1381,12 @@ func reparseLargeWindowedSessions(conn store.Queryer) error {
 // written by a version without `project_key` merge into one project. Only the
 // paths in rows not yet checked are looked at; a schema bump would re-parse
 // every session on disk to fix a handful of strings.
+//
+// The mark was `project_case_upto` while Windows paths were left as
+// recorded. Its new name has every row checked once more, so the drive-letter,
+// separator and case variants a Windows index already holds merge too.
 func respellProjects(conn store.Queryer) error {
-	const key = "project_case_upto"
+	const key = "project_spelling_upto"
 	mark, top, err := uncheckedRowids(conn, key)
 	if err != nil {
 		return err

@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -562,6 +563,455 @@ func TestToolCachePrepareDetectsImmediateChildManifests(t *testing.T) {
 		toolCacheMust(t, toolCachePrepare(checkout, env))
 		if !strings.Contains(logs.String(), "nested Nx cache mount does not match HOME") {
 			t.Fatalf("expected warning for unused nested Nx cache mount, got %q", logs.String())
+		}
+	})
+}
+
+func TestHostMbxWritableDirectoriesFollowTrustedConfig(t *testing.T) {
+	configBaseFor := func(home string) (string, string) {
+		if runtime.GOOS == "darwin" {
+			return filepath.Join(home, "Library", "Application Support"), filepath.Join(home, "Library", "Caches")
+		}
+		return filepath.Join(home, ".config"), filepath.Join(home, ".cache")
+	}
+
+	t.Run("grants_existing_configured_roots_and_ignores_checkout_target_symlink", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		cwd := filepath.Join(root, "checkout")
+		cacheDir := filepath.Join(root, "optane", "mbx-cache")
+		targetRoot := filepath.Join(root, "optane", "mbx-targets")
+		escapeDir := filepath.Join(root, "escape")
+		for _, dir := range []string{home, cwd, cacheDir, targetRoot, escapeDir} {
+			toolCacheMust(t, os.MkdirAll(dir, 0o755))
+		}
+		toolCacheMust(t, os.Symlink(escapeDir, filepath.Join(cwd, "target")))
+		configBase, _ := configBaseFor(home)
+		configPath := filepath.Join(configBase, "mbx", "config.toml")
+		toolCacheMust(t, os.MkdirAll(filepath.Dir(configPath), 0o755))
+		toolCacheMust(t, os.WriteFile(configPath, fmt.Appendf(nil, "cache_dir = %q\n[target]\nroot = %q\n", cacheDir, targetRoot), 0o600))
+
+		env := map[string]string{"HOME": home}
+		want := []string{gitSandboxCanonical(cacheDir), gitSandboxCanonical(targetRoot)}
+		for _, harness := range []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindClaude, core.HarnessKindDsh, core.HarnessKindMuse} {
+			config := launchConfig("/profile")
+			config.Harness = harness
+			config.Cwd = cwd
+			expected := want
+			if harness == core.HarnessKindMuse {
+				expected = nil
+			}
+			if got := acpSessionDirectories(&config, env); !slices.Equal(got, expected) {
+				t.Fatalf("%s acpSessionDirectories = %q, want %q", harness, got, expected)
+			}
+			if got := harnessSandbox(&config, env).directories; !slices.Equal(got, expected) {
+				t.Fatalf("%s harnessSandbox = %q, want %q", harness, got, expected)
+			}
+			if got := reviewerWorkspaceDirectories(&config); len(got) != 0 {
+				t.Fatalf("%s reviewerWorkspaceDirectories = %q, want empty", harness, got)
+			}
+		}
+
+		spec := acpDriveSpec("fake", core.HarnessKindGrok, core.ExecutionPolicyConfiguredApprovals, cwd)
+		spec.Environment = env
+		spec.AdditionalDirectories = slices.Clone(want)
+		negotiated := sessionDirectoriesNegotiate(&spec, nil)
+		if negotiated.Notice == nil {
+			t.Fatal("expected withhold notice")
+		}
+		for _, dir := range want {
+			if !strings.Contains(*negotiated.Notice, "tool cache "+dir) {
+				t.Fatalf("notice %q did not classify %s as tool cache", *negotiated.Notice, dir)
+			}
+		}
+	})
+
+	t.Run("omits_missing_and_cwd_and_deduplicates_symlink_alias", func(t *testing.T) {
+		root := t.TempDir()
+		cacheDir := filepath.Join(root, "cache")
+		alias := filepath.Join(root, "targets-link")
+		toolCacheMust(t, os.MkdirAll(cacheDir, 0o755))
+		toolCacheMust(t, os.Symlink(cacheDir, alias))
+		canonicalCache := gitSandboxCanonical(cacheDir)
+
+		config := launchConfig("/profile")
+		config.Harness = core.HarnessKindCodex
+		config.Cwd = filepath.Join(root, "checkout")
+
+		missingTargetEnv := map[string]string{
+			"MBX_CACHE_DIR":   cacheDir,
+			"MBX_TARGET_ROOT": filepath.Join(root, "missing"),
+		}
+		if got := acpSessionDirectories(&config, missingTargetEnv); !slices.Equal(got, []string{canonicalCache}) {
+			t.Fatalf("missing target = %q, want %q", got, []string{canonicalCache})
+		}
+
+		aliasEnv := map[string]string{
+			"MBX_CACHE_DIR":   cacheDir,
+			"MBX_TARGET_ROOT": alias,
+		}
+		if got := acpSessionDirectories(&config, aliasEnv); !slices.Equal(got, []string{canonicalCache}) {
+			t.Fatalf("alias target = %q, want %q", got, []string{canonicalCache})
+		}
+
+		config.Cwd = alias
+		if got := acpSessionDirectories(&config, aliasEnv); len(got) != 0 {
+			t.Fatalf("cwd alias = %q, want empty", got)
+		}
+	})
+
+	t.Run("uses_existing_defaults_only_when_mbx_is_on_path", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		bin := filepath.Join(root, "bin")
+		_, cacheBase := configBaseFor(home)
+		defaultCache := filepath.Join(cacheBase, "mbx")
+		toolCacheMust(t, os.MkdirAll(defaultCache, 0o755))
+		toolCacheMust(t, os.MkdirAll(bin, 0o755))
+		toolCacheMust(t, os.WriteFile(filepath.Join(bin, "mbx"), []byte("#!/bin/sh\n"), 0o755))
+
+		config := launchConfig("/profile")
+		config.Harness = core.HarnessKindCodex
+		config.Cwd = filepath.Join(root, "checkout")
+
+		if got := acpSessionDirectories(&config, map[string]string{"HOME": home}); len(got) != 0 {
+			t.Fatalf("without mbx on PATH = %q, want empty", got)
+		}
+		want := []string{gitSandboxCanonical(defaultCache)}
+		if got := acpSessionDirectories(&config, map[string]string{"HOME": home, "PATH": bin}); !slices.Equal(got, want) {
+			t.Fatalf("with mbx on PATH = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("skips_mjolnir_staged_build_cache", func(t *testing.T) {
+		root := t.TempDir()
+		cacheDir := filepath.Join(root, "cache")
+		toolCacheMust(t, os.MkdirAll(cacheDir, 0o755))
+		config := launchConfig("/profile")
+		config.Harness = core.HarnessKindCodex
+		config.Cwd = filepath.Join(root, "checkout")
+		for _, marker := range []string{core.SessionMbxBinEnv, "MJ_MBX_CONFIG_DIR"} {
+			env := map[string]string{"MBX_CACHE_DIR": cacheDir, marker: filepath.Join(root, "staged")}
+			if got := acpSessionDirectories(&config, env); len(got) != 0 {
+				t.Fatalf("marker %s: got %q, want empty", marker, got)
+			}
+		}
+	})
+
+	t.Run("malformed_config_warns_without_failing", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		configBase, _ := configBaseFor(home)
+		configPath := filepath.Join(configBase, "mbx", "config.toml")
+		toolCacheMust(t, os.MkdirAll(filepath.Dir(configPath), 0o755))
+		toolCacheMust(t, os.WriteFile(configPath, []byte("cache_dir = [invalid\n"), 0o600))
+
+		var logs bytes.Buffer
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+		t.Cleanup(func() {
+			slog.SetDefault(previous)
+		})
+		config := launchConfig("/profile")
+		config.Harness = core.HarnessKindCodex
+		config.Cwd = filepath.Join(root, "checkout")
+		if got := acpSessionDirectories(&config, map[string]string{"HOME": home}); len(got) != 0 {
+			t.Fatalf("malformed config = %q, want empty", got)
+		}
+		if !strings.Contains(logs.String(), "host mbx configuration is unreadable") {
+			t.Fatalf("expected warning for malformed mbx config, got %q", logs.String())
+		}
+	})
+
+	t.Run("skips_nested_targets_including_escaping_symlinks", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		cacheDir := filepath.Join(root, "cache")
+		outside := filepath.Join(root, "outside")
+		alias := filepath.Join(root, "cache-alias")
+		realSub := filepath.Join(cacheDir, "real-views")
+		for _, dir := range []string{home, cacheDir, outside, realSub} {
+			toolCacheMust(t, os.MkdirAll(dir, 0o755))
+		}
+		toolCacheMust(t, os.Symlink(outside, filepath.Join(cacheDir, "targets")))
+		toolCacheMust(t, os.Symlink(outside, filepath.Join(cacheDir, "views")))
+		toolCacheMust(t, os.Symlink(cacheDir, alias))
+		canonicalCache := gitSandboxCanonical(cacheDir)
+
+		config := launchConfig("/profile")
+		config.Harness = core.HarnessKindCodex
+		config.Cwd = filepath.Join(root, "checkout")
+
+		// Default <cache>/targets symlinked outside the cache must not earn a grant.
+		var logs bytes.Buffer
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+		t.Cleanup(func() {
+			slog.SetDefault(previous)
+		})
+		if got := acpSessionDirectories(&config, map[string]string{"MBX_CACHE_DIR": cacheDir}); !slices.Equal(got, []string{canonicalCache}) {
+			t.Fatalf("escaping default target = %q, want %q", got, []string{canonicalCache})
+		}
+		if !strings.Contains(logs.String(), "leaves its parent root") {
+			t.Fatalf("expected warning for escaping default target, got %q", logs.String())
+		}
+
+		// Relative target.root symlinked outside the cache is also rejected.
+		configBase, _ := configBaseFor(home)
+		configPath := filepath.Join(configBase, "mbx", "config.toml")
+		toolCacheMust(t, os.MkdirAll(filepath.Dir(configPath), 0o755))
+		toolCacheMust(t, os.WriteFile(configPath, fmt.Appendf(nil, "cache_dir = %q\n[target]\nroot = \"views\"\n", cacheDir), 0o600))
+		if got := acpSessionDirectories(&config, map[string]string{"HOME": home}); !slices.Equal(got, []string{canonicalCache}) {
+			t.Fatalf("escaping relative target = %q, want %q", got, []string{canonicalCache})
+		}
+
+		// A symlinked child reached through an alias of the cache is rejected too.
+		aliasEnv := map[string]string{
+			"MBX_CACHE_DIR":   cacheDir,
+			"MBX_TARGET_ROOT": filepath.Join(alias, "targets"),
+		}
+		if got := acpSessionDirectories(&config, aliasEnv); !slices.Equal(got, []string{canonicalCache}) {
+			t.Fatalf("escaping aliased target = %q, want %q", got, []string{canonicalCache})
+		}
+
+		// An external symlink whose destination chains directly through an entry
+		// inside the writable cache to an outside directory is rejected too.
+		extHop := filepath.Join(root, "ext-hop")
+		toolCacheMust(t, os.Symlink(filepath.Join(cacheDir, "targets"), extHop))
+		extHopEnv := map[string]string{
+			"MBX_CACHE_DIR":   cacheDir,
+			"MBX_TARGET_ROOT": extHop,
+		}
+		if got := acpSessionDirectories(&config, extHopEnv); !slices.Equal(got, []string{canonicalCache}) {
+			t.Fatalf("escaping external hop target = %q, want %q", got, []string{canonicalCache})
+		}
+
+		// A real subdirectory inside the cache inherits the single cache grant.
+		logs.Reset()
+		realEnv := map[string]string{
+			"MBX_CACHE_DIR":   cacheDir,
+			"MBX_TARGET_ROOT": realSub,
+		}
+		if got := acpSessionDirectories(&config, realEnv); !slices.Equal(got, []string{canonicalCache}) {
+			t.Fatalf("nested real target = %q, want %q", got, []string{canonicalCache})
+		}
+		if logs.Len() != 0 {
+			t.Fatalf("unexpected warning for nested real target: %q", logs.String())
+		}
+	})
+
+	t.Run("captured_snapshot_ignores_later_config_changes", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		first := filepath.Join(root, "first-cache")
+		second := filepath.Join(root, "second-cache")
+		for _, dir := range []string{home, first, second} {
+			toolCacheMust(t, os.MkdirAll(dir, 0o755))
+		}
+		configBase, _ := configBaseFor(home)
+		configPath := filepath.Join(configBase, "mbx", "config.toml")
+		toolCacheMust(t, os.MkdirAll(filepath.Dir(configPath), 0o755))
+		toolCacheMust(t, os.WriteFile(configPath, fmt.Appendf(nil, "cache_dir = %q\n", first), 0o600))
+
+		env := map[string]string{"HOME": home}
+		config := launchConfig("/profile")
+		config.Harness = core.HarnessKindGrok
+		config.Cwd = filepath.Join(root, "checkout")
+		captured := resolveSessionDirectories(&config, env)
+
+		// Rewrite config after capture; both sandbox and withhold notice retain the snapshot.
+		toolCacheMust(t, os.WriteFile(configPath, fmt.Appendf(nil, "cache_dir = %q\n", second), 0o600))
+		canonicalFirst := gitSandboxCanonical(first)
+		if got := harnessSandboxWithDirectories(&config, captured.additional).directories; !slices.Equal(got, []string{canonicalFirst}) {
+			t.Fatalf("sandbox directories = %q, want %q", got, []string{canonicalFirst})
+		}
+		spec := acpDriveSpec("fake", core.HarnessKindGrok, core.ExecutionPolicyConfiguredApprovals, config.Cwd)
+		spec.Environment = env
+		spec.AdditionalDirectories = slices.Clone(captured.additional)
+		spec.ToolCacheDirectories = slices.Clone(captured.toolCache)
+		negotiated := sessionDirectoriesNegotiate(&spec, nil)
+		if negotiated.Notice == nil || !strings.Contains(*negotiated.Notice, "tool cache "+canonicalFirst) {
+			t.Fatalf("expected captured tool cache label for %s, got %v", canonicalFirst, negotiated.Notice)
+		}
+	})
+
+	t.Run("resolves_dotdot_after_symlink_before_cleaning", func(t *testing.T) {
+		root := t.TempDir()
+		realParent := filepath.Join(root, "real")
+		realSub := filepath.Join(realParent, "sub")
+		realCache := filepath.Join(realParent, "cache")
+		realTargets := filepath.Join(realParent, "targets")
+		decoyCache := filepath.Join(root, "cache")
+		outside := filepath.Join(root, "outside")
+		for _, dir := range []string{realSub, realCache, realTargets, decoyCache, outside} {
+			toolCacheMust(t, os.MkdirAll(dir, 0o755))
+		}
+		link := filepath.Join(root, "link")
+		toolCacheMust(t, os.Symlink(realSub, link))
+		cacheLink := filepath.Join(root, "cache-link")
+		toolCacheMust(t, os.Symlink(realCache, cacheLink))
+		toolCacheMust(t, os.Symlink(outside, filepath.Join(realCache, "sub")))
+
+		config := launchConfig("/profile")
+		config.Harness = core.HarnessKindCodex
+		config.Cwd = filepath.Join(root, "checkout")
+
+		// `link/../cache` resolves to real/cache under POSIX, not root/cache.
+		env := map[string]string{
+			"MBX_CACHE_DIR":   link + "/../cache",
+			"MBX_TARGET_ROOT": "../targets",
+		}
+		want := []string{gitSandboxCanonical(realCache), gitSandboxCanonical(realTargets)}
+		if got := acpSessionDirectories(&config, env); !slices.Equal(got, want) {
+			t.Fatalf("symlink dotdot env = %q, want %q", got, want)
+		}
+
+		// Stepping into a cache entry and back out via `..` must not earn a separate root.
+		escapeEnv := map[string]string{
+			"MBX_CACHE_DIR":   cacheLink,
+			"MBX_TARGET_ROOT": "sub/../outside",
+		}
+		if got := acpSessionDirectories(&config, escapeEnv); !slices.Equal(got, []string{gitSandboxCanonical(realCache)}) {
+			t.Fatalf("cache entry dotdot escape = %q, want %q", got, []string{gitSandboxCanonical(realCache)})
+		}
+	})
+
+	t.Run("skips_mbx_root_traversing_workspace_or_tool_cache_root", func(t *testing.T) {
+		root := t.TempDir()
+		cwd := filepath.Join(root, "checkout")
+		extraWorkspace := filepath.Join(root, "extra")
+		toolCache := filepath.Join(root, "tool-cache")
+		cacheDir := filepath.Join(root, "mbx-cache")
+		outside := filepath.Join(root, "outside")
+		inCheckoutReal := filepath.Join(cwd, "local-targets")
+		for _, dir := range []string{cwd, extraWorkspace, toolCache, cacheDir, outside, inCheckoutReal} {
+			toolCacheMust(t, os.MkdirAll(dir, 0o755))
+		}
+		cwdLink := filepath.Join(cwd, "targets")
+		extraLink := filepath.Join(extraWorkspace, "targets")
+		toolCacheLink := filepath.Join(toolCache, "targets")
+		extViaCwd := filepath.Join(root, "ext-via-cwd")
+		toolCacheMust(t, os.Symlink(outside, cwdLink))
+		toolCacheMust(t, os.Symlink(outside, extraLink))
+		toolCacheMust(t, os.Symlink(outside, toolCacheLink))
+		toolCacheMust(t, os.Symlink(cwdLink, extViaCwd))
+
+		config := launchConfig("/profile")
+		config.Harness = core.HarnessKindCodex
+		config.Cwd = cwd
+		config.AdditionalDirectories = []string{extraWorkspace}
+		canonicalCache := gitSandboxCanonical(cacheDir)
+		want := []string{extraWorkspace, toolCache, canonicalCache}
+
+		for _, targetRoot := range []string{cwdLink, extraLink, toolCacheLink, extViaCwd} {
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			env := map[string]string{
+				"MJ_TOOL_CACHE_DIR": toolCache,
+				"MBX_CACHE_DIR":     cacheDir,
+				"MBX_TARGET_ROOT":   targetRoot,
+			}
+			got := acpSessionDirectories(&config, env)
+			slog.SetDefault(previous)
+			if !slices.Equal(got, want) {
+				t.Fatalf("targetRoot %s: got %q, want %q", targetRoot, got, want)
+			}
+			if !strings.Contains(logs.String(), "leaves a writable root") {
+				t.Fatalf("targetRoot %s: expected warning, got %q", targetRoot, logs.String())
+			}
+		}
+
+		// A real subdirectory inside cwd is already covered and skipped quietly.
+		var logs bytes.Buffer
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+		t.Cleanup(func() {
+			slog.SetDefault(previous)
+		})
+		env := map[string]string{
+			"MJ_TOOL_CACHE_DIR": toolCache,
+			"MBX_CACHE_DIR":     cacheDir,
+			"MBX_TARGET_ROOT":   inCheckoutReal,
+		}
+		if got := acpSessionDirectories(&config, env); !slices.Equal(got, want) {
+			t.Fatalf("in-checkout real target: got %q, want %q", got, want)
+		}
+		if logs.Len() != 0 {
+			t.Fatalf("unexpected warning for in-checkout real target: %q", logs.String())
+		}
+	})
+
+	t.Run("matches_cache_identity_on_case_insensitive_volume", func(t *testing.T) {
+		root := t.TempDir()
+		upper := filepath.Join(root, "Cache")
+		lower := filepath.Join(root, "cache")
+		outside := filepath.Join(root, "outside")
+		toolCacheMust(t, os.MkdirAll(upper, 0o755))
+		toolCacheMust(t, os.MkdirAll(outside, 0o755))
+		upperInfo, err := os.Stat(upper)
+		toolCacheMust(t, err)
+		lowerInfo, err := os.Stat(lower)
+		if err != nil || !os.SameFile(upperInfo, lowerInfo) {
+			t.Skip("filesystem is case-sensitive")
+		}
+		toolCacheMust(t, os.Symlink(outside, filepath.Join(upper, "views")))
+		config := launchConfig("/profile")
+		config.Harness = core.HarnessKindCodex
+		config.Cwd = filepath.Join(root, "checkout")
+		env := map[string]string{
+			"MBX_CACHE_DIR":   upper,
+			"MBX_TARGET_ROOT": filepath.Join(lower, "views"),
+		}
+		if got := acpSessionDirectories(&config, env); !slices.Equal(got, []string{gitSandboxCanonical(upper)}) {
+			t.Fatalf("case-variant nested symlink = %q, want %q", got, []string{gitSandboxCanonical(upper)})
+		}
+	})
+
+	t.Run("skips_mbx_config_file_inside_writable_or_mbx_root", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		cwd := filepath.Join(root, "dotfiles")
+		cacheDir := filepath.Join(root, "mbx-cache")
+		targetRoot := filepath.Join(root, "mbx-targets")
+		for _, dir := range []string{home, cwd, cacheDir, targetRoot} {
+			toolCacheMust(t, os.MkdirAll(dir, 0o755))
+		}
+		configBody := fmt.Appendf(nil, "cache_dir = %q\n[target]\nroot = %q\n", cacheDir, targetRoot)
+		repoConfig := filepath.Join(cwd, "mbx.toml")
+		cacheConfig := filepath.Join(cacheDir, "config.toml")
+		toolCacheMust(t, os.WriteFile(repoConfig, configBody, 0o600))
+		toolCacheMust(t, os.WriteFile(cacheConfig, configBody, 0o600))
+		configBase, _ := configBaseFor(home)
+		configPath := filepath.Join(configBase, "mbx", "config.toml")
+		toolCacheMust(t, os.MkdirAll(filepath.Dir(configPath), 0o755))
+
+		config := launchConfig("/profile")
+		config.Harness = core.HarnessKindCodex
+		config.Cwd = cwd
+		env := map[string]string{"HOME": home}
+
+		for _, tc := range []struct {
+			name   string
+			target string
+			want   string
+		}{
+			{"workspace_symlink", repoConfig, "inside a writable root"},
+			{"cache_dir_symlink", cacheConfig, "inside a configured mbx root"},
+		} {
+			_ = os.Remove(configPath)
+			toolCacheMust(t, os.Symlink(tc.target, configPath))
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			got := acpSessionDirectories(&config, env)
+			slog.SetDefault(previous)
+			if len(got) != 0 {
+				t.Fatalf("%s: got %q, want empty", tc.name, got)
+			}
+			if !strings.Contains(logs.String(), tc.want) {
+				t.Fatalf("%s: expected warning containing %q, got %q", tc.name, tc.want, logs.String())
+			}
 		}
 	})
 }
