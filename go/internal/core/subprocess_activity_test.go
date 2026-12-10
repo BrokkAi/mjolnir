@@ -103,8 +103,8 @@ func TestSubprocessActivityCancellationAndPipes(t *testing.T) {
 				select {
 				case <-deadline:
 					cancel()
-					<-done
-					t.Fatal("detached process did not start")
+					err := <-done
+					t.Fatalf("detached process did not start: %v", err)
 				default:
 				}
 				data, _ := os.ReadFile(pidfile)
@@ -117,8 +117,8 @@ func TestSubprocessActivityCancellationAndPipes(t *testing.T) {
 				case <-completed:
 				case <-time.After(5 * time.Second):
 					cancel()
-					<-done
-					t.Fatal("leader did not exit")
+					err := <-done
+					t.Fatalf("leader did not exit: %v", err)
 				}
 			}
 			cancel()
@@ -129,8 +129,8 @@ func TestSubprocessActivityCancellationAndPipes(t *testing.T) {
 				}
 			case <-time.After(3 * time.Second):
 				_ = syscall.Kill(pid, syscall.SIGKILL)
-				<-done
-				t.Fatal("detached pipe holder blocked cancellation")
+				err := <-done
+				t.Fatalf("detached pipe holder blocked cancellation: %v", err)
 			}
 		})
 	}

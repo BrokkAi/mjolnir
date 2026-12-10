@@ -399,8 +399,12 @@ func TestLiveSyncOpenCodeVacuumProgressAndCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	calls.Store(0)
-	err := vacuumOpenCodeSnapshot(ctx, func() { calls.Add(1); cancel() }, source, filepath.Join(dir, "cancelled.db"))
+	cancelledPath := filepath.Join(dir, "cancelled.db")
+	err := vacuumOpenCodeSnapshot(ctx, func() { calls.Add(1); cancel() }, source, cancelledPath)
 	if !errors.Is(err, context.Canceled) || calls.Load() == 0 {
 		t.Fatalf("vacuum cancellation: %v, progress %d", err, calls.Load())
+	}
+	if _, err := os.Stat(cancelledPath); !os.IsNotExist(err) {
+		t.Fatalf("cancelled vacuum left output: %v", err)
 	}
 }

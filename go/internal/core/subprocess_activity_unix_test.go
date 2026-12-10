@@ -33,8 +33,8 @@ func TestSubprocessActivitySilentBusyGroupReportsWork(t *testing.T) {
 		t.Fatalf("busy child exited before activity: %v", err)
 	case <-time.After(10 * time.Second):
 		cancel()
-		<-done
-		t.Fatal("busy child did not report activity")
+		err := <-done
+		t.Fatalf("busy child did not report activity: %v", err)
 	}
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {

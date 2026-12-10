@@ -136,14 +136,16 @@ func RunWithInputActivity(ctx context.Context, command *exec.Cmd, input []byte, 
 			if stdoutRead != nil {
 				stdoutRead.Close()
 			}
+			// Pipe closure can make these operations fail; cancellation is
+			// the error reported to the caller.
 			if inputDone != nil {
-				<-inputDone
+				<-inputDone //nolint:errcheck // Cancellation and pipe closure supersede the pipe error.
 			}
 			if stdoutDone != nil {
-				<-stdoutDone
+				<-stdoutDone //nolint:errcheck // Cancellation and pipe closure supersede the pipe error.
 			}
 			if stderrDone != nil {
-				<-stderrDone
+				<-stderrDone //nolint:errcheck // Cancellation and pipe closure supersede the pipe error.
 			}
 			return ProcessOutput{}, ctx.Err()
 		case <-ticker.C:

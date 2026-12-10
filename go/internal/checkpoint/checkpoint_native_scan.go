@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -675,10 +676,6 @@ func claudeSessionProjectSlug(relativePath string, sessionID string) (string, bo
 	return "", false
 }
 
-func collectClaudeMemoryTree(home string, path string, output *[]core.NativeArtifact) error {
-	return collectClaudeMemoryTreeContext(context.Background(), func() {}, home, path, output)
-}
-
 func collectClaudeMemoryTreeContext(ctx context.Context, progress func(), home string, path string, output *[]core.NativeArtifact) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1147,8 +1144,21 @@ func sqliteNativeDatabaseSnapshotFileContext(ctx context.Context, progress func(
 		if err != nil {
 			return nil, err
 		}
-		if err := vacuumOpenCodeSnapshot(ctx, progress, snapshot.Name(), vacuumed.Name()); err != nil {
-			removeSqliteSnapshotFile(vacuumed)
+		vacuumPath := vacuumed.Name()
+		if err := vacuumed.Close(); err != nil {
+			if removeErr := os.Remove(vacuumPath); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+				err = errors.Join(err, removeErr)
+			}
+			return nil, err
+		}
+		if err := vacuumOpenCodeSnapshot(ctx, progress, snapshot.Name(), vacuumPath); err != nil {
+			return nil, err
+		}
+		vacuumed, err = os.Open(vacuumPath)
+		if err != nil {
+			if removeErr := os.Remove(vacuumPath); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+				err = errors.Join(err, removeErr)
+			}
 			return nil, err
 		}
 		return vacuumed, nil
@@ -1251,23 +1261,34 @@ func sqliteObserveWrites(progress func(), paths []string, work func() error) err
 			}
 		}
 	}()
-	defer func() { close(stop); <-done }()
-	return work()
+	var once sync.Once
+	finish := func() { once.Do(func() { close(stop); <-done }) }
+	defer finish()
+	err := work()
+	finish()
+	return err
 }
 
-func vacuumOpenCodeSnapshot(ctx context.Context, progress func(), source, destination string) error {
+func vacuumOpenCodeSnapshot(ctx context.Context, progress func(), source, destination string) (err error) {
 	db, err := sql.Open("sqlite", core.SQLiteFileURI(source, ""))
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	return sqliteObserveWrites(progress, []string{destination}, func() error {
-		_, err := db.ExecContext(ctx, "VACUUM INTO ?", destination)
-		if ctx.Err() != nil {
-			return ctx.Err()
+	if err == nil {
+		err = sqliteObserveWrites(progress, []string{destination}, func() error {
+			_, execErr := db.ExecContext(ctx, "VACUUM INTO ?", destination)
+			return execErr
+		})
+		if closeErr := db.Close(); err == nil {
+			err = closeErr
 		}
-		return err
-	})
+	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		if removeErr := os.Remove(destination); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+			err = errors.Join(err, removeErr)
+		}
+	}
+	return err
 }
 
 // sqliteBusy and sqliteLocked are SQLite's primary result codes for a
@@ -1276,13 +1297,6 @@ const (
 	sqliteBusy   = 5
 	sqliteLocked = 6
 )
-
-// sqliteCopyInto copies every page of the database at source into the
-// database file at destination in page batches, then applies edit to the
-// copy and moves any log the copy keeps into its file.
-func sqliteCopyInto(source string, destination string, label string, edit func(*sql.Conn) error) error {
-	return sqliteCopyIntoContext(context.Background(), nil, source, destination, label, edit)
-}
 
 func sqliteCopyIntoContext(ctx context.Context, progress func(), source string, destination string, label string, edit func(*sql.Conn) error) error {
 	sourceDB, err := sql.Open("sqlite", core.SQLiteFileURI(source, "mode=ro"))
@@ -1319,7 +1333,7 @@ func sqliteCopyIntoContext(ctx context.Context, progress func(), source string, 
 	}
 	// SQLite's backup takes the destination as a path, whatever its
 	// encoding.
-	err = sourceConn.Raw(func(driverConn any) error {
+	err = sourceConn.Raw(func(driverConn any) (result error) {
 		backuper, ok := driverConn.(interface {
 			NewBackup(string) (*sqlite.Backup, error)
 		})
@@ -1330,6 +1344,11 @@ func sqliteCopyIntoContext(ctx context.Context, progress func(), source string, 
 		if err != nil {
 			return err
 		}
+		defer func() {
+			if finishErr := backup.Finish(); result == nil {
+				result = finishErr
+			}
+		}()
 		deadline := time.Now().Add(5 * time.Second)
 		// A caller that takes no progress (a checkpoint export) copies in
 		// one step.
@@ -1340,7 +1359,6 @@ func sqliteCopyIntoContext(ctx context.Context, progress func(), source string, 
 		copiedMost := 0
 		for {
 			if err := ctx.Err(); err != nil {
-				backup.Finish()
 				return err
 			}
 			more, err := backup.Step(batch)
@@ -1355,7 +1373,6 @@ func sqliteCopyIntoContext(ctx context.Context, progress func(), source string, 
 				case copied < copiedMost:
 					// The held snapshot rules a restart out; one would make
 					// progress reports repeat the same pages.
-					backup.Finish()
 					return fmt.Errorf("%s's database backup restarted despite its read snapshot", label)
 				}
 				if more {
@@ -1371,7 +1388,6 @@ func sqliteCopyIntoContext(ctx context.Context, progress func(), source string, 
 				if !errors.As(err, &failure) {
 					// The step's failure is the one to report; Finish
 					// only releases the backup and repeats it.
-					_ = backup.Finish()
 					return err
 				}
 				switch failure.Code() & 0xff {
@@ -1380,7 +1396,6 @@ func sqliteCopyIntoContext(ctx context.Context, progress func(), source string, 
 				case sqliteLocked:
 					state = "Locked"
 				default:
-					_ = backup.Finish()
 					return err
 				}
 			}
@@ -1388,16 +1403,14 @@ func sqliteCopyIntoContext(ctx context.Context, progress func(), source string, 
 			if time.Now().Before(deadline) {
 				select {
 				case <-ctx.Done():
-					backup.Finish()
 					return ctx.Err()
 				case <-time.After(50 * time.Millisecond):
 				}
 				continue
 			}
-			_ = backup.Finish()
 			return fmt.Errorf("%s's database stayed busy (%s)", label, state)
 		}
-		return backup.Finish()
+		return nil
 	})
 	if progress != nil {
 		// The snapshot only read; ending it cannot lose anything.

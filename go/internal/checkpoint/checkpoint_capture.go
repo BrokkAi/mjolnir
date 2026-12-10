@@ -641,13 +641,6 @@ func collectSubagentReportsContext(ctx context.Context, progress func(), workspa
 	return artifacts, omitted, nil
 }
 
-// readSubagentReport reads at most limit bytes of the report at path. When
-// the bytes read no longer fit after total, it returns the file's current
-// size as grown instead of the data.
-func readSubagentReport(path string, limit uint64, total uint64) (data []byte, grown *uint64, err error) {
-	return readSubagentReportContext(context.Background(), func() {}, path, limit, total)
-}
-
 func readSubagentReportContext(ctx context.Context, progress func(), path string, limit uint64, total uint64) (data []byte, grown *uint64, err error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -1703,13 +1696,6 @@ func CollectCheckpointSupplementalArtifactsContext(ctx context.Context, progress
 		return nil, CheckpointReportOmissions{}, fmt.Errorf("read project memory checkpoint endpoint: %w", launchErr)
 	}
 	return artifacts, omittedReports, nil
-}
-
-// collectProjectMemoryTree collects a memory tree. Native archives store
-// files, so retain an empty memory root with a hidden marker. Memory
-// snapshots ignore hidden entries, including this marker.
-func collectProjectMemoryTree(home, root string, artifacts *[]core.NativeArtifact) error {
-	return collectProjectMemoryTreeContext(context.Background(), func() {}, home, root, artifacts)
 }
 
 func collectProjectMemoryTreeContext(ctx context.Context, progress func(), home, root string, artifacts *[]core.NativeArtifact) error {

@@ -6150,7 +6150,7 @@ func serveLiveSync(ctx context.Context, relay *RelayCell, frames <-chan connecti
 		close(final)
 		close(updates)
 		if !writerDone {
-			<-written
+			<-written //nolint:errcheck // The interrupted connection supersedes its write error.
 			writerDone = true
 		}
 	}
@@ -6188,7 +6188,7 @@ func serveLiveSync(ctx context.Context, relay *RelayCell, frames <-chan connecti
 				cancel()
 				interruptWrite()
 				if !writerDone {
-					<-written
+					<-written //nolint:errcheck // The interrupted connection supersedes its write error.
 				}
 			} else {
 				abort()
@@ -6210,7 +6210,7 @@ func serveLiveSync(ctx context.Context, relay *RelayCell, frames <-chan connecti
 				cancel()
 				interruptWrite()
 				if !writerDone {
-					<-written
+					<-written //nolint:errcheck // The interrupted connection supersedes its write error.
 				}
 			} else {
 				abort()
