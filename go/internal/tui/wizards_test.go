@@ -4058,10 +4058,12 @@ func TestChangingTheBundleRepreparesTheSizeUnlessEdited(t *testing.T) {
 		t.Fatalf("allocation %s, want the edited size to survive the bundle change", wzDebugAllocation(allocation))
 	}
 
-	// On a target with a hard RAM budget, switching to a bundle whose
-	// configured size exceeds the RAM left re-validates: the wizard
-	// returns to the size editor with the refusal instead of reaching
-	// the review with a size the daemon would refuse.
+	// On a target with a hard RAM budget, highlighting a bundle whose
+	// configured size exceeds the RAM left validates the size (the
+	// error is current) but stays on the bundle step, so the user can
+	// browse on to a bundle that fits. Only confirming — advancing
+	// from the bundle step — sends an unlaunchable size back to the
+	// size editor.
 	configuration := config()
 	container := *configuration.Targets["podman"].Container()
 	hardLimit := true
@@ -4071,6 +4073,10 @@ func TestChangingTheBundleRepreparesTheSizeUnlessEdited(t *testing.T) {
 	plain.CPUs = wzPtr("2")
 	plain.Memory = wzPtr("4g")
 	configuration.Bundles["aaa-plain"] = plain
+	fitting := plain
+	fitting.CPUs = wzPtr("4")
+	fitting.Memory = wzPtr("6g")
+	configuration.Bundles["mmm-fits"] = fitting
 	sizedBundle := plain
 	sizedBundle.CPUs = wzPtr("8")
 	sizedBundle.Memory = wzPtr("16g")
@@ -4090,18 +4096,60 @@ func TestChangingTheBundleRepreparesTheSizeUnlessEdited(t *testing.T) {
 	if step := newWizard(dashboard).step; step != WizardStepBundle {
 		t.Fatalf("step %v, want Bundle", step)
 	}
+	assertOverBudget := func() {
+		t.Helper()
+		wizard := newWizard(dashboard)
+		if wizard.resourceAllocation != nil {
+			t.Fatalf("allocation %s, want none", wzDebugAllocation(wizard.resourceAllocation))
+		}
+		if wizard.sizingError == nil || !strings.Contains(*wizard.sizingError, "this target is configured to enforce RAM limits") {
+			t.Fatalf("sizing error %v, want the hard RAM refusal", wizard.sizingError)
+		}
+	}
 	terminal := newWizardsTerminal(120, 30)
 	clickProjectText(t, dashboard, terminal, "zzz-sized")
+	if step := newWizard(dashboard).step; step != WizardStepBundle {
+		t.Fatalf("step %v, want Bundle (highlighting never changes step)", step)
+	}
+	assertOverBudget()
+
+	// Highlighting past it to a bundle that fits re-prepares that
+	// bundle's default, and confirming launches with it.
+	clickProjectText(t, dashboard, terminal, "mmm-fits")
+	fittingSize := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 6 * gib})
+	if allocation := newWizard(dashboard).resourceAllocation; !wzEqual(allocation, fittingSize) {
+		t.Fatalf("allocation %s, want the fitting bundle's size", wzDebugAllocation(allocation))
+	}
+	activateProjectControl(dashboard, WizardControlNext)
+	if step := newWizard(dashboard).step; step != WizardStepReview {
+		t.Fatalf("step %v, want Review", step)
+	}
+	create, ok := dashboard.createSessionActionWithoutClosing(newWizard(dashboard)).(DashboardActionCreateSession)
+	if !ok || create.BundleID != "mmm-fits" || !wzEqual(create.ResourceAllocation, fittingSize) {
+		t.Fatalf("create %s, want the fitting bundle with its default size", wzDebug(create))
+	}
+	activateProjectControl(dashboard, WizardControlBack)
+	if step := newWizard(dashboard).step; step != WizardStepBundle {
+		t.Fatalf("step %v, want Bundle", step)
+	}
+
+	// Confirming the over-budget bundle returns to the size editor.
+	clickProjectText(t, dashboard, terminal, "zzz-sized")
+	if step := newWizard(dashboard).step; step != WizardStepBundle {
+		t.Fatalf("step %v, want Bundle (highlighting never changes step)", step)
+	}
+	assertOverBudget()
+	activateProjectControl(dashboard, WizardControlNext)
 	wizard := newWizard(dashboard)
 	if wizard.step != WizardStepTarget {
-		t.Fatalf("step %v, want Target (the size editor) after the over-budget bundle switch", wizard.step)
+		t.Fatalf("step %v, want Target (the size editor) after confirming the over-budget bundle", wizard.step)
 	}
 	if wizard.resourceAllocation != nil {
 		t.Fatalf("allocation %s, want none", wzDebugAllocation(wizard.resourceAllocation))
 	}
-	if wizard.sizingError == nil || !strings.Contains(*wizard.sizingError, "this target is configured to enforce RAM limits") {
-		t.Fatalf("sizing error %v, want the hard RAM refusal", wizard.sizingError)
-	}
+	// The redirect's focus lands on the next frame's declare, as with a
+	// capacity-change redirect.
+	capturedDrawn(dashboard, 120, 30)
 	wzFocusIs(t, &wizard.form, WizardControlResourceCpu)
 	if targetAdvanceEnabled(dashboard, wizard) {
 		t.Fatal("an over-budget bundle size cannot advance")

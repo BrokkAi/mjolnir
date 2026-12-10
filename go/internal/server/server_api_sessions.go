@@ -1049,13 +1049,10 @@ func wikiRestore(ctx context.Context, state *serverState, r *http.Request) (*Res
 		if err := requireNamedProfile(&snapshot, request.ProfileID); err != nil {
 			return nil, err
 		}
-		defaultAllocation, err := newSessionAllocation(state, request.TargetID, nil, nil, nil)
-		if err != nil {
-			return nil, err
-		}
-		if resourceAllocation == nil && defaultAllocation != nil {
-			resourceAllocation = *defaultAllocation
-		}
+		// An omitted allocation stays omitted: the daemon resolves the
+		// default after it has identified the archived project's bundle,
+		// so a bundle-configured size is not pre-empted here by the
+		// target's snapshot default arriving as an explicit allocation.
 	}
 	// Once admitted, registration and the archived hand-off must finish
 	// together even if the HTTP client disconnects.

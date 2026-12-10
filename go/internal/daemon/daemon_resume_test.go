@@ -16,6 +16,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -1680,6 +1681,67 @@ func TestRemovedHostObservationPreservesCheckpointAsError(t *testing.T) {
 
 // Hard-won: 352a87453: queued Resume reused the Running state from before Suspend.
 // Hard-won: f9e68d823: queued Resume skipped the deferred Podman cleanup produced by Suspend.
+// The reservation decides a sizeless session's size once, at admission,
+// and returns that exact allocation for the controller's resume to
+// provision with — provisioning never re-resolves against a fresher
+// capacity reading than the lease holds.
+func TestReserveResumeContainerCapacityResolvesTheSizelessDefaultOnce(t *testing.T) {
+	suspendSkipUnlessUnix(t)
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), resumeTestTimeout)
+	defer cancel()
+
+	config := core.DefaultConfig()
+	podman, err := core.UnmarshalTargetTemplateJSON([]byte(`{"kind":"local-podman"}`))
+	resumeMust(t, err)
+	config.Targets["podman"] = podman
+	bundleCPUs, bundleMemory := "20", "40g"
+	github := "https://github.com/example/p1.git"
+	config.Bundles["sized"] = core.ProjectBundle{
+		PrimaryRepo:  "app",
+		Repositories: []core.ProjectRepository{{ID: "app", Github: &github, Destination: "app"}},
+		CPUs:         &bundleCPUs,
+		Memory:       &bundleMemory,
+	}
+	resumeMust(t, config.Save())
+	workspace, err := store.CreateWorkspace("Sizeless resume")
+	resumeMust(t, err)
+	session := runtimeTestSession("sizeless-resume", workspace.ID, core.SessionStateStopped)
+	session.BundleID = "sized"
+	session.TargetTemplateID = "podman"
+	resumeSaveSession(t, &session)
+	state := testRuntimeStateLoadingTheStore(t)
+
+	container := func(cpus, memoryGiB uint64) core.SessionResourceAllocation {
+		return core.SessionResourceAllocationContainer{Cpus: cpus, MemoryBytes: memoryGiB << 30}
+	}
+	_, _, allocation, err := state.reserveResumeContainerCapacity(ctx, &client.ResumeSessionRequest{
+		SessionID:        session.ID,
+		WorkspaceID:      workspace.ID,
+		ProfileID:        session.LastProfile,
+		TargetTemplateID: "podman",
+	})
+	resumeMust(t, err)
+	if !reflect.DeepEqual(allocation, container(20, 40)) {
+		t.Fatalf("reserved allocation = %#v, want the bundle default %#v", allocation, container(20, 40))
+	}
+
+	_, _, allocation, err = state.reserveResumeContainerCapacity(ctx, &client.ResumeSessionRequest{
+		SessionID:          session.ID,
+		WorkspaceID:        workspace.ID,
+		ProfileID:          session.LastProfile,
+		TargetTemplateID:   "podman",
+		ResourceAllocation: container(3, 9),
+	})
+	resumeMust(t, err)
+	if !reflect.DeepEqual(allocation, container(3, 9)) {
+		t.Fatalf("requested allocation = %#v, want %#v", allocation, container(3, 9))
+	}
+}
+
 func TestQueuedResumeRechecksStateAfterSuspendBeforeReservingCapacity(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the Rust test is unix only")

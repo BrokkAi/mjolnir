@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -183,5 +184,70 @@ func TestWikiSearchGenerationsCoverCommitsAndRunningRequestsCoalesce(t *testing.
 	}
 	if want := []string{id}; !reflect.DeepEqual(hitIDs, want) {
 		t.Fatalf("live matches = %v, want %v", hitIDs, want)
+	}
+}
+
+// A wiki restore with no explicit allocation resolves its size in the
+// daemon, after the bundle is identified: a configured bundle's default
+// governs ahead of the target's configured size. An explicit allocation
+// in the request still wins unchanged.
+func TestWikiRestoreAllocationResolvesTheIdentifiedBundleDefault(t *testing.T) {
+	suspendSkipUnlessUnix(t)
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	ctx, cancel := context.WithTimeout(t.Context(), wikiTestBound)
+	defer cancel()
+
+	config := core.DefaultConfig()
+	podman, err := core.UnmarshalTargetTemplateJSON([]byte(`{"kind":"local-podman","cpus":"16","memory":"32g"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Targets["podman"] = podman
+	config.Targets["bare"] = core.TargetTemplateLocalBare{}
+	bundleCPUs, bundleMemory := "20", "40g"
+	github := "https://github.com/example/p1.git"
+	config.Bundles["sized"] = core.ProjectBundle{
+		PrimaryRepo:  "app",
+		Repositories: []core.ProjectRepository{{ID: "app", Github: &github, Destination: "app"}},
+		CPUs:         &bundleCPUs,
+		Memory:       &bundleMemory,
+	}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	runtime := testRuntimeStateLoadingTheStore(t)
+
+	container := func(cpus, memoryGiB uint64) core.SessionResourceAllocation {
+		return core.SessionResourceAllocationContainer{Cpus: cpus, MemoryBytes: memoryGiB << 30}
+	}
+	cases := []struct {
+		name      string
+		request   client.WikiRestoreRequest
+		bundleID  string
+		want      core.SessionResourceAllocation
+		wantError bool
+	}{
+		{"bundle default over target", client.WikiRestoreRequest{TargetTemplateID: "podman"}, "sized", container(20, 40), false},
+		{"target default for an ad-hoc bundle", client.WikiRestoreRequest{TargetTemplateID: "podman"}, "ad-hoc", container(16, 32), false},
+		{"bare target has no default", client.WikiRestoreRequest{TargetTemplateID: "bare"}, "sized", nil, false},
+		{"explicit allocation wins", client.WikiRestoreRequest{TargetTemplateID: "podman", ResourceAllocation: container(3, 9)}, "sized", container(3, 9), false},
+	}
+	for _, tc := range cases {
+		got, err := runtime.wikiRestoreAllocation(ctx, tc.request, tc.bundleID)
+		if tc.wantError {
+			if err == nil {
+				t.Fatalf("%s: succeeded, want an error", tc.name)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("%s: allocation = %#v, want %#v", tc.name, got, tc.want)
+		}
 	}
 }

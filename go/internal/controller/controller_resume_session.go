@@ -85,10 +85,15 @@ func (c *Controller) ResumeSessionControlledWithRepositoryPreflightAndAdmission(
 	)
 }
 
-// Limits are the destination host's latest totals when a reading is
-// available, so a session with no size of its own is clamped exactly as a
-// new launch on that target is; nil leaves it unclamped.
-func (c *Controller) ResumeSessionWithConfirmedLoss(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func(), limits *core.HostContainerSize) (core.MaterializedSession, error) {
+// SizelessDefault is the allocation the caller already decided for a
+// session with no requested or stored size — the daemon resume path
+// resolves it once at capacity admission (clamped to the destination
+// host's latest totals) and reserves exactly it, so provisioning here
+// uses that decision instead of re-reading capacity and possibly
+// resolving a larger size than the lease holds. Nil is only for callers
+// that make no admission decision (restart recovery, tests): the resume
+// then resolves the destination default itself, unclamped.
+func (c *Controller) ResumeSessionWithConfirmedLoss(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation) (core.MaterializedSession, error) {
 	return c.resumeSessionWithOrigin(
 		ctx,
 		sessionID,
@@ -100,7 +105,7 @@ func (c *Controller) ResumeSessionWithConfirmedLoss(ctx context.Context, session
 		loss,
 		executor,
 		onAccepted,
-		limits,
+		sizelessDefault,
 	)
 }
 
@@ -163,12 +168,12 @@ func (c *Controller) retireDeadInPlaceMove(sessionID string, reason string) erro
 	return nil
 }
 
-func (c *Controller) resumeSessionWithOrigin(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func(), limits *core.HostContainerSize) (core.MaterializedSession, error) {
+func (c *Controller) resumeSessionWithOrigin(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation) (core.MaterializedSession, error) {
 	if err := c.EnsureSupportedOnWindowsTarget(sessionID, &targetID, "resume"); err != nil {
 		return core.MaterializedSession{}, err
 	}
 	return store.Run(ctx, sessionID, "resume session with origin", executor, func(ctx context.Context) (core.MaterializedSession, error) {
-		return c.resumeSessionWithOriginUnderPermit(ctx, sessionID, profileID, targetID, options, repositoryPreflight, moveOperation, loss, executor, onAccepted, limits)
+		return c.resumeSessionWithOriginUnderPermit(ctx, sessionID, profileID, targetID, options, repositoryPreflight, moveOperation, loss, executor, onAccepted, sizelessDefault)
 	})
 }
 
@@ -182,7 +187,7 @@ type directMoveSource struct {
 
 // Rust: the body of `resume_session_with_origin`, run under the session's
 // worker permit (`worker_lifecycle::run`).
-func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func(), limits *core.HostContainerSize) (core.MaterializedSession, error) {
+func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation) (core.MaterializedSession, error) {
 	var none core.MaterializedSession
 	owner, err := store.Require(ctx, sessionID)
 	if err != nil {
@@ -778,10 +783,16 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	}
 	// A session with no size of its own, such as an imported one, takes the
 	// size a Move would give it; a container target refuses a launch without
-	// one. The daemon reserves capacity with the same rule.
+	// one. The daemon resume path passes the allocation it already reserved
+	// capacity for (SizelessDefault), so this never re-resolves against a
+	// fresher capacity reading than the lease holds. Callers that made no
+	// admission decision pass nil and resolve here, unclamped.
 	inheritedSize := previous.ResourceAllocation
 	if inheritedSize == nil {
-		inheritedSize = DefaultContainerAllocation(&c.State, targetTemplate, c.Config.BundleContainerSize(previous.BundleID), limits)
+		inheritedSize = sizelessDefault
+	}
+	if inheritedSize == nil {
+		inheritedSize = DefaultContainerAllocation(&c.State, targetTemplate, c.Config.BundleContainerSize(previous.BundleID), nil)
 	}
 	destinationResourceAllocation, destinationMounts, destinationNotice := destinationSettings(
 		targetTemplate, inheritedSize, previous.AdditionalMounts, resourceAllocation, additionalMounts,

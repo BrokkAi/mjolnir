@@ -44,16 +44,15 @@ func runtimeStateArchiveSelection(controllerArg *controller.Controller, now time
 // long preflight begins. The lease lives until the daemon has published
 // the resumed session as `Provisioning` or the lifecycle ends.
 //
-// A session with no size of its own, such as an imported one, is reserved the
-// size a Move would give it, the size the controller's resume then provisions
-// with.
-func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, request *client.ResumeSessionRequest) (containerCapacityLease, bool, error) {
+// The allocation resolved here is the one decision for this resume: the
+// caller carries it into the controller's resume as the sizeless default,
+// so provisioning uses exactly the size reserved, clamped once to the
+// destination host's totals at admission — never a size re-resolved
+// against a fresher reading than the lease holds.
+func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, request *client.ResumeSessionRequest) (containerCapacityLease, bool, core.SessionResourceAllocation, error) {
 	sessionID := request.SessionID
 	targetTemplateID := request.TargetTemplateID
 	requestedAllocation := request.ResourceAllocation
-	// The same destination-host totals the controller's resume clamps a
-	// sizeless session to, so the reservation and the provisioning size
-	// decide identically.
 	limits := r.containerHostLimits(targetTemplateID)
 	allocation, err := blocking(ctx, func() (core.SessionResourceAllocation, error) {
 		loaded, err := controller.ControllerLoad()
@@ -76,14 +75,14 @@ func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, reque
 		return nil, nil
 	})
 	if err != nil {
-		return containerCapacityLease{}, false, err
+		return containerCapacityLease{}, false, nil, err
 	}
 	admission, err := r.admitContainerLaunch(ctx, request.TargetTemplateID, allocation, &request.SessionID, map[string]struct{}{}, nil)
 	if err != nil {
-		return containerCapacityLease{}, false, err
+		return containerCapacityLease{}, false, nil, err
 	}
 	lease, held := admission.intoLease()
-	return lease, held, nil
+	return lease, held, allocation, nil
 }
 
 func (r *RuntimeState) lossAffectedWorkerIsAttached(ctx context.Context, sessionID string) (bool, error) {
@@ -455,7 +454,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					return nil, err
 				}
 			}
-			capacityReservation, reserved, err := state.reserveResumeContainerCapacity(ctx, &request)
+			capacityReservation, reserved, resolvedAllocation, err := state.reserveResumeContainerCapacity(ctx, &request)
 			if err != nil {
 				return nil, err
 			}
@@ -497,7 +496,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				loss,
 				&executor,
 				func() { accepted.SendReplace(&async.Result[struct{}]{}) },
-				state.containerHostLimits(request.TargetTemplateID),
+				resolvedAllocation,
 			); err != nil {
 				return nil, err
 			}

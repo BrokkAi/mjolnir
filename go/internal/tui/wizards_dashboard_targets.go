@@ -406,19 +406,34 @@ func (d *DashboardState) rememberSizeTakesEffect(wizard WizardDraft) bool {
 // size after its bundle changed. The target step runs before the bundle
 // step, so the size was prepared against the previously selected bundle;
 // a size the user edited on the target step is theirs and stays. The
-// re-prepared size is validated (prepareWizardTarget does); when it
-// cannot launch, the wizard returns to the size editor with the error —
-// the same place a capacity change sends it (refreshResourceDraft) —
-// instead of carrying a nil allocation to the review.
+// re-prepared size is validated (prepareWizardTarget does) so the sizing
+// error is current, but highlighting a bundle never changes step: the
+// user may browse past a bundle whose size cannot launch to one that
+// fits. confirmPreparedSize decides at confirm time.
 func (d *DashboardState) reprepareNewWizardSizeForBundle(wizard *NewWizard) {
 	if wizard.resourceEditor.edited {
 		return
 	}
 	d.prepareWizardTarget(wizard)
-	if wizard.resourceAllocation == nil && core.IsContainerTarget(d.config.Get().Targets[wizard.target]) {
-		wizard.SetStep(WizardStepTarget)
-		wizard.form.Focus(WizardControlResourceCpu)
+}
+
+// confirmPreparedSize is the one place that decides whether the prepared
+// size may proceed past a confirm point (leaving the bundle step, a
+// created bundle's jump to review, launching from review). The size was
+// validated when prepared or edited; when a container target's size
+// cannot launch, it returns the wizard to the size editor with that
+// error instead of letting it reach the review. Targets that take no
+// size always confirm.
+func (d *DashboardState) confirmPreparedSize(wizard *NewWizard) bool {
+	if !core.IsContainerTarget(d.config.Get().Targets[wizard.target]) {
+		return true
 	}
+	if wizard.resourceAllocation != nil {
+		return true
+	}
+	wizard.SetStep(WizardStepTarget)
+	wizard.form.Focus(WizardControlResourceCpu)
+	return false
 }
 
 // hostLimits is the logical cores and total memory of the host that runs
