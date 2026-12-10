@@ -140,20 +140,17 @@ func (r *RuntimeState) wakeMailboxActorChange(id string, old, next mailboxActorD
 	if old == next || r.ownerField == nil {
 		return
 	}
-	parents := withOwner(r, func(owner *runtimeStateOwner) []string {
-		var ids []string
+	withOwner(r, func(owner *runtimeStateOwner) struct{} {
 		if _, ok := owner.indexes.reportParents.Get(id); ok &&
 			(old.connected != next.connected || old.hasSnapshot != next.hasSnapshot || old.requests != next.requests || old.completions != next.completions || old.queueError != next.queueError) {
-			ids = append(ids, id)
+			r.mailboxWake.wakeParents(id)
 		}
-		// Keep requests, completions, and queueError in the child comparison
-		// because childHandbackPending reads the child's delegation queue.
+		// The child's delegation queue also affects its handback.
 		if relation := owner.controller().State.Subagents.GetShared(id); relation != nil {
-			ids = append(ids, relation.ParentSessionID)
+			r.mailboxWake.wakeChild(relation.ParentSessionID, id)
 		}
-		return ids
+		return struct{}{}
 	})
-	r.mailboxWake.wakeParents(parents...)
 }
 
 // RunDaemonProcess runs the daemon until it is asked to stop. ctx is the

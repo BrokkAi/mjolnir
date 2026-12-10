@@ -2275,29 +2275,42 @@ type activeChildSummary struct {
 	TaskName       string
 }
 
+// Offline callers have no runtime owner; use individual session reads.
 func orchestratorActiveChildrenSync(orchestratorID string) ([]activeChildSummary, error) {
 	children, err := store.ListSubagents(orchestratorID)
 	if err != nil {
 		return nil, err
 	}
-	pendingFinished, err := store.PendingSubagentFinishedChildren(orchestratorID)
-	if err != nil {
-		return nil, err
-	}
-	state, err := store.LoadState()
-	if err != nil {
-		return nil, err
-	}
-	var active []activeChildSummary
+	var active, stopped []activeChildSummary
 	for _, child := range children {
 		if child.Kind != core.SubagentKindWorker {
 			continue
 		}
-		session, found := state.Sessions.Get(child.ChildSessionID)
-		hasLiveWorker := found && session.State.HasLiveWorker()
-		_, hasPendingFinish := pendingFinished[child.ChildSessionID]
-		if hasLiveWorker || hasPendingFinish {
-			active = append(active, activeChildSummary{ChildSessionID: child.ChildSessionID, TaskName: child.TaskName})
+		state, found, err := store.LoadSessionState(child.ChildSessionID)
+		if err != nil {
+			return nil, err
+		}
+		summary := activeChildSummary{ChildSessionID: child.ChildSessionID, TaskName: child.TaskName}
+		if found && state.HasLiveWorker() {
+			active = append(active, summary)
+		} else {
+			stopped = append(stopped, summary)
+		}
+	}
+	return includePendingFinished(orchestratorID, active, stopped)
+}
+
+func includePendingFinished(orchestratorID string, active, stopped []activeChildSummary) ([]activeChildSummary, error) {
+	if len(stopped) == 0 {
+		return active, nil
+	}
+	pending, err := store.PendingSubagentFinishedChildren(orchestratorID)
+	if err != nil {
+		return nil, err
+	}
+	for _, child := range stopped {
+		if _, ok := pending[child.ChildSessionID]; ok {
+			active = append(active, child)
 		}
 	}
 	return active, nil
@@ -2305,7 +2318,37 @@ func orchestratorActiveChildrenSync(orchestratorID string) ([]activeChildSummary
 
 func (a *ApiBackend) orchestratorActiveChildren(ctx context.Context, orchestratorID string) ([]activeChildSummary, error) {
 	return apiBlocking(ctx, "load orchestrator active children", func() ([]activeChildSummary, error) {
-		return orchestratorActiveChildrenSync(orchestratorID)
+		exports, ok := a.exports.(delegationExports)
+		if !ok || exports.RuntimeState == nil || exports.ownerField == nil || exports.committed == nil {
+			return orchestratorActiveChildrenSync(orchestratorID)
+		}
+		if err := store.SettleCommittedPublication(); err != nil {
+			return nil, err
+		}
+		type children struct{ active, stopped []activeChildSummary }
+		found := withOwner(exports.RuntimeState, func(owner *runtimeStateOwner) children {
+			var result children
+			ids, ok := owner.indexes.children.Get(orchestratorID)
+			if !ok {
+				return result
+			}
+			state := &owner.controller().State
+			for id := range ids.Keys() {
+				relation := state.Subagents.GetShared(id)
+				if relation == nil || relation.Kind != core.SubagentKindWorker {
+					continue
+				}
+				summary := activeChildSummary{ChildSessionID: id, TaskName: relation.TaskName}
+				session := state.Sessions.GetShared(id)
+				if session != nil && session.State.HasLiveWorker() {
+					result.active = append(result.active, summary)
+				} else {
+					result.stopped = append(result.stopped, summary)
+				}
+			}
+			return result
+		})
+		return includePendingFinished(orchestratorID, found.active, found.stopped)
 	})
 }
 
@@ -2343,15 +2386,26 @@ func (a *ApiBackend) queuedChildren(ctx context.Context, parentID string) ([]str
 // recorded at the counter value read, so a write that lands after the read
 // leaves the child unchecked and it is examined again.
 func (a *ApiBackend) reconcileChildren(ctx context.Context, parentID string, asked ...string) (reconciled, error) {
+	return a.reconcileChildrenScope(ctx, parentID, false, asked...)
+}
+
+func (a *ApiBackend) reconcileChildrenScope(ctx context.Context, parentID string, scoped bool, asked ...string) (reconciled, error) {
 	if a.exports.CloseIsRequested(parentID) {
 		return reconciled{children: map[string]childDisposition{}, parentClosing: true}, nil
 	}
-	queued, err := a.queuedChildren(ctx, parentID)
-	if err != nil {
-		return reconciled{}, err
+	var queued []string
+	var err error
+	if !scoped {
+		queued, err = a.queuedChildren(ctx, parentID)
+		if err != nil {
+			return reconciled{}, err
+		}
 	}
 	also := append(slices.Clone(asked), queued...)
 	marks, err := apiBlocking(ctx, "read the parent's changed children", func() ([]store.SubagentReportMark, error) {
+		if scoped {
+			return store.ReadSubagentReportMarksForChildren(parentID, also)
+		}
 		return store.ReadSubagentReportMarks(parentID, also)
 	})
 	if err != nil {
@@ -2423,8 +2477,10 @@ func (a *ApiBackend) reconcileExamined(ctx context.Context, parentID string, amo
 		case core.ReportStatePending, core.ReportStateHeld:
 			reconciledChildren.memory[id] = struct{}{}
 			if child.progress.recheckAtMs > 0 {
-				if scheduler, ok := a.exports.(interface{ ScheduleMailboxRecheck(time.Time, string) }); ok {
-					scheduler.ScheduleMailboxRecheck(time.UnixMilli(child.progress.recheckAtMs), parentID)
+				if scheduler, ok := a.exports.(interface {
+					ScheduleMailboxRecheck(time.Time, string, string)
+				}); ok {
+					scheduler.ScheduleMailboxRecheck(time.UnixMilli(child.progress.recheckAtMs), parentID, id)
 				}
 			}
 		case core.ReportStateDelivered, core.ReportStateFallback:

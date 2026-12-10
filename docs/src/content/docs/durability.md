@@ -255,7 +255,6 @@ then be discarded. The agent's native conversation, current configuration,
 pending questions and queued work are preserved. Workers whose journal still
 reaches its beginning restore the full transcript instead.
 
-
 Older resources without current ownership metadata may additionally require
 `--profile` and `--bundle`. Adoption is preferable to destruction when the
 resource may contain work not present in a recovery archive. See the recovery

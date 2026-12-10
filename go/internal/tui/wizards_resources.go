@@ -5,7 +5,6 @@ package tui
 
 import (
 	"errors"
-	"fmt"
 	"math/big"
 	"math/bits"
 	"strconv"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 const gib uint64 = 1 << 30
@@ -112,24 +112,24 @@ func (e *ResourceEditor) allocation(limits *HostLimits, requireNewMinimum bool) 
 	cpu := strings.TrimSpace(e.cpu.String())
 	cpus, err := strconv.ParseUint(cpu, 10, 64)
 	if err != nil || cpus == 0 || !resourceTextIsDigits(cpu) {
-		return nil, errors.New("CPU must be a positive whole number.")
+		return nil, errors.New(l10n.T("CPU must be a positive whole number."))
 	}
 	if requireNewMinimum && cpus < core.MinimumContainerCpus {
-		return nil, fmt.Errorf("CPU must be at least %d.", core.MinimumContainerCpus)
+		return nil, errors.New(l10n.F("CPU must be at least %d.", core.MinimumContainerCpus))
 	}
 	memoryBytes, ok := parseMemoryGib(strings.TrimSpace(e.memory.String()))
 	if !ok || memoryBytes == 0 {
-		return nil, errors.New("MEM must be a positive number of GiB (up to 30 decimal places).")
+		return nil, errors.New(l10n.T("MEM must be a positive number of GiB (up to 30 decimal places)."))
 	}
 	if requireNewMinimum && memoryBytes < core.MinimumContainerMemoryBytes {
-		return nil, errors.New("RAM must be at least 4 GiB.")
+		return nil, errors.New(l10n.T("RAM must be at least 4 GiB."))
 	}
 	if limits != nil {
 		if cpus > limits.Cpus {
-			return nil, fmt.Errorf("CPU exceeds this host's %d CPUs.", limits.Cpus)
+			return nil, errors.New(l10n.Count(limits.Cpus, "CPU exceeds this host's %d CPU.", "CPU exceeds this host's %d CPUs.", limits.Cpus))
 		}
 		if memoryBytes > limits.MemoryBytes {
-			return nil, fmt.Errorf("RAM exceeds this host's %s GiB.", hostLimitGibText(limits.MemoryBytes))
+			return nil, errors.New(l10n.F("RAM exceeds this host's %s GiB.", hostLimitGibText(limits.MemoryBytes)))
 		}
 	}
 	return core.SessionResourceAllocationContainer{Cpus: cpus, MemoryBytes: memoryBytes}, nil

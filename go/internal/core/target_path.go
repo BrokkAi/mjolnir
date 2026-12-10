@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -415,6 +416,26 @@ func comparePaths(a, b string) int {
 		}
 	}
 	return len(left) - len(right)
+}
+
+// HostPathKey identifies the equivalence class used by HostPathEqual.
+func HostPathKey(path string) string {
+	var key strings.Builder
+	for _, component := range comparisonComponents(path) {
+		value := component.text
+		if component.kind == pathComponentRootDir {
+			value = ""
+		} else if runtime.GOOS == "windows" && component.kind == pathComponentPrefix {
+			verbatim, canonical := canonicalWindowsPrefix(value)
+			value = strconv.FormatBool(verbatim) + ":" + canonical
+		}
+		key.WriteString(strconv.Itoa(int(component.kind)))
+		key.WriteByte(':')
+		key.WriteString(strconv.Itoa(len(value)))
+		key.WriteByte(':')
+		key.WriteString(value)
+	}
+	return key.String()
 }
 
 // comparisonComponents is pathComponents for comparing paths. A UNC or
