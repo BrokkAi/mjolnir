@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -260,7 +262,7 @@ func TestAChildWhoseStartFailedIsStoppedAndRecordedAsFailed(t *testing.T) {
 
 		controller := loadedParkController(t)
 		admission := store.SessionAdmission(core.LatchRelaySession)
-		outcome, err := controller.FailSubagentStartWorker(ctx, &admission, core.LatchRelaySession, cause, executor, &channels.Control)
+		outcome, err := controller.FailSubagentStartWorker(ctx, &admission, core.LatchRelaySession, cause, nil, executor, &channels.Control)
 		requireNoError(t, err)
 
 		if outcome != ParkOutcomeParked {
@@ -290,6 +292,109 @@ func TestAChildWhoseStartFailedIsStoppedAndRecordedAsFailed(t *testing.T) {
 		stopRefresher()
 		shutdownLatchSessionManager(ctx, t, channels)
 	})
+}
+
+// #1816: a seeded start's failed-start stop decides on the worker it
+// reserved. The protocol that chose the stop may name a worker since
+// replaced, and the brief may have been accepted after the daemon looked.
+// A current worker or one holding its brief's receipt keeps running; only an
+// undecided legacy worker is stopped; a recorded failure stops nothing.
+type seededStopCase struct {
+	protocol      uint32
+	briefAccepted bool
+	recordError   bool
+	want          ParkOutcome
+	stops         bool
+}
+
+func runSeededStartStop(t *testing.T, tc seededStopCase) {
+	t.Helper()
+	if !subagentParkInChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	if tc.protocol != 0 {
+		// The stand-in relay negotiates protocol 58 unless told otherwise.
+		t.Setenv(core.LatchRelayMaxProtocol, strconv.Itoa(int(tc.protocol)))
+	}
+	skipWhenUnported(t, func() {
+		ctx := context.Background()
+		root := t.TempDir()
+		registerParkChild(t, root)
+		brief := "seeded-brief"
+		if tc.briefAccepted {
+			body := `{"command_id":"seeded-brief","accepted_ordinal":1,"completed_ordinal":2}`
+			connection, err := sql.Open("sqlite", store.DatabasePath())
+			requireNoError(t, err)
+			_, err = connection.Exec(`INSERT INTO session_turn_usage VALUES (?1,?2,?3,?4,?5)`, core.LatchRelaySession, brief, 2, nil, body)
+			requireNoError(t, err)
+			requireNoError(t, connection.Close())
+		}
+		if tc.recordError {
+			child, err := store.LoadSessionRecord(core.LatchRelaySession)
+			requireNoError(t, err)
+			child.State = core.SessionStateError
+			cause := "the worker recorded its startup failure"
+			child.LastError = &cause
+			requireNoError(t, store.SaveLifecycleSession(child))
+		}
+		channels := spawnLatchSessionManager(ctx, t)
+		defer shutdownLatchSessionManager(ctx, t, channels)
+		sendLatchTargets(t, channels, LatchRelayTarget(root, nil, ReleaseSupportSupported, false))
+		if !tc.recordError {
+			waitForLatchSession(ctx, t, channels)
+		}
+		if tc.stops {
+			stopRefresher := startTargetRefresher(t, channels, core.SessionStateError)
+			defer stopRefresher()
+		}
+		executor := newRacingStop(t)
+
+		controller := loadedParkController(t)
+		admission := store.SessionAdmission(core.LatchRelaySession)
+		outcome, err := controller.FailSubagentStartWorker(ctx, &admission, core.LatchRelaySession, "refused", &brief, executor, &channels.Control)
+		requireNoError(t, err)
+
+		if outcome != tc.want {
+			t.Fatalf("outcome = %v, want %v", outcome, tc.want)
+		}
+		if stopped := slices.Contains(executor.recordedPurposes(), "stop Mjolnir worker daemon"); stopped != tc.stops {
+			t.Fatalf("worker stopped = %v, want %v: %v", stopped, tc.stops, executor.recordedPurposes())
+		}
+		stored, err := store.LoadState()
+		requireNoError(t, err)
+		child := stored.Sessions.Index(core.LatchRelaySession)
+		switch {
+		case tc.stops:
+			if child.State != core.SessionStateError || child.LastError == nil || *child.LastError != "refused" {
+				t.Fatalf("record = %v, %v", child.State, child.LastError)
+			}
+		case tc.recordError:
+			if child.State != core.SessionStateError || child.LastError == nil || *child.LastError == "refused" {
+				t.Fatalf("record = %v, %v", child.State, child.LastError)
+			}
+		default:
+			if child.State != core.SessionStateRunning || child.LastError != nil {
+				t.Fatalf("record = %v, %v", child.State, child.LastError)
+			}
+		}
+	})
+}
+
+func TestASeededStartFailureLeavesACurrentWorkerRunning(t *testing.T) {
+	runSeededStartStop(t, seededStopCase{protocol: core.RelayStartupFailureExitProtocol, want: ParkOutcomeBusy})
+}
+
+func TestASeededStartFailureLeavesAWorkerThatTookItsBriefRunning(t *testing.T) {
+	runSeededStartStop(t, seededStopCase{briefAccepted: true, want: ParkOutcomeBusy})
+}
+
+func TestASeededStartFailureStopsAnUndecidedLegacyWorker(t *testing.T) {
+	runSeededStartStop(t, seededStopCase{want: ParkOutcomeParked, stops: true})
+}
+
+func TestASeededStartFailureStopsNothingOnceTheFailureIsRecorded(t *testing.T) {
+	runSeededStartStop(t, seededStopCase{recordError: true, want: ParkOutcomeNotRunning})
 }
 
 func TestAChildWithWorkInFlightIsNotParked(t *testing.T) {
@@ -348,7 +453,7 @@ func TestStartupFailureStopsTheLiveWorkerOfAnErrorChild(t *testing.T) {
 
 		controller := loadedParkController(t)
 		admission := store.SessionAdmission(id)
-		outcome, err := controller.FailSubagentStartWorker(ctx, &admission, id, "later startup rejection", target, &channels.Control)
+		outcome, err := controller.FailSubagentStartWorker(ctx, &admission, id, "later startup rejection", nil, target, &channels.Control)
 		requireNoError(t, err)
 		if outcome != ParkOutcomeParked {
 			t.Fatalf("outcome = %v", outcome)

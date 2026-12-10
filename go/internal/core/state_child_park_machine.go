@@ -433,6 +433,63 @@ func StartupSettlementOf(outcome ParkOutcome) StartupSettlement {
 	panic("unclassified park outcome")
 }
 
+// SeededStartupInput is what SeededStartupOutcomeOf reads: the worker's own
+// durable records of a seeded child's start.
+type SeededStartupInput struct {
+	// BriefAccepted: the worker's acceptance receipt for the brief.
+	BriefAccepted bool
+	// Record is the durable record's state; nil if the session is gone.
+	Record *SessionState
+	// RequiredSettingRefused: the worker's receipt refusing a required
+	// seeded setting. A worker at RelayStartupFailureExitProtocol exits with
+	// its typed startup failure after such a refusal, so the receipt keeps
+	// proving that exit after a close has replaced the Error record.
+	RequiredSettingRefused bool
+}
+
+// SeededStartupOutcome is how a seeded child's start settles (#1816).
+type SeededStartupOutcome int
+
+const (
+	// SeededStartupPending: the worker has not decided yet; keep observing.
+	SeededStartupPending SeededStartupOutcome = iota
+	// SeededStartupStarted: the worker accepted the brief and owns its
+	// turn, whatever rejection raced it.
+	SeededStartupStarted
+	// SeededStartupFailed: the worker ended with its startup failure: fail
+	// the group and tell the parent.
+	SeededStartupFailed
+	// SeededStartupEnded: a close or destroy ended the child: settle the
+	// group without a failure report; the close reports the end.
+	SeededStartupEnded
+)
+
+// seededStartupFailedState: a terminal record that is itself a failure to
+// start, which the parent must see: the worker's recorded failure (Error)
+// or the loss of its target (Lost). The other terminal states are a close
+// or destroy.
+func seededStartupFailedState(state SessionState) bool {
+	return state == SessionStateError || state == SessionStateLost
+}
+
+// SeededStartupOutcomeOf is the one decision of a seeded child's start
+// outcome for a worker at RelayStartupFailureExitProtocol. The daemon never
+// stops that worker for a rejection; it reads what the worker recorded.
+func SeededStartupOutcomeOf(input *SeededStartupInput) SeededStartupOutcome {
+	switch {
+	case input.BriefAccepted:
+		return SeededStartupStarted
+	case input.Record == nil:
+		return SeededStartupEnded
+	case !StartupWorkerIsTerminal(input.Record):
+		return SeededStartupPending
+	case seededStartupFailedState(*input.Record) || input.RequiredSettingRefused:
+		return SeededStartupFailed
+	default:
+		return SeededStartupEnded
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Wake.
 // ---------------------------------------------------------------------------

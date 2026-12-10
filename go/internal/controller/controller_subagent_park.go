@@ -132,7 +132,7 @@ func removeDaemonReturnNotice(executor core.CommandExecutor, backend *core.Targe
 // lease is dropped and the actor reconnects, restarting the worker if the
 // stop got that far.
 func (c *Controller) ParkSubagentWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, quotaOrdinal *uint64) (ParkOutcome, error) {
-	return c.stopIdleSubagentWorker(ctx, admission, sessionID, executor, manager, nil, quotaOrdinal)
+	return c.stopIdleSubagentWorker(ctx, admission, sessionID, executor, manager, nil, nil, quotaOrdinal)
 }
 
 // Stop a sub-agent whose first prompt can never run and record it as
@@ -145,13 +145,20 @@ func (c *Controller) ParkSubagentWorker(ctx context.Context, admission *core.Ses
 // A child that took work meanwhile is left running and
 // [`ParkOutcome::Busy`] is returned. [`ParkOutcome::Parked`] means the
 // worker was stopped and the record now says `Error`.
-func (c *Controller) FailSubagentStartWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, cause string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) (ParkOutcome, error) {
-	return c.stopIdleSubagentWorker(ctx, admission, sessionID, executor, manager, &cause, nil)
+//
+// seededBrief, when set, is the command ID of the brief the worker was
+// seeded with: the start is the worker's own (#1816). Such a stop only
+// stops a legacy worker that is still undecided. It leaves the worker
+// running with ParkOutcomeBusy when the reserved worker is at
+// core.RelayStartupFailureExitProtocol or has accepted that brief. It stops
+// nothing (ParkOutcomeNotRunning) once the record already says Error.
+func (c *Controller) FailSubagentStartWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, cause string, seededBrief *string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl) (ParkOutcome, error) {
+	return c.stopIdleSubagentWorker(ctx, admission, sessionID, executor, manager, &cause, seededBrief, nil)
 }
 
 // The stop behind a park and a failed start: the record becomes
 // `Parked`, or `Error` with `failure` as its cause.
-func (c *Controller) stopIdleSubagentWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, failure *string, quotaOrdinal *uint64) (ParkOutcome, error) {
+func (c *Controller) stopIdleSubagentWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, failure *string, seededBrief *string, quotaOrdinal *uint64) (ParkOutcome, error) {
 	return store.RunAdmitted(ctx, admission, sessionID, func(ctx context.Context) (ParkOutcome, error) {
 		owner, err := store.Require(ctx, sessionID)
 		if err != nil {
@@ -176,6 +183,13 @@ func (c *Controller) stopIdleSubagentWorker(ctx context.Context, admission *core
 		}
 		switch decision := core.ParkDecisionOf(&input).(type) {
 		case core.ParkDecisionStopFailedWorker:
+			if seededBrief != nil {
+				// The record already holds the start's failure, which is
+				// all the settlement reads. Without a reserved connection
+				// this branch cannot tell which worker holds the target,
+				// so it stops none.
+				return ParkOutcomeNotRunning, nil
+			}
 			if session == nil {
 				return ParkOutcomeNotRunning, errors.New("a failed-start stop has its record")
 			}
@@ -244,6 +258,26 @@ func (c *Controller) stopIdleSubagentWorker(ctx context.Context, admission *core
 				quotaDeclined = !recovering
 			}
 			input.Barrier = core.BarrierOutcomeReached{QuotaDeclined: quotaDeclined}
+		}
+		if failure != nil && seededBrief != nil && reached {
+			// A seeded start's stop is only for a worker that predates the
+			// typed startup-failure exit. The protocol that chose this path
+			// may name a worker since replaced; the reserved connection
+			// names the worker this stop would end. A current worker settles
+			// its own start, so it keeps running (#1816).
+			if lease.protocolVersion() >= core.RelayStartupFailureExitProtocol {
+				return ParkOutcomeBusy, nil
+			}
+			// The barrier holds the worker's dispatch and the reserved sync
+			// projected its receipts, so an accepted brief is seen here and
+			// wins over the rejection.
+			_, accepted, err := store.LoadPromptPromotion(sessionID, *seededBrief)
+			if err != nil {
+				return ParkOutcomeNotRunning, err
+			}
+			if accepted {
+				return ParkOutcomeBusy, nil
+			}
 		}
 		decision := core.ParkDecisionOf(&input)
 		if _, stop := decision.(core.ParkDecisionStop); !stop {

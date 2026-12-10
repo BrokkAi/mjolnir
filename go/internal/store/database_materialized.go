@@ -741,6 +741,15 @@ func loadMaterializedTurnWithQueueFrom(path string, sessionID string) (*Material
 // collected its command ledger. Queued, active and historical turns are read
 // from one projection transaction.
 func LoadPromptAcceptance(sessionID string, commandID string) (uint64, bool, error) {
+	return loadPromptAcceptance(sessionID, commandID, true)
+}
+
+// LoadPromptPromotion reports a brief that has started a turn, excluding queued prompts.
+func LoadPromptPromotion(sessionID string, commandID string) (uint64, bool, error) {
+	return loadPromptAcceptance(sessionID, commandID, false)
+}
+
+func loadPromptAcceptance(sessionID string, commandID string, includeQueued bool) (uint64, bool, error) {
 	connection, done, err := openReadSnapshot(DatabasePath())
 	if err != nil {
 		return 0, false, err
@@ -765,9 +774,9 @@ func LoadPromptAcceptance(sessionID string, commandID string) (uint64, bool, err
 		}
 	}
 	var ordinal *uint64
-	err = connection.QueryRow(`SELECT accepted_ordinal FROM materialized_queued_prompts WHERE session_id=?1 AND command_id=?2
+	err = connection.QueryRow(`SELECT accepted_ordinal FROM materialized_queued_prompts WHERE session_id=?1 AND command_id=?2 AND ?3
          UNION ALL SELECT json_extract(body, '$.accepted_ordinal') FROM session_turn_usage
-         WHERE session_id=?1 AND command_id=?2 LIMIT 1`, sessionID, commandID).Scan(&ordinal)
+         WHERE session_id=?1 AND command_id=?2 LIMIT 1`, sessionID, commandID, includeQueued).Scan(&ordinal)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, false, err
 	}

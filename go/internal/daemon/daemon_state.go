@@ -1653,13 +1653,18 @@ func (r *RuntimeState) clearStartupPromptDraft(ctx context.Context, sessionID st
 }
 
 func (r *RuntimeState) isSeededChildStartup(sessionID string, step *store.StartupDelivery) bool {
+	return step.GroupID != nil && r.isSeededStartupGroup(sessionID, *step.GroupID)
+}
+
+// isSeededStartupGroup: groupID is the child's creation group, whose input
+// the worker was seeded with and owns.
+func (r *RuntimeState) isSeededStartupGroup(sessionID string, groupID string) bool {
 	return withOwner(r, func(owner *runtimeStateOwner) bool {
 		child := owner.controller().State.Subagents.GetShared(sessionID)
 		if child == nil {
 			return false
 		}
-		group := core.GeneratedPromptSubagentSpawnID(child.Kind.StartupRequestKey(child.RequestKey))
-		return step.GroupID != nil && *step.GroupID == group
+		return groupID == core.GeneratedPromptSubagentSpawnID(child.Kind.StartupRequestKey(child.RequestKey))
 	})
 }
 
@@ -1761,17 +1766,7 @@ func (r *RuntimeState) rejectStartup(ctx context.Context, sessionID string, grou
 			groupID == core.GeneratedPromptSubagentSpawnID(child.Kind.StartupRequestKey(child.RequestKey)))
 	})
 	if isInitialChildStartup {
-		create := withOwner(r, func(owner *runtimeStateOwner) lifecycleWatch {
-			if active, ok := owner.lifecycle[sessionID]; ok && active.kind == lifecycleKindCreate && active.isRunning() {
-				return active.result.Clone()
-			}
-			return nil
-		})
-		if create != nil {
-			if _, err := runtimeStateWaitLifecycleResult(ctx, create); err != nil {
-				slog.Debug("the create of the rejected child ended with an error", "session_id", sessionID, "error", err)
-			}
-		}
+		r.waitForRunningCreate(ctx, sessionID)
 		failed, err := r.failSubagentStart(ctx, sessionID, groupID, reason)
 		if err != nil {
 			return false, err
@@ -1786,9 +1781,29 @@ func (r *RuntimeState) rejectStartup(ctx context.Context, sessionID string, grou
 			return false, err
 		}
 	}
+	r.noticeStartupFailed(sessionID, reason)
+	return true, nil
+}
+
+// Wait for the child's create, if it is still running, so a startup failure
+// is never published while the create still owns the session.
+func (r *RuntimeState) waitForRunningCreate(ctx context.Context, sessionID string) {
+	create := withOwner(r, func(owner *runtimeStateOwner) lifecycleWatch {
+		if active, ok := owner.lifecycle[sessionID]; ok && active.kind == lifecycleKindCreate && active.isRunning() {
+			return active.result.Clone()
+		}
+		return nil
+	})
+	if create != nil {
+		if _, err := runtimeStateWaitLifecycleResult(ctx, create); err != nil {
+			slog.Debug("the create of the rejected child ended with an error", "session_id", sessionID, "error", err)
+		}
+	}
+}
+
+func (r *RuntimeState) noticeStartupFailed(sessionID string, reason string) {
 	slog.Warn("session startup failed", "session_id", sessionID, "reason", reason)
 	r.pushNotice(sessionID, fmt.Sprintf("Session startup failed: %s", reason))
-	return true, nil
 }
 
 func (r *RuntimeState) reportReviewerStartupRejection(sessionID string, reason string) {
@@ -2087,14 +2102,27 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 		if outcomeErr != nil {
 			var rejected *startupRejected
 			if errors.As(outcomeErr, &rejected) && step.GroupID != nil {
-				settled, err := r.rejectStartup(ctx, sessionID, *step.GroupID, errorChainText(outcomeErr))
+				var settled bool
+				var err error
+				if workerInitial {
+					settled, err = r.settleSeededStartup(ctx, cancel, sessionID, *step.GroupID, errorChainText(outcomeErr))
+				} else {
+					settled, err = r.rejectStartup(ctx, sessionID, *step.GroupID, errorChainText(outcomeErr))
+				}
 				switch {
+				case err != nil && cancel.Err() != nil:
+					return false
 				case err != nil:
 					r.failStartupQueue(ctx, sessionID, errorChainText(err))
 					return false
 				case settled:
 					return true
 				case workerInitial:
+					if _, brief := decoded.(store.StartupStepApiPrompt); brief {
+						// The worker accepted this brief: the next round
+						// reads its receipt and acceptance ordinal.
+						return true
+					}
 					// Proceed to observing the seeded brief without resubmitting it.
 					ordinal, accepted = 0, false
 				default:
@@ -2132,12 +2160,34 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 		if step.Error != nil {
 			reason = *step.Error
 		}
-		settled, err := r.rejectStartup(ctx, sessionID, *step.GroupID, reason)
-		if err != nil {
+		// An earlier build persisted this rejection before stopping the
+		// worker. A seeded child's start settles from its worker's records
+		// like any other rejection.
+		seeded := r.isSeededChildStartup(sessionID, step)
+		var settled bool
+		var err error
+		if seeded {
+			settled, err = r.settleSeededStartup(ctx, cancel, sessionID, *step.GroupID, reason)
+		} else {
+			settled, err = r.rejectStartup(ctx, sessionID, *step.GroupID, reason)
+		}
+		switch {
+		case err != nil && cancel.Err() != nil:
+			return false
+		case err != nil:
 			r.failStartupQueue(ctx, sessionID, errorChainText(err))
 			return false
-		}
-		if settled {
+		case settled:
+			return true
+		case seeded:
+			// The worker took its brief: observe the step's own receipt
+			// again instead of holding the rejection.
+			if _, err := blocking(ctx, func() (struct{}, error) {
+				return struct{}{}, store.ResumeRejectedStartupStep(commandID)
+			}); err != nil {
+				r.failStartupQueue(ctx, sessionID, errorChainText(err))
+				return false
+			}
 			return true
 		}
 		r.failStartupQueue(ctx, sessionID, "child worker already accepted work; persisted startup rejection held")

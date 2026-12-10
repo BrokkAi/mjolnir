@@ -5,6 +5,7 @@ package worker
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // relaySteeringAutomatically is a relay whose bridge advertises steering,
@@ -835,6 +837,19 @@ func TestInitialFifoDoesNotReleaseTheBriefAfterRequiredConfigurationFails(t *tes
 	}
 	if !strings.Contains(err.Error(), "provider refused the selected model") {
 		t.Fatalf("unexpected startup error %v", err)
+	}
+	// The worker exits with this typed failure, and its exit record is what
+	// the daemon's dead-worker recovery reads to fail the start (#1816).
+	var typed core.WorkerHarnessStartupFailure
+	if !errors.As(err, &typed) {
+		t.Fatalf("startup error %T is not a typed startup failure", err)
+	}
+	RecordWorkerError(temp, err)
+	written := rtMust(os.ReadFile(filepath.Join(temp, core.WorkerExitFile)))
+	exit := rtMust(workerstaging.ReadWorkerExitRecord(written))
+	if exit == nil || exit.HarnessFailedToOpen() == nil ||
+		!strings.Contains(exit.HarnessFailedToOpen().Message, "provider refused the selected model") {
+		t.Fatalf("exit record %s does not carry the startup failure", written)
 	}
 	// Checkpoint recovery still owns and can preserve this failed worker's data.
 	rtMust(openRelayForCheckpointWithInitialCommands(t, temp, session, "test", commands))

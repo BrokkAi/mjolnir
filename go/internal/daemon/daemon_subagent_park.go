@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -148,28 +149,21 @@ func (r *RuntimeState) stopIdleBackgroundTasks(ctx context.Context, sessionID st
 // that has work in flight or queued, or that is no longer running, is
 // left as it is. Any failure leaves the child running; the caller logs it.
 func (r *RuntimeState) ParkSubagent(ctx context.Context, childSessionID string) (core.ParkOutcome, error) {
-	return r.stopIdleSubagent(ctx, childSessionID, nil)
+	return r.stopIdleSubagent(ctx, childSessionID, nil, nil)
 }
 
 // Publish startup failure only after the child's worker has stopped.
-// A busy worker keeps ownership of its original input.
+// A busy worker keeps ownership of its original input. This failed-start
+// stop is the daemon's: a seeded child whose worker writes its own typed
+// startup failure settles through settleSeededStartup instead.
 func (r *RuntimeState) failSubagentStart(ctx context.Context, childSessionID string, groupID string, cause string) (bool, error) {
-	var parentSessionID *string
-	isReviewer := false
-	withOwner(r, func(owner *runtimeStateOwner) struct{} {
-		if relation := owner.controller().State.Subagents.GetShared(childSessionID); relation != nil {
-			parent := relation.ParentSessionID
-			parentSessionID = &parent
-			isReviewer = relation.Kind == core.SubagentKindReviewer
-		}
-		return struct{}{}
-	})
 	stopped, err := startupWorkerStopped(ctx, childSessionID)
 	if err != nil {
 		return false, err
 	}
 	if !stopped {
-		outcome, err := r.stopIdleSubagent(ctx, childSessionID, &cause)
+		// A seeded start settles through settleSeededStartup instead.
+		outcome, err := r.stopIdleSubagent(ctx, childSessionID, &cause, nil)
 		if err != nil {
 			return false, err
 		}
@@ -188,19 +182,221 @@ func (r *RuntimeState) failSubagentStart(ctx context.Context, childSessionID str
 			}
 		}
 	}
+	if err := r.publishSubagentStartFailure(ctx, childSessionID, groupID, cause); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// Fail the child's startup group and tell whoever waits on it: a reviewer's
+// review host, or the parent through its finished-child reports.
+func (r *RuntimeState) publishSubagentStartFailure(ctx context.Context, childSessionID string, groupID string, cause string) error {
 	if _, err := blocking(ctx, func() (struct{}, error) {
 		return struct{}{}, store.FailStartupGroup(childSessionID, groupID, cause)
 	}); err != nil {
+		return err
+	}
+	if r.isReviewerChild(childSessionID) {
+		r.reportReviewerStartupRejection(childSessionID, cause)
+		return nil
+	}
+	r.reconcileChildParentReports(ctx, childSessionID, "startup failure")
+	return nil
+}
+
+// reconcileChildParentReports enqueues the finished-child reports of the
+// child's parent, if it has one. A failure is logged: the reports reconcile
+// again on the parent's next turn.
+func (r *RuntimeState) reconcileChildParentReports(ctx context.Context, childSessionID string, after string) {
+	parentSessionID := withOwner(r, func(owner *runtimeStateOwner) *string {
+		if relation := owner.controller().State.Subagents.GetShared(childSessionID); relation != nil {
+			parent := relation.ParentSessionID
+			return &parent
+		}
+		return nil
+	})
+	if parentSessionID == nil {
+		return
+	}
+	if err := r.reconcileParentReports(ctx, *parentSessionID); err != nil {
+		slog.Warn("could not enqueue the parent's finished child reports after "+after, "child_session_id", childSessionID, "parent_session_id", *parentSessionID, "error", errorChainText(err))
+	}
+}
+
+// Whether the child's worker settles its own start: a worker at
+// RelayStartupFailureExitProtocol exits with a typed startup failure instead
+// of waiting for the daemon to stop it. A session no worker has attached to
+// yet runs a worker this build launched, which is current.
+func workerExitsOnStartupFailure(ctx context.Context, sessionID string) (bool, error) {
+	type negotiated struct {
+		protocol uint32
+		known    bool
+	}
+	found, err := blocking(ctx, func() (negotiated, error) {
+		protocol, known, err := store.LoadNegotiatedWorkerProtocol(sessionID)
+		return negotiated{protocol: protocol, known: known}, err
+	})
+	if err != nil {
 		return false, err
 	}
-	if isReviewer {
-		r.reportReviewerStartupRejection(childSessionID, cause)
-	} else if parentSessionID != nil {
-		if err := r.reconcileParentReports(ctx, *parentSessionID); err != nil {
-			slog.Warn("could not enqueue the parent's finished child reports after startup failure", "child_session_id", childSessionID, "parent_session_id", *parentSessionID, "error", errorChainText(err))
-		}
+	return !found.known || found.protocol >= core.RelayStartupFailureExitProtocol, nil
+}
+
+// seededStartup is what one settlement round reads.
+type seededStartup struct {
+	input core.SeededStartupInput
+	// brief is the command ID of the seeded brief.
+	brief string
+	// refused is the first required setting the worker refused, if any.
+	refused *refusedSetting
+	// lastError is the durable record's recorded failure, if any.
+	lastError *string
+}
+
+// refusedSetting is a required seeded setting and the worker's refusal.
+type refusedSetting struct {
+	key, value, refusal string
+}
+
+// failureCause is the most specific cause the worker's records give: the
+// refused setting with its refusal, then the record's failure, then the
+// rejection the caller observed.
+func (r *RuntimeState) failureCause(sessionID string, read *seededStartup, observed string) string {
+	switch {
+	case read.refused != nil:
+		return fmt.Sprintf("%s: %s", r.startupConfigurationContext(sessionID, read.refused.key, read.refused.value), read.refused.refusal)
+	case read.lastError != nil && !strings.Contains(observed, *read.lastError):
+		return *read.lastError
+	default:
+		return observed
 	}
-	return true, nil
+}
+
+// The worker's own durable records of a seeded child's start: the brief's
+// acceptance receipt, a refused required setting, and the session record.
+func seededStartupFacts(ctx context.Context, sessionID string, groupID string) (seededStartup, error) {
+	return blocking(ctx, func() (seededStartup, error) {
+		var read seededStartup
+		input := &read.input
+		// The record first, then the receipts: a receipt recorded before the
+		// record turned terminal is always seen with it. Read the other way
+		// round, a brief accepted between the two reads would be lost behind
+		// a terminal record.
+		record, err := store.ReadDurableSessionRecord(sessionID)
+		if err != nil {
+			return read, err
+		}
+		if record != nil {
+			state := record.State
+			input.Record = &state
+			read.lastError = record.LastError
+		}
+		steps, err := store.LoadStartupGroup(sessionID, groupID)
+		if err != nil {
+			return read, err
+		}
+		// The brief's command ID is the one the worker was seeded with,
+		// whatever the group's rows still hold.
+		read.brief = store.StartupStepID(groupID, "prompt")
+		_, accepted, err := store.LoadPromptPromotion(sessionID, read.brief)
+		if err != nil {
+			return read, err
+		}
+		input.BriefAccepted = accepted
+		for _, step := range steps {
+			decoded, err := store.UnmarshalStartupStep([]byte(step.StepJSON))
+			if err != nil {
+				return read, fmt.Errorf("invalid durable startup step: %w", err)
+			}
+			if configure, ok := decoded.(store.StartupStepConfigure); ok && !configure.Optional {
+				rejection, done, err := store.LoadConfigResult(sessionID, step.CommandID)
+				if err != nil {
+					return read, err
+				}
+				if done && rejection != nil && read.refused == nil {
+					read.refused = &refusedSetting{key: configure.Key, value: configure.Value, refusal: *rejection}
+				}
+				input.RequiredSettingRefused = read.refused != nil
+			}
+		}
+		return read, nil
+	})
+}
+
+// Settle a seeded child's rejected start from what its worker recorded
+// (#1816). The worker owns the outcome: it either accepts the brief or exits
+// with its typed startup failure, so the daemon never stops it. A close or
+// destroy that ends the child first settles the group without a failure
+// report. SeededStartupOutcomeOf is the only decision, for every worker. A
+// worker older than RelayStartupFailureExitProtocol never exits on its own,
+// so while its start is undecided the daemon's failed-start stop does what a
+// current worker does itself, stop and record Error; it decides nothing, and
+// every result but a completed stop is read again from the records. A
+// recorded failure is published from the record, with no stop.
+//
+// It reports true once the group is settled, and false when the worker
+// accepted the brief, so the caller observes the brief instead. Waits end
+// with wait; database work runs under ctx.
+func (r *RuntimeState) settleSeededStartup(ctx context.Context, wait context.Context, sessionID string, groupID string, reason string) (bool, error) {
+	r.waitForRunningCreate(ctx, sessionID)
+	backoff := 100 * time.Millisecond
+	for {
+		facts, err := seededStartupFacts(ctx, sessionID, groupID)
+		if err != nil {
+			return false, err
+		}
+		outcome := core.SeededStartupOutcomeOf(&facts.input)
+		if outcome == core.SeededStartupPending {
+			// Read each round: a legacy worker can attach after the first
+			// look.
+			exits, err := workerExitsOnStartupFailure(ctx, sessionID)
+			if err != nil {
+				return false, err
+			}
+			if !exits {
+				// The stop reserves the worker and checks its protocol and
+				// the brief's receipt itself, so a current replacement or a
+				// worker that took its brief is never stopped here.
+				parked, err := r.stopIdleSubagent(ctx, sessionID, &reason, &facts.brief)
+				if err != nil {
+					return false, err
+				}
+				if parked == core.ParkOutcomeParked {
+					// The worker is stopped and its record says Error.
+					outcome = core.SeededStartupFailed
+				}
+				// Otherwise (Busy: it took work, or it is current;
+				// NotRunning: a close holds it) its records decide.
+			}
+		}
+		switch outcome {
+		case core.SeededStartupStarted:
+			slog.Info("child worker accepted its brief; startup rejection not published", "session_id", sessionID)
+			return false, nil
+		case core.SeededStartupFailed:
+			cause := r.failureCause(sessionID, &facts, reason)
+			if err := r.publishSubagentStartFailure(ctx, sessionID, groupID, cause); err != nil {
+				return false, err
+			}
+			r.noticeStartupFailed(sessionID, cause)
+			return true, nil
+		case core.SeededStartupEnded:
+			if _, err := blocking(ctx, func() (struct{}, error) {
+				return struct{}{}, store.DismissEndedStartupGroup(sessionID, groupID)
+			}); err != nil {
+				return false, err
+			}
+			slog.Info("child ended before its startup settled; startup group dismissed", "session_id", sessionID)
+			r.reconcileChildParentReports(ctx, sessionID, "its startup ended")
+			r.publishRevision()
+			return true, nil
+		case core.SeededStartupPending:
+		}
+		if !sleepUnlessDone(wait, backoff) {
+			return false, wait.Err()
+		}
+		backoff = min(backoff*2, time.Second)
+	}
 }
 
 // parkOutcomeName is Rust's `{:?}` of a park outcome.
@@ -217,9 +413,13 @@ func parkOutcomeName(outcome core.ParkOutcome) string {
 }
 
 // The park lifecycle: stop an idle child's worker and record it
-// `Parked`, or `Error` with `failure`.
-func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID string, failure *string) (core.ParkOutcome, error) {
+// `Parked`, or `Error` with `failure`. A housekeeping park and a seeded
+// start's legacy stop are automatic: each defers, as Busy, to whatever owns
+// the session (a person's queued request, a running lifecycle such as a
+// close, a worker restart), and its caller looks again later.
+func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID string, failure *string, seededBrief *string) (core.ParkOutcome, error) {
 	housekeeping := failure == nil
+	yields := housekeeping || seededBrief != nil
 	work := func(ctx context.Context, state *RuntimeState, sessionID string, _ LifecycleControl, sessionAdmission core.SessionAdmission) (daemonLifecycleResult, error) {
 		// A park is short and not cancellable: a close that asks for
 		// the child waits for it instead, so it never finds a worker
@@ -262,7 +462,7 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 		if failure == nil {
 			outcome, err = loaded.ParkSubagentWorker(ctx, &sessionAdmission, sessionID, executor, &state.sessionManager, nil)
 		} else {
-			outcome, err = loaded.FailSubagentStartWorker(ctx, &sessionAdmission, sessionID, *failure, executor, &state.sessionManager)
+			outcome, err = loaded.FailSubagentStartWorker(ctx, &sessionAdmission, sessionID, *failure, seededBrief, executor, &state.sessionManager)
 		}
 		if err != nil {
 			return nil, err
@@ -272,14 +472,14 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 	}
 	var result daemonLifecycleResult
 	var err error
-	if housekeeping {
+	if yields {
 		result, err = r.runHousekeepingPark(ctx, childSessionID, work)
 	} else {
 		result, err = r.runLifecycle(ctx, childSessionID, lifecycleKindPark, work)
 	}
 	if err != nil {
 		var deferred *parkDeferred
-		if housekeeping && errors.As(err, &deferred) {
+		if yields && errors.As(err, &deferred) {
 			slog.Debug("parking deferred while worker lifecycle is busy", "session_id", childSessionID)
 			return core.ParkOutcomeBusy, nil
 		}

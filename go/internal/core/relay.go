@@ -351,7 +351,9 @@ const (
 	RelaySessionTerminalProtocol uint32 = 115
 	// RelayReviewCheckinCardProtocol adds the card check-in target; older workers receive daemon-rendered verdict text.
 	RelayReviewCheckinCardProtocol uint32 = 116
-	RelayProtocolVersion           uint32 = RelayReviewCheckinCardProtocol
+	// RelayStartupFailureExitProtocol guarantees worker-owned startup failure settlement.
+	RelayStartupFailureExitProtocol uint32 = 117
+	RelayProtocolVersion            uint32 = RelayStartupFailureExitProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

@@ -636,6 +636,30 @@ func FailStartupGroup(sessionID, groupID, err string) error {
 	return failure
 }
 
+// DismissEndedStartupGroup settles the unfinished steps of a group whose
+// session a close or destroy ended before its start settled: no step failed,
+// and none is still pending.
+func DismissEndedStartupGroup(sessionID, groupID string) error {
+	_, err := submitDatabaseWrite("dismiss ended startup group", func(connection *Connection) (struct{}, error) {
+		_, err := connection.Exec(`UPDATE startup_steps SET phase='dismissed',error=NULL
+             WHERE session_id=?1 AND group_id=?2
+               AND phase IN ('pending','delivering','accepted','cancelling','rejecting')`, sessionID, groupID)
+		return struct{}{}, err
+	})
+	return err
+}
+
+// ResumeRejectedStartupStep returns a persisted rejection, which an earlier
+// build wrote before it stopped the worker, to observation of the worker's
+// own receipt.
+func ResumeRejectedStartupStep(commandID string) error {
+	_, err := submitDatabaseWrite("resume rejected startup step", func(connection *Connection) (struct{}, error) {
+		_, err := connection.Exec("UPDATE startup_steps SET phase='delivering',error=NULL WHERE command_id=?1 AND phase='rejecting'", commandID)
+		return struct{}{}, err
+	})
+	return err
+}
+
 func CancelStartupGroups(sessionID string) error {
 	_, err := submitDatabaseWrite("cancel API startup delivery", func(connection *Connection) (struct{}, error) {
 		_, err := connection.Exec("UPDATE startup_steps SET phase=CASE WHEN phase IN ('pending','delivering','accepted','cancelling','rejecting') THEN 'cancelling' ELSE 'dismissed' END,error=NULL WHERE session_id=?1 AND group_id IS NOT NULL",

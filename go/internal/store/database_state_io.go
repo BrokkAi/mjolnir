@@ -2715,6 +2715,20 @@ func RecordOperatorAwayWorkerProtocol(session string, expectedGeneration uint64,
 	return err
 }
 
+// LoadNegotiatedWorkerProtocol is the protocol the session's worker last
+// negotiated, as RecordOperatorAwayWorkerProtocol records it on every attach;
+// false when no worker of the session has attached.
+func LoadNegotiatedWorkerProtocol(session string) (uint32, bool, error) {
+	reader, err := openReader(DatabasePath())
+	if err != nil {
+		return 0, false, err
+	}
+	defer reader.Close()
+	var protocol uint32
+	known, err := valuesOptional(reader.QueryRow("SELECT protocol FROM operator_away_workers WHERE session_id=?1", session).Scan(&protocol))
+	return protocol, known, err
+}
+
 // updateContainerRequests: only explicit dialog choices change next-creation
 // requests. A nil allocation leaves it as it is; a pointer to a nil
 // allocation clears it. A nil mounts leaves the mounts as they are.
