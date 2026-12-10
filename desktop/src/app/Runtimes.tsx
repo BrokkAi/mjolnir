@@ -3,9 +3,10 @@ import { ArrowLeftRight, ChevronDown, ChevronRight, Plus, ScanSearch } from 'luc
 import type { ViewerTarget } from '@/api/types';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
+import { t } from '@/l10n';
 import { bridge, type ConnectionState } from './bridge';
 import { useDesktop } from './store';
-import { TargetIcon } from './ui';
+import { TargetIcon, withElements } from './ui';
 
 /** The connection state, read once: choosing another connection reloads the window. */
 export function useConnections(): ConnectionState | null {
@@ -34,7 +35,7 @@ function machinesOf(targets: ViewerTarget[]): Machine[] {
     const id = target.machine ?? '';
     let machine = machines.get(id);
     if (!machine) {
-      machine = { id, label: id === 'local' ? 'This computer' : id || 'Runtimes', targets: [] };
+      machine = { id, label: id === 'local' ? t('This computer') : id || t('Runtimes'), targets: [] };
       machines.set(id, machine);
     }
     machine.targets.push(target);
@@ -66,7 +67,7 @@ export function WhereSessionsRun({ onConnections }: { onConnections: () => void 
   const runtimeCount = machines.reduce((count, machine) => count + machine.targets.length, 0);
 
   return (
-    <section aria-label="Where sessions run" className="max-h-[45%] shrink-0 overflow-y-auto border-t border-line pb-2">
+    <section aria-label={t('Where sessions run')} className="max-h-[45%] shrink-0 overflow-y-auto border-t border-line pb-2">
       <button
         type="button"
         aria-expanded={!folded}
@@ -74,7 +75,7 @@ export function WhereSessionsRun({ onConnections }: { onConnections: () => void 
         className="sticky top-0 z-10 flex w-full items-center gap-1 bg-surface px-2 py-1.5 text-left text-[11px] font-semibold uppercase tracking-wide text-muted hover:text-fg"
       >
         {folded ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
-        <span>Where sessions run</span>
+        <span>{t('Where sessions run')}</span>
         <span className="font-normal">{runtimeCount}</span>
       </button>
       {!folded && (
@@ -82,15 +83,15 @@ export function WhereSessionsRun({ onConnections }: { onConnections: () => void 
           {bridge && (
             <div className="flex items-center gap-1.5 text-[11px] text-muted">
               <span className="min-w-0 truncate">
-                Mjolnir on <span className="text-fg">{active?.name ?? 'this computer'}</span>
+                {withElements(t('Mjolnir on %s'), <span className="text-fg">{active?.name ?? t('this computer')}</span>)}
               </span>
               <button
                 type="button"
                 onClick={onConnections}
-                title="Show the sessions of Mjolnir on another computer in this window"
+                title={t('Show the sessions of Mjolnir on another computer in this window')}
                 className="ml-auto inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 hover:bg-raised hover:text-fg"
               >
-                <ArrowLeftRight size={11} aria-hidden /> Switch…
+                <ArrowLeftRight size={11} aria-hidden /> {t('Switch…')}
               </button>
             </div>
           )}
@@ -112,7 +113,7 @@ export function WhereSessionsRun({ onConnections }: { onConnections: () => void 
                       <StatusDot target={target} />
                       <span className="truncate text-fg/90">{target.id}</span>
                       <span className="ml-auto shrink-0 text-[11px] text-muted">
-                        {target.availability.status === 'missing' ? 'unavailable' : target.kind}
+                        {target.availability.status === 'missing' ? t('unavailable') : target.kind}
                       </span>
                     </button>
                   </li>
@@ -121,24 +122,24 @@ export function WhereSessionsRun({ onConnections }: { onConnections: () => void 
             </div>
           ))}
           {noEngine && (
-            <p className="text-[11px] text-muted">No Podman or Docker on this computer. Install one to run sessions in containers here.</p>
+            <p className="text-[11px] text-muted">{t('No Podman or Docker on this computer. Install one to run sessions in containers here.')}</p>
           )}
           <div className="flex flex-wrap gap-1.5 pt-0.5">
             <button
               type="button"
               onClick={() => ui().addMachine(ui().route)}
-              title="Run sessions on another computer you can SSH to"
+              title={t('Run sessions on another computer you can SSH to')}
               className="inline-flex h-7 items-center gap-1 rounded border border-line px-2 text-[12px] text-fg hover:bg-raised"
             >
-              <Plus size={12} aria-hidden /> Add machine
+              <Plus size={12} aria-hidden /> {t('Add machine')}
             </button>
             <button
               type="button"
               onClick={() => ui().detectRuntimes(ui().route)}
-              title="Find what this computer and every machine can run now"
+              title={t('Find what this computer and every machine can run now')}
               className="inline-flex h-7 items-center gap-1 rounded border border-line px-2 text-[12px] text-fg hover:bg-raised"
             >
-              <ScanSearch size={12} aria-hidden /> Detect runtimes
+              <ScanSearch size={12} aria-hidden /> {t('Detect runtimes')}
             </button>
           </div>
         </div>

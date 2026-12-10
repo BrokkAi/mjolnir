@@ -570,9 +570,19 @@
         "web/src/features/conversation/format.ts"
       ]
     },
+    "%s Press Enter to start a new shell.": {
+      "in": [
+        "desktop/src/terminal/main.ts"
+      ]
+    },
     "%s TB": {
       "in": [
         "web/src/features/conversation/format.ts"
+      ]
+    },
+    "%s or %s": {
+      "in": [
+        "desktop/src/app/Away.tsx"
       ]
     },
     "%s runs a shell command in this session": {
@@ -593,6 +603,11 @@
     "%s via %s": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "%s · %s on %s": {
+      "in": [
+        "desktop/src/app/TerminalDrawer.tsx"
       ]
     },
     "%s · %s vCPU · %s": {
@@ -700,6 +715,11 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "AFK": {
+      "in": [
+        "desktop/src/app/Away.tsx"
+      ]
+    },
     "Access": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
@@ -718,6 +738,7 @@
     },
     "Actions for %s": {
       "in": [
+        "desktop/src/app/SessionMenu.tsx",
         "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
@@ -736,10 +757,26 @@
         "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
+    "Add Mjolnir on another computer": {
+      "in": [
+        "desktop/src/app/Pages.tsx"
+      ]
+    },
+    "Add and test": {
+      "in": [
+        "desktop/src/app/Pages.tsx"
+      ]
+    },
+    "Add machine": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx"
+      ]
+    },
     "Add machine…": {
       "in": [
         "desktop/src/app/App.tsx",
         "desktop/src/app/Chrome.tsx",
+        "desktop/src/app/Pages.tsx",
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
@@ -753,6 +790,12 @@
       "in": [
         "web/src/features/conversation/SessionInfoSheet.tsx",
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Address": {
+      "in": [
+        "desktop/src/app/Pages.tsx",
+        "desktop/src/app/PhoneDialog.tsx"
       ]
     },
     "Advanced options": {
@@ -791,6 +834,11 @@
         "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
+    "Anyone who scans this can run your sessions. Do not share a screenshot of it.": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
     "Anywhere": {
       "in": [
         "desktop/src/app/Chrome.tsx"
@@ -804,6 +852,11 @@
     "Archived session": {
       "in": [
         "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "Asking the daemon…": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
       ]
     },
     "At": {
@@ -885,6 +938,7 @@
     },
     "Back": {
       "in": [
+        "desktop/src/app/Pages.tsx",
         "web/src/components/shell/MobileHeader.tsx"
       ]
     },
@@ -913,6 +967,11 @@
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
       ]
     },
+    "Back to the conversation (Esc)": {
+      "in": [
+        "desktop/src/app/Pages.tsx"
+      ]
+    },
     "Background tasks (%d)": {
       "in": [
         "web/src/features/conversation/LiveActivityBars.tsx"
@@ -924,6 +983,11 @@
         "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
+    "Binary file; no text diff.": {
+      "in": [
+        "desktop/src/app/DiffView.tsx"
+      ]
+    },
     "Branch": {
       "in": [
         "desktop/src/app/Conversation.tsx",
@@ -931,6 +995,16 @@
         "web/src/features/conversation/SessionInfoSheet.tsx",
         "web/src/features/new-session/NewSessionView.tsx",
         "web/src/features/resume/RawConversionPreview.tsx"
+      ]
+    },
+    "Branch name": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "Branch name, for example fix/login": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
       ]
     },
     "Breadcrumb": {
@@ -1002,6 +1076,7 @@
     },
     "Cancel": {
       "in": [
+        "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/LiveActivityBars.tsx",
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
         "web/src/features/lifecycle/DestroyDialog.tsx",
@@ -1079,6 +1154,7 @@
     },
     "Change workspace…": {
       "in": [
+        "desktop/src/app/SessionMenu.tsx",
         "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
@@ -1212,6 +1288,8 @@
     },
     "Close": {
       "in": [
+        "desktop/src/app/Pages.tsx",
+        "desktop/src/app/PhoneDialog.tsx",
         "web/src/features/conversation/OverlaySheet.tsx",
         "web/src/features/lifecycle/SessionActionModal.tsx"
       ]
@@ -1238,6 +1316,7 @@
     },
     "Code": {
       "in": [
+        "desktop/src/app/PhoneDialog.tsx",
         "web/src/features/auth/LoginView.tsx"
       ]
     },
@@ -1279,6 +1358,11 @@
     "Confirming interrupts the active turn and checkpoints the session.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Connect": {
+      "in": [
+        "desktop/src/app/Pages.tsx"
       ]
     },
     "Connecting to %s…": {
@@ -1350,6 +1434,7 @@
     },
     "Container settings…": {
       "in": [
+        "desktop/src/app/SessionMenu.tsx",
         "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
@@ -1379,8 +1464,19 @@
         "web/src/components/MarkdownContent.tsx"
       ]
     },
+    "Copied the address.": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "Copied the code.": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
     "Copy": {
       "in": [
+        "desktop/src/app/PhoneDialog.tsx",
         "web/src/components/MarkdownContent.tsx"
       ]
     },
@@ -1396,8 +1492,19 @@
     },
     "Copy session ID": {
       "in": [
+        "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Copy the address": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "Copy the code": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
       ]
     },
     "Copy-on-write": {
@@ -1405,9 +1512,39 @@
         "web/src/features/new-session/MountsEditor.tsx"
       ]
     },
+    "Could not change notifications: %s": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
     "Could not copy session ID %s: %s": {
       "in": [
         "web/src/components/copySessionId.ts"
+      ]
+    },
+    "Could not copy the address.": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "Could not copy the code.": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "Could not dismiss the notification: %s": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "Could not end AFK: %s": {
+      "in": [
+        "desktop/src/app/Away.tsx"
+      ]
+    },
+    "Could not go AFK: %s": {
+      "in": [
+        "desktop/src/app/Away.tsx"
       ]
     },
     "Could not load Mjolnir: %s": {
@@ -1452,6 +1589,11 @@
         "web/src/features/lifecycle/SessionActionModal.tsx"
       ]
     },
+    "Could not open a terminal: %s": {
+      "in": [
+        "desktop/src/terminal/main.ts"
+      ]
+    },
     "Could not reach the Mjolnir daemon: %s": {
       "in": [
         "desktop/src/app/App.tsx"
@@ -1474,6 +1616,7 @@
     },
     "Could not restart: %s": {
       "in": [
+        "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/ConversationHeader.tsx"
       ]
     },
@@ -1489,6 +1632,7 @@
     },
     "Could not start a review: %s": {
       "in": [
+        "desktop/src/app/SessionMenu.tsx",
         "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/ConversationHeader.tsx"
       ]
@@ -1611,7 +1755,13 @@
     },
     "Destroy…": {
       "in": [
+        "desktop/src/app/SessionMenu.tsx",
         "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Detect runtimes": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx"
       ]
     },
     "Detect runtimes…": {
@@ -1716,6 +1866,11 @@
         "web/src/features/dashboard/DashboardView.tsx"
       ]
     },
+    "Dismiss notification": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
     "Draft not saved — will retry when online": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -1759,9 +1914,19 @@
         "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
+    "End AFK: questions go to you again (Enter or Esc)": {
+      "in": [
+        "desktop/src/app/Away.tsx"
+      ]
+    },
     "End AFK: questions go to you again.": {
       "in": [
         "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "End this shell": {
+      "in": [
+        "desktop/src/app/TerminalDrawer.tsx"
       ]
     },
     "Ending AFK…": {
@@ -1907,6 +2072,11 @@
         "web/src/features/conversation/SessionDiffSheet.tsx"
       ]
     },
+    "Find what this computer and every machine can run now": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx"
+      ]
+    },
     "Finish the project and resource choices above.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -1944,8 +2114,14 @@
     },
     "Go AFK": {
       "in": [
+        "desktop/src/app/Away.tsx",
         "desktop/src/app/Chrome.tsx",
         "web/src/features/notifications/NotificationsView.tsx"
+      ]
+    },
+    "Go AFK (%s). %s": {
+      "in": [
+        "desktop/src/app/Away.tsx"
       ]
     },
     "Go AFK: %s": {
@@ -1955,6 +2131,7 @@
     },
     "Going AFK…": {
       "in": [
+        "desktop/src/app/Away.tsx",
         "web/src/features/notifications/NotificationsView.tsx"
       ]
     },
@@ -1998,6 +2175,11 @@
         "desktop/src/app/Sidebar.tsx"
       ]
     },
+    "Hide the terminal (%s)": {
+      "in": [
+        "desktop/src/app/TerminalDrawer.tsx"
+      ]
+    },
     "History": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
@@ -2038,6 +2220,11 @@
     "Host: %s. RAM left is unavailable until the capacity probe answers.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "How to set it up": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
       ]
     },
     "I installed it myself": {
@@ -2085,6 +2272,11 @@
         "desktop/src/app/App.tsx"
       ]
     },
+    "I'm back": {
+      "in": [
+        "desktop/src/app/Away.tsx"
+      ]
+    },
     "Idle": {
       "in": [
         "desktop/src/app/model.ts",
@@ -2097,6 +2289,11 @@
     "If environment cleanup fails, the session is still removed and a warning reports any resources that may remain. This cannot be undone.": {
       "in": [
         "web/src/features/lifecycle/DestroyDialog.tsx"
+      ]
+    },
+    "Ignore notifications": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
       ]
     },
     "Ignored files are never kept.": {
@@ -2437,6 +2634,16 @@
         "web/src/components/shell/RouteOutlet.tsx"
       ]
     },
+    "Mjolnir on %s": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx"
+      ]
+    },
+    "Mjolnir on other computers": {
+      "in": [
+        "desktop/src/app/Pages.tsx"
+      ]
+    },
     "Mjolnir on this computer is older than this app, so the app cannot sign in to it. Updating downloads the latest release from GitHub and replaces the %s command in your user account. It does not need administrator rights. Your sessions keep running.": {
       "in": [
         "desktop/src/app/App.tsx"
@@ -2512,6 +2719,11 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Move to another target…": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
     "Move…": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx"
@@ -2536,6 +2748,16 @@
     "Moving to another workspace keeps the session id and transcript. Installed packages and files outside the declared workspace are not migrated when the environment is rebuilt.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Name": {
+      "in": [
+        "desktop/src/app/Pages.tsx"
+      ]
+    },
+    "Name, for example forge": {
+      "in": [
+        "desktop/src/app/Pages.tsx"
       ]
     },
     "Native sub-agents (%d)": {
@@ -2624,6 +2846,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "No Podman or Docker on this computer. Install one to run sessions in containers here.": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx"
+      ]
+    },
     "No additional directories are attached.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
@@ -2652,6 +2879,11 @@
     "No container sizing recorded.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "No daemon found on this computer.": {
+      "in": [
+        "desktop/src/app/Pages.tsx"
       ]
     },
     "No decisions waiting": {
@@ -2734,6 +2966,11 @@
     "No session matches “%s”.": {
       "in": [
         "desktop/src/app/Sidebar.tsx"
+      ]
+    },
+    "No sessions are waiting for you.": {
+      "in": [
+        "desktop/src/app/Away.tsx"
       ]
     },
     "No sessions here yet": {
@@ -2839,6 +3076,16 @@
         "web/src/features/conversation/PromptHistoryModal.tsx"
       ]
     },
+    "On that machine, %s prints the web viewer address and the viewer code. The address must be reachable from here; the code is asked for when you connect.": {
+      "in": [
+        "desktop/src/app/Pages.tsx"
+      ]
+    },
+    "On this computer:": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
     "One per line: owner/repo, https://…, or /path/to/checkout": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -2885,7 +3132,13 @@
     },
     "Open in split view": {
       "in": [
+        "desktop/src/app/SessionMenu.tsx",
         "desktop/src/app/Sidebar.tsx"
+      ]
+    },
+    "Open in the browser": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
       ]
     },
     "Open menu": {
@@ -2900,7 +3153,8 @@
     },
     "Open on your phone": {
       "in": [
-        "desktop/src/app/Chrome.tsx"
+        "desktop/src/app/Chrome.tsx",
+        "desktop/src/app/PhoneDialog.tsx"
       ]
     },
     "Open on your phone…": {
@@ -2946,6 +3200,11 @@
     "Options": {
       "in": [
         "web/src/features/lifecycle/SuspendDialog.tsx"
+      ]
+    },
+    "Or open the address on any device and type the code.": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
       ]
     },
     "Oracle": {
@@ -3018,6 +3277,11 @@
     "Plan mode": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Point your phone's camera at the code. It opens the Web UI already signed in: the same sessions, live, with notifications.": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
       ]
     },
     "Preflight passed. This project is ready to launch.": {
@@ -3143,6 +3407,36 @@
         "web/src/features/conversation/SessionInfoSheet.tsx"
       ]
     },
+    "Push": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "Push branch": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "Push branch…": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "Pushed %s to %s.": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "Pushes the session's committed work to this branch on the repository's push remote. Uncommitted changes stay in the session.": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
+      ]
+    },
+    "QR code that signs a phone in to the Web UI": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
     "Question waiting": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx",
@@ -3212,6 +3506,16 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Reconnected.": {
+      "in": [
+        "desktop/src/terminal/main.ts"
+      ]
+    },
+    "Reconnecting to the daemon…": {
+      "in": [
+        "desktop/src/terminal/main.ts"
+      ]
+    },
     "Reconnecting…": {
       "in": [
         "web/src/components/shell/UpgradeBanner.tsx"
@@ -3219,6 +3523,7 @@
     },
     "Refresh": {
       "in": [
+        "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/ConversationHeader.tsx",
         "web/src/features/conversation/SessionDiffSheet.tsx"
       ]
@@ -3243,8 +3548,14 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "Remove": {
+      "in": [
+        "desktop/src/app/Pages.tsx"
+      ]
+    },
     "Remove %s": {
       "in": [
+        "desktop/src/app/Pages.tsx",
         "web/src/features/conversation/Composer.tsx"
       ]
     },
@@ -3283,6 +3594,7 @@
     },
     "Rename…": {
       "in": [
+        "desktop/src/app/SessionMenu.tsx",
         "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
@@ -3328,6 +3640,7 @@
     },
     "Restart": {
       "in": [
+        "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/ConversationHeader.tsx"
       ]
     },
@@ -3396,6 +3709,11 @@
     "Resume the session to answer.": {
       "in": [
         "web/src/features/notifications/InlineElicitationCard.tsx"
+      ]
+    },
+    "Resume…": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
       ]
     },
     "Resuming": {
@@ -3519,9 +3837,19 @@
         "web/src/features/move/MoveView.tsx"
       ]
     },
+    "Run sessions on another computer you can SSH to": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx"
+      ]
+    },
     "Run them after resuming": {
       "in": [
         "web/src/features/resume/SuspendedSessions.tsx"
+      ]
+    },
+    "Runtimes": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx"
       ]
     },
     "Same host — no network transfer": {
@@ -3584,6 +3912,11 @@
         "desktop/src/app/App.tsx"
       ]
     },
+    "Select a session to open a shell in its working directory.": {
+      "in": [
+        "desktop/src/app/TerminalDrawer.tsx"
+      ]
+    },
     "Select a session.": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
@@ -3615,6 +3948,7 @@
     },
     "Session actions": {
       "in": [
+        "desktop/src/app/SessionMenu.tsx",
         "web/src/features/conversation/ConversationHeader.tsx"
       ]
     },
@@ -3739,7 +4073,8 @@
     },
     "Show changes": {
       "in": [
-        "desktop/src/app/Chrome.tsx"
+        "desktop/src/app/Chrome.tsx",
+        "desktop/src/app/SessionMenu.tsx"
       ]
     },
     "Show form message": {
@@ -3776,6 +4111,11 @@
     "Show the QR code and address that open these sessions on a phone": {
       "in": [
         "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Show the sessions of Mjolnir on another computer in this window": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx"
       ]
     },
     "Showing %s. Show all files": {
@@ -3850,6 +4190,7 @@
     },
     "Start review": {
       "in": [
+        "desktop/src/app/SessionMenu.tsx",
         "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/ConversationHeader.tsx"
       ]
@@ -3868,6 +4209,11 @@
     "Starting Mjolnir…": {
       "in": [
         "desktop/src/app/App.tsx"
+      ]
+    },
+    "Starting a shell…": {
+      "in": [
+        "desktop/src/app/TerminalDrawer.tsx"
       ]
     },
     "Starting dictation…": {
@@ -3913,6 +4259,11 @@
     "Stop dictation and insert the text": {
       "in": [
         "web/src/features/conversation/Composer.tsx"
+      ]
+    },
+    "Stop ignoring notifications": {
+      "in": [
+        "desktop/src/app/SessionMenu.tsx"
       ]
     },
     "Stop running turns, monitors, or queued work instead of refusing.": {
@@ -4072,6 +4423,7 @@
     },
     "Suspend…": {
       "in": [
+        "desktop/src/app/SessionMenu.tsx",
         "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
@@ -4079,6 +4431,11 @@
       "in": [
         "desktop/src/app/App.tsx",
         "desktop/src/app/Chrome.tsx"
+      ]
+    },
+    "Switch…": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx"
       ]
     },
     "Sync failed: %s": {
@@ -4127,14 +4484,44 @@
         "web/src/components/shell/routeMeta.ts"
       ]
     },
+    "Terminal": {
+      "in": [
+        "desktop/src/app/TerminalDrawer.tsx"
+      ]
+    },
     "Terminal (%s)": {
       "in": [
         "desktop/src/app/Chrome.tsx"
       ]
     },
+    "Terminal for %s": {
+      "in": [
+        "desktop/src/app/TerminalDrawer.tsx"
+      ]
+    },
     "That code is not correct. Check the six digits and try again.": {
       "in": [
         "web/src/features/auth/LoginView.tsx"
+      ]
+    },
+    "That shell has ended.": {
+      "in": [
+        "desktop/src/terminal/main.ts"
+      ]
+    },
+    "The Web UI could not start on %s: %s": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "The Web UI is running, but only this computer can reach it. A phone needs it served over HTTPS at an address it can reach.": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
+    "The Web UI is starting…": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
       ]
     },
     "The code is printed by `mj daemon status` on the daemon's machine.": {
@@ -4212,6 +4599,11 @@
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ]
     },
+    "The quickest way is Tailscale: with MagicDNS and HTTPS certificates turned on for your tailnet, Mjolnir serves the Web UI to your other devices by itself, and this window shows a code to scan.": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
+      ]
+    },
     "The recording failed.": {
       "in": [
         "web/src/features/conversation/dictation.ts"
@@ -4240,6 +4632,16 @@
     "The session reported an error.": {
       "in": [
         "web/src/features/conversation/SessionInfoSheet.tsx"
+      ]
+    },
+    "The shell exited with status %d.": {
+      "in": [
+        "desktop/src/terminal/main.ts"
+      ]
+    },
+    "The shell exited.": {
+      "in": [
+        "desktop/src/terminal/main.ts"
       ]
     },
     "The source is unavailable. The move recovers its saved data without starting the old harness.": {
@@ -4287,15 +4689,30 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "This computer": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx"
+      ]
+    },
     "This conversation is moving between states. The transcript resumes automatically.": {
       "in": [
         "desktop/src/app/Conversation.tsx",
         "web/src/features/conversation/ConversationView.tsx"
       ]
     },
+    "This daemon does not serve terminals. Update Mjolnir on its machine.": {
+      "in": [
+        "desktop/src/terminal/main.ts"
+      ]
+    },
     "This daemon is too old for dictation. Update Mjolnir on its machine.": {
       "in": [
         "web/src/features/conversation/dictation.ts"
+      ]
+    },
+    "This daemon is too old to show its phone sign-in here. Update Mjolnir on its machine, or run `mj daemon status` there for the address and code.": {
+      "in": [
+        "desktop/src/app/PhoneDialog.tsx"
       ]
     },
     "This host has %s GiB of RAM left; choose less.": {
@@ -4413,6 +4830,16 @@
         "web/src/features/conversation/ConversationView.tsx"
       ]
     },
+    "This session is not running, so there is nowhere to open a shell.": {
+      "in": [
+        "desktop/src/app/TerminalDrawer.tsx"
+      ]
+    },
+    "This session is not running, so there is nowhere to open a shell. Resume it first.": {
+      "in": [
+        "desktop/src/app/TerminalDrawer.tsx"
+      ]
+    },
     "This session is starting. The conversation appears once it is live.": {
       "in": [
         "desktop/src/app/Conversation.tsx",
@@ -4484,6 +4911,16 @@
     "This transcript has no restorable conversation content.": {
       "in": [
         "web/src/features/resume/WikiPanel.tsx"
+      ]
+    },
+    "This window shows the sessions of one Mjolnir at a time. Connect to Mjolnir running on another computer to see and run its sessions here.": {
+      "in": [
+        "desktop/src/app/Pages.tsx"
+      ]
+    },
+    "To run this Mjolnir's sessions on another computer you can SSH to, add that computer instead.": {
+      "in": [
+        "desktop/src/app/Pages.tsx"
       ]
     },
     "Toggle changes, review and agents": {
@@ -4705,6 +5142,11 @@
         "web/src/features/conversation/ConversationView.tsx"
       ]
     },
+    "Waiting for you": {
+      "in": [
+        "desktop/src/app/Away.tsx"
+      ]
+    },
     "Waiting for your input": {
       "in": [
         "web/src/features/dashboard/SessionCard.tsx",
@@ -4724,6 +5166,11 @@
     "When this session delegates work, its children appear here.": {
       "in": [
         "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Where sessions run": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx"
       ]
     },
     "While you are away, an agent that asks a question or needs permission is told that you are away and asked to do other useful work first. If it asks the same thing again, the request waits for you.": {
@@ -4773,6 +5220,11 @@
         "web/src/features/resume/RawConversionPreview.tsx"
       ]
     },
+    "You are signed out of this daemon.": {
+      "in": [
+        "desktop/src/terminal/main.ts"
+      ]
+    },
     "[file attachment]": {
       "in": [
         "web/src/features/move/MoveView.tsx"
@@ -4785,6 +5237,7 @@
     },
     "and %d more": {
       "in": [
+        "desktop/src/app/Away.tsx",
         "web/src/features/lifecycle/SuspendDialog.tsx"
       ],
       "other": "and %d more"
@@ -4801,6 +5254,7 @@
     },
     "binary": {
       "in": [
+        "desktop/src/app/DiffView.tsx",
         "desktop/src/app/SidePanel.tsx",
         "web/src/features/conversation/SessionDiffSheet.tsx"
       ]
@@ -4812,7 +5266,13 @@
     },
     "connected": {
       "in": [
-        "desktop/src/app/Chrome.tsx"
+        "desktop/src/app/Chrome.tsx",
+        "desktop/src/app/Pages.tsx"
+      ]
+    },
+    "deleted": {
+      "in": [
+        "desktop/src/app/DiffView.tsx"
       ]
     },
     "destination default": {
@@ -4838,6 +5298,11 @@
     "just now": {
       "in": [
         "web/src/features/notifications/notificationsLogic.ts"
+      ]
+    },
+    "new": {
+      "in": [
+        "desktop/src/app/DiffView.tsx"
       ]
     },
     "not loaded": {
@@ -4868,6 +5333,11 @@
     "relative keep path to skip": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "renamed": {
+      "in": [
+        "desktop/src/app/DiffView.tsx"
       ]
     },
     "review running": {
@@ -4907,6 +5377,11 @@
         "web/src/components/copySessionId.ts"
       ]
     },
+    "this computer": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx"
+      ]
+    },
     "trimmed": {
       "in": [
         "web/src/features/conversation/SubagentsSheet.tsx"
@@ -4915,6 +5390,11 @@
     "unauthorized": {
       "in": [
         "web/src/api/client.ts"
+      ]
+    },
+    "unavailable": {
+      "in": [
+        "desktop/src/app/Runtimes.tsx"
       ]
     },
     "unknown time": {
