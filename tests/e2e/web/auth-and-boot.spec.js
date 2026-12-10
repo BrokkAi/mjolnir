@@ -88,10 +88,7 @@ test('wrong code, lockout, then a successful sign-in lands on the dashboard', as
 
 // A configured language loads its catalog chunk under the CSP and redraws the
 // shell in it; its longer labels must still fit the sidebar.
-for (const [language, settings, workspaces] of [
-  ['auto', 'Settings', 'Workspaces'],
-  ['fr', 'Paramètres', 'Espaces de travail'],
-]) {
+for (const [language, settings, workspaces] of [['auto', 'Settings', 'Workspaces'], ['fr', 'Paramètres', 'Espaces de travail']]) {
   test(`signed-in boot renders the dashboard with no overflow on desktop (language ${language})`, async ({ browser }) => {
     server.setSnapshot(snapshot({ sessions: [liveSession('s1', { title: 'Alpha session' })], meta: { language } }));
     const { context, page, guards } = await guardedPage(browser, {
