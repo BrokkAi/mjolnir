@@ -1420,4 +1420,94 @@ describe('Decisions tab', () => {
     expect(screen.queryByTestId('elicitation-dock')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Answer' })).not.toBeInTheDocument();
   });
+
+  it('shares reviewer permission submission state when switching from reviewed parent projection to reviewer child detail', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    const permFields = [
+      {
+        id: 'decision',
+        title: 'Decision',
+        kind: 'single_select' as const,
+        required: true,
+        options: [
+          { value: 'allow', title: 'Allow' },
+          { value: 'deny', title: 'Deny' },
+        ],
+      },
+    ];
+    const parentRow = liveRow('parent-1', {
+      title: 'Reviewed parent',
+      notification_card: {
+        since_ms: NOW - 1_000,
+        badge: 'needs_input',
+        entries: [],
+        dismissal: null,
+        holder: 'reviewer-1',
+        form: {
+          source: 'elicitation',
+          request_id: 'review.reviewer-1.perm-9',
+          message: 'Allow reviewer read?',
+          raised_at_ms: NOW - 1_000,
+        },
+      },
+      pending_elicitations: [
+        { id: 'review.reviewer-1.perm-9', message: 'Allow reviewer read?', fields: permFields },
+      ],
+      last_message_at_ms: NOW - 1_000,
+    });
+    const reviewerSummary = {
+      ...liveRow('reviewer-1', { title: 'Reviewer', subagent_parent_id: 'parent-1', notification_card: null }),
+      detail: false,
+      queued_prompt_count: 0,
+      pending_elicitation_count: 1,
+      pending_elicitation_ids: ['perm-9'],
+    } as unknown as SessionRow;
+    const reviewerDetail = liveRow('reviewer-1', {
+      title: 'Reviewer',
+      subagent_parent_id: 'parent-1',
+      notification_card: null,
+      pending_elicitations: [
+        { id: 'perm-9', message: 'Allow reviewer read?', fields: permFields },
+      ],
+    });
+    hydrate([parentRow, reviewerSummary], []);
+
+    let resolveChildDetail: ((response: Response) => void) | undefined;
+    let resolveSubmit: ((response: Response) => void) | undefined;
+    const fetchMock = mockFetch({
+      '/api/v1/sessions/reviewer-1/row': () =>
+        new Promise<Response>(resolve => {
+          resolveChildDetail = resolve;
+        }),
+      '/api/v1/actions': () =>
+        new Promise<Response>(resolve => {
+          resolveSubmit = resolve;
+        }),
+    });
+    render(<NotificationsView />);
+
+    // While reviewer child detail is still loading, Decisions renders from the
+    // reviewed parent's prefixed `review.reviewer-1.perm-9` projection.
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    fireEvent.click(await screen.findByRole('radio', { name: /Allow/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    expect(await screen.findByText('Sending answer…')).toBeInTheDocument();
+    expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1);
+
+    // Reviewer child detail now arrives with raw `perm-9` while submission is in flight:
+    // the card switches to the child but shares the canonical submission key.
+    await act(async () => {
+      resolveChildDetail?.(jsonResponse({ revision: 2, row: reviewerDetail }));
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Answer' }));
+    expect(await screen.findByText('Sending answer…')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Submit/ })).toBeDisabled();
+
+    // Once the submission resolves, the child projection also stays hidden.
+    await act(async () => {
+      resolveSubmit?.(new Response(null, { status: 202 }));
+    });
+    await waitFor(() => expect(screen.queryByTestId('elicitation-dock')).not.toBeInTheDocument());
+    expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1);
+  });
 });

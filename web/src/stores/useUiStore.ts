@@ -55,18 +55,36 @@ export interface DecisionDraft {
 const EMPTY_DRAFT: DecisionDraft = { selected: null, draft: '', pending: false, error: null };
 
 /**
+ * Parse a daemon-prefixed reviewer question id (`review.<role>.<inner>`),
+ * mirroring `wiretypes.ParseReviewerQuestionID`.
+ */
+export function parseReviewerQuestionId(id: string | undefined): { role: string; inner: string } | null {
+  if (!id || !id.startsWith('review.')) return null;
+  const rest = id.slice('review.'.length);
+  const dot = rest.indexOf('.');
+  if (dot <= 0 || dot === rest.length - 1) return null;
+  return { role: rest.slice(0, dot), inner: rest.slice(dot + 1) };
+}
+
+/**
  * Shared submission state for one pending elicitation/permission request,
- * keyed by `${sessionId}:${requestId}`. Owned by the store so switching
- * between Activity, Decisions, and Conversation neither loses in-flight
- * submission state nor offers an already-answered permission a second time
- * before the session stream removes it.
+ * keyed canonically so switching between Activity, Decisions, Conversation,
+ * or between a reviewed parent's `review.<child>.<inner>` projection and the
+ * reviewer child's raw `<inner>` projection neither loses in-flight state nor
+ * offers an already-answered permission a second time.
  */
 export interface ElicitationSubmission {
   status: 'submitting' | 'answered' | 'error';
   error?: string;
+  /** Session id through which this response was dispatched. */
+  sourceSessionId?: string;
 }
 
 export function elicitationSubmissionKey(sessionId: string, requestId: string): string {
+  const reviewer = parseReviewerQuestionId(requestId);
+  if (reviewer) {
+    return `${reviewer.role}:${reviewer.inner}`;
+  }
   return `${sessionId}:${requestId}`;
 }
 
@@ -335,18 +353,19 @@ export const useUiStore = create<UiState>((set, get) => ({
       return {
         elicitationSubmissions: {
           ...state.elicitationSubmissions,
-          [key]: submission,
+          [key]: { ...submission, sourceSessionId: sessionId },
         },
       };
     }),
   pruneElicitationSubmissions: (sessionId, pendingIds) =>
     set(state => {
       const prefix = `${sessionId}:`;
-      const live = new Set(pendingIds);
+      const live = new Set(pendingIds.map(id => elicitationSubmissionKey(sessionId, id)));
       let changed = false;
       const next: Record<string, ElicitationSubmission> = {};
       for (const [key, entry] of Object.entries(state.elicitationSubmissions)) {
-        if (key.startsWith(prefix) && entry.status !== 'submitting' && !live.has(key.slice(prefix.length))) {
+        const owned = key.startsWith(prefix) || entry.sourceSessionId === sessionId;
+        if (owned && entry.status !== 'submitting' && !live.has(key)) {
           changed = true;
           continue;
         }

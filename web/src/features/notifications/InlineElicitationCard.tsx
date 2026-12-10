@@ -9,24 +9,12 @@
 import { useEffect, useState } from 'react';
 import { isSummaryRow, type ElicitationRequest, type SessionRow, type ViewerSession } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
-import { useUiStore } from '../../stores/useUiStore';
+import { parseReviewerQuestionId, useUiStore } from '../../stores/useUiStore';
 import { ElicitationHost } from '../elicitation/ElicitationHost';
 import { elicitationTimestamp, openRouteFor, relativeTime } from './notificationsLogic';
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-/**
- * Parse a daemon-prefixed reviewer question id (`review.<role>.<inner>`),
- * mirroring `wiretypes.ParseReviewerQuestionID`.
- */
-function parseReviewerQuestionId(id: string | undefined): { role: string; inner: string } | null {
-  if (!id || !id.startsWith('review.')) return null;
-  const rest = id.slice('review.'.length);
-  const dot = rest.indexOf('.');
-  if (dot <= 0 || dot === rest.length - 1) return null;
-  return { role: rest.slice(0, dot), inner: rest.slice(dot + 1) };
 }
 
 function findMatchingRequest(
