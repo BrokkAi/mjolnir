@@ -170,14 +170,35 @@ function openSession(id: string): void {
 
 function buildMenu(): Menu {
   const mac = process.platform === 'darwin';
+  const settings: MenuItemConstructorOptions = { label: 'Settings…', accelerator: 'CmdOrCtrl+,', click: command('settings') };
   const template: MenuItemConstructorOptions[] = [
-    ...(mac ? [{ role: 'appMenu' } as MenuItemConstructorOptions] : []),
+    // The `appMenu` role has no place for Settings, so the menu is spelled out.
+    ...(mac
+      ? [{
+          role: 'appMenu',
+          submenu: [
+            { role: 'about' },
+            { type: 'separator' },
+            settings,
+            { type: 'separator' },
+            { role: 'services' },
+            { type: 'separator' },
+            { role: 'hide' },
+            { role: 'hideOthers' },
+            { role: 'unhide' },
+            { type: 'separator' },
+            { role: 'quit' },
+          ],
+        } as MenuItemConstructorOptions]
+      : []),
     {
       label: 'File',
       submenu: [
         { label: 'New Session', accelerator: 'CmdOrCtrl+N', click: command('new-session') },
         { label: 'Resume Session…', click: command('resume-session') },
         { type: 'separator' },
+        // macOS keeps Settings in the application menu.
+        ...(mac ? [] : [settings, { type: 'separator' } as MenuItemConstructorOptions]),
         mac ? { role: 'close' } : { role: 'quit' },
       ],
     },
@@ -202,7 +223,10 @@ function buildMenu(): Menu {
     { role: 'windowMenu' },
     {
       role: 'help',
-      submenu: [{ label: 'Mjolnir Documentation', click: () => void shell.openExternal('https://mjolnir.brokk.ai/') }],
+      submenu: [
+        { label: 'Keyboard Shortcuts', accelerator: 'CmdOrCtrl+/', click: command('shortcuts') },
+        { label: 'Mjolnir Documentation', click: () => void shell.openExternal('https://mjolnir.brokk.ai/') },
+      ],
     },
   ];
   return Menu.buildFromTemplate(template);
