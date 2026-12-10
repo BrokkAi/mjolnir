@@ -231,6 +231,9 @@ function Popup({ menu, session }: { menu: SessionMenuAnchor; session: SessionRow
 
   // The menu is measured where it will be drawn, then kept inside the window:
   // a row near the bottom edge opens its menu upward instead of off screen.
+  // React applies the placement before the browser paints, so the unplaced
+  // menu is never seen. It must not be hidden meanwhile: the effect below
+  // focuses its first item, and a hidden element cannot take the focus.
   useLayoutEffect(() => {
     const node = box.current;
     if (!node) return;
@@ -245,7 +248,7 @@ function Popup({ menu, session }: { menu: SessionMenuAnchor; session: SessionRow
   useEffect(() => {
     const items = () => [...(box.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
     opener.current = document.activeElement;
-    items()[0]?.focus();
+    items()[0]?.focus({ preventScroll: true });
     // While the menu is open the keyboard is its own: the window's
     // single-letter shortcuts would otherwise walk the sidebar underneath it,
     // also after a row update removed the item that had the focus.
@@ -282,7 +285,7 @@ function Popup({ menu, session }: { menu: SessionMenuAnchor; session: SessionRow
         ref={box}
         role="menu"
         aria-label={`Actions for ${session.title || session.id}`}
-        style={{ left: place?.left ?? 0, top: place?.top ?? 0, visibility: place ? 'visible' : 'hidden', maxHeight: `calc(100vh - ${2 * EDGE}px)` }}
+        style={{ left: place?.left ?? 0, top: place?.top ?? 0, maxHeight: `calc(100vh - ${2 * EDGE}px)` }}
         className="fixed z-50 w-60 overflow-y-auto rounded-md border border-line bg-surface py-1 shadow-xl"
       >
         {menu.from === 'row' && (
