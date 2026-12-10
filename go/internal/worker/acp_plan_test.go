@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/acp-go/schema"
@@ -1017,52 +1018,52 @@ func TestCancellingWhileWaitingForThePlanningTurnPreventsModeRestoration(t *test
 }
 
 func TestPlanTransitionTimeoutRequestsARestartWithoutReplayingImplementation(t *testing.T) {
-	// Rust pauses the clock and advances it past the bound; the bound here is
-	// short instead.
-	for _, awaitingMode := range []bool{false, true} {
-		probe := openPlanProbe(t, core.ExecutionPolicyUnconstrained, false, core.HarnessKindClaude, false, false, true, 300*time.Millisecond)
-		prompt, _, _ := probe.approve("Plan", []string{"exit-plan-auto", "reject"})
-		if awaitingMode {
-			probe.result(prompt, map[string]any{"stopReason": "end_turn"})
-			if message := probe.message(); message["method"] != "session/set_mode" {
-				t.Fatalf("message = %v", message)
-			}
-		}
-		for {
-			if warning, ok := probe.event().(core.RuntimeEventWarning); ok && strings.Contains(warning.Message, "waiting for Claude") {
-				break
-			}
-		}
-		warned := false
-		for done := false; !done; {
-			switch event := probe.event().(type) {
-			case core.RuntimeEventWarning:
-				if strings.Contains(event.Message, "Plan implementation timed out") {
-					warned = true
+	synctest.Test(t, func(t *testing.T) {
+		for _, awaitingMode := range []bool{false, true} {
+			probe := openPlanProbe(t, core.ExecutionPolicyUnconstrained, false, core.HarnessKindClaude, false, false, true, 300*time.Millisecond)
+			prompt, _, _ := probe.approve("Plan", []string{"exit-plan-auto", "reject"})
+			if awaitingMode {
+				probe.result(prompt, map[string]any{"stopReason": "end_turn"})
+				if message := probe.message(); message["method"] != "session/set_mode" {
+					t.Fatalf("message = %v", message)
 				}
-			case core.RuntimeEventCommandInterrupted:
-				if event.RequestID != "original-prompt" {
-					t.Fatalf("interrupted = %+v", event)
+			}
+			for {
+				if warning, ok := probe.event().(core.RuntimeEventWarning); ok && strings.Contains(warning.Message, "waiting for Claude") {
+					break
 				}
-				done = true
-			case core.RuntimeEventPromptFinished:
-				t.Fatal("timeout must interrupt the command")
-			default:
+			}
+			warned := false
+			for done := false; !done; {
+				switch event := probe.event().(type) {
+				case core.RuntimeEventWarning:
+					if strings.Contains(event.Message, "Plan implementation timed out") {
+						warned = true
+					}
+				case core.RuntimeEventCommandInterrupted:
+					if event.RequestID != "original-prompt" {
+						t.Fatalf("interrupted = %+v", event)
+					}
+					done = true
+				case core.RuntimeEventPromptFinished:
+					t.Fatal("timeout must interrupt the command")
+				default:
+				}
+			}
+			if !warned {
+				t.Fatal("the timeout is reported")
+			}
+			restart, err := probe.outcome()
+			if err != nil || !reflect.DeepEqual(restart, SessionRestart(SessionRestartResume{Value: "plan-session"})) {
+				t.Fatalf("restart = %#v, err = %v", restart, err)
+			}
+			for line := range probe.remainingLines() {
+				if decodeJSONValue(t, []byte(line)).(map[string]any)["method"] == "session/prompt" {
+					t.Fatal("the implementation is never replayed")
+				}
 			}
 		}
-		if !warned {
-			t.Fatal("the timeout is reported")
-		}
-		restart, err := probe.outcome()
-		if err != nil || !reflect.DeepEqual(restart, SessionRestart(SessionRestartResume{Value: "plan-session"})) {
-			t.Fatalf("restart = %#v, err = %v", restart, err)
-		}
-		for line := range probe.remainingLines() {
-			if decodeJSONValue(t, []byte(line)).(map[string]any)["method"] == "session/prompt" {
-				t.Fatal("the implementation is never replayed")
-			}
-		}
-	}
+	})
 }
 
 // remainingLines is every frame the runtime still sends until its stream

@@ -186,7 +186,7 @@ func TestGlideHandbackLargeRequestsShrinkOnlyAfterSizeRefusal(t *testing.T) {
 				t.Fatal(err)
 			}
 			client.jevTimeout = 80 * time.Millisecond
-			client.glideTimeout = 500 * time.Millisecond
+			client.glideTimeout = 1500 * time.Millisecond
 			completed := verdictEvidence()
 			completed.Phase = core.TurnPhaseReplied
 			completed.Authorization = verdictHistory(

@@ -2,10 +2,8 @@
 // watchdog, the OpenCode tool-registry hold, steering, and cancellation with
 // the bridge restart it can cause.
 //
-// Rust runs the cancellation and steering-timeout tests on tokio's paused
-// clock and advances it past the 60-second cancel and 30-second steering
-// bounds. Go has no paused clock for code that waits on real streams, so
-// these tests wait in real time and run in parallel with each other.
+// The in-memory cancellation and steering tests run in parallel; tests of
+// timeout expiry use per-instance bounds.
 
 package worker
 
@@ -16,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
@@ -291,79 +290,79 @@ func TestReturnedSteeringLeavesThePromptToMjWithoutCancellation(t *testing.T) {
 // Hard-won: 410851f: A Kimi bridge restarted unnecessarily after it acknowledged cancellation.
 func TestAcknowledgedCancelKeepsTheBridgeForTheNextPrompt(t *testing.T) {
 	t.Parallel()
-	client, bridgeStream := acpTestsDuplex(64 * 1024)
-	observed := make(chan string, 256)
-	complete := make(chan struct{}, 1)
-	go stalledPromptBridge(t, bridgeStream, observed, complete)
-	defer bridgeStream.Close()
-	requests := newCommandChannel(4)
-	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.rx
-	spec := acpTestsSpec(core.HarnessKindKimi, "scripted", acpTestsCurrentDir(t))
-	spec.cancelAckTimeout = 500 * time.Millisecond
-	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
-	defer driver.abort()
-	var methods []string
-	sendTestCommand(requests, acpTestsPromptRequest("prompt-1", "go"))
-	waitForBridgePrompt(t, observed, &methods)
-	sendTestCommand(requests, CommandRequestCancel{RequestID: "cancel-1"})
-	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
-		applied, ok := event.(core.RuntimeEventCancelApplied)
-		return ok && applied.RequestID == "cancel-1"
-	})
-	// Rust advances its paused clock to one second before the bound. A real
-	// clock keeps a wider margin, so scheduling cannot carry the
-	// acknowledgement past it.
-	time.Sleep(100 * time.Millisecond)
-	complete <- struct{}{}
-	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
-		finished, ok := event.(core.RuntimeEventPromptFinished)
-		return ok && finished.RequestID == "prompt-1"
-	})
+	synctest.Test(t, func(t *testing.T) {
+		client, bridgeStream := acpTestsDuplex(64 * 1024)
+		observed := make(chan string, 256)
+		complete := make(chan struct{}, 1)
+		go stalledPromptBridge(t, bridgeStream, observed, complete)
+		defer bridgeStream.Close()
+		requests := newCommandChannel(4)
+		eventsQueue := newRuntimeEventQueue(64)
+		events := eventsQueue.rx
+		spec := acpTestsSpec(core.HarnessKindKimi, "scripted", acpTestsCurrentDir(t))
+		driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
+		defer driver.abort()
+		var methods []string
+		sendTestCommand(requests, acpTestsPromptRequest("prompt-1", "go"))
+		waitForBridgePrompt(t, observed, &methods)
+		sendTestCommand(requests, CommandRequestCancel{RequestID: "cancel-1"})
+		waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
+			applied, ok := event.(core.RuntimeEventCancelApplied)
+			return ok && applied.RequestID == "cancel-1"
+		})
+		// Advance the bubble to one second before the cancellation deadline.
+		synctest.Wait()
+		time.Sleep(59 * time.Second)
+		complete <- struct{}{}
+		waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
+			finished, ok := event.(core.RuntimeEventPromptFinished)
+			return ok && finished.RequestID == "prompt-1"
+		})
 
-	// The acknowledged cancel leaves the bridge in place, so the next prompt
-	// runs on the same connection and the same native session.
-	sendTestCommand(requests, acpTestsPromptRequest("prompt-2", "carry on"))
-	waitForBridgePrompt(t, observed, &methods)
-	complete <- struct{}{}
-	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
-		finished, ok := event.(core.RuntimeEventPromptFinished)
-		return ok && finished.RequestID == "prompt-2"
+		// The acknowledged cancel leaves the bridge in place, so the next prompt
+		// runs on the same connection and the same native session.
+		sendTestCommand(requests, acpTestsPromptRequest("prompt-2", "carry on"))
+		waitForBridgePrompt(t, observed, &methods)
+		complete <- struct{}{}
+		waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
+			finished, ok := event.(core.RuntimeEventPromptFinished)
+			return ok && finished.RequestID == "prompt-2"
+		})
+		requests.rx.Close()
+		restart, err := driver.wait(t, 5*time.Second, "runtime exits")
+		if err != nil {
+			t.Fatalf("a cancelled prompt must not fail the runtime: %v", err)
+		}
+		// `runInner` emits `HarnessRestarting` exactly when the bridge asks for a
+		// restart, so no restart request means no restart event.
+		if restart != nil {
+			t.Fatalf("an acknowledged cancel must not restart the bridge: %#v", restart)
+		}
+		for {
+			event, ok := acpTestsTryRecvEvent(events)
+			if !ok {
+				break
+			}
+			if _, restarting := event.(core.RuntimeEventHarnessRestarting); restarting {
+				t.Fatalf("unexpected restart: %#v", event)
+			}
+		}
+		initializes, opens := 0, 0
+		for _, method := range methods {
+			switch method {
+			case "initialize":
+				initializes++
+			case "session/new", "session/load":
+				opens++
+			}
+		}
+		if initializes != 1 {
+			t.Fatalf("the second prompt must not re-handshake: %q", methods)
+		}
+		if opens != 1 {
+			t.Fatalf("the second prompt must reuse the open session: %q", methods)
+		}
 	})
-	requests.rx.Close()
-	restart, err := driver.wait(t, 5*time.Second, "runtime exits")
-	if err != nil {
-		t.Fatalf("a cancelled prompt must not fail the runtime: %v", err)
-	}
-	// `runInner` emits `HarnessRestarting` exactly when the bridge asks for a
-	// restart, so no restart request means no restart event.
-	if restart != nil {
-		t.Fatalf("an acknowledged cancel must not restart the bridge: %#v", restart)
-	}
-	for {
-		event, ok := acpTestsTryRecvEvent(events)
-		if !ok {
-			break
-		}
-		if _, restarting := event.(core.RuntimeEventHarnessRestarting); restarting {
-			t.Fatalf("unexpected restart: %#v", event)
-		}
-	}
-	initializes, opens := 0, 0
-	for _, method := range methods {
-		switch method {
-		case "initialize":
-			initializes++
-		case "session/new", "session/load":
-			opens++
-		}
-	}
-	if initializes != 1 {
-		t.Fatalf("the second prompt must not re-handshake: %q", methods)
-	}
-	if opens != 1 {
-		t.Fatalf("the second prompt must reuse the open session: %q", methods)
-	}
 }
 
 func TestCancelNotificationOutcomesPreserveEventsAndError(t *testing.T) {
