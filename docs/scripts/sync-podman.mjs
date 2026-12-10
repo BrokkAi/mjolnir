@@ -32,7 +32,7 @@ const guides = [
     source: 'AWS.md',
     target: 'aws.md',
     title: 'AWS EC2 machines',
-    description: 'Prepare an EC2 launch template and configure disposable Mjolnir session instances.',
+    description: 'Create, list, and destroy persistent EC2 Podman hosts for Mjolnir sessions with mj ec2.',
   },
 ];
 

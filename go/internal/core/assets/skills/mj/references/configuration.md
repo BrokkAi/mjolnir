@@ -18,7 +18,7 @@ for review.
 Standard local targets are supplied automatically: localhost, Podman, Docker,
 and Apple container on macOS. Saved entries override their defaults. The new,
 resume, and move target pickers check every target in the background, including
-SSH connectivity and AWS credentials and launch templates. Pending or failed
+SSH connectivity. Pending or failed
 checks block Next and show the reason; press **prefix+shift+r** to recheck after fixing it.
 Checks do not start stopped services, and launch performs a final preflight.
 
@@ -216,20 +216,6 @@ The default bindings:
 | `open_subagents` | `prefix+shift+a` | Show the selected session's sub-agents |
 | `session_actions` | `prefix+.` | Open the selected session's actions menu (also `.` on the Sessions pane) |
 | `interrupt_turn` | `prefix+i` | Interrupt the selected session's running turn (Esc in the composer does the same) |
-| `split_vertical` | `prefix+v` | Open the selected session in a pane beside this one |
-| `split_horizontal` | `prefix+-` | Open the selected session in a pane below this one |
-| `close_pane` | `prefix+x` | Close the conversation pane you are in |
-| `focus_pane_left` | `prefix+h` | Move the keyboard to the pane on the left |
-| `focus_pane_down` | `prefix+j` | Move the keyboard to the pane below |
-| `focus_pane_up` | `prefix+k` | Move the keyboard to the pane above |
-| `focus_pane_right` | `prefix+l` | Move the keyboard to the pane on the right |
-| `zoom` | `prefix+z` | Fill the conversation area with the pane you are in, or put the others back |
-| `last_pane` | `prefix+;` | Move the keyboard back to the pane it was in before |
-| `resize_mode` | `prefix+r` | Enter resize mode: arrow keys or `h`/`j`/`k`/`l` move the pane border until Esc |
-| `swap_pane_left` | `prefix+shift+h` | Swap the pane you are in with the pane on the left |
-| `swap_pane_down` | `prefix+shift+j` | Swap the pane you are in with the pane below |
-| `swap_pane_up` | `prefix+shift+k` | Swap the pane you are in with the pane above |
-| `swap_pane_right` | `prefix+shift+l` | Swap the pane you are in with the pane on the right |
 | `rename_workspace` | `prefix+shift+w` | Rename the current workspace in the workspace dialog |
 | `close_workspace` | `prefix+shift+d` | Close the current workspace from the workspace dialog |
 | `suspend_session` | `prefix+shift+x` | Suspend the selected session (asks first) |
@@ -244,20 +230,21 @@ The default bindings:
 | `notice_log` | unbound | Show the last notices the footer reported |
 | `change_go_setup` | unbound | Change the `mj go` fast-start setup |
 | `cycle_spinner` | unbound | Cycle the activity spinner style |
-| `resize_pane_left` | unbound | Move the conversation pane's border left |
-| `resize_pane_down` | unbound | Move the conversation pane's border down |
-| `resize_pane_up` | unbound | Move the conversation pane's border up |
-| `resize_pane_right` | unbound | Move the conversation pane's border right |
 
 The actions listed as unbound have no default key because they are
-destructive, infrequent, or fine adjustments that a mis-hit key should not run;
-use the command palette (`prefix+:`) instead, or bind them here.
+destructive or infrequent, so a mis-hit key should not run them; use the
+command palette (`prefix+:`) instead, or bind them here.
 
-The conversation-pane keys follow herdr and tmux; see [Conversation
-panes](/terminal-surface/#conversation-panes). `prefix+-` can also be written
-`prefix+minus`.
+The main area shows one view at a time (see [Priority and the session
+viewport](/terminal-surface/#priority-and-the-session-viewport)), so the
+conversation-pane commands of the former split grid are retired. Their fields
+(`split_vertical`, `split_horizontal`, `close_pane`, `focus_pane_left`,
+`focus_pane_down`, `focus_pane_up`, `focus_pane_right`, `zoom`, `last_pane`,
+`resize_mode`, the four `swap_pane_*` and the four `resize_pane_*` fields) are
+still accepted so existing files load; their keys only show a notice that the
+command is retired.
 
-`Config::validate` rejects an invalid `[keys]` table fatally, the same as any
+Loading the configuration rejects an invalid `[keys]` table, the same as any
 other configuration error, with one exception: a binding you write silently
 displaces a default binding on the same key, because rebinding a command onto
 a key another command defaults to is the normal way to move a key.
@@ -275,7 +262,7 @@ a key another command defaults to is the normal way to move a key.
 - A prefix binding whose key equals the prefix itself is rejected, because
   that combination is reserved for sending the literal prefix key through
   (see [Terminal surface](/terminal-surface/#prefix-key)).
-- Two user-written bindings on the same key is rejected with an error naming
+- Two user-written bindings on the same key are rejected with an error naming
   both fields, for example `keys.pane_preset = "prefix+space": already bound
   by keys.help`.
 
@@ -950,8 +937,8 @@ clones, and project memory.
 
 ## Machines `[machines.<id>]`
 
-A machine is a host sessions run on: this computer, an SSH host, or an EC2
-launch template. It owns the connection details, the remote workspace
+A machine is a host sessions run on: this computer or an SSH host, including
+an EC2 host made with `mj ec2 create`. It owns the connection details, the remote workspace
 directory bare runtimes use, and the mbx build cache every runtime on it
 shares.
 
@@ -1173,7 +1160,7 @@ permissions = "guardian"
 
 | Field | TOML type | Required | Default | Validation and behavior |
 | --- | --- | --- | --- | --- |
-| `permissions` | string enum | only on an SSH machine | `"guardian"` | `guardian` preserves harness approvals; `yolo` disables sandbox checks and approval checks. Muse runs without permission checks under `yolo` too. It has no meaning on `local`, where the harness keeps its configured approvals, on other machines. |
+| `permissions` | string enum | no; accepted only on an SSH machine | `"guardian"` | `guardian` preserves harness approvals; `yolo` disables sandbox checks and approval checks. Muse runs without permission checks under `yolo` too. Setting it on `local`, where the harness keeps its configured approvals, is an error. |
 
 The new-session wizard asks for an existing absolute project directory on the
 runtime's machine. A local bare directory may be a plain folder and does not
