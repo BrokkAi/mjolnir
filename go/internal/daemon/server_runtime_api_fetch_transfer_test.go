@@ -15,7 +15,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 func fetchTransferSSHLayout(session string) controller.SessionExportLayout {
@@ -106,13 +105,13 @@ func runSameHostScript(t *testing.T, source string, destination string, scratch 
 // the directory path, to model a host without perl.
 //
 // The script runs where an SSH host runs it, in a POSIX shell
-// (sessionruntime.POSIXShell), and paths on this machine reach it spelled
+// (core.POSIXShell), and paths on this machine reach it spelled
 // with `/`. The shell sets `PATH` itself: Git for Windows' `sh` puts its own
 // tools, perl among them, ahead of the `PATH` it inherits, and the shell
 // spells the directory as its `PATH` needs it.
 func runSameHostScriptWithPath(t *testing.T, source string, destination string, scratch string, path *string) core.ProcessOutput {
 	t.Helper()
-	shell, err := sessionruntime.POSIXShell()
+	shell, err := core.POSIXShell()
 	if err != nil {
 		t.Fatal(err)
 	}

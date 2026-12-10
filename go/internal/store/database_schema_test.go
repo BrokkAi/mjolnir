@@ -1854,12 +1854,12 @@ func TestRecentRevisionsUpgradeDirectlyAndPreserveUserData(t *testing.T) {
 		revision := strconv.FormatInt(revisionNumber, 10)
 		directory := t.TempDir()
 		path := filepath.Join(directory, "mj.sqlite3")
+		copyStoreTemplate(t, path, true)
 		connection := schemaTestOpen(t, path)
 		// Building the store as it stood at `revision` is fixture work
 		// that only this process reads. Flushed, it is one disk flush per
 		// historical step for every revision.
 		schemaTestExec(t, connection, "PRAGMA synchronous = OFF;")
-		schemaTestMust(t, createLegacyBaselineSchema(connection))
 		schemaTestExec(t, connection, `INSERT INTO session_contexts(session_id,bundle_id,created_at) VALUES ('old-session', 'project', '2026-01-01T00:00:00Z');
                  INSERT INTO sessions(session_id, title, harness_kind, last_profile,
                      target_template_id, state, updated_at, native_session_id)
@@ -5190,10 +5190,6 @@ func TestIdleReaderPoolSweepsDeletedTempStores(t *testing.T) {
 }
 
 func TestOpenReaderBootstrapsMissingAndUnmigratedTestStoreThenPools(t *testing.T) {
-	previous := testsAllowUnpooledReaders
-	testsAllowUnpooledReaders = false
-	t.Cleanup(func() { testsAllowUnpooledReaders = previous })
-
 	missingPath := filepath.Join(t.TempDir(), "nested", "mj.sqlite3")
 	t.Cleanup(func() { discardIdleReaders(missingPath) })
 	first, err := openReader(missingPath)

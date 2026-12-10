@@ -463,7 +463,7 @@ func TestHistoryWindowRehydratesLateToolUpdatesBeforeDurableProjection(t *testin
 func TestHistoryWindowKeepsPendingTurnForLateCompletion(t *testing.T) {
 	for _, rawEarlier := range []bool{false, true} {
 		for _, standalone := range []bool{false, true} {
-			path := dtDatabase(t, "history.sqlite3")
+			path := dtSeededDatabase(t, "history.sqlite3")
 			full := longConversation(t)
 			tool := dtFixtureTool(full.SessionID)
 			output := strings.Repeat("late output ", 10_000)

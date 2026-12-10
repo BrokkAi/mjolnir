@@ -89,9 +89,11 @@ func TestAuthenticationRecoverySurvivesRestartAndNeverRetriesTheSameLogin(t *tes
 		authenticationClaim(t, relay)
 		authorization := relay.snapshot.Continuation.UserCommandID
 		authenticationFailure(t, relay, original, "old-access-hash")
-		for index := 0; index <= core.RelayRetryIDRetention; index++ {
-			submitRelay(relay, fmt.Sprintf("auth-notice-%d", index), core.RelayCommandRecordNotice{Text: "later notice"})
-		}
+		withoutRelayCommitVerify(relay.db, func() {
+			for index := 0; index <= core.RelayRetryIDRetention; index++ {
+				submitRelay(relay, fmt.Sprintf("auth-notice-%d", index), core.RelayCommandRecordNotice{Text: "later notice"})
+			}
+		})
 		through := relay.LatestOrdinal()
 		acknowledgeRelay(relay, "ack-auth-notices", through)
 		rtNoErr(relay.flushForCleanShutdown())
