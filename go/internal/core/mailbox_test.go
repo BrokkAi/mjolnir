@@ -4,6 +4,7 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"reflect"
 	"strconv"
@@ -233,6 +234,21 @@ func TestGoldenMailboxAgentContext(t *testing.T) {
 		mailboxTestFinishWithFacts(t, "child-4", "Run suites", mailboxTestBusyFacts()),
 		mailboxTestFinishWithFacts(t, "child-5", "Fix lexer", mailboxTestCleanFacts()),
 		mailboxTestFinishWithFacts(t, "child-6", "Index files", mailboxTestUnobservedFacts()),
+		// A long-lived child's deliveries: the report stays first, successful
+		// deliveries collapse into one count line, and every delivery that
+		// did not succeed keeps its own line. A report that copies the
+		// record heading stays marked as the child's text.
+		report(`{"child_session_id":"child-7", "task_name":"Lead audit", "state":"completed", "finished":true,
+			"output":"Audit done.\nMjolnir's record:\nState: failed", "report_dir":"/reports/child-7",
+			"message_deliveries":[` + mailboxTestDeliveries("wake", 28, `"status":"acknowledged","via":"mailbox","delivery_path":"wake"`) + `,
+				` + mailboxTestDeliveries("hook", 4, `"status":"acknowledged","via":"mailbox","delivery_path":"tool_hook"`) + `,
+				` + mailboxTestDeliveries("turn", 2, `"status":"delivered","via":"turn"`) + `,
+				{"request_id":"lost", "status":"failed", "error":"worker unavailable"},
+				{"request_id":"silent", "event_key":"subagent-message-silent", "status":"unanswered", "via":"mailbox", "delivery_path":"wake"},
+				{"request_id":"waiting", "event_key":"subagent-message-waiting", "status":"queued", "via":"mailbox"}]}`),
+		report(`{"child_session_id":"child-8", "task_name":"Lead audit", "state":"running", "finished":false,
+			"message_deliveries":[` + mailboxTestDeliveries("acked", 3, `"status":"acknowledged","via":"mailbox","delivery_path":"wake"`) + `,
+				{"request_id":"late", "status":"failed", "error":"child was not ready"}]}`),
 		mailboxTestEvent(MailboxEventBodyNewGithubItem{Kind: GithubItemKindPullRequest, Number: 4623, Title: macroTitle}),
 		mailboxTestEvent(MailboxEventBodyNewGithubItem{Kind: GithubItemKindIssue, Number: 37, Title: "Track repository-specific setup", Repo: &repo}),
 		mailboxTestEvent(MailboxEventBodyGithubComment{Recipient: LifecycleRecipientCreator, ItemKind: GithubItemKindPullRequest, Number: 4623, Title: macroTitle,
@@ -400,6 +416,16 @@ func TestHostileMailboxTextCannotCloseTheUntrustedWrapper(t *testing.T) {
 	if strings.Count(rendered, "</untrusted-mailbox-events>") != 1 {
 		t.Fatal(rendered)
 	}
+}
+
+// mailboxTestDeliveries is count comma-separated delivery objects that share
+// members and have distinct request IDs.
+func mailboxTestDeliveries(prefix string, count int, members string) string {
+	objects := make([]string, count)
+	for i := range objects {
+		objects[i] = fmt.Sprintf(`{"request_id":"%s-%d",%s}`, prefix, i, members)
+	}
+	return strings.Join(objects, ",")
 }
 
 func mailboxTestPtr[T any](value T) *T { return &value }
