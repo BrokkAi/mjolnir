@@ -5,11 +5,11 @@
 package setup
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func sshdChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck {
@@ -60,18 +60,18 @@ func sshdCheck(id string, ssh *core.SshTarget, executor core.CommandExecutor) Do
 		values = parseEffectiveSSHDLimits(core.LossyUTF8(output.Stdout))
 	}
 	checkID := "sshd." + id
-	title := "SSH server limits for target " + id
+	title := l10n.F("SSH server limits for target %s", id)
 	if values == nil {
 		return doctorCheckWarning(
 			checkID,
 			title,
-			fmt.Sprintf("Effective SSH server limits on %s are unknown; passwordless `sudo -n sshd -T` could not read them.", ssh.Destination),
-			`In an SSH connection to the host, run `+"`"+`set -- $SSH_CONNECTION; sudo sshd -T -C "user=$(id -un),addr=$1,host=$1,laddr=$3,lport=$4"`+"`"+` and check MaxSessions and MaxStartups; mj recommends 200 and 100:30:300 respectively.`,
+			l10n.F("Effective SSH server limits on %s are unknown; passwordless `sudo -n sshd -T` could not read them.", ssh.Destination),
+			l10n.T(`In an SSH connection to the host, run `+"`"+`set -- $SSH_CONNECTION; sudo sshd -T -C "user=$(id -un),addr=$1,host=$1,laddr=$3,lport=$4"`+"`"+` and check MaxSessions and MaxStartups; mj recommends 200 and 100:30:300 respectively.`),
 		)
 	}
-	detail := fmt.Sprintf("MaxSessions %d, MaxStartups %s. Mj multiplexes worker relay sessions over shared SSH connections.", values.sessions, values.startups)
+	detail := l10n.F("MaxSessions %d, MaxStartups %s. Mj multiplexes worker relay sessions over shared SSH connections.", values.sessions, values.startups)
 	if values.useDNS {
-		detail += "\nHost-based Match rules were evaluated against the client address and may differ because UseDNS is enabled."
+		detail += "\n" + l10n.T("Host-based Match rules were evaluated against the client address and may differ because UseDNS is enabled.")
 	}
 	lowSessions := values.sessions < 200
 	lowStartups := values.start < 100 || values.rate > 30 || values.full < 300
@@ -89,8 +89,8 @@ func sshdCheck(id string, ssh *core.SshTarget, executor core.CommandExecutor) Do
 		checkID,
 		title,
 		detail,
-		"On the host, put these lines in /etc/ssh/sshd_config.d/60-mj-mux.conf:\n"+content+
-			"This works only if sshd_config includes sshd_config.d/*.conf (most Linux distributions do). Otherwise add the settings to sshd_config itself. Run `sudo sshd -t` to validate before reloading. On Linux with systemd, reload with `sudo systemctl reload \"$(systemctl show -p Id --value sshd.service)\"`. On macOS, launchd starts sshd for each new connection, so reconnect to apply the settings. Reconnect existing SSH masters, then rerun `mj doctor` to verify the effective values.",
+		// The lines are a file's contents, which stay as they are.
+		l10n.F("On the host, put these lines in /etc/ssh/sshd_config.d/60-mj-mux.conf:\n%s\nThis works only if sshd_config includes sshd_config.d/*.conf (most Linux distributions do). Otherwise add the settings to sshd_config itself. Run `sudo sshd -t` to validate before reloading. On Linux with systemd, reload with `sudo systemctl reload \"$(systemctl show -p Id --value sshd.service)\"`. On macOS, launchd starts sshd for each new connection, so reconnect to apply the settings. Reconnect existing SSH masters, then rerun `mj doctor` to verify the effective values.", strings.TrimSuffix(content, "\n")),
 	)
 }
 
