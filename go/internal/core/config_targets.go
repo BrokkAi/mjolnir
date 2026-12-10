@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -240,6 +241,71 @@ type ProjectBundle struct {
 	// PrimaryRepo is the repository id used as the ACP session cwd.
 	PrimaryRepo  string              `json:"primary_repo" toml:"primary_repo"`
 	Repositories []ProjectRepository `json:"repositories" toml:"repositories"`
+	// CPUs and Memory are the default container size for this bundle's
+	// sessions, in the same syntax as a container target's `cpus` and
+	// `memory`. Both or neither; validation enforces it. Sizing reads them
+	// from live config by bundle id, never from a session's accepted
+	// snapshot (`ResolveDefaultContainerSize`).
+	CPUs   *string `json:"cpus,omitempty" toml:"cpus,omitempty"`
+	Memory *string `json:"memory,omitempty" toml:"memory,omitempty"`
+}
+
+// DefaultHostContainerSize is the size this bundle's `cpus` and `memory`
+// configure; nil when unset. Validation refuses a half-set or unreadable
+// pair, so a loaded config never reaches the nil fallback for those.
+func (p ProjectBundle) DefaultHostContainerSize() *HostContainerSize {
+	size, _ := parseConfiguredContainerSize(p.CPUs, p.Memory)
+	return size
+}
+
+// SameRepositoryDefinition reports whether both bundles define the same
+// repositories (primary repo and repository list), ignoring the cpus/
+// memory sizing pair. It is the one comparison for "same bundle
+// definition": catalog and snapshot copies carry repositories only, so
+// whole-struct equality would report a difference on sizing alone.
+// Destinations compare literally, as the catalog key hashes them.
+func (p ProjectBundle) SameRepositoryDefinition(other ProjectBundle) bool {
+	if p.PrimaryRepo != other.PrimaryRepo || len(p.Repositories) != len(other.Repositories) {
+		return false
+	}
+	return slices.EqualFunc(p.Repositories, other.Repositories, func(left, right ProjectRepository) bool {
+		return left.ID == right.ID &&
+			optionalStringValuesEqual(left.Github, right.Github) &&
+			optionalStringValuesEqual(left.MbxNamespace, right.MbxNamespace) &&
+			optionalStringValuesEqual(left.Local, right.Local) &&
+			left.Destination == right.Destination &&
+			optionalStringValuesEqual(left.GitRef, right.GitRef)
+	})
+}
+
+func optionalStringValuesEqual(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// parseConfiguredContainerSize reads a `cpus`/`memory` pair. Nil without
+// error when both are unset.
+func parseConfiguredContainerSize(cpusText, memoryText *string) (*HostContainerSize, error) {
+	if cpusText == nil && memoryText == nil {
+		return nil, nil
+	}
+	if cpusText == nil || memoryText == nil {
+		return nil, errors.New("set both `cpus` and `memory`, or neither")
+	}
+	cpus, ok := parseRustUnsigned(strings.TrimSpace(*cpusText))
+	if !ok || cpus == 0 {
+		return nil, fmt.Errorf("`cpus` %s is not a positive whole number", debugString(*cpusText))
+	}
+	memory, err := ParseContainerMemory(*memoryText)
+	if err != nil {
+		return nil, fmt.Errorf("`memory` %s: %w", debugString(*memoryText), err)
+	}
+	if memory == 0 {
+		return nil, fmt.Errorf("`memory` %s must be positive", debugString(*memoryText))
+	}
+	return &HostContainerSize{Cpus: cpus, MemoryBytes: memory}, nil
 }
 
 // UnmarshalJSON requires both fields, as serde does.
@@ -262,6 +328,19 @@ func (p ProjectBundle) validate(bundleID string) error {
 	}
 	if len(p.Repositories) == 0 {
 		return fmt.Errorf("bundle %s must contain at least one repository", debugString(bundleID))
+	}
+	size, err := parseConfiguredContainerSize(p.CPUs, p.Memory)
+	if err != nil {
+		return fmt.Errorf("bundle %s default container size: %w", debugString(bundleID), err)
+	}
+	// A bundle default outranks usable target defaults, and launches
+	// refuse a size below the useful minimum — so refuse it here, against
+	// the same minimum admission enforces, instead of failing every launch.
+	if size != nil && size.Cpus < MinimumContainerCpus {
+		return fmt.Errorf("bundle %s default container size: cpus %d is below the minimum of %d", debugString(bundleID), size.Cpus, MinimumContainerCpus)
+	}
+	if size != nil && size.MemoryBytes < MinimumContainerMemoryBytes {
+		return fmt.Errorf("bundle %s default container size: memory %s is below the minimum of %d GiB", debugString(bundleID), debugString(*p.Memory), MinimumContainerMemoryBytes/gibBytes)
 	}
 
 	ids := map[string]bool{}
@@ -809,18 +888,8 @@ type ContainerTemplate struct {
 // DefaultHostContainerSize is the size this template's `cpus` and `memory`
 // configure, when both are set, readable and positive.
 func (c ContainerTemplate) DefaultHostContainerSize() *HostContainerSize {
-	if c.CPUs == nil || c.Memory == nil {
-		return nil
-	}
-	cpus, ok := parseRustUnsigned(strings.TrimSpace(*c.CPUs))
-	if !ok {
-		return nil
-	}
-	memory, err := ParseContainerMemory(*c.Memory)
-	if err != nil || cpus == 0 || memory == 0 {
-		return nil
-	}
-	return &HostContainerSize{Cpus: cpus, MemoryBytes: memory}
+	size, _ := parseConfiguredContainerSize(c.CPUs, c.Memory)
+	return size
 }
 
 func (c ContainerTemplate) MarshalJSON() ([]byte, error) {

@@ -227,7 +227,7 @@ func TestHandbackRemainsAuthoritativeWhenClosingTurnHitsQuota(t *testing.T) {
 	selected := failed.reportView.(childReportSelectionSelected)
 	selected.value.Turn.Outcome = core.TurnOutcomeKindRejected{Message: "provider failed"}
 	failed.reportView = selected
-	actual, err := backend.childState(t.Context(), "child", &failed, nil, true)
+	actual, _, err := backend.childState(t.Context(), "child", &failed, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}

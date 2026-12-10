@@ -362,10 +362,10 @@ func (s *claudeUsageServer) ServeHTTP(response http.ResponseWriter, request *htt
 	response.Header().Set("Content-Type", "application/json")
 	if reject {
 		response.WriteHeader(http.StatusUnauthorized)
-		io.WriteString(response, `{}`)
+		_, _ = io.WriteString(response, `{}`)
 		return
 	}
-	io.WriteString(response, `{
+	_, _ = io.WriteString(response, `{
 		"five_hour": {"utilization": 25.0, "resets_at": "2026-08-23T00:00:00Z"},
 		"seven_day": {"utilization": 40.0, "resets_at": "2026-08-29T00:00:00Z"},
 		"cedar_ember": {"eligible": true, "grants": [{"resets_left": 1}]}
@@ -457,14 +457,14 @@ func TestPaidUsageReadsWalletAndRespectsEnabledStatusAndSpendingCap(t *testing.T
 				}},
 			})
 			response.Header().Set("Content-Type", "application/json")
-			response.Write(body)
+			_, _ = response.Write(body)
 		})
 		mux.HandleFunc("GET /api/oauth/profile", func(response http.ResponseWriter, request *http.Request) {
 			if got := request.Header.Get("Authorization"); got != "Bearer test-token" {
 				t.Errorf("authorization = %q", got)
 			}
 			response.Header().Set("Content-Type", "application/json")
-			io.WriteString(response, `{"organization": {"uuid": "test-org"}}`)
+			_, _ = io.WriteString(response, `{"organization": {"uuid": "test-org"}}`)
 		})
 		mux.HandleFunc("GET /api/oauth/organizations/test-org/prepaid/credits", func(response http.ResponseWriter, request *http.Request) {
 			walletReads.Add(1)
@@ -476,7 +476,7 @@ func TestPaidUsageReadsWalletAndRespectsEnabledStatusAndSpendingCap(t *testing.T
 			}
 			response.Header().Set("Content-Type", "application/json")
 			response.WriteHeader(paid.walletStatus)
-			fmt.Fprintf(response, `{"amount": %d, "currency": "USD"}`, paid.funds)
+			_, _ = fmt.Fprintf(response, `{"amount": %d, "currency": "USD"}`, paid.funds)
 		})
 		server := httptest.NewServer(mux)
 		report, err := queryAPI(t.Context(), slog.Default(), &http.Client{}, server.URL+"/usage", "test-token", jsonvalue.Object{})
@@ -518,21 +518,21 @@ func TestAccountIdentityPrefersTheAccountUUIDAndNeverStoresItRaw(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /usage", func(response http.ResponseWriter, request *http.Request) {
 		response.Header().Set("Content-Type", "application/json")
-		io.WriteString(response, `{
+		_, _ = io.WriteString(response, `{
 			"five_hour": {"utilization": 50},
 			"extra_usage": {"is_enabled": true, "monthly_limit": 2000, "used_credits": 0, "currency": "USD"}
 		}`)
 	})
 	mux.HandleFunc("GET /api/oauth/profile", func(response http.ResponseWriter, request *http.Request) {
 		response.Header().Set("Content-Type", "application/json")
-		io.WriteString(response, `{
+		_, _ = io.WriteString(response, `{
 			"account": {"uuid": "acct-uuid-1", "email": "owner@example.com"},
 			"organization": {"uuid": "org-uuid-1"}
 		}`)
 	})
 	mux.HandleFunc("GET /api/oauth/organizations/org-uuid-1/prepaid/credits", func(response http.ResponseWriter, request *http.Request) {
 		response.Header().Set("Content-Type", "application/json")
-		io.WriteString(response, `{"amount": 500, "currency": "USD"}`)
+		_, _ = io.WriteString(response, `{"amount": 500, "currency": "USD"}`)
 	})
 	server := httptest.NewServer(mux)
 	report, err := queryAPI(t.Context(), slog.Default(), &http.Client{}, server.URL+"/usage", "test-token", jsonvalue.Object{})

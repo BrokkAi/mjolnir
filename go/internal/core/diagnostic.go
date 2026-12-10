@@ -112,9 +112,9 @@ func (d *TurnDiagnostic) enrich(data any) {
 		reset, ok = jvGet(details, "reset_at")
 	}
 	if ok {
-		switch reset.(type) {
+		switch reset := reset.(type) {
 		case string:
-			text := reset.(string)
+			text := reset
 			d.ResetAt = &text
 		case int64, uint64, float64:
 			if encoded, err := jsonvalue.Marshal(reset); err == nil {

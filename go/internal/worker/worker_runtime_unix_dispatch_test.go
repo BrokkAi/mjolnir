@@ -231,7 +231,7 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 	} {
 		t.Run(string(arrival), func(t *testing.T) {
 			temp := t.TempDir()
-			durable, err := DurableRelayOpen(temp, "startup-race", "1.0.0")
+			durable, err := openRelay(t, temp, "startup-race", "1.0.0")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -497,7 +497,7 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 			}
 			if arrival == readyThenClear {
 				relay.Close()
-				replay, err := DurableRelayOpen(temp, "startup-race", "1.0.0")
+				replay, err := openRelay(t, temp, "startup-race", "1.0.0")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -693,7 +693,7 @@ func completedTurnResponse(t *testing.T, action whileClassifying, choice string,
 	defer dropRelease()
 
 	temp := t.TempDir()
-	durable, err := DurableRelayOpen(temp, verdictTestsSessionID, "test")
+	durable, err := openRelay(t, temp, verdictTestsSessionID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1141,7 +1141,7 @@ func completedQuotaTurn(t *testing.T, quota quotaCase) {
 	}
 	diagnostic := core.TurnDiagnosticFromProvider(providerError)
 	temp := t.TempDir()
-	durable, err := DurableRelayOpen(temp, verdictTestsSessionID, "test")
+	durable, err := openRelay(t, temp, verdictTestsSessionID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1180,7 +1180,7 @@ func completedQuotaTurn(t *testing.T, quota quotaCase) {
 			t.Fatal(err)
 		}
 		durable.Shutdown()
-		durable, err = DurableRelayOpen(temp, verdictTestsSessionID, "test")
+		durable, err = openRelay(t, temp, verdictTestsSessionID, "test")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1366,7 +1366,7 @@ func TestLiveSyncReportsRefChangesAfterToolCompletions(t *testing.T) {
 	liveSyncRefGit(t, repo, "init", "-q")
 	liveSyncRefGit(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.com",
 		"commit", "--allow-empty", "-qm", "initial")
-	durable, err := DurableRelayOpen(filepath.Join(temp, "relay"), "018f9dd2-a3b4-7c8d-9000-123456789abc", "1")
+	durable, err := openRelay(t, filepath.Join(temp, "relay"), "018f9dd2-a3b4-7c8d-9000-123456789abc", "1")
 	if err != nil {
 		t.Fatal(err)
 	}

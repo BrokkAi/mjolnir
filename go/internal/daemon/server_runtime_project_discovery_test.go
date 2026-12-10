@@ -70,8 +70,8 @@ func TestProjectDiscoveryCancelsWorkAndKeepsUpgradeAdmissionUntilItExits(t *test
 					discovery <- err
 				}()
 				select {
-				case <-discovery:
-					t.Error("discovery completed before cancellation")
+				case err := <-discovery:
+					t.Errorf("discovery completed before cancellation: %v", err)
 					jobDone <- nil
 				case <-disconnectedSignal:
 					jobDone <- nil

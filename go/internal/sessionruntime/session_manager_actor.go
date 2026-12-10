@@ -372,7 +372,7 @@ type (
 	evCommand       struct{ command ActorCommand }
 	evCommandClosed struct{}
 	evRetirement    struct{ closed bool }
-	evStorage       struct{ closed bool }
+	evStorage       struct{}
 	evRecovery      struct{ closed bool }
 	// evAborted: the manager aborted the actor's context.
 	evAborted struct{}

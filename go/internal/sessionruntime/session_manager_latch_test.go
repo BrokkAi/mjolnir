@@ -6,7 +6,6 @@ package sessionruntime
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -31,7 +30,7 @@ func smLatchTarget(t *testing.T, root string, prefix string, maxProtocol *uint32
 	if err != nil {
 		t.Fatal(err)
 	}
-	script := prefix + fmt.Sprintf("\"$0\" -test.run '^TestLatchRelayChildServesStdio$' -test.v | grep --line-buffered '^{'")
+	script := prefix + "\"$0\" -test.run '^TestLatchRelayChildServesStdio$' -test.v | grep --line-buffered '^{'"
 	spec := core.NewCommandSpec("sh", []string{"-c", script, executable})
 	spec.Env[core.LatchRelayRoot] = root
 	if maxProtocol != nil {

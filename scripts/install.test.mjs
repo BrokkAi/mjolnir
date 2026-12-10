@@ -17,11 +17,16 @@ for (const failure of ['voice', 'host/host', 'linux/arm64']) {
     const f = fixture();
     try {
       mkdirSync(path.dirname(f.installed('mj')), { recursive: true });
+      mkdirSync(path.dirname(f.earlier('mj')), { recursive: true });
       for (const name of NAMES) writeFileSync(f.installed(name), `previous ${name}`);
+      // An install in Cargo's bin directory, where this script used to
+      // install, is the one in use until a new one has replaced it.
+      for (const name of NAMES) writeFileSync(f.earlier(name), `earlier ${name}`);
       const result = f.run('install', [], { FAIL_BUILD: failure });
       assert.notEqual(result.status, 0, result.stderr);
       assert.match(result.stderr, new RegExp(`${failure}-failed`));
       for (const name of NAMES) assert.equal(readFileSync(f.installed(name), 'utf8'), `previous ${name}`);
+      for (const name of NAMES) assert.equal(readFileSync(f.earlier(name), 'utf8'), `earlier ${name}`);
       assert.deepEqual(readdirSync(path.dirname(f.installed('mj'))).sort(), [...NAMES].sort());
     } finally { rmSync(f.root, { recursive: true, force: true }); }
   });
@@ -63,6 +68,37 @@ for (const [os, arch, x86_64, aarch64] of [
     } finally { rmSync(f.root, { recursive: true, force: true }); }
   });
 }
+
+test('an install replaces the one this script used to put in Cargo\'s bin directory', () => {
+  const f = fixture();
+  try {
+    // Cargo's bin directory usually comes earlier on PATH, so a copy left
+    // there would go on running as `mj`. Only Mjolnir's files are removed.
+    mkdirSync(path.dirname(f.earlier('mj')), { recursive: true });
+    for (const name of [...NAMES, 'rustc']) writeFileSync(f.earlier(name), `earlier ${name}`, { mode: 0o755 });
+    const record = path.join(f.root, 'home/.cache/mjolnir-installer/checksums/mj.sha256');
+    mkdirSync(path.dirname(record), { recursive: true });
+    writeFileSync(record, 'the release this replaces\n');
+    const earlierBin = path.dirname(f.earlier('mj'));
+    const result = f.run('install', [], { PATH: `${f.tools}:${earlierBin}:/usr/bin:/bin` });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, 'mj test\n');
+    assert.deepEqual(readdirSync(earlierBin), ['rustc']);
+    assert.deepEqual(readdirSync(path.dirname(f.installed('mj'))).sort(), [...NAMES].sort());
+    for (const name of NAMES) assert.match(result.stderr, new RegExp(`Removed ${f.earlier(name)}, `));
+    // The release installer would otherwise take its last install to be
+    // what is still there, and skip.
+    assert.equal(existsSync(record), false);
+    // Nothing on PATH is `mj` now, and the script says how to change that.
+    assert.match(result.stderr, new RegExp(`${path.dirname(f.installed('mj'))} is not on PATH`));
+
+    // An installation directory that is Cargo's own keeps what was installed.
+    const same = f.run('install', [], { MJOLNIR_INSTALL_DIR: earlierBin, PATH: `${f.tools}:${earlierBin}:/usr/bin:/bin` });
+    assert.equal(same.status, 0, same.stderr);
+    assert.doesNotMatch(same.stderr, /Removed|on PATH/);
+    assert.deepEqual(readdirSync(earlierBin).sort(), [...NAMES, 'rustc'].sort());
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
 
 test('an option of the Cargo scripts is refused by name and nothing is built or installed', () => {
   const f = fixture();

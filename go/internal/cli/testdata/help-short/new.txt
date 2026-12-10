@@ -65,9 +65,9 @@ Options:
       --ignore-notifications
           Ignore notifications for this session
       --cpus <CPUS>
-          Container CPU limit. Omitted takes the target's default size: the size last chosen for that host, else 4 CPUs, capped at the host's
+          Container CPU limit. Omitted takes the default size: this bundle's configured size, else the target's, else the size last chosen for that host, else 4 CPUs, capped at the host's
       --memory-gib <GIB>
-          Container memory limit in GiB. Omitted takes the target's default size: the size last chosen for that host, else 8 GiB, capped at the host's
+          Container memory limit in GiB. Omitted takes the default size: this bundle's configured size, else the target's, else the size last chosen for that host, else 8 GiB, capped at the host's
       --prompt-file <PROMPT_FILE>
           Read the first prompt from this file instead
       --json

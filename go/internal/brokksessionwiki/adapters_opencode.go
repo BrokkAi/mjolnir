@@ -634,7 +634,7 @@ func (d *ocDB) commit() error {
 // transaction does the same.
 func (d *ocDB) rollback() {
 	if d.open {
-		d.conn.ExecContext(context.Background(), "ROLLBACK")
+		_, _ = d.conn.ExecContext(context.Background(), "ROLLBACK")
 		d.open = false
 	}
 }
@@ -645,8 +645,8 @@ type ocRow struct {
 	values []any
 }
 
-// errNoRows is rusqlite's QueryReturnedNoRows.
-var ocErrNoRows = errors.New("Query returned no rows")
+// errOpencodeNoRows is rusqlite's QueryReturnedNoRows.
+var errOpencodeNoRows = errors.New("Query returned no rows")
 
 func ocSQLiteType(v any) string {
 	switch v.(type) {
@@ -762,7 +762,7 @@ func (d *ocDB) queryRow(query string, args ...any) (*ocRow, error) {
 		return nil, err
 	}
 	if row == nil {
-		return nil, ocErrNoRows
+		return nil, errOpencodeNoRows
 	}
 	return row, nil
 }

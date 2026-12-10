@@ -13,7 +13,7 @@ import (
 // level are ready.
 func kimiNativeRelay(t *testing.T, root string) *DurableRelay {
 	t.Helper()
-	relay := rtMust(DurableRelayOpen(root, session, "1.0.0"))
+	relay := rtMust(openRelay(t, root, session, "1.0.0"))
 	relay.SetHarnessTurnPolicy(HarnessTurnPolicyKimiNative)
 	relay.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
 	setVerdictHarness(t, relay, core.HarnessKindKimi)
@@ -752,7 +752,7 @@ func followUpFor(completion *core.TurnCompletion) core.RelayCommand {
 // retryable, so the daemon retries the same id instead of reporting the old
 // turn; once the window is over the same id is accepted.
 func TestAProcessesExitedWakeWaitsOutAnImminentNotificationTurn(t *testing.T) {
-	relay := rtMust(DurableRelayOpen(t.TempDir(), session, "test"))
+	relay := rtMust(openRelay(t, t.TempDir(), session, "test"))
 	rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: nil}))
 	submitRelay(relay, "held-task", prompt("work"))
 	rtMust(relay.ClaimPendingCommands(true))
@@ -785,7 +785,7 @@ func TestAProcessesExitedWakeWaitsOutAnImminentNotificationTurn(t *testing.T) {
 	// again, so it takes the non-retryable stale path even after that turn
 	// settles.
 	relay.Shutdown()
-	relay = rtMust(DurableRelayOpen(t.TempDir(), session, "test"))
+	relay = rtMust(openRelay(t, t.TempDir(), session, "test"))
 	rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: nil}))
 	submitRelay(relay, "held-task", prompt("work"))
 	rtMust(relay.ClaimPendingCommands(true))

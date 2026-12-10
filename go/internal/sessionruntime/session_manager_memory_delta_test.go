@@ -229,7 +229,9 @@ func newDeltaWorld(t *testing.T, base, canonical core.ProjectMemorySnapshot) *de
 	go func() { world.daemon <- worker.RunDaemon(ctx, root, config) }()
 	t.Cleanup(func() {
 		stop()
-		<-world.daemon
+		if err := <-world.daemon; err != nil {
+			t.Errorf("real worker: %v", err)
+		}
 	})
 	return world
 }

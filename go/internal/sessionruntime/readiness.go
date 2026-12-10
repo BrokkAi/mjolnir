@@ -975,7 +975,6 @@ func connectToStartingWorker[Relay any](ctx context.Context, probe startingWorke
 				judged := verdict(&found)
 				if judged.Hopeless {
 					failure := lastError
-					lastError = nil
 					if failure == nil {
 						failure = fmt.Errorf("the connection attempt was still pending after %ds", int(time.Since(started)/time.Second))
 					}

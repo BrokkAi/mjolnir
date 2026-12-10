@@ -314,7 +314,7 @@ func directoryWorkspace(workspaces []core.WorkspaceRecord, boundID *string, lega
 	}
 	for index := range workspaces {
 		entry := &workspaces[index]
-		if strings.ToLower(entry.Name) == strings.ToLower(dashboardName) {
+		if strings.EqualFold(entry.Name, dashboardName) {
 			if _, elsewhere := boundElsewhere[entry.ID]; !elsewhere {
 				return entry
 			}

@@ -46,16 +46,6 @@ func jsIndex(v any, key string) any {
 	return member
 }
 
-// jsIndexAt is `v[i]`: the element of an array, null (nil) when out of range
-// or for any other value.
-func jsIndexAt(v any, i int) any {
-	array, ok := v.([]any)
-	if !ok || i < 0 || i >= len(array) {
-		return nil
-	}
-	return array[i]
-}
-
 // jsPath is `v[k0][k1]...`.
 func jsPath(v any, keys ...string) any {
 	for _, key := range keys {
@@ -102,19 +92,6 @@ func jsU64(v any) (uint64, bool) {
 	return 0, false
 }
 
-// jsF64 is Value::as_f64: any number.
-func jsF64(v any) (float64, bool) {
-	switch number := v.(type) {
-	case int64:
-		return float64(number), true
-	case uint64:
-		return float64(number), true
-	case float64:
-		return number, true
-	}
-	return 0, false
-}
-
 // jsBool is Value::as_bool.
 func jsBool(v any) (bool, bool) {
 	flag, ok := v.(bool)
@@ -132,9 +109,6 @@ func jsObject(v any) (jsonvalue.Object, bool) {
 	object, ok := v.(jsonvalue.Object)
 	return object, ok
 }
-
-// jsIsNull is Value::is_null.
-func jsIsNull(v any) bool { return v == nil }
 
 // jsNonblank is `adapters::nonblank`: the string of a value when it is not
 // blank.

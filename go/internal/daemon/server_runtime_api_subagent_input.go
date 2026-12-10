@@ -94,7 +94,7 @@ func ensureSubagentChildCanReceiveWork(record *core.SessionRecord, work string) 
 		err = fmt.Errorf("%s: %w", core.FailedChildCloseGuidance, err)
 	}
 	if record.State == core.SessionStateStartupCleanup || record.State == core.SessionStateClosing {
-		err = fmt.Errorf("Wait for cleanup to finish (check list_agents) before replacing it.: %w", err)
+		err = fmt.Errorf("Wait for cleanup to finish (check list_agents with child_session_id) before replacing it.: %w", err)
 	}
 	return err
 }
@@ -251,7 +251,7 @@ func (a *ApiBackend) deliverSessionMessageWithPeerEventKey(ctx context.Context, 
 				case core.SessionStateError, core.SessionStateLost:
 					suffix = ". An error or lost session cannot be re-prompted; close a failed child and spawn a replacement if needed."
 				case core.SessionStateStartupCleanup, core.SessionStateClosing:
-					suffix = ". Wait for cleanup to finish (check list_agents) before replacing it."
+					suffix = ". Wait for cleanup to finish (check list_agents with child_session_id) before replacing it."
 				default:
 				}
 				return authorization{}, core.RefusalPrecondition(fmt.Sprintf("target session is %s and cannot receive messages%s", sessionStateVariantName(target.State), suffix))
@@ -712,10 +712,6 @@ func (a *ApiBackend) subagentQueueSnapshot(ctx context.Context, parent string) (
 	return *snapshot, true, nil
 }
 
-func (a *ApiBackend) inputProgressWithMailbox(ctx context.Context, parent string, snapshot *core.ManagedSessionSnapshot) (inputProgress, error) {
-	return a.inputProgressAmong(ctx, parent, snapshot, nil)
-}
-
 // inputProgressAmong reads the mailbox's part for among, or for every child
 // of parent when among is nil.
 func (a *ApiBackend) inputProgressAmong(ctx context.Context, parent string, snapshot *core.ManagedSessionSnapshot, among []string) (inputProgress, error) {
@@ -845,7 +841,7 @@ func (a *ApiBackend) deliverSubagentInput(ctx context.Context, child string, mes
 		if a.exports.CloseIsRequested(child) {
 			return nil, errors.New("child session is closing; queued message was not delivered")
 		}
-		record, life, found := a.exports.ChildParkSnapshot(child)
+		record, life, _, found := a.exports.ChildParkSnapshot(child)
 		if !found {
 			return nil, errors.New("child session no longer exists")
 		}
@@ -996,7 +992,7 @@ func (a *ApiBackend) submitChildInput(ctx context.Context, child string, message
 		// make a new prompt. Expose the uncertainty to the parent.
 		return nil, false, fmt.Errorf("input delivery is unconfirmed; do not resend without checking the child: %w", err)
 	}
-	if _, life, found := a.exports.ChildParkSnapshot(child); found && life.WantsWake() {
+	if _, life, _, found := a.exports.ChildParkSnapshot(child); found && life.WantsWake() {
 		// The existing park admission explicitly refused the
 		// command. Re-enter readiness with the same identity.
 		submission.Release()
@@ -1082,9 +1078,18 @@ type targetResolutionScopeAgentChild struct {
 	owner string
 }
 
-func (targetResolutionScopeHuman) isTargetResolutionScope()      {}
-func (targetResolutionScopeAgentPeer) isTargetResolutionScope()  {}
-func (targetResolutionScopeAgentChild) isTargetResolutionScope() {}
+// targetResolutionScopeOwnChildren permits only the owner's worker
+// children: the sessions list_agents lists. A top-level peer or
+// another agent's child is not a match, so it cannot make a prefix
+// ambiguous or resolved-to; it is simply not this owner's child.
+type targetResolutionScopeOwnChildren struct {
+	owner string
+}
+
+func (targetResolutionScopeHuman) isTargetResolutionScope()       {}
+func (targetResolutionScopeAgentPeer) isTargetResolutionScope()   {}
+func (targetResolutionScopeAgentChild) isTargetResolutionScope()  {}
+func (targetResolutionScopeOwnChildren) isTargetResolutionScope() {}
 
 // sessionIDMatches is whether id is the requested id or a hexadecimal session
 // id that starts with the requested hexadecimal prefix, ignoring case.
@@ -1108,8 +1113,16 @@ func resolveSessionTarget(state *core.StateState, scope targetResolutionScope, r
 		relation, found := state.Subagents.Get(id)
 		return found && relation.Kind.IsHiddenFromAgents()
 	}
+	ownChildren, ownScope := scope.(targetResolutionScopeOwnChildren)
+	isOwnWorkerChild := func(id string) bool {
+		relation, found := state.Subagents.Get(id)
+		return found && relation.ParentSessionID == ownChildren.owner && relation.Kind == core.SubagentKindWorker
+	}
 	if state.Sessions.ContainsKey(requestedID) {
 		if !human && hiddenFromAgents(requestedID) {
+			return "", core.RefusalUnusable(fmt.Sprintf("target session %s does not exist or was destroyed", requestedID))
+		}
+		if ownScope && !isOwnWorkerChild(requestedID) {
 			return "", core.RefusalUnusable(fmt.Sprintf("target session %s does not exist or was destroyed", requestedID))
 		}
 		return requestedID, nil
@@ -1144,6 +1157,9 @@ func resolveSessionTarget(state *core.StateState, scope targetResolutionScope, r
 			}
 
 			if !human && hiddenFromAgents(id) {
+				continue
+			}
+			if ownScope && !isOwnWorkerChild(id) {
 				continue
 			}
 			if child, isChild := scope.(targetResolutionScopeAgentChild); isChild {

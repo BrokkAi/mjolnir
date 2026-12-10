@@ -179,6 +179,53 @@ func setBoxHost(t *testing.T, controller *Controller, machine core.MachineID, ho
 	controller.Config.Machines[machine] = ssh
 }
 
+// A destination default (bundle or target configured, ahead of the
+// remembered row) is clamped to the destination host's latest totals when
+// a reading is available, exactly as a new launch on that target is;
+// without a reading it stays unclamped.
+func TestDefaultContainerAllocationClampsTheDefaultToHostTotals(t *testing.T) {
+	size := func(cpus, memoryGiB uint64) core.HostContainerSize {
+		return core.HostContainerSize{Cpus: cpus, MemoryBytes: memoryGiB << 30}
+	}
+	containerOf := func(allocation core.SessionResourceAllocation) core.SessionResourceAllocationContainer {
+		t.Helper()
+		container, ok := allocation.(core.SessionResourceAllocationContainer)
+		if !ok {
+			t.Fatalf("allocation = %#v, want a container allocation", allocation)
+		}
+		return container
+	}
+	state := core.NewStateState()
+	remembered := size(6, 64)
+	state.ContainerSizes.Insert("local", remembered)
+
+	plain, err := core.UnmarshalTargetTemplateJSON([]byte(`{"kind":"local-podman"}`))
+	requireNoError(t, err)
+	configured, err := core.UnmarshalTargetTemplateJSON([]byte(`{"kind":"local-podman","cpus":"16","memory":"32g"}`))
+	requireNoError(t, err)
+	bundle := size(24, 96)
+	limits := size(4, 48)
+
+	// The bundle default asks for more than the smaller destination host
+	// has: clamped to its totals, not refused at admission.
+	if got := containerOf(DefaultContainerAllocation(&state, plain, &bundle, &limits)); got != (core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 48 << 30}) {
+		t.Fatalf("bundle clamped = %+v, want 4 CPUs / 48 GiB", got)
+	}
+	// No reading yet: the bundle default stands unclamped.
+	if got := containerOf(DefaultContainerAllocation(&state, plain, &bundle, nil)); got != (core.SessionResourceAllocationContainer{Cpus: 24, MemoryBytes: 96 << 30}) {
+		t.Fatalf("bundle without limits = %+v, want 24 CPUs / 96 GiB", got)
+	}
+	// The target's configured size clamps the same way, ahead of the
+	// remembered row on the same host.
+	smallHost := size(8, 16)
+	if got := containerOf(DefaultContainerAllocation(&state, configured, nil, &smallHost)); got != (core.SessionResourceAllocationContainer{Cpus: 8, MemoryBytes: 16 << 30}) {
+		t.Fatalf("target clamped = %+v, want 8 CPUs / 16 GiB", got)
+	}
+	if got := DefaultContainerAllocation(&state, core.TargetTemplateLocalBare{}, &bundle, &limits); got != nil {
+		t.Fatalf("bare target allocation = %#v, want nil", got)
+	}
+}
+
 func TestRemovedHostConfigControlsResumeClassification(t *testing.T) {
 	isolateConfigDirectory(t)
 	directory := t.TempDir()

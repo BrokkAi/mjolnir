@@ -871,7 +871,9 @@ func httpTestCountReplays(listener net.Listener) *atomic.Int64 {
 				continue
 			}
 			replays.Add(1)
-			httpTestRespond(request, "204 No Content", "")
+			// The replay is already counted; the answer only keeps the
+			// client from hanging.
+			_ = httpTestRespond(request, "204 No Content", "")
 		}
 	}()
 	return replays
@@ -1052,7 +1054,7 @@ func TestWikiEpisodeAndStreamRequestsExposeHandoffWithoutReconnect(t *testing.T)
 	defer cancel()
 	_, syncErr := client.WikiSyncRequest(ctx)
 	_, watchErr := client.WikiSyncWatch(ctx, "original", 17)
-	_, searchErr := client.WikiSearch(ctx, "words", 2)
+	_, searchErr := client.WikiSearch(ctx, "words", 2, false)
 	_, streamErr := client.GetStream(ctx, "/api/v1/events")
 	for _, err := range []error{syncErr, watchErr, searchErr, streamErr} {
 		var failure *HttpApiError

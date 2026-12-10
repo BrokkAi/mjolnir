@@ -52,7 +52,7 @@ func (s *museServer) ServeHTTP(response http.ResponseWriter, request *http.Reque
 	s.mu.Unlock()
 	response.Header().Set("Content-Type", "application/json")
 	response.WriteHeader(status)
-	io.WriteString(response, answer)
+	_, _ = io.WriteString(response, answer)
 }
 
 func (s *museServer) respond(status int, body string) {
@@ -291,7 +291,7 @@ func TestRetryAfterSecondsSetTheNextAllowedCheck(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		response.Header().Set("Retry-After", "120")
 		response.WriteHeader(http.StatusTooManyRequests)
-		io.WriteString(response, "{}")
+		_, _ = io.WriteString(response, "{}")
 	}))
 	defer server.Close()
 	gate := &museGate{}
@@ -362,14 +362,14 @@ func spawnMeta(t *testing.T, refreshes, mintedWith *[]string) string {
 			status = http.StatusOK
 		}
 		response.WriteHeader(status)
-		io.WriteString(response, museUsageBody())
+		_, _ = io.WriteString(response, museUsageBody())
 	})
 	mux.HandleFunc("POST /oidc/device/token/", func(response http.ResponseWriter, request *http.Request) {
 		body, _ := io.ReadAll(request.Body)
 		mu.Lock()
 		*refreshes = append(*refreshes, string(body))
 		mu.Unlock()
-		io.WriteString(response, `{"access_token":"fresh-access","refresh_token":"fresh-refresh","expires_in":3600,"token_type":"Bearer"}`)
+		_, _ = io.WriteString(response, `{"access_token":"fresh-access","refresh_token":"fresh-refresh","expires_in":3600,"token_type":"Bearer"}`)
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)

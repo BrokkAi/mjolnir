@@ -87,8 +87,8 @@ func (e *microvmIMDSStatusError) Error() string {
 	return "the metadata service answered " + microvmHTTPStatus(e.status)
 }
 
-// microvmIMDSNoRoleError is a lookup that found no role attached.
-var microvmIMDSNoRoleError = errors.New("the instance has no IAM role attached")
+// errMicrovmIMDSNoRole is a lookup that found no role attached.
+var errMicrovmIMDSNoRole = errors.New("the instance has no IAM role attached")
 
 // microvmIMDSListRolesContext names a failure to list the roles.
 const microvmIMDSListRolesContext = "could not list the instance's IAM roles"
@@ -180,7 +180,7 @@ func (p *microvmInstanceRoleCredentials) fetch() (microvmTemporaryCredentials, e
 		}
 	}
 	if role == "" {
-		return microvmTemporaryCredentials{}, microvmIMDSNoRoleError
+		return microvmTemporaryCredentials{}, errMicrovmIMDSNoRole
 	}
 	document, err := p.get(token, "latest/meta-data/iam/security-credentials/"+role)
 	if err != nil {

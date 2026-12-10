@@ -2572,7 +2572,7 @@ func pollHomeFiles(home string, kind core.HarnessKind, previous *homeFiles) (hom
 		}
 		inputs = append(inputs, input)
 	}
-	digest := [32]byte{}
+	var digest [32]byte
 	if contentChanged {
 		digest = homeDigest(kind, inputs)
 	} else {

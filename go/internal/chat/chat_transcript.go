@@ -1077,7 +1077,8 @@ func (s *ChatState) TranscriptPosition() TranscriptPosition {
 			StartSeq: entry.StartSeq,
 			Row:      anchor.Row,
 		}
-		if entry.Role == core.ChatRoleMessage {
+		if entry.Role == core.ChatRoleMessage ||
+			(entry.IncomingMessage != nil && entry.IncomingMessage.IsDecisionResponse()) {
 			if entry.MessageID == nil {
 				panic("message identity")
 			}
@@ -1552,6 +1553,10 @@ func (s *ChatState) tailViewport(height int) TranscriptViewport {
 			top:    top,
 		}
 	}
+	// Input handlers reach this between frames, after an update may have
+	// cleared the row cache; bring it in line before reading it. A cache
+	// that is already current returns at once.
+	s.prepareEntryRows()
 	var trailing []Line
 	trailingEntries := s.trailingEntries()
 	for index := range trailingEntries {

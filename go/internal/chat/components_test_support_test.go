@@ -241,7 +241,7 @@ func debugCellModifier(style uv.Style) string {
 		{style.Attrs&uv.AttrBold != 0, "BOLD"},
 		{style.Attrs&uv.AttrFaint != 0, "DIM"},
 		{style.Attrs&uv.AttrItalic != 0, "ITALIC"},
-		{style.Underline != uv.UnderlineStyleNone, "UNDERLINED"},
+		{style.Underline != uv.UnderlineNone, "UNDERLINED"},
 		{style.Attrs&uv.AttrBlink != 0, "SLOW_BLINK"},
 		{style.Attrs&uv.AttrRapidBlink != 0, "RAPID_BLINK"},
 		{style.Attrs&uv.AttrReverse != 0, "REVERSED"},

@@ -1426,6 +1426,20 @@ func ChatEntryReceivedMessage(seq uint64, event *MailboxEvent) ChatEntry {
 	return entry
 }
 
+// ChatEntryDecisionResponse builds the expanded transcript receipt for a
+// decision response: a user entry carrying the readable text, with the
+// message identity and the incoming event preserved, so reuse matching and
+// the browser's stable id keep working exactly as they do for received
+// messages.
+func ChatEntryDecisionResponse(seq uint64, event *MailboxEvent) ChatEntry {
+	entry := ChatEntryPlain(seq, ChatRoleUser, FormatDecisionResponseTranscriptText(event))
+	id := MessageItemID(event.Key)
+	entry.MessageID = &id
+	incoming := *event
+	entry.IncomingMessage = &incoming
+	return entry
+}
+
 // IsSessionRestart reports whether this entry is the durable marker emitted
 // when a session's control plane restarts. The source identity is
 // authoritative for materialized entries; the role/text check also covers
@@ -1557,10 +1571,6 @@ func ChatEntryTool(seq uint64, title string, toolCallID *string, toolStatus Tool
 	entry.ToolStatus = &toolStatus
 	return entry
 }
-
-// transcriptIsFalse is serde's skip_serializing_if helper; Go's omitempty
-// does its work.
-func transcriptIsFalse(value bool) bool { return !value }
 
 // PlanStatusOf maps an ACP plan entry status. (Rust plan_status; renamed
 // because PlanStatus is the type.)

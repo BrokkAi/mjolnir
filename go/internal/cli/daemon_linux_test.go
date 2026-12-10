@@ -128,7 +128,9 @@ func TestSharedHoldsOverlapAndExcludeAReplacingClient(t *testing.T) {
 		t.Fatal("a shared hold was granted while a client was replacing the daemon")
 	}
 	queued.cancel()
-	<-queued.done
+	if err := <-queued.done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the cancelled shared hold = %v", err)
+	}
 	replacing.guard()
 	last := startAcquiring(shared(path))
 	finished, err = last.within(2 * time.Second)
@@ -152,7 +154,9 @@ func TestTheStartupLockIsNotReentrantWithinOneProcess(t *testing.T) {
 		t.Fatal("a second acquisition in this process must block while the first is held")
 	}
 	second.cancel()
-	<-second.done
+	if err := <-second.done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("the cancelled second acquisition = %v", err)
+	}
 	held.release()
 	third := startAcquiring(exclusive(path))
 	finished, err := third.within(2 * time.Second)

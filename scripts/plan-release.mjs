@@ -41,8 +41,8 @@ export const archiveFiles = (target, tag) => {
   return archives.flatMap(archive => [archive, `${archive}.sha256`]);
 };
 
-// Every asset of a published release, before the desktop installers that
-// desktop.yml attaches afterwards.
+// Every asset of a published release, apart from the desktop installers the
+// release job attaches beside them when desktop packaging produced any.
 export const releaseAssets = tag => ['daemon-image.txt', ...TARGETS.flatMap(target => archiveFiles(target, tag))];
 
 export const planRelease = ({ available, releasePublished, preflight = false }) => {

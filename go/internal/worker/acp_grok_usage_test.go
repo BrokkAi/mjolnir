@@ -105,7 +105,7 @@ func TestGrokUsageIsCorrelatedAndDuplicatesAreNotAdded(t *testing.T) {
 	if observe("foreign", update) {
 		t.Fatal("observed a foreign session")
 	}
-	if !observe("s", update) || !observe("s", update) {
+	if first, second := observe("s", update), observe("s", update); !first || !second {
 		t.Fatal("the live prompt's report was not observed")
 	}
 	id := "p1"

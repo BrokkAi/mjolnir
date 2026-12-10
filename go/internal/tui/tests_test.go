@@ -1883,14 +1883,6 @@ func dashboardWithTwoSessions() *DashboardState {
 	return dashboard
 }
 
-func paneSessionIs(dashboard *DashboardState, pane PaneId, want string) bool {
-	session, ok := dashboard.PaneSession(pane)
-	if want == "" {
-		return !ok
-	}
-	return ok && session == want
-}
-
 // TestASuspendedSessionIsNotAttachedTo: R4-11: after a suspend, the
 // dashboard reported "Could not open Session claude-b: Session opening did
 // not respond within 15 seconds" although nothing asked to open it. The pane

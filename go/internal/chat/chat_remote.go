@@ -482,20 +482,6 @@ func (p chatRemoteOperationPermit) send(operation chatRemoteOperation) {
 	p.sender.operations <- operation
 }
 
-// recv waits for the next operation; false once the sender is closed and the
-// queue drained, or ctx ended.
-func (r chatRemoteOperationReceiver) recv(ctx context.Context) (chatRemoteOperation, bool) {
-	select {
-	case operation, ok := <-r.operations:
-		if ok {
-			<-r.slots
-		}
-		return operation, ok
-	case <-ctx.Done():
-		return nil, false
-	}
-}
-
 // remoteResults is the chat's receiving end of the result feed.
 type remoteResults struct {
 	receiver *async.Unbounded[chatRemoteResult]

@@ -43,7 +43,7 @@ const standInUnix = runtime.GOOS != "windows"
 // standInJournalOwner is the leased relay's journal owner lock, held from
 // the first session request to this process's exit. A package variable
 // keeps the file reachable, so no finalizer closes it and drops the lock.
-var standInJournalOwner *os.File
+var standInJournalOwner *os.File //nolint:unused // holds the lock open until exit
 
 // standInWithExtension is Rust's Path::with_extension: path with its file
 // name's extension replaced by (or extended with) extension.

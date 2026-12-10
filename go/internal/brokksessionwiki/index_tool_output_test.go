@@ -50,7 +50,7 @@ func insertToolSession(t *testing.T, conn *store.Connection, id, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := indexOne(tx, session, path, 123, 456, mode); err != nil {
+	if err := indexOne(tx, session, path, 123, 456, mode, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {

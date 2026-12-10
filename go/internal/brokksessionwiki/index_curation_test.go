@@ -44,18 +44,6 @@ func qryCurationFresh(t *testing.T) *store.Connection {
 	return conn
 }
 
-// qryReopen closes conn and opens the index again.
-func qryReopen(t *testing.T, conn *store.Connection) *store.Connection {
-	t.Helper()
-	conn.Close()
-	reopened, err := Open()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { reopened.Close() })
-	return reopened
-}
-
 // qryCurationSeedMsg is a session with explicit message text. LIKE (the
 // short-query path) reads messages.text directly, so the FTS `msgs` table is
 // irrelevant here.

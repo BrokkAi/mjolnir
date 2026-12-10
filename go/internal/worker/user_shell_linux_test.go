@@ -65,7 +65,9 @@ func TestUserShellCompletesAtLeaderExitAndStopsADescendantHoldingThePipes(t *tes
 	for !processIsGone(pid) {
 		if !time.Now().Before(deadline) {
 			// Cleans up this test's own fixture.
-			syscall.Kill(pid, syscall.SIGKILL)
+			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+				t.Errorf("kill descendant %d: %v", pid, err)
+			}
 			t.Fatalf("descendant %d survived the completed command", pid)
 		}
 		time.Sleep(10 * time.Millisecond)

@@ -568,7 +568,7 @@ func microvmCLISpec() *microvmClapCommand {
 // empty one.
 func microvmCLIParsePath(text string) (any, error) {
 	if text == "" {
-		return nil, microvmClapEmptyValue
+		return nil, errMicrovmClapEmptyValue
 	}
 	return text, nil
 }
@@ -802,10 +802,8 @@ func MicrovmCLIMain(args []string) (int, error) {
 func microvmCLIDispatch(layout MicrovmLayout, command microvmCommand) (int, error) {
 	switch command := command.(type) {
 	case microvmCommandGuestAgent:
-		if err := MicrovmRunGuestAgent(); err != nil {
-			return 0, err
-		}
-		return 0, nil
+		// The agent serves until it fails; it never returns nil.
+		return 0, MicrovmRunGuestAgent()
 	case microvmCommandHostJailDown:
 		if err := MicrovmReleaseHostResources(layout, command.slot); err != nil {
 			return 0, err

@@ -24,13 +24,16 @@ idiomatic_version_file_enable_tools = ["node", "python", "go"]
 
 [hooks]
 # mise runs this hook after every `mise install`, even when nothing was
-# installed, and `--with-deps` runs apt-get. Skip it when the headless shell
+# installed, including on developer hosts and bare-host sessions, and
+# `--with-deps` runs apt-get. The browser is for session images, so the hook
+# does nothing unless /opt/mj-image/recipe (ImageRecipeDir in
+# go/internal/harnessinstall/session_image.go) exists. Skip it when the headless shell
 # for this Playwright version (revision 1234 for 1.62.1; update both numbers
 # together) launches, which proves the download completed and its system
 # libraries are present. Playwright installs it under chrome-headless-shell-linux64
 # on x86_64 and under chrome-linux on arm64. `--force` reinstalls over a partial download, which
 # Playwright would otherwise skip because its completion marker exists.
-postinstall = "for shell in /opt/ms-playwright/chromium_headless_shell-1234/chrome-headless-shell-linux64/chrome-headless-shell /opt/ms-playwright/chromium_headless_shell-1234/chrome-linux/headless_shell; do \"$shell\" --version >/dev/null 2>&1 && exit 0; done; npx --yes playwright@1.62.1 install --force --with-deps chromium-headless-shell"
+postinstall = "[ -d /opt/mj-image/recipe ] || exit 0; for shell in /opt/ms-playwright/chromium_headless_shell-1234/chrome-headless-shell-linux64/chrome-headless-shell /opt/ms-playwright/chromium_headless_shell-1234/chrome-linux/headless_shell; do \"$shell\" --version >/dev/null 2>&1 && exit 0; done; npx --yes playwright@1.62.1 install --force --with-deps chromium-headless-shell"
 
 [bootstrap.packages]
 "apt:bash" = "*"

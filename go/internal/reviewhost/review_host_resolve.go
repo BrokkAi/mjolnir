@@ -141,7 +141,7 @@ func (s *HostState) finishPush(key ReviewKey, requests []core.ReviewRequest) boo
 		Verdict:   verdict,
 		Delivery:  slot.Delivery,
 	}
-	var queued error = errors.New("review persistence stopped")
+	queued := errors.New("review persistence stopped")
 	if s.Persistence != nil {
 		if err := s.Persistence.Send(PersistenceRequestFinishPush{Completion: completion}); err == nil {
 			queued = nil

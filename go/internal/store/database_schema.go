@@ -417,7 +417,7 @@ func openWriter(path string) (*Connection, error) {
 // schemaPathParent is Rust's Path::parent: the path without its last
 // component, "" for a bare file name, and false for a root or empty path.
 func schemaPathParent(path string) (string, bool) {
-	trimmed := strings.TrimRight(path, string(filepath.Separator)+"/")
+	trimmed := strings.TrimRight(path, string(filepath.Separator)+"/") //nolint:staticcheck // SA1024: distinct on Windows
 	volume := filepath.VolumeName(path)
 	if trimmed == "" || trimmed == volume {
 		return "", false
@@ -1778,7 +1778,7 @@ func extractV153TranscriptMetadata(bodyJSON string) (string, bool) {
 	var kind *string
 	var streaming *bool
 	var callStatus *v153OptionalString
-	ok := true
+	var ok bool
 	if c, more := p.peek(); more && c == '{' {
 		ok = p.object(func(key string) bool {
 			switch {
@@ -5799,6 +5799,33 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_decision_cards_open_review_gate ON decisio
 UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
 INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
 PRAGMA user_version=%[1]d;`, reviewCheckinCardsRevision))
+			if err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
+	// Compatible: adds one table of report counters, an index over it and
+	// triggers that only write that table. Older daemons neither read nor
+	// write the table, their writes to the watched tables fire the same
+	// triggers (so the counters stay correct whichever build writes), and
+	// their deletes of a child cascade into it. The compatibility floor stays
+	// where it is. O(1) on the large tables: the triggers add one keyed
+	// `UPDATE` per watched write and nothing runs over existing rows except
+	// one row per sub-agent child in the new table.
+	if version < subagentReportMarksRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			_, err = tx.Exec(subagentReportMarksSQL() + fmt.Sprintf(`
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, subagentReportMarksRevision))
 			if err != nil {
 				return err
 			}

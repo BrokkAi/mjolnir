@@ -217,7 +217,7 @@ const LoginEnvironmentProbeTimeout = 240 * time.Second
 // its login shell, on Windows through the account's registry-backed
 // environment block (CreateEnvironmentBlock with bInherit = FALSE).
 func Discover() (LoginEnvironmentEnvironment, error) {
-	return discoverWithCancellation(nil)
+	return discoverWithCancellation(nil) //nolint:staticcheck // SA1012: nil means no cancellation
 }
 
 // discoverWithCancellation is Discover, cancelled with cancellation when it

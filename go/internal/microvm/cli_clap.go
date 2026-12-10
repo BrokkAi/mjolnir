@@ -61,9 +61,9 @@ type microvmClapArg struct {
 	defaultValue *string
 }
 
-// microvmClapEmptyValue is a value parser's refusal of an empty value
+// errMicrovmClapEmptyValue is a value parser's refusal of an empty value
 // (clap's PathBuf parser), which clap reports as a missing value.
-var microvmClapEmptyValue = errors.New("empty value")
+var errMicrovmClapEmptyValue = errors.New("empty value")
 
 // specVals is clap's spec_vals: the `[default: ...]` help adds.
 func (a *microvmClapArg) specVals() string {
@@ -674,7 +674,7 @@ func (p *microvmClapParser) apply(arg *microvmClapArg, values []string) error {
 		for _, value := range values {
 			if arg.parse != nil {
 				parsed, err := arg.parse(value)
-				if errors.Is(err, microvmClapEmptyValue) {
+				if errors.Is(err, errMicrovmClapEmptyValue) {
 					return p.cmd.fail(microvmClapErrorText{message: fmt.Sprintf("a value is required for '%s' but none was supplied", arg.display())})
 				}
 				if err != nil {

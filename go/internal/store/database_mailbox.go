@@ -457,7 +457,7 @@ func enqueueMailboxEventWithAttempt(conn Queryer, eventKey, targetSessionID, eve
 				switch *state {
 				case core.SessionStateClosing:
 					if isSession {
-						reason = "target session is Closing and cannot receive messages. Wait for cleanup to finish (check list_agents) before replacing it."
+						reason = "target session is Closing and cannot receive messages. Wait for cleanup to finish (check list_agents with child_session_id) before replacing it."
 					} else {
 						reason = "child session is closing or stopped; queued message was not delivered"
 					}

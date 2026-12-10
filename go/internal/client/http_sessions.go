@@ -208,9 +208,14 @@ func (c *HttpDaemonClient) WikiSyncWatch(ctx context.Context, epoch string, afte
 		[][2]string{{"epoch", epoch}, {"after", strconv.FormatUint(after, 10)}})
 }
 
-func (c *HttpDaemonClient) WikiSearch(ctx context.Context, query string, limit int) (WikiSearchPage, error) {
-	return httpGetJSONQueryOnce[WikiSearchPage](ctx, c, "/api/v1/wiki/search",
-		[][2]string{{"q", query}, {"limit", strconv.Itoa(limit)}})
+func (c *HttpDaemonClient) WikiSearch(ctx context.Context, query string, limit int, userOnly bool) (WikiSearchPage, error) {
+	// user_only is sent only when set, so an older daemon that refuses
+	// unknown query fields still answers an unchecked search.
+	pairs := [][2]string{{"q", query}, {"limit", strconv.Itoa(limit)}}
+	if userOnly {
+		pairs = append(pairs, [2]string{"user_only", "true"})
+	}
+	return httpGetJSONQueryOnce[WikiSearchPage](ctx, c, "/api/v1/wiki/search", pairs)
 }
 
 // wikiBrief is the reply to a wiki brief request.
@@ -241,16 +246,20 @@ func (c *HttpDaemonClient) WikiBrief(ctx context.Context, id string, maxChars in
 // matching message with contextMessages neighbours on either side and its
 // text capped at perMessageChars; nil when the index holds no session with
 // that id.
-func (c *HttpDaemonClient) WikiHits(ctx context.Context, id, query string, contextMessages, perMessageChars int) (*WikiHitTranscript, error) {
+func (c *HttpDaemonClient) WikiHits(ctx context.Context, id, query string, contextMessages, perMessageChars int, userOnly bool) (*WikiHitTranscript, error) {
 	path, err := wikiPath(id, "/hits")
 	if err != nil {
 		return nil, err
 	}
-	return httpOptional(HttpGetJSONQuery[WikiHitTranscript](ctx, c, path, [][2]string{
+	pairs := [][2]string{
 		{"q", query},
 		{"context_messages", strconv.Itoa(contextMessages)},
 		{"per_message_chars", strconv.Itoa(perMessageChars)},
-	}))
+	}
+	if userOnly {
+		pairs = append(pairs, [2]string{"user_only", "true"})
+	}
+	return httpOptional(HttpGetJSONQuery[WikiHitTranscript](ctx, c, path, pairs))
 }
 
 // WikiSession is what the index knows about one session; nil when the index

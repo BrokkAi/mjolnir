@@ -762,7 +762,7 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 	temp := t.TempDir()
 	var checkpointRelay *DurableRelay
 	if scenario == 1 {
-		checkpointRelay = rtMust(DurableRelayOpen(temp, "agy-test-session", "test"))
+		checkpointRelay = rtMust(openRelay(t, temp, "agy-test-session", "test"))
 		submitRelay(checkpointRelay, "prompt-first", core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{acpTestsText("one")}})
 		rtMust(checkpointRelay.ClaimPendingCommands(true))
 		submitRelay(checkpointRelay, "prompt-queued", core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{acpTestsText("second")}})

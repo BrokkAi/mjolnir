@@ -28,7 +28,6 @@ package githubrelevance
 import (
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -426,29 +425,6 @@ func (b *ortSessionBuilder) register(provider ortExecutionProvider) error {
 	}
 }
 
-// withProfiling enables profiling into files starting with prefix.
-func (b *ortSessionBuilder) withProfiling(prefix string) error {
-	defer runtime.KeepAlive(b)
-	path := ortPathChars(prefix)
-	return b.api().call(ortEnableProfiling, uintptr(b.options), uintptr(path.pointer()))
-}
-
-func (b *ortSessionBuilder) withExternalInitializer(name string, value *ortValue) error {
-	defer runtime.KeepAlive(b)
-	defer runtime.KeepAlive(value)
-	text := cString(name)
-	var pinner runtime.Pinner
-	defer pinner.Unpin()
-	pinner.Pin(&text[0])
-	names := []uintptr{uintptr(unsafe.Pointer(&text[0]))}
-	values := []uintptr{uintptr(value.value)}
-	if err := b.api().call(ortAddExternalInitializers, uintptr(b.options), uintptr(unsafe.Pointer(&names[0])), uintptr(unsafe.Pointer(&values[0])), 1); err != nil {
-		return err
-	}
-	b.initializers = append(b.initializers, value)
-	return nil
-}
-
 // commitFromFile is SessionBuilder::commit_from_file: the session of the
 // model at path, with its output names.
 func (b *ortSessionBuilder) commitFromFile(path string) (*ortSession, error) {
@@ -486,7 +462,10 @@ func (b *ortSessionBuilder) commitFromFile(path string) (*ortSession, error) {
 			return nil, err
 		}
 		session.outputNames = append(session.outputNames, goString(name))
-		api.call(ortAllocatorFree, uintptr(api.allocator), uintptr(name))
+		if err := api.call(ortAllocatorFree, uintptr(api.allocator), uintptr(name)); err != nil {
+			session.release()
+			return nil, err
+		}
 	}
 	return session, nil
 }
@@ -582,17 +561,6 @@ func (s *ortSession) run(inputs []ortInput, outputNames []string) (ortOutputs, e
 		return ortOutputs{}, err
 	}
 	return ortOutputs{names: outputNames, values: values}, nil
-}
-
-// endProfiling ends the session's profile and returns the file it wrote.
-func (s *ortSession) endProfiling() (string, error) {
-	defer runtime.KeepAlive(s)
-	var path unsafe.Pointer
-	if err := s.api.call(ortSessionEndProfiling, uintptr(s.session), uintptr(s.api.allocator), uintptr(unsafe.Pointer(&path))); err != nil {
-		return "", err
-	}
-	defer s.api.call(ortAllocatorFree, uintptr(s.api.allocator), uintptr(path))
-	return goString(path), nil
 }
 
 // ortSessionHandle is what a session's cleanup releases.
@@ -701,15 +669,6 @@ func newOrtTensorInt64(shape []int64, data []int64) (*ortValue, error) {
 		return nil, err
 	}
 	return newOrtTensor(onnxTensorInt64, shape, data, slicePointer(data), uintptr(len(data))*8)
-}
-
-// newOrtTensorFloat16 is Tensor::from_array((shape, data)) for IEEE 754
-// half-precision values given as their bits.
-func newOrtTensorFloat16(shape []int64, bits []uint16) (*ortValue, error) {
-	if err := checkedLength(shape, len(bits)); err != nil {
-		return nil, err
-	}
-	return newOrtTensor(onnxTensorFloat16, shape, bits, slicePointer(bits), uintptr(len(bits))*2)
 }
 
 // ortTensorInfo is a tensor's element type, shape and element count
@@ -862,9 +821,4 @@ func slicePointer[T any](values []T) unsafe.Pointer {
 		return nil
 	}
 	return unsafe.Pointer(&values[0])
-}
-
-// isFinite32 reports whether a float32 is neither infinite nor NaN.
-func isFinite32(value float32) bool {
-	return !math.IsInf(float64(value), 0) && !math.IsNaN(float64(value))
 }

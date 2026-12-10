@@ -633,8 +633,12 @@ func acpTestsAcceptWithin(listener *net.TCPListener, bound time.Duration) (net.C
 	if err := listener.SetDeadline(time.Now().Add(bound)); err != nil {
 		return nil, err
 	}
-	defer listener.SetDeadline(time.Time{})
-	return listener.Accept()
+	connection, err := listener.Accept()
+	if clearErr := listener.SetDeadline(time.Time{}); clearErr != nil && err == nil {
+		_ = connection.Close()
+		return nil, clearErr
+	}
+	return connection, err
 }
 
 // acpTestsGo runs a fake bridge on its own goroutine and reports when it has
@@ -1134,7 +1138,7 @@ func answerArchitectureForm(t *testing.T, harness core.HarnessKind, finishBefore
 		t.Fatalf("reply %v, want %q", resolution.Reply, wantReply)
 	}
 
-	relay, err := DurableRelayOpen(t.TempDir(), "elicitation-echo", "1.0.0")
+	relay, err := openRelay(t, t.TempDir(), "elicitation-echo", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}

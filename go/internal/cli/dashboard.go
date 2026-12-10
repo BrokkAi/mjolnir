@@ -1302,23 +1302,6 @@ func markActiveChatRetiringForRemoteLifecycle(activeChat *chat.ActiveChat, sessi
 	}
 }
 
-// nextTerminalEvent is the next terminal event; false once input has ended
-// or ctx ended. Cancel-safe, so losing the select race cannot drop one. A
-// missing stream is never ready: it is absent only while the setup dialog
-// owns the terminal, which is not while this loop is waiting.
-func nextTerminalEvent(ctx context.Context, events terminalEvents) (terminalEvent, bool) {
-	if events == nil {
-		<-ctx.Done()
-		return terminalEvent{}, false
-	}
-	select {
-	case event, ok := <-events:
-		return event, ok
-	case <-ctx.Done():
-		return terminalEvent{}, false
-	}
-}
-
 // discardSessionComposer: lifecycle disposal must drop the editor itself
 // before retiring its cached value, or the next capture would adopt the
 // abandoned standby text again.

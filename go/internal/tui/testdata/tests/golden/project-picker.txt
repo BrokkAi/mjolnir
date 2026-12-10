@@ -6,9 +6,9 @@ action: None
 ╭ Sessions ─────  ╭ × Add attached directory ────────────────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
 │○ Priority       │ Target: podman (local Podman)                                                    │                 │
-│No sessions yet  │                                                                                  │                 │
-│Create new work  │ Podman uses :O copy-on-write overlays; read-only skips the overlay.              │                 │
 │                 │                                                                                  │                 │
+│No sessions yet  │ Podman uses :O copy-on-write overlays; read-only skips the overlay.              │                 │
+│Create new work  │                                                                                  │                 │
 │                 │ Choose or type a directory on the controller.                                    │                 │
 │                 │                                                                                  │                 │
 │                 │ Source:                                                                          │                 │
@@ -67,9 +67,9 @@ action: None
 ╭ Sessions ─────  ╭ × New session · 3/4 choose a project ────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
 │○ Priority       │ bifrost2  BrokkAi/bifrost-dev  +1 more                                  Add…     │                 │
-│No sessions yet  │ hel       BrokkAi/hel                                                   Remove   │                 │
-│Create new work  │                                                                                  │                 │
-│                 │ bifrost2 · 2 repositories                                                        │                 │
+│                 │ hel       BrokkAi/hel                                                   Remove   │                 │
+│No sessions yet  │                                                                                  │                 │
+│Create new work  │ bifrost2 · 2 repositories                                                        │                 │
 │                 │                                                                                  │                 │
 │                 │   BrokkAi/bifrost-dev  (primary)                                                 │                 │
 │                 │                                                                                  │                 │
@@ -98,9 +98,9 @@ action: None
 ╭ Sessions ─────  ╭ × New session · 3/4 choose a project ────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
 │○ Priority       │ bifrost2  BrokkAi/bifrost-dev  +1 more                                  Add…     │                 │
-│No sessions yet  │ hel       BrokkAi/hel                                                   Remove   │                 │
-│Create new work  │                                                                                  │                 │
-│                 │ bifrost2 · 2 repositories                                                        │                 │
+│                 │ hel       BrokkAi/hel                                                   Remove   │                 │
+│No sessions yet  │                                                                                  │                 │
+│Create new work  │ bifrost2 · 2 repositories                                                        │                 │
 │                 │                                                                                  │                 │
 │                 │   BrokkAi/bifrost-dev  (primary)                                                 │                 │
 │                 │                                                                                  │                 │
@@ -129,9 +129,9 @@ action: None
 ╭ Sessions ─────  ╭ × New session · 3/4 choose a project ────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
 │○ Priority       │ bifrost2  BrokkAi/bifrost-dev  +1 more                                  Add…     │                 │
-│No sessions yet  │ hel       BrokkAi/hel                                                   Remove   │                 │
-│Create new work  │                                                                                  │                 │
-│                 │ bifrost2 · 2 repositories                                                        │                 │
+│                 │ hel       BrokkAi/hel                                                   Remove   │                 │
+│No sessions yet  │                                                                                  │                 │
+│Create new work  │ bifrost2 · 2 repositories                                                        │                 │
 │                 │                                                                                  │                 │
 │                 │   BrokkAi/bifrost-dev  (primary)                                                 │                 │
 │                 │                                                                                  │                 │
@@ -160,9 +160,9 @@ action: None
 ╭ Sessions ─────  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
 │○ Priority       │   ●Recent     GitHub     URL or Path                                             │                 │
-│No sessions yet  │                                                                                  │                 │
-│Create new work  │ Pick up a recent project, or find another on GitHub or by URL or path.           │                 │
 │                 │                                                                                  │                 │
+│No sessions yet  │ Pick up a recent project, or find another on GitHub or by URL or path.           │                 │
+│Create new work  │                                                                                  │                 │
 │                 │ No recent projects yet. Choose GitHub or URL or path above to get started.       │                 │
 │                 │                                                                                  │                 │
 │                 │ ☐ Use several repositories together                                              │                 │
@@ -191,9 +191,9 @@ action: None
 ╭ Sessions ─────  ╭ × New session · 3/4 choose a project ────────────────────────────────────────────╮                 │
 │ Create   Open   │                                                                                  │                 │
 │○ Priority       │ bifrost2  BrokkAi/bifrost-dev  +1 more                                  Add…     │                 │
-│No sessions yet  │ hel       BrokkAi/hel                                                   Remove   │                 │
-│Create new work  │                                                                                  │                 │
-│                 │ bifrost2 · 2 repositories                                                        │                 │
+│                 │ hel       BrokkAi/hel                                                   Remove   │                 │
+│No sessions yet  │                                                                                  │                 │
+│Create new work  │ bifrost2 · 2 repositories                                                        │                 │
 │                 │                                                                                  │                 │
 │                 │   BrokkAi/bifrost-dev  (primary)                                                 │                 │
 │                 │                                                                                  │                 │
@@ -225,9 +225,9 @@ action: None
 ╭ Sess  ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮       │
 │ Crea  │                                                                                  │       │
 │○ Pri  │ Profile: claude-1                                                                │       │
-│No se  │ Project: hel                                                                     │       │
-│Creat  │ Target: podman (local Podman)                                                    │       │
-│       │ Compute: 4 CPU / 8.0G                                                            │       │
+│       │ Project: hel                                                                     │       │
+│No se  │ Target: podman (local Podman)                                                    │       │
+│Creat  │ Compute: 4 CPU / 8.0G                                                            │       │
 │       │                                                                                  │       │
 │       │ Attached directories: 0                                                          │       │
 │       │                                                                                  │       │
@@ -257,9 +257,9 @@ action: None
 ╭ Sess  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
 │ Crea  │                                                                                  │       │
 │○ Pri  │   Recent     GitHub     ●URL or Path                                             │       │
-│No se  │                                                                                  │       │
-│Creat  │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed.         │       │
 │       │                                                                                  │       │
+│No se  │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed.         │       │
+│Creat  │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │ ☒ Use several repositories together                                              │       │
@@ -288,9 +288,9 @@ action: None
 ╭ Sess  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
 │ Crea  │                                                                                  │       │
 │○ Pri  │   Recent     GitHub     ●URL or Path                                             │       │
-│No se  │                                                                                  │       │
-│Creat  │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed.         │       │
 │       │                                                                                  │       │
+│No se  │ Git URL, GitHub owner/repo, or local path. HTTP credentials are removed.         │       │
+│Creat  │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │ ☒ Use several repositories together                                              │       │
@@ -353,9 +353,9 @@ project request: Github { query: "" }
 ╭ Sess  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
 │ Crea  │                                                                                  │       │
 │○ Pri  │   Recent     ●GitHub     URL or Path                                             │       │
-│No se  │                                                                                  │       │
-│Creat  │ Your GitHub repositories. Search by name or owner/repository.                    │       │
 │       │                                                                                  │       │
+│No se  │ Your GitHub repositories. Search by name or owner/repository.                    │       │
+│Creat  │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │   Search                                                                         │       │
@@ -384,9 +384,9 @@ project request: Github { query: "" }
 ╭ Sess  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
 │ Crea  │                                                                                  │       │
 │○ Pri  │   Recent     ●GitHub     URL or Path                                             │       │
-│No se  │                                                                                  │       │
-│Creat  │ Your GitHub repositories. Search by name or owner/repository.                    │       │
 │       │                                                                                  │       │
+│No se  │ Your GitHub repositories. Search by name or owner/repository.                    │       │
+│Creat  │                                                                                  │       │
 │       │                                                                                  │       │
 │       │                                                                                  │       │
 │       │   Search                                                                         │       │
@@ -1444,9 +1444,9 @@ action: None
 ╭ Sess  ╭ × Add attached directory ────────────────────────────────────────────────────────╮       │
 │ Crea  │                                                                                  │       │
 │○ Pri  │ Target: podman (local Podman)                                                    │       │
-│No se  │                                                                                  │       │
-│Creat  │ Podman uses :O copy-on-write overlays; read-only skips the overlay.              │       │
 │       │                                                                                  │       │
+│No se  │ Podman uses :O copy-on-write overlays; read-only skips the overlay.              │       │
+│Creat  │                                                                                  │       │
 │       │ Source:   /opt/                                                                  │       │
 │       │           ╭ matches ─────────────────────────────────────────────────────────╮   │       │
 │       │ Destinatio│/opt/directory-0/                                                 │   │       │
@@ -1475,9 +1475,9 @@ action: None
 ╭ Sess  ╭ × Add attached directory ────────────────────────────────────────────────────────╮       │
 │ Crea  │                                                                                  │       │
 │○ Pri  │ Target: podman (local Podman)                                                    │       │
-│No se  │                                                                                  │       │
-│Creat  │ Podman uses :O copy-on-write overlays; read-only skips the overlay.              │       │
 │       │                                                                                  │       │
+│No se  │ Podman uses :O copy-on-write overlays; read-only skips the overlay.              │       │
+│Creat  │                                                                                  │       │
 │       │ Source:   /opt/directory-1/                                                      │       │
 │       │                                                                                  │       │
 │       │ Destinatio                                                                       │       │
@@ -1507,9 +1507,9 @@ action: None
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │○ Priority                                  ││                                                                                            │
+│                                                                                                                                          │
 │No sessions yet                                                                                                                           │
-│Create new work or open a                                                                                                                 │
-│                           ╭ × New session · 2/3 local project ───────────────────────────────────────────────╮                           │
+│Create new work or open a  ╭ × New session · 2/3 local project ───────────────────────────────────────────────╮                           │
 │                           │                                                                                  │                           │
 │                           │ Absolute project directory on this machine:                                      │                           │
 │                           │                                                                                  │                           │
@@ -1548,9 +1548,9 @@ action: None
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │○ Priority                                  ││                                                                                            │
+│                                                                                                                                          │
 │No sessions yet                                                                                                                           │
-│Create new work or open a                                                                                                                 │
-│                           ╭ × New session · 2/3 local project ───────────────────────────────────────────────╮                           │
+│Create new work or open a  ╭ × New session · 2/3 local project ───────────────────────────────────────────────╮                           │
 │                           │                                                                                  │                           │
 │                           │ Absolute project directory on this machine:                                      │                           │
 │                           │                                                                                  │                           │
@@ -1589,9 +1589,9 @@ action: None
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │○ Priority                                  ││                                                                                            │
+│                                                                                                                                          │
 │No sessions yet                                                                                                                           │
-│Create new work or open a                                                                                                                 │
-│                           ╭ × New session · 2/3 local project ───────────────────────────────────────────────╮                           │
+│Create new work or open a  ╭ × New session · 2/3 local project ───────────────────────────────────────────────╮                           │
 │                           │                                                                                  │                           │
 │                           │ Absolute project directory on this machine:                                      │                           │
 │                           │                                                                                  │                           │

@@ -35,6 +35,10 @@ type SessionRowsRendered struct {
 // action row when nothing waits; see [DashboardState.prioritySidebarRows].
 const priorityRowHeight = 1
 
+// priorityRowSpacing is the blank row separating the pinned Priority row(s)
+// from the project lists below when space permits.
+const priorityRowSpacing = 1
+
 // paneSizeControlsWidthWithMaximum is the width of the three size controls.
 // Rust's PANE_SIZE_CONTROLS_WIDTH; renamed because its camelCase form is the
 // function paneSizeControlsWidth.
@@ -1209,10 +1213,10 @@ func (l *SessionsLayout) minimizedContentHeight() int {
 	return total
 }
 
-// contentHeight is the content rows the full form wants, including actions
-// and excluding its border.
+// contentHeight is the content rows the full form wants, including actions,
+// the pinned Priority row(s) with trailing spacing, and excluding its border.
 func (l *SessionsLayout) contentHeight(priorityRows int) int {
-	total := sessionActionsHeight + priorityRows
+	total := sessionActionsHeight + priorityRows + priorityRowSpacing
 	for _, height := range l.fullHeights {
 		total = min(total+min(height, math.MaxUint16), math.MaxUint16)
 	}
@@ -1456,17 +1460,58 @@ func attentionBadge(level AttentionLevel, count int, ok bool) *chat.Span {
 	return &span
 }
 
+// sessionsEmptyStateParagraph builds the muted message shown in an empty
+// Sessions list so measurement and rendering always agree on wrapped height.
+func sessionsEmptyStateParagraph(dashboard *DashboardState, clear bool) chat.Paragraph {
+	var lines []chat.Line
+	switch {
+	case dashboard.sessionsText.Get().isPending():
+		lines = []chat.Line{chat.RawLine("Searching conversations…")}
+	case clear:
+		lines = []chat.Line{chat.RawLine("No sessions match · Esc clears the filter")}
+	default:
+		lines = []chat.Line{
+			chat.StyledLine("No sessions yet", chat.Title(false)),
+			chat.RawLine("Create new work or open a session."),
+		}
+	}
+	return chat.NewParagraph(chat.TextFrom(lines...)).WithStyle(chat.Muted()).WithWrap(chat.Wrap{Trim: true})
+}
+
 // sessionsMinimumHeight is the minimum outer pane height (including borders)
 // needed to show the action bar, optional sync line, priorityRows Priority
 // rows, and the first list item (project heading plus clickable session title
 // when sessions exist, else one empty-state row). Shared by combined layout's
-// sessionsFloor and renderSessions's Priority detail collapse check.
+// sessionsFloor and priorityHeaderLayout's Priority detail collapse check.
 func sessionsMinimumHeight(priorityRows int, hasSyncLine bool, hasSessions bool) int {
 	minListRows := 1
 	if hasSessions {
 		minListRows = 2
 	}
 	return 2 + sessionActionsHeight + combinedFlag(hasSyncLine) + priorityRows + minListRows
+}
+
+// priorityHeaderLayout decides how many Priority rows and trailing blank
+// spacing rows fit in a Sessions pane of outer height areaHeight. Minimized
+// and stacked panes omit the optional blank spacer, matching how they collapse
+// the two-line Priority preview to one row. In a full pane, the blank spacer
+// yields before the second Priority row and before core list content (a
+// session's heading, title, and status, or the wrapped empty-state guidance).
+func priorityHeaderLayout(areaHeight, priorityRows int, minimized, hasSyncLine, hasSessions bool, emptyLines int) (drawnRows, spacing int) {
+	if priorityRows > priorityRowHeight && areaHeight < sessionsMinimumHeight(priorityRows, hasSyncLine, hasSessions) {
+		priorityRows = priorityRowHeight
+	}
+	if minimized {
+		return priorityRows, 0
+	}
+	minListRows := max(emptyLines, 1)
+	if hasSessions {
+		minListRows = 3
+	}
+	if areaHeight >= 2+sessionActionsHeight+combinedFlag(hasSyncLine)+priorityRows+priorityRowSpacing+minListRows {
+		return priorityRows, priorityRowSpacing
+	}
+	return priorityRows, 0
 }
 
 // renderSessions draws the Sessions pane from the frame's layout of it, and
@@ -1480,26 +1525,27 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	// or queued count behind the action button.
 	actionsArea := uv.Rect(content.Min.X, content.Min.Y, content.Dx(), min(content.Dy(), sessionActionsHeight))
 	syncLine, hasSyncLine := dashboard.sessionsSyncLine(content.Dx())
+	// While a filter is in force, the title ends with a chip that clears it.
+	clear := *dashboard.sessionsFilter.Get() != nil
+	minimized := dashboard.SessionsMinimized()
 	headerHeight := sessionActionsHeight
 	if hasSyncLine {
 		headerHeight++
 	}
-	priorityRows := dashboard.prioritySidebarHeight()
-	if priorityRows > priorityRowHeight && area.Dy() < sessionsMinimumHeight(priorityRows, hasSyncLine, len(layout.shapes) > 0) {
-		priorityRows = priorityRowHeight
+	emptyLines := 1
+	if len(layout.shapes) == 0 && content.Dx() > 0 {
+		emptyLines = max(sessionsEmptyStateParagraph(dashboard, clear).LineCount(content.Dx()), 1)
 	}
+	priorityRows, priorityGap := priorityHeaderLayout(area.Dy(), dashboard.prioritySidebarHeight(), minimized, hasSyncLine, len(layout.shapes) > 0, emptyLines)
 	priorityArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), min(max(content.Dy()-headerHeight, 0), priorityRows))
-	headerHeight += priorityRows
+	headerHeight += priorityRows + priorityGap
 	rowsArea := uv.Rect(content.Min.X, content.Min.Y+headerHeight, content.Dx(), max(content.Dy()-headerHeight, 0))
 	// Rust debug-asserts here that layout.width == content.Dx(): the
 	// Sessions layout must be made for this width.
-	minimized := dashboard.SessionsMinimized()
 	rowHeights := layout.heights(minimized)
 	focused := dashboard.Focus() == FocusSessions
 	maximizeEnabled := dashboard.paneMaximizeEnabled(SupportPaneSessions)
 	filterLabel := dashboard.sessionsFilterLabel()
-	// While a filter is in force, the title ends with a chip that clears it.
-	clear := *dashboard.sessionsFilter.Get() != nil
 	// The count is the first thing to give up its place. Below the width
 	// that keeps both, the pane name is worth more than the number.
 	if hidden := dashboard.sessionsHiddenCount(); hidden != 0 {
@@ -1576,19 +1622,7 @@ func renderSessions(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	table := NewTable(tableRows, []chat.Constraint{chat.ConstraintMin(1)})
 	table.Render(rowsArea, frame.Buffer())
 	if len(drawn) == 0 && rowsArea.Dy() > 0 {
-		var lines []chat.Line
-		switch {
-		case dashboard.sessionsText.Get().isPending():
-			lines = []chat.Line{chat.RawLine("Searching conversations…")}
-		case clear:
-			lines = []chat.Line{chat.RawLine("No sessions match · Esc clears the filter")}
-		default:
-			lines = []chat.Line{
-				chat.StyledLine("No sessions yet", chat.Title(false)),
-				chat.RawLine("Create new work or open a session."),
-			}
-		}
-		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(lines...)).WithStyle(chat.Muted()).WithWrap(chat.Wrap{Trim: true}), rowsArea)
+		frame.RenderWidget(sessionsEmptyStateParagraph(dashboard, clear), rowsArea)
 	}
 	// Remember the pane's offset so the next frame preserves its scroll
 	// position.

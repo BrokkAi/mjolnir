@@ -182,7 +182,14 @@ func HistoryEntries(page *core.TranscriptHistoryPage) []HistoryEntry {
 			Role:              core.TranscriptItemRole(item.Body),
 			ToolDetailTrimmed: core.TranscriptBodyHasTrimmedDetail(item.Body),
 		}
-		if message, ok := item.Body.(core.TranscriptBodyMessage); ok {
+		if message, ok := item.Body.(core.TranscriptBodyMessage); ok && message.Event.IsDecisionResponse() {
+			entry.Role = "user"
+			entry.Text = core.SanitizeTerminalText(core.FormatDecisionResponseTranscriptText(message.Event))
+			label := "You · Decision"
+			entry.Label = &label
+			recordedAt := item.CreatedAtMs
+			entry.RecordedAtMs = &recordedAt
+		} else if message, ok := item.Body.(core.TranscriptBodyMessage); ok {
 			text, found := message.Event.MessageText()
 			if !found {
 				panic("message entry metadata")
@@ -505,6 +512,13 @@ func EntryRole(item *core.TranscriptItem) core.ChatRole {
 		}
 		return core.ChatRoleUser
 	case core.TranscriptBodyMessage:
+		// A decision response is the user's own answer, rendered expanded
+		// like one of their prompts; every other mailbox message stays a
+		// collapsed incoming message. The stored item and its
+		// IsUserPrompt/IsTurnStart semantics do not change.
+		if body.Event.IsDecisionResponse() {
+			return core.ChatRoleUser
+		}
 		return core.ChatRoleMessage
 	case core.TranscriptBodyAgent:
 		return core.ChatRoleAgent
@@ -609,7 +623,11 @@ func MaterializedChatEntryWithOutputs(item *core.TranscriptItem, outputs *core.T
 	case core.TranscriptBodyUser:
 		entry = core.ChatEntryPlain(item.Position, EntryRole(item), core.MaterializedContentText(body.Content))
 	case core.TranscriptBodyMessage:
-		entry = core.ChatEntryReceivedMessage(item.Position, body.Event)
+		if body.Event.IsDecisionResponse() {
+			entry = core.ChatEntryDecisionResponse(item.Position, body.Event)
+		} else {
+			entry = core.ChatEntryReceivedMessage(item.Position, body.Event)
+		}
 	case core.TranscriptBodyAgent:
 		entry = core.ChatEntryPlain(item.Position, core.ChatRoleAgent, core.MaterializedChunksText(body.Chunks))
 	case core.TranscriptBodyThought:
@@ -761,6 +779,9 @@ func ToolDetailPatches(call *core.OpaqueToolCall) []core.DiffPatch {
 }
 
 func UserLabel(entry *core.ChatEntry) string {
+	if entry.IncomingMessage != nil && entry.IncomingMessage.IsDecisionResponse() {
+		return "You · Decision"
+	}
 	item := entry.Source.Item
 	if item != nil && strings.HasPrefix(item.StableID, "user:quota-retry-") {
 		return "Automatic · quota recovery"
@@ -834,9 +855,17 @@ func BrowserEntry(entry *core.ChatEntry) BrowserTranscriptEntry {
 			commandID = &id
 		}
 	}
+	decisionReceipt := entry.Role == core.ChatRoleUser &&
+		entry.IncomingMessage != nil && entry.IncomingMessage.IsDecisionResponse() &&
+		entry.MessageID != nil
 	var stableID *string
 	switch {
 	case entry.Role == core.ChatRoleMessage:
+		stableID = cloneString(entry.MessageID)
+	case decisionReceipt:
+		// A decision response keeps the message identity it carried as a
+		// received message, so its published row identity does not change
+		// shape with its new role.
 		stableID = cloneString(entry.MessageID)
 	case entry.Role == core.ChatRoleTool:
 		stableID = cloneString(entry.StableID)
@@ -847,7 +876,7 @@ func BrowserEntry(entry *core.ChatEntry) BrowserTranscriptEntry {
 	}
 	lines := make([]string, len(source))
 	for i, line := range source {
-		if entry.Role == core.ChatRoleMessage {
+		if entry.Role == core.ChatRoleMessage || decisionReceipt {
 			lines[i] = line
 		} else {
 			lines[i] = TruncateBrowserLine(line)

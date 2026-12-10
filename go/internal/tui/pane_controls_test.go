@@ -16,7 +16,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
 
-	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -32,15 +31,6 @@ func paneControlsMenuLabels(t *testing.T, d *DashboardState) []string {
 		labels = append(labels, entry.label)
 	}
 	return labels
-}
-
-// paneControlsRenderMenu draws only the pane menu into a buffer of the
-// given size.
-func paneControlsRenderMenu(d *DashboardState, width, height int) (*uv.Buffer, []string) {
-	buffer := uv.NewBuffer(width, height)
-	frame := chat.NewFrame(buffer)
-	renderPaneMenu(frame, frame.Area(), d)
-	return buffer, chat.BufferLines(buffer)
 }
 
 // Right-clicking a Quota profile row offers Refresh and Usage….

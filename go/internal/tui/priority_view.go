@@ -51,6 +51,9 @@ type streamRow struct {
 	// card is the deck position of the card the row belongs to, or -1 for the
 	// chrome between cards.
 	card int
+	// chained marks a blank separator row between adjacent cards of the same
+	// session so the rail stays connected across the whitespace.
+	chained bool
 	// text is the plain text of the logical line the row starts, when the row
 	// can be selected and copied. A line that wraps takes several rows: the
 	// first carries the text and the rest are continuation rows, so a copy
@@ -127,6 +130,11 @@ type streamContext struct {
 	// activeChat is the warm chat of the active card's form, or nil.
 	activeChat *chat.ActiveChat
 	now        time.Time
+	// chainTitled records, during top-to-bottom viewport painting, whether card
+	// index (or an earlier visible card in its same-session Activity chain)
+	// visibly displayed the session title without scrolling off or losing the
+	// title to narrow-header truncation.
+	chainTitled []bool
 }
 
 // registerControl registers a control of a card, drawn at rect. A button also
@@ -185,20 +193,23 @@ func (c *streamContext) drawButtons(frame *chat.Frame, row uv.Rectangle, entry *
 	}
 }
 
-// layoutPriorityStream lays out every card of the deck. On the Decisions tab a
-// session's cards share one header row.
+// layoutPriorityStream lays out every card of the deck. Whitespace separates
+// cards (no horizontal rules). On the Decisions tab a session's cards share one
+// header row; on Activity adjacent cards from the same session chain together
+// without repeating the session title.
 func layoutPriorityStream(c *streamContext, deck []NotificationEntry, active int) *priorityStream {
 	dashboard := c.dashboard
 	stream := &priorityStream{spans: make([]streamSpan, len(deck))}
 	grouped := dashboard.PriorityTab() == PriorityTabDecisions
 	for index := range deck {
 		entry := &deck[index]
-		opensGroup := grouped && (index == 0 || deck[index-1].sessionID != entry.sessionID)
-		reveal := len(stream.rows)
-		if index > 0 && !opensGroup {
-			stream.addLine(-1, chat.StyledLine(strings.Repeat("─", c.width), chat.Muted()))
-			reveal = len(stream.rows)
+		sameSession := index > 0 && deck[index-1].sessionID == entry.sessionID
+		opensGroup := grouped && !sameSession
+		chained := !grouped && sameSession
+		if index > 0 {
+			stream.rows = append(stream.rows, streamRow{card: -1, chained: sameSession})
 		}
+		reveal := len(stream.rows)
 		if opensGroup {
 			count := 0
 			for _, other := range deck[index:] {
@@ -216,9 +227,9 @@ func layoutPriorityStream(c *streamContext, deck []NotificationEntry, active int
 		start := len(stream.rows)
 		var reply int
 		if entry.decision != nil {
-			reply = c.addDecisionCard(stream, index, entry, index == active)
+			reply = c.addDecisionCard(stream, index, entry, index == active, chained)
 		} else {
-			reply = c.addNotificationCard(stream, index, entry, index == active)
+			reply = c.addNotificationCard(stream, index, entry, index == active, chained)
 		}
 		stream.spans[index] = streamSpan{start: start, end: len(stream.rows), reveal: reveal, reply: reply}
 	}
@@ -351,6 +362,7 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	)
 	if len(deck) > 0 && inner.Dy() > 0 && inner.Dx() > 0 {
 		active, context, stream, top, maxScroll = dashboard.settlePriorityView(chats, deck, active, inner, focused)
+		context.chainTitled = make([]bool, len(deck))
 	}
 	presentation := notificationPresentation{selectionRevision: pane.selectionRevision, shown: true}
 	if len(deck) > 0 {
@@ -486,6 +498,8 @@ func renderPriority(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 				}
 			}
 			frame.RenderWidget(chat.NewParagraph(chat.RawText(rail)).WithStyle(style), uv.Rect(inner.Min.X, y, priorityRailWidth, 1))
+		} else if row.chained {
+			frame.RenderWidget(chat.NewParagraph(chat.RawText("│ ")).WithStyle(chat.Muted()), uv.Rect(inner.Min.X, y, priorityRailWidth, 1))
 		}
 		if block := stream.block; live && top+offset >= block.start && top+offset < block.start+block.height {
 			if top+offset == block.start {

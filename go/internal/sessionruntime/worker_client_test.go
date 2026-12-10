@@ -5272,7 +5272,9 @@ func TestProjectMemoryQueueingHasNoDeadlineAndRemainsCancellable(t *testing.T) {
 				close(queue)
 			}
 			if outcome == "disconnect" {
-				<-peer
+				if err := <-peer; err != nil {
+					t.Fatalf("%s: %v", outcome, err)
+				}
 				return
 			}
 			if outcome == "complete" {
@@ -5287,7 +5289,10 @@ func TestProjectMemoryQueueingHasNoDeadlineAndRemainsCancellable(t *testing.T) {
 			default:
 				close(aborted)
 			}
-			<-peer
+			// The closed queue let the peer reply on the dropped connection.
+			if err := <-peer; !errors.Is(err, io.ErrClosedPipe) {
+				t.Fatalf("%s: the peer's reply: %v", outcome, err)
+			}
 		})
 	}
 }
@@ -6056,7 +6061,9 @@ func TestAdoptionWaitReportsBlockersWithoutADeadlineAndIsCancellable(t *testing.
 				}
 			}
 			client.Close()
-			<-peer
+			if err := <-peer; err != nil {
+				t.Fatal(err)
+			}
 		})
 	}
 }
@@ -6478,7 +6485,9 @@ func TestPipelineAbandonsOnSharedDeadlineOrCrossedResponse(t *testing.T) {
 			}
 			close(stop)
 			client.Close()
-			<-peer
+			if err := <-peer; err != nil {
+				t.Fatal(err)
+			}
 		})
 	}
 }
@@ -6590,7 +6599,9 @@ func TestCallManyReadsRealWorkerUnixServerInOrder(t *testing.T) {
 	defer func() {
 		stopDaemon()
 		if !exited {
-			<-daemon
+			if err := <-daemon; err != nil {
+				t.Errorf("real worker: %v", err)
+			}
 		}
 	}()
 	var stream net.Conn
@@ -6752,7 +6763,9 @@ func TestPipelineObservationKeepsItsDeadlineBeforeALongAttachSlot(t *testing.T) 
 		}
 		close(stop)
 		client.Close()
-		<-peer
+		if err := <-peer; err != nil {
+			t.Fatal(err)
+		}
 	})
 }
 

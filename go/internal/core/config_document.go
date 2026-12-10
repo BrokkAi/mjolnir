@@ -612,20 +612,6 @@ func tomlEditAsTableLike(item tomlEditItem) tomlEditTableLike {
 	panic(fmt.Sprintf("unclassified toml item %T", item))
 }
 
-// tomlEditAsString is Item::as_str.
-func tomlEditAsString(item tomlEditItem) (string, bool) {
-	value, ok := item.(*tomlEditValue)
-	if !ok || value.kind != tomlEditString {
-		return "", false
-	}
-	decoded, ok := value.decoded()
-	if !ok {
-		return "", false
-	}
-	text, ok := decoded.(string)
-	return text, ok
-}
-
 func cloneTomlEditTable(table *tomlEditTable) *tomlEditTable {
 	copied := *table
 	copied.items = cloneTomlEditEntries(table.items)

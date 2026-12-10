@@ -1,7 +1,7 @@
 // Finding and signing in to the Mjolnir daemon on this computer.
 //
-// The app never links Mjolnir code and never assumes which implementation is
-// installed. It runs the `mj` command the person already has, and uses only
+// The app never links Mjolnir code. It runs the `mj` command the person
+// already has, and uses only
 // what that command prints: `mj api-info --json` for the daemon's address
 // (starting the daemon when it is not running) and `mj daemon status` for the
 // viewer code. With the code it signs in exactly as a browser viewer does.
@@ -35,15 +35,17 @@ const EXECUTABLE = process.platform === 'win32' ? 'mj.exe' : 'mj';
 /**
  * Directories `mj` is installed to that a desktop launch may not have on its
  * PATH. A macOS or Linux app started from the dock gets the login PATH, not
- * the shell's, so the installers' own destinations are listed here: Cargo's
- * bin (scripts/install.sh), ~/.local/bin (install.sh), Homebrew, and
- * %LOCALAPPDATA%\Programs\Mjolnir\bin (install.ps1).
+ * the shell's, so the installers' own destinations are listed here:
+ * ~/.local/bin (install.sh and scripts/install.sh), Cargo's bin (where
+ * scripts/install.sh installed before, and an install from one of those runs
+ * may still be), Homebrew, and %LOCALAPPDATA%\Programs\Mjolnir\bin
+ * (install.ps1).
  */
 function installDirectories(env: NodeJS.ProcessEnv): string[] {
   const home = homedir();
   const list = [
-    env.CARGO_HOME ? join(env.CARGO_HOME, 'bin') : join(home, '.cargo', 'bin'),
     join(home, '.local', 'bin'),
+    env.CARGO_HOME ? join(env.CARGO_HOME, 'bin') : join(home, '.cargo', 'bin'),
     '/opt/homebrew/bin',
     '/usr/local/bin',
   ];
@@ -107,9 +109,9 @@ export function parseApiInfo(output: string): string {
 }
 
 /**
- * The six-digit code in `mj daemon status`. Both implementations print
+ * The six-digit code in `mj daemon status`, which prints
  * "web viewer <url>; viewer code <code>"; the test suite checks this against
- * the output of real Rust and Go builds.
+ * the output of a real build.
  */
 export function parseViewerCode(status: string): string {
   const match = /viewer code (\d+)/.exec(status);

@@ -65,6 +65,10 @@ const (
 	ResumeFocusDestroy
 	ResumeFocusCopyID
 	ResumeFocusOpen
+	// ResumeFocusUserOnly is the "User messages only" checkbox under the
+	// search box. It is declared right after the search box, so Tab reaches
+	// it there whatever its value here.
+	ResumeFocusUserOnly
 )
 
 // ResumeTab is one tab of the resume dialog's strip.
@@ -349,8 +353,11 @@ type ResumeDialog struct {
 	selected  *ResumeRowKey
 	rowIndex  int
 	search    chat.TextInput
-	form      chat.Dialog[ResumeFocus]
-	openedAt  time.Time
+	// userOnly restricts every search this dialog runs to messages whose
+	// role is user. It lives and dies with the dialog.
+	userOnly bool
+	form     chat.Dialog[ResumeFocus]
+	openedAt time.Time
 	// rowsQuery is the inputs the displayed rows answer. Row actions act
 	// only when it matches the dialog's current inputs, so Enter right
 	// after typing cannot open a match of the previous query. nil until a
@@ -557,10 +564,13 @@ func resumeDialogMut(mode *Mode) *ResumeDialog {
 
 // PreviewKey is what the preview pane is showing: a history index session, and
 // the query whose passages are shown in it (Rust's `(String, String)`). The
-// query is empty when the pane is showing the briefing instead.
+// query is empty when the pane is showing the briefing instead. UserOnly is
+// part of the identity: the same query with the filter toggled anchors its
+// passages differently, so a cached answer must never serve both.
 type PreviewKey struct {
-	WikiID string
-	Query  string
+	WikiID   string
+	Query    string
+	UserOnly bool
 }
 
 func (d *ResumeDialog) focused() ResumeFocus {
@@ -579,6 +589,7 @@ func (d *ResumeDialog) countsCurrent() bool {
 	}
 	answered := d.rowsQuery
 	return answered.openedAt.Equal(d.openedAt) && answered.search == d.search.String() &&
+		answered.userOnly == d.userOnly &&
 		(answered.liveState == nil) == (d.liveState == nil) &&
 		(answered.liveState == nil || *answered.liveState == *d.liveState)
 }
@@ -592,6 +603,7 @@ func (d *ResumeDialog) prepare(rows []ResumeRow, identity string) {
 		true,
 	)
 	form.DeclareWithEnabled(ResumeFocusSearch, chat.ControlKindTextField{}, d.searchEnabled())
+	form.DeclareWithEnabled(ResumeFocusUserOnly, chat.ControlKindCheckbox{}, d.searchEnabled())
 	form.DeclareWithEnabled(
 		ResumeFocusSessions,
 		chat.ControlKindChoiceList{Len: len(rows), Selected: d.rowIndex},
@@ -762,7 +774,7 @@ func (d *ResumeDialog) previewBody(rows []ResumeRow) (lines []chat.Line, hitLine
 		}
 		return lines, nil, true
 	}
-	transcript, ok := d.hits[PreviewKey{WikiID: wikiID, Query: query}]
+	transcript, ok := d.hits[PreviewKey{WikiID: wikiID, Query: query, UserOnly: d.userOnly}]
 	if !ok {
 		return []chat.Line{chat.StyledLine("Loading the matching passages…", muted)}, nil, true
 	}
@@ -1309,6 +1321,7 @@ func buildResumeRows(config *core.Config, state *core.StateState, dialog *resume
 type resumeRowsInputs struct {
 	openedAt  time.Time
 	search    string
+	userOnly  bool
 	tab       ResumeTab
 	liveState *SessionStateFilter
 }
@@ -1317,13 +1330,14 @@ func newResumeRowsInputs(dialog *ResumeDialog) resumeRowsInputs {
 	return resumeRowsInputs{
 		openedAt:  dialog.openedAt,
 		search:    dialog.search.String(),
+		userOnly:  dialog.userOnly,
 		tab:       dialog.tab,
 		liveState: dialog.liveState,
 	}
 }
 
 func (a resumeRowsInputs) equal(b resumeRowsInputs) bool {
-	return a.openedAt.Equal(b.openedAt) && a.search == b.search && a.tab == b.tab &&
+	return a.openedAt.Equal(b.openedAt) && a.search == b.search && a.userOnly == b.userOnly && a.tab == b.tab &&
 		(a.liveState == nil) == (b.liveState == nil) &&
 		(a.liveState == nil || *a.liveState == *b.liveState)
 }
@@ -1424,9 +1438,12 @@ func (b *ResumeRowsBuild) liveRows() []ResumeRow {
 			if !named {
 				workspace = session.WorkspaceID
 			}
-			if !matchesSessionMetadata(session, source, branch, query) &&
-				!strings.Contains(strings.ToLower(workspace), query) &&
-				!liveSearchStateMatches(dialog.liveSearch, session.ID) {
+			// "User messages only" admits a session only for what its user
+			// said, so its title, project, branch and workspace do not count.
+			metadata := !dialog.inputs.userOnly &&
+				(matchesSessionMetadata(session, source, branch, query) ||
+					strings.Contains(strings.ToLower(workspace), query))
+			if !metadata && !liveSearchStateMatches(dialog.liveSearch, session.ID) {
 				continue
 			}
 		}
@@ -1492,7 +1509,8 @@ func (b *ResumeRowsBuild) Build() ResumeRowsAnswer {
 	}
 	if dialog.search != "" {
 		// The Live count is the Live list's own length: metadata and
-		// conversation matches.
+		// conversation matches, or conversation matches alone with
+		// "User messages only".
 		hits[ResumeTabLive.index()] = len(live)
 	}
 	rows := historyRows
@@ -2032,12 +2050,12 @@ func (d *DashboardState) NextWikiPreview() DashboardAction {
 		dialog.previewPending = &pending
 		return DashboardActionLoadArchivedBrief{WikiID: wikiID}
 	}
-	key := PreviewKey{WikiID: wikiID, Query: query}
+	key := PreviewKey{WikiID: wikiID, Query: query, UserOnly: dialog.userOnly}
 	if _, cached := dialog.hits[key]; cached || (dialog.hitsPending != nil && *dialog.hitsPending == key) {
 		return DashboardActionNone{}
 	}
 	dialog.hitsPending = &key
-	return DashboardActionLoadArchivedHits{WikiID: wikiID, Query: query}
+	return DashboardActionLoadArchivedHits{WikiID: wikiID, Query: query, UserOnly: dialog.userOnly}
 }
 
 // ApplyWikiBrief folds one fetched briefing into the open dialog's preview
@@ -2061,12 +2079,12 @@ func (d *DashboardState) ApplyWikiBrief(wikiID string, markdown string) {
 // ApplyWikiHits folds one query's matching passages into the open dialog's
 // cache. A nil transcript means the index no longer holds that session,
 // which the pane shows the same way as a session with no match.
-func (d *DashboardState) ApplyWikiHits(wikiID string, query string, transcript *client.WikiHitTranscript) {
+func (d *DashboardState) ApplyWikiHits(wikiID string, query string, userOnly bool, transcript *client.WikiHitTranscript) {
 	dialog := resumeDialogMut(&d.mode)
 	if dialog == nil {
 		return
 	}
-	key := PreviewKey{WikiID: wikiID, Query: query}
+	key := PreviewKey{WikiID: wikiID, Query: query, UserOnly: userOnly}
 	if dialog.hitsPending != nil && *dialog.hitsPending == key {
 		dialog.hitsPending = nil
 	}
@@ -2144,19 +2162,19 @@ func (d *DashboardState) stepPreviewHit(step int) bool {
 // debounce and the dropping of stale answers live with the request id, not
 // with a timer here.
 func (d *DashboardState) wikiSearchAction() DashboardAction {
-	requestID, query, ok := d.NextWikiSearch()
+	requestID, query, userOnly, ok := d.NextWikiSearch()
 	if !ok {
 		return DashboardActionNone{}
 	}
-	return DashboardActionSearchArchivedSessions{RequestID: requestID, Query: query}
+	return DashboardActionSearchArchivedSessions{RequestID: requestID, Query: query, UserOnly: userOnly}
 }
 
 // NextWikiSearch claims the next search request id for the open dialog, with
 // the query it should run. ok is false when no dialog is open.
-func (d *DashboardState) NextWikiSearch() (requestID uint64, query string, ok bool) {
+func (d *DashboardState) NextWikiSearch() (requestID uint64, query string, userOnly bool, ok bool) {
 	dialog := resumeDialogMut(&d.mode)
 	if dialog == nil {
-		return 0, "", false
+		return 0, "", false, false
 	}
 	d.wikiSearchGeneration++
 	dialog.wikiRequestID = d.wikiSearchGeneration
@@ -2167,17 +2185,17 @@ func (d *DashboardState) NextWikiSearch() (requestID uint64, query string, ok bo
 		dialog.liveSearch = LiveSearchStatePending{}
 	}
 	dialog.wiki = nil
-	requestID, query = dialog.wikiRequestID, dialog.search.String()
+	requestID, query, userOnly = dialog.wikiRequestID, dialog.search.String(), dialog.userOnly
 	d.RebuildResumeRows()
-	return requestID, query, true
+	return requestID, query, userOnly, true
 }
 
 // RefreshWikiSearch refreshes the same query without removing the results
 // under the selection.
-func (d *DashboardState) RefreshWikiSearch() (requestID uint64, query string, ok bool) {
+func (d *DashboardState) RefreshWikiSearch() (requestID uint64, query string, userOnly bool, ok bool) {
 	dialog := resumeDialogMut(&d.mode)
 	if dialog == nil {
-		return 0, "", false
+		return 0, "", false, false
 	}
 	d.wikiSearchGeneration++
 	dialog.wikiRequestID = d.wikiSearchGeneration
@@ -2191,7 +2209,7 @@ func (d *DashboardState) RefreshWikiSearch() (requestID uint64, query string, ok
 	default:
 		dialog.liveSearch = LiveSearchStateRefreshing{Value: map[string]struct{}{}}
 	}
-	return dialog.wikiRequestID, dialog.search.String(), true
+	return dialog.wikiRequestID, dialog.search.String(), dialog.userOnly, true
 }
 
 // resyncResumeSelection keeps rowIndex pointed at the selected row after the
@@ -2231,7 +2249,7 @@ func (d *DashboardState) syncResumePreviewKey() {
 	var key *PreviewKey
 	if wikiID, ok := dialog.previewWikiID(d.resumeRowsField); ok {
 		query, _ := dialog.activeQuery()
-		key = &PreviewKey{WikiID: wikiID, Query: query}
+		key = &PreviewKey{WikiID: wikiID, Query: query, UserOnly: dialog.userOnly}
 	}
 	if (dialog.previewKey == nil) == (key == nil) && (key == nil || *dialog.previewKey == *key) {
 		return
@@ -2525,7 +2543,13 @@ func (d *DashboardState) handleResumeDialogEvent(event tea.Msg) DashboardAction 
 		}
 		if focused == ResumeFocusSearch {
 			if code == tea.KeyDown {
-				dialog.form.Focus(ResumeFocusSessions)
+				// The checkbox sits directly under the box, so Down lands
+				// there when it can take the focus.
+				target := ResumeFocusSessions
+				if dialog.searchEnabled() {
+					target = ResumeFocusUserOnly
+				}
+				dialog.form.Focus(target)
 				return DashboardActionNone{}
 			}
 			// Readline first: the arrows walk the caret through the query,
@@ -2572,6 +2596,16 @@ func (d *DashboardState) handleResumeDialogEvent(event tea.Msg) DashboardAction 
 	case chat.InteractionEdit[ResumeFocus]:
 		if interaction.ID == ResumeFocusSearch {
 			chat.TextFieldApply(&dialog.search, interaction.Edit)
+			action := d.wikiSearchAction()
+			d.selectResumeRow(0)
+			return action
+		}
+	case chat.InteractionToggle[ResumeFocus]:
+		if interaction.ID == ResumeFocusUserOnly {
+			// Toggling reruns the search exactly like an edit to the
+			// query: a new request id drops stale answers, and the
+			// rows rebuild only once they answer the new filter.
+			dialog.userOnly = !dialog.userOnly
 			action := d.wikiSearchAction()
 			d.selectResumeRow(0)
 			return action
@@ -2623,6 +2657,8 @@ func (d *DashboardState) handleResumeDialogEvent(event tea.Msg) DashboardAction 
 				row.unavailableReason != nil && row.key.Kind == ResumeRowKeyKindNative {
 				return DashboardActionCopyNativeSessionId{NativeSessionID: row.key.ID}
 			}
+		case ResumeFocusUserOnly:
+			// A checkbox reports InteractionToggle, handled above.
 		}
 	}
 	return DashboardActionNone{}
@@ -2838,17 +2874,17 @@ const (
 	// terminal is tall enough.
 	listMinimumRows = 5
 	// resumeFixedRows is the rows every band but the list and the preview
-	// takes: tabs, search, footer and the four gaps between them and the
-	// preview.
-	resumeFixedRows = 10
+	// takes: tabs, search, the user-only checkbox, footer and the five gaps
+	// between them and the preview.
+	resumeFixedRows = 12
 	// resumeDialogHeight is the dialog's requested height: the full list, the
 	// preview's minimum and the fixed bands, plus the dialog border and
 	// padding.
-	resumeDialogHeight = 28
+	resumeDialogHeight = 30
 )
 
-// resumeBands is the dialog body split into its bands: tabs, search, list,
-// preview, footer. The preview band is present only when the dialog has
+// resumeBands is the dialog body split into its bands: tabs, search, the
+// user-only checkbox, list, preview, footer. The preview band is present only when the dialog has
 // something to show in it, so the list keeps the whole height when it does
 // not.
 func resumeBands(inner uv.Rectangle, preview bool) []uv.Rectangle {
@@ -2856,6 +2892,7 @@ func resumeBands(inner uv.Rectangle, preview bool) []uv.Rectangle {
 	constraints := []chat.Constraint{
 		chat.ConstraintLength(1), chat.ConstraintLength(1), // tabs, gap
 		chat.ConstraintLength(1), chat.ConstraintLength(1), // search, gap
+		chat.ConstraintLength(1), chat.ConstraintLength(1), // user-only checkbox, gap
 		chat.ConstraintMin(listPanelFloor), chat.ConstraintLength(1), // list, gap
 	}
 	if preview {
@@ -2872,7 +2909,7 @@ func resumeBands(inner uv.Rectangle, preview bool) []uv.Rectangle {
 
 func resumeSessionsPane(area uv.Rectangle, preview bool) uv.Rectangle {
 	popup := centeredRect(84, resumeDialogHeight, area)
-	return resumeBands(chat.DialogShellPaddedInner(popup), preview)[2]
+	return resumeBands(chat.DialogShellPaddedInner(popup), preview)[3]
 }
 
 func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, dialog *ResumeDialog, surfaces *chat.FrameSurfaces) {
@@ -2916,19 +2953,20 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	} else {
 		chat.TextFieldRender(frame, fieldArea, &dialog.search, &form.Form, ResumeFocusSearch)
 	}
+	chat.CheckboxRender(frame, rows[2], "User messages only", dialog.userOnly, dialog.searchEnabled(), &form.Form, ResumeFocusUserOnly)
 	listRows := dashboard.resumeRows()
 	sessionsFocused := form.IsFocused(ResumeFocusSessions)
 	block := chat.Panel(sessionsFocused || searchFocused).WithTitle(resumeListTitle(
 		dashboard,
 		dialog,
 		len(listRows),
-		rows[2].Dx(),
+		rows[3].Dx(),
 	))
-	listArea := block.Inner(rows[2])
+	listArea := block.Inner(rows[3])
 	// Registered after the dialog body so a drag over the rows selects the
 	// list rather than the popup around it.
 	surfaces.Push(chat.SurfaceFrameFixed(chat.SurfaceIdResumeList{}, listArea))
-	frame.RenderWidget(block, rows[2])
+	frame.RenderWidget(block, rows[3])
 	tableRows := chat.VerticalLayout(chat.ConstraintLength(1), chat.ConstraintMin(1)).Split(listArea)
 	headerArea := uv.Rect(
 		tableRows[0].Min.X+2,
@@ -2971,14 +3009,14 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	}
 	renderSessionScrollbar(
 		frame,
-		rows[2],
+		rows[3],
 		len(listRows),
 		form.ListOffset(ResumeFocusSessions),
 		max(listArea.Dy(), 1),
 	)
 
 	if hasPreview {
-		previewBand := rows[3]
+		previewBand := rows[4]
 		_, active := dialog.activeQuery()
 		var title string
 		switch hits := len(hitLines); {

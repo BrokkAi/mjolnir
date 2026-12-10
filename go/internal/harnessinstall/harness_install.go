@@ -107,6 +107,36 @@ type ManagedHarness struct {
 	CacheRoot   *string
 	lease       *core.FileLock
 	managedNode *ManagedNodeRuntime
+	// installRoot is this launch's install directory with symlinks
+	// resolved (resolvedInstallRoot): the directory the lease file sits
+	// in for a leased install, the baked directory otherwise. The
+	// managed Node.js runtime is installed separately and is never
+	// under it.
+	installRoot string
+}
+
+// resolvedInstallRoot is install with symlinks resolved: the work-facts
+// scan compares it against /proc/<pid>/exe, which reports the resolved
+// executable path, so a configured cache path behind a symlink would
+// never prefix-match the real helper. "" when resolution fails — then
+// no root is recorded and the provenance proof stays inactive rather
+// than judging against a path the kernel never reports.
+func resolvedInstallRoot(install string) string {
+	resolved, err := filepath.EvalSymlinks(install)
+	if err != nil {
+		slog.Warn("could not resolve the harness install root; lazy-helper provenance is off for this launch", "path", install, "error", err)
+		return ""
+	}
+	return resolved
+}
+
+// InstallRoot is the directory this launch's harness executables were
+// installed under, or "" when the launch names none.
+func (m *ManagedHarness) InstallRoot() string {
+	if m == nil {
+		return ""
+	}
+	return m.installRoot
 }
 
 // Release is Rust's Drop: it releases the installation's lease and the
@@ -918,6 +948,7 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 		CacheRoot:     cacheRoot,
 		lease:         lease,
 		managedNode:   managedNode,
+		installRoot:   resolvedInstallRoot(install),
 	}, nil
 }
 
@@ -1576,7 +1607,8 @@ func downloadVerifiedAsync(ctx context.Context, rawURL, destination, expected st
 	case err = <-result:
 	case <-cancellation.Done():
 		cancel()
-		<-result
+		// Wait only until nothing writes destination.
+		<-result //nolint:errcheck // the cancellation supersedes the download's result
 		err = core.PreparationCancelled{}
 	}
 	if err != nil {
@@ -2654,12 +2686,6 @@ func downloadVerifiedFirstAsync(ctx context.Context, urls []string, destination,
 		failures = append(failures, fmt.Sprintf("%s: %v", candidate, err))
 	}
 	return fmt.Errorf("could not download a verified managed runtime from any configured source: %s", strings.Join(failures, "; "))
-}
-
-func runBoundedChecked(ctx context.Context, program string, args []string, dir string, environment map[string]string, operation string, timeout time.Duration) error {
-	command := harnessCommand(program, args, environment)
-	command.Dir = dir
-	return runBoundedCommandChecked(ctx, command, operation, timeout)
 }
 
 // runBoundedCommandChecked runs a prepared command with Rust's

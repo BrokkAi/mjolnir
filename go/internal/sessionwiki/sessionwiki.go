@@ -243,6 +243,9 @@ type MjolnirAdapter struct {
 	// stored transcripts are read from this database instead of the
 	// instance's own. Only tests set it.
 	databasePath *string
+	// resumes counts, under mu, how live sessions were parsed since the
+	// previous pass.
+	resumes resumeTally
 }
 
 var (
@@ -401,22 +404,13 @@ func (a *MjolnirAdapter) checkpointedTranscript(sessionID string) (indexedTransc
 // daemon's own projection. It is the same conversation the checkpoint would
 // hold, minus whatever has not happened yet.
 func (a *MjolnirAdapter) projectedTranscript(sessionID string) (indexedTranscript, error) {
-	var projection *core.MaterializedSession
-	var err error
-	if a.databasePath != nil {
-		projection, err = store.LoadMaterializedSessionFrom(*a.databasePath, sessionID)
-	} else {
-		projection, err = store.LoadMaterializedSession(sessionID)
-	}
+	databasePath := a.databaseFile()
+	projection, err := store.LoadMaterializedSessionFrom(databasePath, sessionID)
 	if err != nil {
 		return indexedTranscript{}, fmt.Errorf("read the stored transcript of session %s: %w", sessionID, err)
 	}
 	if projection == nil {
 		return indexedTranscript{}, fmt.Errorf("no stored transcript for session %s", sessionID)
-	}
-	databasePath := store.DatabasePath()
-	if a.databasePath != nil {
-		databasePath = *a.databasePath
 	}
 	return projectedTranscriptOfFrom(projection, databasePath)
 }
@@ -478,6 +472,12 @@ type indexedTranscript struct {
 	// notice, including messages before a context reset; nil when none
 	// carries one.
 	lastActivity *time.Time
+	// kept is the number of leading stored message rows a resumed parse
+	// vouches for; messages then holds only the ones after them. keptFirstUser
+	// is the title text of the first user message among the kept rows, nil
+	// when they hold none.
+	kept          int
+	keptFirstUser *string
 }
 
 // checkpointArchiveSession is the session a checkpoint file name belongs to,
@@ -537,42 +537,73 @@ func projectedTranscriptOf(projection *core.MaterializedSession) (indexedTranscr
 }
 
 func projectedTranscriptOfFrom(projection *core.MaterializedSession, databasePath string) (indexedTranscript, error) {
+	_, transcribed := indexProjection(projection, databasePath)
+	return transcribed, nil
+}
+
+// indexProjection projects a whole stored conversation. It returns the index
+// too: it holds every message with its position, which a resume cursor is
+// computed from.
+func indexProjection(projection *core.MaterializedSession, databasePath string) (*transcriptIndex[core.TerminalOutputRecord], indexedTranscript) {
+	index := newProjectedIndex(projection.SessionID, databasePath)
+	for _, item := range projection.Transcript {
+		projectItem(index, item)
+	}
+	return index, finishProjected(index, projection.SessionTitle)
+}
+
+func newProjectedIndex(sessionID string, databasePath string) *transcriptIndex[core.TerminalOutputRecord] {
 	index := newTranscriptIndex[core.TerminalOutputRecord]()
-	index.sessionID = projection.SessionID
+	index.sessionID = sessionID
 	if databasePath != "" {
 		index.databasePath = &databasePath
 	}
-	for _, item := range projection.Transcript {
-		index.observeBoundary(item.StableID, item.Position)
-		var role brokksessionwiki.Role
-		var text string
-		switch body := item.Body.(type) {
-		case core.TranscriptBodyUser:
-			role, text = userMessage(body.Content)
-		case core.TranscriptBodyAgent:
-			role, text = agentMessage(body.Chunks)
-		case core.TranscriptBodyMessage:
-			role, text = brokksessionwiki.RoleTool, core.RenderMailboxEvent(body.Event)
-		case core.TranscriptBodyTool:
-			index.tool(item.StableID, item.Position, item.CreatedAtMs, body.Call.Value(), body.Presentation, body.TerminalOutputs, body.TerminalRefs, item)
-			continue
-		case core.TranscriptBodyTerminalOutput:
-			index.terminals.Standalone(body.Record)
-			continue
-		case core.TranscriptBodyPlan, core.TranscriptBodyPlanProposal, core.TranscriptBodyThought:
-			role, text = brokksessionwiki.RoleAssistant, transcript.TranscriptItemText(item)
-		case core.TranscriptBodySystem:
-			// Failure and recovery notices are not dialogue.
-			role, text = brokksessionwiki.RoleTool, transcript.TranscriptItemText(item)
-		default:
-			panic(fmt.Sprintf("unknown transcript body %T", item.Body))
-		}
-		_, notice := item.Body.(core.TranscriptBodySystem)
-		index.plain(item.Position, item.CreatedAtMs, role, text, notice)
-	}
-	return index.finish(projection.SessionTitle, func(records []core.TerminalOutputRecord, call *acp.ToolCall) (string, bool) {
+	return index
+}
+
+func finishProjected(index *transcriptIndex[core.TerminalOutputRecord], title *string) indexedTranscript {
+	return index.finish(title, func(records []core.TerminalOutputRecord, call *acp.ToolCall) (string, bool) {
 		return fillToolOutput(call, records)
-	}), nil
+	})
+}
+
+// projectItem visits one stored transcript item in order.
+func projectItem(index *transcriptIndex[core.TerminalOutputRecord], item *core.TranscriptItem) {
+	index.observeBoundary(item.StableID, item.Position)
+	var role brokksessionwiki.Role
+	var text string
+	switch body := item.Body.(type) {
+	case core.TranscriptBodyUser:
+		role, text = userMessage(body.Content)
+	case core.TranscriptBodyAgent:
+		role, text = agentMessage(body.Chunks)
+		if body.Streaming {
+			index.noteUnsettled(item.Position)
+		}
+	case core.TranscriptBodyMessage:
+		role, text = brokksessionwiki.RoleTool, core.RenderMailboxEvent(body.Event)
+	case core.TranscriptBodyTool:
+		index.tool(item.StableID, item.Position, item.CreatedAtMs, body.Call.Value(), body.Presentation, body.TerminalOutputs, body.TerminalRefs, item)
+		return
+	case core.TranscriptBodyTerminalOutput:
+		index.terminals.Standalone(body.Record)
+		index.terminalState = true
+		return
+	case core.TranscriptBodyPlan, core.TranscriptBodyPlanProposal:
+		role, text = brokksessionwiki.RoleAssistant, transcript.TranscriptItemText(item)
+	case core.TranscriptBodyThought:
+		role, text = brokksessionwiki.RoleAssistant, transcript.TranscriptItemText(item)
+		if body.Streaming {
+			index.noteUnsettled(item.Position)
+		}
+	case core.TranscriptBodySystem:
+		// Failure and recovery notices are not dialogue.
+		role, text = brokksessionwiki.RoleTool, transcript.TranscriptItemText(item)
+	default:
+		panic(fmt.Sprintf("unknown transcript body %T", item.Body))
+	}
+	_, notice := item.Body.(core.TranscriptBodySystem)
+	index.plain(item.Position, item.CreatedAtMs, role, text, notice)
 }
 
 func userMessage(content []json.RawMessage) (brokksessionwiki.Role, string) {
@@ -627,6 +658,21 @@ type transcriptIndex[R core.TerminalRecord] struct {
 	// databasePath means no detail reads.
 	sessionID    string
 	databasePath *string
+	// firstUnsettled is the position of the first visited item that may still
+	// change in place: a tool call that has not completed or failed, or a
+	// streaming message. A resumed parse re-reads from there.
+	firstUnsettled *uint64
+	// terminalState is set when an item's text depends on terminal output
+	// that another item carries (a legacy tool, a standalone terminal-output
+	// item). Such sessions are always parsed in full.
+	terminalState bool
+}
+
+// noteUnsettled records that the item at position may still change in place.
+func (x *transcriptIndex[R]) noteUnsettled(position uint64) {
+	if x.firstUnsettled == nil {
+		x.firstUnsettled = &position
+	}
 }
 
 // newTranscriptIndex is Rust's TranscriptIndex::default.
@@ -670,6 +716,9 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 	}
 	status, hasStatus := member("status").(string)
 	settled := hasStatus && (status == "completed" || status == "failed")
+	if !settled {
+		x.noteUnsettled(position)
+	}
 	// The line count, error flag and error snippet a trimmed row keeps.
 	// A failed row settled before ErrorSnippet existed is trusted only
 	// once trimmed; while its full output is still stored, the output
@@ -754,6 +803,7 @@ func (x *transcriptIndex[R]) tool(stableID string, position uint64, createdAtMs 
 				setToolOutput(&summary, output, isError)
 			} else {
 				x.terminals.Tool(stableID, terminalOutputs, terminalRefs)
+				x.terminalState = true
 				x.legacyTools = append(x.legacyTools, legacyTool{index: len(x.messages), stableID: stableID, call: *call})
 			}
 		default:
@@ -982,6 +1032,7 @@ func (a *MjolnirAdapter) Parse(string) (*brokksessionwiki.Session, error) {
 }
 
 func (a *MjolnirAdapter) Store() *brokksessionwiki.Store {
+	a.flushResumeTally()
 	a.reloadSessions()
 	newest, hadError := a.newestArchives()
 	a.mu.Lock()
@@ -1034,34 +1085,50 @@ func (a *MjolnirAdapter) ReconcileScope() (string, bool) {
 }
 
 func (a *MjolnirAdapter) ParseKey(key string) (*brokksessionwiki.Session, error) {
+	session, _, err := a.parseKey(key, nil, false)
+	return session, err
+}
+
+// ParseKeyResuming implements brokksessionwiki.ResumableAdapter. A live
+// session is parsed from the frontier its committed cursor names when the
+// cursor still describes the stored transcript, and in full otherwise; either
+// way the cursor for the rows written next is returned.
+func (a *MjolnirAdapter) ParseKeyResuming(key string, committed []byte) (*brokksessionwiki.Session, []byte, error) {
+	return a.parseKey(key, committed, true)
+}
+
+var _ brokksessionwiki.ResumableAdapter = (*MjolnirAdapter)(nil)
+
+func (a *MjolnirAdapter) parseKey(key string, committed []byte, resumable bool) (*brokksessionwiki.Session, []byte, error) {
 	sessionID := key[strings.LastIndexByte(key, '/')+1:]
 	if sessionID == "" {
-		return nil, fmt.Errorf("no session id in key %s", core.RustDebugString(key))
+		return nil, nil, fmt.Errorf("no session id in key %s", core.RustDebugString(key))
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !a.sessions.records.ContainsKey(sessionID) {
-		return nil, errors.New("session record is missing")
+		return nil, nil, errors.New("session record is missing")
 	}
 	if a.sessions.ownership.ownsSession(sessionID) {
-		return nil, errors.New("sub-agent sessions are not indexed")
+		return nil, nil, errors.New("sub-agent sessions are not indexed")
 	}
 	var transcribed indexedTranscript
+	var cursor []byte
 	var err error
 	if _, live := a.sessions.live[sessionID]; live {
-		transcribed, err = a.projectedTranscript(sessionID)
+		transcribed, cursor, err = a.liveTranscript(sessionID, committed, resumable)
 	} else {
 		transcribed, err = a.checkpointedTranscript(sessionID)
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	record := a.sessions.records.GetShared(sessionID)
 	var project string
 	if resolved, known := a.sessions.projectDirectories[sessionID]; known {
 		switch {
 		case resolved.err != nil:
-			return nil, fmt.Errorf("resolve the session project directory: %s", *resolved.err)
+			return nil, nil, fmt.Errorf("resolve the session project directory: %s", *resolved.err)
 		case resolved.path != nil:
 			project = *resolved.path
 		}
@@ -1080,6 +1147,9 @@ func (a *MjolnirAdapter) ParseKey(key string) (*brokksessionwiki.Session, error)
 		title = record.ListedTitle()
 	case transcribed.title != nil:
 		title = *transcribed.title
+	case transcribed.keptFirstUser != nil:
+		// The first user message is among the rows a resumed parse keeps.
+		title = *transcribed.keptFirstUser
 	default:
 		for _, message := range transcribed.messages {
 			if message.Role == brokksessionwiki.RoleUser {
@@ -1090,13 +1160,14 @@ func (a *MjolnirAdapter) ParseKey(key string) (*brokksessionwiki.Session, error)
 	}
 
 	session := &brokksessionwiki.Session{
-		ID:       sessionID,
-		Tool:     mjolnirTool,
-		Path:     key,
-		Project:  project,
-		Title:    title,
-		Subagent: a.sessions.ownership.ownsSession(sessionID),
-		Messages: transcribed.messages,
+		ID:           sessionID,
+		Tool:         mjolnirTool,
+		Path:         key,
+		Project:      project,
+		Title:        title,
+		Subagent:     a.sessions.ownership.ownsSession(sessionID),
+		Messages:     transcribed.messages,
+		KeptMessages: transcribed.kept,
 	}
 	if record != nil {
 		if started, ok := parseTime(record.CreatedAt); ok {
@@ -1115,7 +1186,7 @@ func (a *MjolnirAdapter) ParseKey(key string) (*brokksessionwiki.Session, error)
 		}
 	}
 	session.Ended = ended
-	return session, nil
+	return session, cursor, nil
 }
 
 // truncateChars is the first count characters of text (Rust's
@@ -2543,8 +2614,9 @@ func migrateTokenizer(conn store.Queryer) error {
 // decides whether a Mjolnir row names a session the user can simply resume.
 // Only top-level sessions are answered. includeToolMatches keeps tool-only
 // hits for agent history; the resume list requires conversational matches.
+// userOnly restricts message matches to the user's own messages.
 // Runs SQLite work, so callers on an event loop run it as blocking work.
-func QueryRows(query string, limit int, live map[string]struct{}, includeToolMatches bool) ([]client.WikiRow, error) {
+func QueryRows(query string, limit int, live map[string]struct{}, includeToolMatches bool, userOnly bool) ([]client.WikiRow, error) {
 	limit = min(max(limit, 1), MaxWikiLimit)
 	connection, err := readableIndex()
 	if err != nil {
@@ -2564,7 +2636,7 @@ func QueryRows(query string, limit int, live map[string]struct{}, includeToolMat
 	cache := mjimport.NativeScanCacheShared()
 	// Rows skipped as unclassifiable are logged by the visibility; the
 	// listing itself has no place to carry notices.
-	return queryRowsFrom(connection, query, limit, live, includeToolMatches, newQueryVisibility(&ownership, cache))
+	return queryRowsFrom(connection, query, limit, live, includeToolMatches, userOnly, newQueryVisibility(&ownership, cache))
 }
 
 // MjolnirSessionIDs is the session ids SessionWiki has indexed under
@@ -2624,7 +2696,7 @@ func readSnapshot(conn store.Queryer) (store.Queryer, func(), error) {
 	}, nil
 }
 
-func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]struct{}, includeToolMatches bool, visibility *queryVisibility) ([]client.WikiRow, error) {
+func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]struct{}, includeToolMatches bool, userOnly bool, visibility *queryVisibility) ([]client.WikiRow, error) {
 	conn, release, err := readSnapshot(conn)
 	if err != nil {
 		return nil, err
@@ -2667,7 +2739,7 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]
 	var hits []searchCandidate
 	var matchExpression *string
 	if fts, ok := compileFTSMatch(parseQuery(query).groups); ok {
-		candidates, err := searchCandidates(conn, fts, includeToolMatches, searchLimit)
+		candidates, err := searchCandidates(conn, fts, includeToolMatches, userOnly, searchLimit)
 		if err != nil {
 			return nil, err
 		}
@@ -2677,10 +2749,15 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]
 	rows := make([]client.WikiRow, 0, min(len(hits), limit))
 	found := map[string]struct{}{}
 	// A pasted session id names the session itself, so it ranks above the
-	// sessions that merely mention that id in their messages.
-	named, err := idLike(conn, query)
-	if err != nil {
-		return nil, err
+	// sessions that merely mention that id in their messages. userOnly
+	// admits a session only for what its user said, so neither the id nor
+	// the title and project lookups below apply.
+	var named []brokksessionwiki.SessionRow
+	if !userOnly {
+		named, err = idLike(conn, query)
+		if err != nil {
+			return nil, err
+		}
 	}
 	for _, row := range named {
 		if len(rows) >= limit {
@@ -2720,7 +2797,7 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]
 	// SessionWiki searches message text alone, so a session known by a title
 	// or a project that is never said out loud would be unfindable. Those
 	// matches follow the full-text ones rather than displacing them.
-	if len(rows) < limit {
+	if len(rows) < limit && !userOnly {
 		titled, err := namedLike(conn, query)
 		if err != nil {
 			return nil, err
@@ -2749,12 +2826,12 @@ type searchCandidate struct {
 }
 
 // searchCandidates is one representative message per session in rank order,
-// at most limit of them.
-func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, limit int) ([]searchCandidate, error) {
+// at most limit of them. userOnly keeps only the user's own messages.
+func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, userOnly bool, limit int) ([]searchCandidate, error) {
 	statement, err := conn.Prepare(`SELECT m.id, f.session_id, f.tool, f.path, f.project, f.title, f.started, f.msg_count, f.kind, f.archived_at IS NOT NULL
              FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid
              JOIN files f ON f.session_id = m.session_id
-             WHERE msgs MATCH ?1 AND (?2 OR m.role IN ('user', 'assistant')) ORDER BY rank`)
+             WHERE msgs MATCH ?1 AND (?2 OR m.role IN ('user', 'assistant')) AND (?3 = 0 OR m.role = 'user') ORDER BY rank`)
 	if err != nil {
 		return nil, err
 	}
@@ -2763,7 +2840,7 @@ func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, l
 	if includeToolMatches {
 		includeTools = 1
 	}
-	rows, err := statement.Query(fts, includeTools)
+	rows, err := statement.Query(fts, includeTools, sqlFlag(userOnly))
 	if err != nil {
 		return nil, err
 	}
@@ -2802,7 +2879,7 @@ const textSearchMessageLimit int64 = 20_000
 // User matches take precedence over agent matches. Tool messages never
 // match. Runs SQLite work, so callers on an event loop run it as blocking
 // work.
-func SessionTextMatches(query string, live map[string]struct{}) ([]client.SessionTextMatch, error) {
+func SessionTextMatches(query string, live map[string]struct{}, userOnly bool) ([]client.SessionTextMatch, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return []client.SessionTextMatch{}, nil
@@ -2819,10 +2896,10 @@ func SessionTextMatches(query string, live map[string]struct{}) ([]client.Sessio
 	if err != nil {
 		return nil, err
 	}
-	return textMatchesIn(connection, query, live, &ownership)
+	return textMatchesIn(connection, query, live, userOnly, &ownership)
 }
 
-func textMatchesIn(conn store.Queryer, query string, live map[string]struct{}, ownership *topLevelSnapshot) ([]client.SessionTextMatch, error) {
+func textMatchesIn(conn store.Queryer, query string, live map[string]struct{}, userOnly bool, ownership *topLevelSnapshot) ([]client.SessionTextMatch, error) {
 	if err := ensureSearchTokenizer(conn); err != nil {
 		return nil, err
 	}
@@ -2835,12 +2912,12 @@ func textMatchesIn(conn store.Queryer, query string, live map[string]struct{}, o
 	statement, err := conn.Prepare(`SELECT f.session_id, f.path, m.role, f.kind
          FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid
          JOIN files f ON f.session_id = m.session_id
-         WHERE msgs MATCH ?1 AND f.tool = ?2 AND m.role IN ('user', 'assistant') LIMIT ?3`)
+         WHERE msgs MATCH ?1 AND f.tool = ?2 AND m.role IN ('user', 'assistant') AND (?4 = 0 OR m.role = 'user') LIMIT ?3`)
 	if err != nil {
 		return nil, err
 	}
 	defer statement.Close()
-	result, err := statement.Query(fulltext, mjolnirTool, textSearchMessageLimit)
+	result, err := statement.Query(fulltext, mjolnirTool, textSearchMessageLimit, sqlFlag(userOnly))
 	if err != nil {
 		return nil, err
 	}
@@ -3078,7 +3155,9 @@ func Brief(id string, maxChars int) (string, bool, error) {
 // side; overlapping groups are merged and each group's first block says how
 // many messages were skipped before it. Each block's text is capped at
 // perMessageChars characters, keeping the window around its first match.
-func TranscriptHits(id string, query string, contextMessages int, perMessageChars int) (*client.WikiHitTranscript, error) {
+// userOnly anchors hits only on user messages; neighbours of any role
+// still appear as context.
+func TranscriptHits(id string, query string, contextMessages int, perMessageChars int, userOnly bool) (*client.WikiHitTranscript, error) {
 	connection, err := readableIndex()
 	if err != nil {
 		return nil, err
@@ -3098,14 +3177,14 @@ func TranscriptHits(id string, query string, contextMessages int, perMessageChar
 	if row == nil {
 		return nil, nil
 	}
-	hits, err := ftsHitTranscript(connection, row.SessionID, query, contextMessages, perMessageChars)
+	hits, err := ftsHitTranscript(connection, row.SessionID, query, contextMessages, perMessageChars, userOnly)
 	if err != nil {
 		return nil, err
 	}
 	return &hits, nil
 }
 
-func ftsHitTranscript(conn store.Queryer, id string, query string, contextMessages int, perMessageChars int) (client.WikiHitTranscript, error) {
+func ftsHitTranscript(conn store.Queryer, id string, query string, contextMessages int, perMessageChars int, userOnly bool) (client.WikiHitTranscript, error) {
 	conn, release, err := readSnapshot(conn)
 	if err != nil {
 		return client.WikiHitTranscript{}, err
@@ -3131,7 +3210,7 @@ func ftsHitTranscript(conn store.Queryer, id string, query string, contextMessag
 		if !low.Valid {
 			return client.WikiHitTranscript{Blocks: []client.WikiHitBlock{}, OmittedAfter: len(messages)}, nil
 		}
-		highlights, err := highlightedMessages(conn, fts, low.Int64, high.Int64, id)
+		highlights, err := highlightedMessages(conn, fts, low.Int64, high.Int64, id, userOnly)
 		if err != nil {
 			return client.WikiHitTranscript{}, err
 		}
@@ -3212,13 +3291,15 @@ type highlightedMessage struct {
 // highlightedMessages is the conversational messages of one session that fts
 // matches, between the message ids low and high, with FTS5's highlight
 // markers (U+0002 and U+0003) around each match.
-func highlightedMessages(conn store.Queryer, fts string, low, high int64, sessionID string) ([]highlightedMessage, error) {
-	statement, err := conn.Prepare("SELECT m.id, highlight(msgs, 0, char(2), char(3)) FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid WHERE msgs MATCH ?1 AND msgs.rowid BETWEEN ?2 AND ?3 AND m.session_id = ?4 AND m.role IN ('user', 'assistant')")
+func highlightedMessages(conn store.Queryer, fts string, low, high int64, sessionID string, userOnly bool) ([]highlightedMessage, error) {
+	// Anchor roles only: context messages around a user anchor may still be
+	// any role, because blocks are built from the whole message list.
+	statement, err := conn.Prepare("SELECT m.id, highlight(msgs, 0, char(2), char(3)) FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid WHERE msgs MATCH ?1 AND msgs.rowid BETWEEN ?2 AND ?3 AND m.session_id = ?4 AND m.role IN ('user', 'assistant') AND (?5 = 0 OR m.role = 'user')")
 	if err != nil {
 		return nil, err
 	}
 	defer statement.Close()
-	rows, err := statement.Query(fts, low, high, sessionID)
+	rows, err := statement.Query(fts, low, high, sessionID, sqlFlag(userOnly))
 	if err != nil {
 		return nil, err
 	}
@@ -3996,4 +4077,12 @@ func hasPrompt(session *brokksessionwiki.Session) bool {
 		}
 	}
 	return false
+}
+
+// sqlFlag is a Go bool as the 0 or 1 an SQLite condition compares.
+func sqlFlag(flag bool) int64 {
+	if flag {
+		return 1
+	}
+	return 0
 }

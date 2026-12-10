@@ -145,14 +145,9 @@ func nativeAgentHistory(ctx context.Context, state *serverState, r *http.Request
 	}{Generation: page.GenerationOrdinal, Items: items, HasMore: page.HasMore}), nil
 }
 
-// toolCallDetailResponse is what the tool-call detail routes answer: serde's
-// internally tagged enum, `tag = "status"`, snake_case.
-//
-//sumtype:decl
-type toolCallDetailResponse interface {
-	json.Marshaler
-	isToolCallDetailResponse()
-}
+// The tool-call detail routes answer serde's internally tagged enum, `tag =
+// "status"`, snake_case: toolCallDetailResponseFull or
+// toolCallDetailResponseUnavailable.
 
 // toolCallDetailResponseFull is `"status":"full"`.
 type toolCallDetailResponseFull struct {
@@ -170,9 +165,6 @@ type toolCallDetailResponseUnavailable struct {
 	Summary           core.TranscriptBody `json:"summary"`
 	UnavailableReason string              `json:"unavailable_reason"`
 }
-
-func (toolCallDetailResponseFull) isToolCallDetailResponse()        {}
-func (toolCallDetailResponseUnavailable) isToolCallDetailResponse() {}
 
 // MarshalJSON writes the tag first, as serde does for an internally tagged
 // enum.

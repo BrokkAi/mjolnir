@@ -635,7 +635,7 @@ type styledGrapheme struct {
 // isWhitespace is ratatui's StyledGrapheme::is_whitespace: a zero-width
 // space, or whitespace other than a no-break space.
 func (g styledGrapheme) isWhitespace() bool {
-	if g.symbol == "​" {
+	if g.symbol == "\u200b" {
 		return true
 	}
 	if g.symbol == " " {

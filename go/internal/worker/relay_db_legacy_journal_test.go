@@ -42,7 +42,9 @@ func TestAReadOnlyReplayToleratesATornActiveTailAndServesTheNewestRecord(t *test
 	if _, err := file.WriteString(`{"ordinal":4,"previous_digest":`); err != nil {
 		t.Fatal(err)
 	}
-	file.Sync()
+	if err := file.Sync(); err != nil {
+		t.Fatal(err)
+	}
 	file.Close()
 	lenBefore := journalTestFileSize(t, path)
 

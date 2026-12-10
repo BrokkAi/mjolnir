@@ -595,7 +595,7 @@ func (c *HttpDaemonClient) ImportSessionObserved(
 	select {
 	case <-cancel:
 		stop()
-		<-done
+		<-done //nolint:errcheck // the upload's error only reports the stop above
 		err = errUploadCancelled
 	case err = <-done:
 		// Rust's select is biased towards the cancellation.
@@ -611,7 +611,7 @@ func (c *HttpDaemonClient) ImportSessionObserved(
 	// writing, which bounds the wait.
 	stop()
 	owner.Lock()
-	owner.Unlock()
+	owner.Unlock() //nolint:staticcheck // SA2001: waits for the body to close
 	return err
 }
 

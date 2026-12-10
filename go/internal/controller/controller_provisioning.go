@@ -962,7 +962,8 @@ func (c *Controller) createProvisionedTarget(ctx context.Context, sessionID stri
 		if restore, isRestore := repositorySeed.(repositorySeedRestore); isRestore {
 			// Move's verified snapshot owns the checkout being restored.
 			// The session's ordinary checkpoint may predate this checkout.
-			_, hasCutoff, err := sessionHistoryCutoff(session)
+			var hasCutoff bool
+			_, hasCutoff, err = sessionHistoryCutoff(session)
 			if err != nil {
 				return provisionedTarget{}, err
 			}

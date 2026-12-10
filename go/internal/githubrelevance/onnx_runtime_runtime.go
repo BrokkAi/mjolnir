@@ -451,13 +451,6 @@ var runtimeEnvironment struct {
 	value *ortEnvironment
 }
 
-// runtimeWindowsLibraries is environment()'s LIBRARY static on Windows: the
-// verified DLLs preloaded by absolute path, kept loaded for the process.
-var runtimeWindowsLibraries struct {
-	mu     sync.Mutex
-	loaded []uintptr
-}
-
 // environment loads the ORT library at path. Only called after every native
 // payload and its notices have been verified.
 func environment(path string) (*ortEnvironment, error) {

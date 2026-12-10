@@ -620,17 +620,6 @@ func (e *fakeEnvironment) blockSweep() *saveGate {
 	return gate
 }
 
-// childIDs is the reviewer children the fake registered, in order.
-func (e *fakeEnvironment) childIDs() []string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	ids := make([]string, len(e.children))
-	for index, child := range e.children {
-		ids[index] = child.id
-	}
-	return ids
-}
-
 // childList is a copy of the registered children.
 func (e *fakeEnvironment) childList() []fakeChild {
 	e.mu.Lock()

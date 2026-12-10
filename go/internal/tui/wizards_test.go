@@ -3947,6 +3947,27 @@ func TestNewContainerSizeCheckboxIsExplicitAndReachesTheCreateAction(t *testing.
 	}
 }
 
+// A size configured on the target outranks the remembered host row in
+// the editor, even though the remembered row belongs to the host and
+// save-as-default stays offered for other targets on it.
+func TestConfiguredTargetSizeBeatsRememberedRowInTheEditor(t *testing.T) {
+	const gib = uint64(1024 * 1024 * 1024)
+	configuration := config()
+	container := *configuration.Targets["podman"].Container()
+	container.CPUs = wzPtr("6")
+	container.Memory = wzPtr("12g")
+	configuration.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: container}
+	state := core.NewStateState()
+	state.ContainerSizes.Insert("local", core.HostContainerSize{Cpus: 24, MemoryBytes: 36 * gib})
+	dashboard := wzNewDashboard(configuration, state)
+	readyOpenNewWizard(dashboard)
+	readyKey(dashboard, key(tea.KeyEnter))
+	want := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 6, MemoryBytes: 12 * gib})
+	if allocation := newWizard(dashboard).resourceAllocation; !wzEqual(allocation, want) {
+		t.Fatalf("allocation %s, want the configured size", wzDebugAllocation(allocation))
+	}
+}
+
 func TestUnknownLiveContainerCapacityWarnsInsteadOfBlockingNonAppleTargets(t *testing.T) {
 	session := runningSession()
 	session.Target = core.TargetLocatorLocalPodman{ContainerID: "unknown-size"}
@@ -4305,18 +4326,6 @@ func wzStateWith(sessions ...core.SessionRecord) core.StateState {
 		state.Sessions.Insert(session.ID, session)
 	}
 	return state
-}
-
-// wzNthEnabledProfile is the id of the index-th enabled profile.
-func wzNthEnabledProfile(configuration *core.Config, index int) string {
-	position := 0
-	for id := range configuration.EnabledProfiles() {
-		if position == index {
-			return id
-		}
-		position++
-	}
-	panic(fmt.Sprintf("no enabled profile %d", index))
 }
 
 func newSessionPrefersInteractiveChoicesOverNewerUnattendedSessions(t *testing.T) {

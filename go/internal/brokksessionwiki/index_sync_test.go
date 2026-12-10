@@ -53,7 +53,7 @@ func TestIndexRedactsSecretsInMessagesTitlesAndSummaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := indexOne(tx, session, "/s.jsonl", 0, 0, ToolOutputModeFull); err != nil {
+	if err := indexOne(tx, session, "/s.jsonl", 0, 0, ToolOutputModeFull, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -504,7 +504,7 @@ func TestAChangeToFullOutputAloneReplacesTheRow(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := indexOne(tx, session(output), "/full-change.jsonl", 1, 1, ToolOutputModeFull); err != nil {
+		if err := indexOne(tx, session(output), "/full-change.jsonl", 1, 1, ToolOutputModeFull, nil); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(); err != nil {

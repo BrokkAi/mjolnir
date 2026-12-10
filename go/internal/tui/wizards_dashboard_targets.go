@@ -304,10 +304,15 @@ func (d *DashboardState) prepareWizardTarget(wizard WizardDraft) DashboardAction
 	return action
 }
 
-// prepareTarget is the default sizing for the target at targetIndex, seeded
-// from previous when it is a container size. Rust writes the allocation and
-// sizing error through `&mut Option` parameters; Go returns them (nil for
-// None) with the action.
+// prepareTarget is the sizing for the target at targetIndex. A container
+// previous allocation — the size a session being resumed or moved already
+// ran with — is explicit for that session and wins outright, clamped to
+// the host. Otherwise the resolver picks among the target's configured
+// size, the remembered host size, and the baseline; the bundle tier
+// stays nil here — a bundle's configured size does not size sessions
+// from the wizard. Rust writes the allocation and sizing error through
+// `&mut Option` parameters; Go returns them (nil for None) with the
+// action.
 func (d *DashboardState) prepareTarget(targetIndex int, previous core.SessionResourceAllocation) (allocation core.SessionResourceAllocation, sizingError *string, action DashboardAction) {
 	targets := d.config.Get().Targets
 	targetID := nthKey(targets, targetIndex)
@@ -324,22 +329,21 @@ func (d *DashboardState) prepareTarget(targetIndex int, previous core.SessionRes
 		if host := d.hostLimits(targetID); host != nil {
 			limits = &core.HostContainerSize{Cpus: host.Cpus, MemoryBytes: host.MemoryBytes}
 		}
-		var remembered *core.HostContainerSize
-		if host, ok := core.ContainerSizeHost(target); ok {
-			if size, ok := d.state.Get().ContainerSizes.Get(host); ok {
-				remembered = &size
-			}
-		}
-		previousSize := remembered
 		if container, ok := previous.(core.SessionResourceAllocationContainer); ok {
-			previousSize = &core.HostContainerSize{Cpus: container.Cpus, MemoryBytes: container.MemoryBytes}
+			size := core.ClampContainerSize(core.HostContainerSize(container), limits)
+			return core.SessionResourceAllocationContainer(size), nil, DashboardActionNone{}
 		}
 		var templateDefault *core.HostContainerSize
 		if container := target.Container(); container != nil {
 			templateDefault = container.DefaultHostContainerSize()
 		}
-		size := core.ResolveDefaultContainerSize(templateDefault, previousSize, limits)
-		return core.SessionResourceAllocationContainer{Cpus: size.Cpus, MemoryBytes: size.MemoryBytes}, nil, DashboardActionNone{}
+		resolved := core.ResolveDefaultContainerSize(core.ContainerSizeDefaults{
+			Bundle:     nil,
+			Target:     templateDefault,
+			Remembered: d.rememberedContainerSize(target),
+			Limits:     limits,
+		})
+		return core.SessionResourceAllocationContainer(resolved.Size), nil, DashboardActionNone{}
 	case core.TargetTemplateAwsEc2:
 		notice := core.LegacyEC2TargetNotice
 		return nil, &notice, DashboardActionNone{}
@@ -347,6 +351,17 @@ func (d *DashboardState) prepareTarget(targetIndex int, previous core.SessionRes
 	}
 	// A bare target, local or over SSH, has no size to set.
 	return nil, nil, DashboardActionNone{}
+}
+
+// rememberedContainerSize is the size remembered for target's host, or nil
+// when the host has none (or the target takes no sized host).
+func (d *DashboardState) rememberedContainerSize(target core.TargetTemplate) *core.HostContainerSize {
+	if host, ok := core.ContainerSizeHost(target); ok {
+		if size, ok := d.state.Get().ContainerSizes.Get(host); ok {
+			return &size
+		}
+	}
+	return nil
 }
 
 // hostLimits is the logical cores and total memory of the host that runs

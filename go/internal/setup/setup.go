@@ -411,14 +411,14 @@ func BuildConfig(homes []DiscoveredHome, repository *string) core.Config {
 		}
 		repositoryID := configID(name)
 		github := *repository
-		config.Bundles["current-repository"] = core.ProjectBundle{
+		config.ReplaceBundle("current-repository", core.ProjectBundle{
 			PrimaryRepo: repositoryID,
 			Repositories: []core.ProjectRepository{{
 				ID:          repositoryID,
 				Github:      &github,
 				Destination: repositoryID,
 			}},
-		}
+		})
 	}
 
 	// Rust: `#[cfg(unix)]`.

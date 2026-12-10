@@ -5,7 +5,6 @@
 package workerstaging
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -279,5 +278,3 @@ func localWorkerPath(t *testing.T) string {
 	}
 	return local.Path
 }
-
-var errUnexpected = errors.New("unexpected command")

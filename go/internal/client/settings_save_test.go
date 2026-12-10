@@ -4,6 +4,7 @@ package client
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -76,5 +77,82 @@ func TestCapabilityAwareSaveRefusesOrphansButAllowsSelectionRemovalOrAnotherProv
 	after = disable(before)
 	if err := save(encode(before), after); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A bundle's default container size is both-or-neither: saving with them
+// unset writes neither field, a half-set pair is refused by validation,
+// and a set pair round-trips through the file.
+func TestSaveBundleDefaultSizeWritesBothFieldsOrNeither(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "config.toml")
+	before := core.DefaultConfig()
+	github := "BrokkAi/hel"
+	before.Bundles = map[string]core.ProjectBundle{"hel": {
+		PrimaryRepo:  "hel",
+		Repositories: []core.ProjectRepository{{ID: "hel", Github: &github, Destination: "hel"}},
+	}}
+	if err := before.SaveTo(path); err != nil {
+		t.Fatal(err)
+	}
+	encode := func(config core.Config) string {
+		t.Helper()
+		encoded, err := json.Marshal(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
+	original := encode(before)
+	withSize := func(cpus, memory *string) core.Config {
+		after := core.DeepClone(before)
+		bundle := after.Bundles["hel"]
+		bundle.CPUs = cpus
+		bundle.Memory = memory
+		after.Bundles["hel"] = bundle
+		return after
+	}
+	loadBundle := func() core.ProjectBundle {
+		t.Helper()
+		loaded, err := core.ConfigLoadFrom(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return loaded.Bundles["hel"]
+	}
+
+	// Unset stays unset, and nothing is written for them.
+	if _, err := SaveAt(path, original, encode(withSize(nil, nil)), &core.StateState{}); err != nil {
+		t.Fatal(err)
+	}
+	if bundle := loadBundle(); bundle.CPUs != nil || bundle.Memory != nil {
+		t.Fatalf("unset bundle size saved as %v/%v", bundle.CPUs, bundle.Memory)
+	}
+	written, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(written), "cpus") || strings.Contains(string(written), "memory") {
+		t.Fatalf("unset bundle size wrote a size field:\n%s", written)
+	}
+
+	// Half-set is refused and leaves the file alone.
+	eight := "8"
+	half := withSize(&eight, nil)
+	if _, err := SaveAt(path, original, encode(half), &core.StateState{}); err == nil || !strings.Contains(err.Error(), "set both `cpus` and `memory`") {
+		t.Fatalf("%v, want the both-or-neither refusal", err)
+	}
+	if bundle := loadBundle(); bundle.CPUs != nil || bundle.Memory != nil {
+		t.Fatal("a refused save wrote a bundle size")
+	}
+
+	// Both set round-trips.
+	sixteen := "16g"
+	both := withSize(&eight, &sixteen)
+	if _, err := SaveAt(path, original, encode(both), &core.StateState{}); err != nil {
+		t.Fatal(err)
+	}
+	if bundle := loadBundle(); bundle.CPUs == nil || *bundle.CPUs != "8" || bundle.Memory == nil || *bundle.Memory != "16g" {
+		t.Fatalf("saved bundle size %v/%v, want 8/16g", bundle.CPUs, bundle.Memory)
 	}
 }

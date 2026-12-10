@@ -3,7 +3,7 @@
 //
 // Rust ignores all of them: each needs a signed-in harness, a container
 // runtime, and a session image. MJ_TEST_INCLUDE_IGNORED=1 is Rust's
-// `--ignored`. Run them with MJ_IMPORT_E2E_IMPLEMENTATION=go
+// `--ignored`. Run them with
 // scripts/test-import-e2e.sh (or the Codex, Kimi and Grok scripts), which
 // build bin/mj-worker from this same commit first: the test's own `mj` is
 // stamped with this checkout's worker inputs and refuses a worker of another

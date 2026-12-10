@@ -73,7 +73,7 @@ func TestQuiescenceReturnsTheRequestWhenACPExitsFirst(t *testing.T) {
 		defer func() { suspendPublicationAfterWrite = previous }()
 	}
 	signal := quiesceLinuxWorker(t, temp)
-	durable, err := DurableRelayOpen(temp, "quiesce-test", "1.0.0")
+	durable, err := openRelay(t, temp, "quiesce-test", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestQuiescenceCompletesUnderContinuousPassiveOutputAndResumesSendersOnRefus
 	}
 	temp := t.TempDir()
 	quiesceLinuxWorker(t, temp)
-	durable, err := DurableRelayOpen(temp, "quiesce-test", "1.0.0")
+	durable, err := openRelay(t, temp, "quiesce-test", "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}

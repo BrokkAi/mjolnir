@@ -17,7 +17,7 @@ func servingRefusalCode(body core.RelayResponseBody) (core.RelayProtocolError, b
 }
 
 func TestRelayHasAHardProtocolV1Floor(t *testing.T) {
-	relay, err := DurableRelayOpen(t.TempDir(), session, "1.0.0")
+	relay, err := openRelay(t, t.TempDir(), session, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestRelayHasAHardProtocolV1Floor(t *testing.T) {
 }
 
 func TestHelloReportsTheWorkerInputCompatibilityIdentity(t *testing.T) {
-	relay, err := DurableRelayOpen(t.TempDir(), session, "2.0.0")
+	relay, err := openRelay(t, t.TempDir(), session, "2.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +231,7 @@ func TestProjectMemoryReplaceIsGatedAndUsesTheRelayWireShape(t *testing.T) {
 }
 
 func TestHelloRefusesReadersThatCannotPreserveProviderDetails(t *testing.T) {
-	relay, err := DurableRelayOpen(t.TempDir(), session, "1.0.0")
+	relay, err := openRelay(t, t.TempDir(), session, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +270,7 @@ func TestAHelloWithoutAWorkerBuildParses(t *testing.T) {
 // A worker serves only the current protocol. An older controller is refused
 // even for a request every protocol has had.
 func TestARequestFromTheCheckpointMailboxProtocolIsRefused(t *testing.T) {
-	relay, err := DurableRelayOpen(t.TempDir(), session, "1.0.0")
+	relay, err := openRelay(t, t.TempDir(), session, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +285,7 @@ func TestARequestFromTheCheckpointMailboxProtocolIsRefused(t *testing.T) {
 }
 
 func TestProtocolV1CannotRespondToElicitationOnTheDurableRelay(t *testing.T) {
-	relay, err := DurableRelayOpen(t.TempDir(), session, "1.0.0")
+	relay, err := openRelay(t, t.TempDir(), session, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +304,7 @@ func TestProtocolV1CannotRespondToElicitationOnTheDurableRelay(t *testing.T) {
 }
 
 func TestGoalControlRequiresProtocolElevenAndOldReadersCannotAttach(t *testing.T) {
-	relay, err := DurableRelayOpen(t.TempDir(), session, "1.0.0")
+	relay, err := openRelay(t, t.TempDir(), session, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}

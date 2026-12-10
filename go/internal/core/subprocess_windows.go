@@ -677,10 +677,6 @@ func disinheritStandardHandles() {
 	}
 }
 
-func spawnDetachedUnix(*exec.Cmd) (uint32, error) {
-	return 0, errors.New("the Unix detached spawn is not available on Windows")
-}
-
 func inheritedDescriptorLimit() int { return 3 }
 
 func markInheritedDescriptorsCloexec(int) {}

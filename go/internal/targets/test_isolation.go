@@ -85,16 +85,6 @@ type IsolatedTest struct {
 	storeRoot string
 }
 
-// isolatedChildStackBytes: a child runs one whole flow on one test thread.
-// An in-place Move, for example, polls the checkpoint and provisioning chain
-// inline, whose debug-build frames are tens of kilobytes each; at the 8 MiB
-// default that sits within a few pages of the limit, so an unrelated change
-// can overflow a child that passed before. Give the child room instead of
-// leaving every isolated test to the edge of its stack (Rust:
-// RUST_MIN_STACK; Go's goroutine stacks grow on their own, so the Go child
-// needs no setting).
-const isolatedChildStackBytes = "33554432"
-
 func NewIsolatedTest(name string) *IsolatedTest {
 	executable, err := os.Executable()
 	if err != nil {

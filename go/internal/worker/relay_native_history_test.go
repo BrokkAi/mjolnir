@@ -80,7 +80,7 @@ func nativeHistoryOpenSession(t *testing.T, relay *DurableRelay, resumed bool) {
 
 func nativeHistoryOpen(t *testing.T, root, version string) *DurableRelay {
 	t.Helper()
-	relay, err := DurableRelayOpen(root, session, version)
+	relay, err := openRelay(t, root, session, version)
 	if err != nil {
 		t.Fatal(err)
 	}
