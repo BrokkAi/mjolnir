@@ -59,9 +59,11 @@ func (s *HostState) deferDuringRootCheckin(event HostEvent) bool {
 	}
 	session := ""
 	switch e := event.(type) {
-	case HostEventRootCheckinSaved, HostEventChildClosed, HostEventCloseChild, HostEventHasOpenReview,
+	case HostEventRootCheckinSaved, HostEventRetain, HostEventChildClosed, HostEventCloseChild, HostEventHasOpenReview,
 		HostEventInterrupted, HostEventQuestionTarget, HostEventRestoreGroups, HostEventReviewOpenSessions, HostEventStartupRecoveryFailed:
 		return false
+	case hostEventRetainSession:
+		session = e.SessionID
 	case HostEventRespondReviewCheckin:
 		session = e.In.SessionID
 	case HostEventRecordRootCheckin:
@@ -114,8 +116,11 @@ func (s *HostState) deferDuringRootCheckin(event HostEvent) bool {
 		session = e.SessionID
 	case HostEventResolve:
 		session = e.SessionID
-	// These events can mutate several sessions or identify one by child only.
-	case HostEventRetain, HostEventShutdown, HostEventChildEnded, HostEventReviewerEndNotSaved:
+	case HostEventChildEnded:
+		session = s.sessionForChild(e.ChildSessionID)
+	case HostEventReviewerEndNotSaved:
+		session = s.sessionForChild(e.ChildSessionID)
+	case HostEventShutdown:
 		for id := range s.PendingRootCheckins {
 			session = id
 			break
@@ -347,6 +352,12 @@ func (s *HostState) handleWithoutStartupFailure(ctx context.Context, event HostE
 		s.ConfirmReviewOpen(event.SessionID, event.Reply)
 	case HostEventRetain:
 		s.RetainSessions(event.Live)
+	case hostEventRetainSession:
+		if s.LastRetainLive != nil {
+			if _, isLive := s.LastRetainLive[event.SessionID]; !isLive {
+				s.dropRemovedSession(event.SessionID)
+			}
+		}
 	case HostEventStartPush:
 		s.BeginPush(event.SessionID, event.Scope, event.DefaultBase, event.Reply)
 	case HostEventOverridePush:
@@ -590,7 +601,7 @@ func (s *HostState) startupRecoveryFailed(reason string) {
 			}
 		case HostEventQuestionTarget:
 			event.Reply.Send(nil)
-		case HostEventRootCheckinSaved, HostEventView, HostEventReviewOpenPublished, HostEventConfirmReviewOpen, HostEventRetain,
+		case HostEventRootCheckinSaved, HostEventView, HostEventReviewOpenPublished, HostEventConfirmReviewOpen, HostEventRetain, hostEventRetainSession,
 			HostEventOperationRequest, HostEventOperationFinished, HostEventPrepared, HostEventSessionLoaded,
 			HostEventStateSaved, HostEventStep, HostEventCloseChild, HostEventChildEnded, HostEventReviewerFinished,
 			HostEventReviewerEndNotSaved, HostEventReviewerOutcomeSaved, HostEventChildRegistered, HostEventRoleFailed,
@@ -719,39 +730,97 @@ func (s *HostState) DropReviewIfOwnerGone(sessionID string, epoch uint64, otherw
 	})
 }
 
+func (s *HostState) sessionForChild(child string) string {
+	for _, key := range sortedKeys(s.Reviews) {
+		if registeredChild(&s.Reviews[key].Open, child) {
+			return key.SessionID
+		}
+	}
+	return ""
+}
+
+func (s *HostState) hasPendingSave(sessionID string) bool {
+	if _, saving := s.PendingDeliveries[sessionID]; saving {
+		return true
+	}
+	_, saving := s.PendingRootCheckins[sessionID]
+	return saving
+}
+
 // RetainSessions releases the retained last-view for every session no longer
 // in the live set, so a stopped or destroyed session's MaterializedSession
 // (its full transcript) does not linger. The in-flight review state in
 // `reviews`/`closing` is separate and keeps its own lifetime.
 func (s *HostState) RetainSessions(live map[string]struct{}) {
-	removed := map[string]struct{}{}
+	snapshot := maps.Clone(live)
+	if snapshot == nil {
+		snapshot = map[string]struct{}{}
+	}
+	s.LastRetainLive = snapshot
+	candidates := map[string]struct{}{}
 	for key := range s.Reviews {
-		if _, isLive := live[key.SessionID]; !isLive {
-			removed[key.SessionID] = struct{}{}
+		if _, isLive := snapshot[key.SessionID]; !isLive {
+			candidates[key.SessionID] = struct{}{}
 		}
 	}
-	for _, sessionID := range slices.Sorted(maps.Keys(removed)) {
+	for sessionID := range s.Sessions {
+		if _, isLive := snapshot[sessionID]; !isLive {
+			candidates[sessionID] = struct{}{}
+		}
+	}
+	for sessionID := range s.ReviewOpen {
+		if _, isLive := snapshot[sessionID]; !isLive {
+			candidates[sessionID] = struct{}{}
+		}
+	}
+	for sessionID := range s.ReviewState {
+		if _, isLive := snapshot[sessionID]; !isLive {
+			candidates[sessionID] = struct{}{}
+		}
+	}
+	for sessionID := range s.PendingRootCheckins {
+		if _, isLive := snapshot[sessionID]; !isLive {
+			candidates[sessionID] = struct{}{}
+		}
+	}
+	for sessionID := range s.PendingDeliveries {
+		if _, isLive := snapshot[sessionID]; !isLive {
+			candidates[sessionID] = struct{}{}
+		}
+	}
+	for _, sessionID := range slices.Sorted(maps.Keys(candidates)) {
+		if s.hasPendingSave(sessionID) {
+			s.deferDuringRootCheckin(hostEventRetainSession{SessionID: sessionID})
+			continue
+		}
+		s.dropRemovedSession(sessionID)
+	}
+}
+
+func (s *HostState) dropRemovedSession(sessionID string) {
+	hasReview := false
+	for key := range s.Reviews {
+		if key.SessionID == sessionID {
+			hasReview = true
+			break
+		}
+	}
+	if hasReview {
 		if err := s.Resolve(sessionID, core.ResolutionCancelled); err != nil {
 			slog.Debug("review was already committing when its session was removed", "session_id", sessionID, "error", err)
 		}
 	}
-	for sessionID := range s.Sessions {
-		if _, isLive := live[sessionID]; !isLive {
-			delete(s.Sessions, sessionID)
-		}
-	}
+	delete(s.Sessions, sessionID)
 	// A removed session's publication state is only worth keeping until its
 	// last in-flight command finishes or a caller is still waiting on it; the
 	// next retain drops it then. Dropping an entry drops any waiting oneshot
 	// cleanly when a session is removed or destroyed; only an actual
 	// publication keeps it.
-	for sessionID, sync := range s.ReviewOpen {
-		if _, isLive := live[sessionID]; !isLive && sync.InFlight == nil {
-			for _, waiter := range sync.ConfirmOpenWaiters {
-				waiter.Drop()
-			}
-			delete(s.ReviewOpen, sessionID)
+	if sync, ok := s.ReviewOpen[sessionID]; ok && sync.InFlight == nil {
+		for _, waiter := range sync.ConfirmOpenWaiters {
+			waiter.Drop()
 		}
+		delete(s.ReviewOpen, sessionID)
 	}
-	s.ReleaseIdleState(live)
+	s.releaseIdleSession(sessionID)
 }

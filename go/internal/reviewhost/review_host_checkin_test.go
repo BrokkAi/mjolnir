@@ -287,3 +287,88 @@ func TestOldCardCannotUnlockNewChainSameRound(t *testing.T) {
 	}
 	gaShutdown(t, host)
 }
+
+func TestRetainSessionsDoesNotCancelUnrelatedSessionOpenedDuringCheckinSave(t *testing.T) {
+	ctx := testContext(t)
+	sessionA := testSessionID("retain-checkin-a")
+	sessionB := testSessionID("retain-checkin-b")
+	card := core.ReviewCheckinDecisionID("three", "/repo-a")
+
+	newState := func() *HostState {
+		var reviewState core.TurnReviewState
+		for _, id := range []string{"one", "two", "three"} {
+			reviewState.RecordFindingsRound([]string{"/repo-a"}, id)
+		}
+		chain := reviewState.ReviewChains["/repo-a"]
+		chain.CheckinDecisionID = &card
+		reviewState.ReviewChains["/repo-a"] = chain
+		return &HostState{
+			Config:              pushConfig(),
+			Environment:         newFakeEnvironment(),
+			Reviews:             map[ReviewKey]*ReviewSlot{},
+			PendingOpen:         map[ReviewKey]*PendingOpen{},
+			Closing:             map[ReviewKey]struct{}{},
+			ReviewState:         map[string]*SessionReviews{sessionA: {Part: reviewState}},
+			Sessions:            map[string]*SessionWatch{sessionA: {}},
+			ReviewOpen:          map[string]*ReviewOpenSync{},
+			PendingRootCheckins: map[string][]HostEvent{sessionA: nil},
+			StartupReady:        true,
+		}
+	}
+
+	t.Run("older retain before B opens does not cancel B while pruning removed A", func(t *testing.T) {
+		state := newState()
+		// Older snapshot excludes both A and B (B does not exist yet).
+		state.Handle(ctx, HostEventRetain{Live: map[string]struct{}{}})
+
+		// B becomes live after that snapshot and opens a review while A's save is still pending.
+		state.Sessions[sessionB] = &SessionWatch{}
+		state.ReviewState[sessionB] = &SessionReviews{}
+		keyB := ReviewKey{SessionID: sessionB, ReviewID: "rev-b"}
+		state.Reviews[keyB] = &ReviewSlot{Epoch: 1}
+
+		// A's check-in save completes; deferred cleanup must prune only A, leaving B's review intact.
+		state.Handle(ctx, HostEventRootCheckinSaved{
+			SessionID:  sessionA,
+			Root:       "/repo-a",
+			Round:      3,
+			DecisionID: card,
+			Changed:    true,
+		})
+		if _, aliveB := state.Reviews[keyB]; !aliveB {
+			t.Fatal("older retain snapshot cancelled unrelated session B's review")
+		}
+		if _, watchedB := state.Sessions[sessionB]; !watchedB {
+			t.Fatal("older retain snapshot dropped unrelated session B")
+		}
+		if _, watchedA := state.Sessions[sessionA]; watchedA {
+			t.Fatal("removed session A was not pruned after its check-in save completed")
+		}
+		if _, heldA := state.ReviewState[sessionA]; heldA {
+			t.Fatal("removed session A kept idle review state after its check-in save completed")
+		}
+	})
+
+	t.Run("reviving A before its save finishes cancels deferred cleanup for A", func(t *testing.T) {
+		state := newState()
+		state.Handle(ctx, HostEventRetain{Live: map[string]struct{}{}})
+		state.Handle(ctx, HostEventRetain{Live: map[string]struct{}{sessionA: {}}})
+		state.Handle(ctx, HostEventRootCheckinSaved{
+			SessionID:  sessionA,
+			Root:       "/repo-a",
+			Round:      3,
+			DecisionID: card,
+			Changed:    true,
+		})
+		if _, watchedA := state.Sessions[sessionA]; !watchedA {
+			t.Fatal("revived session A was pruned by an older retain snapshot")
+		}
+		owner, heldA := state.ReviewState[sessionA]
+		if !heldA {
+			t.Fatal("revived session A lost its review state")
+		}
+		if got := owner.Part.ReviewChains["/repo-a"]; got.IsArmed() {
+			t.Fatalf("revived session A gate remained armed: %#v", got)
+		}
+	})
+}

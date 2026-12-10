@@ -94,6 +94,12 @@ type HostEventRetain struct {
 	Live map[string]struct{}
 }
 
+// hostEventRetainSession finishes cleanup for one session that had an in-flight
+// save when HostEventRetain arrived, revalidated against LastRetainLive.
+type hostEventRetainSession struct {
+	SessionID string
+}
+
 // HostEventStartPush starts a push review.
 type HostEventStartPush struct {
 	SessionID   string
@@ -330,6 +336,7 @@ func (HostEventView) isHostEvent()                    {}
 func (HostEventReviewOpenPublished) isHostEvent()     {}
 func (HostEventConfirmReviewOpen) isHostEvent()       {}
 func (HostEventRetain) isHostEvent()                  {}
+func (hostEventRetainSession) isHostEvent()           {}
 func (HostEventStartPush) isHostEvent()               {}
 func (HostEventOverridePush) isHostEvent()            {}
 func (HostEventSetPushBase) isHostEvent()             {}
@@ -966,6 +973,7 @@ type HostState struct {
 	Loading             map[string][]HostEvent
 	PendingDeliveries   map[string]*pendingDeliveryBarrier
 	PendingRootCheckins map[string][]HostEvent
+	LastRetainLive      map[string]struct{}
 	// NextEpoch distinguishes reviews. Every asynchronous step carries the
 	// epoch of the review that asked for it, so a late result cannot land on
 	// its successor.

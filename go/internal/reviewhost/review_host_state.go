@@ -398,11 +398,16 @@ func (s *HostState) BaseGeneration(sessionID string) uint64 {
 // order.
 func (s *HostState) ReleaseIdleState(live map[string]struct{}) {
 	for sessionID := range s.ReviewState {
-		_, isLive := live[sessionID]
-		_, loading := s.Loading[sessionID]
-		if !isLive && !s.HasOpenWork(sessionID) && !loading {
-			delete(s.ReviewState, sessionID)
+		if _, isLive := live[sessionID]; !isLive {
+			s.releaseIdleSession(sessionID)
 		}
+	}
+}
+
+func (s *HostState) releaseIdleSession(sessionID string) {
+	_, loading := s.Loading[sessionID]
+	if !s.HasOpenWork(sessionID) && !loading {
+		delete(s.ReviewState, sessionID)
 	}
 }
 
