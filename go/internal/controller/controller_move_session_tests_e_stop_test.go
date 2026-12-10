@@ -140,7 +140,7 @@ func teLaunchJSON(t *testing.T, id string) []byte {
 }
 
 func TestRecoverMoveSourceStopFencesPendingWorkerQuiescence(t *testing.T) {
-	teRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_MOVE_STOP_RECOVERY_CHILD"
 	var modes []string
 	for _, mode := range []string{

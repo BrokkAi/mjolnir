@@ -40,6 +40,7 @@ func subagentsInChild(t *testing.T, marker string, configure func(test *targets.
 
 // Hard-won: #1331: report cleanup must not escape into unrelated reports or symlink targets.
 func TestReportCleanupPreservesOtherChildrenAndRefusesPathAndSymlinkEscapes(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	temp := t.TempDir()
 	root := filepath.Join(temp, ".mj/agents")
 	outside := filepath.Join(temp, "outside")
@@ -420,6 +421,7 @@ func TestOwningOrchestratorUsesOneParentSlotAndHasItsOwnWorkerSlots(t *testing.T
 }
 
 func TestReviewerRegistrationPreloadsInitialInputAndPreservesLegacyGroups(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	root := t.TempDir()
 	if !subagentsInChild(t, "MJ_TEST_REVIEWER_INITIAL_INPUT", func(test *targets.IsolatedTest) {
 		test.Env("MJ_INSTANCE", "slice-b-reviewer-registration")

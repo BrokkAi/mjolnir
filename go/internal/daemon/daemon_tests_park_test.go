@@ -69,6 +69,7 @@ func activeLifecycleKind(state *RuntimeState, sessionID string) (lifecycleKind, 
 
 // Hard-won: #1738: parking interrupted a replacement and failed against its absent socket.
 func TestParkDeclinesActiveStartupAndWorkerReplacementWithoutCancellingThem(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -373,6 +374,7 @@ func bubbleStoreRuntime(t *testing.T) (*RuntimeState, *core.RecoveryGate, *Worke
 
 // Hard-won: #1571: removing the transfer deadline left an unattended wake unable to end when its stream stopped.
 func TestAStalledUnparkStreamReleasesAdmissionAndCanRetry(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	stalledUnparkReleasesAdmission(t, false)
 }
 
@@ -380,6 +382,7 @@ func TestAStalledUnparkStreamReleasesAdmissionAndCanRetry(t *testing.T) {
 // it still extracts or publishes what was sent.
 // Hard-won: #1840: an Unpark whose command hung after its input ended held the session's admission with no bound.
 func TestAnUnparkThatHangsAfterItsInputEndsReleasesAdmissionAndCanRetry(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	stalledUnparkReleasesAdmission(t, true)
 }
 

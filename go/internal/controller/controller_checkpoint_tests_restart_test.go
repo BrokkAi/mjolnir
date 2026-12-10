@@ -23,7 +23,7 @@ import (
 // Hard-won: #1769: `mj restart` refused busy workers with suspend-upgrade wording
 // and reused suspend's swap admission label.
 func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
 		return
 	}
@@ -157,7 +157,7 @@ func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
 
 // A failed final sync must give the running session its connection and sync slot back.
 func TestAFailedFinalSyncReturnsTheSessionToRunningAndReleasesItsBarrier(t *testing.T) {
-	checkpointTestsRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
 		return
 	}
@@ -246,7 +246,6 @@ func (j *statusJob) Refuse(err error) {
 // connecting around it.
 // Hard-won: a6ec3266c340: periodic credential sync opened about nine throwaway remote relay connections per session every five minutes
 func TestARelayJobRunsOnTheActorsOwnConnectionAndDefersToALease(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !checkpointTestsInChild(t, "MJ_TEST_RELAY_JOB_CHILD", func(test *targets.IsolatedTest, root string) {
 		test.Env("MJ_DATA_DIR", root)
 	}) {

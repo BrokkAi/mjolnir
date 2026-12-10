@@ -635,20 +635,24 @@ exit 0
 }
 
 func TestRestoreFencesOldGenerationWithAndWithoutRebuild(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	freshNativeResumeForEachHarness(t, freshNativeOpeningNothingToLoad, freshNativeStoppedSubagentsNone)
 }
 
 // Hard-won: live Move to bare omitted its dropped-settings transcript notice.
 func TestMoveToBareRecordsDroppedSettingsInTranscript(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	freshNativeResumeForEachHarness(t, freshNativeOpeningNothingToLoad, freshNativeStoppedSubagentsNone)
 }
 
 func TestLiveSyncNonrouteRestoreCancelsAndExcludesWriter(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	freshNativeResumeForEachHarness(t, freshNativeOpeningNothingToLoad, freshNativeStoppedSubagentsNone)
 }
 
 // Hard-won: a second harness switch after suspend lost the pending handoff.
 func TestACrossHarnessResumePreservesSavedContextAndStoppedSubagentNotes(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	freshNativeResumeForEachHarness(t, freshNativeOpeningCrossHarness, freshNativeStoppedSubagentsOne)
 }
 
@@ -661,6 +665,7 @@ func TestACrossHarnessResumePreservesSavedContextAndStoppedSubagentNotes(t *test
 // Hard-won: 2f8ec62e13d6: retries of never-prompted sessions rejected the fresh native ID every time.
 // Hard-won: #1618: the restore asked Codex to load an archived thread that had no native files.
 func TestANeverPromptedSessionResumesIntoTheFreshNativeSessionItsWorkerOpened(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	freshNativeResumeForEachHarness(t, freshNativeOpeningNothingToLoad, freshNativeStoppedSubagentsNone)
 }
 
@@ -670,6 +675,7 @@ func TestANeverPromptedSessionResumesIntoTheFreshNativeSessionItsWorkerOpened(t 
 //
 // Hard-won: 2f8ec62e13d6: failed resume attempts left restart rows in the durable transcript.
 func TestAResumeThatOpensAnotherNativeSessionWithoutCauseIsRefused(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	freshNativeResumeForEachHarness(t, freshNativeOpeningUnexplained, freshNativeStoppedSubagentsNone)
 }
 
@@ -680,11 +686,13 @@ func TestAResumeThatOpensAnotherNativeSessionWithoutCauseIsRefused(t *testing.T)
 //
 // Hard-won: d0e60898c487: after suspend stopped its children, the resumed model still believed they were running.
 func TestAResumeTellsTheAgentAndThePersonWhichSubAgentsTheSuspendStopped(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	freshNativeResumeForEachHarness(t, freshNativeOpeningReplacesUnused, freshNativeStoppedSubagentsOne)
 }
 
 // A resume that fails keeps the list, so the next resume tells the model.
 func TestAFailedResumeKeepsTheStoppedSubAgentsForTheNextOne(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	freshNativeResumeForEachHarness(t, freshNativeOpeningUnexplained, freshNativeStoppedSubagentsOne)
 }
 

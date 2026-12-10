@@ -257,7 +257,6 @@ func TestRetiringADestroyedHostsCacheRowsLeavesEveryOtherHost(t *testing.T) {
 
 // Hard-won: ddd712e31: syncing a disposable cache copy wedged suspend.
 func TestPromotingRetainedStagingSendsNoArchiveBytesAndReusesTheKnownHome(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !hostCacheInIsolatedStore(t, "MJ_HOST_CACHE_PROMOTE_CHILD") {
 		return
 	}
@@ -378,7 +377,6 @@ func TestPromotingRetainedStagingSendsNoArchiveBytesAndReusesTheKnownHome(t *tes
 }
 
 func TestPromotionCopiesThenRenamesWhenStagingIsOnAnotherFilesystem(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !hostCacheInIsolatedStore(t, "MJ_HOST_CACHE_EXDEV_CHILD") {
 		return
 	}
@@ -462,7 +460,6 @@ func TestPromotionCopiesThenRenamesWhenStagingIsOnAnotherFilesystem(t *testing.T
 }
 
 func TestPromotionOfTamperedStagingFailsVisiblyWithoutUploadingOrCaching(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !hostCacheInIsolatedStore(t, "MJ_HOST_CACHE_TAMPER_CHILD") {
 		return
 	}
@@ -507,7 +504,6 @@ func TestPromotionOfTamperedStagingFailsVisiblyWithoutUploadingOrCaching(t *test
 }
 
 func TestInterruptedPromotionLeavesAStagingRowThatDestroyAndExpiryReap(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !hostCacheInIsolatedStore(t, "MJ_HOST_CACHE_CRASH_CHILD") {
 		return
 	}
@@ -822,7 +818,6 @@ func TestDuplicateSha256RowsUseExclusivePathsWithoutDeletionRace(t *testing.T) {
 }
 
 func TestRecordingAStagingRowWakesTheExpiryTaskAndAmbiguousFailuresKeepCacheRows(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	if !hostCacheInIsolatedStore(t, "MJ_HOST_CACHE_WAKE_CHILD") {
 		return
 	}

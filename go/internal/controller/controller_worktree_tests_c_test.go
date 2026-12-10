@@ -84,7 +84,6 @@ func wtcBareRepository(t *testing.T) string {
 }
 
 func TestManagedRawWorktreeInheritsUpstreamAndCleansUpOwnedArtifacts(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, wtcWindowsIgnore)
 	repository := CommittedRepository(t)
 	remote := wtcBareRepository(t)
 	store.TestGit(repository, []string{"remote", "add", "origin", remote})
@@ -138,7 +137,6 @@ func TestManagedRawWorktreeInheritsUpstreamAndCleansUpOwnedArtifacts(t *testing.
 }
 
 func TestRetiredWorktreeCanBeRecreatedFromItsRetainedBranch(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, wtcWindowsIgnore)
 	repository := CommittedRepository(t)
 	session := ManagedWorktreeSession(repository, wtcSessionID)
 	worktree := session.ManagedWorktree
@@ -225,7 +223,6 @@ func TestRetiringARemoteWorktreePrunesRegistrationAfterTargetRemovedCheckout(t *
 }
 
 func TestAManagedConversionCarriesTheSessionWorktreeNotThePrimaryCheckout(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, wtcWindowsIgnore)
 	repository := CommittedRepository(t)
 	addNetworkRemote(repository)
 	sessionID := wtcSessionID
@@ -344,7 +341,6 @@ func TestRawToWorkspaceUsesTheConfiguredGithubSource(t *testing.T) {
 }
 
 func TestAnUnmanagedConversionServesTheMainRepositoryBehindALinkedWorktree(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, wtcWindowsIgnore)
 	repository := CommittedRepository(t)
 	addNetworkRemote(repository)
 	sessionID := wtcSessionID
@@ -374,7 +370,6 @@ func TestAnUnmanagedConversionServesTheMainRepositoryBehindALinkedWorktree(t *te
 // canonical paths, so the whole-checkout rule must not compare across
 // the two domains.
 func TestAnUnmanagedConversionAcceptsACheckoutReachedThroughASymlink(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	repository := CommittedRepository(t)
 	addNetworkRemote(repository)
 	sessionID := wtcSessionID
@@ -405,7 +400,6 @@ func TestAnUnmanagedConversionAcceptsACheckoutReachedThroughASymlink(t *testing.
 // must still be recognized as the primary checkout, with the project root
 // identity independent of the spelling.
 func TestAPrimaryCheckoutIsRecognizedThroughASymlinkedDirectory(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	repository := CommittedRepository(t)
 	symlink := filepath.Join(t.TempDir(), "checkout")
 	requireNoError(t, os.Symlink(repository, symlink))
@@ -427,7 +421,6 @@ func TestAPrimaryCheckoutIsRecognizedThroughASymlinkedDirectory(t *testing.T) {
 }
 
 func TestASessionLeavingItsTargetClaimsAWorktreeOfItsOwnRepository(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, wtcWindowsIgnore)
 	repository := CommittedRepository(t)
 	sessionID := wtcSessionID
 	session := store.CheckpointTestSession(sessionID)
@@ -636,7 +629,7 @@ func TestAFailedConversionReturnsTheSessionToItsCheckout(t *testing.T) {
 }
 
 func TestCancelledNewSessionCleanupRemovesManagedWorktreeAndBranch(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, wtcWindowsIgnore)
+	skipLocalBareOnWindows(t)
 	if !checkpointTestsInChild(t, "MJ_TEST_CANCELLED_CHECKOUT", func(test *targets.IsolatedTest, root string) {
 		test.IsolatedStore(root)
 	}) {
@@ -734,7 +727,6 @@ func TestManagedRawWorktreeRefusesDirtyPrimaryAndSkipsExistingWorktree(t *testin
 }
 
 func TestARemoteRawProjectIsInspectedInOneSSHCommand(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	origin := CommittedRepository(t)
 	root := t.TempDir()
 	clone := filepath.Join(root, "user's clone")
@@ -857,7 +849,6 @@ func TestManagedWorktreeSSHCommandsPreserveHostilePathBoundaries(t *testing.T) {
 }
 
 func TestArchiveRecognizesOnlyTheSessionWorktreeAndBranch(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, "#1292: local managed worktrees require POSIX paths")
 	repository := CommittedRepository(t)
 	path := filepath.Join(t.TempDir(), "repository with trailing space ")
 	requireNoError(t, os.Rename(repository, path))
@@ -877,7 +868,6 @@ func TestArchiveRecognizesOnlyTheSessionWorktreeAndBranch(t *testing.T) {
 }
 
 func TestArchivingDeletesABranchAnotherBranchContains(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, wtcWindowsIgnore)
 	repository := CommittedRepository(t)
 	session := ManagedWorktreeSession(repository, wtcSessionID)
 	worktree := session.ManagedWorktree
@@ -892,7 +882,6 @@ func TestArchivingDeletesABranchAnotherBranchContains(t *testing.T) {
 }
 
 func TestArchivingKeepsABranchHoldingUnmergedCommits(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, wtcWindowsIgnore)
 	repository := CommittedRepository(t)
 	session := ManagedWorktreeSession(repository, wtcSessionID)
 	worktree := session.ManagedWorktree
@@ -906,7 +895,6 @@ func TestArchivingKeepsABranchHoldingUnmergedCommits(t *testing.T) {
 }
 
 func TestArchivingKeepsABranchOnlyAnotherSessionBranchContains(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, wtcWindowsIgnore)
 	repository := CommittedRepository(t)
 	session := ManagedWorktreeSession(repository, wtcSessionID)
 	worktree := session.ManagedWorktree

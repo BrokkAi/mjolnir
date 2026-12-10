@@ -45,6 +45,7 @@ func failingControllerLoader() (controller.Controller, error) {
 // ordinary child and for the oracle, whose one-live-oracle rule would
 // otherwise refuse every later question.
 func TestAFailureAfterASubAgentRegistersMovesItToError(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_SUBAGENT_START_FAILURE"
 	if _, isChild := os.LookupEnv(child); !isChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).

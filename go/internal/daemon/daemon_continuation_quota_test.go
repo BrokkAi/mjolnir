@@ -139,18 +139,22 @@ func continuationQuotaAssessed(v *client.ManagedSessionView) {
 
 // Hard-won: default models were omitted from accepted overrides, silently preventing quota Move.
 func TestQuotaForAnOwnedChildSelectsTheInPlaceMove(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	quotaChildMove(t, true, true, false)
 }
 
 func TestQuotaForABorrowedChildSelectsTheInPlaceMove(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	quotaChildMove(t, false, true, false)
 }
 
 func TestQuotaMoveReportsAnUnknownModel(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	quotaChildMove(t, true, false, false)
 }
 
 func TestWorkerHandbackBlocksChildQuotaMoveBeforeStoreSync(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	quotaChildMove(t, false, true, true)
 }
 

@@ -269,7 +269,6 @@ func TestContainerSettingsLateAdmissionRefusesBothHTTPPathsWithoutWriting(t *tes
 }
 
 func TestContainerSettingsMountProbeIsCancellableWithoutUpgradeAdmission(t *testing.T) {
-	suspendSkipUnlessUnix(t)
 	if !startupPromptTestStore(t) {
 		return
 	}
@@ -497,7 +496,6 @@ func jsonDocumentsEqual(t *testing.T, left []byte, right []byte) bool {
 }
 
 func TestTerminalRecoveryDestroyHoldsBoundedAdmissionAfterDisconnect(t *testing.T) {
-	suspendSkipUnlessUnix(t)
 	if !startupPromptTestStore(t) {
 		return
 	}

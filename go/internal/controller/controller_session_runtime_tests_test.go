@@ -44,6 +44,7 @@ func runInIsolatedSessionRuntimeChild(t *testing.T, marker string) {
 
 // Hard-won: c2107d5c: admission repair hid failed startup and prevented automatic worker replacement.
 func TestReconnectRetainsFailedPreparationForWorkerReplacement(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_FAILED_PREPARATION_REPLACEMENT_CHILD"
 	if _, inChild := os.LookupEnv(child); !inChild {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("controller::session_runtime_tests", t.Name())).

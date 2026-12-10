@@ -40,16 +40,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-// Rust: `#[cfg_attr(windows, ignore = reason)]`.
-func lifecycleCSkipOnWindows(t *testing.T, reason string) {
-	t.Helper()
-}
-
-// Rust: `#[cfg(unix)]`.
-func lifecycleCRequireUnix(t *testing.T) {
-	t.Helper()
-}
-
 // Rust: `#[cfg(target_os = "linux")]`.
 func lifecycleCRequireLinux(t *testing.T) {
 	t.Helper()
@@ -115,7 +105,7 @@ func lifecycleCGit(directory string, args ...string) string {
 }
 
 func TestSuspendWithoutCheckpointRunsBeforeCloseBeforeParentTeardown(t *testing.T) {
-	lifecycleCSkipOnWindows(t, lifecycleCLocalBareIgnored)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -258,7 +248,7 @@ func TestSuspendWithoutCheckpointRefusalDoesNotInvokeBeforeClose(t *testing.T) {
 }
 
 func TestSuspendPreflightAndCaptureAlignSessionKeepDirShownConsent(t *testing.T) {
-	lifecycleCSkipOnWindows(t, lifecycleCLocalBareIgnored)
+	skipLocalBareOnWindows(t)
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -378,7 +368,7 @@ type moveKeepPreflightLegacyCaptureConsent struct {
 
 // Hard-won: #1660: Move asked for discard consent for files its keep stream carries.
 func TestMoveKeepPreflightAndCaptureShareSourceSelection(t *testing.T) {
-	lifecycleCRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	name := "move_keep_preflight_and_capture_share_source_selection"
 	if !inIsolatedStore(t) {
 		return
@@ -541,7 +531,7 @@ func TestMoveKeepPreflightAndCaptureShareSourceSelection(t *testing.T) {
 }
 
 func TestSuspendRefusalIncludesPathsForGroupedExternalWorktrees(t *testing.T) {
-	lifecycleCRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	name := "suspend_refusal_includes_paths_for_grouped_external_worktrees"
 	if !inIsolatedStore(t) {
 		return

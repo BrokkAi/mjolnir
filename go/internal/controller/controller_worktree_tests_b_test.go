@@ -427,7 +427,6 @@ func TestAConversionPreviewCountsUnpushedCommitsAndDirtyFiles(t *testing.T) {
 }
 
 func TestAConversionPreviewReportsAManagedWorktreeAsNotRetained(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, "#1292: a local managed checkout runs mkdir and requires POSIX paths")
 	checkout, _, remote := CheckoutWithNetworkRemote(t)
 	sessionID := "0123456789abcdef0123456789abcdef"
 	session := ManagedWorktreeSession(checkout, sessionID)
@@ -666,7 +665,6 @@ func worktreeTestsBArchiveInput(repository checkpoint.RepositorySnapshot) checkp
 }
 
 func TestOriginSeededCloneRestoresAndRetiresAfterSourceRepositoryDeletion(t *testing.T) {
-	checkpointTestsSkipOnWindows(t, "#1292: a local managed checkout runs mkdir and requires POSIX paths")
 	temp := t.TempDir()
 	origin := filepath.Join(temp, "origin.git")
 	requireNoError(t, os.MkdirAll(origin, 0o777))
@@ -909,7 +907,6 @@ func TestOriginSeededCloneRestoresAndRetiresAfterSourceRepositoryDeletion(t *tes
 
 // Hard-won: 90fc17a2b: managed clone removal left files in owner-read-only directories.
 func TestCloneRetirementRemovesReadOnlyDirectoriesWithoutFollowingSymlinks(t *testing.T) {
-	checkpointTestsRequireUnix(t)
 	temp := t.TempDir()
 	clone := filepath.Join(temp, "managed clone")
 	readOnly := filepath.Join(clone, "nested", "read only")

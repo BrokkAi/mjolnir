@@ -28,10 +28,6 @@ import (
 // The Rust module path of these tests, which names the exact child.
 const teModulePath = "controller::move_session::tests"
 
-func teRequireUnix(t *testing.T) {
-	t.Helper()
-}
-
 // teInChild runs the calling test alone in an exact child for each of values,
 // with its own store and the marker set to the value (Rust:
 // `IsolatedTest::new(test_name(module_path!(), name)).env(MARKER, value)
@@ -152,10 +148,12 @@ func TestMoveOutcomeMissingSessionReturnsError(t *testing.T) {
 }
 
 func TestRecoverMoveSourceStopRemoteProbeYieldsAdmission(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	teSourceStopRemoteProbeCase(t, false)
 }
 
 func TestRestartRetainedMoveSourceRemoteProbeYieldsAdmission(t *testing.T) {
+	skipLocalBareOnWindows(t)
 	teSourceStopRemoteProbeCase(t, true)
 }
 
@@ -267,7 +265,6 @@ func (p *teRemoteProbe) PauseDeadline() *core.DeadlinePause { return core.Deadli
 
 func teSourceStopRemoteProbeCase(t *testing.T, restart bool) {
 	t.Helper()
-	teRequireUnix(t)
 	const child = "MJ_TEST_MOVE_REMOTE_PROBE_CHILD"
 	modes := []string{"origin", "non_origin"}
 	if restart {
@@ -378,7 +375,7 @@ func teSourceStopRemoteProbeCase(t *testing.T, restart bool) {
 }
 
 func TestLegacyCancelledSourceStopSettlesDeadAndLiveWorkers(t *testing.T) {
-	teRequireUnix(t)
+	skipLocalBareOnWindows(t)
 	const child = "MJ_TEST_LEGACY_CANCELLED_SOURCE"
 	if !teInChild(t, child, []string{"dead", "live"}, func(test *targets.IsolatedTest, root string, value string) {
 		test.Env("MJ_TEST_MOVE_RECOVERY_MODE", "legacy_disconnect").
