@@ -598,6 +598,7 @@ func processPending(ctx context.Context, state *RuntimeState, sessions sessionru
 	}
 	active := async.NewJoinSet[sessionDelivery]()
 	next := 0
+	var panicErr error
 	for {
 		for active.Len() < sessionConcurrency && next < len(sessionIDs) {
 			sessionID := sessionIDs[next]
@@ -629,7 +630,7 @@ func processPending(ctx context.Context, state *RuntimeState, sessions sessionru
 			})
 		}
 		if active.IsEmpty() {
-			return nil
+			return panicErr
 		}
 		result, ok := active.JoinNext(stop)
 		if !ok {
@@ -649,6 +650,7 @@ func processPending(ctx context.Context, state *RuntimeState, sessions sessionru
 		}
 		if result.Err != nil {
 			slog.Warn("mailbox delivery task panicked", "error", result.Err)
+			panicErr = errors.Join(panicErr, result.Err)
 			continue
 		}
 		if result.Value.pending != nil {
