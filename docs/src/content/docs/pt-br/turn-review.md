@@ -86,4 +86,4 @@ Enquanto uma revisão está sendo preparada ou em execução, o Mjolnir não ini
 
 Se o Mjolnir reiniciar durante uma revisão, os workers dos revisores continuam em execução. O daemon substituto restaura o destino capturado, as sessões dos revisores e os resultados concluídos e depois continua o grupo. Um resultado repetido não duplica os achados nem aprova a árvore duas vezes. As revisões interrompidas antes que o grupo delas pudesse ser salvo continuam sem revisão, em vez de avançar a cobertura.
 
-O tráfego de revisão é cobrado pelo perfil de revisor selecionado. Um ID de perfil diferente ainda pode compartilhar limites no nível da conta com o perfil principal. Consulte a [configuração](/pt-br/configuration/#automatic-review-review) para detalhes do esquema.
+O tráfego de revisão é cobrado pelo perfil de revisor selecionado. Um ID de perfil diferente ainda pode compartilhar limites no nível da conta com o perfil principal. Consulte a [configuração](/pt-br/configuration/#revisão-automática-review) para detalhes do esquema.
