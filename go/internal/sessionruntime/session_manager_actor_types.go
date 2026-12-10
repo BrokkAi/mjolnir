@@ -180,7 +180,8 @@ type SubmitReply struct {
 }
 
 // LeaseMode is how a lease takes the connection: a sealed interface over
-// LeaseModeNormal, LeaseModeIdleReplacement and LeaseModeIdleSuspend.
+// LeaseModeNormal, LeaseModeIdleReplacement, LeaseModeIdleSuspend and
+// LeaseModeIdleReplacementUnverified.
 //
 //sumtype:decl
 type LeaseMode interface{ isLeaseMode() }
@@ -199,9 +200,19 @@ type LeaseModeIdleSuspend struct {
 	CommandID string
 }
 
-func (LeaseModeNormal) isLeaseMode()          {}
-func (LeaseModeIdleReplacement) isLeaseMode() {}
-func (LeaseModeIdleSuspend) isLeaseMode()     {}
+// LeaseModeIdleReplacementUnverified leases an idle worker whose events the
+// daemon cannot verify, without syncing them first. The actor opens its own
+// connection for the lease (hello and Status only), so this mode is only
+// ever granted on a connection that itself took the ReserveIdle hold.
+type LeaseModeIdleReplacementUnverified struct {
+	Harness     core.HarnessKind
+	Replacement core.WorkerReplacement
+}
+
+func (LeaseModeNormal) isLeaseMode()                    {}
+func (LeaseModeIdleReplacement) isLeaseMode()           {}
+func (LeaseModeIdleSuspend) isLeaseMode()               {}
+func (LeaseModeIdleReplacementUnverified) isLeaseMode() {}
 
 // ActorCommandQueue owns the queue even if its actor task is aborted during
 // an await.

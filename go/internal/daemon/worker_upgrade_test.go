@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // workerUpgradeTestModule is `module_path!()` of the Rust test module.
@@ -85,7 +86,8 @@ func TestABusyTurnIsNeverUpgradedNoMatterHowLongItRuns(t *testing.T) {
 }
 
 // A session that is closing, checkpointing or already stopped is not a
-// session whose worker may be replaced underneath it.
+// session whose worker may be replaced underneath it. Only an unverified
+// worker may also be replaced under a Disconnected record.
 func TestOnlyARunningSessionIsDue(t *testing.T) {
 	now := time.Now()
 	policy := policyState{}
@@ -105,6 +107,19 @@ func TestOnlyARunningSessionIsDue(t *testing.T) {
 		if policy.due(&observation, now) {
 			t.Fatalf("%v", state)
 		}
+	}
+	// A worker whose events failed verification keeps the session from
+	// reaching Running, so its Disconnected record does not stop the swap;
+	// every other state still does.
+	unverified := upgradeObservation(buildOf("build-a"), true)
+	unverified.Unverified = true
+	unverified.Session.State = core.SessionStateDisconnected
+	if !policy.due(&unverified, now) {
+		t.Fatal("an unverified worker under a Disconnected record must be due")
+	}
+	unverified.Session.State = core.SessionStateClosing
+	if policy.due(&unverified, now) {
+		t.Fatal("an unverified worker of a closing session must not be due")
 	}
 }
 
@@ -527,6 +542,89 @@ func TestHarnessFailureSettlementWaitsForWorkBesidePreparation(t *testing.T) {
 		t.Fatalf("durable record = %v %v", durable, err)
 	}
 	result.admission.Release()
+}
+
+// An unverified observation follows the ordinary due rules: quiet, Running,
+// and a worker build that differs from the installed one. The unverified
+// flag selects the no-sync reservation in the controller; it never relaxes
+// idleness or build checks.
+func TestAnUnverifiedObservationFollowsTheSameDueRules(t *testing.T) {
+	now := time.Now()
+	policy := policyState{}
+	unverified := upgradeObservation(buildOf("old-build"), true)
+	unverified.Unverified = true
+	if !policy.due(&unverified, now) {
+		t.Fatal("a quiet unverified observation with an old build must be due")
+	}
+	busy := upgradeObservation(buildOf("old-build"), false)
+	busy.Unverified = true
+	if policy.due(&busy, now) {
+		t.Fatal("a busy unverified observation must never be due")
+	}
+	policy.record(&WorkerUpgradeResult{
+		SessionID: "session-1",
+		Outcome:   async.Result[controller.WorkerUpgradeOutcome]{Value: controller.WorkerUpgradeOutcomeAlreadyCurrent{Build: "old-build"}},
+	}, now)
+	if policy.due(&unverified, now) {
+		t.Fatal("an unverified observation for the proved-current build must not be due")
+	}
+}
+
+// A disconnected unverified-events view retains the session's upgrade
+// policy (carrying the hello build from its snapshot) where an unreachable
+// view deletes it, so the supervisor can replace the worker once idle.
+func TestPublishSessionRetainsUnverifiedPolicy(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	ctx := t.Context()
+	session := runtimeTestSession("session-1", core.DefaultWorkspaceID, core.SessionStateRunning)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeState(t)
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.controllerField.State.Sessions.Insert(session.ID, session)
+		owner.installRelaySessions(map[string]struct{}{session.ID: {}})
+		return struct{}{}
+	})
+
+	view := readyStartupView()
+	oldBuild := "old-build"
+	view.Snapshot.WorkerBuild = &oldBuild
+	view.Connected = false
+	view.Error = &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnverifiedEvents, Message: "worker events failed verification: relay event 5236 digest is invalid"}
+	if err := state.publishSession(ctx, session.ID, cloneStartupView(view)); err != nil {
+		t.Fatal(err)
+	}
+	retained := withOwner(state, func(owner *runtimeStateOwner) struct {
+		policy backgroundPolicyState
+		kept   bool
+	} {
+		policy, kept := owner.backgroundPolicies[session.ID]
+		return struct {
+			policy backgroundPolicyState
+			kept   bool
+		}{policy, kept}
+	})
+	policy, kept := retained.policy, retained.kept
+	if !kept || !policy.unverified {
+		t.Fatalf("unverified view policy = %+v (kept %v), want a retained unverified policy", policy, kept)
+	}
+	if policy.workerBuild == nil || *policy.workerBuild != oldBuild {
+		t.Fatalf("policy build = %+v, want the hello build %q", policy.workerBuild, oldBuild)
+	}
+
+	view.Error = &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindUnreachable, Message: "connection refused"}
+	if err := state.publishSession(ctx, session.ID, cloneStartupView(view)); err != nil {
+		t.Fatal(err)
+	}
+	if withOwner(state, func(owner *runtimeStateOwner) bool {
+		_, kept := owner.backgroundPolicies[session.ID]
+		return kept
+	}) {
+		t.Fatal("an unreachable view must still delete the upgrade policy")
+	}
 }
 
 // tryQuotaScheduling asks for the quota scheduling slot, releasing it when it

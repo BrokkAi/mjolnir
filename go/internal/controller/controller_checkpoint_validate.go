@@ -23,7 +23,13 @@ import (
 // cursor was captured means the agent may have been writing to the workspace
 // while it was staged. That archive is abandoned rather than installed.
 func validateCheckpointBarrierSnapshot(snapshot *core.ManagedSessionSnapshot, commandID string, expected *core.RelayCursor) error {
-	operational := snapshot.Operational.Get()
+	return validateCheckpointBarrierOn(snapshot.Operational.Get(), commandID, expected)
+}
+
+// validateCheckpointBarrierOn is validateCheckpointBarrierSnapshot over a
+// bare operational state, for a reservation held without a projection to
+// sync (the unverified lease): the same predicates, fed by Status.
+func validateCheckpointBarrierOn(operational *core.RelayOperationalState, commandID string, expected *core.RelayCursor) error {
 	if operational.CheckpointBarrier == nil || *operational.CheckpointBarrier != commandID {
 		return fmt.Errorf("checkpoint barrier %s is no longer active", commandID)
 	}

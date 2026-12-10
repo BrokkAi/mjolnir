@@ -63,6 +63,57 @@ func (e *RelayRejected) IsRetryable() bool {
 	return e.Err.Retryable
 }
 
+// RelayEventVerificationError is a received relay event (or the frontier
+// claiming to contain it) that failed the daemon's digest-chain check. The
+// worker answered and may be healthy; its events are not verifiable here.
+// Snapshot, when known, is the connection's durable projection with its
+// hello build and Status state laid in, so the actor publishes the real
+// transcript with its failure view instead of an empty one.
+type RelayEventVerificationError struct {
+	Ordinal  uint64
+	Err      error
+	Snapshot *core.ManagedSessionSnapshot
+}
+
+func (e *RelayEventVerificationError) Error() string {
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return fmt.Sprintf("relay event %d failed verification", e.Ordinal)
+}
+
+func (e *RelayEventVerificationError) Unwrap() error { return e.Err }
+
+// RelayEventVerificationFailure extracts the verification error from err's
+// chain.
+func RelayEventVerificationFailure(err error) (*RelayEventVerificationError, bool) {
+	var failure *RelayEventVerificationError
+	if errors.As(err, &failure) {
+		return failure, true
+	}
+	return nil, false
+}
+
+// withVerificationObservation records the snapshot a connect already
+// built (durable projection, hello build, Status state) on err's
+// verification failure, so the actor publishes it rather than
+// re-deriving it. An error with no underlying verification failure
+// passes through.
+func withVerificationObservation(err error, snapshot *core.ManagedSessionSnapshot) error {
+	failure, ok := RelayEventVerificationFailure(err)
+	if !ok {
+		return err
+	}
+	if failure.Snapshot == nil {
+		failure.Snapshot = snapshot
+	}
+	var direct *RelayEventVerificationError
+	if errors.As(err, &direct) {
+		return err
+	}
+	return failure
+}
+
 // LiveBaselineUnsupported is a capability refusal, contextualized differently
 // for tracked and orphan workers.
 type LiveBaselineUnsupported struct{}

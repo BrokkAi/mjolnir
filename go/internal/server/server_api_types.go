@@ -393,6 +393,9 @@ const (
 	// RelayStateProjectionIntegrity: the event stream did not line up with
 	// what the daemon had projected.
 	RelayStateProjectionIntegrity RelayState = "projection_integrity"
+	// RelayStateUnverifiedEvents: the worker answered, but its events
+	// failed the daemon's digest-chain verification.
+	RelayStateUnverifiedEvents RelayState = "unverified_events"
 )
 
 // RelayStateOf is the state of a view: a recorded error outranks the
@@ -406,6 +409,8 @@ func RelayStateOf(connected bool, viewError *wiretypes.ViewError) RelayState {
 			return RelayStateTargetMissing
 		case wiretypes.ViewErrorKindProjectionIntegrity:
 			return RelayStateProjectionIntegrity
+		case wiretypes.ViewErrorKindUnverifiedEvents:
+			return RelayStateUnverifiedEvents
 		}
 	}
 	if connected {

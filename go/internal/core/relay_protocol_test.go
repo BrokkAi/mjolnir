@@ -1145,3 +1145,63 @@ func TestBusyReasonDetailsAreCompatibleBothWays(t *testing.T) {
 		}
 	}
 }
+
+// The unreadable-history flag rides the Desynchronized detail: present it
+// decodes true, absent (an older worker) it decodes false, and an older
+// build without the field still decodes the flagged detail.
+func TestDesynchronizedDetailUnreadableHistoryFlag(t *testing.T) {
+	base := `"kind":"desynchronized","requested_after":2,"requested_digest":"prev","earliest_available":3,"earliest_digest":"next","latest":3,"latest_digest":"next"`
+	for _, row := range []struct {
+		json string
+		want bool
+	}{
+		{`{` + base + `,"unreadable_history":true}`, true},
+		{`{` + base + `}`, false},
+	} {
+		decoded, err := UnmarshalRelayErrorDetailJSON([]byte(row.json))
+		if err != nil {
+			t.Fatal(err)
+		}
+		detail, ok := decoded.(RelayErrorDetailDesynchronized)
+		if !ok {
+			t.Fatalf("wrong detail %#v", decoded)
+		}
+		if detail.UnreadableHistory != row.want {
+			t.Fatalf("%s: UnreadableHistory = %v, want %v", row.json, detail.UnreadableHistory, row.want)
+		}
+	}
+	// An older build's struct has no such field; the flagged detail must
+	// still decode there (unknown keys ignored), or this field could not
+	// ship in the detail.
+	type legacyDesynchronized struct {
+		RequestedAfter    uint64 `json:"requested_after"`
+		RequestedDigest   string `json:"requested_digest"`
+		EarliestAvailable uint64 `json:"earliest_available"`
+		EarliestDigest    string `json:"earliest_digest"`
+		Latest            uint64 `json:"latest"`
+		LatestDigest      string `json:"latest_digest"`
+	}
+	var legacy legacyDesynchronized
+	if err := json.Unmarshal([]byte(`{`+base+`,"unreadable_history":true}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if legacy.EarliestAvailable != 3 {
+		t.Fatalf("legacy decode = %+v", legacy)
+	}
+	// Encoding omits the flag when false, as omitempty promises, so an
+	// ordinary desynchronization stays byte-identical to older builds.
+	encoded, err := relayMarshalJSON(RelayErrorDetailDesynchronized{RequestedAfter: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "unreadable_history") {
+		t.Fatalf("unflagged detail carries the flag: %s", encoded)
+	}
+	flagged, err := relayMarshalJSON(RelayErrorDetailDesynchronized{UnreadableHistory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(flagged), `"unreadable_history":true`) {
+		t.Fatalf("flagged detail missing the flag: %s", flagged)
+	}
+}

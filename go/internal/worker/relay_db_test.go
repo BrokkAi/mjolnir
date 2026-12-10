@@ -1688,7 +1688,7 @@ func TestDualEngineDifferentialSessionLifecycleMatchesExactDigestsAndState(t *te
 }
 
 func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
-	for _, corruption := range []string{"json", "payload", "metadata", "gap", "link", "latest", "missing_frontier"} {
+	for _, corruption := range []string{"json", "metadata", "gap", "link", "link_and_self", "v2_previous_digest", "latest", "missing_frontier"} {
 		root := t.TempDir()
 		relay := dbMust(openRelay(t, root, "corrupt-test", "test"))
 		for index := 1; index <= 4; index++ {
@@ -1698,16 +1698,25 @@ func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
 		switch corruption {
 		case "json":
 			dbExec(relay.db.conn, "UPDATE outbox_events SET payload = x'ff' WHERE ordinal = 2")
-		case "payload":
-			event := events[1]
-			event.Observation = core.RelayObservationWarning{Message: "tampered"}
-			dbExec(relay.db.conn, "UPDATE outbox_events SET payload = ?1 WHERE ordinal = 2", dbMust(core.SerdeJSON(event)))
 		case "link":
 			event := events[1]
 			event.Format = core.RelayEventFormatV1
 			event.PreviousDigest = core.RelayEventGenesisDigest
 			event.Digest = dbMust(core.RelayEventDigest(&event))
 			dbExec(relay.db.conn, "UPDATE outbox_events SET digest = ?1, payload = ?2 WHERE ordinal = 2", event.Digest, dbMust(core.SerdeJSON(event)))
+		case "link_and_self":
+			// A v1 row out of place in the chain whose own digest also
+			// fails: the self-digest failure must not make it skippable.
+			event := events[1]
+			event.Format = core.RelayEventFormatV1
+			event.PreviousDigest = core.RelayEventGenesisDigest
+			dbExec(relay.db.conn, "UPDATE outbox_events SET payload = ?1 WHERE ordinal = 2", dbMust(core.SerdeJSON(event)))
+		case "v2_previous_digest":
+			// A structural error, not damaged bytes: a v2 event must not
+			// carry previous_digest, so its digest cannot even be computed.
+			event := events[1]
+			event.PreviousDigest = core.RelayEventGenesisDigest
+			dbExec(relay.db.conn, "UPDATE outbox_events SET payload = ?1 WHERE ordinal = 2", dbMust(core.SerdeJSON(event)))
 		case "metadata":
 			dbExec(relay.db.conn, "UPDATE outbox_events SET digest = 'invalid' WHERE ordinal = 2")
 		case "gap":
@@ -1748,6 +1757,11 @@ func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
 			t.Fatalf("%s: recovery cursor %d/%s, want %d/%s", corruption,
 				detail.EarliestAvailable, detail.EarliestDigest, expected.Ordinal, expected.Digest)
 		}
+		// None of these is one self-invalid event, so the daemon must
+		// treat the recovery cursor as ordinary desynchronization.
+		if detail.UnreadableHistory {
+			t.Fatalf("%s: recovery-cursor refusal flags unreadable_history: %#v", corruption, detail)
+		}
 		var attachErr error
 		raw, err := relay.takeRawAttach(&request, nil)
 		switch {
@@ -1765,7 +1779,7 @@ func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
 		if !errors.As(attachErr, &corrupt) {
 			t.Fatalf("%s: %v is not an unreadable outbox", corruption, attachErr)
 		}
-		refusal := dbMust(relay.desynchronizedAfterUnreadableOutbox(0, core.RelayEventGenesisDigest, corrupt.recoverAfter, corrupt.detail))
+		refusal := dbMust(relay.desynchronizedAfterUnreadableOutbox(0, core.RelayEventGenesisDigest, corrupt))
 		refusalDetail, isDetail := refusal.Detail.(core.RelayErrorDetailDesynchronized)
 		if !isDetail || refusalDetail.EarliestAvailable != expected.Ordinal || refusalDetail.EarliestDigest != expected.Digest {
 			t.Fatalf("%s: refusal detail %#v", corruption, refusal.Detail)
@@ -1805,6 +1819,76 @@ func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
 			t.Fatalf("reopened attach must still offer recovery cursor: %s: %#v", corruption, reopenedAttach.Body)
 		}
 		reopened.Shutdown()
+	}
+}
+
+// A self-invalid event mid-page leaves its readable prefix available and
+// names the damaged row in the refusal.
+func TestUnreadableOutboxSelfInvalidEventServesPrefixAndNamesDamage(t *testing.T) {
+	root := t.TempDir()
+	relay := dbMust(DurableRelayOpen(root, "skip-test", "test"))
+	defer relay.Shutdown()
+	for index := 1; index <= 4; index++ {
+		dbMust(relay.RecordObservation(core.RelayObservationWarning{Message: fmt.Sprintf("event %d", index)}))
+	}
+	events := dbMust(relay.db.recentOutboxEvents(4))
+
+	damaged := events[2]
+	payload := dbMust(core.SerdeJSON(&damaged))
+	payload = bytes.Replace(payload, []byte(`"event 3"`), []byte(`"corrupted"`), 1)
+	var corrupted core.RelayEvent
+	dbNoErr(json.Unmarshal(payload, &corrupted))
+	if err := core.ValidateRelayEventSelf(&corrupted); err == nil {
+		t.Fatal("corrupted event verifies")
+	}
+	dbExec(relay.db.conn, "UPDATE outbox_events SET payload = ?1 WHERE ordinal = 3", payload)
+
+	attach := func(afterOrdinal uint64, afterDigest string) core.RelayResponseEnvelope {
+		return relay.Handle(core.RelayRequestEnvelope{
+			RequestID:       "attach",
+			ProtocolVersion: core.RelayProtocolVersion,
+			Request:         core.RelayRequestAttach{AfterOrdinal: afterOrdinal, AfterDigest: afterDigest},
+		})
+	}
+	attached := func(response core.RelayResponseEnvelope) core.RelayResponsePayloadAttached {
+		t.Helper()
+		body, isOk := response.Body.(core.RelayResponseBodyOk)
+		if !isOk {
+			t.Fatalf("attach = %#v, want OK", response.Body)
+		}
+		payload, isAttached := body.Payload.(core.RelayResponsePayloadAttached)
+		if !isAttached {
+			t.Fatalf("attach payload = %#v, want Attached", body.Payload)
+		}
+		return payload
+	}
+
+	// The readable prefix before the damage is a normal page ending at
+	// the last good event.
+	prefix := attached(attach(events[0].Ordinal, events[0].Digest))
+	if len(prefix.Events) != 1 || prefix.Events[0].Ordinal != 2 ||
+		prefix.ThroughOrdinal != 2 || prefix.ThroughDigest != events[1].Digest {
+		t.Fatalf("prefix page events=%d through=%d/%s, want [2] through 2", len(prefix.Events), prefix.ThroughOrdinal, prefix.ThroughDigest)
+	}
+
+	// The damaged event first after the cursor: the refusal names it by
+	// its ordinal and stored row digest.
+	response := attach(events[1].Ordinal, events[1].Digest)
+	failure, isError := response.Body.(core.RelayResponseBodyError)
+	if !isError || failure.Error.Code != core.RelayErrorCodeDesynchronized || failure.Error.Retryable {
+		t.Fatalf("damaged-first attach = %#v, want a non-retryable Desynchronized refusal", response.Body)
+	}
+	detail, isDetail := failure.Error.Detail.(core.RelayErrorDetailDesynchronized)
+	if !isDetail || !detail.UnreadableHistory || detail.EarliestAvailable != 3 ||
+		detail.EarliestDigest != damaged.Digest || detail.Latest != 4 {
+		t.Fatalf("refusal detail = %#v, want unreadable event 3 at its stored digest", failure.Error.Detail)
+	}
+
+	// Attaching after the damaged event with its stored digest works.
+	rest := attached(attach(3, damaged.Digest))
+	if len(rest.Events) != 1 || rest.Events[0].Ordinal != 4 ||
+		rest.ThroughOrdinal != 4 || rest.ThroughDigest != events[3].Digest {
+		t.Fatalf("post-damage page events=%d through=%d/%s, want [4] through 4", len(rest.Events), rest.ThroughOrdinal, rest.ThroughDigest)
 	}
 }
 

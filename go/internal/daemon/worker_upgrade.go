@@ -61,6 +61,11 @@ type WorkerUpgradeObservation struct {
 	// does, to keep the config clone off the streaming path - but the rule
 	// lives here, so a busy observation that does arrive is still refused.
 	Quiet bool
+	// Unverified: the worker's events failed the daemon's verification, so
+	// its session is disconnected with a hello build and Status instead of
+	// a synced snapshot. The swap takes its idle reservation without
+	// syncing (see Controller.UpgradeSessionWorkerUnverified).
+	Unverified bool
 }
 
 // Reports session activity to the upgrade coordinator.
@@ -288,7 +293,7 @@ func runWorkerUpgradeAttempt(sessionManager sessionruntime.SessionManagerControl
 	taskCancelled := upgrade.Cancellation()
 	observedUpdatedAt := observation.Session.UpdatedAt
 	work, admission, joinErr := core.RecoveryRunBlocking(upgrade, context.Background(), func(cancelled *core.RecoveryAttempt) attemptWork {
-		session, err := store.CurrentBackgroundSession(&observation.Session)
+		session, err := store.CurrentBackgroundSession(&observation.Session, observation.Unverified)
 		if err != nil {
 			return attemptWork{err: fmt.Errorf("read current upgrade placement: %s", alternateText(err))}
 		}
@@ -309,7 +314,12 @@ func runWorkerUpgradeAttempt(sessionManager sessionruntime.SessionManagerControl
 		executor := core.NewCancellableProcessExecutor(cancelled.Cancellation()).WithDeadline(workerUpgradeTimeout)
 		held := cancelled.Admission()
 		defer held.Release()
-		outcome, err := upgradeController.UpgradeSessionWorker(context.Background(), &held, sessionID, executor, &sessionManager, observation.WorkerBuild)
+		var outcome controller.WorkerUpgradeOutcome
+		if observation.Unverified {
+			outcome, err = upgradeController.UpgradeSessionWorkerUnverified(context.Background(), &held, sessionID, executor, &sessionManager, observation.WorkerBuild)
+		} else {
+			outcome, err = upgradeController.UpgradeSessionWorker(context.Background(), &held, sessionID, executor, &sessionManager, observation.WorkerBuild)
+		}
 		var preparationFailure *sessiontypes.HarnessPreparationFailure
 		var failure sessiontypes.HarnessPreparationFailure
 		if err != nil && errors.As(err, &failure) {
@@ -459,8 +469,9 @@ type policyState struct {
 // Whether an upgrade attempt should start for this observation.
 func (p *policyState) due(observation *WorkerUpgradeObservation, now time.Time) bool {
 	// Killing a worker mid-turn destroys the turn, and a session that is
-	// shutting down or already stopped has no worker worth replacing.
-	if !observation.Quiet || observation.Session.State != core.SessionStateRunning {
+	// shutting down or already stopped has no worker worth replacing. The
+	// swap's own idle reservation on the worker still decides.
+	if !observation.Quiet || !observation.Session.State.AdmitsWorkerUpgrade(observation.Unverified) {
 		return false
 	}
 	if p.workerIsKnownCurrent(observation.WorkerBuild) {
