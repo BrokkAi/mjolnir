@@ -10,7 +10,6 @@
 package tui
 
 import (
-	"fmt"
 	"slices"
 
 	tea "charm.land/bubbletea/v2"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // WorkspacePopup is the workspace list open on the "Change workspace" row.
@@ -64,7 +64,7 @@ func (p *WorkspacePopup) options() []chat.Line {
 	options := make([]chat.Line, 0, len(p.choices))
 	for index, choice := range p.choices {
 		if index == p.current {
-			options = append(options, chat.RawLine(choice[1]+" (current)"))
+			options = append(options, chat.RawLine(l10n.F("%s (current)", choice[1])))
 		} else {
 			options = append(options, chat.RawLine(choice[1]))
 		}
@@ -77,9 +77,9 @@ func (p *WorkspacePopup) options() []chat.Line {
 func (p *WorkspacePopup) render(frame *chat.Frame, bounds uv.Rectangle, row uv.Rectangle, sessionMenu bool, form *chat.Dialog[PaletteControl]) {
 	// The row's own words, so the field reads as the item opened. The menu
 	// spells it in title case, the palette in sentence case.
-	label := "Change workspace"
+	label := l10n.T("Change workspace")
 	if sessionMenu {
-		label = "Change Workspace"
+		label = l10n.T("Change Workspace")
 	}
 	fieldWidth := min(chat.RawLine(label).Width()+1+chat.RawLine(chat.ComboBoxCurrentGlyph()).Width(), row.Dx())
 	field := uv.Rect(row.Min.X, row.Min.Y, fieldWidth, 1)
@@ -93,7 +93,7 @@ func (p *WorkspacePopup) render(frame *chat.Frame, bounds uv.Rectangle, row uv.R
 		p.selected(),
 		p.combo.IsOpen(PaletteControlWorkspace),
 		true,
-		" workspace · ↑/↓ select · Enter choose ",
+		l10n.T(" workspace · ↑/↓ select · Enter choose "),
 		chat.PopupSideBelow,
 		// The palette stays open underneath; the list takes less of it.
 		chat.ComboBoxDefaultMaxVisibleRows-2,
@@ -136,7 +136,7 @@ func (d *DashboardState) openWorkspacePopup() {
 	}
 	if session == nil {
 		d.CancelModal()
-		d.SetNotice("This session is no longer available.")
+		d.SetNotice(l10n.T("This session is no longer available."))
 		return
 	}
 	sessionID := session.ID
@@ -147,7 +147,7 @@ func (d *DashboardState) openWorkspacePopup() {
 	}
 	if len(choices) < 2 {
 		d.CancelModal()
-		d.SetNotice("There is no other workspace to move this session to.")
+		d.SetNotice(l10n.T("There is no other workspace to move this session to."))
 		return
 	}
 	current := max(slices.IndexFunc(choices, func(choice [2]string) bool { return choice[0] == workspaceID }), 0)
@@ -212,12 +212,12 @@ func (d *DashboardState) commitWorkspaceChoice(index int) DashboardAction {
 	d.CancelModal()
 	session := d.state.Get().Sessions.GetShared(popup.sessionID)
 	if session == nil {
-		d.SetNotice("This session is no longer available.")
+		d.SetNotice(l10n.T("This session is no longer available."))
 		return DashboardActionNone{}
 	}
 	name := sessionName(session)
 	if index == popup.current {
-		d.SetNotice(fmt.Sprintf(
+		d.SetNotice(l10n.F(
 			"Session \"%s\" is already in workspace \"%s\".",
 			FitSessionName(name, NoticeNameCells),
 			FitSessionName(workspaceName, NoticeNameCells),
