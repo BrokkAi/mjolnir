@@ -27,7 +27,7 @@ Then:
    ```
 
 `--smoke` goes beyond static prerequisite checks for Podman, Docker, and Apple
-Container, on this machine or over SSH: it launches, executes in, and removes a
+container, on this machine or over SSH: it launches, executes in, and removes a
 disposable container. It does not smoke-test a bare runtime on any machine. The Docker test also proves the writable OverlayFS attachment path
 and cleanup.
 
@@ -68,9 +68,8 @@ hand.
 
 When **Create isolated checkout** is checked for a new bare session, Mjolnir
 creates an independent clone. Source changes do not enter that clone. If you
-expected to see uncommitted files from the selected directory, inspect them there:
-
-Inspect the selected checkout on the local or remote target:
+expected to see uncommitted files from the selected directory, inspect them
+there, in the selected checkout on the local or remote target:
 
 ```console
 git -C <project-directory> status --short --untracked-files=all
