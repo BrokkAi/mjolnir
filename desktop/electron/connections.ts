@@ -3,7 +3,8 @@
 // One owner decides "which daemon, at which address, with which session":
 // this class. The proxy asks it for every request, and reports back when the
 // daemon refuses the session or stops answering, so a restarted local daemon
-// (new port, new viewer code) is found again in one place.
+// (on a new port, perhaps refusing the old session) is found again in one
+// place.
 
 import { cookiesFrom, DaemonError, discoverLocal, NotInstalledError, OutdatedError, signInLocal, type Fetch, type MjCommand } from './daemon.ts';
 
@@ -107,6 +108,9 @@ export class Connections {
     if (this.activeId !== LOCAL_ID && !this.remotes.some(remote => remote.id === this.activeId)) {
       this.activeId = LOCAL_ID;
     }
+    // A window that asked before the saved connections were read learns
+    // which daemon it is waiting for.
+    this.options.onChange?.();
     if (this.activeId === LOCAL_ID) await this.refreshLocal();
   }
 

@@ -36,6 +36,8 @@ export class DaemonError extends Error {}
 /** The `mj` on this computer is older than this app and starts a daemon that cannot sign the app in. */
 export class OutdatedError extends DaemonError {}
 
+const OUTDATED = 'Mjolnir on this computer is older than this app, and cannot sign it in. Update Mjolnir, and the app connects.';
+
 /** No `mj` command exists on this computer, which the app can fix by installing it. */
 export class NotInstalledError extends DaemonError {}
 
@@ -85,9 +87,28 @@ export async function findMj(env: NodeJS.ProcessEnv = process.env): Promise<stri
 }
 
 /**
+ * Pass each line a child prints on `stream` to `onLine` as it arrives,
+ * including a last line with no line break, which is passed when the stream
+ * ends.
+ */
+export function readLines(stream: NodeJS.ReadableStream, onLine: (line: string) => void): void {
+  let pending = '';
+  stream.setEncoding('utf8');
+  stream.on('data', (chunk: string) => {
+    const lines = (pending + chunk).split(/\r?\n/);
+    pending = lines.pop() ?? '';
+    for (const line of lines) onLine(line);
+  });
+  stream.on('end', () => {
+    if (pending) onLine(pending);
+  });
+}
+
+/**
  * Run `mj` and resolve with what it printed on standard output. What it prints
  * on standard error while it runs (`mj` reports a daemon that is slow to start
  * or is waiting for an upgrade there) is passed to `onLine` line by line.
+ * Exit status 2 is `mj` not knowing the command or one of its options.
  */
 function run(command: MjCommand, args: string[], env: NodeJS.ProcessEnv, onLine: (line: string) => void = () => {}): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -95,22 +116,23 @@ function run(command: MjCommand, args: string[], env: NodeJS.ProcessEnv, onLine:
     // command reports its own failures. Both pipes are read as they fill.
     const child = spawn(command.path, [...command.prefix, ...args], { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
-    let stderr = '';
-    let partial = '';
+    const stderr: string[] = [];
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
       stdout += chunk;
     });
-    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
-      stderr += chunk;
-      partial += chunk;
-      const lines = partial.split(/\r?\n/);
-      partial = lines.pop() ?? '';
-      for (const line of lines) if (line.trim()) onLine(line.trim());
+    readLines(child.stderr, line => {
+      stderr.push(line);
+      if (line.trim()) onLine(line.trim());
     });
     child.on('error', error => reject(new DaemonError(`Could not run \`mj ${args.join(' ')}\`: ${error.message}`)));
-    child.on('close', code => {
-      if (code === 0) resolve(stdout);
-      else reject(new DaemonError(`\`mj ${args.join(' ')}\` failed:\n${(stderr || stdout).trim() || `exit status ${code}`}`));
+    child.on('close', (code, signal) => {
+      if (code === 0) {
+        resolve(stdout);
+        return;
+      }
+      const detail = (stderr.join('\n') || stdout).trim() || (code === null ? `stopped by ${signal}` : `exit status ${code}`);
+      const failure = `\`mj ${args.join(' ')}\` failed:\n${detail}`;
+      reject(code === 2 ? new OutdatedError(`${OUTDATED}\n\n${failure}`) : new DaemonError(failure));
     });
   });
 }
@@ -123,8 +145,13 @@ export function parseEndpoint(output: string): LocalDaemon {
   } catch {
     endpoint = null;
   }
-  if (typeof endpoint?.api_address !== 'string' || typeof endpoint.api_token !== 'string' || !endpoint.api_token) {
-    throw new DaemonError(`\`mj daemon endpoint --json\` did not print the daemon's local API address. It printed:\n${output.trim().slice(0, 400)}`);
+  if (endpoint === null) {
+    throw new DaemonError(`\`mj daemon endpoint --json\` printed something other than JSON:\n${output.trim().slice(0, 400)}`);
+  }
+  // A current daemon on this computer always publishes its local API with
+  // its control endpoint; one from before the local API publishes none.
+  if (typeof endpoint.api_address !== 'string' || typeof endpoint.api_token !== 'string' || !endpoint.api_token) {
+    throw new OutdatedError(`${OUTDATED}\n\n\`mj daemon endpoint --json\` printed no local API address.`);
   }
   return { origin: new URL(`http://${endpoint.api_address}`).origin, token: endpoint.api_token };
 }
@@ -156,9 +183,7 @@ export async function signInLocal(fetchImpl: Fetch, daemon: LocalDaemon): Promis
   });
   const cookie = cookiesFrom(response);
   await response.arrayBuffer().catch(() => undefined);
-  if (response.status === 404) {
-    throw new OutdatedError('Mjolnir on this computer is older than this app, and cannot sign it in. Update Mjolnir, and the app connects.');
-  }
+  if (response.status === 404) throw new OutdatedError(OUTDATED);
   if (!response.ok || !cookie) {
     throw new DaemonError(`The daemon at ${daemon.origin} refused to sign this app in (HTTP ${response.status}).`);
   }

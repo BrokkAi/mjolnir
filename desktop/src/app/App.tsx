@@ -283,9 +283,12 @@ const OFFER_OTHERS_SECONDS = 15;
  */
 function Starting({ connection, onConnections }: { connection: ConnectionState | null; onConnections: () => void }) {
   const progress = connection?.progress ?? null;
-  // Before the main process has answered, the attempt is just beginning.
-  const [mounted] = useState(() => Date.now());
-  const elapsed = useElapsed(progress?.since ?? mounted);
+  // The count runs from when this wait began: the first attempt's start, or
+  // this screen's when the main process has not said yet. It does not jump
+  // back when the attempt ends and the sessions load.
+  const origin = useRef<number | null>(null);
+  origin.current ??= progress?.since ?? Date.now();
+  const elapsed = useElapsed(origin.current);
   const active = connection?.connections.find(item => item.id === connection.activeId);
   let title: string;
   let detail: string | null = null;
