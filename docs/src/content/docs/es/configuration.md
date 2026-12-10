@@ -248,7 +248,7 @@ Los atajos predeterminados:
 | `suspend_session` | `prefix+shift+x` | Suspender la sesión seleccionada (pregunta antes) |
 | `restart_session` | sin asignar | Reiniciar la sesión seleccionada |
 | `move_session` | sin asignar | Mover la sesión seleccionada a otro destino |
-| `destroy_session` | sin asignar | Eliminar la sesión seleccionada |
+| `destroy_session` | sin asignar | Destruir la sesión seleccionada |
 | `container_settings` | sin asignar | Editar la configuración del contenedor de la sesión seleccionada |
 | `manage_profiles` | sin asignar | Abrir la gestión de perfiles |
 | `manage_targets` | sin asignar | Abrir la gestión de destinos |

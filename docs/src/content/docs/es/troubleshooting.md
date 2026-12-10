@@ -328,7 +328,7 @@ Consulta [Interfaz web](/es/web-viewer/) para la configuración,
 ## Las exportaciones de bundles o las actualizaciones siguen esperando
 
 Las exportaciones de bundles en vivo y el reemplazo de workers requieren un
-límite de calma. Una sesión no está en calma mientras quede cualquiera de estos:
+límite sin actividad. Una sesión no se considera sin actividad mientras quede cualquiera de estos:
 
 - un prompt del usuario activo o un turno autónomo del harness;
 - un prompt o un cambio de configuración en cola;

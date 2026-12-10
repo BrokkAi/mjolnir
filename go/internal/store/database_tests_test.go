@@ -156,7 +156,11 @@ func dtNumber(v reflect.Value) float64 {
 	}
 }
 
-// dtEqualMethod compares with the type's Equal(T) bool, when it has one.
+// dtEqualMethod compares with the type's Equal(T) bool, when it has one, or
+// with a container's Equal(T, func(a, b E) bool) bool, whose elements are
+// compared as dtLooseEqual does. A container such as core.SnapshotMap holds
+// its entries in a tree whose shape follows its history, so two maps with the
+// same entries are not alike field by field.
 func dtEqualMethod(left, right reflect.Value) (bool, bool) {
 	if !left.CanInterface() || !right.CanInterface() {
 		return false, false
@@ -169,7 +173,7 @@ func dtEqualMethod(left, right reflect.Value) (bool, bool) {
 		return false, false
 	}
 	signature := method.Type()
-	if signature.NumIn() != 1 || signature.NumOut() != 1 || signature.Out(0).Kind() != reflect.Bool {
+	if signature.NumIn() < 1 || signature.NumIn() > 2 || signature.NumOut() != 1 || signature.Out(0).Kind() != reflect.Bool {
 		return false, false
 	}
 	argument := right
@@ -180,7 +184,17 @@ func dtEqualMethod(left, right reflect.Value) (bool, bool) {
 	default:
 		return false, false
 	}
-	return method.Call([]reflect.Value{argument})[0].Bool(), true
+	arguments := []reflect.Value{argument}
+	if signature.NumIn() == 2 {
+		element := signature.In(1)
+		if element.Kind() != reflect.Func || element.NumIn() != 2 || element.NumOut() != 1 || element.Out(0).Kind() != reflect.Bool {
+			return false, false
+		}
+		arguments = append(arguments, reflect.MakeFunc(element, func(pair []reflect.Value) []reflect.Value {
+			return []reflect.Value{reflect.ValueOf(dtLooseEqual(pair[0], pair[1]))}
+		}))
+	}
+	return method.Call(arguments)[0].Bool(), true
 }
 
 func dtJSONEqual(left, right []byte) bool {

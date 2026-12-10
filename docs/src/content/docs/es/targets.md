@@ -480,7 +480,7 @@ Los valores `cpus` y `memory` de un destino de contenedor son valores de reserva
 del backend para las solicitudes de inicio que no aportan una asignación
 por sesión. El asistente del terminal no parte de ellos: empieza con el tamaño
 recordado para ese host físico o con una base de 4 CPU y 8 GiB. Marcar
-**Guardar como tamaño predeterminado** en una sesión nueva convierte la elección
+**Guardar como dimensionamiento predeterminado** en una sesión nueva convierte la elección
 de esa sesión en el tamaño recordado para el host. El tamaño mínimo aceptado es
 de 2 CPU y 4 GiB. La elección por sesión prevalece sobre el valor de reserva.
 Más adelante, **Configuración del contenedor** edita la misma asignación en CPU
