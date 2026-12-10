@@ -1818,12 +1818,19 @@ func intentToAddPaths(runner GitCommandRunner, checkout string) ([]string, error
 	return paths, nil
 }
 
-// snapshotTempFile is a temporary file a guard removes.
+// snapshotTempFile is a private index a guard removes.
 type snapshotTempFile struct {
 	path string
 }
 
-func (t snapshotTempFile) remove() { os.Remove(t.path) }
+// remove removes the index and the lock Git writes beside it. Git removes
+// that lock itself unless it is killed, as a cancelled capture's process
+// group is; the runner has reaped that group before the guard runs, and no
+// other process uses this private index.
+func (t snapshotTempFile) remove() {
+	os.Remove(t.path)
+	os.Remove(t.path + ".lock")
+}
 
 // privateIndex is a private index beside the real one, which preserves
 // split-index lookup while letting snapshot inspection remove gitlinks or
