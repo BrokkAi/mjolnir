@@ -168,6 +168,7 @@ type ViewerSnapshot struct {
 	OperatorAway         bool                                                  `json:"operator_away" serde:"default"`
 	OperatorAwayRevision uint64                                                `json:"operator_away_revision" serde:"default"`
 	AutoAfkMinutes       uint32                                                `json:"auto_afk_minutes" serde:"default"`
+	Language             core.LanguageChoice                                   `json:"language" serde:"default"`
 	ProfileCapabilities  core.SharedSnapshot[core.ProfileCapabilitiesSnapshot] `json:"profile_capabilities" serde:"default"`
 	// LastSubagentPolicies is read through `core.DeserializePolicyMap` and
 	// also accepts the older member name `last_subagent_policy`.
@@ -638,6 +639,10 @@ func ViewerSnapshotFromConfigRecords(
 		}
 		bundles = append(bundles, viewerBundle)
 	}
+	language := config.Language
+	if language == "" {
+		language = core.DefaultLanguageChoice()
+	}
 	return ViewerSnapshot{
 		LastSubagentPolicies:    maps.Clone(state.LastSubagentPolicies),
 		LastOracleChoices:       maps.Clone(state.LastOracleChoices),
@@ -647,6 +652,7 @@ func ViewerSnapshotFromConfigRecords(
 		OperatorAway:            state.OperatorPresence.Away,
 		OperatorAwayRevision:    state.OperatorPresence.Revision,
 		AutoAfkMinutes:          config.Advanced.AutoAfkMinutes,
+		Language:                language,
 		SubagentsConfigured:     config.Subagents.IsConfigured(),
 		Revision:                revision,
 		GeneratedAt:             strconv.FormatUint(nowUnix(), 10),
