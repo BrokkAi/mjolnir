@@ -570,7 +570,7 @@ nunca grava no seu próprio índice. Cada instância do Mjolnir indexa apenas as
 próprias sessões, e todas as instâncias compartilham o mesmo nome de
 ferramenta, de modo que uma única pesquisa cobre todas elas.
 
-Consulte [Histórico de sessões](/pt-br/sessions/#session-history)
+Consulte [Histórico de sessões](/pt-br/sessions/#histórico-de-sessões)
 para o que o arquivamento exclui e mantém e para a regra de que a ferramenta de
 linha de comando `sessionwiki` precisa corresponder à versão que o Mjolnir
 vincula.
@@ -678,7 +678,7 @@ um aviso.
 | `straightforward` | tabela ou array de tabelas | não | vazio | Escolhas de modelo e de esforço opcional para o trabalho simples. |
 | `subtle` | tabela ou array de tabelas | não | vazio | Escolhas de modelo e de esforço opcional para o trabalho sutil. |
 | `oracle` | tabela ou array de tabelas | não | vazio | Escolhas de modelo e de esforço opcional para o oráculo somente leitura. |
-| `max_concurrent` | inteiro | não | `8` | Entre `1` e `64` vagas. Os workers ativos que compartilham um ambiente contam para o dono dele. Cada orquestrador ativo com ambiente próprio usa uma vaga sob o pai dele, e os workers dele contam para o limite do próprio orquestrador. Os workers ativos ociosos ocupam uma vaga. [Subagentes estacionados](/pt-br/sessions/#parked-sub-agents), revisores e oráculos não contam. |
+| `max_concurrent` | inteiro | não | `8` | Entre `1` e `64` vagas. Os workers ativos que compartilham um ambiente contam para o dono dele. Cada orquestrador ativo com ambiente próprio usa uma vaga sob o pai dele, e os workers dele contam para o limite do próprio orquestrador. Os workers ativos ociosos ocupam uma vaga. [Subagentes estacionados](/pt-br/sessions/#subagentes-estacionados), revisores e oráculos não contam. |
 
 Um arquivo de configuração gravado antes de existir a escolha por sessão ainda
 pode ter uma chave `enabled` aqui. Ela é lida e ignorada, e um salvamento a
@@ -706,7 +706,7 @@ pesquisável pelo Histórico de sessões (`mj sessions --session <id>`). Quando 
 pai é retomado, o agente dele é informado sobre quais subagentes foram parados
 e se cada um tinha feito a devolução, para que possa iniciá-los novamente se
 ainda precisar do trabalho deles. Consulte
-[Sessões](/pt-br/sessions/#sub-agents-and-suspend).
+[Sessões](/pt-br/sessions/#subagentes-e-suspensão).
 
 ## Perfis `[profiles.<id>]`
 

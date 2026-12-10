@@ -105,8 +105,22 @@ func TestAReviewChainResetsWhenItsReviewedCommitLands(t *testing.T) {
 		t.Fatal("the override's declined finding is stored")
 	}
 
-	// The next findings round records its captured head and arms the round-3
-	// check-in.
+	// A manual baseline at an earlier prerequisite keeps the tracked reviewed
+	// head and declines until that head itself lands.
+	baseline := groupCSetBase(t, host, session, "prerequisite", nil)
+	_, _, baseReply := manager.nextReviewer(func(_ *string, action client.ReviewerAction) bool {
+		_, ok := action.(client.ReviewerActionSetReviewBase)
+		return ok
+	})
+	groupCMustSend(t, baseReply, accepted(client.ReviewerOutcomeReviewBaseSet{Changed: true, Root: "/workspace/app", Commit: "prerequisite", Tree: "base-tree"}))
+	groupCAccepted(t, awaitPush(t, baseline))
+	state = environment.storedState()
+	reset := state.ReviewChains["/workspace/app"]
+	if reset.Round != 0 || reset.LastHeadCommit == nil || *reset.LastHeadCommit != amendedHead || len(state.DeclinedFindings) == 0 {
+		t.Fatalf("baseline lost review history: %+v", state)
+	}
+
+	// The next findings round starts a new count while retaining declines.
 	groupCPublish(t, manager, session, groupCViewAt(t, session, core.MaterializedExecutionStateRunning{StartedAtMs: 1}, core.RelayProtocolVersion))
 	request := beginCaptureReview(t, host, session, ReviewScopeWorkspace{})
 	capture, reply := nextCaptureAction(t, manager, nil)
@@ -116,13 +130,18 @@ func TestAReviewChainResetsWhenItsReviewedCommitLands(t *testing.T) {
 	groupCMustSend(t, reply, accepted(client.ReviewerOutcomeDelta{Repositories: []core.RepoDelta{groupCRepoDelta("/workspace/app")}}))
 	groupCAccepted(t, awaitPush(t, request))
 	child := waitForChild(t, environment, host, session)
+	childrenBefore := environment.childList()
+	promptBefore := childrenBefore[len(childrenBefore)-1].prompt
+	if strings.Contains(promptBefore, "Previous round's head:") || !strings.Contains(promptBefore, "<declined_findings>") {
+		t.Fatalf("round zero prompt: %s", promptBefore)
+	}
 	defect := "A correctness defect needs a fix"
 	finishChild(t, host, environment, session, child, &defect)
 	serveFindings(t, manager, host, session, "the findings verdict resolves")
 	state = environment.storedState()
 	chain := state.ReviewChains["/workspace/app"]
-	if chain.Round != 3 || !chain.IsArmed() {
-		t.Fatalf("the findings round arms the chain: %+v", chain)
+	if chain.Round != 1 || chain.IsArmed() {
+		t.Fatalf("the findings round restarts the chain: %+v", chain)
 	}
 	if chain.LastHeadCommit == nil || *chain.LastHeadCommit != "bbbbbbb456" {
 		t.Fatalf("the findings round records its captured head: %+v", chain)

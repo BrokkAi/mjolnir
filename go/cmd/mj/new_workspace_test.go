@@ -47,15 +47,34 @@ func TestNewChoosesTheWorkspaceTheCurrentFolderIsBoundTo(t *testing.T) {
 	// session is started. The target is a local one every host offers:
 	// a Windows host has no localhost target (core.HostRunsWorkers), and the
 	// folder names a workspace only for a target on this machine.
-	refusal := func() string {
+	refusalOn := func(target string) string {
 		t.Helper()
-		command := upgradeCommand(t, storage, "new", "--target", "docker", "--project-directory", project)
+		command := upgradeCommand(t, storage, "new", "--target", target, "--project-directory", project)
 		agentIsolationUnder(t, storage.path()).apply(command)
 		output := runCaptured(t, command)
 		if output.Status.Success() {
 			t.Fatalf("mj new without a profile succeeded: %s", output.Stdout)
 		}
 		return string(output.Stderr)
+	}
+	refusal := func() string {
+		t.Helper()
+		return refusalOn("docker")
+	}
+
+	// A target this instance does not have is its own refusal, naming the
+	// ones it has, not a request for more arguments; `localhost` is one on a
+	// Windows host, which runs no sessions itself.
+	for _, target := range []string{"nowhere", "localhost"} {
+		if target == "localhost" && core.HostRunsWorkers {
+			continue
+		}
+		unknown := refusalOn(target)
+		if !strings.Contains(unknown, `there is no target named "`+target+`"`) ||
+			!strings.Contains(unknown, "--target with one of: ") || !strings.Contains(unknown, "docker") ||
+			strings.Contains(unknown, "needs more than it was given") {
+			t.Fatalf("the refusal of target %s does not name the targets there are: %s", target, unknown)
+		}
 	}
 
 	unbound := refusal()

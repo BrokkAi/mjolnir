@@ -1,7 +1,7 @@
 ## Task
-Review the code changes made since the last review and provide prioritized findings.
+Review the full unreviewed changes between each repository's baseline tree and captured tree and provide prioritized findings.
 
-For each repository, inspect the changes between its baseline tree and captured tree with git and read-only tools of your choice (pass `--no-ext-diff --ignore-submodules=none` when calling `git diff`, and inspect files or subsets rather than dumping a large diff in one command). Do not build, run tests, or modify files.
+For each repository, inspect the changes between its baseline tree and captured tree with git and read-only tools of your choice (pass `--no-ext-diff --ignore-submodules=none` when calling `git diff`, and inspect files or subsets rather than dumping a large diff in one command). Do not build, run tests, or modify files. On an incremental multi-commit branch, inspect `git log --oneline` before flagging something as missing, in case an earlier unlanded commit already handled it.
 Repository root: /workspace/app
 Baseline tree: baseline123
 Captured tree: capture456
@@ -12,7 +12,7 @@ Repository: /workspace/app -- 1 file changed
   +1 -1 src/lib.rs
 </changed_files>
 
-The chronological user messages below are the authoritative intent. The primary agent's own account of its work is not provided.
+The chronological user messages below are the authoritative intent. The primary agent's own account of its work is not provided. When a decision response appears among user messages, it quotes the agent-written card for reference; only the user's selection and note are theirs.
 <user_messages order="chronological">
 <user_message index="1">
 Keep the public API stable
