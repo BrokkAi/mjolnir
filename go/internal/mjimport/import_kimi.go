@@ -124,7 +124,7 @@ func kimiNamedSessionPaths(sessions string, nativeSessionID string, rejected *[]
 	paths := []string{filepath.Join(sessions, nativeSessionID)}
 	entries, err := os.ReadDir(sessions)
 	if err != nil {
-		if importIsNotFound(err) {
+		if importDirectoryAbsent(sessions, err) {
 			return paths, nil
 		}
 		return nil, fmt.Errorf("read Kimi sessions directory %s: %w", sessions, importIOError(err))
