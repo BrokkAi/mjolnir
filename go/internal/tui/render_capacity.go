@@ -13,6 +13,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -60,7 +61,7 @@ func capacityTableRows(dashboard *DashboardState, nowEpochSeconds uint64) []Capa
 		if allListedTargetsUnavailable(detail.Reading.TargetIDs, dashboard) {
 			rows = append(rows, CapacityTableRow{
 				host:    detail.Reading.Host,
-				targets: chat.StyledLine("unavailable", chat.Muted()),
+				targets: chat.StyledLine(l10n.T("unavailable"), chat.Muted()),
 			})
 			continue
 		}
@@ -114,9 +115,9 @@ func allListedTargetsUnavailable(targetIDs []string, dashboard *DashboardState) 
 // reports what it is running.
 func capacityCPUAndMemory(detail *wiretypes.RuntimeHostCapacity, stale bool) (chat.Line, chat.Line) {
 	if detail.Refreshing {
-		return chat.StyledLine("refreshing"+chat.ThemeGlyphs().Ellipsis, chat.Muted()), chat.Line{}
+		return chat.StyledLine(l10n.T("refreshing")+chat.ThemeGlyphs().Ellipsis, chat.Muted()), chat.Line{}
 	}
-	unavailable := func() chat.Line { return chat.StyledLine("unavailable", chat.Muted()) }
+	unavailable := func() chat.Line { return chat.StyledLine(l10n.T("unavailable"), chat.Muted()) }
 	reading := &detail.Reading
 	switch {
 	case reading.Kind == core.DeploymentCapacityKindHost && reading.HasReading:
@@ -183,9 +184,9 @@ func capacityDisksCell(dashboard *DashboardState, detail *wiretypes.RuntimeHostC
 	}
 	if worst == nil {
 		if reading.StorageWarning != nil {
-			return chat.StyledLine("Disks ! "+mark, chat.Style{}.Foreground(chat.ThemePalette().Warning))
+			return chat.StyledLine(l10n.T("Disks")+" ! "+mark, chat.Style{}.Foreground(chat.ThemePalette().Warning))
 		}
-		return chat.RawLine("Disks " + mark)
+		return chat.RawLine(l10n.T("Disks") + " " + mark)
 	}
 	return chat.StyledLine(
 		fmt.Sprintf("%s%s %s", reading.FilesystemPlace(worst), core.StorageConditionFlag(worst.Condition), mark),
@@ -212,7 +213,7 @@ func capacityDisksMenuLines(detail *wiretypes.RuntimeHostCapacity) []chat.Line {
 	for i := range reading.Filesystems {
 		filesystem := &reading.Filesystems[i]
 		lines[i] = chat.StyledLine(
-			fmt.Sprintf("%s %s free of %s%s",
+			l10n.F("%s %s free of %s%s",
 				reading.FilesystemPlace(filesystem),
 				formatResourceBytes(filesystem.AvailableBytes),
 				formatResourceBytes(filesystem.TotalBytes),
@@ -240,13 +241,24 @@ func capacityTableLines(dashboard *DashboardState) int {
 // capacityHeaders is the Targets table's headings. The Disks column has no
 // heading: its cell already says `Disks ▾`, or names the filesystem it is
 // about.
-var capacityHeaders = [5]string{"Host / fleet", "Targets", "CPU", "RAM", ""}
+var capacityHeaders = [5]l10n.Text{"Host / fleet", "Targets", "CPU", "RAM"}
+
+// capacityHeadings is capacityHeaders in the interface's language.
+func capacityHeadings() []string {
+	headings := make([]string, len(capacityHeaders))
+	for i, header := range capacityHeaders {
+		// The unnamed Disks column stays empty: T of the empty text is empty.
+		headings[i] = header.T()
+	}
+	return headings
+}
 
 // capacityColumnWidths is the column widths of the Targets table, one per
 // heading. A notice line is deliberately absent from this list: it spans the
 // columns under Targets instead, so a stale reading cannot make the pane ask
 // for more width.
 func capacityColumnWidths(rows []CapacityTableRow) []int {
+	headings := capacityHeadings()
 	column := func(header string, cell func(row *CapacityTableRow) int) int {
 		return quotaColumnWidth(header, func(yield func(int) bool) {
 			for i := range rows {
@@ -257,11 +269,11 @@ func capacityColumnWidths(rows []CapacityTableRow) []int {
 		}, math.MaxUint16)
 	}
 	return []int{
-		column(capacityHeaders[0], func(row *CapacityTableRow) int { return chat.RawLine(row.host).Width() }),
-		column(capacityHeaders[1], func(row *CapacityTableRow) int { return row.targets.Width() }),
-		column(capacityHeaders[2], func(row *CapacityTableRow) int { return row.cpu.Width() }),
-		column(capacityHeaders[3], func(row *CapacityTableRow) int { return row.memory.Width() }),
-		column(capacityHeaders[4], func(row *CapacityTableRow) int { return row.disks.Width() }),
+		column(headings[0], func(row *CapacityTableRow) int { return chat.RawLine(row.host).Width() }),
+		column(headings[1], func(row *CapacityTableRow) int { return row.targets.Width() }),
+		column(headings[2], func(row *CapacityTableRow) int { return row.cpu.Width() }),
+		column(headings[3], func(row *CapacityTableRow) int { return row.memory.Width() }),
+		column(headings[4], func(row *CapacityTableRow) int { return row.disks.Width() }),
 	}
 }
 
@@ -293,7 +305,7 @@ func renderCapacity(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	focused := dashboard.focus == FocusTargets
 	// On the combined surface (size is set) the title opens the pane's
 	// menu, and says so with a dropdown mark.
-	label := paneTitleLabel("Targets", size != nil)
+	label := paneTitleLabel(l10n.T("Targets"), size != nil)
 	pressed := false
 	if size != nil {
 		titleBudget := paneTitleContentWidth(area.Dx(), dashboard.paneMaximizeEnabled(SupportPaneTargets))
@@ -348,7 +360,7 @@ func renderCapacity(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	}
 	table := NewTable(tableRows, constraints).
 		WithColumnSpacing(capacityColumnSpacing).
-		WithHeader(NewTableRowFromStrings(capacityHeaders[:]...).WithStyle(chat.Muted().Patch(chat.Raised()))).
+		WithHeader(NewTableRowFromStrings(capacityHeadings()...).WithStyle(chat.Muted().Patch(chat.Raised()))).
 		WithRowHighlightStyle(highlightStyle).
 		WithHighlightSymbol(highlightSymbol).
 		WithHighlightSpacing(TableHighlightSpacingAlways).
@@ -371,9 +383,9 @@ func renderCapacity(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	registerDisksButtons(dashboard, &columns, disksButtons, rowHeights, state.Offset())
 	renderCapacityNotices(frame, &columns, notices, rowHeights, state.Offset())
 	if len(dashboard.capacityDetails) == 0 {
-		message := "Waiting for target readings."
+		message := l10n.T("Waiting for target readings.")
 		if len(dashboard.config.Get().Targets) == 0 {
-			message = "Add a target in Settings."
+			message = l10n.T("Add a target in Settings.")
 		}
 		frame.RenderWidget(
 			chat.NewParagraph(chat.RawText(message)).WithStyle(chat.Muted()).WithWrap(chat.Wrap{Trim: true}),
@@ -456,7 +468,7 @@ func renderCapacityNotices(frame *chat.Frame, columns *CapacityColumns, notices 
 
 // addMachineLabel is the Targets pane's own button for the Add machine
 // command, padded as the Sessions pane pads Create and Open.
-const addMachineLabel = " Add machine "
+func addMachineLabel() string { return " " + l10n.T("Add machine") + " " }
 
 // renderAddMachineButton draws Add machine at the right end of the Targets
 // heading row, where the table has no heading of its own: the Disks column
@@ -465,7 +477,8 @@ const addMachineLabel = " Add machine "
 // it beside the headings leaves it out; the title's menu has it as well.
 func renderAddMachineButton(frame *chat.Frame, columns *CapacityColumns, dashboard *DashboardState) {
 	inner := columns.inner
-	width := chat.RawLine(addMachineLabel).Width()
+	label := addMachineLabel()
+	width := chat.RawLine(label).Width()
 	x := inner.Max.X - width
 	// The heading before Disks is the last one with text.
 	headings := columns.columns[len(capacityHeaders)-2].Max.X
@@ -479,7 +492,7 @@ func renderAddMachineButton(frame *chat.Frame, columns *CapacityColumns, dashboa
 	if dashboard.surfaceForm.IsArmed(control) {
 		style = chat.FocusControl()
 	}
-	frame.RenderWidget(chat.NewParagraph(chat.RawText(addMachineLabel)).WithStyle(style), area)
+	frame.RenderWidget(chat.NewParagraph(chat.RawText(label)).WithStyle(style), area)
 }
 
 // registerDisksButtons registers each visible row's Disks summary as the
