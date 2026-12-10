@@ -228,3 +228,14 @@ func TestWindowsPathSpellingsCompareTheSameEverywhere(t *testing.T) {
 		}
 	}
 }
+
+func TestHostPathKeyEquivalence(t *testing.T) {
+	paths := []string{"", "/", "//", "/a", "/a/.", "/a//b", "/a/b/", "a", "a/../b", "a/b", "a\x00b", "a/b\x00c", `C:\a`, `c:/a`, `\\server\share`, `\\?\C:\a`, ".", ".."}
+	for _, a := range paths {
+		for _, b := range paths {
+			if got, want := HostPathKey(a) == HostPathKey(b), HostPathEqual(a, b); got != want {
+				t.Errorf("key equality for %q and %q = %v, want %v", a, b, got, want)
+			}
+		}
+	}
+}

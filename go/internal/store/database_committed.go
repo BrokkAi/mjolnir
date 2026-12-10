@@ -572,6 +572,7 @@ func finishOperation(connection *Connection, previous *CommittedState, sessionsR
 	subagentReports := previous.SubagentReports
 	turns := previous.Turns
 	changedHistory := core.NewStateState()
+	var mountHistory map[string][]string
 	changed := false
 	relations := map[string]struct{}{}
 	retiredAllocations := previous.RetiredContainerAllocations
@@ -826,12 +827,15 @@ func finishOperation(connection *Connection, previous *CommittedState, sessionsR
 				changed = true
 			}
 		case "mount_history":
-			history, err := readMountHistory(transaction)
-			if err != nil {
-				return nil, err
+			if mountHistory == nil {
+				var err error
+				mountHistory, err = readMountHistory(transaction)
+				if err != nil {
+					return nil, err
+				}
 			}
 			var paths *[]string
-			if found := history[key]; len(found) > 0 {
+			if found := mountHistory[key]; len(found) > 0 {
 				paths = &found
 			}
 			current := state.MountHistory.GetShared(key)
