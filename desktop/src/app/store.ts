@@ -14,10 +14,12 @@ interface Saved {
   panel: PanelMode | null;
   sidebarWidth: number;
   panelWidth: number;
+  /** Height of the terminal drawer, in pixels. */
+  terminalHeight: number;
 }
 
 const KEY = 'mj-desktop-layout';
-const DEFAULTS: Saved = { groupBy: 'attention', sidebarOpen: true, panel: null, sidebarWidth: 320, panelWidth: 520 };
+const DEFAULTS: Saved = { groupBy: 'attention', sidebarOpen: true, panel: null, sidebarWidth: 320, panelWidth: 520, terminalHeight: 280 };
 
 function load(): Saved {
   try {
@@ -45,8 +47,12 @@ interface DesktopState extends Saved {
   filter: string;
   /** Explicit fold choices; absent means "use the default for this row". */
   collapsed: Record<string, boolean>;
-  shellOpen: boolean;
+  /** The terminal drawer is showing. Closing it hides the shells; it does not end them. */
+  terminalOpen: boolean;
+  /** Sessions with a shell open, each in its own terminal frame. */
+  terminals: string[];
   paletteOpen: boolean;
+  phoneOpen: boolean;
   shortcutsOpen: boolean;
   /** The one open session actions menu, whichever control opened it. */
   sessionMenu: SessionMenuAnchor | null;
@@ -58,6 +64,10 @@ interface DesktopState extends Saved {
   focus: (pane: 'main' | 'split') => void;
   set: (patch: Partial<DesktopState>) => void;
   setCollapsed: (key: string, value: boolean) => void;
+  /** Start a shell for the session unless it has one. */
+  openTerminal: (id: string) => void;
+  /** End the session's shell: removing its frame closes the stream that owns it. */
+  endTerminal: (id: string) => void;
 }
 
 export const useDesktop = create<DesktopState>((set, get) => ({
@@ -66,8 +76,10 @@ export const useDesktop = create<DesktopState>((set, get) => ({
   focused: 'main',
   filter: '',
   collapsed: {},
-  shellOpen: false,
+  terminalOpen: false,
+  terminals: [],
   paletteOpen: false,
+  phoneOpen: false,
   shortcutsOpen: false,
   sessionMenu: null,
   pushBranchFor: null,
@@ -96,9 +108,9 @@ export const useDesktop = create<DesktopState>((set, get) => ({
   },
   set(patch) {
     set(patch);
-    const { groupBy, sidebarOpen, panel, sidebarWidth, panelWidth } = get();
+    const { groupBy, sidebarOpen, panel, sidebarWidth, panelWidth, terminalHeight } = get();
     try {
-      localStorage.setItem(KEY, JSON.stringify({ groupBy, sidebarOpen, panel, sidebarWidth, panelWidth } satisfies Saved));
+      localStorage.setItem(KEY, JSON.stringify({ groupBy, sidebarOpen, panel, sidebarWidth, panelWidth, terminalHeight } satisfies Saved));
     } catch {
       // Layout is a convenience; a full or disabled store only loses it.
     }
@@ -106,9 +118,15 @@ export const useDesktop = create<DesktopState>((set, get) => ({
   setCollapsed(key, value) {
     set({ collapsed: { ...get().collapsed, [key]: value } });
   },
+  openTerminal(id) {
+    if (!get().terminals.includes(id)) set({ terminals: [...get().terminals, id] });
+  },
+  endTerminal(id) {
+    set({ terminals: get().terminals.filter(item => item !== id) });
+  },
 }));
 
-/** The session the side panel and shell drawer describe: the focused pane's. */
+/** The session the side panel and the terminal drawer describe: the focused pane's. */
 export function useFocusedSessionId(): string | null {
   const mainId = useUiStore(state => (state.route.name === 'conversation' ? state.route.sessionId : null));
   const splitId = useDesktop(state => state.splitId);

@@ -38,6 +38,13 @@ export interface DesktopBridge {
   notify(input: { title: string; body: string; sessionId: string }): void;
   onOpenSession(handler: (sessionId: string) => void): () => void;
   onCommand(handler: (command: string) => void): () => void;
+  /**
+   * The terminal has the keyboard, or gave it up. While it has it on Linux
+   * and Windows, the application menu's shortcuts are the shell's keys: Ctrl+D
+   * ends input and Ctrl+B is tmux's prefix, not "toggle the changes panel" or
+   * the sidebar.
+   */
+  setTerminalFocus(focused: boolean): void;
 }
 
 declare global {

@@ -56,6 +56,45 @@ type TerminalStreams interface {
 	// TerminalOpenLogin answers the terminal id and its output stream.
 	TerminalOpenLogin(request client.LoginTerminalRequest, shutdown context.Context) (string, TerminalStream, error)
 	TerminalSendLoginInput(ctx context.Context, id string, input client.TerminalInput) error
+	// ViewerOpenSessionTerminal answers the id and output stream of a shell
+	// in the session's working directory. It takes input and ends the way a
+	// login terminal does: through TerminalSendLoginInput under its id, and
+	// when its stream is closed or shutdown ends.
+	ViewerOpenSessionTerminal(ctx context.Context, sessionID string, cols, rows uint16, shutdown context.Context) (string, TerminalStream, error)
+}
+
+// sessionTerminalRequest is the body of a session terminal's open request:
+// the size of the viewer's terminal, in character cells.
+type sessionTerminalRequest struct {
+	Cols uint16 `json:"cols"`
+	Rows uint16 `json:"rows"`
+}
+
+// openSessionTerminal is `POST /api/v1/viewer/sessions/{session_id}/terminal`:
+// Path<String>, Json<sessionTerminalRequest>. Like the login terminal's, the
+// response carries the terminal id in the client.LoginTerminalIDHeader header
+// and streams client.TerminalOutput as NDJSON; closing it ends the shell.
+func openSessionTerminal(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
+	sessionID := r.PathValue("session_id")
+	if err := validatePublicID(sessionID); err != nil {
+		return nil, err
+	}
+	recordRequestSession(ctx, sessionID)
+	request, err := ExtractJSON[sessionTerminalRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := dashboardBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	id, stream, err := backend.ViewerOpenSessionTerminal(ctx, sessionID, request.Cols, request.Rows, state.shutdown)
+	if err != nil {
+		return nil, err
+	}
+	response := ndjsonResponse(ctx, stream)
+	response.Header.Set(client.LoginTerminalIDHeader, id)
+	return response, nil
 }
 
 // runtimeChanges: Json<client.RuntimeChangesRequest>.
