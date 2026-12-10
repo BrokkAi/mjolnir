@@ -176,6 +176,10 @@ func documentationDashboard() *DashboardState {
 	dashboard.SetCurrentSession(&current)
 	dashboard.SetPaneSize(SupportPaneSessions, core.PaneSizeStandard)
 	dashboard.focus = FocusPrompt
+	// The daemon publishes each session's verdict, which is what lists it;
+	// without one only the attached session would show.
+	publishFixtureVerdicts(dashboard)
+	dashboard.quotaProviders.settle()
 
 	conversation := documentationConversation()
 	dashboard.ApplyMaterializedSession(&conversation)
@@ -252,9 +256,22 @@ func documentationConversation() core.MaterializedSession {
 			"The shared styles live in `mj-chat/src/theme.rs`; session behavior is unchanged."),
 	})
 	conversation.Execution = core.MaterializedExecutionStateIdle{}
-	lastActivity := int64(docsScreenshotsNowEpochSeconds())*1_000 - 3_000
+	nowMs := int64(docsScreenshotsNowEpochSeconds()) * 1_000
+	documentationTimes(conversation.Transcript, nowMs)
+	lastActivity := nowMs - 3_000
 	conversation.LastActivityAtMs = &lastActivity
 	return conversation
+}
+
+// documentationTimes stamps transcript as written over the last few minutes
+// before nowMs, a minute apart, so the conversation reads as today's work.
+// The test helpers stamp items from the epoch, which reads as 1970.
+func documentationTimes(transcript []*core.TranscriptItem, nowMs int64) {
+	for index, item := range transcript {
+		at := nowMs - int64(len(transcript)-index)*60_000
+		item.CreatedAtMs = at
+		item.LastChangedAtMs = at
+	}
 }
 
 func applyDocumentationTranscript(dashboard *DashboardState, sessionID string, transcript []*core.TranscriptItem, running bool, nowEpochSeconds uint64) {
@@ -263,6 +280,7 @@ func applyDocumentationTranscript(dashboard *DashboardState, sessionID string, t
 		nowMs = math.MaxInt64 / 1_000 * 1_000
 	}
 	materialized := materializedSessionFor(sessionID, transcript)
+	documentationTimes(materialized.Transcript, nowMs)
 	if running {
 		materialized.Execution = core.MaterializedExecutionStateRunning{StartedAtMs: nowMs - 74_000}
 	} else {
