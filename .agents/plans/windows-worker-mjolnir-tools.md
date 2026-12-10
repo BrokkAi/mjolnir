@@ -23,6 +23,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Surprises & Discoveries
 
+- Observation: Windows local authentication timeouts must retain their underlying error so mailbox timing records identify them as timeouts; native tests cover both authentication and response timeouts.
+
 - Observation: Windows UNC, verbatim and device prefixes imply a root even without a trailing separator. The native path test covers both spellings. Symlink fixtures skip only when Windows reports the specific missing symlink privilege.
 
 - Observation: root ownership locks protect current Windows workers, but the control endpoint probe also protects legacy workers without the lock; use the authenticated local transport on both platforms.

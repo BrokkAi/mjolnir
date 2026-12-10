@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -254,6 +255,48 @@ func TestMailboxHookTimingTimeoutFailsOpen(t *testing.T) {
 	}
 	if record["total_us"].(float64) < float64(timeout.Microseconds()) {
 		t.Fatalf("total_us %v below the timeout", record["total_us"])
+	}
+	if runtime.GOOS == "windows" {
+		t.Run("authentication timeout", func(t *testing.T) {
+			root := core.ShortTempDir(t)
+			socket := filepath.Join(root, "control.sock")
+			listener := mailboxListen(t, socket)
+			defer listener.Close()
+			if err := listener.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			release := make(chan struct{})
+			served := make(chan error, 1)
+			go func() {
+				pending, err := listener.listener.AcceptPending()
+				if err != nil {
+					served <- err
+					return
+				}
+				defer pending.Close()
+				<-release
+				served <- nil
+			}()
+			var output bytes.Buffer
+			err := mailboxHookRunWithTimeout(socket, "PostToolBatch", HookOutputFormatStandard, strings.NewReader("{}"), &output, 5*time.Second)
+			close(release)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := <-served; err != nil {
+				t.Fatal(err)
+			}
+			if output.String() != "{}\n" {
+				t.Fatalf("output = %q", output.String())
+			}
+			record := mailboxHookTimingRecord(t, root)
+			if record["outcome"] != "timeout" {
+				t.Fatalf("outcome = %v", record["outcome"])
+			}
+			if record["drain_connect_us"] == nil || record["drain_rpc_us"] != nil {
+				t.Fatalf("timing = %v", record)
+			}
+		})
 	}
 }
 

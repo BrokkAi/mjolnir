@@ -169,7 +169,7 @@ func BindOwnedLocalListener(path string) (*LocalListener, *SocketGuard, error) {
 func socketHandshakeError(err error, unauthorized string) error {
 	var netError net.Error
 	if errors.As(err, &netError) && netError.Timeout() {
-		return errors.New("local socket authentication timed out")
+		return fmt.Errorf("local socket authentication timed out: %w", err)
 	}
 	return fmt.Errorf("%s: %w", unauthorized, err)
 }
