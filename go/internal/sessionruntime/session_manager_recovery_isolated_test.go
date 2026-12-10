@@ -27,7 +27,6 @@ import (
 // serving the handshake must ask for a worker restart, whatever its
 // failure happens to read like.
 func TestAProxyThatDiesBeforeHelloRequestsAWorkerRestart(t *testing.T) {
-	skipRecoveryOnWindows(t)
 	if !isolatedProjectionChild(t, "MJ_TEST_A_PROXY_THAT_DIES_BEFORE_HELLO_REQUESTS_A_WORKER_RESTART") {
 		return
 	}
@@ -53,7 +52,6 @@ func TestAProxyThatDiesBeforeHelloRequestsAWorkerRestart(t *testing.T) {
 // there would strip the cause and silently cost the checkpoint path its
 // restart decision, so prove the typed cause survives the handoff.
 func TestAFailedLeaseKeepsTheCauseThatDecidesAWorkerRestart(t *testing.T) {
-	skipRecoveryOnWindows(t)
 	if !isolatedProjectionChild(t, "MJ_TEST_A_FAILED_LEASE_KEEPS_THE_CAUSE_THAT_DECIDES_A_WORKER_RESTART") {
 		return
 	}
@@ -87,7 +85,6 @@ func TestAFailedLeaseKeepsTheCauseThatDecidesAWorkerRestart(t *testing.T) {
 
 // Hard-won: 58e37a647: A disconnected session with a marked exit kept polling.
 func TestRecoveryStopsAtAMarkedHarnessStartupFailure(t *testing.T) {
-	skipRecoveryOnWindows(t)
 	if !isolatedProjectionChild(t, "MJ_STARTUP_FAILURE_RECOVERY_CHILD") {
 		return
 	}
@@ -267,7 +264,6 @@ func probeAndRestartPlan() sessiontypes.WorkerRecoveryPlan {
 }
 
 func TestStaleRecoveryChecksDurableStateUnderTargetOwnership(t *testing.T) {
-	skipRecoveryOnWindows(t)
 	if !isolatedProjectionChild(t, "MJ_STALE_RECOVERY_TEST_CHILD") {
 		return
 	}
