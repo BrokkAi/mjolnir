@@ -222,6 +222,15 @@ async function show(language: Language): Promise<void> {
 }
 
 /**
+ * Offer a catalog that is not one of the files, as the tests' pseudo-language
+ * (`__tests__/pseudo.ts`) is, so the configuration can name it like any other.
+ * Nothing in the app calls it.
+ */
+export function registerCatalog(file: CatalogFile): void {
+  loaders.set(file.language, async () => file);
+}
+
+/**
  * Show the language this browser showed last, or the one its preferences
  * choose, before anything is drawn: the snapshot that says which language is
  * configured arrives after the first frame.
