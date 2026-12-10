@@ -22,49 +22,44 @@ func ec2ScriptLines(lines ...string) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
-// ec2FixtureShellDirectory sets $fixture, in a shell fake, to the fixture
-// directory as the shell spells it. Git's shell on Windows takes the
-// directory's Windows name but prints and joins paths its own way
-// (`/c/Users/...`), and the fake host's paths must be that shell's.
-const ec2FixtureShellDirectory = `fixture=$(cd -- "$MJ_EC2_FIXTURE_CHILD" && pwd) || exit 1`
+// The shell fakes find the fixture directory in MJ_EC2_FIXTURE_SHELL_DIR,
+// spelled as their shell spells it (ec2FixtureOutput says why).
 
 // ec2SCPFixture copies the uploaded file into the fake host's home: a
 // relative destination is under that home, and an absolute one is the
 // fake host's own path for it.
 var ec2SCPFixture = ec2ScriptLines(
-	ec2FixtureShellDirectory,
 	`source= remote=`,
 	`for argument do source=$remote; remote=$argument; done`,
 	`remote=${remote#*:}`,
-	`case $remote in /*) destination=$remote ;; *) destination=$fixture/remote-home/$remote ;; esac`,
+	`case $remote in /*) destination=$remote ;; *) destination=$MJ_EC2_FIXTURE_SHELL_DIR/remote-home/$remote ;; esac`,
 	`mkdir -p -- "${destination%/*}" && cat -- "$source" > "$destination"`,
 )
 
 // ec2SSHFixture runs the remote command of an ssh invocation on this
 // computer, in the fake host's home.
 var ec2SSHFixture = ec2ScriptLines(
-	ec2FixtureShellDirectory,
-	`printf '%s\n' "$*" >> "$fixture/ssh-calls"`,
+	`printf '%s\n' "$*" >> "$MJ_EC2_FIXTURE_SHELL_DIR/ssh-calls"`,
 	`case " $* " in *' -O check '*) exit 0 ;; *' ControlMaster=yes '*) exit 0 ;; esac`,
-	`export HOME="$fixture/remote-home" SHELL=/bin/bash`,
+	`export HOME="$MJ_EC2_FIXTURE_SHELL_DIR/remote-home" SHELL=/bin/bash`,
 	`cd "$HOME" || exit 1`,
-	`export PATH="$fixture/remote-bin:$PATH"`,
+	`export PATH="$MJ_EC2_FIXTURE_SHELL_DIR/remote-bin:$PATH"`,
 	`unset XDG_CONFIG_HOME XDG_DATA_HOME`,
 	`for remote_command do :; done`,
 	// The host's boot ID lives in a fixture file that a reboot replaces.
-	`[ -e "$fixture/boot_id" ] || echo boot-1 > "$fixture/boot_id"`,
-	`remote_command=$(printf '%s' "$remote_command" | sed "s#/proc/sys/kernel/random/boot_id#$fixture/boot_id#g")`,
+	`[ -e "$MJ_EC2_FIXTURE_SHELL_DIR/boot_id" ] || echo boot-1 > "$MJ_EC2_FIXTURE_SHELL_DIR/boot_id"`,
+	`remote_command=$(printf '%s' "$remote_command" | sed "s#/proc/sys/kernel/random/boot_id#$MJ_EC2_FIXTURE_SHELL_DIR/boot_id#g")`,
 	`case "$remote_command" in`,
-	`*worker-binaries/.upload-*mkdir*|*mkdir*worker-binaries/.upload-*) if [ -e "$fixture/parallel-podman" ]; then touch "$HOME/worker-started"; tries=0; while [ ! -e "$HOME/pull-started" ]; do tries=$((tries+1)); [ "$tries" -lt 500 ] || exit 99; sleep 0.01; done; fi; exec sh -c "$remote_command" ;;`,
-	`*hel-mbx-stage*) if [ -e "$fixture/fail-mbx-upload" ]; then sh -c "$remote_command"; exit 1; fi; exec sh -c "$remote_command" ;;`,
-	`*'systemctl --no-block reboot'*) echo boot-2 > "$fixture/boot_id" ;;`,
+	`*worker-binaries/.upload-*mkdir*|*mkdir*worker-binaries/.upload-*) if [ -e "$MJ_EC2_FIXTURE_SHELL_DIR/parallel-podman" ]; then touch "$HOME/worker-started"; tries=0; while [ ! -e "$HOME/pull-started" ]; do tries=$((tries+1)); [ "$tries" -lt 500 ] || exit 99; sleep 0.01; done; fi; exec sh -c "$remote_command" ;;`,
+	`*hel-mbx-stage*) if [ -e "$MJ_EC2_FIXTURE_SHELL_DIR/fail-mbx-upload" ]; then sh -c "$remote_command"; exit 1; fi; exec sh -c "$remote_command" ;;`,
+	`*'systemctl --no-block reboot'*) echo boot-2 > "$MJ_EC2_FIXTURE_SHELL_DIR/boot_id" ;;`,
 	`*dmesg*) printf '6.18.56-126.188.amzn2023\nnitro_enclaves: CMA pool: 49152 MiB reserved\n' ;;`,
 	// `tune` pipes the sysctl script to `sudo bash -s`; capture it
 	// instead of running it on the test host.
-	`*'sudo bash -s'*) printf 'MJOLNIR-SSH-SESSION-STARTED\n'; cat > "$fixture/tune-script" ;;`,
+	`*'sudo bash -s'*) printf 'MJOLNIR-SSH-SESSION-STARTED\n'; cat > "$MJ_EC2_FIXTURE_SHELL_DIR/tune-script" ;;`,
 	"*'cat /proc/sys/fs/inotify/max_user_instances'*) printf 'fs.inotify.max_user_instances=8192\nkernel.keys.maxkeys=4096\n' ;;",
 	`*microvm*"'image' 'inspect'"*) exit 125 ;;`,
-	`*microvm*"'pull'"*) if [ -e "$fixture/parallel-pulls" ]; then marker=$(printf '%s' "$remote_command" | cksum | cut -d' ' -f1); mkdir -p "$HOME/pull-barrier"; touch "$HOME/pull-barrier/$marker"; tries=0; while [ "$(ls "$HOME/pull-barrier" | wc -l)" -lt 2 ]; do tries=$((tries+1)); [ "$tries" -lt 500 ] || exit 99; sleep 0.01; done; touch "$HOME/pull-barrier/$marker.done"; fi ;;`,
+	`*microvm*"'pull'"*) if [ -e "$MJ_EC2_FIXTURE_SHELL_DIR/parallel-pulls" ]; then marker=$(printf '%s' "$remote_command" | cksum | cut -d' ' -f1); mkdir -p "$HOME/pull-barrier"; touch "$HOME/pull-barrier/$marker"; tries=0; while [ "$(ls "$HOME/pull-barrier" | wc -l)" -lt 2 ]; do tries=$((tries+1)); [ "$tries" -lt 500 ] || exit 99; sleep 0.01; done; touch "$HOME/pull-barrier/$marker.done"; fi ;;`,
 	`*) exec sh -c "$remote_command" ;;`,
 	`esac`,
 )
@@ -189,6 +184,12 @@ func ec2FixtureOutput(t *testing.T, expectedWarning string) *core.ProcessOutput 
 			paths = append(paths, entry)
 		}
 	}
+	// The fake host is a POSIX shell here, and its paths are that shell's:
+	// on Windows Git's shell spells this machine's paths its own way.
+	shellDirectory, err := core.POSIXShellPath(directory)
+	if err != nil {
+		t.Fatalf("spell %s for the fake host's shell: %v", directory, err)
+	}
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatalf("locate the running test binary: %v", err)
@@ -196,6 +197,7 @@ func ec2FixtureOutput(t *testing.T, expectedWarning string) *core.ProcessOutput 
 	command := exec.Command(executable, "-test.run=^"+t.Name()+"$", "-test.v", "-test.count=1")
 	command.Env = append(os.Environ(),
 		"MJ_EC2_FIXTURE_CHILD="+directory,
+		"MJ_EC2_FIXTURE_SHELL_DIR="+shellDirectory,
 		"MJ_CONFIG_DIR="+filepath.Join(directory, "config"),
 		"MJ_DATA_DIR="+filepath.Join(directory, "data"),
 		"MJ_INSTANCE=ec2-fixture",
