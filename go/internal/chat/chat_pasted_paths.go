@@ -294,6 +294,9 @@ func pathFrom(text string) PastedPath {
 		if !ok {
 			return nil
 		}
+		if isWindowsPath(path) && runtime.GOOS != "windows" {
+			return PastedPathWindows{Path: path}
+		}
 		return PastedPathLocal{Path: path}
 	}
 	if isWindowsPath(text) {
