@@ -223,7 +223,7 @@ teclado e o Mjolnir está interceptando a tecla:
 
 Um `?` simples continua abrindo a ajuda quando o foco está fora do Prompt,
 independentemente do prefixo. Consulte [Interface do
-terminal](/pt-br/terminal-surface/#prefix-key) para a tabela padrão completa e
+terminal](/pt-br/terminal-surface/#tecla-de-prefixo) para a tabela padrão completa e
 a [Referência de configuração](/pt-br/configuration/#teclas-keys) para associar o
 prefixo a outra tecla.
 
@@ -477,7 +477,7 @@ próprio mecanismo de fala do daemon faz a transcrição, e o primeiro ditado
 espera enquanto cerca de 250 MB são baixados do GitHub: um download com falha
 é informado, e o ditado seguinte tenta novamente. Esse mecanismo precisa da
 biblioteca padrão C++ (`libstdc++`) em um host de daemon Linux. Consulte
-[Ditado por voz](/pt-br/terminal-surface/#voice-dictation).
+[Ditado por voz](/pt-br/terminal-surface/#ditado-por-voz).
 
 ## Qual build está em execução
 
