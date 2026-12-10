@@ -1,4 +1,262 @@
 {
+  "two_live_messages": {
+    "latest_seq": 3,
+    "presentation_key": "ace38fc96afe09945e0114da8cfe161a6feec9650be615c23d4b43021889d15a",
+    "window_start_seq": 1,
+    "reset": false,
+    "entries": [
+      {
+        "id": 1,
+        "updated_seq": 1,
+        "role": "system",
+        "label": "Mjolnir",
+        "recorded_at_ms": 100,
+        "lines": [
+          "Agent continued on its own"
+        ],
+        "glyph": "─",
+        "tone": "system"
+      },
+      {
+        "id": 2,
+        "updated_seq": 2,
+        "role": "agent",
+        "label": "Agent",
+        "recorded_at_ms": 200,
+        "lines": [
+          "First message."
+        ],
+        "glyph": "●",
+        "tone": "agent"
+      },
+      {
+        "id": 3,
+        "updated_seq": 3,
+        "role": "agent",
+        "label": "Agent",
+        "recorded_at_ms": 300,
+        "lines": [
+          "Second message."
+        ],
+        "glyph": "●",
+        "tone": "agent"
+      }
+    ]
+  },
+  "held_interjection": {
+    "latest_seq": 4,
+    "presentation_key": "ace38fc96afe09945e0114da8cfe161a6feec9650be615c23d4b43021889d15a",
+    "window_start_seq": 1,
+    "reset": false,
+    "entries": [
+      {
+        "id": 1,
+        "updated_seq": 1,
+        "role": "system",
+        "label": "Mjolnir",
+        "recorded_at_ms": 100,
+        "lines": [
+          "Agent continued on its own"
+        ],
+        "glyph": "─",
+        "tone": "system"
+      },
+      {
+        "id": 2,
+        "updated_seq": 2,
+        "role": "agent",
+        "label": "Agent",
+        "recorded_at_ms": 200,
+        "lines": [
+          "First message."
+        ],
+        "glyph": "●",
+        "tone": "agent"
+      },
+      {
+        "id": 3,
+        "updated_seq": 3,
+        "role": "agent",
+        "label": "Agent",
+        "recorded_at_ms": 300,
+        "lines": [
+          "Second message."
+        ],
+        "glyph": "●",
+        "tone": "agent"
+      }
+    ]
+  },
+  "before_reopen": {
+    "latest_seq": 6,
+    "presentation_key": "ace38fc96afe09945e0114da8cfe161a6feec9650be615c23d4b43021889d15a",
+    "window_start_seq": 1,
+    "reset": false,
+    "entries": [
+      {
+        "id": 1,
+        "updated_seq": 1,
+        "role": "system",
+        "label": "Mjolnir",
+        "recorded_at_ms": 100,
+        "lines": [
+          "Agent continued on its own"
+        ],
+        "glyph": "─",
+        "tone": "system"
+      },
+      {
+        "id": 2,
+        "updated_seq": 2,
+        "role": "agent",
+        "label": "Agent",
+        "recorded_at_ms": 200,
+        "lines": [
+          "First message."
+        ],
+        "glyph": "●",
+        "tone": "agent"
+      },
+      {
+        "id": 3,
+        "updated_seq": 3,
+        "role": "agent",
+        "label": "Agent",
+        "recorded_at_ms": 300,
+        "lines": [
+          "Second message."
+        ],
+        "glyph": "●",
+        "tone": "agent"
+      },
+      {
+        "stable_id": "message:held-mail",
+        "id": 4,
+        "updated_seq": 6,
+        "role": "message",
+        "label": "Message from Builder",
+        "recorded_at_ms": 400,
+        "lines": [
+          "Build started."
+        ],
+        "glyph": "←",
+        "tone": "message"
+      },
+      {
+        "stable_id": "tool:tool-1",
+        "id": 5,
+        "updated_seq": 6,
+        "role": "tool",
+        "label": "Tool · done",
+        "recorded_at_ms": 500,
+        "tool_ended_at_ms": 500,
+        "lines": [
+          "Inspect"
+        ],
+        "glyph": "✓",
+        "tone": "done",
+        "tool_status": "done"
+      },
+      {
+        "stable_id": "message:session-message-builder",
+        "id": 6,
+        "updated_seq": 6,
+        "role": "message",
+        "label": "Message from Builder",
+        "recorded_at_ms": 600,
+        "lines": [
+          "Build started."
+        ],
+        "glyph": "←",
+        "tone": "message"
+      }
+    ]
+  },
+  "after_reopen": {
+    "latest_seq": 7,
+    "presentation_key": "ace38fc96afe09945e0114da8cfe161a6feec9650be615c23d4b43021889d15a",
+    "window_start_seq": 1,
+    "reset": false,
+    "entries": [
+      {
+        "id": 1,
+        "updated_seq": 1,
+        "role": "system",
+        "label": "Mjolnir",
+        "recorded_at_ms": 100,
+        "lines": [
+          "Agent continued on its own"
+        ],
+        "glyph": "─",
+        "tone": "system"
+      },
+      {
+        "id": 2,
+        "updated_seq": 2,
+        "role": "agent",
+        "label": "Agent",
+        "recorded_at_ms": 200,
+        "lines": [
+          "First message."
+        ],
+        "glyph": "●",
+        "tone": "agent"
+      },
+      {
+        "id": 3,
+        "updated_seq": 7,
+        "role": "agent",
+        "label": "Agent",
+        "recorded_at_ms": 300,
+        "lines": [
+          "Second message. Continued."
+        ],
+        "glyph": "●",
+        "tone": "agent"
+      },
+      {
+        "stable_id": "message:held-mail",
+        "id": 4,
+        "updated_seq": 6,
+        "role": "message",
+        "label": "Message from Builder",
+        "recorded_at_ms": 400,
+        "lines": [
+          "Build started."
+        ],
+        "glyph": "←",
+        "tone": "message"
+      },
+      {
+        "stable_id": "tool:tool-1",
+        "id": 5,
+        "updated_seq": 6,
+        "role": "tool",
+        "label": "Tool · done",
+        "recorded_at_ms": 500,
+        "tool_ended_at_ms": 500,
+        "lines": [
+          "Inspect"
+        ],
+        "glyph": "✓",
+        "tone": "done",
+        "tool_status": "done"
+      },
+      {
+        "stable_id": "message:session-message-builder",
+        "id": 6,
+        "updated_seq": 6,
+        "role": "message",
+        "label": "Message from Builder",
+        "recorded_at_ms": 600,
+        "lines": [
+          "Build started."
+        ],
+        "glyph": "←",
+        "tone": "message"
+      }
+    ]
+  },
   "during_stream": {
     "latest_seq": 17,
     "presentation_key": "4b02557e78c7697a9be330beb972e4ef0dda4f1cf7bcc405e8daf9e1502ed495",
@@ -106,6 +364,32 @@
         ],
         "glyph": "●",
         "tone": "agent"
+      },
+      {
+        "stable_id": "message:new-mail",
+        "id": 16,
+        "updated_seq": 16,
+        "role": "message",
+        "label": "Message from Builder",
+        "recorded_at_ms": 1600,
+        "lines": [
+          "Build started."
+        ],
+        "glyph": "←",
+        "tone": "message"
+      },
+      {
+        "command_id": "prompt-2",
+        "id": 16,
+        "updated_seq": 16,
+        "role": "user",
+        "label": "You",
+        "recorded_at_ms": 1600,
+        "lines": [
+          "Continue with the review."
+        ],
+        "glyph": "❯",
+        "tone": "user"
       }
     ]
   },
@@ -220,7 +504,7 @@
       {
         "stable_id": "message:new-mail",
         "id": 16,
-        "updated_seq": 18,
+        "updated_seq": 16,
         "role": "message",
         "label": "Message from Builder",
         "recorded_at_ms": 1600,
@@ -233,7 +517,7 @@
       {
         "command_id": "prompt-2",
         "id": 16,
-        "updated_seq": 18,
+        "updated_seq": 16,
         "role": "user",
         "label": "You",
         "recorded_at_ms": 1600,
@@ -245,34 +529,7 @@
       }
     ]
   },
-  "incremental_reveal": [
-    {
-      "stable_id": "message:new-mail",
-      "id": 16,
-      "updated_seq": 18,
-      "role": "message",
-      "label": "Message from Builder",
-      "recorded_at_ms": 1600,
-      "lines": [
-        "Build started."
-      ],
-      "glyph": "←",
-      "tone": "message"
-    },
-    {
-      "command_id": "prompt-2",
-      "id": 16,
-      "updated_seq": 18,
-      "role": "user",
-      "label": "You",
-      "recorded_at_ms": 1600,
-      "lines": [
-        "Continue with the review."
-      ],
-      "glyph": "❯",
-      "tone": "user"
-    }
-  ],
+  "incremental_reveal": null,
   "stored": [
     "message:session-message-review: Message from Reviewer\n\nReview clean.",
     "harness-turn:mailbox-wake-review: Agent continued on its own",

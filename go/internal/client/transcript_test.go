@@ -242,7 +242,33 @@ func TestGoldenHarnessTurnMarkersBrowserTranscript(t *testing.T) {
 	}
 	projector := &BrowserTranscriptProjector{}
 	browser := transcriptAssertProjection(t, projector, &session)
+	// Separate tagged messages can remain open at once, and a tagged message
+	// can reopen after a tool and an already-visible delivery.
+	tagged := core.MaterializedSessionEmpty("tagged-streams")
+	apply(&tagged, started())
+	apply(&tagged, update(`{"sessionUpdate":"agent_message_chunk","messageId":"first","content":{"type":"text","text":"First message."}}`))
+	apply(&tagged, update(`{"sessionUpdate":"agent_message_chunk","messageId":"second","content":{"type":"text","text":"Second message."}}`))
+	taggedProjector := &BrowserTranscriptProjector{}
+	twoLive := transcriptAssertProjection(t, taggedProjector, &tagged)
+	apply(&tagged, core.RelayObservationMailboxEventsDelivered{
+		EventKeys: []string{"held-mail"}, Path: core.MailboxDeliveryPathToolHook,
+		HookEvent: &hookEvent, LeaseID: &leaseID,
+		Events: []core.MailboxEvent{{Key: "held-mail", Source: "session_message", Body: hooked.Body}},
+	})
+	held := transcriptAssertProjection(t, taggedProjector, &tagged)
+	apply(&tagged, update(`{"sessionUpdate":"tool_call","toolCallId":"tool-1","title":"Inspect","kind":"read","status":"completed"}`))
+	apply(&tagged, core.RelayObservationMailboxEventsDelivered{
+		EventKeys: []string{hooked.Key}, Path: core.MailboxDeliveryPathToolHook,
+		HookEvent: &hookEvent, LeaseID: &leaseID, Events: []core.MailboxEvent{hooked},
+	})
+	beforeReopen := transcriptAssertProjection(t, taggedProjector, &tagged)
+	apply(&tagged, update(`{"sessionUpdate":"agent_message_chunk","messageId":"second","content":{"type":"text","text":" Continued."}}`))
+	afterReopen := transcriptAssertProjection(t, taggedProjector, &tagged)
 	encoded, err := jsonvalue.Marshal(jsonvalue.Object{
+		{Key: "two_live_messages", Value: json.RawMessage(transcriptEncode(t, twoLive))},
+		{Key: "held_interjection", Value: json.RawMessage(transcriptEncode(t, held))},
+		{Key: "before_reopen", Value: json.RawMessage(transcriptEncode(t, beforeReopen))},
+		{Key: "after_reopen", Value: json.RawMessage(transcriptEncode(t, afterReopen))},
 		{Key: "during_stream", Value: json.RawMessage(transcriptEncode(t, during))},
 		{Key: "after_stream", Value: json.RawMessage(transcriptEncode(t, afterStream))},
 		{Key: "incremental_reveal", Value: json.RawMessage(transcriptEncode(t, revealed))},

@@ -1883,15 +1883,23 @@ func TestThoughtChunkWhileIdleIsRecordedClosed(t *testing.T) {
 func TestIdleUntaggedAgentChunksCoalesceIntoOneClosedItem(t *testing.T) {
 	session := core.MaterializedSessionEmpty("session-1")
 	session.Execution = core.MaterializedExecutionStateIdle{}
-	for _, word := range []string{"Grok ", "streams ", "one ", "word ", "at ", "a ", "time"} {
+	projectionApplyObservation(t, &session, projectionUntaggedAgentChunk("Grok "))
+	mail := projectionMailboxEvent("idle-mail", "parent", false, 100, core.MailboxEventBodyParentMessage{Text: "A delivery."})
+	delivery := projectionHookDelivery([]core.MailboxEvent{mail}, "PostToolUse", "idle-lease")
+	projectionApplyObservation(t, &session, delivery)
+	projectionApplyObservation(t, &session, delivery)
+	for _, word := range []string{"streams ", "one ", "word ", "at ", "a ", "time"} {
 		projectionApplyObservation(t, &session, projectionUntaggedAgentChunk(word))
 	}
-	if len(session.Transcript) != 1 {
+	if len(session.Transcript) != 2 {
 		t.Fatalf("transcript = %#v", session.Transcript)
 	}
 	body, ok := session.Transcript[0].Body.(core.TranscriptBodyAgent)
 	if !ok || body.Streaming || core.MaterializedChunksText(body.Chunks) != "Grok streams one word at a time" {
 		t.Fatalf("body = %#v", session.Transcript[0].Body)
+	}
+	if !session.Transcript[1].Interjects() {
+		t.Fatalf("delivery row = %#v", session.Transcript[1])
 	}
 }
 

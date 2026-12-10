@@ -212,7 +212,7 @@ func TestBackgroundConversionReusesUnchangedEntriesAndRefreshesChangedText(t *te
 	}
 	session.Transcript = append(session.Transcript,
 		&core.TranscriptItem{StableID: "agent:5", Position: 5, Body: core.TranscriptBodyAgent{Streaming: true}},
-		userTranscriptItem(6, "steered"))
+		&core.TranscriptItem{StableID: "system:6", Position: 6, Body: core.TranscriptBodySystem{Text: "delivered"}})
 	session.AppliedEventOrdinal = 6
 	hidden := TranscriptSnapshotFromMaterializedReusing(&session, nil, reused.entries, nil)
 	if len(hidden.entries) != len(session.Transcript)-1 {

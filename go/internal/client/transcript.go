@@ -267,10 +267,14 @@ func MaterializedChatEntries(session *core.MaterializedSession) []core.ChatEntry
 	return MaterializedChatEntriesWithDiffstats(session, nil)
 }
 
-// VisibleTranscriptItems holds rows after an open agent message until it closes.
+// VisibleTranscriptItems holds trailing interjections until an open agent message closes.
 func VisibleTranscriptItems(items []*core.TranscriptItem) []*core.TranscriptItem {
-	for i, item := range items {
-		if body, ok := item.Body.(core.TranscriptBodyAgent); ok && body.Streaming {
+	i := len(items) - 1
+	for i >= 0 && items[i].Interjects() {
+		i--
+	}
+	if i >= 0 {
+		if body, ok := items[i].Body.(core.TranscriptBodyAgent); ok && body.Streaming {
 			return items[:i+1]
 		}
 	}

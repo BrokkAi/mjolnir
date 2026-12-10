@@ -1147,6 +1147,16 @@ type TranscriptItem struct {
 	Body                      TranscriptBody `json:"body"`
 }
 
+// Interjects reports rows that can arrive between chunks without closing a stream.
+func (t *TranscriptItem) Interjects() bool {
+	switch t.Body.(type) {
+	case TranscriptBodySystem, TranscriptBodyMessage:
+		return true
+	default:
+		return false
+	}
+}
+
 // UnmarshalJSON applies deny_unknown_fields and decodes the tagged body.
 func (t *TranscriptItem) UnmarshalJSON(data []byte) error {
 	type plain struct {
