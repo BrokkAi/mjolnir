@@ -62,7 +62,7 @@ func TestBareDestinationExplicitSizingStillRefuses(t *testing.T) {
 		OracleChoice:            nil,
 	}
 	catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
-	_, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, core.ProcessExecutor{})
+	_, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, core.ProcessExecutor{}, nil)
 	if err == nil {
 		t.Fatal("an explicit size for a bare target must be refused")
 	}
@@ -121,7 +121,7 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 		Oracle:                  nil,
 		OracleChoice:            nil,
 	}
-	preparation, err := controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor)
+	preparation, err := controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor, nil)
 	requireNoError(t, err)
 	if !preparation.CrossHarness {
 		t.Fatal("the preparation is not cross-harness")
@@ -138,14 +138,14 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	for _, state := range []core.SessionState{core.SessionStateRunning, core.SessionStateParked} {
 		controller.State.Sessions.GetMut(session.ID).State = state
 		selection := preparation.Selection
-		prepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor)
+		prepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor, nil)
 		requireNoError(t, err)
 		if !prepared.InPlace {
 			t.Fatalf("a sub-agent in state %v must move in place", state)
 		}
 		oracle := !session.Oracle
 		selection.Oracle = &oracle
-		_, err = controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor)
+		_, err = controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor, nil)
 		if err == nil {
 			t.Fatalf("a sub-agent in state %v changed its oracle", state)
 		}
@@ -180,7 +180,7 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 				MemoryBytes: 1024 * 1024 * 1024,
 			}
 		}
-		_, err := controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor)
+		_, err := controller.PrepareMoveSessionControlled(ctx, catalog, selection, executor, nil)
 		if err == nil {
 			t.Fatalf("%s: the change was accepted", obstacle)
 		}
@@ -193,7 +193,7 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	aliasSelection := preparation.Selection
 	alias := "local-bare-yolo"
 	aliasSelection.TargetTemplateID = &alias
-	_, err = controller.PrepareMoveSessionControlled(ctx, catalog, aliasSelection, executor)
+	_, err = controller.PrepareMoveSessionControlled(ctx, catalog, aliasSelection, executor, nil)
 	if err == nil {
 		t.Fatal("a sub-agent moved to another target template")
 	}
@@ -206,7 +206,7 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	requireNoError(t, err)
 	reviewer.ReviewerLaunch = &launch
 	taUpdateSubagentRecord(t, session.ID, &reviewer)
-	_, err = controller.PrepareMoveSessionControlled(ctx, catalog, preparation.Selection, executor)
+	_, err = controller.PrepareMoveSessionControlled(ctx, catalog, preparation.Selection, executor, nil)
 	if err == nil {
 		t.Fatal("a reviewer moved to a different harness")
 	}
@@ -216,7 +216,7 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 	sameHarness := preparation.Selection
 	source := "source"
 	sameHarness.ProfileID = &source
-	prepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, sameHarness, executor)
+	prepared, err := controller.PrepareMoveSessionControlled(ctx, catalog, sameHarness, executor, nil)
 	requireNoError(t, err)
 	if !prepared.InPlace {
 		t.Fatal("a reviewer's same-harness profile switch must move in place")
@@ -236,7 +236,7 @@ func TestPreparingCrossHarnessMoveWithoutUtilityProfilesSucceeds(t *testing.T) {
 		},
 		Subtle: nil,
 	}
-	prepared, err = controller.PrepareMoveSessionControlled(ctx, catalog, preparation.Selection, executor)
+	prepared, err = controller.PrepareMoveSessionControlled(ctx, catalog, preparation.Selection, executor, nil)
 	requireNoError(t, err)
 	if !prepared.InPlace {
 		t.Fatal("an orchestrator's cross-harness Move must stay in place")
@@ -328,7 +328,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 	// 1) Empty captured queue: explicit conflicting choice is still refused;
 	//    omitted queue inherits the locked Start choice.
 	requireNoError(t, store.SaveMoveOperation(&failed))
-	preparation, err := controller.PrepareMoveSessionControlled(ctx, catalog, failed.Selection, executor)
+	preparation, err := controller.PrepareMoveSessionControlled(ctx, catalog, failed.Selection, executor, nil)
 	requireNoError(t, err)
 	if len(preparation.QueuedCommands) != 0 {
 		t.Fatalf("queued commands = %d, want none", len(preparation.QueuedCommands))
@@ -403,7 +403,7 @@ func TestRetryingPartiallyStartedMoveWithoutQueuePreservesOriginalChoice(t *test
 		QueuedAtMs: 1,
 	})
 	requireNoError(t, store.SaveMoveOperation(&failed))
-	preparation, err = controller.PrepareMoveSessionControlled(ctx, catalog, failed.Selection, executor)
+	preparation, err = controller.PrepareMoveSessionControlled(ctx, catalog, failed.Selection, executor, nil)
 	requireNoError(t, err)
 	if len(preparation.QueuedCommands) != 1 {
 		t.Fatalf("queued commands = %d, want 1", len(preparation.QueuedCommands))

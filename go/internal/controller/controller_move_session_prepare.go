@@ -23,7 +23,10 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
-func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *profilecatalog.ProfileCatalog, selection core.MoveSelection, executor core.CommandExecutor) (core.MovePreparation, error) {
+// Limits are the destination host's latest totals when a reading is
+// available, so a destination-default size is clamped exactly as a new
+// launch on that target is; nil leaves it unclamped.
+func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *profilecatalog.ProfileCatalog, selection core.MoveSelection, executor core.CommandExecutor, limits *core.HostContainerSize) (core.MovePreparation, error) {
 	none := core.MovePreparation{}
 	if err := c.EnsureSupportedOnWindowsTarget(selection.SessionID, selection.TargetTemplateID, "move"); err != nil {
 		return none, err
@@ -288,6 +291,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		target,
 		previous,
 		c.Config.BundleContainerSize(source.BundleID),
+		limits,
 	)
 	if err != nil {
 		return none, err
@@ -526,7 +530,10 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 			checked, err := func() (core.MovePreparation, error) {
 				timing := newMovePhaseTimer(id, "preflight destination checks")
 				defer timing.Drop()
-				checked, err := c.PrepareMoveSessionControlled(ctx, catalog, prepared.Selection, executor)
+				// The sealed selection already carries its resolved size, so
+				// this re-preparation resolves no destination default and
+				// needs no host limits.
+				checked, err := c.PrepareMoveSessionControlled(ctx, catalog, prepared.Selection, executor, nil)
 				if err != nil {
 					return core.MovePreparation{}, err
 				}

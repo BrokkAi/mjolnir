@@ -284,9 +284,6 @@ func (d *DashboardState) initializeWizardResources(wizard WizardDraft) Dashboard
 		return DashboardActionNone{}
 	}
 	action := d.prepareWizardTarget(wizard)
-	if core.IsContainerTarget(targets[targetID]) {
-		d.validateWizardResources(wizard)
-	}
 	return action
 }
 
@@ -301,6 +298,14 @@ func (d *DashboardState) prepareWizardTarget(wizard WizardDraft) DashboardAction
 	editor := wizard.ResourceEditorMut()
 	editor.reset(wizard.ResourceAllocation())
 	editor.targetID = &targetID
+	// A prepared size is validated exactly as typed fields are, so a
+	// default that breaks a hard host limit (or the new-session minimum)
+	// blocks advance here instead of launching into a daemon refusal.
+	// Every preparation path runs this: first arrival at the target step,
+	// target reselection, and bundle-change re-preparation.
+	if core.IsContainerTarget(d.config.Get().Targets[targetID]) {
+		d.validateWizardResources(wizard)
+	}
 	return action
 }
 
@@ -400,12 +405,20 @@ func (d *DashboardState) rememberSizeTakesEffect(wizard WizardDraft) bool {
 // reprepareNewWizardSizeForBundle re-prepares the new-session wizard's
 // size after its bundle changed. The target step runs before the bundle
 // step, so the size was prepared against the previously selected bundle;
-// a size the user edited on the target step is theirs and stays.
+// a size the user edited on the target step is theirs and stays. The
+// re-prepared size is validated (prepareWizardTarget does); when it
+// cannot launch, the wizard returns to the size editor with the error —
+// the same place a capacity change sends it (refreshResourceDraft) —
+// instead of carrying a nil allocation to the review.
 func (d *DashboardState) reprepareNewWizardSizeForBundle(wizard *NewWizard) {
 	if wizard.resourceEditor.edited {
 		return
 	}
 	d.prepareWizardTarget(wizard)
+	if wizard.resourceAllocation == nil && core.IsContainerTarget(d.config.Get().Targets[wizard.target]) {
+		wizard.SetStep(WizardStepTarget)
+		wizard.form.Focus(WizardControlResourceCpu)
+	}
 }
 
 // hostLimits is the logical cores and total memory of the host that runs

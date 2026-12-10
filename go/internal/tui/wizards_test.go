@@ -4057,6 +4057,65 @@ func TestChangingTheBundleRepreparesTheSizeUnlessEdited(t *testing.T) {
 	if allocation := newWizard(dashboard).resourceAllocation; !wzEqual(allocation, edited) {
 		t.Fatalf("allocation %s, want the edited size to survive the bundle change", wzDebugAllocation(allocation))
 	}
+
+	// On a target with a hard RAM budget, switching to a bundle whose
+	// configured size exceeds the RAM left re-validates: the wizard
+	// returns to the size editor with the refusal instead of reaching
+	// the review with a size the daemon would refuse.
+	configuration := config()
+	container := *configuration.Targets["podman"].Container()
+	hardLimit := true
+	container.MemoryHardLimit = &hardLimit
+	configuration.Targets["podman"] = core.TargetTemplateLocalDocker{ContainerTemplate: container}
+	plain := configuration.Bundles["hel"]
+	plain.CPUs = wzPtr("2")
+	plain.Memory = wzPtr("4g")
+	configuration.Bundles["aaa-plain"] = plain
+	sizedBundle := plain
+	sizedBundle.CPUs = wzPtr("8")
+	sizedBundle.Memory = wzPtr("16g")
+	configuration.Bundles["zzz-sized"] = sizedBundle
+	dashboard = wzNewDashboard(configuration, core.NewStateState())
+	setContainerCapacityForTargets(dashboard, []string{"podman"},
+		core.HostContainerSize{Cpus: 12, MemoryBytes: 64 << 30},
+		core.HostContainerSize{Cpus: 10, MemoryBytes: 20 << 30},
+		core.HostContainerSize{Cpus: 12, MemoryBytes: 8 << 30}, true)
+	readyOpenNewWizard(dashboard)
+	readyKey(dashboard, key(tea.KeyEnter))
+	fits := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 * gib})
+	if allocation := newWizard(dashboard).resourceAllocation; !wzEqual(allocation, fits) {
+		t.Fatalf("allocation %s, want the plain bundle's size", wzDebugAllocation(allocation))
+	}
+	readyKey(dashboard, key(tea.KeyEnter))
+	if step := newWizard(dashboard).step; step != WizardStepBundle {
+		t.Fatalf("step %v, want Bundle", step)
+	}
+	terminal := newWizardsTerminal(120, 30)
+	clickProjectText(t, dashboard, terminal, "zzz-sized")
+	wizard := newWizard(dashboard)
+	if wizard.step != WizardStepTarget {
+		t.Fatalf("step %v, want Target (the size editor) after the over-budget bundle switch", wizard.step)
+	}
+	if wizard.resourceAllocation != nil {
+		t.Fatalf("allocation %s, want none", wzDebugAllocation(wizard.resourceAllocation))
+	}
+	if wizard.sizingError == nil || !strings.Contains(*wizard.sizingError, "this target is configured to enforce RAM limits") {
+		t.Fatalf("sizing error %v, want the hard RAM refusal", wizard.sizingError)
+	}
+	wzFocusIs(t, &wizard.form, WizardControlResourceCpu)
+	if targetAdvanceEnabled(dashboard, wizard) {
+		t.Fatal("an over-budget bundle size cannot advance")
+	}
+	// Editing the RAM down to what is left unblocks the wizard.
+	readyKey(dashboard, key(tea.KeyTab))
+	replaceResourceText(dashboard, "6")
+	trimmed := core.SessionResourceAllocation(core.SessionResourceAllocationContainer{Cpus: 8, MemoryBytes: 6 * gib})
+	if allocation := newWizard(dashboard).resourceAllocation; !wzEqual(allocation, trimmed) {
+		t.Fatalf("allocation %s, want the edited size", wzDebugAllocation(allocation))
+	}
+	if !targetAdvanceEnabled(dashboard, newWizard(dashboard)) {
+		t.Fatal("the trimmed size can advance")
+	}
 }
 
 func TestUnknownLiveContainerCapacityWarnsInsteadOfBlockingNonAppleTargets(t *testing.T) {

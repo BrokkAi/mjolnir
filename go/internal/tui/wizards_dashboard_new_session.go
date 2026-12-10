@@ -764,8 +764,10 @@ func (d *DashboardState) ApplyCreatedBundle(config core.Config, bundleID string)
 	}
 	d.invalidateNewRemotePreflight(wizard)
 	wizard.bundle = index
-	d.reprepareNewWizardSizeForBundle(wizard)
 	wizard.step = WizardStepReview
+	// After the step assignment: a re-prepared size that cannot launch
+	// sends the wizard back to the size editor instead of the review.
+	d.reprepareNewWizardSizeForBundle(wizard)
 	d.notices.Set(fmt.Sprintf("Selected project %s.", bundleID))
 	d.mode = ModeNew{wizard}
 	return DashboardActionNone{}

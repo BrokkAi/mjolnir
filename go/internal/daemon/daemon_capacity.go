@@ -478,6 +478,30 @@ func (r *RuntimeState) capacityFeed() *capacityFeed {
 	return &feed
 }
 
+// containerHostLimits is the latest physical totals for the host
+// containing `target_id`, from the published projection — the same
+// reading the viewer snapshot and list_targets clamp defaults to. Nil
+// when no reading has arrived yet (or the projection cannot be captured);
+// callers then leave the size unclamped. It never probes: a Move
+// preparation or resume decision must not wait on a host sample.
+func (r *RuntimeState) containerHostLimits(targetID string) *core.HostContainerSize {
+	projection, err := r.runtimePublication()
+	if err != nil {
+		return nil
+	}
+	metadata := &projection.Metadata
+	host := hostCapacityForTarget(metadata, targetID)
+	if host == nil {
+		return nil
+	}
+	capacity, found := (*metadata.ContainerCapacities.Get())[host.Reading.ID]
+	if !found {
+		return nil
+	}
+	total := capacity.Capacity.Total
+	return &total
+}
+
 // The physical CPU and RAM totals for the host containing `target_id`.
 // A first launch may arrive before the periodic poll has produced a
 // reading, so this samples the existing deployment target on demand.

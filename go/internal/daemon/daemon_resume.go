@@ -51,6 +51,10 @@ func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, reque
 	sessionID := request.SessionID
 	targetTemplateID := request.TargetTemplateID
 	requestedAllocation := request.ResourceAllocation
+	// The same destination-host totals the controller's resume clamps a
+	// sizeless session to, so the reservation and the provisioning size
+	// decide identically.
+	limits := r.containerHostLimits(targetTemplateID)
 	allocation, err := blocking(ctx, func() (core.SessionResourceAllocation, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
@@ -67,7 +71,7 @@ func (r *RuntimeState) reserveResumeContainerCapacity(ctx context.Context, reque
 			return session.ResourceAllocation, nil
 		}
 		if target, found := loaded.Config.Targets[targetTemplateID]; found {
-			return controller.DefaultContainerAllocation(&loaded.State, target, loaded.Config.BundleContainerSize(session.BundleID)), nil
+			return controller.DefaultContainerAllocation(&loaded.State, target, loaded.Config.BundleContainerSize(session.BundleID), limits), nil
 		}
 		return nil, nil
 	})
@@ -493,6 +497,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				loss,
 				&executor,
 				func() { accepted.SendReplace(&async.Result[struct{}]{}) },
+				state.containerHostLimits(request.TargetTemplateID),
 			); err != nil {
 				return nil, err
 			}
