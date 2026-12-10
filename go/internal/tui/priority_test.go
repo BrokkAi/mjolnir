@@ -2559,6 +2559,30 @@ func TestVanillaElicitationInDecisionsTabAndRequestScopedSkip(t *testing.T) {
 		t.Fatalf("Activity retained stack index = %d, want 0", got)
 	}
 
+	// A newer unrelated stack completion on q1 (at 500ms) must NOT move q1's
+	// older elicitation (raised at 60ms) ahead of a newer Decision Card (at 200ms)
+	// in the Decisions tab or in the sidebar preview.
+	q1WithNewerCompletion := *cards.GetShared("q1")
+	q1WithNewerCompletion.Entries = append(slices.Clone(q1WithNewerCompletion.Entries), core.NotificationStackEntry{
+		CompletedOrdinal: 9,
+		CompletedAtMs:    500,
+		Kind:             core.NotificationKindImportant,
+		Message:          core.EntryMessageNone{},
+	})
+	cards.Insert("q1", q1WithNewerCompletion)
+	dashboard.SetNotificationCards(&cards)
+	dashboard.SetDecisionCards([]core.DecisionCard{decisionAt("dec_i1_new", "i1", 200)})
+	decByFormTime := dashboard.priorityEntries(PriorityTabDecisions)
+	if len(decByFormTime) != 3 || decByFormTime[0].sessionID != "i1" || decByFormTime[0].decision == nil || decByFormTime[0].decision.DecisionID != "dec_i1_new" {
+		t.Fatalf("Decisions order with newer stack completion = %+v, want i1 dec_i1_new (200ms) ahead of q1 elicitation (60ms)", decByFormTime)
+	}
+	if sum := dashboard.prioritySidebarSummary(true); sum.title != "Important update" || sum.recencyMs != 200 {
+		t.Fatalf("sidebar summary with newer stack completion = %+v, want i1 at 200ms", sum)
+	}
+	// Restore q1's original card before testing Skip.
+	cards.Insert("q1", q1Card)
+	dashboard.SetNotificationCards(&cards)
+
 	// Skip defers q1's req-1 specifically; replacing it with req-2 clears the skip.
 	dashboard.SetPriorityTab(PriorityTabDecisions)
 	dashboard.SetDecisionCards(nil)

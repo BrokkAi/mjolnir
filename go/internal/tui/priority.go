@@ -312,7 +312,7 @@ func (d *DashboardState) buildPrioritySidebarSummary(includeDetail bool) priorit
 					rec = uint64(max(candidate.decision.CreatedAtMs, 0))
 					key = candidate.decision.DecisionID
 				} else {
-					rec = d.notificationRecency(candidate.id, nil, candidate.published)
+					rec = d.elicitationRecency(candidate.id, nil, candidate.published)
 				}
 				if newestDecision == nil || cmp.Or(
 					cmp.Compare(rec, newestDecisionRec),
@@ -427,6 +427,11 @@ func (d *DashboardState) buildPriorityEntries(tab PriorityTab) []NotificationEnt
 		entries = slices.DeleteFunc(entries, func(entry NotificationEntry) bool {
 			return !d.entryIsDecision(&entry)
 		})
+		for index := range entries {
+			if entries[index].decision == nil {
+				entries[index].recency = d.elicitationRecency(entries[index].sessionID, nil, entries[index].published)
+			}
+		}
 	}
 	// Each entry's skip rank is computed once, before any sorting: the
 	// comparators below read the map instead of rescanning the skips.

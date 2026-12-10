@@ -895,6 +895,27 @@ func (d *DashboardState) notificationRecency(
 	return recency
 }
 
+// elicitationRecency is when a vanilla elicitation was raised: the published
+// form's raised_at_ms when stamped, else the card's since_ms, else the
+// session's last activity (matching the web Decisions tab). Unrelated stack
+// completions on the same Activity card never reorder Decisions or its sidebar
+// preview.
+func (d *DashboardState) elicitationRecency(
+	id string,
+	session *core.SessionRecord,
+	published *wiretypes.NotificationCard,
+) uint64 {
+	if published != nil {
+		if published.Form != nil && published.Form.RaisedAtMs > 0 {
+			return uint64(published.Form.RaisedAtMs)
+		}
+		if published.SinceMs > 0 {
+			return uint64(published.SinceMs)
+		}
+	}
+	return d.notificationRecency(id, session, nil)
+}
+
 func (d *DashboardState) notificationEntry(
 	id string,
 	level AttentionLevel,

@@ -753,6 +753,89 @@ describe('Decisions tab', () => {
     expect(within(card).getByText('Fresh question?')).toBeInTheDocument();
   });
 
+  it('keeps the elicitation editor mounted during a background stale refresh for the same request', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    const row = detailElicitation('s1');
+    hydrate([row], []);
+    let resolveRefresh: ((res: Response) => void) | undefined;
+    mockFetch({
+      '/api/v1/sessions/s1/row': () =>
+        new Promise<Response>(resolve => {
+          resolveRefresh = resolve;
+        }),
+    });
+    render(<NotificationsView />);
+
+    // Open the answer form and focus the input (simulates mid-answer typing / open sheet).
+    fireEvent.click(screen.getByRole('button', { name: 'Answer' }));
+    const input = await screen.findByLabelText(/Colour/);
+    input.focus();
+    expect(input).toHaveFocus();
+
+    // A summary/detail_changed update marks the holder stale while e1 is still pending.
+    act(() => {
+      useSessionStore.setState({ staleDetailIds: { s1: true } });
+    });
+    // The editor stays mounted and keeps focus while the refresh is in flight.
+    expect(screen.getByLabelText(/Colour/)).toBe(input);
+    expect(input).toHaveFocus();
+    resolveRefresh?.(jsonResponse({ revision: 2, row }));
+    await waitFor(() => expect(useSessionStore.getState().staleDetailIds.s1).toBeUndefined());
+    expect(screen.getByLabelText(/Colour/)).toBe(input);
+  });
+
+  it('restricts inline answers to the daemon-published person-owned request id when a subagent also has a parent-routed request', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    const child = liveRow('child-1', {
+      title: 'Subagent',
+      subagent_parent_id: 'parent-1',
+      notification_card: {
+        since_ms: NOW - 1_000,
+        badge: 'needs_input',
+        entries: [],
+        dismissal: null,
+        holder: 'child-1',
+        form: { source: 'elicitation', request_id: 'person-req', message: 'Approve deploy?', raised_at_ms: NOW - 1_000 },
+      },
+      // Parent-routed request appears FIRST in pending_elicitations; the human
+      // card must only render and submit `person-req`.
+      pending_elicitations: [
+        {
+          id: 'parent-req',
+          message: 'Parent-agent internal question',
+          fields: [{ id: 'internal', title: 'Internal', kind: 'text', required: false }],
+        },
+        {
+          id: 'person-req',
+          message: 'Approve deploy?',
+          fields: [{ id: 'env', title: 'Environment', kind: 'text', required: false }],
+        },
+      ],
+      last_message_at_ms: NOW - 1_000,
+    });
+    hydrate([child], []);
+    const fetchMock = mockFetch({
+      '/api/v1/actions': () => new Response(null, { status: 202 }),
+    });
+    render(<NotificationsView />);
+
+    const card = screen.getByTestId('elicitation-card-child-1');
+    expect(within(card).queryByText('Parent-agent internal question')).not.toBeInTheDocument();
+    expect(within(card).getByText('Approve deploy?')).toBeInTheDocument();
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Answer' }));
+    fireEvent.change(await screen.findByLabelText(/Environment/), { target: { value: 'prod' } });
+    fireEvent.click(screen.getByRole('button', { name: /Submit/ }));
+    await waitFor(() => expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1));
+    const body = JSON.parse(String(fetchMock.calls.find(call => call.url === '/api/v1/actions')?.init?.body));
+    expect(body).toMatchObject({
+      action: 'respond-elicitation',
+      session_id: 'child-1',
+      elicitation_id: 'person-req',
+      response: { action: 'accept', content: { env: 'prod' } },
+    });
+  });
+
   it('steps Previous and Next across session groups, lands on headers, focuses cards, and recovers when the active card resolves', () => {
     const restore = fakeLayout({ stack: true });
     try {

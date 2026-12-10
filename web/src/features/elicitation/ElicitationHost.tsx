@@ -23,13 +23,20 @@ export interface ElicitationHostProps {
    * Priority passes false so several cards never pop sheets over the feed.
    */
   autoOpenPhone?: boolean;
+  /**
+   * When set, restrict the rendered and answerable requests to this exact
+   * published request id (e.g. a person-owned elicitation on a subagent that
+   * also has a parent-routed request). Draft pruning still observes the full
+   * `session.pending_elicitations` list.
+   */
+  requestId?: string;
 }
 
-export function ElicitationHost({ session, autoOpenPhone = true }: ElicitationHostProps) {
+export function ElicitationHost({ session, autoOpenPhone = true, requestId }: ElicitationHostProps) {
   const isPhone = !useMediaQuery('(min-width: 640px)');
   const [expanded, setExpanded] = useState(false);
   const [activeId, setActiveId] = useState<string | undefined>(
-    session.pending_elicitations?.[0]?.id,
+    requestId ?? session.pending_elicitations?.[0]?.id,
   );
   const [answeredIds, setAnsweredIds] = useState<ReadonlySet<string>>(() => new Set());
   const seenIds = useRef(new Set<string>());
@@ -48,8 +55,13 @@ export function ElicitationHost({ session, autoOpenPhone = true }: ElicitationHo
   }, [pendingSignature]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const visible = useMemo(
-    () => pending.filter(request => !answeredIds.has(request.id)),
-    [pending, answeredIds],
+    () =>
+      pending.filter(
+        request =>
+          (!requestId || request.id === requestId) &&
+          !answeredIds.has(request.id),
+      ),
+    [pending, requestId, answeredIds],
   );
 
   // Keep the active request pointing at something still pending.

@@ -78,11 +78,19 @@ export function InlineElicitationCard({
   }, [attempt, holderId, needsDetail]);
 
   const resume = openRouteFor(row) === 'resume';
+  const publishedRequestId = row.notification_card?.form?.request_id;
   const pending = detail?.pending_elicitations ?? [];
-  const canAnswer = Boolean(detail?.capabilities.open && pending.length > 0);
+  const matchingPending = publishedRequestId
+    ? pending.filter(request => request.id === publishedRequestId)
+    : pending;
+  // Keep ElicitationHost mounted for the same published request even while a
+  // background detail refresh runs, so typing focus and open mobile sheets are
+  // preserved. Only show the loading/retry state when the published request is
+  // not yet present in detail.
+  const canAnswer = Boolean(detail?.capabilities.open && matchingPending.length > 0);
   const publishedMessage =
     row.notification_card?.form?.message ||
-    pending[0]?.message ||
+    matchingPending[0]?.message ||
     row.question_message ||
     row.activity ||
     '';
@@ -99,7 +107,9 @@ export function InlineElicitationCard({
   const button =
     'min-h-10 rounded-lg border border-line px-3 text-sm font-medium disabled:opacity-50';
 
-  const body = needsDetail ? (
+  const body = detail && canAnswer ? (
+    <ElicitationHost session={detail} autoOpenPhone={false} requestId={publishedRequestId} />
+  ) : needsDetail ? (
     <div className="min-w-0">
       {publishedMessage && (
         <p className="line-clamp-2 min-w-0 break-words text-[13px] text-fg">{publishedMessage}</p>
@@ -125,8 +135,6 @@ export function InlineElicitationCard({
         )
       )}
     </div>
-  ) : detail && canAnswer ? (
-    <ElicitationHost session={detail} autoOpenPhone={false} />
   ) : (
     <div className="min-w-0">
       {publishedMessage && (
@@ -135,7 +143,7 @@ export function InlineElicitationCard({
         </p>
       )}
       <p className="mt-1 text-[13px] text-muted">
-        {pending.length > 0
+        {matchingPending.length > 0
           ? resume
             ? 'Resume the session to answer.'
             : 'This session cannot be answered here.'
