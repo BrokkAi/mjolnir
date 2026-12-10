@@ -41,14 +41,15 @@ func reportMarkSeq(t *testing.T, connection *Connection, child string) (int64, i
 }
 
 // Every existing child must be examined once after the upgrade (the counters
-// start unequal), and a build that does not know the counters can still open
-// the store because the migration is compatible.
+// start unequal. Revision 191 itself is compatible; the later finish-pin
+// migration fences older daemons that cannot restore pin identities.
 func TestSubagentReportMarksMigrationSelectsEveryExistingChildOnce(t *testing.T) {
 	path, connection := reportMarkStore(t)
 	state := schemaTestState(t, connection)
 	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
-	schemaTestMust(t, state.ensureSupportedBy(subagentReportMarksRevision-1))
-	schemaTestMust(t, state.ensureSupportedBy(agentTextWatermarkRevision-1))
+
+	schemaTestMustFail(t, state.ensureSupportedBy(subagentReportMarksRevision-1), "a pre-pin build")
+	schemaTestMustFail(t, state.ensureSupportedBy(agentTextWatermarkRevision-1), "a pre-pin build")
 	// A revision-191 writer names only its known columns and leaves the new
 	// watermark intact.
 	schemaTestExec(t, connection, "UPDATE materialized_sessions SET last_agent_text_at_ms=42 WHERE session_id='"+reportMarkParent+"'")
