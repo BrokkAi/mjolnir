@@ -796,6 +796,8 @@ func TestGoldenTranscriptToolRowSummary(t *testing.T) {
 	}{
 		{"git registered verb", []string{"git", "--no-pager", "status", "--short"}},
 		{"cargo registered verb", []string{"cargo", "+nightly", "test", "--package", "hel"}},
+		{"go-dev shell command", "go/scripts/go-dev test ./internal/transcript"},
+		{"go-dev argv command", []string{"go/scripts/go-dev", "vet", "./internal/transcript"}},
 		{"gh registered namespace", []string{"gh", "--hostname", "github.example", "pr", "list"}},
 		{"docker registered namespace", []string{"docker", "--context", "work", "compose", "up"}},
 		{"podman registered namespace", []string{"podman", "machine", "list"}},
