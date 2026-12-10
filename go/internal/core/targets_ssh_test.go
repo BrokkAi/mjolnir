@@ -89,7 +89,13 @@ func TestRemotePodmanExecKeepsTheContainerConfiguredUser(t *testing.T) {
 func TestRemoteLinesRunUnderTheMacosSystemPath(t *testing.T) {
 	session := "/usr/bin:/bin:/usr/sbin:/sbin"
 	probe := RemoteCommandLine([]string{"sh", "-c", `printf '%s|%s' "$*" "$PATH"`, "probe", "two words"})
-	command := NewCommandSpec("/bin/sh", []string{"-c", probe})
+	// The remote line runs on a POSIX host; a shell that keeps the session's
+	// PATH plays it here.
+	shell, err := POSIXShellKeepingPATH()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := NewCommandSpec(shell, []string{"-c", probe})
 	command.ClearEnv = true
 	command.Env["PATH"] = session
 	output, err := ProcessExecutor{}.Execute(&command)
@@ -124,6 +130,7 @@ func TestRemoteLinesRunUnderTheMacosSystemPath(t *testing.T) {
 //
 // Hard-won: 761279ef: an exited master left lock files that blocked later opens.
 func TestStaleMasterLocksAreRemovedButHeldOnesStay(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	dir := t.TempDir()
 	stale := filepath.Join(dir, "aaaaaaaaaaaaaaaa-0.lock")
 	if err := os.WriteFile(stale, nil, 0o666); err != nil {
@@ -281,6 +288,7 @@ func pinSharingDirectory(dir string) {
 // spawn time the session options go in front of everything the user
 // configured, so OpenSSH honours them over any proxy setting.
 func TestSessionOptionsLeadTheSpawnedCommand(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	sharingTestLock.Lock()
 	defer sharingTestLock.Unlock()
 	socketDir := sshSharingSocketDir(t)
@@ -336,6 +344,7 @@ func TestSessionOptionsLeadTheSpawnedCommand(t *testing.T) {
 // without connecting, so this holds the value we emit against ssh's own
 // parser. `%` is expanded even inside the quotes, so it is doubled.
 func TestAControlPathWithASpaceReachesSshIntact(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	sharingTestLock.Lock()
 	defer sharingTestLock.Unlock()
 	socketDir := sshSharingSocketDir(t)
@@ -366,6 +375,7 @@ func stringPointer(value string) *string { return &value }
 // Each instance keeps its own sockets, because each daemon counts only its
 // own sessions against a master.
 func TestControlSocketsLiveInADirectoryPerInstance(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	runtimeDir := stringPointer("/run/user/1000")
 	if got := defaultControlDir(runtimeDir, controlDirIdentity(stringPointer("hel2"), nil)); got != "/run/user/1000/mjolnir/hel2" {
 		t.Fatal(got)
@@ -382,6 +392,7 @@ func TestControlSocketsLiveInADirectoryPerInstance(t *testing.T) {
 //
 // Hard-won: 5cd9c555: MJ_DATA_DIR-only daemons reused default-instance sockets and swept each other’s locks.
 func TestADataDirectoryOverrideGetsItsOwnSocketDirectory(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	runtimeDir := stringPointer("/run/user/1000")
 	lab := "/tmp/lab-a/data"
 	otherLab := "/tmp/lab-b/data"
@@ -427,6 +438,7 @@ func TestSocketNamesIdentifyTheConnectionAndTheShard(t *testing.T) {
 // as the master it would impose that keepalive on every later session
 // sharing the connection.
 func TestFailFastCommandsReuseAMasterWithoutBecomingOne(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	sharingTestLock.Lock()
 	defer sharingTestLock.Unlock()
 	socketDir := sshSharingSocketDir(t)
@@ -474,6 +486,7 @@ func TestFailFastCommandsReuseAMasterWithoutBecomingOne(t *testing.T) {
 // leaves a `ControlPersist` master behind, and the probe's own strict
 // overrides never bind a shared connection.
 func TestConnectivityProbeJoinsAMasterWithoutBecomingOne(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	sharingTestLock.Lock()
 	defer sharingTestLock.Unlock()
 	socketDir := sshSharingSocketDir(t)
@@ -683,6 +696,7 @@ func (s *sshLocalSshd) stop() {
 // Real ssh and the outer and login shells must all read the discovery line
 // as the argv it was built from.
 func TestDaemonDiscoveryLoginCommandSurvivesRealSshShellParsing(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	socketDir := sshSharingSocketDir(t)
 	server := startLocalSshd(t, 2, socketDir)
 	if server == nil {
@@ -725,6 +739,7 @@ func TestDaemonDiscoveryLoginCommandSurvivesRealSshShellParsing(t *testing.T) {
 
 // Hard-won: #1558: bulk bytes queued relay exchanges behind the same TCP send queue.
 func TestBulkAndControlUseIndependentRealMastersAndPreserveLegacyCleanup(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	sharingTestLock.Lock()
 	defer sharingTestLock.Unlock()
 	sockets := sshSharingSocketDir(t)
@@ -843,6 +858,7 @@ func globalShardCount(ssh *SshTarget) int {
 }
 
 func TestKeepStdinOpenDeliversEOFOverARealMuxSession(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	sharingTestLock.Lock()
 	defer sharingTestLock.Unlock()
 	sockets := sshSharingSocketDir(t)
@@ -906,6 +922,7 @@ printf done > "$1"`,
 //
 // Hard-won: 75da0c2b0: another process filled a master the ledger counted as free, and every refusal at its "known capacity" spent an attempt until the command failed.
 func TestCommandsWalkPastMastersThatAnotherProcessFilledOnARealSshd(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	sharingTestLock.Lock()
 	defer sharingTestLock.Unlock()
 	socketDir := sshSharingSocketDir(t)
@@ -1022,6 +1039,7 @@ func fastSSHRetries(t *testing.T) {
 // persistent-refusal bound and then fails, naming the host, the setting and
 // the fixes, without having opened a second master.
 func TestAServerThatAllowsNoSessionsFailsTheCommandAfterTheBound(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	sharingTestLock.Lock()
 	defer sharingTestLock.Unlock()
 	fastSSHRetries(t)
@@ -1132,6 +1150,7 @@ func (e *sshJoinsNewMaster) run(command *CommandSpec) (CommandOutput, error) {
 //
 // Hard-won: dcc760d7c: the first-session check on a new master misread another process's session as MaxSessions 0, failed the lease and closed the master under that session.
 func TestAnotherProcessTakingTheOnlySessionOfANewMasterIsNotMaxsessionsZero(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	sharingTestLock.Lock()
 	defer sharingTestLock.Unlock()
 	fastSSHRetries(t)
@@ -1179,6 +1198,7 @@ func TestAnotherProcessTakingTheOnlySessionOfANewMasterIsNotMaxsessionsZero(t *t
 //
 // Hard-won: ca6580092: the command that opened a master was pinned to it, so a long-lived session on that master made it fail after 60 s while other shards had room.
 func TestACommandThatOpenedAFullMasterWalksToAShardAnotherCommandAdded(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	sharingTestLock.Lock()
 	defer sharingTestLock.Unlock()
 	socketDir := sshSharingSocketDir(t)
@@ -1492,6 +1512,7 @@ func sshNextLease(t *testing.T, ledger *SessionLedger, ssh *SshTarget, dir strin
 // the walk expects) changes the order and never fails a lease. A probe walks
 // the same way and opens no master.
 func TestAWalkTriesEveryShardOnceBeforeItOpensANewOne(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	dir := sshSharingSocketDir(t)
 	ledger := newSessionLedger()
 	ssh := sshPlainTarget("walk-host")
@@ -1558,6 +1579,7 @@ func TestAWalkTriesEveryShardOnceBeforeItOpensANewOne(t *testing.T) {
 // Commands that are refused at the same moment share the shard one of them
 // opened instead of each opening its own.
 func TestWalksPastTheLastShardShareTheShardThatWasJustAdded(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	dir := sshSharingSocketDir(t)
 	ledger := newSessionLedger()
 	ssh := sshPlainTarget("shared-walk-host")
@@ -1591,6 +1613,7 @@ func TestWalksPastTheLastShardShareTheShardThatWasJustAdded(t *testing.T) {
 //
 // Hard-won: ca6580092: a command was pinned to the master it opened, so a full master made it retry in place while other shards had room.
 func TestARefusedSessionWalksOnOnlyWhileAShardIsLeftForTheCommand(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	dir := sshSharingSocketDir(t)
 	ledger := newSessionLedger()
 	ssh := sshPlainTarget("refused-host")
@@ -1638,6 +1661,7 @@ func TestARefusedSessionWalksOnOnlyWhileAShardIsLeftForTheCommand(t *testing.T) 
 // command, but open no master, and carry no `ProxyCommand=false`: where no
 // master exists they connect directly, as probes always did.
 func TestProbesJoinAShardWithoutOpeningIt(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	dir := sshSharingSocketDir(t)
 	ledger := newSessionLedger()
 	ssh := sshPlainTarget("probe-host")
@@ -1660,6 +1684,7 @@ func TestProbesJoinAShardWithoutOpeningIt(t *testing.T) {
 }
 
 func TestSeparateConnectionsAreCountedSeparately(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	dir := sshSharingSocketDir(t)
 	ledger := newSessionLedger()
 	masters := newSSHFakeMasters()
@@ -1677,6 +1702,7 @@ func TestSeparateConnectionsAreCountedSeparately(t *testing.T) {
 }
 
 func TestAnInvalidatedLeaseMakesTheNextLeaseReopenADeadMaster(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	dir := sshSharingSocketDir(t)
 	ledger := newSessionLedger()
 	ssh := sshPlainTarget("host")
@@ -1702,6 +1728,7 @@ func TestAnInvalidatedLeaseMakesTheNextLeaseReopenADeadMaster(t *testing.T) {
 }
 
 func TestAMasterThatCannotBeOpenedIsAnErrorNamingTheDestination(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	dir := sshSharingSocketDir(t)
 	ledger := newSessionLedger()
 	ssh := sshPlainTarget("build@10.0.0.1")
@@ -1778,6 +1805,7 @@ func (m *sshRacingMasters) run(command *CommandSpec) (CommandOutput, error) {
 //
 // Hard-won: 07a04c5d: two daemons could leave a second orphan SSH connection for one socket.
 func TestTwoProcessesOpeningOneSocketOpenOneMaster(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	dir := sshSharingSocketDir(t)
 	ssh := sshPlainTarget("racing-host")
 	fake := newSSHRacingMasters()
@@ -1801,6 +1829,7 @@ func TestTwoProcessesOpeningOneSocketOpenOneMaster(t *testing.T) {
 }
 
 func TestAStaleSocketIsRemovedBeforeTheMasterIsOpened(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	dir := sshSharingSocketDir(t)
 	ledger := newSessionLedger()
 	ssh := sshPlainTarget("host")
@@ -1820,6 +1849,7 @@ func TestAStaleSocketIsRemovedBeforeTheMasterIsOpened(t *testing.T) {
 }
 
 func TestAMasterOpenTimesOutDuringHandshakeAndHonorsTheUsersShorterBudget(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -1877,6 +1907,7 @@ func TestAMasterOpenTimesOutDuringHandshakeAndHonorsTheUsersShorterBudget(t *tes
 }
 
 func TestSessionArgsForbidADirectConnection(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	dir := sshSharingSocketDir(t)
 	ledger := newSessionLedger()
 	masters := newSSHFakeMasters()
@@ -1944,6 +1975,7 @@ func TestTransportRejectionMatchesOnlySshdHangups(t *testing.T) {
 }
 
 func TestMasterFileAndThreadAdmissionHonorTheExecutorDeadline(t *testing.T) {
+	skipWithoutSSHConnectionSharing(t)
 	dir := sshSharingSocketDir(t)
 	socket := filepath.Join(dir, "held-master")
 	held, err := lockMasterOpening(socket)
@@ -2039,5 +2071,17 @@ func TestScpNamesVerbatimControllerPathsWithoutTheirPrefix(t *testing.T) {
 		if want := []string{"dev@203.0.113.7:a.zip", c.expected}; !slices.Equal(download.Args, want) {
 			t.Fatalf("%q", download.Args)
 		}
+	}
+}
+
+// skipWithoutSSHConnectionSharing skips a test of SSH connection sharing on
+// Windows. Windows OpenSSH has no connection sharing (ControlMaster over a
+// Unix socket), so a Windows controller opens a connection per command and
+// takes no master lock (SshSessionsLeaseProbe, targets_ssh_windows.go); the
+// plan's Decision Log records this as a feature Windows lacks.
+func skipWithoutSSHConnectionSharing(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows OpenSSH has no connection sharing (ControlMaster), so a Windows controller connects per command")
 	}
 }
