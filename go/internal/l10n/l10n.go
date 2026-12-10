@@ -90,6 +90,13 @@ func (l Localizer) F(format Text, args ...any) string {
 	return fmt.Sprintf(l.T(format), args...)
 }
 
+// Errorf is fmt.Errorf with the format in l's language: a %w still wraps its
+// error, so the sentence a person reads at the top of a chain is translated
+// and what it wraps stays whatever it was.
+func (l Localizer) Errorf(format Text, args ...any) error {
+	return fmt.Errorf(l.T(format), args...)
+}
+
 // Fc formats args with format in l's language, as it reads in context.
 func (l Localizer) Fc(context string, format Text, args ...any) string {
 	return fmt.Sprintf(l.Tc(context, format), args...)
@@ -131,6 +138,10 @@ func Tc(context string, message Text) string { return Current().Tc(context, mess
 
 // F formats args with format in the active language.
 func F(format Text, args ...any) string { return Current().F(format, args...) }
+
+// Errorf is fmt.Errorf with the format in the active language (see
+// Localizer.Errorf).
+func Errorf(format Text, args ...any) error { return Current().Errorf(format, args...) }
 
 // Fc formats args with format in the active language, as it reads in
 // context.
