@@ -316,7 +316,7 @@ func (b *wikiFailureBackend) WikiSyncWatch(ctx context.Context, epoch string, af
 	return client.WikiSyncStatus{}, b.answer(ctx, epoch)
 }
 
-func (b *wikiFailureBackend) WikiSearch(ctx context.Context, query string, limit int) (client.WikiSearchPage, error) {
+func (b *wikiFailureBackend) WikiSearch(ctx context.Context, query string, limit int, userOnly bool) (client.WikiSearchPage, error) {
 	return client.WikiSearchPage{}, b.answer(ctx, query)
 }
 

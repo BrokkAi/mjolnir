@@ -106,7 +106,7 @@ for line in sys.stdin:
 func TestWorkerOwnedModelRecoverySurvivesAdoptionUntilAnswerOrBridgeExit(t *testing.T) {
 	for _, answer := range []bool{true, false} {
 		root := t.TempDir()
-		relay, err := DurableRelayOpen(filepath.Join(root, "relay"), "model-recovery-cut", "test")
+		relay, err := openRelay(t, filepath.Join(root, "relay"), "model-recovery-cut", "test")
 		if err != nil {
 			t.Fatal(err)
 		}

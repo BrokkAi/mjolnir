@@ -257,7 +257,7 @@ type SubagentBackend interface {
 	Bundle(ctx context.Context, sessionID string) (BundleExport, error)
 	WikiSyncRequest() (client.WikiSyncStatus, error)
 	WikiSyncWatch(ctx context.Context, epoch string, after uint64) (client.WikiSyncStatus, error)
-	WikiSearch(ctx context.Context, query string, limit int) (client.WikiSearchPage, error)
+	WikiSearch(ctx context.Context, query string, limit int, userOnly bool) (client.WikiSearchPage, error)
 	// RequestUI publishes a dashboard request (`mj ui`) to the attached
 	// dashboards; the refusal is nil on success.
 	RequestUI(body wiretypes.UiRequestBody) (wiretypes.UiRequestReceipt, wiretypes.UiRequestRefusal)
@@ -265,7 +265,7 @@ type SubagentBackend interface {
 	WikiBrief(ctx context.Context, wikiID string, maxChars int) (*string, error)
 	// WikiHits are the passages of one indexed session that match a query; nil
 	// when the index holds no session with that id.
-	WikiHits(ctx context.Context, wikiID, query string, contextMessages, perMessageChars int) (*client.WikiHitTranscript, error)
+	WikiHits(ctx context.Context, wikiID, query string, contextMessages, perMessageChars int, userOnly bool) (*client.WikiHitTranscript, error)
 	// WikiSession is what one indexed session is, and what continuing it would
 	// mean; nil when the index holds no session with that id.
 	WikiSession(ctx context.Context, wikiID string) (*client.WikiSessionInfo, error)
@@ -569,7 +569,7 @@ func (SubagentBackendDefaults) WikiSyncWatch(ctx context.Context, epoch string, 
 	return client.WikiSyncStatus{}, errors.New("session history sync is unavailable")
 }
 
-func (SubagentBackendDefaults) WikiSearch(ctx context.Context, query string, limit int) (client.WikiSearchPage, error) {
+func (SubagentBackendDefaults) WikiSearch(ctx context.Context, query string, limit int, userOnly bool) (client.WikiSearchPage, error) {
 	return client.WikiSearchPage{}, errors.New("session history search is unavailable")
 }
 
@@ -581,7 +581,7 @@ func (SubagentBackendDefaults) WikiBrief(ctx context.Context, wikiID string, max
 	return nil, errors.New("session history briefings are unavailable")
 }
 
-func (SubagentBackendDefaults) WikiHits(ctx context.Context, wikiID, query string, contextMessages, perMessageChars int) (*client.WikiHitTranscript, error) {
+func (SubagentBackendDefaults) WikiHits(ctx context.Context, wikiID, query string, contextMessages, perMessageChars int, userOnly bool) (*client.WikiHitTranscript, error) {
 	return nil, errors.New("session history transcript hits are unavailable")
 }
 

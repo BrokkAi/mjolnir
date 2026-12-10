@@ -30,7 +30,7 @@ func (r *DurableRelay) retainedEventBodyCount() int {
 
 func journalTestOpen(t *testing.T, root, sessionID, version string) *DurableRelay {
 	t.Helper()
-	relay, err := DurableRelayOpen(root, sessionID, version)
+	relay, err := openRelay(t, root, sessionID, version)
 	if err != nil {
 		t.Fatalf("open relay at %s: %v", root, err)
 	}
@@ -1112,7 +1112,7 @@ func TestRestoredRelayRejectsAnInvalidCanonicalFrontier(t *testing.T) {
 	} {
 		temp := t.TempDir()
 		journalTestWriteFile(t, core.RestoredRelaySeedPath(temp), []byte(seed))
-		_, err := DurableRelayOpen(temp, session, "1.0.0")
+		_, err := openRelay(t, temp, session, "1.0.0")
 		if err == nil {
 			t.Fatalf("invalid frontier should fail: %s", seed)
 		}

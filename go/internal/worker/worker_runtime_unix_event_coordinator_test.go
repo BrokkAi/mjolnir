@@ -22,7 +22,7 @@ import (
 // recording the review.
 func TestAStoppedEventCoordinatorRefusesNewReservations(t *testing.T) {
 	temp := t.TempDir()
-	durable, err := DurableRelayOpen(temp, "stopped-coordinator", "test")
+	durable, err := openRelay(t, temp, "stopped-coordinator", "test")
 	if err != nil {
 		t.Fatal(err)
 	}

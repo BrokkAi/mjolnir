@@ -10,7 +10,7 @@ import { startTranscriptSync } from '@/stores/useTranscriptStore';
 import { installUiListeners, useUiStore } from '@/stores/useUiStore';
 import { LoginView } from '@/features/auth/LoginView';
 import { bridge, type ConnectionState } from './bridge';
-import { CommandPalette, StatusBar, TitleBar } from './Chrome';
+import { CommandPalette, SHORTCUTS, ShortcutsDialog, shortcutKeys, StatusBar, TitleBar } from './Chrome';
 import { Conversation, useSplitConversation } from './Conversation';
 import { rank } from './model';
 import { ConnectionsDialog, isPageRoute, Page } from './Pages';
@@ -52,8 +52,28 @@ function runCommand(name: string): void {
       desktop.set({ panel: desktop.panel ? null : 'changes' });
       break;
     case 'palette':
-      desktop.set({ paletteOpen: !desktop.paletteOpen });
+      desktop.set({ paletteOpen: !desktop.paletteOpen, shortcutsOpen: false });
       break;
+    case 'settings':
+      desktop.set({ paletteOpen: false, shortcutsOpen: false });
+      ui.navigate({ name: 'settings', path: [] });
+      break;
+    case 'shortcuts':
+      desktop.set({ paletteOpen: false, shortcutsOpen: !desktop.shortcutsOpen });
+      break;
+    case 'next-session':
+    case 'previous-session': {
+      // Walk the sidebar in the order it is shown.
+      const ids = visibleSessionIds();
+      const current = desktop.focused === 'split' && desktop.splitId ? desktop.splitId : mainId;
+      const at = current ? ids.indexOf(current) : -1;
+      const next = ids[Math.max(0, Math.min(ids.length - 1, at + (name === 'next-session' ? 1 : -1)))];
+      if (next) {
+        desktop.open(next);
+        document.querySelector(`[data-session="${next}"]`)?.scrollIntoView({ block: 'nearest' });
+      }
+      break;
+    }
   }
 }
 
@@ -68,40 +88,21 @@ function useShortcuts(): void {
     const onKey = (event: KeyboardEvent) => {
       const mod = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
-      if (mod && !event.shiftKey && !event.altKey) {
-        const command = { k: 'palette', b: 'toggle-sidebar', d: 'toggle-panel', '\\': 'toggle-split' }[key];
-        if (command) {
-          event.preventDefault();
-          runCommand(command);
-        }
+      const shortcut = SHORTCUTS.find(item => item.key === key && Boolean(item.mod) === mod);
+      if (mod) {
+        if (!shortcut || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        runCommand(shortcut.command);
         return;
       }
-      if (mod || event.altKey || event.defaultPrevented || isTyping(event.target)) return;
+      if (!shortcut || event.altKey || event.defaultPrevented || isTyping(event.target)) return;
       const desktop = useDesktop.getState();
-      const ui = useUiStore.getState();
-      if (desktop.paletteOpen) return;
-      if (key === 'escape' && isPageRoute(ui.route)) {
-        event.preventDefault();
-        window.dispatchEvent(new CustomEvent('mj-command', { detail: 'page-back' }));
-        return;
-      }
-      if (key === 'n') {
-        event.preventDefault();
-        runCommand('new-session');
-        return;
-      }
-      if (key === 'j' || key === 'k') {
-        // Walk the sidebar in the order it is shown.
-        const ids = visibleSessionIds();
-        const current = desktop.focused === 'split' && desktop.splitId ? desktop.splitId : ui.route.name === 'conversation' ? ui.route.sessionId : null;
-        const at = current ? ids.indexOf(current) : -1;
-        const next = ids[Math.max(0, Math.min(ids.length - 1, at + (key === 'j' ? 1 : -1)))];
-        if (next) {
-          event.preventDefault();
-          desktop.open(next);
-          document.querySelector(`[data-session="${next}"]`)?.scrollIntoView({ block: 'nearest' });
-        }
-      }
+      if (desktop.paletteOpen || desktop.shortcutsOpen) return;
+      // Escape is left to whoever else wants it unless a page is showing.
+      if (shortcut.command === 'page-back' && !isPageRoute(useUiStore.getState().route)) return;
+      event.preventDefault();
+      // The page's Back handler listens for the event; `runCommand` hears it too.
+      window.dispatchEvent(new CustomEvent('mj-command', { detail: shortcut.command }));
     };
     const onCommand = (event: Event) => runCommand((event as CustomEvent<string>).detail);
     window.addEventListener('keydown', onKey);
@@ -144,7 +145,7 @@ function Welcome() {
       <p className="max-w-sm">
         {count === 0 ? 'Start an agent on a project. It keeps running when this window closes.' : 'Pick one from the sidebar, or press J and K to move through them.'}
       </p>
-      <Button primary onClick={() => runCommand('new-session')}>New session <kbd className="border-accent-fg/40 bg-transparent text-accent-fg">N</kbd></Button>
+      <Button primary onClick={() => runCommand('new-session')}>New session <kbd className="border-accent-fg/40 bg-transparent text-accent-fg">{shortcutKeys('new-session')}</kbd></Button>
     </div>
   );
 }
@@ -256,6 +257,7 @@ export function App() {
   const panel = useDesktop(state => state.panel);
   const splitId = useDesktop(state => state.splitId);
   const paletteOpen = useDesktop(state => state.paletteOpen);
+  const shortcutsOpen = useDesktop(state => state.shortcutsOpen);
   const set = useDesktop(state => state.set);
   const [connectionsOpen, setConnectionsOpen] = useState(false);
   const focusedId = useFocusedSessionId();
@@ -353,6 +355,7 @@ export function App() {
       <SessionActionModal />
       <ToastContainer />
       {paletteOpen && <CommandPalette onConnections={() => setConnectionsOpen(true)} />}
+      {shortcutsOpen && <ShortcutsDialog />}
       {connections}
     </div>
   );

@@ -887,7 +887,7 @@ func TestGoldenSessionsFilter(t *testing.T) {
 	}
 	cross.ShowResumeDialog(1, nil)
 	cross.SetResumeFilter(filtered.Query, filtered.State)
-	wikiRequest, wikiQuery, ok := cross.NextWikiSearch()
+	wikiRequest, wikiQuery, _, ok := cross.NextWikiSearch()
 	if !ok {
 		t.Fatal("a wiki search")
 	}

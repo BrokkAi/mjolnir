@@ -2614,8 +2614,9 @@ func migrateTokenizer(conn store.Queryer) error {
 // decides whether a Mjolnir row names a session the user can simply resume.
 // Only top-level sessions are answered. includeToolMatches keeps tool-only
 // hits for agent history; the resume list requires conversational matches.
+// userOnly restricts message matches to the user's own messages.
 // Runs SQLite work, so callers on an event loop run it as blocking work.
-func QueryRows(query string, limit int, live map[string]struct{}, includeToolMatches bool) ([]client.WikiRow, error) {
+func QueryRows(query string, limit int, live map[string]struct{}, includeToolMatches bool, userOnly bool) ([]client.WikiRow, error) {
 	limit = min(max(limit, 1), MaxWikiLimit)
 	connection, err := readableIndex()
 	if err != nil {
@@ -2635,7 +2636,7 @@ func QueryRows(query string, limit int, live map[string]struct{}, includeToolMat
 	cache := mjimport.NativeScanCacheShared()
 	// Rows skipped as unclassifiable are logged by the visibility; the
 	// listing itself has no place to carry notices.
-	return queryRowsFrom(connection, query, limit, live, includeToolMatches, newQueryVisibility(&ownership, cache))
+	return queryRowsFrom(connection, query, limit, live, includeToolMatches, userOnly, newQueryVisibility(&ownership, cache))
 }
 
 // MjolnirSessionIDs is the session ids SessionWiki has indexed under
@@ -2695,7 +2696,7 @@ func readSnapshot(conn store.Queryer) (store.Queryer, func(), error) {
 	}, nil
 }
 
-func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]struct{}, includeToolMatches bool, visibility *queryVisibility) ([]client.WikiRow, error) {
+func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]struct{}, includeToolMatches bool, userOnly bool, visibility *queryVisibility) ([]client.WikiRow, error) {
 	conn, release, err := readSnapshot(conn)
 	if err != nil {
 		return nil, err
@@ -2738,7 +2739,7 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]
 	var hits []searchCandidate
 	var matchExpression *string
 	if fts, ok := compileFTSMatch(parseQuery(query).groups); ok {
-		candidates, err := searchCandidates(conn, fts, includeToolMatches, searchLimit)
+		candidates, err := searchCandidates(conn, fts, includeToolMatches, userOnly, searchLimit)
 		if err != nil {
 			return nil, err
 		}
@@ -2748,10 +2749,15 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]
 	rows := make([]client.WikiRow, 0, min(len(hits), limit))
 	found := map[string]struct{}{}
 	// A pasted session id names the session itself, so it ranks above the
-	// sessions that merely mention that id in their messages.
-	named, err := idLike(conn, query)
-	if err != nil {
-		return nil, err
+	// sessions that merely mention that id in their messages. userOnly
+	// admits a session only for what its user said, so neither the id nor
+	// the title and project lookups below apply.
+	var named []brokksessionwiki.SessionRow
+	if !userOnly {
+		named, err = idLike(conn, query)
+		if err != nil {
+			return nil, err
+		}
 	}
 	for _, row := range named {
 		if len(rows) >= limit {
@@ -2791,7 +2797,7 @@ func queryRowsFrom(conn store.Queryer, query string, limit int, live map[string]
 	// SessionWiki searches message text alone, so a session known by a title
 	// or a project that is never said out loud would be unfindable. Those
 	// matches follow the full-text ones rather than displacing them.
-	if len(rows) < limit {
+	if len(rows) < limit && !userOnly {
 		titled, err := namedLike(conn, query)
 		if err != nil {
 			return nil, err
@@ -2820,12 +2826,12 @@ type searchCandidate struct {
 }
 
 // searchCandidates is one representative message per session in rank order,
-// at most limit of them.
-func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, limit int) ([]searchCandidate, error) {
+// at most limit of them. userOnly keeps only the user's own messages.
+func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, userOnly bool, limit int) ([]searchCandidate, error) {
 	statement, err := conn.Prepare(`SELECT m.id, f.session_id, f.tool, f.path, f.project, f.title, f.started, f.msg_count, f.kind, f.archived_at IS NOT NULL
              FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid
              JOIN files f ON f.session_id = m.session_id
-             WHERE msgs MATCH ?1 AND (?2 OR m.role IN ('user', 'assistant')) ORDER BY rank`)
+             WHERE msgs MATCH ?1 AND (?2 OR m.role IN ('user', 'assistant')) AND (?3 = 0 OR m.role = 'user') ORDER BY rank`)
 	if err != nil {
 		return nil, err
 	}
@@ -2834,7 +2840,7 @@ func searchCandidates(conn store.Queryer, fts string, includeToolMatches bool, l
 	if includeToolMatches {
 		includeTools = 1
 	}
-	rows, err := statement.Query(fts, includeTools)
+	rows, err := statement.Query(fts, includeTools, sqlFlag(userOnly))
 	if err != nil {
 		return nil, err
 	}
@@ -2873,7 +2879,7 @@ const textSearchMessageLimit int64 = 20_000
 // User matches take precedence over agent matches. Tool messages never
 // match. Runs SQLite work, so callers on an event loop run it as blocking
 // work.
-func SessionTextMatches(query string, live map[string]struct{}) ([]client.SessionTextMatch, error) {
+func SessionTextMatches(query string, live map[string]struct{}, userOnly bool) ([]client.SessionTextMatch, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return []client.SessionTextMatch{}, nil
@@ -2890,10 +2896,10 @@ func SessionTextMatches(query string, live map[string]struct{}) ([]client.Sessio
 	if err != nil {
 		return nil, err
 	}
-	return textMatchesIn(connection, query, live, &ownership)
+	return textMatchesIn(connection, query, live, userOnly, &ownership)
 }
 
-func textMatchesIn(conn store.Queryer, query string, live map[string]struct{}, ownership *topLevelSnapshot) ([]client.SessionTextMatch, error) {
+func textMatchesIn(conn store.Queryer, query string, live map[string]struct{}, userOnly bool, ownership *topLevelSnapshot) ([]client.SessionTextMatch, error) {
 	if err := ensureSearchTokenizer(conn); err != nil {
 		return nil, err
 	}
@@ -2906,12 +2912,12 @@ func textMatchesIn(conn store.Queryer, query string, live map[string]struct{}, o
 	statement, err := conn.Prepare(`SELECT f.session_id, f.path, m.role, f.kind
          FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid
          JOIN files f ON f.session_id = m.session_id
-         WHERE msgs MATCH ?1 AND f.tool = ?2 AND m.role IN ('user', 'assistant') LIMIT ?3`)
+         WHERE msgs MATCH ?1 AND f.tool = ?2 AND m.role IN ('user', 'assistant') AND (?4 = 0 OR m.role = 'user') LIMIT ?3`)
 	if err != nil {
 		return nil, err
 	}
 	defer statement.Close()
-	result, err := statement.Query(fulltext, mjolnirTool, textSearchMessageLimit)
+	result, err := statement.Query(fulltext, mjolnirTool, textSearchMessageLimit, sqlFlag(userOnly))
 	if err != nil {
 		return nil, err
 	}
@@ -3149,7 +3155,9 @@ func Brief(id string, maxChars int) (string, bool, error) {
 // side; overlapping groups are merged and each group's first block says how
 // many messages were skipped before it. Each block's text is capped at
 // perMessageChars characters, keeping the window around its first match.
-func TranscriptHits(id string, query string, contextMessages int, perMessageChars int) (*client.WikiHitTranscript, error) {
+// userOnly anchors hits only on user messages; neighbours of any role
+// still appear as context.
+func TranscriptHits(id string, query string, contextMessages int, perMessageChars int, userOnly bool) (*client.WikiHitTranscript, error) {
 	connection, err := readableIndex()
 	if err != nil {
 		return nil, err
@@ -3169,14 +3177,14 @@ func TranscriptHits(id string, query string, contextMessages int, perMessageChar
 	if row == nil {
 		return nil, nil
 	}
-	hits, err := ftsHitTranscript(connection, row.SessionID, query, contextMessages, perMessageChars)
+	hits, err := ftsHitTranscript(connection, row.SessionID, query, contextMessages, perMessageChars, userOnly)
 	if err != nil {
 		return nil, err
 	}
 	return &hits, nil
 }
 
-func ftsHitTranscript(conn store.Queryer, id string, query string, contextMessages int, perMessageChars int) (client.WikiHitTranscript, error) {
+func ftsHitTranscript(conn store.Queryer, id string, query string, contextMessages int, perMessageChars int, userOnly bool) (client.WikiHitTranscript, error) {
 	conn, release, err := readSnapshot(conn)
 	if err != nil {
 		return client.WikiHitTranscript{}, err
@@ -3202,7 +3210,7 @@ func ftsHitTranscript(conn store.Queryer, id string, query string, contextMessag
 		if !low.Valid {
 			return client.WikiHitTranscript{Blocks: []client.WikiHitBlock{}, OmittedAfter: len(messages)}, nil
 		}
-		highlights, err := highlightedMessages(conn, fts, low.Int64, high.Int64, id)
+		highlights, err := highlightedMessages(conn, fts, low.Int64, high.Int64, id, userOnly)
 		if err != nil {
 			return client.WikiHitTranscript{}, err
 		}
@@ -3283,13 +3291,15 @@ type highlightedMessage struct {
 // highlightedMessages is the conversational messages of one session that fts
 // matches, between the message ids low and high, with FTS5's highlight
 // markers (U+0002 and U+0003) around each match.
-func highlightedMessages(conn store.Queryer, fts string, low, high int64, sessionID string) ([]highlightedMessage, error) {
-	statement, err := conn.Prepare("SELECT m.id, highlight(msgs, 0, char(2), char(3)) FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid WHERE msgs MATCH ?1 AND msgs.rowid BETWEEN ?2 AND ?3 AND m.session_id = ?4 AND m.role IN ('user', 'assistant')")
+func highlightedMessages(conn store.Queryer, fts string, low, high int64, sessionID string, userOnly bool) ([]highlightedMessage, error) {
+	// Anchor roles only: context messages around a user anchor may still be
+	// any role, because blocks are built from the whole message list.
+	statement, err := conn.Prepare("SELECT m.id, highlight(msgs, 0, char(2), char(3)) FROM msgs CROSS JOIN messages m ON m.id = msgs.rowid WHERE msgs MATCH ?1 AND msgs.rowid BETWEEN ?2 AND ?3 AND m.session_id = ?4 AND m.role IN ('user', 'assistant') AND (?5 = 0 OR m.role = 'user')")
 	if err != nil {
 		return nil, err
 	}
 	defer statement.Close()
-	rows, err := statement.Query(fts, low, high, sessionID)
+	rows, err := statement.Query(fts, low, high, sessionID, sqlFlag(userOnly))
 	if err != nil {
 		return nil, err
 	}
@@ -4067,4 +4077,12 @@ func hasPrompt(session *brokksessionwiki.Session) bool {
 		}
 	}
 	return false
+}
+
+// sqlFlag is a Go bool as the 0 or 1 an SQLite condition compares.
+func sqlFlag(flag bool) int64 {
+	if flag {
+		return 1
+	}
+	return 0
 }

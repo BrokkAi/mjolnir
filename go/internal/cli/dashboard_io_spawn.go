@@ -2075,6 +2075,7 @@ func sleepOrDone(ctx context.Context, delay time.Duration) bool {
 func spawnWikiSearch(
 	requestID uint64,
 	query string,
+	userOnly bool,
 	delay time.Duration,
 	updates *async.Unbounded[dashboardIoUpdate],
 ) context.CancelFunc {
@@ -2090,7 +2091,7 @@ func spawnWikiSearch(
 					return client.SessionTextSearchPage{}, nil
 				}
 				return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (client.SessionTextSearchPage, error) {
-					return api.SessionTextSearch(ctx, liveQuery)
+					return api.SessionTextSearch(ctx, liveQuery, userOnly)
 				})
 			})
 			if ctx.Err() != nil {
@@ -2105,7 +2106,7 @@ func spawnWikiSearch(
 		})
 		result, err := supervisedWikiTask(ctx, "searching the session archive", func(ctx context.Context) (client.WikiSearchPage, error) {
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (client.WikiSearchPage, error) {
-				return api.WikiSearch(ctx, query, wikiSearchLimit)
+				return api.WikiSearch(ctx, query, wikiSearchLimit, userOnly)
 			})
 		})
 		if ctx.Err() == nil {
@@ -2204,7 +2205,7 @@ func spawnSessionsTextSearch(requestID uint64, query string, updates *async.Unbo
 		}
 		result, err := supervisedWikiTask(ctx, "searching session conversations", func(ctx context.Context) (client.SessionTextSearchPage, error) {
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (client.SessionTextSearchPage, error) {
-				return api.SessionTextSearch(ctx, query)
+				return api.SessionTextSearch(ctx, query, false)
 			})
 		})
 		if ctx.Err() != nil {
@@ -2264,17 +2265,18 @@ const wikiHitsContext = 1
 // match.
 const wikiHitsChars = 2_000
 
-func spawnWikiHits(wikiID string, query string, updates *async.Unbounded[dashboardIoUpdate]) {
+func spawnWikiHits(wikiID string, query string, userOnly bool, updates *async.Unbounded[dashboardIoUpdate]) {
 	spawnDetached("spawnWikiHits", func() struct{} {
 		ctx := context.Background()
 		hits, err := actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (*client.WikiHitTranscript, error) {
-			return api.WikiHits(ctx, wikiID, query, wikiHitsContext, wikiHitsChars)
+			return api.WikiHits(ctx, wikiID, query, wikiHitsContext, wikiHitsChars, userOnly)
 		})
 		report[dashboardIoUpdate]("reading an archived transcript's matches", updates, dashboardIoUpdateWikiHits{
-			wikiID: wikiID,
-			query:  query,
-			hits:   hits,
-			err:    err,
+			wikiID:   wikiID,
+			query:    query,
+			userOnly: userOnly,
+			hits:     hits,
+			err:      err,
 		})
 		return struct{}{}
 	})

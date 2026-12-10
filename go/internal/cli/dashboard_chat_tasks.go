@@ -93,10 +93,10 @@ func (c *dashboardContext) startResumeDiscoveryWithFilter(filter *resumeDiscover
 	// Opening the dialog issues its initial query. It lists the most recent
 	// indexed sessions and, just as importantly, brings back the index's
 	// state, which decides whether the search box can be typed into.
-	if requestID, query, ok := c.dashboard.NextWikiSearch(); ok {
+	if requestID, query, userOnly, ok := c.dashboard.NextWikiSearch(); ok {
 		// The dialog has just opened and has nothing to show yet, so this
 		// first ask does not wait out a typing pause.
-		guard := spawnWikiSearch(requestID, query, 0, c.dashboardIoTx)
+		guard := spawnWikiSearch(requestID, query, userOnly, 0, c.dashboardIoTx)
 		// Replacing the task drops the previous search, which cancels it.
 		if c.wikiSearchTask != nil {
 			c.wikiSearchTask.cancel()

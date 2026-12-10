@@ -191,8 +191,12 @@ func (c *HttpDaemonClient) GoStartupSession(ctx context.Context, workspaceID str
 	return HttpGetJSON[*core.SessionRecord](ctx, c, path)
 }
 
-func (c *HttpDaemonClient) SessionTextSearch(ctx context.Context, query string) (SessionTextSearchPage, error) {
-	return HttpGetJSONQuery[SessionTextSearchPage](ctx, c, "/api/v1/sessions/text-search", [][2]string{{"q", query}})
+func (c *HttpDaemonClient) SessionTextSearch(ctx context.Context, query string, userOnly bool) (SessionTextSearchPage, error) {
+	pairs := [][2]string{{"q", query}}
+	if userOnly {
+		pairs = append(pairs, [2]string{"user_only", "true"})
+	}
+	return HttpGetJSONQuery[SessionTextSearchPage](ctx, c, "/api/v1/sessions/text-search", pairs)
 }
 
 func (c *HttpDaemonClient) DismissNotification(ctx context.Context, sessionID string, target core.NotificationDismissal) (uint64, error) {

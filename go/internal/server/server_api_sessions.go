@@ -923,7 +923,7 @@ func wikiSearch(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	if query.Q != nil {
 		text = *query.Q
 	}
-	page, err := backend.WikiSearch(ctx, text, limit)
+	page, err := backend.WikiSearch(ctx, text, limit, query.UserOnly != nil && *query.UserOnly)
 	if err != nil {
 		return nil, wikiInternalFailure(ctx, "session history search failed", err)
 	}
@@ -1007,7 +1007,7 @@ func wikiHits(ctx context.Context, state *serverState, r *http.Request) (*Respon
 	}
 	contextMessages := clampUsize(query.ContextMessages, 1, 0, maxHitContext)
 	perMessageChars := clampUsize(query.PerMessageChars, defaultHitChars, 1, maxBriefChars)
-	transcript, err := backend.WikiHits(ctx, wikiID, query.Q, contextMessages, perMessageChars)
+	transcript, err := backend.WikiHits(ctx, wikiID, query.Q, contextMessages, perMessageChars, query.UserOnly != nil && *query.UserOnly)
 	if err != nil {
 		return nil, ApiFailureUnavailable(fmt.Sprintf("session history transcript hits failed: %v", err))
 	}

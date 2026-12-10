@@ -99,7 +99,7 @@ func TestCancellingAQueryDuringDebounceStopsItsBackgroundTask(t *testing.T) {
 	}
 	synctest.Test(t, func(t *testing.T) {
 		updates := async.NewUnbounded[dashboardIoUpdate]()
-		query := spawnWikiSearch(17, "quokka", 60*time.Second, updates)
+		query := spawnWikiSearch(17, "quokka", false, 60*time.Second, updates)
 		synctest.Wait()
 		query()
 		// The paused clock runs past the debounce: a task still waiting on
