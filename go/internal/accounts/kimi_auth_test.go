@@ -126,14 +126,14 @@ func TestKimiLoginFingerprintUsesDeploymentCredentials(t *testing.T) {
 	if err := os.WriteFile(runtime.CredentialsPath, []byte(`{"access_token":"before"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	before, err := profileCredentialFingerprint(profile)
+	before, err := ProfileCredentialFingerprint(profile)
 	if err != nil || before == nil {
 		t.Fatalf("before fingerprint = %v, error = %v", before, err)
 	}
 	if err := os.WriteFile(runtime.CredentialsPath, []byte(`{"access_token":"after"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	after, err := profileCredentialFingerprint(profile)
+	after, err := ProfileCredentialFingerprint(profile)
 	if err != nil || after == nil || *after == *before {
 		t.Fatalf("after fingerprint = %v, error = %v; before = %v", after, err, before)
 	}

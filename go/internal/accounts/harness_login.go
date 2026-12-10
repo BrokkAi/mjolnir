@@ -47,7 +47,7 @@ func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, 
 	// OpenCode keeps its logins in its database, so its fingerprint is the
 	// logins read from there, and a live session reloads to take them up.
 	_, stored := profile.AuthScheme().(core.AuthSchemeNativeLoginStore)
-	before, err := profileCredentialFingerprint(profile)
+	before, err := ProfileCredentialFingerprint(profile)
 	if err != nil {
 		return 0, false, err
 	}
@@ -90,14 +90,17 @@ func Login(ctx context.Context, profileID string, profile *core.HarnessProfile, 
 	case waitErr = <-waited:
 	case <-cancellation.Done():
 		if err := command.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			return 0, false, fmt.Errorf("stop login command: %w", err)
+			changed, fingerprintErr := reportLoginChange(profileID, profile, before, stored, false)
+			return 0, changed, errors.Join(fmt.Errorf("stop login command: %w", err), fingerprintErr)
 		}
 		<-waited //nolint:errcheck // the wait reports the kill above
-		return 0, false, errors.New("login cancelled")
+		changed, fingerprintErr := reportLoginChange(profileID, profile, before, stored, false)
+		return 0, changed, errors.Join(errors.New("login cancelled"), fingerprintErr)
 	case <-ctx.Done():
 		_ = command.Process.Kill()
 		<-waited //nolint:errcheck // the wait reports the kill above
-		return 0, false, ctx.Err()
+		changed, fingerprintErr := reportLoginChange(profileID, profile, before, stored, false)
+		return 0, changed, errors.Join(ctx.Err(), fingerprintErr)
 	}
 	var exit *exec.ExitError
 	if waitErr != nil && !errors.As(waitErr, &exit) {
@@ -203,9 +206,9 @@ func loginCommand(program string, args []string, environment []string) *exec.Cmd
 	return command
 }
 
-// profileCredentialFingerprint is the credential fingerprint a login is
+// ProfileCredentialFingerprint is the credential fingerprint a login is
 // expected to change; nil when the profile holds no login.
-func profileCredentialFingerprint(profile *core.HarnessProfile) (*string, error) {
+func ProfileCredentialFingerprint(profile *core.HarnessProfile) (*string, error) {
 	if _, stored := profile.AuthScheme().(core.AuthSchemeNativeLoginStore); stored {
 		logins, err := ProfileLogins(profile)
 		if err != nil {
@@ -244,7 +247,7 @@ func profileCredentialFingerprint(profile *core.HarnessProfile) (*string, error)
 // Keychain login), the change is unknown: a login that succeeded may have
 // changed it, one that failed is taken not to have.
 func reportLoginChange(profileID string, profile *core.HarnessProfile, before *string, stored bool, succeeded bool) (bool, error) {
-	after, err := profileCredentialFingerprint(profile)
+	after, err := ProfileCredentialFingerprint(profile)
 	if err != nil {
 		return false, err
 	}
