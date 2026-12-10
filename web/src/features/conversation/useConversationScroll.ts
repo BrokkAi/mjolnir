@@ -128,6 +128,8 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
   const previousOlder = useRef(olderCount);
   const previousHeight = useRef(0);
   const previousTop = useRef(0);
+  /** Scroll top written by `scrollToElement`, so its async scroll event does not re-attach follow. */
+  const programmaticScrollTop = useRef<number | null>(null);
   const lastObservedContentHeight = useRef(0);
   const lastMarkedSeq = useRef(0);
   /** The receipt request in flight; replaced on a session change so a stale answer is ignored. */
@@ -184,6 +186,7 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
   /** Snap to the end and re-attach to it. */
   const follow = useCallback(() => {
     cancelScheduledFollow();
+    programmaticScrollTop.current = null;
     tallPauseDismissedFor.current = streamingKeyRef.current;
     update({ mode: 'following', paused: false, hasNew: false });
     scrollToEnd(true);
@@ -205,6 +208,11 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
     // an earlier-history request is in flight is restored from where they are now.
     previousTop.current = element.scrollTop;
     previousHeight.current = element.scrollHeight;
+    if (programmaticScrollTop.current !== null) {
+      const expected = programmaticScrollTop.current;
+      programmaticScrollTop.current = null;
+      if (Math.abs(element.scrollTop - expected) <= 1) return;
+    }
     const distance = distanceFromEnd(element);
     const current = stateRef.current;
     if (distance > BOTTOM_BAND_PX) {
@@ -225,8 +233,12 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
     if (!scroller) return;
     const delta = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 16;
     scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
-    onScroll();
-  }, [releaseFollow, onScroll]);
+    // Keep the reader detached even when the browser clamps the jump into the
+    // bottom band, so streaming output cannot push the focused card away.
+    previousTop.current = scroller.scrollTop;
+    previousHeight.current = scroller.scrollHeight;
+    programmaticScrollTop.current = scroller.scrollTop;
+  }, [releaseFollow]);
 
   // A different reply means the old explicit choice no longer applies.
   useEffect(() => {
@@ -237,6 +249,7 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
   useEffect(() => {
     snappedSession.current = null;
     previousContent.current = contentVersion;
+    programmaticScrollTop.current = null;
     lastMarkedSeq.current = 0;
     markingRef.current = null;
     tallPauseDismissedFor.current = null;

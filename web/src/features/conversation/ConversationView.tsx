@@ -4,7 +4,7 @@ import { isSummaryRow } from '../../api/types';
 import type { DecisionCard, ViewerSession } from '../../api/types';
 import { ElicitationHost } from '../elicitation/ElicitationHost';
 import { useSessionStore } from '../../stores/useSessionStore';
-import { isHistoryOnly, useTranscriptStore, visibleOlderItems } from '../../stores/useTranscriptStore';
+import { emptyTranscript, isHistoryOnly, useTranscriptStore, visibleOlderItems } from '../../stores/useTranscriptStore';
 import { Composer } from './Composer';
 import { ConversationHeader } from './ConversationHeader';
 import { LiveActivityBars } from './LiveActivityBars';
@@ -148,11 +148,13 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
   );
   const decisionVersion = openDecisionCards.map(card => `${card.decision_id}:${card.updated_at_ms}`).join(',');
 
+  const fallbackCached = useMemo(() => emptyTranscript(sessionId), [sessionId]);
+  const showFeed = Boolean(detail && (cached?.hasLoaded || openDecisionCards.length > 0));
   const streamingKey = useMemo(() => selectStreamingEntryKey(session, cached), [session, cached]);
   const scroll = useConversationScroll({
     sessionId,
-    // The transcript scroller only mounts once detail and the first page exist.
-    enabled: Boolean(detail && cached?.hasLoaded),
+    // Mount the scroller as soon as the first transcript page or an open card is ready.
+    enabled: showFeed,
     hasLoaded: Boolean(cached?.hasLoaded),
     contentVersion: `${cached ? transcriptContentVersion(cached) : 'empty'}|${decisionVersion}`,
     olderCount: cached ? visibleOlderItems(cached).length : 0,
@@ -198,7 +200,7 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
         {detailLoading && <span className="sr-only">{t('Fetching session detail')}</span>}
       </Centered>
     );
-  } else if (!cached) {
+  } else if (!cached && openDecisionCards.length === 0) {
     body = (
       <Centered>
         <LoaderCircle className="size-5 animate-spin" aria-hidden />
@@ -206,29 +208,38 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
       </Centered>
     );
   } else {
-    const blocked = cached.blocked;
+    const feedCached = cached ?? fallbackCached;
+    const blocked = feedCached.blocked;
     body = (
       <div className="flex min-h-0 flex-1 flex-col">
         {blocked && <BlockedNotice kind={blocked} />}
-        {cached.hasLoaded && cached.error && (
-          <TranscriptErrorBanner message={cached.error} onRetry={retryTranscript} />
+        {(feedCached.hasLoaded || openDecisionCards.length > 0) && feedCached.error && (
+          <TranscriptErrorBanner message={feedCached.error} onRetry={retryTranscript} />
         )}
-        {cached.hasLoaded ? (
+        {!feedCached.hasLoaded && openDecisionCards.length > 0 && !feedCached.error && !blocked && (
+          <div className="border-b border-line bg-raised/60 px-3 py-1.5" role="status">
+            <p className="mx-auto flex w-full max-w-3xl items-center gap-2 text-[11.5px] text-muted">
+              <LoaderCircle className="size-3.5 animate-spin" aria-hidden />
+              <span>{feedCached.loading ? t('Loading conversation…') : t('Waiting for the transcript…')}</span>
+            </p>
+          </div>
+        )}
+        {feedCached.hasLoaded || openDecisionCards.length > 0 ? (
           <TranscriptFeed
             sessionId={sessionId}
-            cached={cached}
+            cached={feedCached}
             scroll={scroll}
             streamingKey={streamingKey}
             session={detail}
             openDecisionCards={openDecisionCards}
             onLoadEarlier={() => void useTranscriptStore.getState().loadEarlierHistory(sessionId)}
           />
-        ) : cached.error ? (
-          <ErrorCard message={cached.error} onRetry={retryTranscript} />
+        ) : feedCached.error ? (
+          <ErrorCard message={feedCached.error} onRetry={retryTranscript} />
         ) : (
           <Centered>
             <LoaderCircle className="size-5 animate-spin" aria-hidden />
-            <p>{cached.loading ? t('Loading conversation…') : t('Waiting for the transcript…')}</p>
+            <p>{feedCached.loading ? t('Loading conversation…') : t('Waiting for the transcript…')}</p>
           </Centered>
         )}
       </div>

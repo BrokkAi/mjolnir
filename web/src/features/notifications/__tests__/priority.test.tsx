@@ -241,8 +241,11 @@ describe('Priority navigation', () => {
     fireEvent.change(screen.getByLabelText('Quick Reply'), { target: { value: 'half typed' } });
 
     fireEvent.click(screen.getByRole('button', { name: 'Open Session ↗' }));
-    await waitFor(() => expect(screen.queryByLabelText('Quick Reply')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId('conversation-view')).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'Open Session ↗' })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Quick Reply')).toHaveValue('half typed');
     act(() => useUiStore.getState().navigate({ name: 'priority' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Open Session ↗' })).toBeInTheDocument());
 
     expect(await screen.findByRole('button', { name: /1\. Alpha/ })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByLabelText('Quick Reply')).toHaveValue('half typed');
@@ -272,8 +275,11 @@ describe('Priority navigation', () => {
     expect(dispatch).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Open Session ↗' }));
-    await waitFor(() => expect(screen.queryByLabelText('Quick Reply')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByTestId('conversation-view')).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: 'Open Session ↗' })).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Quick Reply')).toBeDisabled();
     act(() => useUiStore.getState().navigate({ name: 'priority' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Open Session ↗' })).toBeInTheDocument());
 
     // The remounted card is still locked; nothing can edit or resubmit it.
     expect(await screen.findByLabelText('Quick Reply')).toBeDisabled();

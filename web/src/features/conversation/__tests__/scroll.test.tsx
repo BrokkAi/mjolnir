@@ -184,6 +184,34 @@ describe('useConversationScroll', () => {
     expect(apiRef.current?.showJumpPill).toBe(true);
   });
 
+  it('scrollToElement stays detached even when a target near the end clamps into the bottom band', () => {
+    const apiRef: { current: ConversationScroll | null } = { current: null };
+    const { rerender } = render(<Harness apiRef={apiRef} contentVersion="1" />);
+    const scroller = screen.getByTestId('conversation-scroll');
+    const row = screen.getByTestId('streaming-row');
+    installGeometry(scroller, { scrollHeight: 2000, clientHeight: 500 });
+    // User is already detached near the top.
+    scroller.scrollTop = 100;
+    fireEvent.scroll(scroller);
+    expect(apiRef.current?.mode).toBe('detached');
+    // Jump lands inside the bottom band (at the maximum scroll offset 1500).
+    stubRect(scroller, 0);
+    stubRect(row, 1416);
+    act(() => apiRef.current?.scrollToElement(row));
+    expect(scroller.scrollTop).toBe(1500);
+    // The browser's own asynchronous scroll event for that jump must not re-attach follow.
+    fireEvent.scroll(scroller);
+    expect(apiRef.current?.mode).toBe('detached');
+    expect(apiRef.current?.showJumpPill).toBe(true);
+
+    // Subsequent streaming output grows the transcript without snapping past the card.
+    installGeometry(scroller, { scrollHeight: 2400, clientHeight: 500 });
+    rerender(<Harness apiRef={apiRef} contentVersion="2" />);
+    runFrames();
+    expect(scroller.scrollTop).toBe(1500);
+    expect(apiRef.current?.hasNew).toBe(true);
+  });
+
   it('pauses follow for a streaming reply taller than the viewport, and the pill re-attaches it', () => {
     const apiRef: { current: ConversationScroll | null } = { current: null };
     const geometry = { scrollHeight: 1000, clientHeight: 500 };

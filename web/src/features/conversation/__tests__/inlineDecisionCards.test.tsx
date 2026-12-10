@@ -161,6 +161,29 @@ describe('inline Decision Cards', () => {
     expect(screen.getByTestId('jump-to-decision')).toHaveTextContent('2 decisions waiting · Jump');
   });
 
+  it('shows open Decision Cards even when the initial transcript fetch failed or is blocked', () => {
+    useSessionStore.getState().applySnapshot({
+      ...snapshot([liveRow('s1', { title: 'Suspended session', lifecycle: 'suspended' })]),
+      decision_cards: [{ ...card, suspended: true }],
+    });
+    useTranscriptStore.setState({
+      entries: {
+        s1: {
+          ...emptyTranscript('s1'),
+          hasLoaded: false,
+          blocked: 'unavailable',
+          error: 'Transcript temporarily unavailable',
+        },
+      },
+      order: ['s1'],
+      activeId: 's1',
+    });
+    render(<ConversationView sessionId="s1" />);
+    expect(screen.getByText('Transcript temporarily unavailable')).toBeInTheDocument();
+    expect(screen.getByText('Choose direction')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Resume' })).toBeInTheDocument();
+  });
+
   it('sends a suspended card to Resume without the Priority back-route', () => {
     seed([entry(1)], [{ ...card, suspended: true }]);
     render(<ConversationView sessionId="s1" />);
