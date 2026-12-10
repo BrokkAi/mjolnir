@@ -259,9 +259,12 @@ type runtimeStateOwner struct {
 	configSnapshot   core.SharedSnapshot[core.Config]
 	lifecycle        map[string]*activeLifecycle
 	lifecycleIntents map[string][]*arcIdentity
-	sessionGate      *core.RecoveryGate
-	indexes          recordIndexes
-	sessions         core.SnapshotMap[string, wiretypes.RuntimeSessionView]
+	// Children with input being routed to them, by count: a park refuses
+	// while one is held (HoldChildInput).
+	inputRouting map[string]int
+	sessionGate  *core.RecoveryGate
+	indexes      recordIndexes
+	sessions     core.SnapshotMap[string, wiretypes.RuntimeSessionView]
 	// The transcript tail of every view in `sessions` that has a projection.
 	// Only [`Self::publish_view`] and the removals beside `sessions` change
 	// it, so the two never disagree about which sessions are published.

@@ -39,8 +39,8 @@ func (e delegationExports) CloseSubagentRequest(ctx context.Context, sessionID s
 	return e.RuntimeState.CloseSubagentRequest2(ctx, sessionID, parent, request)
 }
 
-func (e delegationExports) ParkSubagent(ctx context.Context, sessionID string) (core.ParkOutcome, error) {
-	return e.RuntimeState.ParkSubagent2(ctx, sessionID)
+func (e delegationExports) ParkSubagent(ctx context.Context, sessionID string, completedOrdinal uint64) (core.ParkOutcome, error) {
+	return e.RuntimeState.ParkSubagent2(ctx, sessionID, completedOrdinal)
 }
 
 func (e delegationExports) UnparkSubagent(ctx context.Context, sessionID string) error {

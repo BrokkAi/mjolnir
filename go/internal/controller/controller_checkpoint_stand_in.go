@@ -106,7 +106,7 @@ func LatchRelayTarget(relayRoot string, starts *string, release ReleaseSupport, 
 		panic(fmt.Sprintf("locate the test binary: %v", err))
 	}
 	// A POSIX shell with grep: on Windows Git's, which PATH may not name.
-	shell, err := sessionruntime.POSIXShell()
+	shell, err := core.POSIXShell()
 	if err != nil {
 		panic(fmt.Sprintf("find a POSIX shell for the latch relay: %v", err))
 	}
