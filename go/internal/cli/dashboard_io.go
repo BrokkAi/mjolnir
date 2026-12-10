@@ -2093,6 +2093,22 @@ func (c *dashboardContext) loadResumePreview() {
 	}
 }
 
+// reportedSessionNotice is the newest runtime notice about sessionID the
+// dashboard has already shown, as it showed it.
+func (c *dashboardContext) reportedSessionNotice(sessionID string) (string, bool) {
+	if c.runtimeNotices == nil || c.reportedNoticeID == nil {
+		return "", false
+	}
+	notices := c.runtimeNotices.Latest()
+	for index := len(notices) - 1; index >= 0; index-- {
+		notice := notices[index]
+		if notice.SessionID == sessionID && notice.ID <= *c.reportedNoticeID {
+			return c.dashboard.NoticeNamingWorkspace(notice.SessionID, notice.Text), true
+		}
+	}
+	return "", false
+}
+
 func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessionUpdate) {
 	switch update := update.(type) {
 	case dashboardCreateSessionUpdateRemoteRepair:
@@ -2114,7 +2130,14 @@ func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessio
 			c.dashboard.BeginSessionOperation(sessionID, tui.SessionOperationKindLaunching, nil)
 		}
 		noticeName := c.sessionNoticeName(sessionID)
-		c.dashboard.SetNotice(tui.DashboardActionAnnotateLaunchNotice(registered.retryLaunch, fmt.Sprintf("Launching %s…", noticeName)))
+		launching := tui.DashboardActionAnnotateLaunchNotice(registered.retryLaunch, fmt.Sprintf("Launching %s…", noticeName))
+		// The daemon publishes what creation changed (a profile fallback, a
+		// delegation downgrade) before it answers, so that notice may already
+		// have been shown; replacing it here would hide why.
+		if changed, ok := c.reportedSessionNotice(sessionID); ok {
+			launching += " " + changed
+		}
+		c.dashboard.SetNotice(launching)
 		if stillLaunching {
 			c.lifecycleOperations[sessionID] = &activeLifecycleOperation{
 				cancelled:   registered.cancelled,
@@ -2207,7 +2230,11 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 	}
 	switch success := update.success.(type) {
 	case daemonfeed.LifecycleSuccessCreated:
-		c.dashboard.SetNotice(fmt.Sprintf("Session %s is ready", name))
+		ready := fmt.Sprintf("Session %s is ready", name)
+		if changed, ok := c.reportedSessionNotice(sessionID); ok {
+			ready += " " + changed
+		}
+		c.dashboard.SetNotice(ready)
 		// No quota probe here. Creating, resuming or moving a session reads
 		// the quota already held; only the explicit Refresh and the
 		// scheduled poll ask the usage endpoint.

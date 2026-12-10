@@ -1207,11 +1207,17 @@ type CreateSessionRequest struct {
 	// `[[subagents.primary]]`. A named profile with a provider keeps that
 	// automatic selection pinned; creation still validates its target
 	// eligibility and accounts for its placement. Nil is none.
-	Provider         core.QuotaProvider     `json:"provider,omitempty"`
-	BundleID         string                 `json:"bundle_id"`
-	ProjectDirectory *string                `json:"project_directory"`
-	TargetTemplateID string                 `json:"target_template_id"`
-	AdditionalMounts []core.AdditionalMount `json:"additional_mounts"`
+	Provider core.QuotaProvider `json:"provider,omitempty"`
+	// ProviderOfProfile is decided once at admission. The daemon resolves the
+	// source profile's provider through the same configuration path and draws
+	// from that pool as for Provider. If it cannot start a session, it widens
+	// to weaker delegation, then any enabled profile, with one combined notice.
+	// Mid-create configuration consistency is the same as Provider (#1970).
+	ProviderOfProfile *string                `json:"provider_of_profile,omitempty" serde:"default"`
+	BundleID          string                 `json:"bundle_id"`
+	ProjectDirectory  *string                `json:"project_directory"`
+	TargetTemplateID  string                 `json:"target_template_id"`
+	AdditionalMounts  []core.AdditionalMount `json:"additional_mounts"`
 	// ResourceAllocation is nil for none (Rust's Option).
 	ResourceAllocation   core.SessionResourceAllocation `json:"resource_allocation" serde:"default"`
 	Title                string                         `json:"title"`
