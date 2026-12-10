@@ -7,6 +7,30 @@
         ]
       }
     },
+    "session state": {
+      "Closed": {
+        "in": [
+          "web/src/features/dashboard/SessionCard.tsx"
+        ]
+      },
+      "Failed": {
+        "in": [
+          "web/src/features/dashboard/SessionCard.tsx"
+        ]
+      },
+      "Live": {
+        "in": [
+          "web/src/features/dashboard/SessionCard.tsx"
+        ]
+      }
+    },
+    "sign in": {
+      "Enter": {
+        "in": [
+          "web/src/features/auth/LoginView.tsx"
+        ]
+      }
+    },
     "theme": {
       "Dark": {
         "in": [
@@ -32,9 +56,113 @@
       ],
       "other": "%d need attention"
     },
+    "%d queued": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ],
+      "other": "%d queued"
+    },
+    "%d reviewer": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ],
+      "other": "%d reviewers"
+    },
+    "%d session": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ],
+      "other": "%d sessions"
+    },
+    "%d sub-agent": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ],
+      "other": "%d sub-agents"
+    },
+    "%dd%sh": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "%dh%sm": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "%dm%ss": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "%ds": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "A session could not be started": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Actions for %s": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "All workspaces": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
     "Back": {
       "in": [
         "web/src/components/shell/MobileHeader.tsx"
+      ]
+    },
+    "Back to %s": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Breadcrumb": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Change workspace…": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Check the project and target, then retry. Details are in the daemon logs.": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Checking response": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Checkpointing": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Cleaning up": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Closing": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Code": {
+      "in": [
+        "web/src/features/auth/LoginView.tsx"
       ]
     },
     "Connection connecting": {
@@ -72,14 +200,50 @@
         "web/src/components/shell/MobileHeader.tsx"
       ]
     },
+    "Container settings…": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Conversation": {
       "in": [
         "web/src/components/shell/routeMeta.ts"
       ]
     },
+    "Copied": {
+      "in": [
+        "web/src/components/MarkdownContent.tsx"
+      ]
+    },
+    "Copy": {
+      "in": [
+        "web/src/components/MarkdownContent.tsx"
+      ]
+    },
+    "Copy code": {
+      "in": [
+        "web/src/components/MarkdownContent.tsx"
+      ]
+    },
+    "Copy session ID": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Could not copy session ID %s: %s": {
+      "in": [
+        "web/src/components/copySessionId.ts"
+      ]
+    },
     "Could not load Mjolnir: %s": {
       "in": [
-        "web/src/App.tsx"
+        "web/src/App.tsx",
+        "web/src/stores/useSessionStore.ts"
+      ]
+    },
+    "Could not load the parent session: %s": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
       ]
     },
     "Could not load the translation: %s": {
@@ -87,9 +251,69 @@
         "web/src/App.tsx"
       ]
     },
+    "Could not restart %s: %s": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Could not sign out: %s": {
+      "in": [
+        "web/src/stores/useSessionStore.ts"
+      ]
+    },
+    "Destroying": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Destroy…": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Dismiss": {
       "in": [
         "web/src/components/shell/ToastContainer.tsx"
+      ]
+    },
+    "Dismiss launch failure": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Dismiss notice": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Enter the six-digit code shown by %s or in the dashboard’s Web viewer dialog.": {
+      "in": [
+        "web/src/features/auth/LoginView.tsx"
+      ]
+    },
+    "Idle": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Important": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Important update": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Launch failed": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Launch failures": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
       ]
     },
     "Loading": {
@@ -101,6 +325,11 @@
     "Loading Mjolnir…": {
       "in": [
         "web/src/App.tsx"
+      ]
+    },
+    "Loading sessions…": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
       ]
     },
     "Mjolnir is upgrading. Your requests will go through when it is back.": {
@@ -118,20 +347,67 @@
         "web/src/components/shell/routeMeta.ts"
       ]
     },
+    "Move…": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Moving": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Navigation": {
       "in": [
         "web/src/components/shell/DesktopSidebar.tsx",
         "web/src/components/shell/NavigationDrawer.tsx"
       ]
     },
+    "Needs configuration repair": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Needs input": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Needs recovery": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "New session": {
       "in": [
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "No container engine was found on this computer. Install Podman or Docker to run sessions in a container here; its runtime is then listed.": {
+      "in": [
+        "web/src/components/NoContainerEngine.tsx"
+      ]
+    },
+    "No reviewers yet": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "No sessions here yet": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "No sub-agents yet": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
       ]
     },
     "Notices": {
       "in": [
-        "web/src/components/shell/ToastContainer.tsx"
+        "web/src/components/shell/ToastContainer.tsx",
+        "web/src/features/dashboard/DashboardView.tsx"
       ]
     },
     "Offline. Showing the last state received.": {
@@ -139,9 +415,24 @@
         "web/src/components/shell/UpgradeBanner.tsx"
       ]
     },
+    "Open": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Open conversation": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Open menu": {
       "in": [
         "web/src/components/shell/MobileHeader.tsx"
+      ]
+    },
+    "Parked": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "Priority": {
@@ -156,10 +447,30 @@
       ],
       "other": "Priority, %d need attention"
     },
+    "Provider unavailable · retrying in %s": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Question waiting": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Quota": {
       "in": [
         "web/src/components/shell/NavContent.tsx",
         "web/src/components/shell/routeMeta.ts"
+      ]
+    },
+    "Quota limit · reset time unknown": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Quota limit · resumes %s": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "Reconnecting…": {
@@ -172,14 +483,47 @@
         "web/src/components/shell/RouteOutlet.tsx"
       ]
     },
+    "Rename…": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Restart agent": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Resume": {
       "in": [
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Resume session": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Resuming": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "Reviewers": {
       "in": [
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Reviewing": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Session ID copied": {
+      "in": [
+        "web/src/components/copySessionId.ts"
       ]
     },
     "Sessions": {
@@ -198,9 +542,46 @@
         "web/src/components/shell/NavContent.tsx"
       ]
     },
+    "Start a new session in this workspace to see it here.": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Starting": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Status: %s": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Stopping": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
     "Sub-agents": {
       "in": [
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/dashboard/DashboardView.tsx",
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Suspended": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Suspending": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Suspend…": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
       ]
     },
     "Targets": {
@@ -209,9 +590,24 @@
         "web/src/components/shell/routeMeta.ts"
       ]
     },
+    "That code is not correct. Check the six digits and try again.": {
+      "in": [
+        "web/src/features/auth/LoginView.tsx"
+      ]
+    },
+    "The server returned an invalid session detail row": {
+      "in": [
+        "web/src/stores/useSessionStore.ts"
+      ]
+    },
     "Theme": {
       "in": [
         "web/src/components/shell/NavContent.tsx"
+      ]
+    },
+    "This parent session is no longer available.": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
       ]
     },
     "This screen could not load.": {
@@ -219,9 +615,19 @@
         "web/src/components/shell/RouteOutlet.tsx"
       ]
     },
+    "Too many incorrect codes. Wait a moment and try again.": {
+      "in": [
+        "web/src/features/auth/LoginView.tsx"
+      ]
+    },
     "Try again": {
       "in": [
         "web/src/App.tsx"
+      ]
+    },
+    "Unlock Mjolnir": {
+      "in": [
+        "web/src/features/auth/LoginView.tsx"
       ]
     },
     "Usage Dashboard": {
@@ -230,9 +636,40 @@
         "web/src/components/shell/routeMeta.ts"
       ]
     },
+    "Waiting for your input": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "When this session delegates work, its children appear here.": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "Working": {
+      "in": [
+        "web/src/features/dashboard/SessionCard.tsx"
+      ]
+    },
+    "Workspace": {
+      "in": [
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
     "Workspaces": {
       "in": [
-        "web/src/components/shell/routeMeta.ts"
+        "web/src/components/shell/routeMeta.ts",
+        "web/src/features/dashboard/DashboardView.tsx"
+      ]
+    },
+    "code": {
+      "in": [
+        "web/src/components/MarkdownContent.tsx"
+      ]
+    },
+    "the clipboard is not available in this browser context": {
+      "in": [
+        "web/src/components/copySessionId.ts"
       ]
     }
   }
