@@ -43,7 +43,7 @@ Una sesión necesita atención cuando te está esperando en lugar de trabajar. H
 
 1. `×` **Fallida**: la sesión, su última detención o su último traslado, o su revisión fallaron.
 2. `?` **Inaccesible**: no se puede contactar con el worker, así que nada de lo que se muestra sobre la sesión está actualizado.
-3. `!` **Necesita tu respuesta**: el agente hizo una pregunta, o una revisión produjo hallazgos que hay que responder.
+3. `!` **Requiere respuesta**: el agente hizo una pregunta, o una revisión produjo hallazgos que hay que responder.
 4. `✓` **No leída**: el turno terminó y nadie ha leído lo que dijo.
 
 Una sesión que está trabajando, iniciándose, suspendiéndose o que ya se ha leído no necesita atención.
@@ -160,7 +160,7 @@ para la sesión de esa fila y sin mover la selección:
 
 - **Descartar la notificación**, atenuada mientras la sesión no tiene nada que descartar.
 - **Copiar el ID de la sesión**, la misma copia que arriba.
-- **Nueva sesión con esta configuración** inicia de inmediato una nueva sesión de nivel superior,
+- **Crear una sesión con esta configuración** inicia de inmediato una nueva sesión de nivel superior,
   sin cuadro de diálogo, con el perfil, el entorno de ejecución, el espacio de trabajo, el proyecto,
   los directorios adjuntos, las opciones de delegación y de oráculo, la configuración de revisión, las exclusiones de GitHub
   y de memoria del proyecto y el tamaño del contenedor de la sesión. Deja atrás el
@@ -170,7 +170,7 @@ para la sesión de esa fila y sin mover la selección:
   usar, la nueva sesión toma otro y la barra inferior lo indica. Si el
   entorno de ejecución o el proyecto ya no se pueden usar, se abre en su lugar el asistente de nueva sesión.
 
-Hacer clic derecho en una pestaña de espacio de trabajo abre **Limpiar las notificaciones** junto al puntero.
+Hacer clic derecho en una pestaña de espacio de trabajo abre **Borrar las notificaciones** junto al puntero.
 Descarta cada notificación descartable de ese espacio de trabajo, incluidas las de las
 sesiones de subagentes; el elemento está desactivado cuando no hay nada que descartar.
 Los errores y los formularios no tienen nada que descartar y siguen marcados, y la barra
@@ -578,7 +578,7 @@ archive_after_days = 30
 ```
 
 La página Historial de sesiones de la pantalla Configuración muestra cuánto disco usan tus sesiones y,
-mientras escribes un valor para **Archivar después de (días)**, una estimación de lo que ese
+mientras escribes un valor para **Archivar tras (días)**, una estimación de lo que ese
 valor liberaría. La estimación cubre los puntos de control y las imágenes adjuntas, y
 cuenta todas las sesiones suspendidas antiguas tanto si el índice ya las ha alcanzado
 como si no, así que describe la política y no la siguiente pasada horaria.

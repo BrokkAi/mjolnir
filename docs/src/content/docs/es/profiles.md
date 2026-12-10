@@ -27,13 +27,13 @@ para diagnósticos ambiguos, para decisiones de diseño y para trabajo con un ri
 Con solo **Sencillo** configurado, las sesiones principales delegan el trabajo acotado y
 se encargan ellas mismas del trabajo más complejo.
 
-**Oráculo** también es opcional, e independiente de los otros dos: un asesor de
+**Oracle** también es opcional, e independiente de los otros dos: un asesor de
 solo lectura al que el agente puede preguntar. Establece un modelo
 potente para las preguntas de solo lectura sobre las que el agente principal no está seguro; las sesiones
 reciben entonces una herramienta `ask_oracle`, sea cual sea su elección de delegación. **Crear** y
-**Mover…** muestran una fila Oráculo cuando hay un modelo establecido.
+**Mover…** muestran una fila Oracle cuando hay un modelo establecido.
 
-Todos los destinos usan las mismas elecciones de Sencillo, Sutil y Oráculo. Se
+Todos los destinos usan las mismas elecciones de Sencillo, Sutil y Oracle. Se
 eliminaron las elecciones separadas para los destinos que se ejecutan sin
 aprobaciones (`[subagents.yolo.*]` y `use_same_on_all_targets`): los archivos
 antiguos se siguen cargando, esas opciones se ignoran y el siguiente guardado
@@ -86,7 +86,7 @@ en **Todos**. El gráfico muestra las últimas 24 horas de reloj. Haz clic en un
 una hora, Ctrl-clic para alternar una hora, Mayús-clic para seleccionar un rango desde la
 última hora en la que hiciste clic o Ctrl-clic, o Ctrl+Mayús-clic para agregar un rango.
 Hacer Ctrl-clic desde el gráfico completo quita esa hora de la selección. Las
-teclas de flecha seleccionan una hora; Enter restaura las 24. Marca **Incluir las sesiones
+teclas de flecha seleccionan una hora; Enter restaura las 24. Marca **Incluir sesiones
 suspendidas** para incluir las sesiones principales inactivas. El informe se actualiza cada treinta
 segundos, y **Actualizar** lo vuelve a cargar de inmediato.
 
@@ -592,7 +592,7 @@ mjolnir_guardian = false
 ```
 
 El harness sigue preguntando antes de las mismas acciones, y cada solicitud abre
-el formulario de permisos de Mjolnir. También puedes desactivar **Guardián de Mjolnir** en
+el formulario de permisos de Mjolnir. También puedes desactivar **Guardian de Mjolnir** en
 Configuración, en la página del perfil. Cada sesión que lanza el perfil lee la
 opción cuando se inicia, incluso cuando se reanuda una sesión existente, así que un
 cambio se aplica a partir del siguiente inicio. La opción está disponible en todos los
@@ -726,7 +726,7 @@ que se describe más abajo.
 
 ## Iniciar sesión
 
-El flujo guiado **Configurar gestionado** crea un directorio personal de perfil en
+El flujo guiado **Configurar agente gestionado** crea un directorio personal de perfil en
 `<config dir>/profiles/<profile-id>/<harness>`, donde `<config dir>` es
 `~/.config/mjolnir` en Linux o la ruta de `MJ_CONFIG_DIR`. Estos directorios personales
 pertenecen a Mjolnir, así que su harness fijado puede crear o migrar el inicio de sesión de forma segura

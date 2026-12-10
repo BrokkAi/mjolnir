@@ -52,7 +52,7 @@ ejecución.
 
 El asistente de nueva sesión de la TUI no usa `cpus` ni `memory` como selección
 inicial. Empieza con la asignación recordada para el Mac, o con la base de
-4 CPU/8 GiB cuando no se ha recordado ninguna. Seleccionar **Guardar como tamaño
+4 CPU/8 GiB cuando no se ha recordado ninguna. Seleccionar **Guardar como dimensionamiento
 predeterminado** guarda el valor predeterminado elegido para ese host. La
 asignación por sesión seleccionada tiene prioridad sobre estos valores de
 reserva del backend definidos en el destino.

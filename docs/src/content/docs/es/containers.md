@@ -303,7 +303,7 @@ Te guía para elegir un perfil, un destino y un bundle.
 Antes del inicio, puedes ajustar la asignación de CPU y memoria del
 contenedor. El asistente empieza con la asignación recordada para ese host
 físico, o con 4 CPU y 8 GiB cuando no se ha recordado ninguna. La asignación
-mínima aceptada es de 2 CPU y 4 GiB. Marca **Guardar como tamaño
+mínima aceptada es de 2 CPU y 4 GiB. Marca **Guardar como dimensionamiento
 predeterminado** para recordar el tamaño seleccionado para ese host físico;
 déjalo sin marcar para conservar el valor predeterminado anterior:
 
