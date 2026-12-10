@@ -6411,6 +6411,66 @@ func TestCodexDecisionResponseSteersBusyTurnAndSkipsHookLease(t *testing.T) {
 	rtMust(relay.RecordCommandCompleted("initial-prompt", core.RelayCommandOutcomePrompt{StopReason: "EndTurn"}))
 }
 
+// When a steering-capable Codex turn cannot currently steer a decision
+// response (for example because a follow-up prompt is already queued or
+// automatic steering is disabled), PostToolUse hook reservation uses the
+// same decision and delivers the answer instead of leaving it stranded.
+func TestCodexDecisionResponseDrainsViaHookWhenSteeringUnavailable(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		queueFollowUp     bool
+		automaticSteering bool
+	}{
+		{name: "queued_followup_prompt", queueFollowUp: true, automaticSteering: true},
+		{name: "automatic_steering_disabled", queueFollowUp: false, automaticSteering: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			temp := t.TempDir()
+			relay := rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindCodex, nil))
+			setVerdictHarness(t, relay, core.HarnessKindCodex)
+			relay.SetMailboxDeliveryMode(core.MailboxDeliveryModeToolBoundary)
+			supported := true
+			relay.SetSteeringSupported(&supported)
+			relay.SetAutomaticSteering(tc.automaticSteering)
+			relay.setAcpReady(true)
+			queuePrompt(t, relay, "initial-prompt", "work")
+			rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+			if tc.queueFollowUp {
+				queuePrompt(t, relay, "followup-prompt", "follow up")
+			}
+
+			card := core.DecisionCard{DecisionID: "dec_hook", Headline: "Proceed?", Options: []core.DecisionOption{{ID: "yes", Label: "Yes", Consequence: "Continues"}}}
+			decision := core.DecisionResponseMailboxEvent(card, core.DecisionResponseKindOption, "yes", "", 1)
+			submitRelay(relay, "deliver-decision-hook", core.RelayCommandDeliverMailboxEvent{Event: decision})
+
+			gate := relay.drainGateSnapshot()
+			if gate.reserveCodexSteerable {
+				t.Fatal("drain gate reserved decision while Codex steering cannot accept it")
+			}
+			if !drainNeedsLock(&gate, "PostToolUse", nil) {
+				t.Fatal("drain gate refused PostToolUse while decision cannot steer")
+			}
+			payload := rtMust(relay.DrainMailbox("PostToolUse", nil))
+			drained, ok := payload.(core.RelayResponsePayloadMailboxDrained)
+			if !ok {
+				t.Fatalf("expected PostToolUse response: %#v", payload)
+			}
+			keys := make([]string, 0, len(drained.Contexts))
+			for _, context := range drained.Contexts {
+				keys = append(keys, context.Key)
+			}
+			rtEqual(t, keys, []string{decision.Key})
+			if drained.LeaseID == nil {
+				t.Fatal("expected a PostToolUse lease carrying the decision response")
+			}
+			acknowledgeMailboxForTest(t, relay, "hook-ack", *drained.LeaseID)
+			if len(relay.snapshot.PendingMailboxEvents) != 0 {
+				t.Fatalf("decision remained pending after PostToolUse ack: %#v", relay.snapshot.PendingMailboxEvents)
+			}
+		})
+	}
+}
+
 // A PostToolUse lease journaled before decision responses became
 // Codex-steerable claimed the decision with the non-parent partition.
 // Replaying it under the steerable partition rule still applies cleanly.

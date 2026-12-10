@@ -53,7 +53,7 @@ func (r *DurableRelay) drainGateSnapshot() drainGateSnapshot {
 		quiesced:               r.isQuiesced(),
 		hasActiveLease:         r.activeHookLease != nil || r.snapshot.MailboxHookLease != nil,
 		acpStealsWakePending:   hasWakingUnleased && r.acpCanSteerMailboxWake(),
-		reserveCodexSteerable:  r.codexSteerableSteering(),
+		reserveCodexSteerable:  r.codexCanSteerMailboxWake(),
 		hasPendingAny:          hasPendingAny,
 		hasPendingNonSteerable: hasPendingNonSteerable,
 	}

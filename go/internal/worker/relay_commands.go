@@ -1887,9 +1887,8 @@ func (r *DurableRelay) ClaimPendingCommandsWithCheckpointLimit(acpSessionConfigu
 	// Mailbox and user input share the same serialized steering decision.
 	// Claim the events into the durable queue before dispatch, so a hook,
 	// retry, restart or idle wake cannot also deliver them.
-	codexSteering := r.automaticSteerActivePrompt()
 	if (r.acpCanSteerMailboxWake() && r.snapshot.MailboxHookLease == nil && r.activeHookLease == nil) ||
-		(r.snapshot.InPlaceMoveHold == nil && r.codexSteerableSteering() && len(r.snapshot.QueuedPrompts) == 0 && codexSteering) {
+		r.codexCanSteerMailboxWake() {
 		var partition *bool
 		if r.isCodex() {
 			steerable := true
@@ -3124,14 +3123,27 @@ func (r *DurableRelay) isCodex() bool {
 	return r.verdictHarness != nil && *r.verdictHarness == core.HarnessKindCodex
 }
 
-// codexSteerableSteering is whether Codex mailbox steering is active:
-// tool-boundary delivery with a steering-capable provider. While it is,
-// Codex-steerable events (parent messages and decision responses) bypass
-// the PostToolUse hook and steer the busy turn instead.
+// codexSteerableSteering is whether Codex mailbox steering is supported and
+// configured for this session: tool-boundary delivery with a steering-capable
+// provider.
 func (r *DurableRelay) codexSteerableSteering() bool {
 	return r.isCodex() &&
 		r.mailboxDeliveryMode != nil && *r.mailboxDeliveryMode == core.MailboxDeliveryModeToolBoundary &&
 		r.steeringSupported != nil && *r.steeringSupported
+}
+
+// codexCanSteerMailboxWake is whether a Codex-steerable mailbox event (parent
+// message or decision response) can go to the harness as an ACP steer into the
+// running turn right now. Both steering admission and PostToolUse hook
+// reservation ask this one predicate, so an event is never excluded from the
+// hook when steering cannot currently take it (for example while a follow-up
+// prompt is queued).
+func (r *DurableRelay) codexCanSteerMailboxWake() bool {
+	if !r.codexSteerableSteering() ||
+		r.snapshot.InPlaceMoveHold != nil || len(r.snapshot.QueuedPrompts) != 0 {
+		return false
+	}
+	return r.automaticSteerActivePrompt()
 }
 
 func (r *DurableRelay) mailboxCommandCanSteer(id string, command core.RelayCommand) bool {
@@ -3320,7 +3332,7 @@ func (r *DurableRelay) drainMailboxWithInitialSteps(hookEvent string, conversati
 	if r.activeHookLease != nil || r.snapshot.MailboxHookLease != nil {
 		return empty, nil
 	}
-	reserveSteerable := hookEvent == "PostToolUse" && r.codexSteerableSteering()
+	reserveSteerable := hookEvent == "PostToolUse" && r.codexCanSteerMailboxWake()
 	var partition *bool
 	if reserveSteerable {
 		steerable := false
