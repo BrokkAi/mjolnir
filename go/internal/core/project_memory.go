@@ -2685,15 +2685,19 @@ func (p PreparedMemoryTree) reconcile(root string, readOnly bool, trusted map[st
 			r.directories[parent] = struct{}{}
 		}
 	}
-	collision := false
-	for path := range r.directories {
-		if path != "" && r.addPlannedChild(path) {
-			collision = true
+	// Windows does not reuse rendered documents yet (#1954); always run the
+	// clean rebuild so NTFS aliases (such as 8.3 short names) match baseline.
+	collision := runtime.GOOS == "windows"
+	if !collision {
+		for path := range r.directories {
+			if path != "" && r.addPlannedChild(path) {
+				collision = true
+			}
 		}
-	}
-	for path := range p.files {
-		if r.addPlannedChild(path) {
-			collision = true
+		for path := range p.files {
+			if r.addPlannedChild(path) {
+				collision = true
+			}
 		}
 	}
 	if !collision {
