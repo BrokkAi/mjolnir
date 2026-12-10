@@ -4,6 +4,7 @@ package workerstaging
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"os/exec"
@@ -26,8 +27,8 @@ func TestWindowsPromotionAndCollection(t *testing.T) {
 	base := t.TempDir()
 	store := filepath.Join(base, "store")
 	root := filepath.Join(base, "root", "hel.exe")
-	old := filepath.Join(store, "old", "hel.exe")
-	next := filepath.Join(store, "new", "hel.exe")
+	old := filepath.Join(store, strings.Repeat("a", 64), "hel.exe")
+	next := filepath.Join(store, strings.Repeat("b", 64), "hel.exe")
 	for _, p := range []string{old, next, root} {
 		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
 			t.Fatal(err)
@@ -132,7 +133,8 @@ func TestWindowsPromotionAndCollection(t *testing.T) {
 func TestWindowsStoreLock(t *testing.T) {
 	base := t.TempDir()
 	store := filepath.Join(base, "store")
-	entry := filepath.Join(store, "digest", "hel.exe")
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte("worker")))
+	entry := filepath.Join(store, digest, "hel.exe")
 	root := filepath.Join(base, "hel.exe")
 	if err := os.MkdirAll(filepath.Dir(entry), 0700); err != nil {
 		t.Fatal(err)
@@ -149,7 +151,7 @@ func TestWindowsStoreLock(t *testing.T) {
 				errs <- err
 				return
 			}
-			err := publishAndLinkWindowsWorker(store, upload, entry, root)
+			err := PublishAndLinkWindowsWorker(store, upload, digest, root)
 			if err != nil {
 				errs <- err
 				return
@@ -192,8 +194,8 @@ func TestWindowsPromotionLongPath(t *testing.T) {
 		base = filepath.Join(base, strings.Repeat("longpath", 8))
 	}
 	store := filepath.Join(base, "store")
-	old := filepath.Join(store, "old", "hel.exe")
-	next := filepath.Join(store, "new", "hel.exe")
+	old := filepath.Join(store, strings.Repeat("a", 64), "hel.exe")
+	next := filepath.Join(store, strings.Repeat("b", 64), "hel.exe")
 	root := filepath.Join(base, "root", "hel.exe")
 	prepared := filepath.Join(base, "root", "hel.prepared")
 	for _, p := range []string{old, next, root} {
@@ -226,5 +228,66 @@ func TestWindowsPromotionLongPath(t *testing.T) {
 	}
 	if _, err := os.Stat(next); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWindowsStoreRepairAndUploadCollection(t *testing.T) {
+	base := t.TempDir()
+	store := filepath.Join(base, "store")
+	data := []byte("verified worker")
+	digest := fmt.Sprintf("%x", sha256.Sum256(data))
+	entry := filepath.Join(store, digest, "hel.exe")
+	uploadDir := filepath.Join(store, ".upload-fresh")
+	upload := filepath.Join(uploadDir, "hel.exe")
+	root := filepath.Join(base, "root", "hel.exe")
+	for _, dir := range []string{filepath.Dir(entry), uploadDir} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(entry, []byte("corrupt"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(upload, []byte("wrong"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := PublishAndLinkWindowsWorker(store, upload, digest, root); err == nil {
+		t.Fatal("accepted mismatched upload")
+	}
+	if err := os.WriteFile(upload, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := PublishAndLinkWindowsWorker(store, upload, digest, root); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(entry)
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("repair: %q %v", got, err)
+	}
+	fresh := filepath.Join(store, ".upload-other")
+	stale := filepath.Join(store, ".upload-stale")
+	for _, dir := range []string{fresh, stale} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "hel.exe"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-25 * time.Hour)
+	if err := os.Chtimes(filepath.Join(fresh, "hel.exe"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := collectWindowsWorkers(store, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(fresh, "hel.exe")); err != nil {
+		t.Fatalf("fresh upload removed: %v", err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale upload remains: %v", err)
 	}
 }
