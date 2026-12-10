@@ -53,6 +53,7 @@ func museTestJSON(t *testing.T, text string) any {
 }
 
 func TestRelocationPreservesChildMetadataWithInheritedWorkspace(t *testing.T) {
+	t.Parallel()
 	source := museTestRecord(t, 1, "runtime.session.metadata",
 		museTestJSON(t, `{"kind":"metadata","record":{"provider_id":"muse","model_id":"test"}}`))
 	relocated, err := MuseRelocate([]byte(source), museTestCwd("/new"))
@@ -65,6 +66,7 @@ func TestRelocationPreservesChildMetadataWithInheritedWorkspace(t *testing.T) {
 }
 
 func TestRelocationPreservesOpaqueFrameAndRewritesRepeatedMetadata(t *testing.T) {
+	t.Parallel()
 	metadata := museTestRecord(t, 3, "runtime.session.metadata",
 		museTestJSON(t, `{"kind":"metadata","record":{"workspace_root":"/old","other":"keep"}}`))
 	secondMetadata := museTestRecord(t, 4, "runtime.session.metadata",
@@ -116,6 +118,7 @@ func TestRelocationPreservesOpaqueFrameAndRewritesRepeatedMetadata(t *testing.T)
 }
 
 func TestRelocationHandlesLargeStreamAndRejectsUnknownEnvelope(t *testing.T) {
+	t.Parallel()
 	var source strings.Builder
 	for sequence := int64(1); sequence <= 2_000; sequence++ {
 		source.WriteString(museTestRecord(t, sequence, "runtime.session", jsonvalue.Object{
@@ -141,6 +144,7 @@ func TestRelocationHandlesLargeStreamAndRejectsUnknownEnvelope(t *testing.T) {
 }
 
 func TestInterpretedPayloadsRejectUnsupportedSchemaVersions(t *testing.T) {
+	t.Parallel()
 	withVersion := func(record string, version int64) []byte {
 		value, err := jsonvalue.Parse([]byte(record))
 		if err != nil {

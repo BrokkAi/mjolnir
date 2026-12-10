@@ -51,6 +51,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -184,15 +185,15 @@ func sessionStateFilterFromLetter(letter rune) (filter *SessionStateFilter, ok b
 func (f SessionStateFilter) label() string {
 	switch f {
 	case SessionStateFilterBlocked:
-		return "blocked"
+		return l10n.Tc("session filter", "blocked")
 	case SessionStateFilterWorking:
-		return "working"
+		return l10n.Tc("session filter", "working")
 	case SessionStateFilterIdle:
-		return "idle"
+		return l10n.Tc("session filter", "idle")
 	case SessionStateFilterDone:
-		return "done"
+		return l10n.Tc("session filter", "done")
 	default:
-		return "not idle"
+		return l10n.Tc("session filter", "not idle")
 	}
 }
 
@@ -1061,21 +1062,21 @@ const (
 func (k SessionOperationKind) Label() string {
 	switch k {
 	case SessionOperationKindLaunching:
-		return "Launch"
+		return l10n.T("Launch")
 	case SessionOperationKindResuming:
-		return "Resuming"
+		return l10n.T("Resuming")
 	case SessionOperationKindMoving:
-		return "Moving"
+		return l10n.T("Moving")
 	case SessionOperationKindSuspending:
-		return "Suspending"
+		return l10n.T("Suspending")
 	case SessionOperationKindDestroying:
-		return "Destroying"
+		return l10n.T("Destroying")
 	case SessionOperationKindStopping:
-		return "Stopping"
+		return l10n.T("Stopping")
 	case SessionOperationKindConnecting:
-		return "Connecting"
+		return l10n.T("Connecting")
 	default:
-		return "Importing"
+		return l10n.T("Importing")
 	}
 }
 
@@ -1481,8 +1482,12 @@ type DashboardState struct {
 	gitIdentityFollowup DashboardAction
 	// awaitedMachines are machines Settings just added whose first check
 	// has not answered yet, each with whether the configuration has been
-	// seen to hold it (awaitAddedMachines, reportAwaitedMachines).
+	// seen to hold it (awaitAddedMachines, reportAwaitedMachines). They only
+	// decide a notice: nothing waits on them.
 	awaitedMachines map[string]bool
+	// reopeningWizard is true only while TakeWizardReturn opens the wizard
+	// again, so the wizard keeps the target step it was left from.
+	reopeningWizard bool
 	// wizardReturn is the session wizard to open again when Settings
 	// closes, set by the wizard's own Add machine… (TakeWizardReturn).
 	wizardReturn *wizardReturn
@@ -1534,6 +1539,10 @@ type DashboardState struct {
 	// and Quota.
 	paneSizes     PaneSizes
 	notifications NotificationsPane
+	// frameSnapshot shares one frame's Priority candidates, entries and
+	// counts between every reader that frame; nil outside a frame, where
+	// each reader computes its own. See prioritySnapshot.
+	frameSnapshot *prioritySnapshot
 	// navigation is the active pane and its assignment, the sole session
 	// selection.
 	navigation        ConversationNavigation

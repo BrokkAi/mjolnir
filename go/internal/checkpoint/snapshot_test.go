@@ -87,11 +87,11 @@ type snapRepo struct {
 func newSnapRepo(t *testing.T) *snapRepo { return newSnapRepoWithFormat(t, "sha1") }
 
 func newSnapRepoWithFormat(t *testing.T, format string) *snapRepo {
-	// A short name, as Rust's tempfile gave these fixtures. Git for Windows
-	// limits a path to 260 characters, and a directory named after the test
-	// leaves too few for a linked worktree's Git directory, or for the
-	// revision range `git stash apply` first tries as a file name.
-	temp := core.ShortTempDir(t)
+	return newSnapRepoIn(t.TempDir(), format)
+}
+
+// newSnapRepoIn is newSnapRepo in temp.
+func newSnapRepoIn(temp string, format string) *snapRepo {
 	origin := filepath.Join(temp, "origin.git")
 	checkout := filepath.Join(temp, "source")
 	snapGit(temp, "init", "--bare", "--initial-branch=main", "--object-format="+format, origin)
@@ -159,6 +159,7 @@ func (r *snapRepo) startConflict(kind string) {
 }
 
 func TestLiveCaptureDirtyAndStashRestore(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("stashed"), 0o644))
 	snapMustDo(os.WriteFile(filepath.Join(r.checkout, "secret"), []byte("secret"), 0o644))
@@ -196,6 +197,7 @@ func TestLiveCaptureDirtyAndStashRestore(t *testing.T) {
 }
 
 func TestLiveCaptureExcludesUnchangedRawLaunchBranches(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	snapGit(r.checkout, "checkout", "-b", "unrelated")
 	r.commit("unrelated history")
@@ -216,6 +218,7 @@ func TestLiveCaptureExcludesUnchangedRawLaunchBranches(t *testing.T) {
 }
 
 func TestLiveCaptureRebasePreservesOperation(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	r.conflict()
 	r.startConflict("rebase")
@@ -250,6 +253,7 @@ func TestLiveCaptureRebasePreservesOperation(t *testing.T) {
 }
 
 func TestLiveCaptureOriginExclusionsAndOfflineNotice(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	r.commit("upstream")
 	snapGit(r.checkout, "push", "origin", "main")
@@ -280,6 +284,7 @@ func TestLiveCaptureOriginExclusionsAndOfflineNotice(t *testing.T) {
 }
 
 func TestRecordedOriginResolutionKeepsNetworkURLsVerbatim(t *testing.T) {
+	t.Parallel()
 	checkout := "/srv/session/checkout"
 	origin := "https://example.invalid/repo.git"
 	got, err := ResolveRecordedOrigin(origin, checkout)
@@ -318,6 +323,7 @@ func (w *liveCaptureWriter) RunToFile(repo string, command *GitCommand, file *os
 }
 
 func TestLiveCaptureWriterKeepsPinnedRefs(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("dirty"), 0o644))
 	head := snapMust(readHead(fileGit{}, r.checkout))
@@ -573,6 +579,7 @@ func refusedAs[T SnapshotRefused](err error) (T, bool) {
 // in the same timestamp tick as the staged edit to the same file, at the
 // same size, was missing from the snapshot.
 func TestWorkingStateKeepsAnUnstagedEditThatLooksRacilyClean(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	checkout := r.checkout
 	// Make the stat match decide, as it does within one coarse timestamp.
@@ -663,6 +670,7 @@ var gitSupportsSHA256Stash = sync.OnceValue(func() bool {
 })
 
 func TestSeededGitRoundTripAfterSourceDeletionAndRawImmutability(t *testing.T) {
+	t.Parallel()
 	forEachSeed(t, 1, 32, func(t *testing.T, seed uint64) {
 		t.Logf("snapshot property seed=%d", seed)
 		// Some packaged Git 2.43 builds cannot stash in a SHA-256
@@ -764,6 +772,7 @@ func TestSeededGitRoundTripAfterSourceDeletionAndRawImmutability(t *testing.T) {
 }
 
 func TestSeededFullyPushedSessionsHaveEmptyPacks(t *testing.T) {
+	t.Parallel()
 	forEachSeed(t, 33, 40, func(t *testing.T, seed uint64) {
 		r := newSnapRepo(t)
 		generatedCommands(r.checkout, []string{""}, seed)
@@ -838,6 +847,7 @@ func itemStash(commit string, message string) UntrackedItem {
 
 // Hard-won: ffd652c27: reflog expiration hid the still-applicable root stash ref.
 func TestExpiredRootStashRefSurvivesWithoutReflogEntries(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	snapMustDo(os.WriteFile(filepath.Join(root.checkout, "file"), []byte("stash retained by ref\n"), 0o644))
 	snapGit(root.checkout, "stash", "push", "-m", "retained stash")
@@ -852,13 +862,14 @@ func TestExpiredRootStashRefSurvivesWithoutReflogEntries(t *testing.T) {
 	}
 	restored := root.restore(snapshot)
 	snapGit(restored, "stash", "apply")
-	if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != "stash retained by ref\n" {
+	if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != checkedOut(t, restored, "file", []byte("stash retained by ref\n")) {
 		t.Fatalf("file %q", got)
 	}
 }
 
 // Hard-won: 227e874ea: retained source/configuration regression.
 func TestUnreachableOriginUsesStaleRemoteTrackingRefs(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	r.commit("unpushed\n")
 	away := filepath.Join(r.temp, "away.git")
@@ -887,6 +898,7 @@ func TestUnreachableOriginUsesStaleRemoteTrackingRefs(t *testing.T) {
 
 // Hard-won: d7c636759: intent-to-add could fail capture after an already-approved managed abort.
 func TestIntentToAddRefusesBeforeAbortingAManagedMerge(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	root.conflict()
 	root.startConflict("merge")
@@ -919,6 +931,7 @@ func TestIntentToAddRefusesBeforeAbortingAManagedMerge(t *testing.T) {
 
 // Hard-won: 227e874ea: retained source/configuration regression.
 func TestStashUntrackedParentRequiresConsentAndNeverRestores(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	ownership := CheckoutOwnershipManaged()
 	snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("tracked stash\n"), 0o644))
@@ -964,7 +977,7 @@ func TestStashUntrackedParentRequiresConsentAndNeverRestores(t *testing.T) {
 		t.Fatal("original untracked stash must not travel")
 	}
 	snapGit(restored, "stash", "apply")
-	if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != "tracked stash\n" {
+	if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != checkedOut(t, restored, "file", []byte("tracked stash\n")) {
 		t.Fatalf("file %q", got)
 	}
 	if checkpointExists(filepath.Join(restored, "secret")) {
@@ -974,6 +987,7 @@ func TestStashUntrackedParentRequiresConsentAndNeverRestores(t *testing.T) {
 
 // Hard-won: 227e874ea: retained source/configuration regression.
 func TestEmbeddedHTTPCredentialsNeverEnterSnapshot(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	credentialed := "http://token:secret@127.0.0.1:1/unreachable.git"
 	snapGit(r.checkout, "remote", "set-url", "origin", credentialed)
@@ -990,6 +1004,7 @@ func TestEmbeddedHTTPCredentialsNeverEnterSnapshot(t *testing.T) {
 
 // Hard-won: 227e874ea: retained source/configuration regression.
 func TestRawCaptureNeverPrunesUserRemoteTrackingRefs(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	snapGit(r.checkout, "branch", "deleted")
 	snapGit(r.checkout, "push", "origin", "deleted")
@@ -1003,6 +1018,7 @@ func TestRawCaptureNeverPrunesUserRemoteTrackingRefs(t *testing.T) {
 
 // Hard-won: 227e874ea: retained source/configuration regression.
 func TestRawReachableOriginDoesNotExcludeForcePushedTrackingTip(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	r.commit("old published branch\n")
 	snapGit(r.checkout, "push", "origin", "main")
@@ -1021,6 +1037,7 @@ func TestRawReachableOriginDoesNotExcludeForcePushedTrackingTip(t *testing.T) {
 
 // Hard-won: 227e874ea: retained source/configuration regression.
 func TestSessionConsentChecksAllRepositoriesBeforeAbortingAny(t *testing.T) {
+	t.Parallel()
 	a := newSnapRepo(t)
 	b := newSnapRepo(t)
 	a.conflict()
@@ -1088,6 +1105,7 @@ func fileDirectoryURL(path string) string {
 
 // Hard-won: 3a4aef552: Git's configured pack splitting produced multiple snapshot artifacts.
 func TestSnapshotAndEstimateOverrideConfiguredPackSplitting(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	snapGit(root.checkout, "config", "pack.packSizeLimit", "1m")
 	state := uint64(0x34ab_9812_76ff_1229)
@@ -1121,6 +1139,7 @@ func TestSnapshotAndEstimateOverrideConfiguredPackSplitting(t *testing.T) {
 
 // Hard-won: 227e874ea: retained source/configuration regression.
 func TestIntegrationSnapshotFetchHonorsRepositorySSHCommand(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("unix only")
 	}
@@ -1152,6 +1171,7 @@ func TestIntegrationSnapshotFetchHonorsRepositorySSHCommand(t *testing.T) {
 
 // Hard-won: 227e874ea: retained source/configuration regression.
 func TestIntegrationReviewLegacyGitPreservesQuotedNestedWorktreePaths(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("unix only")
 	}
@@ -1180,6 +1200,7 @@ func TestIntegrationReviewLegacyGitPreservesQuotedNestedWorktreePaths(t *testing
 
 // Hard-won: 1d7cc60a7: consecutive identical stash OIDs did not create consecutive reflog entries.
 func TestRestoreEdgeAdjacentStashEntriesPreserveEveryOIDAndMessage(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	snapMustDo(os.WriteFile(filepath.Join(root.checkout, "file"), []byte("stash A\n"), 0o644))
 	a := snapGit(root.checkout, "stash", "create")
@@ -1210,6 +1231,7 @@ func TestRestoreEdgeAdjacentStashEntriesPreserveEveryOIDAndMessage(t *testing.T)
 
 // Hard-won: 1548f4aa4: Unicode whitespace was stripped from symbolic HEAD ref names.
 func TestReviewEighthSymbolicHeadPreservesUnicodeWhitespace(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	snapGit(root.checkout, "branch", "topic")
 	name := "topic "
@@ -1233,6 +1255,7 @@ func TestReviewEighthSymbolicHeadPreservesUnicodeWhitespace(t *testing.T) {
 
 // Hard-won: 58c5ca099: name-only ITA subtraction missed tracked nonempty and empty HEAD paths.
 func TestReviewTenthExistingHeadPathsWithIntentToAddRefuseBeforeAbort(t *testing.T) {
+	t.Parallel()
 	for _, empty := range []bool{false, true} {
 		root := newSnapRepo(t)
 		if empty {
@@ -1270,6 +1293,7 @@ func TestReviewTenthExistingHeadPathsWithIntentToAddRefuseBeforeAbort(t *testing
 
 // Hard-won: 58c5ca099: primary-scope reads dropped upstreams defined by the branch's linked worktree.
 func TestReviewTenthNestedBranchUpstreamsComeFromTheOwningWorktree(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	snapGit(root.checkout, "config", "extensions.worktreeConfig", "true")
 	nested := filepath.Join(root.checkout, "lanes/upstream")
@@ -1294,6 +1318,7 @@ func TestReviewTenthNestedBranchUpstreamsComeFromTheOwningWorktree(t *testing.T)
 
 // Hard-won: ecc543144: an origin pull mapping could contaminate its own ordinary tracking namespace.
 func TestReviewEleventhOfflineOriginMixedSourcesKeepPullOnlyHistoryInPack(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	root.commit("pull-only unpublished branch history\n")
 	tip := snapGit(root.checkout, "rev-parse", "HEAD")
@@ -1325,13 +1350,14 @@ func TestReviewEleventhOfflineOriginMixedSourcesKeepPullOnlyHistoryInPack(t *tes
 	if snapGit(restored, "rev-parse", "HEAD") != tip {
 		t.Fatal("restored HEAD differs")
 	}
-	if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != "pull-only unpublished branch history\n" {
+	if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != checkedOut(t, restored, "file", []byte("pull-only unpublished branch history\n")) {
 		t.Fatalf("file %q", got)
 	}
 }
 
 // Hard-won: e0cc04156: preserving inode and mtime let changed file sizes reuse discard consent.
 func TestReviewTwelfthShownFileSizeChangesRefuseEvenWithPreservedMtime(t *testing.T) {
+	t.Parallel()
 	for _, nested := range []bool{false, true} {
 		root := newSnapRepo(t)
 		var path string
@@ -1364,17 +1390,14 @@ func TestReviewTwelfthShownFileSizeChangesRefuseEvenWithPreservedMtime(t *testin
 }
 
 func TestSeededPublishedSubmodulePositionsRoundTripAfterSourceDeletion(t *testing.T) {
+	t.Parallel()
 	forEachSeed(t, 41, 48, func(t *testing.T, seed uint64) {
 		t.Logf("snapshot module property seed=%d", seed)
 		r := newSnapRepo(t)
 		module := newSnapRepo(t)
 		directory := addSubmodule(r, module)
 		modulePath := "sub"
-		// Git for Windows runs `git submodule` through MSYS sh, which reads
-		// `sub[0]` as a pattern and hands Git the sibling `sub0` it matches,
-		// whatever --literal-pathspecs says, so a restore there initializes
-		// the wrong module (#1795).
-		literalPath := seed == 44 && runtime.GOOS != "windows"
+		literalPath := seed == 44
 		if literalPath {
 			modulePath = "sub[0]"
 			snapGit(r.checkout, "mv", "sub", modulePath)
@@ -1419,6 +1442,7 @@ func TestSeededPublishedSubmodulePositionsRoundTripAfterSourceDeletion(t *testin
 }
 
 func TestRawOperationSavesLiteralHeadAndRefsWithoutMutatingTheCheckout(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"merge", "rebase", "cherry-pick"} {
 		r := newSnapRepo(t)
 		r.conflict()
@@ -1474,6 +1498,7 @@ func TestRawOperationSavesLiteralHeadAndRefsWithoutMutatingTheCheckout(t *testin
 }
 
 func TestBoundaryPrerequisitesRecoverBySHAAndNameRewrittenHistory(t *testing.T) {
+	t.Parallel()
 	for _, discard := range []bool{false, true} {
 		r := newSnapRepo(t)
 		r.commit("published boundary\n")
@@ -1513,6 +1538,7 @@ func TestBoundaryPrerequisitesRecoverBySHAAndNameRewrittenHistory(t *testing.T) 
 }
 
 func TestLegacyGitRepairsNestedWorktreesAfterTheStagingRename(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	relative := "lanes/legacy"
 	snapGit(r.checkout, "worktree", "add", "--detach", filepath.Join(r.checkout, relative))
@@ -1530,6 +1556,7 @@ func TestLegacyGitRepairsNestedWorktreesAfterTheStagingRename(t *testing.T) {
 
 // Hard-won: 227e874ea: retained Git fidelity regression.
 func TestRawOriginRefreshFetchesObjectsWithoutChangingRefsOrFetchHead(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	snapMustDo(RecordLaunch(fileGit{}, r.checkout, "raw-refresh"))
 	launch := snapMust(ReadLaunchRecord(fileGit{}, r.checkout, "raw-refresh"))
@@ -1572,6 +1599,7 @@ func TestRawOriginRefreshFetchesObjectsWithoutChangingRefsOrFetchHead(t *testing
 
 // Hard-won: a2932eae2: failed tip downloads reused force-pushed-away tracking refs.
 func TestAdvertisedButUnservableTipsNeverUseStaleTrackingEvidence(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	unavailable := "1234567890123456789012345678901234567890"
 	// ls-remote advertises a loose ref without reading its object;
@@ -1612,6 +1640,7 @@ func TestAdvertisedButUnservableTipsNeverUseStaleTrackingEvidence(t *testing.T) 
 
 // Hard-won: bae1ae4d3: custom origin refs excluded trees absent from a normal clone.
 func TestCustomOriginRefsDoNotExcludeSharedTrees(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	r.commit("only in custom origin ref\n")
 	snapGit(r.checkout, "push", "origin", "HEAD:refs/pull/1/head")
@@ -1624,7 +1653,7 @@ func TestCustomOriginRefsDoNotExcludeSharedTrees(t *testing.T) {
 	snapGit(r.checkout, "remote", "set-url", "origin", fileOrigin)
 	snapshot := r.capture(CheckoutOwnershipManaged())
 	restored := r.restore(snapshot)
-	if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != "only in custom origin ref\n" {
+	if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != checkedOut(t, restored, "file", []byte("only in custom origin ref\n")) {
 		t.Fatalf("file %q", got)
 	}
 	snapGit(restored, "fsck", "--no-reflogs")
@@ -1632,6 +1661,7 @@ func TestCustomOriginRefsDoNotExcludeSharedTrees(t *testing.T) {
 
 // Hard-won: bae1ae4d3: raw stash filtering discarded a newly stored old object.
 func TestRawNewStashMessageKeepsAReusedLaunchObject(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("old stash\n"), 0o644))
 	snapGit(r.checkout, "stash", "push", "-m", "old")
@@ -1652,6 +1682,7 @@ func TestRawNewStashMessageKeepsAReusedLaunchObject(t *testing.T) {
 
 // Hard-won: d00d140bd: even fully published leftover state is not represented by a snapshot.
 func TestStructuralGitStateRefusesPublishedLeftoversAndCleanModuleWorktreesAndWarnsRaw(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	module := newSnapRepo(t)
 	addSubmodule(root, module)
@@ -1704,6 +1735,7 @@ func TestStructuralGitStateRefusesPublishedLeftoversAndCleanModuleWorktreesAndWa
 
 // Hard-won: 8251715a1: inactive submodule branches and stashes escaped snapshot loss checks.
 func TestInactiveSubmoduleWorkRefusesManagedCaptureAndWarnsRaw(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	module := newSnapRepo(t)
 	directory := addSubmodule(root, module)
@@ -1738,6 +1770,7 @@ func TestInactiveSubmoduleWorkRefusesManagedCaptureAndWarnsRaw(t *testing.T) {
 
 // Hard-won: 58c5ca099: an external shared origin lost its only objects during source teardown.
 func TestReviewTenthSharedOriginAndRecursiveAlternatesMustBeIndependent(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	name := "checkout-owned"
 	if runtime.GOOS != "windows" {
@@ -1808,12 +1841,13 @@ func TestReviewTenthSharedOriginAndRecursiveAlternatesMustBeIndependent(t *testi
 	if snapGit(restored, "rev-parse", "HEAD") != saved {
 		t.Fatal("restored HEAD differs")
 	}
-	if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != "only source owns this commit\n" {
+	if got := string(snapMust(os.ReadFile(filepath.Join(restored, "file")))); got != checkedOut(t, restored, "file", []byte("only source owns this commit\n")) {
 		t.Fatalf("file %q", got)
 	}
 }
 
 func TestSeededSubmoduleFailuresAreNoticesAndConfigurationIsADeclaredLoss(t *testing.T) {
+	t.Parallel()
 	forEachSeed(t, 49, 56, func(t *testing.T, seed uint64) {
 		t.Logf("snapshot notice property seed=%d", seed)
 		r := newSnapRepo(t)
@@ -1854,6 +1888,7 @@ func TestSeededSubmoduleFailuresAreNoticesAndConfigurationIsADeclaredLoss(t *tes
 
 // Hard-won: 227e874ea: managed origins must survive the complete teardown.
 func TestReviewFourteenthLocalShallowOriginsRefuseBeforeManagedAbort(t *testing.T) {
+	t.Parallel()
 	for _, operation := range []bool{false, true} {
 		root := newSnapRepo(t)
 		root.commit("history below the shallow origin tip\n")
@@ -1903,6 +1938,7 @@ func TestReviewFourteenthLocalShallowOriginsRefuseBeforeManagedAbort(t *testing.
 
 // Hard-won: 227e874ea: managed origins must survive the complete teardown.
 func TestReviewSeventhUninitializedModuleMirrorsMustSurviveTeardown(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	module := newSnapRepo(t)
 	addSubmodule(root, module)
@@ -1953,6 +1989,7 @@ func TestReviewSeventhUninitializedModuleMirrorsMustSurviveTeardown(t *testing.T
 
 // Hard-won: 227e874ea: managed origins must survive the complete teardown.
 func TestReviewTenthModuleOriginsCannotBorrowFromInitializedOrCachedAdmins(t *testing.T) {
+	t.Parallel()
 	for _, initialized := range []bool{true, false} {
 		root := newSnapRepo(t)
 		module := newSnapRepo(t)
@@ -1994,6 +2031,7 @@ func TestReviewTenthModuleOriginsCannotBorrowFromInitializedOrCachedAdmins(t *te
 
 // Hard-won: 227e874ea: managed origins must survive the complete teardown.
 func TestReviewEdgeManagedOriginsMustSurviveAllSelectedTeardownRoots(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	mirror := filepath.Join(root.checkout, "hidden.git")
 	snapMustDo(os.WriteFile(filepath.Join(root.checkout, ".git/info/exclude"), []byte("hidden.git\n"), 0o644))
@@ -2081,6 +2119,7 @@ func TestReviewEdgeManagedOriginsMustSurviveAllSelectedTeardownRoots(t *testing.
 
 // Hard-won: 227e874ea: managed origins must survive the complete teardown.
 func TestReviewNinthPostAbortRoutesUseTheCompleteSessionTeardownSet(t *testing.T) {
+	t.Parallel()
 	first := newSnapRepo(t)
 	second := newSnapRepo(t)
 	module := newSnapRepo(t)
@@ -2137,6 +2176,7 @@ func TestReviewNinthPostAbortRoutesUseTheCompleteSessionTeardownSet(t *testing.T
 
 // Hard-won: 3f919bd96: capture inherited the archival runner's lazy-promisor-fetch prohibition.
 func TestIntegrationReviewPartialCloneHydratesRemovedOriginHistoryForPack(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	originalSource := root.checkout
 	historical := strings.Repeat("promised historical content\n", 4000)
@@ -2179,6 +2219,7 @@ func TestIntegrationReviewPartialCloneHydratesRemovedOriginHistoryForPack(t *tes
 }
 
 func TestRawCaptureWithoutLaunchRecordKeepsAllLocalRefsAndStashes(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	snapGit(r.checkout, "branch", "extra-branch")
 	snapGit(r.checkout, "tag", "v-local")
@@ -2205,6 +2246,7 @@ func TestRawCaptureWithoutLaunchRecordKeepsAllLocalRefsAndStashes(t *testing.T) 
 }
 
 func TestRecordLaunchIfAbsentFromSubdirectoryIsIdempotentAndRemovable(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	sub := filepath.Join(r.checkout, "nested/sub")
 	snapMustDo(os.MkdirAll(sub, 0o755))
@@ -2232,6 +2274,7 @@ func TestRecordLaunchIfAbsentFromSubdirectoryIsIdempotentAndRemovable(t *testing
 }
 
 func TestHistoryCutoffCaptureAndRestoreWithoutOriginOrLaterHistory(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	cutoff := snapGit(r.checkout, "rev-parse", "HEAD")
 	// Add a later commit to origin that must never leak into the cutoff
@@ -2354,6 +2397,7 @@ func TestHistoryCutoffCaptureAndRestoreWithoutOriginOrLaterHistory(t *testing.T)
 }
 
 func TestHistoryCutoffRestoreFailsVisiblyWhenPrerequisiteMissingWithoutFetching(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	cutoff := snapGit(r.checkout, "rev-parse", "HEAD")
 	snapGit(r.checkout, "remote", "remove", "origin")
@@ -2391,6 +2435,7 @@ func TestHistoryCutoffRestoreFailsVisiblyWhenPrerequisiteMissingWithoutFetching(
 }
 
 func TestHistoryCutoffRefusesInitializedSubmodulesBeforeTeardown(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	subOrigin := filepath.Join(r.temp, "sub.git")
 	subSource := filepath.Join(r.temp, "sub-src")
@@ -2427,6 +2472,7 @@ func TestHistoryCutoffRefusesInitializedSubmodulesBeforeTeardown(t *testing.T) {
 }
 
 func TestConsentStalenessRefusesNewUntrackedOrKeepDirFileAfterCleanPreflight(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	keepDir := filepath.Join(r.checkout, ".mj/keep")
 	input := RepositoryInput{
@@ -2515,6 +2561,7 @@ func TestConsentStalenessRefusesNewUntrackedOrKeepDirFileAfterCleanPreflight(t *
 }
 
 func TestHiddenTrackedFlagsAreDetectedAndRemedyUsesSeparateCommands(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	snapGit(root.checkout, "update-index", "--skip-worktree", "--", "file")
 	hidden := snapMust(HiddenTrackedPaths(fileGit{}, root.checkout))
@@ -2538,6 +2585,7 @@ func TestHiddenTrackedFlagsAreDetectedAndRemedyUsesSeparateCommands(t *testing.T
 }
 
 func TestExternalWorktreesGroupUnlockedAndCallOutLocked(t *testing.T) {
+	t.Parallel()
 	var trees []Scoped[UnrepresentedWorktree]
 	for i := range 4 {
 		trees = append(trees, scoped(CheckoutKey{}, UnrepresentedWorktree{
@@ -2567,6 +2615,7 @@ func TestExternalWorktreesGroupUnlockedAndCallOutLocked(t *testing.T) {
 }
 
 func TestSafeSuspendRemediationPreservesSparseAndMissingPaths(t *testing.T) {
+	t.Parallel()
 	for _, sparse := range []bool{true, false} {
 		repo := newSnapRepo(t)
 		snapMustDo(os.WriteFile(filepath.Join(repo.checkout, "present"), []byte("content"), 0o644))
@@ -2595,6 +2644,7 @@ func TestSafeSuspendRemediationPreservesSparseAndMissingPaths(t *testing.T) {
 }
 
 func TestSafeSuspendRemediationSkipsWorktreesWhenManagedDestinationEscapes(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("symlinks need privileges on Windows")
 	}
@@ -2639,6 +2689,7 @@ func (r nonUTF8Index) Run(_ string, command *GitCommand) (GitOutput, error) {
 }
 
 func TestSafeSuspendRemediationPreservesNonUTF8PathBytes(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("raw path bytes are a Unix property")
 	}
@@ -2675,6 +2726,7 @@ func TestSafeSuspendRemediationPreservesNonUTF8PathBytes(t *testing.T) {
 }
 
 func TestSafeSuspendRemediationClearsEachIndexAndMovesCollidingWorktrees(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	fixtureRoot := snapMust(filepath.EvalSymlinks(root.temp))
 	module := newSnapRepo(t)
@@ -2733,6 +2785,7 @@ func TestSafeSuspendRemediationClearsEachIndexAndMovesCollidingWorktrees(t *test
 
 // Hard-won: #1762: external linked worktrees could not move across filesystems.
 func TestExternalWorktreesCaptureInPlaceAndRestoreUnderStableNames(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	paths := []string{
 		filepath.Join(root.temp, "a/lane"),
@@ -2829,6 +2882,7 @@ func TestExternalWorktreesCaptureInPlaceAndRestoreUnderStableNames(t *testing.T)
 
 // Hard-won: #1762: a legacy linked session must not capture or abort sibling worktrees.
 func TestLegacyLinkedCheckoutExcludesSiblingWorktree(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	session := filepath.Join(root.temp, "session-wt")
 	sibling := filepath.Join(root.temp, "sibling-wt")
@@ -2862,6 +2916,7 @@ func TestLegacyLinkedCheckoutExcludesSiblingWorktree(t *testing.T) {
 
 // Hard-won: #1762: linked checkout remediation must target the external index.
 func TestExternalWorktreeCollisionLiveAndHiddenIndex(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	outside := filepath.Join(root.temp, "outside")
 	snapGit(root.checkout, "worktree", "add", "--detach", outside, "HEAD")
@@ -2897,6 +2952,7 @@ func TestExternalWorktreeCollisionLiveAndHiddenIndex(t *testing.T) {
 
 // Hard-won: #1762: operation consent must name and abort the physical checkout.
 func TestExternalOperationRequiresShownConsentBeforeAbort(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	root.conflict()
 	outside := filepath.Join(root.temp, "operation")
@@ -2932,6 +2988,7 @@ func TestExternalOperationRequiresShownConsentBeforeAbort(t *testing.T) {
 
 // Hard-won: #1762: external worktrees nested physically were inventoried twice.
 func TestExternalNestedWorktreesInventoryPhysicalChildrenAndRestore(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	parent := filepath.Join(root.temp, "parent")
 	child := filepath.Join(parent, "child")
@@ -2976,6 +3033,7 @@ func TestExternalNestedWorktreesInventoryPhysicalChildrenAndRestore(t *testing.T
 }
 
 func TestExternalNamedBranchTrackingIsCapturedFromPhysicalCheckout(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	path := filepath.Join(root.temp, "outside-branch")
 	snapGit(root.checkout, "worktree", "add", "-b", "topic", path, "HEAD")
@@ -3000,6 +3058,7 @@ func TestExternalNamedBranchTrackingIsCapturedFromPhysicalCheckout(t *testing.T)
 }
 
 func TestLiveCaptureRawWithoutLaunchExcludesExternalWorktree(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	outside := filepath.Join(root.temp, "outside-raw")
 	snapGit(root.checkout, "worktree", "add", "--detach", outside, "HEAD")
@@ -3015,6 +3074,7 @@ func TestLiveCaptureRawWithoutLaunchExcludesExternalWorktree(t *testing.T) {
 
 // Hard-won: #1765: embedded repository content edits invalidate discard consent.
 func TestUntrackedNestedRepositoryContentChangeInvalidatesConsent(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	nested := filepath.Join(root.checkout, "nested")
 	snapMustDo(os.Mkdir(nested, 0o777))
@@ -3048,6 +3108,7 @@ func TestUntrackedNestedRepositoryContentChangeInvalidatesConsent(t *testing.T) 
 
 // Hard-won: #1765: equal-length restored-mtime untracked edits must invalidate shown discard consent.
 func TestUntrackedContentChangeInvalidatesShownDiscardConsent(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	path := filepath.Join(root.checkout, "notes")
 	snapMustDo(os.WriteFile(path, []byte("first"), 0o644))
@@ -3075,6 +3136,7 @@ func TestUntrackedContentChangeInvalidatesShownDiscardConsent(t *testing.T) {
 
 // Hard-won: #1765: equal-length restored-mtime untracked edits must invalidate shown discard consent.
 func TestKeepDirScanDetectsSameLengthRestoredMtimeEdit(t *testing.T) {
+	t.Parallel()
 	root := newSnapRepo(t)
 	directory := filepath.Join(root.checkout, ".mj/keep")
 	snapMustDo(os.MkdirAll(directory, 0o777))
@@ -3093,7 +3155,13 @@ func TestKeepDirScanDetectsSameLengthRestoredMtimeEdit(t *testing.T) {
 }
 
 func TestLiveCaptureManagedSubmodulesRestoreInExternalWorktree(t *testing.T) {
-	root := newSnapRepo(t)
+	t.Parallel()
+	// A short directory: the restore adds the external worktree as
+	// .mj/worktrees/external-<64 hex digits>, so its Git directory under a
+	// directory named after the test is about 229 characters on a Windows
+	// runner, and Git refuses a $GIT_DIR longer than PATH_MAX - 40 (setup.c,
+	// setup_explicit_git_dir), 220 on Windows whatever core.longpaths says.
+	root := newSnapRepoIn(core.ShortTempDir(t), "sha1")
 	module := newSnapRepo(t)
 	addSubmodule(root, module)
 	commit := snapGit(filepath.Join(root.checkout, "sub"), "rev-parse", "HEAD")
@@ -3129,6 +3197,7 @@ func TestLiveCaptureManagedSubmodulesRestoreInExternalWorktree(t *testing.T) {
 }
 
 func TestLiveCaptureUsesAcceptedOriginAfterRemoteIsRemoved(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	r.commit("upstream")
 	snapGit(r.checkout, "push", "origin", "main")
@@ -3168,6 +3237,7 @@ func TestLiveCaptureUsesAcceptedOriginAfterRemoteIsRemoved(t *testing.T) {
 }
 
 func TestLiveCaptureAcceptedOriginHandlesOfflineRepointAndUnfetchedTips(t *testing.T) {
+	t.Parallel()
 	r := newSnapRepo(t)
 	r.commit("published work")
 	snapGit(r.checkout, "push", "origin", "main")

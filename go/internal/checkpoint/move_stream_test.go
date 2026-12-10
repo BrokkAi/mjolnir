@@ -23,6 +23,7 @@ func moveStreamSHA(data []byte) string {
 func moveStreamPath(path string) *string { return &path }
 
 func TestStreamsOver128KiBThroughRealPipeWithSkipAndSHA256(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("unix only")
 	}
@@ -138,6 +139,7 @@ func TestStreamsOver128KiBThroughRealPipeWithSkipAndSHA256(t *testing.T) {
 }
 
 func TestRejectsSHA256MismatchAndTruncatedStream(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	srcArchive := filepath.Join(dir, "src.hel.zip")
 	dstArchive := filepath.Join(dir, "dst.hel.zip")
@@ -176,6 +178,7 @@ func TestRejectsSHA256MismatchAndTruncatedStream(t *testing.T) {
 }
 
 func TestRejectsSymlinkEscapeInKeepTarExtraction(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	badTar := filepath.Join(dir, "escape.tar")
 	dstKeep := filepath.Join(dir, "dst_keep")
@@ -206,6 +209,7 @@ func TestRejectsSymlinkEscapeInKeepTarExtraction(t *testing.T) {
 }
 
 func TestRejectsDanglingSymlinkAtExtractionTarget(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("unix only")
 	}
@@ -253,6 +257,7 @@ func TestRejectsDanglingSymlinkAtExtractionTarget(t *testing.T) {
 }
 
 func TestPreservesExecutableAndPrivatePermissionsOnRoundTrip(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("unix only")
 	}
@@ -310,6 +315,7 @@ func TestPreservesExecutableAndPrivatePermissionsOnRoundTrip(t *testing.T) {
 }
 
 func TestFailedReceiveLeavesExistingKeepDestIntact(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	srcArchive := filepath.Join(dir, "src.hel.zip")
 	dstArchive := filepath.Join(dir, "dst.hel.zip")
@@ -360,6 +366,7 @@ func TestFailedReceiveLeavesExistingKeepDestIntact(t *testing.T) {
 }
 
 func TestFailedArchivePersistRollsBackKeepDest(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	srcArchive := filepath.Join(dir, "src.hel.zip")
 	// Make dst_archive an existing directory so persisting the archive
@@ -408,6 +415,7 @@ func TestFailedArchivePersistRollsBackKeepDest(t *testing.T) {
 }
 
 func TestRejectsSymlinkedKeepAncestorsOnExportAndReceive(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("unix only")
 	}

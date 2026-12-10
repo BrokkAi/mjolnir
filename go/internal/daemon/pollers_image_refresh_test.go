@@ -454,11 +454,14 @@ func TestAFailedPullIsReportedOnceUntilTheErrorChanges(t *testing.T) {
 //
 // Hard-won: a2d660f1: absent local engines caused startup image-refresh warnings on every daemon start
 func TestAnUninstalledLocalEngineIsSkippedByTheImageRefresh(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("#1300: fails on a Windows controller")
-	}
 	directory := t.TempDir()
-	requireNoError(t, os.WriteFile(filepath.Join(directory, "podman"), nil, 0o666))
+	// An installed program, as the platform names one: Windows looks for
+	// `podman.exe` (PATHEXT), not an extensionless `podman`.
+	podman := "podman"
+	if runtime.GOOS == "windows" {
+		podman += ".exe"
+	}
+	requireNoError(t, os.WriteFile(filepath.Join(directory, podman), nil, 0o777))
 	path := directory
 
 	if !localEngineInstalled(&core.ImageHost{Kind: core.ImageHostLocalPodman}, &path) {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -157,6 +158,17 @@ func (r *RuntimeState) ReloadController(ctx context.Context) error {
 	}
 	r.publishRevision()
 	return nil
+}
+
+// gainsMachine is whether after has a machine before does not. A machine
+// that changed counts too: what it runs was learned of another host.
+func gainsMachine(before, after *core.Config) bool {
+	for id, machine := range after.Machines {
+		if previous, known := before.Machines[id]; !known || !reflect.DeepEqual(previous, machine) {
+			return true
+		}
+	}
+	return false
 }
 
 // Definitive missing-target evidence belongs to the daemon, including

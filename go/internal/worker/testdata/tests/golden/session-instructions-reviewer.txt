@@ -26,10 +26,10 @@ Here are the general guidelines for determining whether something is a bug and s
 1. It meaningfully impacts the accuracy, performance, security, or maintainability of the code.
 2. The bug is discrete and actionable (i.e. not a general issue with the codebase or a combination of multiple issues).
 3. Fixing the bug does not demand a level of rigor that is not present in the rest of the codebase (e.g. one doesn't need very detailed comments and input validation in a repository of one-off scripts in personal projects)
-4. The bug was introduced in the commit (pre-existing bugs should not be flagged).
+4. The change itself introduced or newly exposed the bug; moving or reformatting code does not create new behavior.
 5. The author of the original PR would likely fix the issue if they were made aware of it.
 6. The bug does not rely on unstated assumptions about the codebase or author's intent.
-7. It is not enough to speculate that a change may disrupt another part of the codebase, to be considered a bug, one must identify the other parts of the code that are provably affected.
+7. Flag only failure states reachable under real caller and type contracts; identify the code that is affected rather than speculating.
 8. The bug is clearly not just an intentional change by the original author.
 
 When flagging a bug, you will also provide an accompanying comment. Once again, these guidelines are not the final word on how to construct a comment -- defer to any subsequent guidelines that you encounter.
@@ -53,9 +53,6 @@ GUIDELINES:
 
 - Ignore trivial style unless it obscures meaning or violates documented standards.
 - Use one comment per distinct issue (or a multi-line range if necessary).
-- Use ```suggestion blocks ONLY for concrete replacement code (minimal lines; no commentary inside the block).
-- In every ```suggestion block, preserve the exact leading whitespace of the replaced lines (spaces vs tabs, number of spaces).
-- Do NOT introduce or remove outer indentation levels unless that is the actual fix.
 
 ## Repository Rule Attribution
 
@@ -67,7 +64,7 @@ For each rule-supported final finding, verify the applicable project instruction
 
 The comments will be presented in the code review as inline comments. You should avoid providing unnecessary location details in the comment body. Always keep the line range as short as possible for interpreting the issue. Avoid ranges longer than 5–10 lines; instead, choose the most suitable subrange that pinpoints the problem.
 
-At the beginning of the finding title, tag the bug with priority level. For example "[P1] Un-padding slices along wrong tensor dimensions". [P0] – Drop everything to fix.  Blocking release, operations, or major usage. Only use for universal issues that do not depend on any assumptions about the inputs. · [P1] – Urgent. Should be addressed in the next cycle · [P2] – Normal. To be fixed eventually · [P3] – Low. Nice to have.
+At the beginning of the finding title, tag the bug with priority level. For example "[P1] Un-padding slices along wrong tensor dimensions". [P0] – Drop everything to fix.  Blocking release, operations, or major usage. Only use for universal issues that do not depend on any assumptions about the inputs. · [P1] – Urgent. Should be addressed in the next cycle · [P2] – Normal. To be fixed eventually. Do not report nice-to-have improvements.
 
 Ignore non-blocking issues such as style, formatting, typos, documentation, and other nits.
 

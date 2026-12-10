@@ -9,9 +9,11 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -19,12 +21,15 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // decisionReplyKeyPrefix keys a card's quick-reply draft, so unsent text
 // survives switching between cards and republished cards.
 const decisionReplyKeyPrefix = "decision:"
 
+// The suspended hint is also an unavailable command's reason, so these stay
+// untyped: each place that draws one translates it.
 const (
 	decisionSuspendedHint = "Suspended — resume session to answer"
 	decisionSuspendedTag  = "Suspended — resume to answer"
@@ -76,6 +81,23 @@ type decisionPaneState struct {
 	replies map[string]*QuickReply
 	// qaArmed means the next digit opens a context item.
 	qaArmed bool
+	// bodyCache is each card's laid-out body, keyed by decision id: a
+	// redraw that changes neither the card, the width, the chosen option,
+	// the opened context nor the blocked state reuses it untouched.
+	bodyCache map[string]decisionBodyCacheEntry
+}
+
+// decisionBodyCacheEntry is one card's cached body layout and the inputs
+// that produced it.
+type decisionBodyCacheEntry struct {
+	width    int
+	selected string
+	expanded string
+	blocked  bool
+	theme    core.UiTheme
+	ascii    bool
+	digest   uint64
+	rows     []decisionRow
 }
 
 func (s *decisionPaneState) ensure() {
@@ -85,6 +107,7 @@ func (s *decisionPaneState) ensure() {
 		s.inFlight = map[string]decisionInFlight{}
 		s.errors = map[string]string{}
 		s.replies = map[string]*QuickReply{}
+		s.bodyCache = map[string]decisionBodyCacheEntry{}
 	}
 }
 
@@ -126,6 +149,11 @@ func (d *DashboardState) SetDecisionCards(cards []core.DecisionCard) {
 	for key := range state.replies {
 		if prune(strings.TrimPrefix(key, decisionReplyKeyPrefix)) {
 			delete(state.replies, key)
+		}
+	}
+	for id := range state.bodyCache {
+		if prune(id) {
+			delete(state.bodyCache, id)
 		}
 	}
 	d.notifications.skipped = slices.DeleteFunc(d.notifications.skipped, func(card SkippedCard) bool {
@@ -340,7 +368,7 @@ func (d *DashboardState) activateDecision(gesture NotificationGesture, blank boo
 			return DashboardActionNone{}, true
 		}
 		if card.Suspended {
-			d.SetNotice(decisionSuspendedHint)
+			d.SetNotice(l10n.T(decisionSuspendedHint))
 			return DashboardActionNone{}, true
 		}
 		return d.submitDecision(card, core.DecisionResponseKindNote, "", gesture.text), true
@@ -350,7 +378,7 @@ func (d *DashboardState) activateDecision(gesture NotificationGesture, blank boo
 			return nil, false
 		}
 		if card.Suspended {
-			d.SetNotice(decisionSuspendedHint)
+			d.SetNotice(l10n.T(decisionSuspendedHint))
 			return DashboardActionNone{}, true
 		}
 		if chosen {
@@ -364,7 +392,7 @@ func (d *DashboardState) activateDecision(gesture NotificationGesture, blank boo
 			return DashboardActionNone{}, true
 		}
 		if card.Suspended {
-			d.SetNotice(decisionSuspendedHint)
+			d.SetNotice(l10n.T(decisionSuspendedHint))
 			return DashboardActionNone{}, true
 		}
 		return d.submitDecision(card, core.DecisionResponseKindDismiss, "", ""), true
@@ -395,7 +423,7 @@ func (d *DashboardState) submitDecision(
 	}
 	commandID, err := client.NewCommandID("decision-response")
 	if err != nil {
-		state.errors[card.DecisionID] = fmt.Sprintf("Could not send: %v", err)
+		state.errors[card.DecisionID] = l10n.F("Could not send: %v", err)
 		return DashboardActionNone{}
 	}
 	state.inFlight[card.DecisionID] = decisionInFlight{commandID: commandID, kind: kind, text: note}
@@ -473,9 +501,9 @@ func (d *DashboardState) DecisionResponseFinished(decisionID, commandID string, 
 func decisionFailureText(err error) string {
 	var api *client.HttpApiError
 	if errors.As(err, &api) && api.Status == http.StatusConflict {
-		return "Not sent — " + api.Message
+		return l10n.F("Not sent — %s", api.Message)
 	}
-	return "Not sent: " + err.Error()
+	return l10n.F("Not sent: %s", err.Error())
 }
 
 // decisionRow is one drawn row of a card's body. The control is on the
@@ -642,8 +670,86 @@ func decisionTableLines(table core.DecisionEvidenceTable, width int) []chat.Line
 	return lines
 }
 
-// decisionBody is everything the card says, laid out for width.
+// decisionCardDigest hashes everything the body layout reads, so a
+// republished card with new words lays out afresh while an unchanged one
+// reuses its rows. Hashing is the cheap part; wrapping and table layout
+// are the expensive part it avoids.
+func decisionCardDigest(card *core.DecisionCard) uint64 {
+	hash := fnv.New64a()
+	write := func(parts ...string) {
+		for _, part := range parts {
+			hash.Write([]byte(part))
+			hash.Write([]byte{0})
+		}
+	}
+	write(strconv.FormatInt(card.CreatedAtMs, 10), strconv.FormatInt(card.UpdatedAtMs, 10),
+		strconv.FormatBool(card.Suspended), card.Headline, card.Summary, card.Recommendation)
+	for _, option := range card.Options {
+		write(option.ID, option.Label, option.Consequence, strconv.FormatBool(option.Recommended))
+	}
+	for _, block := range card.Evidence {
+		switch block := block.(type) {
+		case core.DecisionEvidenceTable:
+			write("table", block.Title, block.Note, strconv.Itoa(len(block.Headers)), strconv.Itoa(len(block.Rows)))
+			write(block.Headers...)
+			for _, row := range block.Rows {
+				write(row...)
+			}
+		case core.DecisionEvidenceMarkdown:
+			write("markdown", block.Title, block.Text)
+		}
+	}
+	for _, qa := range card.ContextQA {
+		write(qa.ID, qa.Question, qa.Answer, qa.Citation)
+	}
+	return hash.Sum64()
+}
+
+// decisionExpandedSignature names which context items are open, in card
+// order, so the signature needs no map ordering.
+func decisionExpandedSignature(state *decisionPaneState, card *core.DecisionCard) string {
+	open := state.expanded[card.DecisionID]
+	if len(open) == 0 {
+		return ""
+	}
+	var signature strings.Builder
+	for index := range card.ContextQA {
+		key := decisionQAKey(card.ContextQA, index)
+		if open[key] {
+			signature.WriteString(key)
+			signature.WriteByte(0)
+		}
+	}
+	return signature.String()
+}
+
+// decisionBody is everything the card says, laid out for width. The layout
+// is cached per card: scrolling, spinner ticks and moving the keyboard to
+// another card reuse it without re-parsing markdown or re-shrinking
+// tables.
 func (d *DashboardState) decisionBody(card *core.DecisionCard, width int) []decisionRow {
+	state := &d.notifications.decisions
+	state.ensure()
+	selected := state.selected[card.DecisionID]
+	expanded := decisionExpandedSignature(state, card)
+	blocked := d.decisionBlocked(card)
+	theme := chat.Current()
+	ascii := chat.ASCII()
+	digest := decisionCardDigest(card)
+	if entry, ok := state.bodyCache[card.DecisionID]; ok &&
+		entry.width == width && entry.selected == selected && entry.expanded == expanded &&
+		entry.blocked == blocked && entry.theme == theme && entry.ascii == ascii && entry.digest == digest {
+		return entry.rows
+	}
+	rows := d.buildDecisionBody(card, width)
+	state.bodyCache[card.DecisionID] = decisionBodyCacheEntry{
+		width: width, selected: selected, expanded: expanded, blocked: blocked,
+		theme: theme, ascii: ascii, digest: digest, rows: rows,
+	}
+	return rows
+}
+
+func (d *DashboardState) buildDecisionBody(card *core.DecisionCard, width int) []decisionRow {
 	state := &d.notifications.decisions
 	rows := decisionRows{width: width}
 	bold := chat.Style{}.Add(chat.ModifierBold)
@@ -653,7 +759,7 @@ func (d *DashboardState) decisionBody(card *core.DecisionCard, width int) []deci
 	}
 	if card.Recommendation != "" {
 		rows.add([]chat.Span{
-			chat.StyledSpan("Recommendation: ", chat.Muted()),
+			chat.StyledSpan(l10n.T("Recommendation:")+" ", chat.Muted()),
 			chat.RawSpan(card.Recommendation),
 		}, 0, nil)
 	}
@@ -700,7 +806,7 @@ func (d *DashboardState) decisionBody(card *core.DecisionCard, width int) []deci
 			chat.StyledSpan(option.Label, labelStyle),
 		}
 		if option.Recommended {
-			spans = append(spans, chat.StyledSpan("  recommended", chat.Muted()))
+			spans = append(spans, chat.StyledSpan("  "+l10n.Tc("decision option", "recommended"), chat.Muted()))
 		}
 		rows.add(spans, 5, &SurfaceControlDecision{DecisionID: card.DecisionID, Kind: decisionControlOption, Index: index})
 		if option.Consequence != "" {
@@ -709,7 +815,7 @@ func (d *DashboardState) decisionBody(card *core.DecisionCard, width int) []deci
 	}
 	if len(card.ContextQA) > 0 {
 		rows.blank()
-		rows.text("Context", chat.Muted().Add(chat.ModifierBold), 0)
+		rows.text(l10n.T("Context"), chat.Muted().Add(chat.ModifierBold), 0)
 	}
 	for index, qa := range card.ContextQA {
 		open := state.expanded[card.DecisionID][decisionQAKey(card.ContextQA, index)]
@@ -734,18 +840,18 @@ func (d *DashboardState) decisionBody(card *core.DecisionCard, width int) []deci
 
 func decisionAge(nowMs, createdMs int64) string {
 	if createdMs <= 0 {
-		return "age unknown"
+		return l10n.T("age unknown")
 	}
 	seconds := max((nowMs-createdMs)/1000, 0)
 	switch {
 	case seconds < 60:
-		return "just now"
+		return l10n.T("just now")
 	case seconds < 3600:
-		return fmt.Sprintf("%dm ago", seconds/60)
+		return l10n.Count(seconds/60, "%dm ago", "%dm ago", seconds/60)
 	case seconds < 86400:
-		return fmt.Sprintf("%dh ago", seconds/3600)
+		return l10n.Count(seconds/3600, "%dh ago", "%dh ago", seconds/3600)
 	default:
-		return fmt.Sprintf("%dd ago", seconds/86400)
+		return l10n.Count(seconds/86400, "%dd ago", "%dd ago", seconds/86400)
 	}
 }
 
@@ -759,35 +865,35 @@ func decisionStatusText(
 	state := &dashboard.notifications.decisions
 	switch {
 	case inFlight && flight.done:
-		return "Sent — waiting for the card to clear.", chat.Muted()
+		return l10n.T("Sent — waiting for the card to clear."), chat.Muted()
 	case inFlight && flight.kind == core.DecisionResponseKindDismiss:
-		return "Dismissing…", chat.Muted()
+		return l10n.T("Dismissing…"), chat.Muted()
 	case inFlight:
-		return "Sending your answer…", chat.Muted()
+		return l10n.T("Sending your answer…"), chat.Muted()
 	case state.errors[card.DecisionID] != "":
 		return state.errors[card.DecisionID], chat.Style{}.Foreground(palette.Error)
 	case card.Suspended:
-		return decisionSuspendedHint, chat.Style{}.Foreground(palette.Warning)
+		return l10n.T(decisionSuspendedHint), chat.Style{}.Foreground(palette.Warning)
 	}
 	if reply := state.replies[decisionReplyKeyPrefix+card.DecisionID]; reply != nil {
 		if _, restorable := reply.restoreCandidate(); restorable {
-			return "Unsent reply kept; Alt+Enter restores it.", chat.Muted()
+			return l10n.T("Unsent reply kept; Alt+Enter restores it."), chat.Muted()
 		}
 	}
 	if active && state.qaArmed {
-		return fmt.Sprintf("Context: press 1–%d to toggle, Esc to cancel.", len(card.ContextQA)), chat.Muted()
+		return l10n.F("Context: press 1–%d to toggle, Esc to cancel.", len(card.ContextQA)), chat.Muted()
 	}
 	if hasChoice {
 		_, index, _ := dashboard.selectedDecisionOption(card)
-		return fmt.Sprintf("Option %d chosen — Enter or Confirm sends it; Alt+%d clears.", index+1, index+1), chat.Muted()
+		return l10n.F("Option %d chosen — Enter or Confirm sends it; Alt+%d clears.", index+1, index+1), chat.Muted()
 	}
 	// The keys act on the active card, so only it advertises them.
 	if !active {
 		return "", chat.Muted()
 	}
-	hint := "Alt+1-9 choose option, Enter confirms"
+	hints := []string{l10n.T("Alt+1-9 choose option, Enter confirms")}
 	if len(card.ContextQA) > 0 {
-		hint += " · Alt+q 1-9 context"
+		hints = append(hints, l10n.T("Alt+q 1-9 context"))
 	}
-	return hint, chat.Muted()
+	return strings.Join(hints, " · "), chat.Muted()
 }

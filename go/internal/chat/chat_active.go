@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -236,7 +237,7 @@ func applyChatIoUpdate(chat *ChatState, update ChatIoUpdate) PrefixRebuild {
 				reader.Loaded = true
 				reader.Error = nil
 			} else {
-				message := update.Err.Error() + " | Enter: retry | Esc: live"
+				message := l10n.F("%s | Enter: retry | Esc: live", update.Err.Error())
 				reader.Error = &message
 			}
 		}
@@ -244,7 +245,7 @@ func applyChatIoUpdate(chat *ChatState, update ChatIoUpdate) PrefixRebuild {
 		if update.Err != nil {
 			slog.Warn("earlier chat history could not be converted", "error", update.Err)
 			chat.cancelTranscriptPositionRestore()
-			chat.SetNotice(fmt.Sprintf("Earlier messages failed to load: %v", update.Err))
+			chat.SetNotice(l10n.F("Earlier messages failed to load: %v", update.Err))
 			break
 		}
 		if chat.spliceTranscriptPrefix(update.Entries) {
@@ -253,7 +254,7 @@ func applyChatIoUpdate(chat *ChatState, update ChatIoUpdate) PrefixRebuild {
 		}
 		if update.Attempt >= maxPrefixConversionAttempts {
 			chat.cancelTranscriptPositionRestore()
-			chat.SetNotice("Earlier messages could not be loaded; showing the recent history only.")
+			chat.SetNotice(l10n.T("Earlier messages could not be loaded; showing the recent history only."))
 			return PrefixRebuildNotNeeded{}
 		}
 		attempt := update.Attempt
@@ -265,7 +266,7 @@ func applyChatIoUpdate(chat *ChatState, update ChatIoUpdate) PrefixRebuild {
 		chat.applyDiffstats(update.ToolCallID, update.Revision, update.Diffstats, update.Err)
 	case ChatIoUpdateLinkOpenFailed:
 		slog.Warn("browser launch for a transcript link failed", "url", update.URL, "error", update.Error)
-		chat.SetNotice(fmt.Sprintf("Could not open %s: %s", update.URL, update.Error))
+		chat.SetNotice(l10n.F("Could not open %s: %s", update.URL, update.Error))
 	case ChatIoUpdateSessionReconnected:
 		panic("session reconnects are applied by ActiveChat")
 	}
@@ -287,7 +288,7 @@ func applySessionView(state *ChatState, view client.ManagedSessionView, err erro
 			state.activityReachable = false
 		}
 		slog.Warn("chat session view failed", "error", err.Error())
-		state.setConnectionNotice(fmt.Sprintf("connection lost: %v", err))
+		state.setConnectionNotice(l10n.F("connection lost: %v", err))
 		return false
 	}
 	// A transient connection error does not make an as-yet-unavailable
@@ -336,13 +337,13 @@ func applySessionView(state *ChatState, view client.ManagedSessionView, err erro
 		switch view.Error.Kind {
 		case wiretypes.ViewErrorKindUnreachable:
 			slog.Warn("chat session became unreachable", "detail", detail)
-			state.setConnectionNotice("connection lost: " + detail)
+			state.setConnectionNotice(l10n.F("connection lost: %v", detail))
 		case wiretypes.ViewErrorKindTargetMissing:
 			slog.Warn("chat session target is missing", "detail", detail)
-			state.setConnectionNotice("managed target lost: " + detail)
+			state.setConnectionNotice(l10n.F("managed target lost: %s", detail))
 		case wiretypes.ViewErrorKindProjectionIntegrity:
 			slog.Error("chat transcript projection failed", "detail", detail)
-			state.setConnectionNotice("transcript projection failed: " + detail)
+			state.setConnectionNotice(l10n.F("transcript projection failed: %s", detail))
 		case wiretypes.ViewErrorKindUnverifiedEvents:
 			slog.Warn("chat session worker events failed verification", "detail", detail)
 			state.setConnectionNotice(detail)
@@ -625,7 +626,7 @@ func activeChatFromPrepared(prepared PreparedChat, composer *LiveComposer) *Acti
 	remote := spawnChatRemoteSupervisor(session.Clone(), prepared.control)
 	if needsInitialSync {
 		state.setTranscriptLoading(true)
-		state.setConnectionNotice("Connecting to session relay…")
+		state.setConnectionNotice(l10n.T("Connecting to session relay…"))
 		queueChatRemoteOperation(remote.operations(), chatRemoteOperationSync{}, state)
 	}
 	diffstatsInFlight := 0
@@ -634,7 +635,7 @@ func activeChatFromPrepared(prepared PreparedChat, composer *LiveComposer) *Acti
 	// single slot: a cold open would otherwise replace the failure the user
 	// has to see with "Connecting to session relay…".
 	if sessionContext != nil && sessionContext.Session.LastCheckpointError != nil {
-		state.SetNotice("Recovery copy failed: " + *sessionContext.Session.LastCheckpointError)
+		state.SetNotice(l10n.F("Recovery copy failed: %s", *sessionContext.Session.LastCheckpointError))
 	}
 	sessionID := session.SessionID()
 	state.BindComposerSession(&sessionID)
@@ -752,9 +753,9 @@ func (c *ActiveChat) RestoreElicitationDraft(draft ChatElicitationDraft) bool {
 	if c.ChatState.restoreElicitationDraft(draft) {
 		return true
 	}
-	if c.pendingReviewerMatches(&draft) {
-		// The review projection is present, but its native form has not
-		// yet been surfaced by surfaceReviewerElicitations.
+	if c.pendingReviewerMatches(&draft) || (!draft.reviewer && containsElicitationRequest(c.pendingElicitations, draft.request())) {
+		// The request is still pending, just not the currently shown dialog;
+		// keep its draft until that request is selected or ends.
 		deferDraft()
 		return true
 	}

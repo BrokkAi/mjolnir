@@ -28,7 +28,7 @@ var internedFields = [5]string{
 }
 
 // metadataFields are the snapshot members that are not sessions.
-var metadataFields = [22]string{
+var metadataFields = [24]string{
 	"profile_capabilities",
 	"last_subagent_policies",
 	"last_oracle_choices",
@@ -37,6 +37,7 @@ var metadataFields = [22]string{
 	"operator_away",
 	"operator_away_revision",
 	"auto_afk_minutes",
+	"language",
 	"subagents_configured",
 	"revision",
 	"generated_at",
@@ -46,6 +47,7 @@ var metadataFields = [22]string{
 	"profiles",
 	"targets",
 	"target_availability_notes",
+	"no_container_engine",
 	"bundles",
 	"review_config",
 	"capacity",
@@ -130,6 +132,7 @@ type snapshotMetadata struct {
 	OperatorAway            bool                              `json:"operator_away"`
 	OperatorAwayRevision    uint64                            `json:"operator_away_revision"`
 	AutoAfkMinutes          uint32                            `json:"auto_afk_minutes"`
+	Language                core.LanguageChoice               `json:"language"`
 	ProfileCapabilities     *core.ProfileCapabilitiesSnapshot `json:"profile_capabilities"`
 	LastSubagentPolicies    map[string]core.SubagentPolicy    `json:"last_subagent_policies"`
 	LastOracleChoices       map[string]bool                   `json:"last_oracle_choices"`
@@ -144,6 +147,7 @@ type snapshotMetadata struct {
 	Profiles                []ViewerProfile                   `json:"profiles"`
 	Targets                 []ViewerTarget                    `json:"targets"`
 	TargetAvailabilityNotes []wiretypes.AvailabilityNote      `json:"target_availability_notes,omitempty"`
+	NoContainerEngine       bool                              `json:"no_container_engine,omitempty"`
 	Bundles                 []ViewerBundle                    `json:"bundles"`
 	ReviewConfig            ViewerReviewConfig                `json:"review_config"`
 	Capacity                []ViewerTargetCapacity            `json:"capacity,omitempty"`
@@ -207,6 +211,7 @@ func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64) (jsonvalue.Objec
 		OperatorAway:            snapshot.OperatorAway,
 		OperatorAwayRevision:    snapshot.OperatorAwayRevision,
 		AutoAfkMinutes:          snapshot.AutoAfkMinutes,
+		Language:                snapshot.Language,
 		ProfileCapabilities:     snapshot.ProfileCapabilities.Get(),
 		LastSubagentPolicies:    snapshot.LastSubagentPolicies,
 		LastOracleChoices:       snapshot.LastOracleChoices,
@@ -221,6 +226,7 @@ func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64) (jsonvalue.Objec
 		Profiles:                snapshot.Profiles,
 		Targets:                 snapshot.Targets,
 		TargetAvailabilityNotes: snapshot.TargetAvailabilityNotes,
+		NoContainerEngine:       snapshot.NoContainerEngine,
 		Bundles:                 snapshot.Bundles,
 		ReviewConfig:            snapshot.ReviewConfig,
 		Capacity:                snapshot.Capacity,

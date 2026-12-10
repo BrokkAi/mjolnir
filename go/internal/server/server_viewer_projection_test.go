@@ -416,3 +416,35 @@ func TestViewerSessionAppliesAResolvedSourceWithoutPublishingIt(t *testing.T) {
 		t.Fatalf("the session publishes its source: %s", text)
 	}
 }
+
+func TestViewerSuspendableChildrenMatchState(t *testing.T) {
+	config, state := sampleConfigState()
+	parent := *state.Sessions.GetShared("session-1")
+	for _, child := range []struct {
+		id                 string
+		state              core.SessionState
+		borrowed, archived bool
+	}{
+		{"owned-running", core.SessionStateRunning, false, false},
+		{"owned-parked", core.SessionStateParked, false, false},
+		{"owned-stopped", core.SessionStateStopped, false, false},
+		{"owned-archived", core.SessionStateRunning, false, true},
+		{"borrowed", core.SessionStateRunning, true, false},
+	} {
+		record := parent
+		record.ID, record.State, record.Archived = child.id, child.state, child.archived
+		state.Sessions.Insert(child.id, record)
+		owner := child.id
+		if child.borrowed {
+			owner = parent.ID
+		}
+		state.EnvironmentOwners.Insert(child.id, owner)
+		state.Subagents.Insert(child.id, core.SubagentMetadata{ChildSessionID: child.id, ParentSessionID: parent.ID, Kind: core.SubagentKindWorker})
+	}
+	snapshot := ViewerSnapshotFromConfigState(&config, &state, 1)
+	for session := range snapshot.Sessions.Iter() {
+		if want := len(state.SuspendableOwnedChildIDs(session.ID)); session.owningChildrenToSuspend != want {
+			t.Fatalf("%s: got %d suspendable children, want %d", session.ID, session.owningChildrenToSuspend, want)
+		}
+	}
+}

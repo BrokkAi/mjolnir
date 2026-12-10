@@ -15,6 +15,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, getTranscriptionStatus, transcribeAudio } from '../../api/client';
 import type { TranscriptionStatus } from '../../api/types';
 import { describeError } from './format';
+import { t, tf } from '../../l10n';
 
 const SAMPLE_RATE = 16_000;
 const WAV_HEADER_BYTES = 44;
@@ -114,7 +115,7 @@ async function startRecording(): Promise<Recording> {
         });
         recorder.addEventListener('error', () => {
           release();
-          reject(new Error('The recording failed.'));
+          reject(new Error(t('The recording failed.')));
         });
         recorder.stop();
       }),
@@ -127,14 +128,16 @@ async function startRecording(): Promise<Recording> {
 
 function microphoneFailure(error: unknown): string {
   const name = error instanceof DOMException ? error.name : '';
-  if (name === 'NotAllowedError' || name === 'SecurityError') return 'Microphone access was refused. Allow it for this app in your system or browser settings, then try again.';
-  if (name === 'NotFoundError' || name === 'OverconstrainedError') return 'No microphone was found.';
-  return `Could not start recording: ${describeError(error)}`;
+  if (name === 'NotAllowedError' || name === 'SecurityError') {
+    return t('Microphone access was refused. Allow it for this app in your system or browser settings, then try again.');
+  }
+  if (name === 'NotFoundError' || name === 'OverconstrainedError') return t('No microphone was found.');
+  return tf('Could not start recording: %s', describeError(error));
 }
 
 function transcriptionFailure(error: unknown): string {
-  if (error instanceof ApiError && error.status === 404) return 'This daemon is too old for dictation. Update Mjolnir on its machine.';
-  return `Could not transcribe the recording: ${describeError(error)}`;
+  if (error instanceof ApiError && error.status === 404) return t('This daemon is too old for dictation. Update Mjolnir on its machine.');
+  return tf('Could not transcribe the recording: %s', describeError(error));
 }
 
 /**
@@ -145,8 +148,8 @@ function firstUseNotice(status: TranscriptionStatus): string | null {
   if (status.backend !== 'local' || status.local_engine === 'installed') return null;
   const megabytes = Math.round(status.download_bytes / 1_000_000);
   return status.local_engine === 'installing'
-    ? `The daemon is downloading its speech model (about ${megabytes} MB). This dictation is transcribed when that finishes.`
-    : `The first dictation downloads a speech model to the daemon's machine (about ${megabytes} MB, once). This one is transcribed when that finishes.`;
+    ? tf('The daemon is downloading its speech model (about %d MB). This dictation is transcribed when that finishes.', megabytes)
+    : tf("The first dictation downloads a speech model to the daemon's machine (about %d MB, once). This one is transcribed when that finishes.", megabytes);
 }
 
 export type DictationPhase = 'idle' | 'starting' | 'recording' | 'transcribing';
@@ -225,7 +228,7 @@ export function useDictation(sessionId: string, profileId: string, onText: (text
       if (controller.signal.aborted) return;
       if (status.backend === 'none') {
         // The daemon's reason names all three things it looked for.
-        onError(`Dictation is unavailable: ${status.reason}.`);
+        onError(tf('Dictation is unavailable: %s.', status.reason));
         return;
       }
       setNotice(firstUseNotice(status));

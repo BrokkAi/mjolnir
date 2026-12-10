@@ -24,6 +24,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // reviewerAnswerKey is the feedback key of a reviewer answer. Feedback keys
@@ -56,7 +58,7 @@ func (s *ChatState) deferredFormResultDrafts() []ChatElicitationDraft {
 			role := *answer.Draft.reviewerRole
 			draft.reviewerRole = &role
 		}
-		draft.form.setResponseError("Answer was not sent: " + message)
+		draft.form.setResponseError(l10n.F("Answer was not sent: %s", message))
 		drafts = append(drafts, draft)
 	}
 	return drafts
@@ -67,7 +69,7 @@ func (s *ChatState) applyDeferredFormResults() {
 	results := s.deferredFormResults
 	s.deferredFormResults = nil
 	for _, result := range results {
-		applyChatRemoteResult(s, result)
+		applyChatRemoteResultWith(s, result, false)
 	}
 }
 
@@ -83,6 +85,237 @@ func (s *ChatState) hasPendingElicitationAnswers() bool {
 func (s *ChatState) reviewerAnswerPending(role *string, request *core.ElicitationRequest) bool {
 	_, ok := s.operationFeedback[reviewerAnswerKey(role, request)]
 	return ok
+}
+
+func (s *ChatState) elicitationAnswerPending(requestID string) bool {
+	_, ok := s.operationFeedback["answer:"+requestID]
+	return ok
+}
+
+// CanonicalElicitationKey identifies one elicitation or permission request
+// across both a reviewer child's raw `<inner>` projection and the reviewed
+// parent's `review.<child>.<inner>` projection.
+func CanonicalElicitationKey(sessionID, requestID string) string {
+	if role, inner, ok := wiretypes.ParseReviewerQuestionID(requestID); ok {
+		return role + ":" + inner
+	}
+	return sessionID + ":" + requestID
+}
+
+func reviewerCanonicalElicitationKey(sessionID string, role *string, requestID string) string {
+	if role != nil && *role != "" {
+		return *role + ":" + requestID
+	}
+	return CanonicalElicitationKey(sessionID, requestID)
+}
+
+// ElicitationSubmissions is the single owner of in-flight and acknowledged
+// elicitation/permission answers. A dashboard shares one instance across all
+// open chats so a reviewer permission submitted through the reviewed parent
+// and the reviewer child's own raw projection stay synchronized.
+type ElicitationSubmissions struct {
+	shared   bool
+	pending  map[string]map[*ChatState]struct{}
+	answered map[string]struct{}
+}
+
+// NewSharedElicitationSubmissions creates a dashboard-wide submission store
+// whose answered markers are retired only once every projection clears.
+func NewSharedElicitationSubmissions() *ElicitationSubmissions {
+	return &ElicitationSubmissions{shared: true}
+}
+
+func (e *ElicitationSubmissions) MarkPending(canonicalKey string, owner *ChatState) {
+	if e.pending == nil {
+		e.pending = map[string]map[*ChatState]struct{}{}
+	}
+	owners := e.pending[canonicalKey]
+	if owners == nil {
+		owners = map[*ChatState]struct{}{}
+		e.pending[canonicalKey] = owners
+	}
+	owners[owner] = struct{}{}
+}
+
+func (e *ElicitationSubmissions) ClearPending(canonicalKey string, owner *ChatState) {
+	owners := e.pending[canonicalKey]
+	if len(owners) == 0 {
+		return
+	}
+	delete(owners, owner)
+	if len(owners) == 0 {
+		delete(e.pending, canonicalKey)
+	}
+}
+
+func (e *ElicitationSubmissions) ClearPendingByOwner(owner *ChatState) {
+	for key, owners := range e.pending {
+		delete(owners, owner)
+		if len(owners) == 0 {
+			delete(e.pending, key)
+		}
+	}
+}
+
+// RetainPendingOwners drops in-flight markers whose owning chat has been
+// replaced or discarded from the active chats map so a detached worker cannot
+// leave a session's request permanently locked after reconnect.
+func (e *ElicitationSubmissions) RetainPendingOwners(live map[*ChatState]struct{}) {
+	for key, owners := range e.pending {
+		for owner := range owners {
+			if _, ok := live[owner]; !ok {
+				delete(owners, owner)
+			}
+		}
+		if len(owners) == 0 {
+			delete(e.pending, key)
+		}
+	}
+}
+
+func (e *ElicitationSubmissions) MarkAnswered(canonicalKey string) {
+	if e.answered == nil {
+		e.answered = map[string]struct{}{}
+	}
+	e.answered[canonicalKey] = struct{}{}
+}
+
+func (e *ElicitationSubmissions) IsSubmitted(canonicalKey string) bool {
+	if len(e.pending[canonicalKey]) > 0 {
+		return true
+	}
+	_, ok := e.answered[canonicalKey]
+	return ok
+}
+
+func (e *ElicitationSubmissions) HasAnswered() bool {
+	return len(e.answered) > 0
+}
+
+func (e *ElicitationSubmissions) PruneAnswered(live map[string]struct{}) {
+	for key := range e.answered {
+		if _, ok := live[key]; !ok {
+			delete(e.answered, key)
+		}
+	}
+}
+
+func (e *ElicitationSubmissions) mergeFrom(other *ElicitationSubmissions) {
+	if other == nil || other == e {
+		return
+	}
+	for key, owners := range other.pending {
+		for owner := range owners {
+			e.MarkPending(key, owner)
+		}
+	}
+	for key := range other.answered {
+		e.MarkAnswered(key)
+	}
+}
+
+func (s *ChatState) submissions() *ElicitationSubmissions {
+	if s.elicitationSubmissions == nil {
+		s.elicitationSubmissions = &ElicitationSubmissions{}
+	}
+	return s.elicitationSubmissions
+}
+
+// ShareElicitationSubmissions binds this chat to a dashboard-wide submission
+// tracker, merging any already recorded local state and immediately retiring
+// any currently open form whose canonical request is already submitted.
+func (s *ChatState) ShareElicitationSubmissions(shared *ElicitationSubmissions) {
+	if shared == nil || s.elicitationSubmissions == shared {
+		return
+	}
+	shared.mergeFrom(s.elicitationSubmissions)
+	for key := range s.operationFeedback {
+		if id, ok := strings.CutPrefix(key, "answer:"); ok && id != "" {
+			shared.MarkPending(CanonicalElicitationKey(s.sessionID, id), s)
+		} else if raw, ok := strings.CutPrefix(key, "reviewer-answer:"); ok {
+			var pair []any
+			if err := json.Unmarshal([]byte(raw), &pair); err == nil && len(pair) == 2 {
+				var role *string
+				if r, ok := pair[0].(string); ok && r != "" {
+					role = &r
+				}
+				if id, ok := pair[1].(string); ok && id != "" {
+					shared.MarkPending(reviewerCanonicalElicitationKey(s.sessionID, role, id), s)
+				}
+			}
+		}
+	}
+	s.elicitationSubmissions = shared
+	s.reconcileSubmittedElicitation()
+}
+
+// AppendPendingElicitationCanonicalKeys adds every canonical elicitation key
+// still present in this chat's local primary or reviewer projections to dst.
+func (s *ChatState) AppendPendingElicitationCanonicalKeys(dst map[string]struct{}) {
+	for index := range s.pendingElicitations {
+		dst[CanonicalElicitationKey(s.sessionID, s.pendingElicitations[index].ID)] = struct{}{}
+	}
+	for index := range s.turnReviews {
+		for _, question := range s.turnReviews[index].pendingElicitations() {
+			if core.IsPlanReviewID(question.Request.ID) {
+				continue
+			}
+			role := question.Role
+			dst[reviewerCanonicalElicitationKey(s.sessionID, &role, question.Request.ID)] = struct{}{}
+		}
+	}
+}
+
+func (s *ChatState) elicitationAnswerSubmitted(requestID string) bool {
+	if s.elicitationAnswerPending(requestID) {
+		return true
+	}
+	return s.submissions().IsSubmitted(CanonicalElicitationKey(s.sessionID, requestID))
+}
+
+func (s *ChatState) reviewerAnswerSubmitted(role *string, request *core.ElicitationRequest) bool {
+	if s.reviewerAnswerPending(role, request) {
+		return true
+	}
+	return s.submissions().IsSubmitted(reviewerCanonicalElicitationKey(s.sessionID, role, request.ID))
+}
+
+func (s *ChatState) pruneAnsweredPrimaryElicitations(pending []core.ElicitationRequest) {
+	sub := s.elicitationSubmissions
+	if sub == nil || sub.shared || len(sub.answered) == 0 {
+		return
+	}
+	live := make(map[string]struct{}, len(pending))
+	for index := range pending {
+		live[CanonicalElicitationKey(s.sessionID, pending[index].ID)] = struct{}{}
+	}
+	prefix := s.sessionID + ":"
+	for key := range sub.answered {
+		if strings.HasPrefix(key, prefix) {
+			if _, ok := live[key]; !ok {
+				delete(sub.answered, key)
+			}
+		}
+	}
+}
+
+func (s *ChatState) pruneAnsweredReviewerElicitations(pending []ReviewerPendingElicitation) {
+	sub := s.elicitationSubmissions
+	if sub == nil || sub.shared || len(sub.answered) == 0 {
+		return
+	}
+	live := make(map[string]struct{}, len(pending))
+	for index := range pending {
+		live[reviewerCanonicalElicitationKey(s.sessionID, pending[index].Role, pending[index].Request.ID)] = struct{}{}
+	}
+	prefix := s.sessionID + ":"
+	for key := range sub.answered {
+		if !strings.HasPrefix(key, prefix) {
+			if _, ok := live[key]; !ok {
+				delete(sub.answered, key)
+			}
+		}
+	}
 }
 
 func (s *ChatState) reportReviewRefusal(message string) {
@@ -205,32 +438,32 @@ func (chatRemoteOperationRespondElicitation) isChatRemoteOperation() {}
 func chatRemoteOperationFeedback(operation chatRemoteOperation) (key, text string, ok bool) {
 	switch operation := operation.(type) {
 	case chatRemoteOperationRemoveQueuedPrompt:
-		return "remove:" + operation.ID, "Removing queued prompt…", true
+		return "remove:" + operation.ID, l10n.T("Removing queued prompt…"), true
 	case chatRemoteOperationGoalControl:
-		return "goal:" + operation.Action.AsStr(), "Updating goal…", true
+		return "goal:" + operation.Action.AsStr(), l10n.T("Updating goal…"), true
 	case chatRemoteOperationSetConfig:
-		return "config:" + operation.Key, "Changing " + operation.Key + "…", true
+		return "config:" + operation.Key, l10n.F("Changing %s…", operation.Key), true
 	case chatRemoteOperationPlanCommand:
-		return "plan:" + operation.CommandID, "Changing plan mode…", true
+		return "plan:" + operation.CommandID, l10n.T("Changing plan mode…"), true
 	case chatRemoteOperationCancel:
 		var text string
 		switch operation.Intent {
 		case TurnControlIntentCancel:
-			text = "Interrupting turn…"
+			text = l10n.T("Interrupting turn…")
 		case TurnControlIntentSteer:
-			text = "Steering turn…"
+			text = l10n.T("Steering turn…")
 		case TurnControlIntentApplyQueued:
-			text = "Applying queued input…"
+			text = l10n.T("Applying queued input…")
 		default:
 			panic(fmt.Sprintf("unclassified TurnControlIntent %d", operation.Intent))
 		}
 		return "turn-control", text, true
 	case chatRemoteOperationReviewerAnswer:
 		if operation.Draft != nil {
-			return reviewerAnswerKey(operation.Draft.reviewerRole, operation.Draft.request()), "Sending reviewer answer…", true
+			return reviewerAnswerKey(operation.Draft.reviewerRole, operation.Draft.request()), l10n.T("Sending reviewer answer…"), true
 		}
 	case chatRemoteOperationRespondElicitation:
-		return "answer:" + operation.Request.ID, "Sending answer…", true
+		return "answer:" + operation.Request.ID, l10n.T("Sending answer…"), true
 	default:
 	}
 	return "", "", false
@@ -305,8 +538,10 @@ type chatRemoteResultCancel struct {
 }
 
 type chatRemoteResultReviewerAnswer struct {
-	Draft *ChatElicitationDraft
-	Err   error
+	Role      string
+	RequestID string
+	Draft     *ChatElicitationDraft
+	Err       error
 }
 
 type chatRemoteResultRespondElicitation struct {
@@ -758,7 +993,12 @@ func enqueueChatRemoteOperation(
 			if err == nil {
 				err = handle.RespondElicitation(ctx, operation.RequestID, operation.Response)
 			}
-			publish(chatRemoteResultReviewerAnswer{Draft: operation.Draft, Err: err})
+			publish(chatRemoteResultReviewerAnswer{
+				Role:      operation.Role,
+				RequestID: operation.RequestID,
+				Draft:     operation.Draft,
+				Err:       err,
+			})
 		})
 	case chatRemoteOperationRecordNotice:
 		pending.spawn(func() {
@@ -794,7 +1034,9 @@ func enqueueChatRemoteOperation(
 		if len(normalized) > 0 {
 			view := session.View()
 			if view.Snapshot == nil || !view.Snapshot.Operational.Get().AcceptsPromptImages() {
-				publish(chatRemoteResultPrompt{CommandID: commandID, Text: text, Images: normalized, Files: files, Err: errors.New(imageCapabilityNotice)})
+				// The refusal becomes a conversation notice, which the transcript
+				// stores, so it stays in English (see conversationNotice).
+				publish(chatRemoteResultPrompt{CommandID: commandID, Text: text, Images: normalized, Files: files, Err: errors.New(string(imageCapabilityNotice))})
 				return
 			}
 		}
@@ -1036,7 +1278,60 @@ func refusedSlashCommand(text string, images []PromptImage) (string, bool) {
 	return fields[0], true
 }
 
+func recordElicitationSubmissionOutcome(chat *ChatState, result chatRemoteResult) {
+	sub := chat.submissions()
+	switch result := result.(type) {
+	case chatRemoteResultReviewerAnswer:
+		var role *string
+		requestID := result.RequestID
+		if result.Role != "" {
+			r := result.Role
+			role = &r
+		} else if result.Draft != nil {
+			role = result.Draft.reviewerRole
+		}
+		if requestID == "" && result.Draft != nil {
+			requestID = result.Draft.request().ID
+		}
+		if requestID == "" {
+			return
+		}
+		key := reviewerCanonicalElicitationKey(chat.sessionID, role, requestID)
+		sub.ClearPending(key, chat)
+		if result.Err == nil || strings.Contains(result.Err.Error(), "is no longer pending") {
+			sub.MarkAnswered(key)
+		}
+	case chatRemoteResultRespondElicitation:
+		key := CanonicalElicitationKey(chat.sessionID, result.Request.ID)
+		sub.ClearPending(key, chat)
+		if result.Err == nil || result.Answered {
+			sub.MarkAnswered(key)
+		}
+	case chatRemoteResultFollowupUnconfirmed:
+		if !result.PlanCommand {
+			if requestID, ok := strings.CutPrefix(result.FeedbackKey, "answer:"); ok && requestID != "" {
+				key := CanonicalElicitationKey(chat.sessionID, requestID)
+				sub.ClearPending(key, chat)
+				sub.MarkAnswered(key)
+			}
+		}
+	case chatRemoteResultWorkerFailed:
+		sub.ClearPendingByOwner(chat)
+	default:
+	}
+}
+
 func applyChatRemoteResult(chat *ChatState, result chatRemoteResult) {
+	applyChatRemoteResultWith(chat, result, true)
+}
+
+func applyChatRemoteResultWith(chat *ChatState, result chatRemoteResult, recordOutcome bool) {
+	// Update shared elicitation submission state once when a result first
+	// arrives, before any standby deferral, so sibling projections see an
+	// answer or failure immediately without replaying already-pruned keys.
+	if recordOutcome {
+		recordElicitationSubmissionOutcome(chat, result)
+	}
 	// A parked composer owns delivery, but not the session/review
 	// projection. Keep projection-dependent results intact until a live view
 	// owns both.
@@ -1071,7 +1366,7 @@ func applyChatRemoteResult(chat *ChatState, result chatRemoteResult) {
 			chat.setTranscriptLoading(false)
 		} else {
 			chat.setTranscriptLoading(false)
-			chat.setConnectionNotice("Connection failed: " + result.Err.Error())
+			chat.setConnectionNotice(l10n.F("Connection failed: %s", result.Err.Error()))
 		}
 	case chatRemoteResultPrompt:
 		if result.Err == nil {
@@ -1154,10 +1449,10 @@ func applyChatRemoteResult(chat *ChatState, result chatRemoteResult) {
 			delete(chat.operationFeedback, "turn-control")
 		}
 		if result.Err != nil {
-			notice := result.Intent.failureNotice(result.Err.Error())
+			notice := result.Intent.failureNotice(l10n.Current(), result.Err.Error())
 			chat.turnControlError = &notice
 			chat.turnControlDialogOpen = result.Intent != TurnControlIntentCancel
-			chat.conversationNotice(result.Intent.failureNotice(result.Err.Error()))
+			chat.conversationNotice(result.Intent.failureNotice(l10n.For(l10n.English), result.Err.Error()))
 		}
 	case chatRemoteResultReviewerAnswer:
 		finishReviewerAnswer(chat, result.Draft, result.Err)
@@ -1172,7 +1467,7 @@ func applyChatRemoteResult(chat *ChatState, result chatRemoteResult) {
 		}
 		chat.finishSubmission(feedback, false)
 		if !result.Answered {
-			chat.restoreFailedElicitation(result.Request, "Answer was not sent: "+result.Err.Error())
+			chat.restoreFailedElicitation(result.Request, l10n.F("Answer was not sent: %s", result.Err.Error()))
 		}
 		if result.Answered {
 			chat.conversationNotice("Answer sent; follow-up failed: " + result.Err.Error())
@@ -1216,7 +1511,7 @@ func queueChatRemoteOperation(operations *chatRemoteOperationSender, operation c
 	default:
 	}
 	if retrying && !admitted {
-		chat.SetNotice("The session command queue could not accept the resend; try again")
+		chat.SetNotice(l10n.T("The session command queue could not accept the resend; try again"))
 		return
 	}
 	feedbackKey, feedbackText, hasFeedback := chatRemoteOperationFeedback(operation)
@@ -1244,13 +1539,21 @@ func queueChatRemoteOperation(operations *chatRemoteOperationSender, operation c
 	default:
 	}
 	if admitted {
+		switch operation := operation.(type) {
+		case chatRemoteOperationRespondElicitation:
+			chat.submissions().MarkPending(CanonicalElicitationKey(chat.sessionID, operation.Request.ID), chat)
+		case chatRemoteOperationReviewerAnswer:
+			role := operation.Role
+			chat.submissions().MarkPending(reviewerCanonicalElicitationKey(chat.sessionID, &role, operation.RequestID), chat)
+		default:
+		}
 		permit.send(operation)
 		return
 	}
 	if hasFeedback {
 		delete(chat.operationFeedback, feedbackKey)
 	}
-	const queueFull = "session command queue is full"
+	queueFull := l10n.T("session command queue is full")
 	switch operation := operation.(type) {
 	case chatRemoteOperationPrompt:
 		chat.finishSubmission(operation.CommandID, false)
@@ -1277,14 +1580,14 @@ func queueChatRemoteOperation(operations *chatRemoteOperationSender, operation c
 		finishReviewerAnswer(chat, operation.Draft, errors.New(queueFull))
 	case chatRemoteOperationRespondElicitation:
 		chat.finishSubmission("plan-review-"+operation.Request.ID+"-feedback", false)
-		chat.restoreFailedElicitation(operation.Request, "Answer was not sent: "+queueFull)
+		chat.restoreFailedElicitation(operation.Request, l10n.F("Answer was not sent: %s", queueFull))
 	case chatRemoteOperationCancel:
 		chat.turnControlSubmitting = false
 		chat.turnControlAwaitingState = nil
-		notice := operation.Intent.failureNotice(queueFull)
+		notice := operation.Intent.failureNotice(l10n.Current(), queueFull)
 		chat.turnControlError = &notice
 		chat.turnControlDialogOpen = operation.Intent == TurnControlIntentSteer
 	case chatRemoteOperationSync, chatRemoteOperationRecordNotice:
 	}
-	chat.SetNotice("The session command queue is full; the command was not sent")
+	chat.SetNotice(l10n.T("The session command queue is full; the command was not sent"))
 }

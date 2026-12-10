@@ -4455,11 +4455,6 @@ func addMachineLeavesTheTargetStepForSettingsAndReturnsToIt(t *testing.T) {
 		t.Fatalf("builder = %s", setupValueDisplay(machine))
 	}
 
-	// The check a picker asks for when it opens was answered above; the
-	// save asks again, for the machine it added.
-	if check := dashboard.TakeAvailabilityCheck(); check != nil {
-		t.Fatalf("a check was wanted before the save: %s", wzDebug(check))
-	}
 	save, ok := dashboard.HandleKey(setupCtrl('s')).(DashboardActionSaveSetup)
 	if !ok {
 		t.Fatal("Ctrl-S saves the draft")
@@ -4467,16 +4462,13 @@ func addMachineLeavesTheTargetStepForSettingsAndReturnsToIt(t *testing.T) {
 	wzNoWizardReturn(t, dashboard, "the save is in flight")
 	// The acknowledgement carries the controller's configuration, which the
 	// runtime feed has not brought up to the save yet.
-	dashboard.SetupSaved(save.Generation, *dashboard.config.Get(), nil)
+	dashboard.SetupSaved(save.Generation, *dashboard.config.Get(), false, nil)
 	wzNotice(t, dashboard, "Saved. Checking what builder can run…")
 	reopened, ok := dashboard.TakeWizardReturn()
 	if !ok {
 		t.Fatal("the wizard opens again once Settings has closed")
 	}
 	captureAction(reopened)
-	if _, check := dashboard.TakeAvailabilityCheck().(DashboardActionCheckAvailability); !check {
-		t.Fatal("the save asks what the new machine runs")
-	}
 	dashboard.HandleKey(key(tea.KeyEnter))
 	if step := newWizard(dashboard).step; step != WizardStepTarget {
 		t.Fatalf("step %v, want Target", step)
@@ -4539,7 +4531,7 @@ func aSkippedTargetStepStillOffersAddMachineAndComesBackToTheStep(t *testing.T) 
 		t.Fatal("Ctrl-S saves the draft")
 	}
 	// Acknowledged with the controller's configuration, from before the save.
-	dashboard.SetupSaved(save.Generation, *dashboard.config.Get(), nil)
+	dashboard.SetupSaved(save.Generation, *dashboard.config.Get(), false, nil)
 	wzNotice(t, dashboard, "Saved. builder runs builder.")
 	reopened, ok := dashboard.TakeWizardReturn()
 	if !ok {
@@ -4560,8 +4552,8 @@ func aSkippedTargetStepStillOffersAddMachineAndComesBackToTheStep(t *testing.T) 
 	dashboard.SetRuntimeConfig(configuration, core.NewSharedSnapshot(answer))
 	target := strings.Join(capturedDrawn(dashboard, 100, 30), "\n")
 	wzContains(t, target, "builder")
-	if dashboard.savedMachinePending() {
-		t.Fatal("the machine has arrived and is still awaited")
+	if len(dashboard.awaitedMachines) != 0 {
+		t.Fatalf("the machine has arrived and is still awaited: %v", dashboard.awaitedMachines)
 	}
 }
 
@@ -4623,6 +4615,26 @@ func TestAddMachineReturnsToTheWizardHoweverSettingsCloses(t *testing.T) {
 	if _, known := dashboard.config.Get().Machines["builder"]; known {
 		t.Fatal("a discarded draft added its machine")
 	}
+
+	// The session starts another operation while Settings is open: the
+	// daemon no longer offers Move, so the Move does not come back to be
+	// refused at Submit, and the person is told why.
+	dashboard.HandleKey(key(tea.KeyEnter))
+	if wizard := resumeWizard(dashboard); wizard.step != WizardStepTarget {
+		t.Fatalf("step %v, want Move's target step", wizard.step)
+	}
+	wzPressAddMachine(t, dashboard)
+	verdict := dashboard.verdict(session.ID)
+	verdict.MoveSession = wiretypes.SessionOfferOperationInProgress
+	dashboard.setSessionVerdict(session.ID, verdict)
+	for range 3 {
+		dashboard.HandleKey(key(tea.KeyEscape))
+	}
+	if _, ok := dashboard.TakeWizardReturn(); !ok {
+		t.Fatal("the return was not decided once Settings closed")
+	}
+	wzInDashboard(t, dashboard)
+	wzNotice(t, dashboard, "Move is unavailable now: an operation is in progress.")
 }
 
 // A machine saved from Settings is only useful through its runtimes, which
@@ -4674,11 +4686,8 @@ func TestASavedMachineReportsWhyItRunsNothingInEitherArrivalOrder(t *testing.T) 
 
 	t.Run("acknowledgement, then configuration, then answer", func(t *testing.T) {
 		dashboard, generation := saveBuilder(t)
-		dashboard.SetupSaved(generation, *dashboard.config.Get(), nil)
+		dashboard.SetupSaved(generation, *dashboard.config.Get(), false, nil)
 		wzNotice(t, dashboard, checking)
-		if _, check := dashboard.TakeAvailabilityCheck().(DashboardActionCheckAvailability); !check {
-			t.Fatal("the save asks what the new machine runs")
-		}
 		feed(dashboard, false, false, nil)
 		wzNotice(t, dashboard, checking)
 		feed(dashboard, true, false, nil)
@@ -4704,14 +4713,14 @@ func TestASavedMachineReportsWhyItRunsNothingInEitherArrivalOrder(t *testing.T) 
 		if notice, _ := dashboard.Notice(); strings.Contains(notice, "no runtime") {
 			t.Fatalf("the reason was reported before the save was acknowledged: %s", notice)
 		}
-		dashboard.SetupSaved(generation, *dashboard.config.Get(), nil)
+		dashboard.SetupSaved(generation, *dashboard.config.Get(), false, nil)
 		notice, _ := dashboard.Notice()
 		wzContains(t, notice, reason)
 	})
 
 	t.Run("a machine that gained a runtime is not reported", func(t *testing.T) {
 		dashboard, generation := saveBuilder(t)
-		dashboard.SetupSaved(generation, *dashboard.config.Get(), nil)
+		dashboard.SetupSaved(generation, *dashboard.config.Get(), false, nil)
 		feed(dashboard, false, false, map[string]core.TargetTemplate{"builder": core.TargetTemplateSshBare{
 			SSH:             builder.SSH,
 			Permissions:     core.PermissionModeGuardian,

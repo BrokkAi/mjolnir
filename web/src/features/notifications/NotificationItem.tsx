@@ -1,7 +1,10 @@
-// One inbox card: why it needs attention, enough text to judge it, and the one
-// action worth taking. Full messages load only when a person asks for them.
+// One Activity card in a pure chronological feed: why it needs attention,
+// enough text to judge it, and a way into the conversation. Full messages
+// load only when a person asks for them, and a live elicitation is answered
+// inline. There is no triage chrome here: dismissing a Decision Card is
+// that card's own explicit answer, not an Activity action.
 
-import { BellOff, ChevronDown, ChevronUp, Clock, MessageSquare } from 'lucide-react';
+import { ChevronDown, ChevronUp, Clock, MessageSquare } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { getNotificationMessage } from '../../api/client';
 import type {
@@ -10,14 +13,15 @@ import type {
   SessionRow,
 } from '../../api/types';
 import { MarkdownContent } from '../../components/MarkdownContent';
+import { t, tc, tf } from '../../l10n';
 import { useUiStore } from '../../stores/useUiStore';
+import { InlineElicitationCard } from './InlineElicitationCard';
 import {
   badgeLabel,
   badgeTone,
-  dismissalTarget,
   entrySelector,
   formSelector,
-  notificationsIgnored,
+  hasLiveElicitation,
   openRouteFor,
   relativeTime,
   sessionTimestamp,
@@ -61,14 +65,14 @@ function LazyMessage({
     return (
       <div className="mt-2 rounded-lg border border-danger/40 bg-danger/10 p-2">
         <p role="alert" className="break-words text-[13px] text-danger">
-          Could not read the message: {error}
+          {tf('Could not read the message: %s', error)}
         </p>
         <button
           type="button"
           onClick={() => setAttempt(value => value + 1)}
           className="mt-1 min-h-9 rounded border border-line bg-surface px-2 text-xs font-semibold text-fg"
         >
-          Retry
+          {t('Retry')}
         </button>
       </div>
     );
@@ -76,13 +80,13 @@ function LazyMessage({
   if (text === null) {
     return (
       <p role="status" className="mt-2 text-[13px] text-muted">
-        Loading message…
+        {t('Loading message…')}
       </p>
     );
   }
   return (
     <div className="mt-2 rounded-lg border border-line bg-bg p-3">
-      <MarkdownContent text={text || 'Message not available.'} compact />
+      <MarkdownContent text={text || t('Message not available.')} compact />
     </div>
   );
 }
@@ -106,7 +110,7 @@ function StackEntryRow({
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <MessageSquare className="size-4 shrink-0 text-muted" aria-hidden />
         <span className="min-w-0 flex-1 break-words text-[13px] font-medium text-fg">
-          {entry.kind === 'needs_input' ? 'Waiting for your input' : 'Important update'}
+          {entry.kind === 'needs_input' ? t('Waiting for your input') : t('Important update')}
         </span>
         {entry.completed_at_ms != null && (
           <span className="inline-flex shrink-0 items-center gap-1 text-[12px] text-muted">
@@ -118,11 +122,11 @@ function StackEntryRow({
           type="button"
           onClick={onToggle}
           aria-expanded={expanded}
-          aria-label={expanded ? 'Hide full message' : 'Show full message'}
+          aria-label={expanded ? t('Hide full message') : t('Show full message')}
           className="inline-flex min-h-11 items-center gap-1 rounded px-1.5 text-xs font-semibold text-accent"
         >
           {expanded ? <ChevronUp className="size-3.5" aria-hidden /> : <ChevronDown className="size-3.5" aria-hidden />}
-          {expanded ? 'Hide' : 'Read'}
+          {expanded ? t('Hide') : tc('show message', 'Read')}
         </button>
       </div>
       {expanded && (
@@ -138,18 +142,13 @@ export interface NotificationItemProps {
   item: InboxItem;
   workspaceName?: string;
   now: number;
-  onDismiss: (row: SessionRow) => Promise<void>;
-  onMute: (row: SessionRow) => Promise<void>;
 }
 
-export function NotificationItem({ item, workspaceName, now, onDismiss, onMute }: NotificationItemProps) {
+export function NotificationItem({ item, workspaceName, now }: NotificationItemProps) {
   const navigate = useUiStore(state => state.navigate);
   const { row, badge, timestamp } = item;
   const card = row.notification_card;
-  const target = dismissalTarget(row);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
-  const [busy, setBusy] = useState<'dismiss' | 'mute' | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   const toggle = (key: string) => {
     setExpanded(current => {
@@ -169,33 +168,8 @@ export function NotificationItem({ item, workspaceName, now, onDismiss, onMute }
     }
   };
 
-  const dismiss = async () => {
-    if (!target || busy) return;
-    setBusy('dismiss');
-    setError(null);
-    try {
-      await onDismiss(row);
-    } catch (failure) {
-      setError(messageOf(failure));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const mute = async () => {
-    if (busy) return;
-    setBusy('mute');
-    setError(null);
-    try {
-      await onMute(row);
-    } catch (failure) {
-      setError(messageOf(failure));
-    } finally {
-      setBusy(null);
-    }
-  };
-
   const form = card?.form ?? null;
+  const liveElicitation = hasLiveElicitation(row);
   const formKey = form ? `form:${form.request_id}` : '';
   const formSelectorValue = formSelector(row);
   const fallbackPreview = row.question_message || row.activity || '';
@@ -231,7 +205,6 @@ export function NotificationItem({ item, workspaceName, now, onDismiss, onMute }
           </span>
         )}
         <span>{relativeTime(timestamp, now)}</span>
-        {notificationsIgnored(row) && <span>Muted</span>}
       </div>
 
       <div className="mt-3 min-w-0 space-y-2">
@@ -247,22 +220,26 @@ export function NotificationItem({ item, workspaceName, now, onDismiss, onMute }
             onToggle={() => toggle(`entry:${entry.completed_ordinal}`)}
           />
         ))}
-        {form && (
+        {liveElicitation ? (
+          <InlineElicitationCard
+            row={row}
+            workspaceName={workspaceName}
+            now={now}
+            variant="embedded"
+            showOpenButton={false}
+          />
+        ) : form ? (
           <div className="min-w-0 rounded-lg border border-line bg-raised p-2.5">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <MessageSquare className="size-4 shrink-0 text-muted" aria-hidden />
               <span className="min-w-0 flex-1 break-words text-[13px] font-medium text-fg">
-                {form.source === 'elicitation'
-                  ? 'Question waiting'
-                  : form.source === 'review_findings'
-                    ? 'Review findings'
-                    : 'Form waiting'}
+                {form.source === 'review_findings' ? t('Review findings') : t('Form waiting')}
               </span>
               <button
                 type="button"
                 onClick={() => toggle(formKey)}
                 aria-expanded={expanded.has(formKey)}
-                aria-label={expanded.has(formKey) ? 'Hide form message' : 'Show form message'}
+                aria-label={expanded.has(formKey) ? t('Hide form message') : t('Show form message')}
                 className="inline-flex min-h-11 items-center gap-1 rounded px-1.5 text-xs font-semibold text-accent"
               >
                 {expanded.has(formKey) ? (
@@ -270,7 +247,7 @@ export function NotificationItem({ item, workspaceName, now, onDismiss, onMute }
                 ) : (
                   <ChevronDown className="size-3.5" aria-hidden />
                 )}
-                {expanded.has(formKey) ? 'Hide' : 'Read'}
+                {expanded.has(formKey) ? t('Hide') : tc('show message', 'Read')}
               </button>
             </div>
             {!expanded.has(formKey) && (
@@ -283,30 +260,24 @@ export function NotificationItem({ item, workspaceName, now, onDismiss, onMute }
                 <LazyMessage sessionId={row.id} selector={formSelectorValue} />
               ) : (
                 <div className="mt-2 rounded-lg border border-line bg-bg p-3">
-                  <MarkdownContent text={form.message || 'Message not available.'} compact />
+                  <MarkdownContent text={form.message || t('Message not available.')} compact />
                 </div>
               ))}
           </div>
-        )}
-        {!card && fallbackPreview && (
+        ) : null}
+        {!card && !liveElicitation && fallbackPreview && (
           <p className="line-clamp-3 min-w-0 break-words whitespace-pre-wrap text-[13px] leading-relaxed text-fg">
             {fallbackPreview}
           </p>
         )}
-        {!card && !fallbackPreview && (
+        {!card && !liveElicitation && !fallbackPreview && (
           <p className="text-[13px] text-muted">
             {row.has_error || row.launch_error
-              ? 'This session failed and may need a retry.'
-              : 'This session needs a person.'}
+              ? t('This session failed and may need a retry.')
+              : t('This session needs a person.')}
           </p>
         )}
       </div>
-
-      {error && (
-        <p role="alert" className="mt-2 break-words text-[13px] font-medium text-danger">
-          {error}
-        </p>
-      )}
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <button
@@ -314,32 +285,10 @@ export function NotificationItem({ item, workspaceName, now, onDismiss, onMute }
           onClick={open}
           className="min-h-11 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg"
         >
-          {openRouteFor(row) === 'resume' ? 'Resume session' : 'Open conversation'}
-        </button>
-        <button
-          type="button"
-          onClick={() => void dismiss()}
-          disabled={!target || busy !== null}
-          className="min-h-11 rounded-lg border border-line bg-raised px-3 text-sm font-semibold text-fg disabled:opacity-40"
-        >
-          {busy === 'dismiss' ? 'Dismissing…' : 'Dismiss'}
-        </button>
-        <button
-          type="button"
-          onClick={() => void mute()}
-          disabled={busy !== null}
-          aria-pressed={notificationsIgnored(row)}
-          className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-line bg-raised px-3 text-sm font-semibold text-fg disabled:opacity-40"
-        >
-          <BellOff className="size-4" aria-hidden />
-          {busy === 'mute'
-            ? 'Saving…'
-            : notificationsIgnored(row)
-              ? 'Unmute'
-              : 'Mute'}
+          {openRouteFor(row) === 'resume' ? t('Resume session') : t('Open conversation')}
         </button>
         <span className="text-[12px] text-muted">
-          Updated {relativeTime(sessionTimestamp(row), now)}
+          {tf('Updated %s', relativeTime(sessionTimestamp(row), now))}
         </span>
       </div>
     </article>

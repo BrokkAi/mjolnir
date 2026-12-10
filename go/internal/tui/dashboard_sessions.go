@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -594,7 +595,7 @@ func (d *DashboardState) ApplySessionsText(requestID uint64, matches []client.Se
 	search.pending = nil
 	if err != nil {
 		search.matches = nil
-		d.SetNotice("Conversation search failed: " + err.Error())
+		d.SetNotice(l10n.F("Conversation search failed: %s", err.Error()))
 		return
 	}
 	search.answeredQuery = search.asked
@@ -631,7 +632,7 @@ func (d *DashboardState) sessionsFilterLabel() string {
 		parts = append(parts, filter.State.label())
 	}
 	if d.sessionsText.Get().isPending() {
-		parts = append(parts, "searching…")
+		parts = append(parts, l10n.T("searching…"))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -974,7 +975,7 @@ func (d *DashboardState) toggleProjectNumber(number int) {
 		return
 	}
 	if d.config.Get().Advanced.SessionOrder == core.SessionOrderPriority {
-		d.SetNotice("Projects are not grouped in priority order; see Settings → Advanced.")
+		d.SetNotice(l10n.T("Projects are not grouped in priority order; see Settings → Advanced."))
 		return
 	}
 	if keys := d.projectKeys(); number-1 < len(keys) {
@@ -1002,9 +1003,9 @@ type InterruptFailure struct {
 func (d *DashboardState) InterruptAllFinished(requested int, failures []InterruptFailure) {
 	if len(failures) == 0 {
 		if requested == 0 {
-			d.SetNotice("Nothing is running any more.")
+			d.SetNotice(l10n.T("Nothing is running any more."))
 		} else {
-			d.SetNotice(fmt.Sprintf("Sent an interrupt to %s.", counted(requested, "turn", "turns")))
+			d.SetNotice(l10n.Count(requested, "Sent an interrupt to %d turn.", "Sent an interrupt to %d turns.", requested))
 		}
 		return
 	}
@@ -1013,9 +1014,11 @@ func (d *DashboardState) InterruptAllFinished(requested int, failures []Interrup
 	if session := d.state.Get().Sessions.GetShared(first.SessionID); session != nil {
 		name = session.ListedTitle()
 	}
-	d.SetNotice(fmt.Sprintf(
-		"Could not interrupt %d of %s; %s: %s",
-		len(failures), counted(requested, "turn", "turns"), name, first.Error,
+	d.SetNotice(l10n.Count(
+		requested,
+		"Could not interrupt %d of %d turn; %s: %s",
+		"Could not interrupt %d of %d turns; %s: %s",
+		len(failures), requested, name, first.Error,
 	))
 }
 
@@ -1228,7 +1231,7 @@ func (d *DashboardState) stepAttention(delta int) DashboardAction {
 	queue := d.attentionQueueForWorkspace(workspaceID)
 	if len(queue) == 0 {
 		d.attentionNavigation = nil
-		d.SetNotice("Nothing is waiting for you.")
+		d.SetNotice(l10n.T("Nothing is waiting for you."))
 		return DashboardActionNone{}
 	}
 	var from *string
@@ -1281,7 +1284,7 @@ func (d *DashboardState) stepAttention(delta int) DashboardAction {
 	case !d.state.Get().IsSubagentSession(target.SessionID) && session != nil && !session.State.IsActive():
 		// The row's conversation area says what to do with it; the notice
 		// names the session and what failed.
-		notice := d.NoticeNamingWorkspace(target.SessionID, fmt.Sprintf(
+		notice := d.NoticeNamingWorkspace(target.SessionID, l10n.F(
 			"%s stopped: %s",
 			d.sessionNoticeName(target.SessionID),
 			d.sessionFailureText(target.SessionID),
@@ -1559,10 +1562,10 @@ func (d *DashboardState) markAllRead() DashboardAction {
 		d.refreshNotificationCards()
 	}
 	if len(receipts) == 0 {
-		d.SetNotice("No unread sessions in this workspace.")
+		d.SetNotice(l10n.T("No unread sessions in this workspace."))
 		return DashboardActionNone{}
 	}
-	d.SetNotice("Marked this workspace read; questions and failures stay flagged.")
+	d.SetNotice(l10n.T("Marked this workspace read; questions and failures stay flagged."))
 	return DashboardActionMarkAllRead{Receipts: receipts}
 }
 
@@ -1773,16 +1776,16 @@ func (d *DashboardState) profileQuotaCells(id string) (PickerCell, PickerCell) {
 		return pickerCellText(text), pickerCellBlank()
 	}
 	if _, refreshing := d.quotaRefreshing[id]; refreshing {
-		return plain("refreshing")
+		return plain(l10n.T("refreshing"))
 	}
 	quota, ok := d.quotas[id]
 	if !ok {
-		return plain("refreshing")
+		return plain(l10n.T("refreshing"))
 	}
 	if quota.Error != nil {
 		label, ok := quota.ErrorLabel()
 		if !ok {
-			label = "unavailable"
+			label = l10n.T("unavailable")
 		}
 		return plain(label)
 	}
@@ -1820,7 +1823,7 @@ func (d *DashboardState) profileQuotaCells(id string) (PickerCell, PickerCell) {
 	}
 	primary, ok := windowRemainingPercent(quota.SummaryWindow())
 	if !ok {
-		return plain("unavailable")
+		return plain(l10n.T("unavailable"))
 	}
 	percent := func(value uint8) PickerCell {
 		return pickerCellStyled(fmt.Sprintf("%d%%", value), chat.Style{}.Foreground(headroomColor(value)))
@@ -2196,7 +2199,13 @@ func (d *DashboardState) moveSessionsSelection(delta int) {
 	}
 	next := min(max(index+delta, -1), length-1)
 	if next < 0 {
-		d.ShowPriority()
+		// The stop above the first row is Priority, where it is shown;
+		// in a child workspace the first row is the top.
+		if d.prioritySidebarVisible() {
+			d.ShowPriority()
+		} else if length > 0 {
+			d.setSelectionFor(FocusSessions, 0)
+		}
 		return
 	}
 	d.setSelectionFor(FocusSessions, next)
