@@ -16,7 +16,7 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 )
 
-func claimWakeMailboxEvents(snapshot *RelaySnapshot, events []MailboxEvent, ordinal uint64) error {
+func claimWakeMailboxEvents(snapshot *RelaySnapshot, events []MailboxEvent, ordinal uint64, pins []FinishedKeyPin) error {
 	if !slices.ContainsFunc(events, func(event MailboxEvent) bool { return event.Wake }) {
 		return errors.New("mailbox wake must carry at least one waking event")
 	}
@@ -37,11 +37,11 @@ func claimWakeMailboxEvents(snapshot *RelaySnapshot, events []MailboxEvent, ordi
 	snapshot.PendingMailboxEvents = slices.DeleteFunc(slices.Clone(snapshot.PendingMailboxEvents), func(event MailboxEvent) bool {
 		return uniqueKeys[event.Key]
 	})
-	retainDeliveredMailboxEventKeys(snapshot, slices.Sorted(maps.Keys(uniqueKeys)), ordinal)
+	retainDeliveredMailboxEventKeys(snapshot, slices.Sorted(maps.Keys(uniqueKeys)), ordinal, pins)
 	return nil
 }
 
-func retainDeliveredMailboxEventKeys(snapshot *RelaySnapshot, eventKeys []string, ordinal uint64) {
+func retainDeliveredMailboxEventKeys(snapshot *RelaySnapshot, eventKeys []string, ordinal uint64, pins []FinishedKeyPin) {
 	delivered := maps.Clone(snapshot.DeliveredMailboxEventKeys)
 	if delivered == nil {
 		delivered = map[string]uint64{}
@@ -53,6 +53,25 @@ func retainDeliveredMailboxEventKeys(snapshot *RelaySnapshot, eventKeys []string
 		delete(released, key)
 	}
 	snapshot.DeliveredMailboxEventKeys = delivered
+	if len(pins) > 0 {
+		offered := make(map[string]string, len(pins))
+		for _, pin := range pins {
+			if pin.PinID != "" && IsSubagentFinishedKey(pin.EventKey) {
+				offered[pin.EventKey] = pin.PinID
+			}
+		}
+		if len(offered) > 0 {
+			snapshot.FinishedKeyPins = maps.Clone(snapshot.FinishedKeyPins)
+			if snapshot.FinishedKeyPins == nil {
+				snapshot.FinishedKeyPins = map[string]string{}
+			}
+			for _, key := range eventKeys {
+				if id := offered[key]; id != "" {
+					snapshot.FinishedKeyPins[key] = id
+				}
+			}
+		}
+	}
 	trimDeliveredMailboxEventKeys(snapshot, released)
 }
 
@@ -220,21 +239,6 @@ func (s *RelaySnapshot) MatchingFinishedKeyPins(pins []FinishedKeyPin) []string 
 		keys = append(keys, pin.EventKey)
 	}
 	return keys
-}
-
-func (s *RelaySnapshot) ApplyFinishedKeyPins(pins []FinishedKeyPin) {
-	if len(pins) == 0 {
-		return
-	}
-	s.FinishedKeyPins = maps.Clone(s.FinishedKeyPins)
-	if s.FinishedKeyPins == nil {
-		s.FinishedKeyPins = map[string]string{}
-	}
-	for _, pin := range pins {
-		if _, ok := s.DeliveredMailboxEventKeys[pin.EventKey]; ok && IsSubagentFinishedKey(pin.EventKey) && pin.PinID != "" {
-			s.FinishedKeyPins[pin.EventKey] = pin.PinID
-		}
-	}
 }
 
 // FinishedKeysRetiredBatches splits keys into consecutive batches whose
@@ -473,7 +477,7 @@ func (s *RelaySnapshot) ApplyMailboxHookLeaseReturned(leaseID string) error {
 // ApplyMailboxEventsDelivered folds a recorded mailbox delivery claim.
 // promptCommandID, hookEvent and leaseID are Rust's Options: nil for none.
 func (s *RelaySnapshot) ApplyMailboxEventsDelivered(eventKeys []string, path MailboxDeliveryPath, promptCommandID, hookEvent *string,
-	events []MailboxEvent, leaseID *string, steering *MailboxHookSteering, ordinal uint64) error {
+	events []MailboxEvent, leaseID *string, steering *MailboxHookSteering, ordinal uint64, pins []FinishedKeyPin) error {
 	snapshot := s
 
 	if len(eventKeys) == 0 && steering == nil {
@@ -588,7 +592,7 @@ func (s *RelaySnapshot) ApplyMailboxEventsDelivered(eventKeys []string, path Mai
 			return uniqueKeys[pending.Key]
 		})
 	}
-	retainDeliveredMailboxEventKeys(snapshot, eventKeys, ordinal)
+	retainDeliveredMailboxEventKeys(snapshot, eventKeys, ordinal, pins)
 	if steering != nil {
 		if err := completeHookSteering(snapshot, steering, ordinal); err != nil {
 			return err

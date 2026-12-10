@@ -571,7 +571,7 @@ func TestClearedAndLegacyFinishReceiptsUseRollingRetention(t *testing.T) {
 		t.Fatal("identified pin missing")
 	}
 	for i := 0; i < RelayRetryIDRetention; i++ {
-		retainDeliveredMailboxEventKeys(&snapshot, []string{fmt.Sprintf("ordinary-%04d", i)}, uint64(i+3))
+		retainDeliveredMailboxEventKeys(&snapshot, []string{fmt.Sprintf("ordinary-%04d", i)}, uint64(i+3), nil)
 	}
 	for _, key := range []string{pending, leased, legacy} {
 		if _, ok := snapshot.DeliveredMailboxEventKeys[key]; ok {
@@ -610,5 +610,47 @@ func TestArchivedMailboxCountsIDLessFinishedReceipts(t *testing.T) {
 	mailbox.ReleasedFinishedKeys = []string{key}
 	if err := mailbox.Validate(); err == nil {
 		t.Fatal("released pin not counted in rolling window")
+	}
+}
+
+func TestFinishedPinBatchIsPinnedBeforeRollingTrim(t *testing.T) {
+	snapshot := NewRelaySnapshot("batch-pins")
+	var keys []string
+	var pins []FinishedKeyPin
+	for i := 0; i < RelayRetryIDRetention+100; i++ {
+		key := fmt.Sprintf("subagent-finished-batch-%04d", i)
+		keys = append(keys, key)
+		pins = append(pins, FinishedKeyPin{EventKey: key, PinID: "pin-" + key})
+	}
+	retainDeliveredMailboxEventKeys(&snapshot, keys, 1, pins)
+	if len(snapshot.DeliveredMailboxEventKeys) != len(keys) || len(snapshot.PinnedFinishedKeys()) != len(keys) {
+		t.Fatalf("delivered %d pinned %d want %d", len(snapshot.DeliveredMailboxEventKeys), len(snapshot.PinnedFinishedKeys()), len(keys))
+	}
+}
+
+func TestLargeFinishedDeliveryPinsBeforeTrim(t *testing.T) {
+	events := make([]MailboxEvent, 0, RelayRetryIDRetention+100)
+	pins := make([]FinishedKeyPin, 0, RelayRetryIDRetention+100)
+	keys := make([]string, 0, RelayRetryIDRetention+100)
+	for i := 0; i < RelayRetryIDRetention+100; i++ {
+		key := fmt.Sprintf("subagent-finished-large-%04d", i)
+		events = append(events, MailboxEvent{Key: key, Source: "parent", Wake: true, CreatedAtMs: 1, Body: MailboxEventBodyParentMessage{Text: "done"}})
+		pins = append(pins, FinishedKeyPin{EventKey: key, PinID: "pin-" + key})
+		keys = append(keys, key)
+	}
+	for _, mode := range []string{"wake", "hook"} {
+		t.Run(mode, func(t *testing.T) {
+			snapshot := NewRelaySnapshot("large-pins")
+			snapshot.PendingMailboxEvents = slices.Clone(events)
+			if mode == "wake" {
+				applyTestObservation(t, &snapshot, RelayObservationCommandQueued{CommandID: "wake", Command: RelayCommandMailboxWake{Events: events}, CreatedAtMs: 1, FinishedKeyPins: pins})
+			} else {
+				hook := "PostToolUse"
+				applyTestObservation(t, &snapshot, RelayObservationMailboxEventsDelivered{EventKeys: keys, Path: MailboxDeliveryPathToolHook, HookEvent: &hook, Events: events, FinishedKeyPins: pins})
+			}
+			if len(snapshot.DeliveredMailboxEventKeys) != len(keys) || len(snapshot.PinnedFinishedKeys()) != len(keys) {
+				t.Fatalf("delivered %d pinned %d want %d", len(snapshot.DeliveredMailboxEventKeys), len(snapshot.PinnedFinishedKeys()), len(keys))
+			}
+		})
 	}
 }

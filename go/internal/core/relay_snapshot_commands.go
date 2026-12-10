@@ -526,7 +526,7 @@ func promptText(prompt []acpschema.ContentBlock) string {
 	return strings.Join(texts, "\n")
 }
 
-func (s *RelaySnapshot) ApplyCommandQueued(commandID string, command RelayCommand, createdAtMs int64, insertAtFront bool, ordinal uint64, recordedAtMs int64) error {
+func (s *RelaySnapshot) ApplyCommandQueued(commandID string, command RelayCommand, createdAtMs int64, insertAtFront bool, ordinal uint64, recordedAtMs int64, pins []FinishedKeyPin) error {
 	snapshot := s
 
 	if err := snapshot.ValidateNotificationCommand(command); err != nil {
@@ -570,7 +570,7 @@ func (s *RelaySnapshot) ApplyCommandQueued(commandID string, command RelayComman
 		}
 		snapshot.PendingMailboxEvents = append(snapshot.PendingMailboxEvents, mailboxEvent)
 	case RelayCommandMailboxWake:
-		if err := claimWakeMailboxEvents(snapshot, command.Events, ordinal); err != nil {
+		if err := claimWakeMailboxEvents(snapshot, command.Events, ordinal, pins); err != nil {
 			return err
 		}
 	case RelayCommandSteer:
@@ -1335,7 +1335,7 @@ func applyContextCleared(snapshot *RelaySnapshot, cleared *RelayCommandOutcomeCo
 		snapshot.MailboxHookLease = nil
 	}
 	// Cleared, unobserved mail has no delivery pin and uses the rolling window.
-	retainDeliveredMailboxEventKeys(snapshot, discardedKeys, ordinal)
+	retainDeliveredMailboxEventKeys(snapshot, discardedKeys, ordinal, nil)
 	snapshot.MailboxPromptContexts = nil
 	snapshot.FrozenPromptContexts = nil
 	snapshot.QuotaInterruptedInput = nil
