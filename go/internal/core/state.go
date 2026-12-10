@@ -1772,6 +1772,12 @@ func PathEqual(a, b string) bool { return statePathEqual(a, b) }
 
 // statePathEqual is PathBuf equality, by components.
 func statePathEqual(a, b string) bool {
+	// Identical text has identical components. Callers such as the session
+	// manager's actor lookup compare a path with itself on every lookup, and
+	// splitting both sides allocated gigabytes a minute on a busy daemon.
+	if a == b {
+		return true
+	}
 	return slices.Equal(statePathComponents(a), statePathComponents(b))
 }
 
