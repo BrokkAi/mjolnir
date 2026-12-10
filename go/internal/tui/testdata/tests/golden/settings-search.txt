@@ -5,12 +5,12 @@
 ╭ Sessions ─────────  │ Search every setting by name, by what it does, or by its value. Esc returns to the list.     │                     │
 │ Create   Open   Fi  │                                                                                              │                     │
 │○ Priority           │ memory                                                                                       │                     │
-│hel ───────────────  │                                                                                              │                     │
-│› ■ ACP pretty name  │ Memory limit                    Runtimes › podman               No limit                     │                     │
+│                     │                                                                                              │                     │
+│hel ───────────────  │ Memory limit                    Runtimes › podman               No limit                     │                     │
+│› ■ ACP pretty name  │                                                                                              │                     │
 │  Stopped  podman    │                                                                                              │                     │
 │  │ No messages yet  │                                                                                              │                     │
 │  │                  │                                                                                              │                     │
-│                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -38,12 +38,12 @@ matching paths: [["targets", "podman", "memory"]]
 ╭ Sessions ─────────  │ Settings › Runtimes › podman                                                                 │                     │
 │ Create   Open   Fi  │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │                     │
 │○ Priority           │                                                                                              │                     │
-│hel ───────────────  │                                                                                              │                     │
-│› ■ ACP pretty name  │ ☒ Enabled                                                                           Remove   │                     │
-│  Stopped  podman    │ Type                              Podman ▾                                                   │                     │
-│  │ No messages yet  │ Machine                           local ▾                                                    │                     │
-│  │                  │ Container image                   ubuntu:24.04                                               │                     │
-│                     │ Download image policy             Pull if missing ▾                                          │                     │
+│                     │                                                                                              │                     │
+│hel ───────────────  │ ☒ Enabled                                                                           Remove   │                     │
+│› ■ ACP pretty name  │ Type                              Podman ▾                                                   │                     │
+│  Stopped  podman    │ Machine                           local ▾                                                    │                     │
+│  │ No messages yet  │ Container image                   ubuntu:24.04                                               │                     │
+│  │                  │ Download image policy             Pull if missing ▾                                          │                     │
 │                     │ CPU platform                      Default                                                    │                     │
 │                     │ CPU limit                         Default                                                    │                     │
 │                     │ Memory limit                      Default                                                    │                     │
@@ -71,12 +71,12 @@ landed page and focused setting: ["targets", "podman"] / Some(["targets", "podma
 ╭ Sessions ─────────  │ Search every setting by name, by what it does, or by its value. Esc returns to the list.     │                     │
 │ Create   Open   Fi  │                                                                                              │                     │
 │○ Priority           │ compaction                                                                                   │                     │
-│hel ───────────────  │                                                                                              │                     │
-│› ■ ACP pretty name  │ Context budget (bytes)          Agent Profiles › claude-1       262144 (256 KiB)             │                     │
-│  Stopped  podman    │ Context budget (bytes)          Agent Profiles › codex-1        262144 (256 KiB)             │                     │
-│  │ No messages yet  │ Context budget (bytes)          Agent Profiles › codex-2        262144 (256 KiB)             │                     │
-│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
+│hel ───────────────  │ Context budget (bytes)          Agent Profiles › claude-1       262144 (256 KiB)             │                     │
+│› ■ ACP pretty name  │ Context budget (bytes)          Agent Profiles › codex-1        262144 (256 KiB)             │                     │
+│  Stopped  podman    │ Context budget (bytes)          Agent Profiles › codex-2        262144 (256 KiB)             │                     │
+│  │ No messages yet  │                                                                                              │                     │
+│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -104,12 +104,12 @@ matching paths: [["profiles", "claude-1", "context_window_bytes"], ["profiles", 
 ╭ Sessions ─────────  │ Search every setting by name, by what it does, or by its value. Esc returns to the list.     │                     │
 │ Create   Open   Fi  │                                                                                              │                     │
 │○ Priority           │ image                                                                                        │                     │
-│hel ───────────────  │                                                                                              │                     │
-│› ■ ACP pretty name  │ Container image                 Runtimes › podman               ubuntu:24.04                 │                     │
-│  Stopped  podman    │ Download image policy           Runtimes › podman               Pull if missing ▾            │                     │
-│  │ No messages yet  │ Container image                 Daemon                          Not set                      │                     │
-│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
+│hel ───────────────  │ Container image                 Runtimes › podman               ubuntu:24.04                 │                     │
+│› ■ ACP pretty name  │ Download image policy           Runtimes › podman               Pull if missing ▾            │                     │
+│  Stopped  podman    │ Container image                 Daemon                          Not set                      │                     │
+│  │ No messages yet  │                                                                                              │                     │
+│  │                  │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │

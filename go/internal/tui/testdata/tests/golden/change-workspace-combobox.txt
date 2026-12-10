@@ -5,12 +5,12 @@
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │○ Priority                                                                                                            │
-│hel ──────────                                                                                                        │
-│› · ACP pretty  ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
-│  Idle  podman  │                                                                   Copy session ID  │                │
-│  │ No message  │  codex-1                                                                           │                │
-│  │             │  Sub-agents Native                                                                 │                │
-│                │  CPU        no CPU data yet                                                        │                │
+│                                                                                                                      │
+│hel ──────────  ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
+│› · ACP pretty  │                                                                   Copy session ID  │                │
+│  Idle  podman  │  codex-1                                                                           │                │
+│  │ No message  │  Sub-agents Native                                                                 │                │
+│  │             │  CPU        no CPU data yet                                                        │                │
 │                │                                                                                    │                │
 │                │  Content  ───────────────────────────────────────────────────────────────────────  │                │
 │                │  Changed files — The session's target is not running.                    ctrl+b d  │                │
@@ -47,12 +47,12 @@ menu popup action: None
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
 │ Create   Open   Filter: ___________________││                                                                                            │
 │○ Priority                                                                                                                                │
-│hel ─────────────                                                                                                                         │
-│› · ACP pretty na  ╭ × ACP pretty name ───────────────────────────────────────────────────────────────────────────────╮                   │
-│  Idle  podman  c  │                                                                                 Copy session ID  │                   │
-│  │ No messages y  │  codex-1                                                                                         │                   │
-│  │                │  Sub-agents Native                                                                               │                   │
-│                   │  CPU        no CPU data yet                                                                      │                   │
+│                                                                                                                                          │
+│hel ─────────────  ╭ × ACP pretty name ───────────────────────────────────────────────────────────────────────────────╮                   │
+│› · ACP pretty na  │                                                                                 Copy session ID  │                   │
+│  Idle  podman  c  │  codex-1                                                                                         │                   │
+│  │ No messages y  │  Sub-agents Native                                                                               │                   │
+│  │                │  CPU        no CPU data yet                                                                      │                   │
 │                   │                                                                                                  │                   │
 │                   │  Content  ─────────────────────────────────────────────────────────────────────────────────────  │                   │
 │                   │  Changed files — The session's target is not running.                                  ctrl+b d  │                   │
@@ -89,12 +89,12 @@ menu popup action: None
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││                                      │
 │○ Priori                                                                      │
-│hel ────                                                                      │
-│› · ACP   ╭ × ACP pretty name ────────────────────────────────────╮           │
-│  Idle    │                                      Copy session ID  │           │
-│  │ No m  │  codex-1                                              │           │
-│  │       │  Sub-agents Native                                    │           │
-│          │  CPU        no CPU data yet                           │           │
+│                                                                              │
+│hel ────  ╭ × ACP pretty name ────────────────────────────────────╮           │
+│› · ACP   │                                      Copy session ID  │           │
+│  Idle    │  codex-1                                              │           │
+│  │ No m  │  Sub-agents Native                                    │           │
+│  │       │  CPU        no CPU data yet                           │           │
 │          │                                                       │  conversat│
 │          │  Content  ──────────────────────────────────────────  │           │
 │          │  Changed files — The session's target is …  ctrl+b d  │           │
@@ -132,12 +132,12 @@ palette popup action: None
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││                                                          │
 │○ Priority                            ││                                                          │
+│                                      ││                                                          │
 │hel ──────────────────────────────────││                                                          │
 │› · ACP pretty name                 ⋯ ││                                                          │
 │  Idle  podman  codex-1               ││                                                          │
-│  │ No messages yet                   ││                                                          │
-│  │                                   ││                     ✦  M J O L N I R                     │
-│                                      ││                                                          │
+│  │ No messages yet                   ││                     ✦  M J O L N I R                     │
+│  │                                   ││                                                          │
 │                                      ││        Select a session to open its conversation.        │
 │                                      ││                                                          │
 │                                                                                                  │
@@ -174,12 +174,12 @@ select Other action: ChangeWorkspace { session_id: "session-1", workspace_id: "o
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
-│  │ No messages yet                   ││                                                                              │
-│  │                                   ││                               ✦  M J O L N I R                               │
-│                                      ││                                                                              │
+│  │ No messages yet                   ││                               ✦  M J O L N I R                               │
+│  │                                   ││                                                                              │
 │                                      ││                  Select a session to open its conversation.                  │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
@@ -219,12 +219,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions ────  ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
 │ Create   Open  │                                                                   Copy session ID  │                │
 │○ Priority      │  codex-1                                                                           │                │
-│hel ──────────  │  Sub-agents Native                                                                 │                │
-│› · ACP pretty  │  CPU        no CPU data yet                                                        │                │
-│  Idle  podman  │                                                                                    │                │
-│  │ No message  │  Content  ───────────────────────────────────────────────────────────────────────  │                │
-│  │             │  Changed files — The session's target is not running.                    ctrl+b d  │                │
-│                │  Dismiss notification — No dismissible notification is active.                     │                │
+│                │  Sub-agents Native                                                                 │                │
+│hel ──────────  │  CPU        no CPU data yet                                                        │                │
+│› · ACP pretty  │                                                                                    │                │
+│  Idle  podman  │  Content  ───────────────────────────────────────────────────────────────────────  │                │
+│  │ No message  │  Changed files — The session's target is not running.                    ctrl+b d  │                │
+│  │             │  Dismiss notification — No dismissible notification is active.                     │                │
 │                │  Ignore                                                                            │                │
 │                │                                                                                    │                │
 │                │  Organize  ──────────────────────────────────────────────────────────────────────  │                │
@@ -257,12 +257,12 @@ first Escape action: None
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │○ Priority                                                                                                            │
-│hel ──────────                                                                                                        │
-│› · ACP pretty  ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
-│  Idle  podman  │                                                                   Copy session ID  │                │
-│  │ No message  │  codex-1                                                                           │                │
-│  │             │  Sub-agents Native                                                                 │                │
-│                │  CPU        no CPU data yet                                                        │                │
+│                                                                                                                      │
+│hel ──────────  ╭ × ACP pretty name ─────────────────────────────────────────────────────────────────╮                │
+│› · ACP pretty  │                                                                   Copy session ID  │                │
+│  Idle  podman  │  codex-1                                                                           │                │
+│  │ No message  │  Sub-agents Native                                                                 │                │
+│  │             │  CPU        no CPU data yet                                                        │                │
 │                │                                                                                    │                │
 │                │  Content  ───────────────────────────────────────────────────────────────────────  │                │
 │                │  Changed files — The session's target is not running.                    ctrl+b d  │                │
@@ -299,12 +299,12 @@ second Escape action: None
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │○ Priority                            ││                                                                              │
+│                                      ││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
 │› · ACP pretty name                 ⋯ ││                                                                              │
 │  Idle  podman  codex-1               ││                                                                              │
-│  │ No messages yet                   ││                                                                              │
-│  │                                   ││                               ✦  M J O L N I R                               │
-│                                      ││                                                                              │
+│  │ No messages yet                   ││                               ✦  M J O L N I R                               │
+│  │                                   ││                                                                              │
 │                                      ││                  Select a session to open its conversation.                  │
 │                                      ││                                                                              │
 │                                      ││                                                                              │

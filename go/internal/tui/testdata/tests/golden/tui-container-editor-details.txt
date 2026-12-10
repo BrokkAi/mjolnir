@@ -5,12 +5,12 @@
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │○ Priority                            ││                                                                              │
-│hel ──────────────────────────────────││                                                                              │
+│                                      ││                                                                              │
+│hel ───────────                                                                                                       │
 │› · ACP pretty                                                                                                        │
-│  Idle  podman                                                                                                        │
-│  │ No messages  ╭ × Edit container size and mounts ────────────────────────────────────────────────╮                 │
-│  │              │Session: ACP pretty name                                                          │                 │
-│                 │Replace the container where supported, or save for its next creation.             │                 │
+│  Idle  podman   ╭ × Edit container size and mounts ────────────────────────────────────────────────╮                 │
+│  │ No messages  │Session: ACP pretty name                                                          │                 │
+│  │              │Replace the container where supported, or save for its next creation.             │                 │
 │                 │                                                                                  │                 │
 │                 │CPUs: 4                                                                           │                 │
 │                 │Memory (GiB): 8                                                                   │                 │
@@ -47,12 +47,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │○ Priority                            ││                                                                              │
-│hel ──────────────────────────────────││                                                                              │
+│                                      ││                                                                              │
+│hel ───────────                                                                                                       │
 │› · ACP pretty                                                                                                        │
-│  Idle  podman                                                                                                        │
-│  │ No messages  ╭ × Edit container size and mounts ────────────────────────────────────────────────╮                 │
-│  │              │Session: ACP pretty name                                                          │                 │
-│                 │Replace the container where supported, or save for its next creation.             │                 │
+│  Idle  podman   ╭ × Edit container size and mounts ────────────────────────────────────────────────╮                 │
+│  │ No messages  │Session: ACP pretty name                                                          │                 │
+│  │              │Replace the container where supported, or save for its next creation.             │                 │
 │                 │                                                                                  │                 │
 │                 │CPUs: 1.5                                                                         │                 │
 │                 │Memory (GiB): 8                                                                   │                 │
@@ -89,12 +89,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │○ Priority                            ││                                                                              │
-│hel ──────────────────────────────────││                                                                              │
+│                                      ││                                                                              │
+│hel ───────────                                                                                                       │
 │› · ACP pretty                                                                                                        │
-│  Idle  podman                                                                                                        │
-│  │ No messages  ╭ × Edit container size and mounts ────────────────────────────────────────────────╮                 │
-│  │              │Session: ACP pretty name                                                          │                 │
-│                 │Replace the container where supported, or save for its next creation.             │                 │
+│  Idle  podman   ╭ × Edit container size and mounts ────────────────────────────────────────────────╮                 │
+│  │ No messages  │Session: ACP pretty name                                                          │                 │
+│  │              │Replace the container where supported, or save for its next creation.             │                 │
 │                 │                                                                                  │                 │
 │                 │CPUs:                                                                             │                 │
 │                 │Memory (GiB):                                                                     │                 │
@@ -131,12 +131,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________││                                                          │
 │○ Priority                            ││                                                          │
+│                                                                                                  │
 │hel ────────                                                                                      │
-│› · ACP pret                                                                                      │
-│  Idle  podm  ╭ × Edit container size and mounts ──────────────────────────────────╮              │
-│  │ No messa  │Session: ACP pretty name                                            │              │
-│  │           │Replace the container where supported, or save for its next creation│              │
-│              │                                                                    │              │
+│› · ACP pret  ╭ × Edit container size and mounts ──────────────────────────────────╮              │
+│  Idle  podm  │Session: ACP pretty name                                            │              │
+│  │ No messa  │Replace the container where supported, or save for its next creation│              │
+│  │           │                                                                    │              │
 │              │CPUs:                                                               │  ion.        │
 │              │Memory (GiB):                                                       │              │
 │              │Empty keeps the target's value.                                     │              │
@@ -173,12 +173,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │○ Priority                                                                                                            │
-│hel ──────────                                                                                                        │
-│› · ACP pretty  ╭ × Restart agent ───────────────────────────────────────────────────────────────────╮                │
-│  Idle  podman  │Session: session-1                                                                  │                │
-│  │ No message  │                                                                                    │                │
-│  │             │Current image: ghcr.io/brokkai/mjolnir/session-base:2.51.0 (sha256:previous)        │                │
-│                │Target image: ghcr.io/brokkai/mjolnir/session-base:2.52.0 (sha256:selected)         │                │
+│                                                                                                                      │
+│hel ──────────  ╭ × Restart agent ───────────────────────────────────────────────────────────────────╮                │
+│› · ACP pretty  │Session: session-1                                                                  │                │
+│  Idle  podman  │                                                                                    │                │
+│  │ No message  │Current image: ghcr.io/brokkai/mjolnir/session-base:2.51.0 (sha256:previous)        │                │
+│  │             │Target image: ghcr.io/brokkai/mjolnir/session-base:2.52.0 (sha256:selected)         │                │
 │                │Restart agent keeps the current container and its filesystem; it interrupts any     │                │
 │                │running turn.                                                                       │                │
 │                │Container upgrade reattaches the existing workspace and build cache mounts.         │                │
@@ -207,12 +207,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │○ Priority                                                                                                            │
-│hel ──────────                                                                                                        │
-│› · ACP pretty  ╭ × Upgrade container and restart? ──────────────────────────────────────────────────╮                │
-│  Idle  podman  │Session: session-1                                                                  │                │
-│  │ No message  │                                                                                    │                │
-│  │             │Current image: ghcr.io/brokkai/mjolnir/session-base:2.51.0 (sha256:previous)        │                │
-│                │Target image: ghcr.io/brokkai/mjolnir/session-base:2.52.0 (sha256:selected)         │                │
+│                                                                                                                      │
+│hel ──────────  ╭ × Upgrade container and restart? ──────────────────────────────────────────────────╮                │
+│› · ACP pretty  │Session: session-1                                                                  │                │
+│  Idle  podman  │                                                                                    │                │
+│  │ No message  │Current image: ghcr.io/brokkai/mjolnir/session-base:2.51.0 (sha256:previous)        │                │
+│  │             │Target image: ghcr.io/brokkai/mjolnir/session-base:2.52.0 (sha256:selected)         │                │
 │                │Restart agent keeps the current container and its filesystem; it interrupts any     │                │
 │                │running turn.                                                                       │                │
 │                │Container upgrade reattaches the existing workspace and build cache mounts.         │                │
