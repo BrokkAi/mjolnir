@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"math"
 	"slices"
-	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -273,7 +272,7 @@ func (s *HostState) StateSaved(sessionID string, completion PersistenceCompletio
 			Protocol:   pending.Prepared.Protocol,
 			Background: pending.Prepared.Background,
 			Delivery:   &Delivery{},
-			RetryDelay: time.Second,
+			RetryDelay: s.initialRetryDelay(),
 			StartReply: pending.Reply,
 		}
 		pending.Prepared.Background = nil

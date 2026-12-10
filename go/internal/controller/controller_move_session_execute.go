@@ -1123,14 +1123,11 @@ func (c *Controller) executeCrossTargetMove(ctx context.Context, admission *core
 	// The destination worker reads its delegation policy from the
 	// record at launch. `recovery_session` above keeps the old one
 	// for a rollback.
-	if operation.Selection.Subagents != nil || operation.Selection.Oracle != nil || operation.Selection.OracleChoice != nil {
+	if operation.Selection.Subagents != nil || operation.Selection.OracleChoice != nil {
 		session := c.State.Sessions.IndexMut(id)
 		if policy := operation.Selection.Subagents; policy != nil {
 			cloned := *policy
 			session.Subagents = &cloned
-		}
-		if oracle := operation.Selection.Oracle; oracle != nil {
-			session.Oracle = *oracle
 		}
 		if choice := operation.Selection.OracleChoice; choice != nil {
 			cloned := *choice

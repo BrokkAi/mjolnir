@@ -466,7 +466,6 @@ func stoppedSession() core.SessionRecord {
 	native := "native-1"
 	acpTitle := "ACP pretty name"
 	return core.SessionRecord{
-		Oracle:           true,
 		WorkspaceID:      core.DefaultWorkspaceID,
 		ID:               "session-1",
 		Title:            "Raise the dead",
@@ -494,7 +493,6 @@ func stoppedSession() core.SessionRecord {
 // session that is actually on the dashboard.
 func runningSession() core.SessionRecord {
 	session := stoppedSession()
-	session.Oracle = true
 	session.Project = nil
 	session.State = core.SessionStateRunning
 	return session
