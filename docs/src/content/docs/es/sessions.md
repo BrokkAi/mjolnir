@@ -1,7 +1,7 @@
 ---
 title: Ciclo de vida de las sesiones
 description: Crear, poner en cola, desconectar, guardar puntos de control, detener, reanudar, importar y recuperar sesiones de Mjolnir.
-sourceHash: "9b5fa07cd0c2"
+sourceHash: "0bef08746170"
 ---
 
 Una sesión de Mjolnir es una conversación duradera más el destino en el que se ejecuta su harness de código. El tablero puede ir y venir: el worker del lado del destino es dueño de la cola de prompts duradera y del diario de eventos, mientras que el daemon de cada usuario se encarga de la conexión, del ciclo de vida y de la orquestación de los puntos de control, además de mantener una proyección local de ese estado.
@@ -542,7 +542,7 @@ los registros del almacén de la CLI de DSH y las sesiones del IDE de Antigravit
 de Muse conservan sus ID de sesión nativos y admiten la reubicación del espacio de trabajo. Muse
 acepta una raíz de espacio de trabajo.
 
-La vista Importación y `mj import` leen el directorio personal de cada perfil activado. Una sesión que ejecuta Mjolnir escribe su historial nativo en su propio directorio personal preparado, tanto en esta máquina como en cualquier otro destino, así que nunca aparece en la vista Importación, y el propio comando de reanudación de tu harness, como `codex resume` o `claude --resume`, tampoco la enumera. Búscala en la pestaña **Mjolnir** o **Archivadas**. Consulta [Historial nativo de las sesiones](/es/profiles/#historial-nativo-de-las-sesiones).
+La vista Importación y `mj import` leen el directorio personal de cada perfil activado. Una sesión que ejecuta Mjolnir escribe su historial nativo en su propio directorio personal preparado, tanto en esta máquina como en cualquier otro destino, así que nunca aparece en la vista Importación, y el propio comando de reanudación de tu harness, como `codex resume` o `claude --resume`, tampoco la enumera. Búscala en la pestaña **Activas**, **Suspendidas** o **Archivadas**. Consulta [Historial nativo de las sesiones](/es/profiles/#historial-nativo-de-las-sesiones).
 
 Para scripts, selecciona un UUID nativo concreto o la sesión más reciente:
 
@@ -691,7 +691,7 @@ subagente hijo que no está listo para archivarse espera a la siguiente pasada. 
 
 ### Hacer coincidir la versión de `sessionwiki`
 
-Mjolnir enlaza SessionWiki como biblioteca y escribe en tu índice normal de SessionWiki.
+Mjolnir lleva su propia adaptación de SessionWiki y escribe en tu índice normal de SessionWiki.
 La herramienta de línea de comandos `sessionwiki` que instales debe ser de la misma versión.
 SessionWiki reconstruye su caché de búsqueda cuando la versión del esquema del archivo difiere
 de la que espera el programa. Tus etiquetas, notas, resúmenes y sesiones
@@ -705,7 +705,7 @@ se turnan para volver a indexarlo todo hasta que actualices el comando. Cuando u
 más reciente escribió el índice, Mjolnir lo deja como está y la búsqueda sigue cerrada
 hasta que actualices Mjolnir.
 
-Esta compilación enlaza el crate `brokk-sessionwiki`, versión 0.34.30. Instala la
+La adaptación de esta compilación sigue el crate `brokk-sessionwiki`, versión 0.34.30. Instala la
 herramienta correspondiente con:
 
 ```sh
