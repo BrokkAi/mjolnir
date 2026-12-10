@@ -26,8 +26,6 @@ import (
 
 const exportSession = "0123456789abcdef0123456789abcdef"
 
-const exportWindowsIgnore = "#1292: a local managed checkout runs mkdir and requires POSIX paths"
-
 type exportFixture struct {
 	temp      string
 	originURL string

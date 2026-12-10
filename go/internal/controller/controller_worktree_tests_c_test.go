@@ -25,8 +25,6 @@ import (
 
 const wtcSessionID = "0123456789abcdef0123456789abcdef"
 
-const wtcWindowsIgnore = "#1292: a local managed checkout runs mkdir and requires POSIX paths"
-
 // wtcExists is Rust's `Path::exists`: it follows links.
 func wtcExists(path string) bool {
 	_, err := os.Stat(path)
