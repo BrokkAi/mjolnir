@@ -1,7 +1,7 @@
 ---
 title: "Máquinas AWS EC2"
-description: "Preparar una plantilla de lanzamiento de EC2 y configurar instancias de sesión desechables de Mjolnir."
-sourceHash: "7f4462422732"
+description: "Crear, listar y destruir hosts Podman persistentes de EC2 para las sesiones de Mjolnir con mj ec2."
+sourceHash: "6d6c7a7de719"
 ---
 
 Mjolnir aprovisiona hosts EC2 persistentes con Podman. Las sesiones comparten el
