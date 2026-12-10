@@ -63,9 +63,9 @@ conteneur qu'il possède. L'interface indique la RAM réellement restante : la
 compression de la mémoire et les pages récupérables ne comptent pas comme une
 capacité supplémentaire. Un lancement qui dépasserait ce budget de RAM est
 refusé, y compris une reprise ou un déplacement vers une cible Apple container.
-Les VM d'Apple ne rendent pas la mémoire libérée à macOS. Un surengagement du
+Les VM d'Apple ne rendent pas la mémoire libérée à macOS. Une surallocation du
 CPU produit un avertissement et le lancement se poursuit. Docker et Podman sur
-le même Mac autorisent eux aussi le surengagement de la RAM avec un
+le même Mac autorisent eux aussi la surallocation de la RAM avec un
 avertissement. Mjolnir n'arrête jamais automatiquement une session pour faire de
 la place.
 

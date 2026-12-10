@@ -7,6 +7,12 @@
     "CPU metric": {
       "Recent": "Récent"
     },
+    "activity clock": {
+      "BG": "AP",
+      "Q": "S",
+      "S": "É",
+      "T": "T"
+    },
     "age": {
       "unknown": "inconnu"
     },
@@ -425,6 +431,10 @@
       "one": "%d paramètre",
       "other": "%d paramètres"
     },
+    "%d shell": {
+      "one": "%d shell",
+      "other": "%d shells"
+    },
     "%d shell commands active\nOldest: %s\nRunning · %s": "%d commandes shell actives\nLa plus ancienne : %s\nEn cours · %s",
     "%d staged, %d unstaged, and %d untracked file (%s) will be copied into the container. Ignored files such as build output, .env, and node_modules will not.": {
       "one": "Fichiers copiés dans le conteneur : indexés %d, non indexés %d, non suivis %d (%s). Les fichiers ignorés, comme les résultats de compilation, .env et node_modules, ne seront pas copiés.",
@@ -438,6 +448,10 @@
     "%d subagent": {
       "one": "%d sous-agent",
       "other": "%d sous-agents"
+    },
+    "%d task": {
+      "one": "%d tâche",
+      "other": "%d tâches"
     },
     "%d unreachable": {
       "one": "%d injoignable",
@@ -471,11 +485,13 @@
       "one": "%d sous-agent au travail sera arrêté ; la session saura lequel à sa reprise.",
       "other": "%d sous-agents au travail seront arrêtés ; la session saura lesquels à sa reprise."
     },
+    "%d%%": "%d %%",
     "%d%% of host memory": "%d %% de la mémoire de l'hôte",
     "%d. %s (%d items)": {
       "one": "%d. %s (%d élément)",
       "other": "%d. %s (%d éléments)"
     },
+    "%d.%01d%%": "%d,%01d %%",
     "%dB": "%do",
     "%dd": "%d j",
     "%dd %dh": "%d j %d h",
@@ -483,6 +499,7 @@
       "one": "il y a %d j",
       "other": "il y a %d j"
     },
+    "%dd%02dh": "%dj%02dh",
     "%dd%dh": "%dj%dh",
     "%dh": "%d h",
     "%dh %dm": "%d h %d min",
@@ -496,6 +513,7 @@
       "one": "il y a %d min",
       "other": "il y a %d min"
     },
+    "%dm%02ds": "%dm%02ds",
     "%ds": "%d s",
     "%ds ago": {
       "one": "il y a %d s",
@@ -667,6 +685,7 @@
     "Agent profile": "Profil d'agent",
     "Agent question": "Question de l'agent",
     "Agent shutdown": "Arrêt de l'agent",
+    "Agents: %s.": "Agents : %s.",
     "All off": "Tout désactivé",
     "Allow all actions": "Autoriser toutes les actions",
     "Already attached:": "Déjà attachés :",
@@ -788,6 +807,7 @@
     "Checking move destination…": "Vérification de la destination du déplacement…",
     "Checking prerequisites…": "Vérification des prérequis…",
     "Checking quota": "Vérification du quota",
+    "Checking response": "Vérification de la réponse",
     "Checking reviewer efforts…": "Vérification des efforts des relecteurs…",
     "Checking reviewer models…": "Vérification des modèles de relecture…",
     "Checking the Git identity on this host…": "Vérification de l'identité Git sur cet hôte…",
@@ -827,6 +847,7 @@
     "Close": "Fermer",
     "Close pane": "Fermer le volet",
     "Close this window to come back.": "Fermez cette fenêtre pour revenir.",
+    "Closed": "Fermée",
     "Closing": "Fermeture",
     "Code Review": "Relecture de code",
     "Codex only: the name of a profile file in the account directory, such as ds for ds.config.toml, layered over config.toml like codex -p ds.": "Codex uniquement : le nom d'un fichier de profil dans le répertoire du compte, par exemple ds pour ds.config.toml, appliqué par-dessus config.toml comme codex -p ds.",
@@ -1192,6 +1213,7 @@
     "Hourly": "Par heure",
     "How new sessions on runtimes that ask for approvals handle Claude's permissions. Auto: Claude's classifier approves or denies each action. Accept edits: file edits run, everything else asks you. Manual: every action that needs permission asks you. Runtimes that allow all actions always bypass permissions.": "Comment les nouvelles sessions sur des environnements d'exécution qui demandent les approbations gèrent les autorisations de Claude. Auto : le classificateur de Claude approuve ou refuse chaque action. Accepter les modifications : les modifications de fichiers s'exécutent, tout le reste vous est demandé. Manuel : chaque action qui nécessite une autorisation vous est demandée. Les environnements d'exécution qui autorisent toutes les actions contournent toujours les autorisations.",
     "How to be told when a session you are not looking at asks a question, fails, or finishes.": "Comment être averti quand une session que vous ne regardez pas pose une question, échoue ou se termine.",
+    "Idle": "Inactive",
     "Ignore": "Ignorer",
     "Ignore Session": "Ignorer la session",
     "Ignore and Suspend omits untracked nested Git repositories from the recovery copy.": "Ignorer et suspendre omet de la copie de récupération les dépôts Git imbriqués non suivis.",
@@ -1392,6 +1414,7 @@
     "No background tasks remain.": "Il ne reste aucune tâche en arrière-plan.",
     "No build has used this cache yet.": "Aucune compilation n'a encore utilisé ce cache.",
     "No child transcript available yet.": "Aucune transcription du sous-agent pour l'instant.",
+    "No coding agent found yet. Mjolnir can install one and sign you in.": "Aucun agent de code trouvé pour l'instant. Mjolnir peut en installer un et vous connecter.",
     "No container engine was found on this computer. Install Podman or Docker to run sessions in a container here; its runtime is then listed.": "Aucun moteur de conteneurs n'a été trouvé sur cet ordinateur. Installez Podman ou Docker pour exécuter des sessions dans un conteneur ici ; son environnement d'exécution sera alors listé.",
     "No conversation open": "Aucune conversation ouverte",
     "No conversation open.": "Aucune conversation ouverte.",
@@ -1575,6 +1598,7 @@
     "Project directory:": "Répertoire du projet :",
     "Project root on daemon host:": "Racine du projet sur l'hôte du démon :",
     "Project:": "Projet :",
+    "Project: %s.": "Projet : %s.",
     "Projects": "Projets",
     "Projects are not grouped in priority order; see Settings → Advanced.": "Les projets ne sont pas regroupés dans l'ordre de priorité ; voir Paramètres → Avancé.",
     "Projects can contain one or more repositories. Choose the main repository where the agent starts.": "Un projet peut contenir un ou plusieurs dépôts. Choisissez le dépôt principal où l'agent démarre.",
@@ -1602,6 +1626,9 @@
     "Queued work was selected to run after the move.": "Le travail en file d'attente a été choisi pour s'exécuter après le déplacement.",
     "Quick reply to %s: %s. %s\nUnsent text:\n%s": "Réponse rapide à %s : %s. %s\nTexte non envoyé :\n%s",
     "Quick reply:": "Réponse rapide :",
+    "Quiet": "Silence",
+    "Quota limit · reset time unknown": "Limite de quota · heure de réinitialisation inconnue",
+    "Quota limit · resumes in %s": "Limite de quota · reprise dans %s",
     "Quota provider discovery failed for %s; refresh profiles to retry.": "La découverte du fournisseur de quota a échoué pour %s ; actualisez les profils pour réessayer.",
     "RAM": "RAM",
     "RAM exceeds this host's %s GiB.": "La RAM dépasse les %s Gio de cet hôte.",
@@ -1922,6 +1949,7 @@
     "Steering request failed: %s": "La demande de réorientation a échoué : %s",
     "Steering turn…": "Réorientation du tour…",
     "Steering…": "Réorientation…",
+    "Step": "Étape",
     "Still checking the Git identity on this host…": "Vérification de l'identité Git sur cet hôte toujours en cours…",
     "Stop": "Arrêter",
     "Stop and retry": "Arrêter et réessayer",
@@ -2134,6 +2162,7 @@
     "Transition · %s": "Transition · %s",
     "Trigger": "Déclencheur",
     "Try a command name or a word from its description.": "Essayez le nom d'une commande ou un mot de sa description.",
+    "Turn": "Tour",
     "Type": "Type",
     "Type a draft · sending opens when the session is live": "Rédiger un brouillon · l'envoi s'ouvre quand la session est active",
     "Type or paste into Source · Tab moves · Enter checks": "Saisissez ou collez dans Source · Tab change de champ · Enter vérifie",
@@ -2222,6 +2251,7 @@
     "Windows clipboard is busy or locked; try again": "le presse-papiers Windows est occupé ou verrouillé ; réessayez",
     "Work was interrupted": "Le travail a été interrompu",
     "Work with a clear method. Add one or more (model, effort) pairs.": "Travail dont la méthode est claire. Ajoutez une ou plusieurs paires (modèle, effort).",
+    "Working": "Au travail",
     "Working: Create": "En cours : création",
     "Working: Discard": "En cours : abandon",
     "Working: DiscardAll": "En cours : abandon de tous les brouillons",
@@ -2255,6 +2285,7 @@
     "[Q %d]": "[Q %d]",
     "[config]": "[configuration]",
     "[empty command]": "[commande vide]",
+    "[idle]": "[inactive]",
     "[prompt]": "[message]",
     "[suspended]": "[suspendue]",
     "[tool calls]": "[appels d'outils]",

@@ -9,11 +9,11 @@ parle l'[Agent Client Protocol](https://agentclientprotocol.com/). Le programme
 démarre `mj acp` au lieu d'un harness tel que `codex` ou `claude-agent-acp`, et
 chaque session qu'il crée est une session Mjolnir : elle s'exécute sur une cible
 configurée, apparaît dans `mj sessions` et dans la visionneuse web, est indexée
-pour la recherche, et peut être pilotée, faire l'objet de points de contrôle et
+pour la recherche, et peut être réorientée, faire l'objet de points de contrôle et
 être reprise comme n'importe quelle autre.
 
 Cette fonction s'adresse aux programmes qui pilotent eux-mêmes un agent — un
-ordonnanceur, un bot ou un éditeur qui accepte une commande d'agent
+planificateur, un bot ou un éditeur qui accepte une commande d'agent
 personnalisée. Si vous pilotez les agents à la main, c'est
 l'[interface du terminal](/fr/terminal-surface/) qu'il vous faut.
 
@@ -145,7 +145,7 @@ viendra jamais.
 
 L'adaptateur se termine lorsque le programme ferme son côté du tube. Tout tour
 encore en cours est d'abord interrompu, car plus rien ne peut le suivre ni le
-piloter. Ce qu'il advient ensuite des sessions relève de la politique de sortie,
+réorienter. Ce qu'il advient ensuite des sessions relève de la politique de sortie,
 et cette politique couvre chaque session créée par ce processus `mj acp`, quelle
 que soit la façon dont ses tours se sont terminés : terminés, refusés, en échec,
 annulés ou coupés à la fermeture du tube.
@@ -153,12 +153,12 @@ annulés ou coupés à la fermeture du tube.
 | `--on-exit` | Chaque session est laissée | À utiliser pour |
 | --- | --- | --- |
 | `keep` (par défaut) | exactement dans l'état où elle était, active sur sa cible | un programme dont une personne assure le suivi des sessions |
-| `suspend` | avec un point de contrôle, son worker et sa cible libérés ; `mj resume --session <id>` la fait revenir | un ordonnanceur qui veut conserver ses exécutions sans qu'elles tournent |
-| `destroy` | environnement et archive de récupération supprimés ; conversation indexée dans l'index de l'historique ; branche source héritée conservée | un ordonnanceur ponctuel qui tire sa réponse du tour |
+| `suspend` | avec un point de contrôle, son worker et sa cible libérés ; `mj resume --session <id>` la fait revenir | un planificateur qui veut conserver ses exécutions sans qu'elles tournent |
+| `destroy` | environnement et archive de récupération supprimés ; conversation indexée dans l'index de l'historique ; branche source héritée conservée | un planificateur ponctuel qui tire sa réponse du tour |
 
-Un ordonnanceur ponctuel — qui démarre `mj acp` pour un seul prompt, lit la
+Un planificateur ponctuel — qui démarre `mj acp` pour un seul prompt, lit la
 réponse et se termine — doit utiliser `destroy`, ou `suspend` si une personne
-peut vouloir examiner une exécution plus tard. Avec `keep`, un tel ordonnanceur
+peut vouloir examiner une exécution plus tard. Avec `keep`, un tel planificateur
 laisse derrière chaque exécution une session, un worker et un espace de travail
 actifs, et n'a plus aucun id pour les nettoyer une fois l'adaptateur disparu.
 
