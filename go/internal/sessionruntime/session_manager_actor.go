@@ -71,6 +71,10 @@ func scheduleMemorySync(target *sessiontypes.RelaySessionTarget, connection *Sta
 	*pending = false
 	ctx, cancel := context.WithCancel(turn)
 	task.cancel = cancel
+	if connection.memoryMetaCache == nil {
+		connection.memoryMetaCache = &core.CanonicalMemoryMetaCache{}
+	}
+	metaCache := connection.memoryMetaCache
 	sessionID := target.SessionID
 	memory = &sessiontypes.ProjectMemorySyncTarget{CanonicalRoot: memory.CanonicalRoot, Relay: memory.Relay}
 	task.task = core.Spawn(func() struct{} {
@@ -99,7 +103,7 @@ func scheduleMemorySync(target *sessiontypes.RelaySessionTarget, connection *Sta
 			}
 			defer relay.Close()
 			if relay.ProtocolVersion() >= core.RelayProjectMemoryTurnSyncProtocol {
-				if _, err := SyncTurnProjectMemory(ctx, relay, memory, sessionID, &loaded.Value); err != nil {
+				if _, err := syncTurnProjectMemory(ctx, relay, memory, sessionID, &loaded.Value, metaCache); err != nil {
 					return err
 				}
 			}

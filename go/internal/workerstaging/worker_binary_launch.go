@@ -241,6 +241,10 @@ func WorkerLaunchConfig(session *core.SessionRecord, profile *core.HarnessProfil
 // the caller; this function takes ownership of it. pinnedMemoryKey is the
 // legacy project-memory key a host migration pinned; nil when none is.
 func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.Checkout, profile *core.HarnessProfile, bundle *core.ProjectBundle, backend *core.TargetsTargetLocator, workerWorkspace LaunchWorkspace, target *core.TargetRuntimeSettings, targetEnvironment map[string]string, config *core.Config, awsSource *core.AwsCredentialSource, pinnedMemoryKey *string) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
+	return WorkerLaunchConfigWithCheckoutAndResolver(session, checkout, profile, bundle, backend, workerWorkspace, target, targetEnvironment, config, awsSource, pinnedMemoryKey, nil)
+}
+
+func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, checkout core.Checkout, profile *core.HarnessProfile, bundle *core.ProjectBundle, backend *core.TargetsTargetLocator, workerWorkspace LaunchWorkspace, target *core.TargetRuntimeSettings, targetEnvironment map[string]string, config *core.Config, awsSource *core.AwsCredentialSource, pinnedMemoryKey *string, resolver *core.CodexProviderResolver) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
 	fail := func(err error) (core.WorkerLaunchConfig, *core.ProjectMemoryLaunchConfig, string, error) {
 		return core.WorkerLaunchConfig{}, nil, "", err
 	}
@@ -449,7 +453,7 @@ func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.C
 		memory = &projectMemory
 	}
 	ApplyClaudeSetupToken(environment, profile.Kind, core.ClaudeOauthTokenPath(session.LastProfile))
-	excludedEnvironment := ExcludeHarnessEnvironment(session.LastProfile, profile, environment)
+	excludedEnvironment := excludeHarnessEnvironmentWithResolver(session.LastProfile, profile, environment, resolver)
 	if session.NoGithubCredentials {
 		core.RemoveGithubAuthenticationEnvironment(environment)
 		core.RemoveGithubAuthenticationEnvironment(targetEnvironment)
@@ -475,7 +479,7 @@ func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.C
 	}
 	approvalChoices := config.ProfileApprovalChoices(*profile)
 	var authenticationMarker *string
-	if name, ok := pathStripPrefix(profile.AuthenticationMarker(), profile.Home); ok {
+	if name, ok := pathStripPrefix(profile.AuthenticationMarkerWithResolver(resolver), profile.Home); ok {
 		authenticationMarker = &name
 	}
 	// A Windows host spells every path with `\`. Only these fields name
@@ -566,8 +570,12 @@ var reportedExclusions struct {
 // Saying so once per profile is enough: the launch config is rebuilt for
 // every recovery check, and the variables do not change between them.
 func ExcludeHarnessEnvironment(profileID string, profile *core.HarnessProfile, environment map[string]string) []string {
+	return excludeHarnessEnvironmentWithResolver(profileID, profile, environment, nil)
+}
+
+func excludeHarnessEnvironmentWithResolver(profileID string, profile *core.HarnessProfile, environment map[string]string, resolver *core.CodexProviderResolver) []string {
 	before := maps.Clone(environment)
-	excluded := profile.ExcludeHarnessEnvironment(environment)
+	excluded := profile.ExcludeHarnessEnvironmentWithResolver(environment, resolver)
 	var removed []string
 	for _, name := range excluded {
 		if _, ok := before[name]; ok {

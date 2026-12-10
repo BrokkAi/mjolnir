@@ -1045,3 +1045,88 @@ func TestManifestsAndBlobBatchesFailClosed(t *testing.T) {
 		t.Fatal("a three-way merge without worker contents must fail")
 	}
 }
+
+func TestCanonicalMemoryMetaCache(t *testing.T) {
+	root := filepath.Join(memoryRenderTempDir(t), "project", "memory")
+	writeMemoryFixture(t, filepath.Join(root, "MEMORY.md"), "legacy")
+	var cache CanonicalMemoryMetaCache
+	version, absorbed, loaded, err := ReadCanonicalMemoryMeta(root, "one", &cache)
+	if err != nil || absorbed != nil || loaded == nil {
+		t.Fatalf("migration: %v %v %v", absorbed, loaded != nil, err)
+	}
+	state := mustMemory(ReadCanonicalState(root))
+	if version != state.Version || state.Tree.Files["/MEMORY.md"] != "legacy" {
+		t.Fatalf("legacy migration lost data: %#v / %q", state.Tree.Files, version)
+	}
+	state.Absorbed["one"] = "first"
+	state.Absorbed["two"] = "second"
+	if err := writeCanonicalLocked(root, &state); err != nil {
+		t.Fatal(err)
+	}
+	_, absorbed, loaded, err = ReadCanonicalMemoryMeta(root, "one", &cache)
+	if err != nil || absorbed == nil || *absorbed != "first" || loaded == nil {
+		t.Fatalf("first: %v %v %v", absorbed, loaded != nil, err)
+	}
+	_, absorbed, loaded, err = ReadCanonicalMemoryMeta(root, "two", &cache)
+	if err != nil || absorbed == nil || *absorbed != "second" || loaded == nil {
+		t.Fatalf("second: %v %v %v", absorbed, loaded != nil, err)
+	}
+	// A sentinel shows an unchanged file returns the cached result without a read
+	// on platforms with change-timestamp file identity.
+	if executableMemoSupported {
+		if !cache.valid || cache.session != "two" || cache.absorbed == nil || *cache.absorbed != "second" {
+			t.Fatal("cache retained wrong session")
+		}
+		original := cache.version
+		cache.version = "sentinel"
+		got, _, hitLoaded, err := ReadCanonicalMemoryMeta(root, "two", &cache)
+		if err != nil || got != "sentinel" || hitLoaded != nil {
+			t.Fatalf("cache miss: %q loaded=%v %v", got, hitLoaded != nil, err)
+		}
+		cache.version = original
+	}
+	state.Absorbed["two"] = "updated"
+	if err := writeCanonicalLocked(root, &state); err != nil {
+		t.Fatal(err)
+	}
+	_, absorbed, loaded, err = ReadCanonicalMemoryMeta(root, "two", &cache)
+	if err != nil || absorbed == nil || *absorbed != "updated" || loaded == nil {
+		t.Fatalf("atomic update: %v %v %v", absorbed, loaded != nil, err)
+	}
+	path, err := canonicalFile(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"version":"broken","tree":`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := ReadCanonicalMemoryMeta(root, "two", &cache); err == nil {
+		t.Fatal("invalid JSON accepted")
+	}
+}
+
+func TestCanonicalMemoryMetaCacheRedirect(t *testing.T) {
+	directory := memoryRenderTempDir(t)
+	old := filepath.Join(directory, "old", "memory")
+	next := filepath.Join(directory, "next", "memory")
+	a := memorySnapshotOf(map[string]string{"/MEMORY.md": "old"})
+	b := memorySnapshotOf(map[string]string{"/other.md": "new"})
+	oldStore := NewProjectMemoryStore(old)
+	nextStore := NewProjectMemoryStore(next)
+	mustMemory(oldStore.InstallSnapshot(&a))
+	mustMemory(nextStore.InstallSnapshot(&b))
+	var cache CanonicalMemoryMetaCache
+	first, _, _, err := ReadCanonicalMemoryMeta(old, "s", &cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustMemory(MergeCanonicalStores(old, next))
+	got, _, _, err := ReadCanonicalMemoryMeta(old, "s", &cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical := mustMemory(ReadCanonicalState(old))
+	if got != canonical.Version || got == first {
+		t.Fatalf("redirect version = %s, old = %s, want %s", got, first, canonical.Version)
+	}
+}

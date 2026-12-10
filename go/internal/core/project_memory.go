@@ -22,6 +22,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"unicode"
 )
@@ -1130,6 +1131,117 @@ func ReadCanonicalState(canonicalRoot string) (CanonicalMemory, error) {
 			continue
 		}
 		return state, err
+	}
+}
+
+// CanonicalMemoryMetaCache belongs to one synchronization caller. It is safe
+// to share with a cancelled read that is still finishing.
+type CanonicalMemoryMetaCache struct {
+	mu            sync.Mutex
+	valid         bool
+	path, session string
+	identity      ExecutableIdentity
+	version       TreeVersion
+	absorbed      *string
+}
+
+func canonicalAbsorbedCopy(absorbed map[string]string, sessionID string) *string {
+	v, ok := absorbed[sessionID]
+	if !ok {
+		return nil
+	}
+	return &v
+}
+
+// ReadCanonicalMemoryMeta preserves the full reader's validation on a cache
+// miss and returns that decoded state so callers needing the tree do not read
+// and hash it twice. Unchanged files return a nil state pointer. On platforms
+// without change-timestamp file identity (see executableMemoSupported), it
+// delegates directly to ReadCanonicalState without extra probes.
+func ReadCanonicalMemoryMeta(canonicalRoot, sessionID string, cache *CanonicalMemoryMetaCache) (TreeVersion, *string, *CanonicalMemory, error) {
+	if !executableMemoSupported {
+		state, err := ReadCanonicalState(canonicalRoot)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		return state.Version, canonicalAbsorbedCopy(state.Absorbed, sessionID), &state, nil
+	}
+	if cache == nil {
+		cache = &CanonicalMemoryMetaCache{}
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	for {
+		root, err := ResolveCanonicalRoot(canonicalRoot)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		lock, err := lockCanonical(root)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		version, absorbed, loaded, retry, err := func() (TreeVersion, *string, *CanonicalMemory, bool, error) {
+			defer lock.release()
+			again, err := ResolveCanonicalRoot(canonicalRoot)
+			if err != nil {
+				return "", nil, nil, false, err
+			}
+			if !PathEqual(again, root) {
+				return "", nil, nil, true, nil
+			}
+			path, err := canonicalFile(root)
+			if err != nil {
+				return "", nil, nil, false, err
+			}
+			info, statErr := os.Stat(path)
+			if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+				return "", nil, nil, false, statErr
+			}
+			var before ExecutableIdentity
+			if statErr == nil {
+				before = executableIdentityFromMetadata(info)
+				if cache.valid && cache.path == path && cache.session == sessionID && cache.identity == before {
+					parent, ok := memoryPathParent(path)
+					if !ok {
+						return "", nil, nil, false, errors.New("canonical file has no parent")
+					}
+					pending, err := projectMemoryTryExists(filepath.Join(parent, ".memory-migration-pending"))
+					if err != nil {
+						return "", nil, nil, false, err
+					}
+					if !pending {
+						var value *string
+						if cache.absorbed != nil {
+							v := *cache.absorbed
+							value = &v
+						}
+						return cache.version, value, nil, false, nil
+					}
+				}
+			}
+			cache.valid = false
+			state, err := loadCanonicalLocked(root)
+			if err != nil {
+				return "", nil, nil, false, err
+			}
+			value := canonicalAbsorbedCopy(state.Absorbed, sessionID)
+			// Stat after reading to ensure the file did not change beneath us.
+			after, err := os.Stat(path)
+			if err == nil && statErr == nil && executableIdentityFromMetadata(after) == before {
+				cache.valid = true
+				cache.path, cache.session, cache.identity, cache.version = path, sessionID, before, state.Version
+				cache.absorbed = nil
+				if value != nil {
+					v := *value
+					cache.absorbed = &v
+				}
+			}
+			return state.Version, value, &state, false, nil
+		}()
+		if retry {
+			continue
+		}
+		return version, absorbed, loaded, err
 	}
 }
 
