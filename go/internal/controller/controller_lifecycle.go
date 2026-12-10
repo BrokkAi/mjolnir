@@ -391,14 +391,20 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 			if hasBeforeClose {
 				if nonInterrupt && !attempt.alreadyQuiescent() && *heldRelay == nil && manager != nil {
 					handle, err := manager.WaitForSession(ctx, sessionID, 5*time.Second)
-					if err != nil {
-						return false, false, err
+					if err == nil {
+						var lease *sessionruntime.ManagedSessionLease
+						lease, err = handle.LeaseConnection(ctx, admission)
+						if err == nil {
+							*heldRelay = controllerRelayLeaseManaged{handle: *handle, lease: lease}
+						}
 					}
-					lease, err := handle.LeaseConnection(ctx, admission)
 					if err != nil {
-						return false, false, err
+						if ctx.Err() != nil || executor.CancellationRequested() || executor.ShutdownInterrupted() {
+							return false, false, err
+						}
+						// The worker may have exited; the live stop below probes it.
+						slog.Info("could not acquire suspend relay; checking worker liveness", "session_id", sessionID, "error", err)
 					}
-					*heldRelay = controllerRelayLeaseManaged{handle: *handle, lease: lease}
 				}
 				if nonInterrupt && !attempt.alreadyQuiescent() && *heldRelay != nil && controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() >= core.RelayCutCheckedQuiesceProtocol {
 					// Work starting after this check is refused at quiescence, but the children may already be stopped.
@@ -410,24 +416,34 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 							// recovers the durable Closing intent.
 							return false, false, err
 						}
-						// The remote removal can stall, so admission is yielded
-						// around it. A handoff that closes admission meanwhile
-						// owns the durable Closing intent: leave the rollback
-						// to the next daemon's recovery.
-						if begin := executor.BeginResumableWork(); begin != nil {
-							return false, false, withLifecycleFailureReason(begin, sessiontypes.LifecycleFailureReasonSuspendPending)
+						// A lost relay can mean the worker exited before reservation.
+						dead := false
+						if !CheckpointWasDeferred(err) && !executor.CancellationRequested() && !executor.ShutdownInterrupted() {
+							_, present, probeErr := liveWorkerMode(attempt)
+							dead = probeErr == nil && !present
 						}
-						clear := attempt.clearAfterRestart(cleanup)
-						if end := executor.EndResumableWork("clear refused suspend records"); end != nil {
-							return false, false, withLifecycleFailureReason(
-								fmt.Errorf("suspend refusal left to recovery: %s: %w", alternateErrorText(err), end),
-								sessiontypes.LifecycleFailureReasonSuspendPending,
-							)
+						if dead {
+							dropHeldRelay(heldRelay)
+						} else {
+							// The remote removal can stall, so admission is yielded
+							// around it. A handoff that closes admission meanwhile
+							// owns the durable Closing intent: leave the rollback
+							// to the next daemon's recovery.
+							if begin := executor.BeginResumableWork(); begin != nil {
+								return false, false, withLifecycleFailureReason(begin, sessiontypes.LifecycleFailureReasonSuspendPending)
+							}
+							clear := attempt.clearAfterRestart(cleanup)
+							if end := executor.EndResumableWork("clear refused suspend records"); end != nil {
+								return false, false, withLifecycleFailureReason(
+									fmt.Errorf("suspend refusal left to recovery: %s: %w", alternateErrorText(err), end),
+									sessiontypes.LifecycleFailureReasonSuspendPending,
+								)
+							}
+							if clear != nil {
+								slog.Warn("could not clear an unstarted suspend", "session_id", sessionID, "cleanup", alternateErrorText(clear))
+							}
+							return false, false, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, nil, previous, heldRelay, err)
 						}
-						if clear != nil {
-							slog.Warn("could not clear an unstarted suspend", "session_id", sessionID, "cleanup", alternateErrorText(clear))
-						}
-						return false, false, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, nil, previous, heldRelay, err)
 					}
 				}
 				if err := executor.BeginResumableWork(); err != nil {

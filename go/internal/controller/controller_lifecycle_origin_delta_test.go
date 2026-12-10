@@ -936,6 +936,10 @@ func TestAlreadyQuiescentSuspendWithoutLiveActor(t *testing.T) {
 	testReservedSuspendStop(t, []string{"parked"})
 }
 
+func TestDeadWorkerSuspendRecoveryWithoutActor(t *testing.T) {
+	testReservedSuspendStop(t, []string{"dead_recovery"})
+}
+
 func testReservedSuspendStop(t *testing.T, modes []string) {
 	t.Helper()
 	skipLocalBareOnWindows(t)
@@ -959,6 +963,9 @@ func testReservedSuspendStop(t *testing.T, modes []string) {
 		root := filepath.Join(data, "remote-worker")
 		requireNoError(t, os.MkdirAll(root, 0755))
 		script := fmt.Sprintf("case \"$1 $2\" in 'worker identity-alive') if [ -f %q ]; then echo dead; else echo alive; fi;; 'worker liveness') echo alive;; 'worker quiesce') touch %q; exit 1;; *) exit 1;; esac\n", filepath.Join(data, "hook.requested"), filepath.Join(data, "ordinary-stop"))
+		if os.Getenv(child) == "dead_recovery" {
+			script = fmt.Sprintf("case \"$1 $2\" in 'worker liveness') touch %q; echo dead;; *) exit 1;; esac\n", filepath.Join(data, "liveness-checked"))
+		}
 		core.InstallScriptOnlyFake(root, "hel", script)
 		requireNoError(t, core.WorkerSuspendWrite(root, core.WorkerSuspendAccepted, originDeltaOperation))
 		requireNoError(t, core.WorkerSuspendWrite(root, core.WorkerSuspendCapability, core.WorkerIdentity{Pid: 1234, Start: 1}))
@@ -980,7 +987,7 @@ func testReservedSuspendStop(t *testing.T, modes []string) {
 			attempt.operation = "parked-origin-delta-suspend-test"
 		}
 		previous := *controller.State.Sessions.GetShared(id)
-		if os.Getenv(child) == "recovery_busy" || os.Getenv(child) == "recovery_no_lease_busy" {
+		if os.Getenv(child) == "recovery_busy" || os.Getenv(child) == "recovery_no_lease_busy" || os.Getenv(child) == "dead_recovery" {
 			previous.State = core.SessionStateClosing
 		}
 		admission := store.SessionAdmission(id)
@@ -991,7 +998,7 @@ func testReservedSuspendStop(t *testing.T, modes []string) {
 			lease, err := handle.LeaseConnection(ctx, &admission)
 			requireNoError(t, err)
 			held = controllerRelayLeaseManaged{handle: *handle, lease: lease}
-		} else if os.Getenv(child) != "recovery_no_lease_busy" && os.Getenv(child) != "parked" {
+		} else if os.Getenv(child) != "recovery_no_lease_busy" && os.Getenv(child) != "parked" && os.Getenv(child) != "dead_recovery" {
 			reservation, err := ReserveSuspendIdle(ctx, &admission, &channels.Control, id, false)
 			requireNoError(t, err)
 			if os.Getenv(child) == "legacy" {
@@ -1017,15 +1024,24 @@ func testReservedSuspendStop(t *testing.T, modes []string) {
 		executor := &childStopProbe{}
 		sealed := false
 		manager := &channels.Control
-		if os.Getenv(child) == "parked" {
+		if os.Getenv(child) == "parked" || os.Getenv(child) == "dead_recovery" {
 			// This manager has no actor for the parked session.
 			empty := spawnLatchSessionManager(ctx, t)
 			manager = &empty.Control
 		}
 		_, stopErr := store.RunAdmitted(ctx, &admission, id, func(ctx context.Context) (struct{}, error) {
-			_, _, err := controller.prepareCheckpointStop(ctx, &admission, id, executor, manager, attempt, &previous, &held, (os.Getenv(child) == "prechild_busy" || os.Getenv(child) == "recovery_busy" || os.Getenv(child) == "recovery_no_lease_busy" || os.Getenv(child) == "parked"), nil, true, SuspendSettlementSuspend, false, latchExclusivityInterrupt, &sealed, barrier, os.Getenv(child) != "interrupt")
+			_, _, err := controller.prepareCheckpointStop(ctx, &admission, id, executor, manager, attempt, &previous, &held, (os.Getenv(child) == "prechild_busy" || os.Getenv(child) == "recovery_busy" || os.Getenv(child) == "recovery_no_lease_busy" || os.Getenv(child) == "parked" || os.Getenv(child) == "dead_recovery"), nil, true, SuspendSettlementSuspend, false, latchExclusivityInterrupt, &sealed, barrier, os.Getenv(child) != "interrupt")
 			return struct{}{}, err
 		})
+		if os.Getenv(child) == "dead_recovery" {
+			if _, err := os.Stat(filepath.Join(data, "liveness-checked")); err != nil {
+				t.Fatalf("dead worker liveness was not checked: %v; stop error: %v", err, stopErr)
+			}
+			if executor.children.Load() != 1 {
+				t.Fatalf("dead worker recovery did not reach child stop: %v", stopErr)
+			}
+			return
+		}
 		if os.Getenv(child) == "parked" {
 			if executor.children.Load() != 1 {
 				t.Fatalf("parked suspend did not reach child stop: %v", stopErr)
