@@ -1828,15 +1828,21 @@ type snapshotTempFile struct {
 // one; the runner has reaped that process group before the guard runs, and no
 // other process uses this private index.
 func (t snapshotTempFile) remove() {
-	os.Remove(t.path)
-	entries, err := os.ReadDir(filepath.Dir(t.path))
+	removeTemporaryGitIndex(t.path)
+}
+
+// removeTemporaryGitIndex removes an index and its Git-created sidecars.
+// Callers must first ensure that no Git process using the index is running.
+func removeTemporaryGitIndex(path string) {
+	_ = os.Remove(path)
+	entries, err := os.ReadDir(filepath.Dir(path))
 	if err != nil {
 		return
 	}
-	prefix := filepath.Base(t.path) + "."
+	prefix := filepath.Base(path) + "."
 	for _, entry := range entries {
 		if strings.HasPrefix(entry.Name(), prefix) {
-			os.Remove(filepath.Join(filepath.Dir(t.path), entry.Name()))
+			_ = os.Remove(filepath.Join(filepath.Dir(path), entry.Name()))
 		}
 	}
 }
@@ -1879,8 +1885,8 @@ func privateIndex(runner GitCommandRunner, checkout string) (snapshotTempFile, e
 			temporary.remove()
 			return snapshotTempFile{}, err
 		}
-	} else if err := os.Remove(temporary.path); err != nil {
-		return snapshotTempFile{}, err
+	} else {
+		temporary.remove()
 	}
 	return temporary, nil
 }

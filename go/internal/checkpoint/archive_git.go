@@ -993,14 +993,15 @@ func scratchIndexCreate(runner GitCommandRunner, repository string) (*scratchInd
 	// as a corrupt index.
 	path := index.Name()
 	_ = index.Close()
-	_ = os.Remove(path)
+	removeTemporaryGitIndex(path)
 	return &scratchIndex{path: path}, nil
 }
 
-// close removes the scratch index file, if Git wrote one. A failure is
-// ignored, as Rust's TempPath drop ignores it.
+// close removes the scratch index and its sidecars, if Git wrote any. Owners
+// defer it after Git calls return, so a killed process group is already
+// reaped. A failure is ignored, as Rust's TempPath drop ignores it.
 func (s *scratchIndex) close() {
-	_ = os.Remove(s.path)
+	removeTemporaryGitIndex(s.path)
 }
 
 func (s *scratchIndex) env() [][2]string {
