@@ -3,6 +3,9 @@
     "CPU metric": {
       "Recent": "Récent"
     },
+    "age": {
+      "unknown": "inconnu"
+    },
     "command source": {
       "agent": "agent"
     },
@@ -18,6 +21,9 @@
     "fast mode": {
       "Fast": "Rapide"
     },
+    "initial of the Sessions pane": {
+      "S": "S"
+    },
     "last active time": {
       "unknown": "inconnue"
     },
@@ -31,9 +37,19 @@
       "Live": "Actives",
       "Suspended": "Suspendues"
     },
+    "session filter": {
+      "blocked": "bloquées",
+      "done": "terminées",
+      "idle": "inactives",
+      "not idle": "non inactives",
+      "working": "au travail"
+    },
     "shell command": {
       "Ran": "Exécuté",
       "Running": "Exécution"
+    },
+    "short age": {
+      "now": "maintenant"
     },
     "sub-agent policy": {
       "Native": "Natifs",
@@ -108,6 +124,14 @@
       "one": "%d fichier",
       "other": "%d fichiers"
     },
+    "%d hidden": {
+      "one": "%d masquée",
+      "other": "%d masquées"
+    },
+    "%d hidden · %s": {
+      "one": "%d masquée · %s",
+      "other": "%d masquées · %s"
+    },
     "%d hour ago": {
       "one": "il y a %d heure",
       "other": "il y a %d heures"
@@ -126,10 +150,15 @@
     },
     "%d of %d": "%d sur %d",
     "%d on %s": "%d dans %s",
+    "%d open": {
+      "one": "%d ouverte",
+      "other": "%d ouvertes"
+    },
     "%d queued": {
       "one": "%d en file",
       "other": "%d en file"
     },
+    "%d sess": "%d sess",
     "%d session": {
       "one": "%d session",
       "other": "%d sessions"
@@ -138,6 +167,10 @@
     "%d sub-agent has a turn running.": {
       "one": "%d sous-agent a un tour en cours.",
       "other": "%d sous-agents ont des tours en cours."
+    },
+    "%d subagent": {
+      "one": "%d sous-agent",
+      "other": "%d sous-agents"
     },
     "%d untracked file stay in the raw checkout:": {
       "one": "%d fichier non suivi reste dans la copie de travail brute :",
@@ -155,18 +188,22 @@
       "one": "%d. %s (%d élément)",
       "other": "%d. %s (%d éléments)"
     },
+    "%dd": "%d j",
     "%dd ago": {
       "one": "il y a %d j",
       "other": "il y a %d j"
     },
+    "%dh": "%d h",
     "%dh ago": {
       "one": "il y a %d h",
       "other": "il y a %d h"
     },
+    "%dm": "%d min",
     "%dm ago": {
       "one": "il y a %d min",
       "other": "il y a %d min"
     },
+    "%ds": "%d s",
     "%ds ago": {
       "one": "il y a %d s",
       "other": "il y a %d s"
@@ -174,6 +211,7 @@
     "%s\nRunning · %s": "%s\nEn cours · %s",
     "%s (in place)": "%s (sur place)",
     "%s (required)": "%s (obligatoire)",
+    "%s (unavailable)": "%s (indisponible)",
     "%s +%d line": {
       "one": "%s +%d ligne",
       "other": "%s +%d lignes"
@@ -189,6 +227,10 @@
     "%s is unavailable: %s.": "%s est indisponible : %s.",
     "%s must be a number": "%s doit être un nombre",
     "%s must be an integer": "%s doit être un entier",
+    "%s quits": "%s quitte",
+    "%s stopped: %s": "%s arrêtée : %s",
+    "%s then Delete session removes it for good.": "%s puis « Détruire la session » la supprime définitivement.",
+    "%s to cancel %s": "%s pour annuler : %s",
     "%s | Enter: retry | Esc: live": "%s | Enter : réessayer | Esc : en direct",
     "%s. A review is open now.": "%s. Une relecture est en cours.",
     "%s: %s": "%s : %s",
@@ -248,6 +290,7 @@
     "Ask session to fix": "Demander à la session de corriger",
     "Assistant: ": "Assistant : ",
     "Attachment failed: %s": "Échec de la pièce jointe : %s",
+    "Attention: %d": "Attention : %d",
     "Automatic review is off; /review reviews commits": "La relecture automatique est désactivée ; /review relit les commits",
     "Back": "Retour",
     "Background task could not be stopped: %s": "Impossible d'arrêter la tâche en arrière-plan : %s",
@@ -255,6 +298,7 @@
     "Beginning of conversation | Up/Down/PgUp/PgDn: scroll | Esc: live": "Début de la conversation | Up/Down/PgUp/PgDn : défiler | Esc : en direct",
     "Branch": "Branche",
     "Branch %s tracks missing remote %s.": "La branche %s suit le dépôt distant manquant %s.",
+    "Bringing your conversation into focus": "Ouverture de votre conversation",
     "CPU": "CPU",
     "CPU by session": "CPU par session",
     "Cancel": "Annuler",
@@ -280,6 +324,7 @@
     "Changing plan mode…": "Changement du mode plan…",
     "Check origin": "Vérifier l'origine",
     "Checked creates a clean, separate checkout. Unchecked uses the original directory with its current files.": "Cochée, crée une copie de travail propre et séparée. Décochée, utilise le répertoire d'origine avec ses fichiers actuels.",
+    "Checking quota": "Vérification du quota",
     "Checking workspace…": "Vérification de l'espace de travail…",
     "Checkout": "Copie de travail",
     "Checkpoint origin: %s": "Origine du point de contrôle : %s",
@@ -311,6 +356,7 @@
     "Confirm suspending workspace sessions, preserving history, and discarding drafts.": "Confirmer la suspension des sessions de l'espace de travail, en conservant l'historique et en abandonnant les brouillons.",
     "Confirming discards all untracked files across this session (all repositories, linked worktrees, and files changed since preflight) while saving your Git checkpoint.": "La confirmation abandonne tous les fichiers non suivis de cette session (tous les dépôts, les arbres de travail liés et les fichiers modifiés depuis la vérification préalable), tout en enregistrant votre point de contrôle Git.",
     "Connect another computer over SSH so sessions can run there, bare or in its Podman or Docker.": "Connecter un autre ordinateur par SSH pour que des sessions puissent s'y exécuter, directement ou dans son Podman ou son Docker.",
+    "Connecting": "Connexion",
     "Connecting to session relay…": "Connexion au relais de la session…",
     "Connection failed: %s": "La connexion a échoué : %s",
     "Container": "Conteneur",
@@ -333,6 +379,10 @@
     "Could not confirm the reply: %s; checking its status.": "Impossible de confirmer la réponse : %s ; vérification de son état en cours.",
     "Could not identify the command: %v": "Impossible d'identifier la commande : %v",
     "Could not identify the prompt: %v": "Impossible d'identifier le prompt : %v",
+    "Could not interrupt %d of %d turn; %s: %s": {
+      "one": "Impossible d'interrompre %d sur %d tour ; %s : %s",
+      "other": "Impossible d'interrompre %d sur %d tours ; %s : %s"
+    },
     "Could not list suspended sessions: %s": "Impossible de lister les sessions suspendues : %s",
     "Could not load form: %s": "Impossible de charger le formulaire : %s",
     "Could not load form: %s. Use Go to Session to answer it there.": "Impossible de charger le formulaire : %s. Utilisez Aller à la session pour y répondre là-bas.",
@@ -346,18 +396,23 @@
     "Could not send reply: %v": "Impossible d'envoyer la réponse : %v",
     "Could not send: %v": "Impossible d'envoyer : %v",
     "Create": "Créer",
+    "Create a session to start building.": "Créez une session pour commencer à construire.",
+    "Create a session, or find an existing one, from the buttons above.": "Créez une session, ou trouvez-en une existante, avec les boutons ci-dessus.",
     "Create a session, or find an existing one, from the buttons at the left.": "Créez une session, ou retrouvez-en une existante, avec les boutons à gauche.",
     "Create isolated checkout": "Créer une copie de travail isolée",
+    "Create new work or open a session.": "Commencez un nouveau travail ou ouvrez une session.",
     "Create session": "Créer une session",
     "Ctrl-Alt-R resend · Ctrl-Alt-D dismiss": "Ctrl-Alt-R renvoyer · Ctrl-Alt-D fermer",
     "Current image: %s (%s)": "Image actuelle : %s (%s)",
     "Current profile ID: %s": "Identifiant actuel du profil : %s",
+    "Current stage: %s": "Étape en cours : %s",
     "Current target ID: %s": "Identifiant actuel de la cible : %s",
     "Cycle activity animations: scan, pulse, wave, bars, shimmer, globe.": "Passer d'une animation d'activité à la suivante : scan, pulse, wave, bars, shimmer, globe.",
     "Cycle the focused pane through minimized, standard, and maximized.": "Faire passer le volet actif de réduit à standard puis à agrandi.",
     "DECISION": "DÉCISION",
     "Decisions": "Décisions",
     "Delete %s?\n\n%s\nResumable histories are preserved.\n%s\nRemove this workspace after all sessions are suspended.": "Supprimer %s ?\n\n%s\nLes historiques qui peuvent être repris sont conservés.\n%s\nSupprimer cet espace de travail une fois toutes les sessions suspendues.",
+    "Delete session in the command palette removes it for good.": "« Détruire la session » dans la palette de commandes la supprime définitivement.",
     "Delete workspace": "Supprimer l'espace de travail",
     "Delete workspace…": "Supprimer l'espace de travail…",
     "Delete…": "Supprimer…",
@@ -368,6 +423,7 @@
     "Destroy": "Détruire",
     "Destroy session": "Détruire la session",
     "Destroy session…": "Détruire la session…",
+    "Destroying": "Destruction",
     "Destroy…": "Détruire…",
     "Detach from this terminal": "Se détacher de ce terminal",
     "Dictation": "Dictée",
@@ -393,6 +449,7 @@
     "Discard unsaved changes?": "Abandonner les modifications non enregistrées ?",
     "Discard workspace Git changes and save session history only?": "Abandonner les modifications Git de l'espace de travail et n'enregistrer que l'historique de la session ?",
     "Disk": "Disque",
+    "Disk full": "Disque plein",
     "Dismiss": "Fermer",
     "Dismiss notification": "Fermer la notification",
     "Dismiss this Decision Card without selecting an option.": "Fermer cette carte de décision sans sélectionner d'option.",
@@ -410,11 +467,15 @@
     "Edit all configuration in the Settings modal.": "Modifier toute la configuration dans la fenêtre Paramètres.",
     "Editing the most recently queued configuration change": "Modification du dernier changement de configuration mis en file",
     "Editing the most recently queued prompt": "Modification du dernier prompt mis en file",
+    "Elapsed: %s · Profile: %s": "Écoulé : %s · Profil : %s",
     "End to follow": "End pour suivre",
     "Enlarge this pane to answer here, or use Go to Session.": "Agrandissez ce volet pour répondre ici, ou utilisez Aller à la session.",
     "Enter a GitHub origin or absolute local path that contains this history:": "Saisissez une origine GitHub ou un chemin local absolu qui contient cet historique :",
     "Enter confirm · Esc go back": "Enter confirmer · Esc revenir",
     "Enter creates the workspace · Esc returns to the list": "Enter crée l'espace de travail · Esc revient à la liste",
+    "Enter for repair details": "Enter pour les détails de la réparation",
+    "Enter for repair details · %s settings": "Enter pour les détails de la réparation · %s paramètres",
+    "Enter in Sessions opens its transcript or recovers it on a fresh target.": "Enter dans Sessions ouvre sa transcription ou la récupère sur une nouvelle cible.",
     "Enter opens the selected workspace · Tab moves between controls": "Enter ouvre l'espace de travail sélectionné · Tab passe d'une commande à l'autre",
     "Enter saves the new name · Esc cancels": "Enter enregistre le nouveau nom · Esc annule",
     "Enter saves the new name · Esc returns to the list": "Enter enregistre le nouveau nom · Esc revient à la liste",
@@ -423,6 +484,7 @@
     "Error": "Erreur",
     "Error: %s": "Erreur : %s",
     "Esc back": "Esc retour",
+    "Esc cancels": "Esc annule",
     "Esc closes": "Esc fermer",
     "Expand or collapse the selected provider pool's next 24 hours.": "Déplier ou replier les 24 prochaines heures du pool du fournisseur sélectionné.",
     "Expand quota pool": "Déplier le pool de quota",
@@ -460,6 +522,7 @@
     "Image paste is unavailable while searching history": "Le collage d'image n'est pas disponible pendant une recherche dans l'historique",
     "Import": "Importer",
     "Importable sessions · newest first": "Sessions importables · les plus récentes d'abord",
+    "Importing": "Importation",
     "Importing session · progress %d/%s": "Importation de la session · progression %d/%s",
     "In-progress Git operation (%s) will be aborted, discarding conflict resolution.": "L'opération Git en cours (%s) sera abandonnée, ainsi que la résolution des conflits.",
     "Index mismatch": "Index incompatible",
@@ -485,6 +548,8 @@
     "Keep importing, or cancel the operation?": "Poursuivre l'importation ou annuler l'opération ?",
     "Keep queued": "Garder en file",
     "LAST ACTIVE": "DERNIÈRE ACTIVITÉ",
+    "Launch": "Lancement",
+    "Launch %s": "Lancement %s",
     "Leave this terminal client; the daemon and its sessions keep running.": "Quitter ce client de terminal ; le démon et ses sessions continuent de fonctionner.",
     "Lifecycle": "Cycle de vie",
     "List the files the selected session's checkout has changed, with the branch and its distance from upstream.": "Lister les fichiers modifiés dans la copie de travail de la session sélectionnée, avec la branche et son écart par rapport à l'amont.",
@@ -507,6 +572,7 @@
     "Manage machines": "Gérer les machines",
     "Manage runtimes": "Gérer les environnements d'exécution",
     "Mark all read": "Tout marquer comme lu",
+    "Marked this workspace read; questions and failures stay flagged.": "Espace de travail marqué comme lu ; les questions et les échecs restent signalés.",
     "Message the agent, or / for commands": "Écrire à l'agent, ou / pour les commandes",
     "Mjolnir never destroys a harness's own session.": "Mjolnir ne détruit jamais la session propre d'un harness.",
     "Mjolnir will permanently destroy the recovery archive and session record.": "Mjolnir détruira définitivement l'archive de récupération et l'enregistrement de la session.",
@@ -520,7 +586,9 @@
     "Move this decision behind the others on the Priority Decisions tab.": "Placer cette décision après les autres dans l'onglet Décisions de Priorité.",
     "Move was cancelled at destination %s / %s.": "Le déplacement vers la destination %s / %s a été annulé.",
     "Move…": "Déplacer…",
+    "Moving": "Déplacement",
     "Native agents are owned by their parent session": "Les agents natifs appartiennent à leur session parente",
+    "Needs config repair": "Configuration à réparer",
     "New login shells will pick up the PATH change.": "Les nouveaux shells de connexion prendront en compte la modification du PATH.",
     "New workspace": "Nouvel espace de travail",
     "New workspace name:": "Nom du nouvel espace de travail :",
@@ -537,10 +605,13 @@
     "No active workspace": "Aucun espace de travail actif",
     "No archived sessions": "Aucune session archivée",
     "No background tasks remain.": "Il ne reste aucune tâche en arrière-plan.",
+    "No conversation open": "Aucune conversation ouverte",
+    "No conversation open.": "Aucune conversation ouverte.",
     "No decisions or questions are waiting": "Aucune décision ni question en attente",
     "No detached drafts.": "Aucun brouillon détaché.",
     "No dismissible notification is active": "Aucune notification active ne peut être fermée",
     "No importable sessions": "Aucune session importable",
+    "No live session": "Aucune session active",
     "No live session in this workspace.": "Aucune session active dans cet espace de travail.",
     "No live sessions": "Aucune session active",
     "No matches": "Aucune correspondance",
@@ -549,10 +620,14 @@
     "No matching live sessions": "Aucune session active correspondante",
     "No matching passages": "Aucun passage correspondant",
     "No matching sessions": "Aucune session correspondante",
+    "No messages yet": "Aucun message pour l'instant",
     "No messages yet — send a prompt to begin.": "Aucun message pour l'instant — envoyez un prompt pour commencer.",
     "No progress for %ds; the filesystem may be stalled.": "Aucune progression depuis %d s ; le système de fichiers est peut-être bloqué.",
+    "No sessions match · Esc clears the filter": "Aucune session ne correspond · Esc efface le filtre",
+    "No sessions yet": "Aucune session pour l'instant",
     "No suspended sessions": "Aucune session suspendue",
     "No targets configured.": "Aucune cible configurée.",
+    "No unread sessions in this workspace.": "Aucune session non lue dans cet espace de travail.",
     "No visible listener was found. It may have exited, or your account may not have permission to inspect it. Retry or use another port.": "Aucun processus visible à l'écoute n'a été trouvé. Il s'est peut-être arrêté, ou votre compte n'a peut-être pas l'autorisation de l'inspecter. Réessayez ou utilisez un autre port.",
     "No workspaces.": "Aucun espace de travail.",
     "Not sent — %s": "Non envoyé — %s",
@@ -561,8 +636,11 @@
     "Not sent: %s — %s; Enter sends this text.": "Non envoyé : %s — %s ; Enter envoie ce texte.",
     "Nothing has been reported yet.": "Rien n'a encore été signalé.",
     "Nothing has changed since the last commit.": "Rien n'a changé depuis le dernier commit.",
+    "Nothing is running any more.": "Plus rien n'est en cours d'exécution.",
+    "Nothing is waiting for you.": "Rien ne vous attend.",
     "Nothing needs you": "Rien ne vous attend",
     "Nothing to cancel": "Rien à annuler",
+    "Offline": "Hors ligne",
     "One other update needs you; choose Activity (%s) to see them.": {
       "one": "Une autre mise à jour vous attend ; choisissez Activité (%s) pour la voir.",
       "other": "D'autres mises à jour vous attendent ; choisissez Activité (%s) pour les voir."
@@ -587,15 +665,20 @@
     "Open the workspace manager to add, rename, or delete a workspace.": "Ouvrir le gestionnaire d'espaces de travail pour en ajouter, en renommer ou en supprimer un.",
     "Open transcript": "Ouvrir la transcription",
     "Opening %s in the browser…": "Ouverture de %s dans le navigateur…",
+    "Opening session": "Ouverture de la session",
+    "Operation failed: %s": "L'opération a échoué : %s",
+    "Operation: %s": "Opération : %s",
     "Option %d chosen — Enter or Confirm sends it; Alt+%d clears.": "Option %d choisie — Enter ou Confirmer l'envoie ; Alt+%d l'efface.",
     "Organize": "Organiser",
     "Other viewers and dashboards using that server will be disconnected. Mjolnir will request a graceful stop, then retry this port.": "Les autres visionneuses et tableaux de bord qui utilisent ce serveur seront déconnectés. Mjolnir demandera un arrêt propre, puis réessaiera ce port.",
+    "Outside filter": "Hors du filtre",
     "PLAN MODE": "MODE PLAN",
     "PREFIX": "PRÉFIXE",
     "PROFILE": "PROFIL",
     "Pane preset": "Disposition des volets",
     "Pane size": "Taille du volet",
     "Panes": "Volets",
+    "Parked": "En veille",
     "Paste failed: %v": "Le collage a échoué : %v",
     "Paste failed: %v; this agent accepts only clipboard text": "Le collage a échoué : %v ; cet agent n'accepte que le texte du presse-papiers",
     "Permanently destroy this session, its environment, and its recovery archive?": "Détruire définitivement cette session, son environnement et son archive de récupération ?",
@@ -608,6 +691,8 @@
     "Preparing images before queueing the prompt…": "Préparation des images avant de mettre le prompt en file…",
     "Preparing the move before queueing the prompt…": "Préparation du déplacement avant de mettre le prompt en file…",
     "Press %s to create a session or %s to find one.": "Appuyez sur %s pour créer une session ou sur %s pour en retrouver une.",
+    "Press Enter for recovery, or select another session.": "Appuyez sur Enter pour la récupérer, ou sélectionnez une autre session.",
+    "Press Tab for Sessions, then Enter on the one to open.": "Appuyez sur Tab pour aller à Sessions, puis sur Enter sur celle à ouvrir.",
     "Previous": "Précédente",
     "Previous card": "Carte précédente",
     "Previous message": "Message précédent",
@@ -623,11 +708,13 @@
     "Profiles pane": "Volet Profils",
     "Profiles pane menu": "Menu du volet Profils",
     "Project root on daemon host:": "Racine du projet sur l'hôte du démon :",
+    "Projects are not grouped in priority order; see Settings → Advanced.": "Les projets ne sont pas regroupés dans l'ordre de priorité ; voir Paramètres → Avancé.",
     "Prompts that failed with the previous launch are not resent.": "Les messages qui ont échoué lors du lancement précédent ne sont pas renvoyés.",
     "Publication status unknown": "État de publication inconnu",
     "Pursuing goal": "Poursuite de l'objectif",
     "Push: %s": "Push : %s",
     "Put the keyboard on the workspace tabs.": "Placer le clavier sur les onglets des espaces de travail.",
+    "Q%d": "Q%d",
     "Question": "Question",
     "Question %d/%d · %d unanswered": "Question %d/%d · %d sans réponse",
     "Queued prompt has unsupported attachments and cannot be edited": "Le prompt en file contient des pièces jointes non prises en charge et ne peut pas être modifié",
@@ -647,7 +734,9 @@
     "Recover": "Récupérer",
     "Recover repairs the existing environment, or restores its recovery copy if absent.": "Récupérer répare l'environnement existant, ou restaure sa copie de récupération s'il n'existe plus.",
     "Recovering draft · Esc closes this dialog": "Récupération du brouillon · Esc ferme cette boîte de dialogue",
+    "Recovery copy %s old": "Copie de récupération faite il y a %s",
     "Recovery copy failed: %s": "La copie de récupération a échoué : %s",
+    "Recovery unavailable": "Récupération indisponible",
     "Refresh (r)": "Actualiser (r)",
     "Refresh targets and quotas": "Actualiser les cibles et les quotas",
     "Registering on the daemon — cannot be cancelled.": "Enregistrement auprès du démon — impossible d'annuler.",
@@ -695,6 +784,7 @@
     "Resume previous settings": "Reprendre avec les paramètres précédents",
     "Resume with previous settings is unavailable until queue admission finishes.": "Reprendre avec les paramètres précédents est indisponible tant que l'admission dans la file n'est pas terminée.",
     "Resume with previous settings restores the source configuration instead.": "Reprendre avec les paramètres précédents rétablit plutôt la configuration source.",
+    "Resuming": "Reprise",
     "Resuming will start from a fresh checkout with your conversation history intact.": "La reprise partira d'une nouvelle copie de travail, avec votre historique de conversation intact.",
     "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.": "Retirée : la zone principale est une seule vue. Conservée pour que les entrées `[keys]` existantes restent valides.",
     "Retired: was to ignore all notifications from a session.": "Retirée : servait à ignorer toutes les notifications d'une session.",
@@ -706,6 +796,7 @@
     "Retry suspension": "Réessayer la suspension",
     "Review check-in (round %d)": "Point d'étape de relecture (cycle %d)",
     "Review trigger is before push": "La relecture se déclenche avant le push",
+    "Reviewer question": "Question du relecteur",
     "Reviewers": "Relecteurs",
     "Reviewers · %s": "Relecteurs · %s",
     "Rich transcript rendering enabled": "Rendu enrichi de la transcription activé",
@@ -735,6 +826,8 @@
     "Searching conversations…": "Recherche dans les conversations…",
     "Searching…": "Recherche…",
     "Select a draft to recover or discard · Esc returns to the list": "Sélectionner un brouillon à récupérer ou à abandonner · Esc revient à la liste",
+    "Select a session to open its conversation.": "Sélectionnez une session pour ouvrir sa conversation.",
+    "Select another session to keep working.": "Sélectionnez une autre session pour continuer à travailler.",
     "Select the card above the selected one in Priority.": "Sélectionner la carte au-dessus de la carte sélectionnée dans Priorité.",
     "Select the card below the selected one in Priority.": "Sélectionner la carte en dessous de la carte sélectionnée dans Priorité.",
     "Select the first to ninth workspace tab directly.": "Sélectionner directement l'un des neuf premiers onglets d'espace de travail.",
@@ -753,12 +846,19 @@
     "Sending your answer…": "Envoi de votre réponse…",
     "Sending…": "Envoi…",
     "Sent": "Envoyé",
+    "Sent an interrupt to %d turn.": {
+      "one": "Interruption envoyée à %d tour.",
+      "other": "Interruption envoyée à %d tours."
+    },
     "Sent — waiting for the card to clear.": "Envoyé — en attente du retrait de la carte.",
     "Session actions…": "Actions de la session…",
+    "Session failed": "Session en échec",
     "Session name cannot be empty.": "Le nom de la session ne peut pas être vide.",
     "Session settings": "Paramètres de la session",
+    "Session stopped": "Session arrêtée",
     "Session: %s": "Session : %s",
     "Sessions": "Sessions",
+    "Sessions [%s%d]": "Sessions [%s%d]",
     "Sessions pane": "Volet Sessions",
     "Set its tracking remote to %s.": "Définir son dépôt distant de suivi sur %s.",
     "Settings": "Paramètres",
@@ -787,6 +887,7 @@
     "Starting a review…": "Démarrage d'une relecture…",
     "Starting microphone… click it again to transcribe": "Démarrage du micro… cliquez de nouveau pour transcrire",
     "Starting web viewer": "Démarrage de la visionneuse web",
+    "Status": "État",
     "Steering": "Réorientation",
     "Steering request failed: %s": "La demande de réorientation a échoué : %s",
     "Steering turn…": "Réorientation du tour…",
@@ -801,6 +902,8 @@
     "Stop the launch, resume, or stop the selected session is in the middle of.": "Arrêter le lancement, la reprise ou l'arrêt en cours de la session sélectionnée.",
     "Stop the running turn of the selected session and of every sub-agent under it, after you confirm. The sessions keep running.": "Arrêter le tour en cours de la session sélectionnée et de tous ses sous-agents, après votre confirmation. Les sessions continuent de fonctionner.",
     "Stop this Mjolnir server?": "Arrêter ce serveur Mjolnir ?",
+    "Stopping": "Arrêt",
+    "Sub-agent question": "Question du sous-agent",
     "Sub-agents": "Sous-agents",
     "Subagents": "Sous-agents",
     "Submit these answers": "Envoyer ces réponses",
@@ -821,6 +924,7 @@
     "Suspended sessions · newest first": "Sessions suspendues · les plus récentes d'abord",
     "Suspended — resume session to answer": "Suspendue — reprenez la session pour répondre",
     "Suspended — resume to answer": "Suspendue — reprenez-la pour répondre",
+    "Suspending": "Suspension",
     "Suspending ends that turn, saves a recovery copy, and frees the target.": "La suspension met fin à ce tour, enregistre une copie de récupération et libère la cible.",
     "Suspending sessions · Esc returns to the dashboard": "Suspension des sessions · Esc revient au tableau de bord",
     "Suspend…": "Suspendre…",
@@ -859,6 +963,7 @@
     "The agent no longer advertises values for %s": "L'agent n'annonce plus de valeurs pour %s",
     "The agent no longer advertises values for %s; this configuration change was not sent": "L'agent n'annonce plus de valeurs pour %s ; ce changement de configuration n'a pas été envoyé",
     "The agent offers no configurable session settings": "L'agent ne propose aucun paramètre de session configurable",
+    "The cancel key to cancel %s": "Touche d'annulation pour annuler : %s",
     "The configured source does not contain checkpoint base %s.": "La source configurée ne contient pas la base du point de contrôle %s.",
     "The container already uses the selected image.": "Le conteneur utilise déjà l'image sélectionnée.",
     "The container filesystem, workspace, and caches are preserved.": "Le système de fichiers du conteneur, l'espace de travail et les caches sont conservés.",
@@ -876,6 +981,7 @@
     "The session could not start. This message stays until you dismiss it.": "La session n'a pas pu démarrer. Ce message reste affiché jusqu'à ce que vous le fermiez.",
     "The session import failed.": "L'importation de la session a échoué.",
     "The session was not imported.": "La session n'a pas été importée.",
+    "The session's target failed, so there is no conversation to open.": "La cible de la session a échoué : il n'y a donc aucune conversation à ouvrir.",
     "The spinner preference is being saved": "La préférence d'indicateur d'activité est en cours d'enregistrement",
     "The target's permission policy sets this setting; use /plan to switch to Plan mode": "La politique d'autorisations de la cible définit ce paramètre ; utilisez /plan pour passer en mode plan",
     "The worker is closing; the goal command was not sent": "Le worker se ferme ; la commande d'objectif n'a pas été envoyée",
@@ -897,6 +1003,7 @@
     "This draft has no associated session.": "Ce brouillon n'est associé à aucune session.",
     "This editor cannot reach the Mjolnir daemon; the text remains in Prompt history": "Cet éditeur ne peut pas joindre le démon Mjolnir ; le texte reste dans l'historique des prompts",
     "This installs the pinned mbx release (a build cache shared by your sessions) on %s and runs `mbx setup --yes`.": "Cela installe la version épinglée de mbx (un cache de compilation partagé par vos sessions) sur %s et exécute `mbx setup --yes`.",
+    "This operation is at its commit boundary.": "Cette opération a atteint son point de validation.",
     "This session and %d sub-agent have turns running.": {
       "one": "Cette session et %d sous-agent ont des tours en cours.",
       "other": "Cette session et %d sous-agents ont des tours en cours."
@@ -905,6 +1012,7 @@
     "This session is no longer available.": "Cette session n'est plus disponible.",
     "This session was %s. Use Destroy to remove its record.": "Cette session a été %s. Utilisez Détruire pour supprimer son enregistrement.",
     "This session's turn is running.": "Le tour de cette session est en cours.",
+    "This transition is owned by the daemon; select another session.": "Cette transition appartient au démon ; sélectionnez une autre session.",
     "This worker does not support /clear; update the worker or start a new session": "Ce worker ne prend pas en charge /clear ; mettez le worker à jour ou démarrez une nouvelle session",
     "This workspace has no detached drafts.": "Cet espace de travail n'a aucun brouillon détaché.",
     "Toggle transcript rendering": "Basculer le rendu de la transcription",
@@ -912,6 +1020,7 @@
     "Tool details unavailable: %s": "Détails de l'outil indisponibles : %s",
     "Transcript · hit %d/%d": "Transcription · résultat %d/%d",
     "Transcript · no hits": "Transcription · aucun résultat",
+    "Transition · %s": "Transition · %s",
     "Try a command name or a word from its description.": "Essayez le nom d'une commande ou un mot de sa description.",
     "Type a draft · sending opens when the session is live": "Rédiger un brouillon · l'envoi s'ouvre quand la session est active",
     "Type or paste into Source · Tab moves · Enter checks": "Saisissez ou collez dans Source · Tab change de champ · Enter vérifie",
@@ -966,9 +1075,10 @@
     "Writable-layer state, including manually installed packages, may be lost.": "L'état de la couche inscriptible, y compris les paquets installés manuellement, peut être perdu.",
     "Yes": "Oui",
     "You can resume this session later.": "Vous pourrez reprendre cette session plus tard.",
+    "You: ": "Vous : ",
     "Your changes have not been saved.": "Vos modifications n'ont pas été enregistrées.",
     "Zoom pane": "Agrandir le volet",
-    "[Q %d]": "[F %d]",
+    "[Q %d]": "[Q %d]",
     "[tool calls]": "[appels d'outils]",
     "[… earlier content omitted …]": "[… contenu antérieur omis …]",
     "[… truncated …]": "[… tronqué …]",
@@ -1018,10 +1128,13 @@
     "disk low": "disque presque plein",
     "edit last queued": "modifier le dernier en file",
     "expand/collapse": "déplier/replier",
+    "expecting the agent to continue": "en attente de la suite de l'agent",
+    "failed: %s": "échec : %s",
     "first 50 matches · keep typing": "50 premières correspondances · continuez à taper",
     "force-destroyed; nothing is left to restore": "détruite de force ; il ne reste rien à restaurer",
     "history": "historique",
     "history index from a newer version": "index de l'historique d'une version plus récente",
+    "included in parent": "inclus dans le parent",
     "inspect attachment %s: %s": "impossible d'examiner la pièce jointe %s : %s",
     "instruction": "instruction",
     "interrupts": "interrompre",
@@ -1072,7 +1185,9 @@
     "read": "lu",
     "read attachment %s: %s": "impossible de lire la pièce jointe %s : %s",
     "recover the failed transition first": "récupérez d'abord la transition en échec",
+    "recovery required": "récupération requise",
     "refresh": "actualiser",
+    "refreshing": "actualisation",
     "remove the goal without interrupting the current turn": "retirer l'objectif sans interrompre le tour en cours",
     "rename profile": "renommer le profil",
     "rendering": "rendu",
@@ -1090,6 +1205,7 @@
     "searching…": "recherche…",
     "select": "sélectionner",
     "select Sessions, Targets, or Profiles first": "sélectionnez d'abord Sessions, Cibles ou Profils",
+    "select another session to switch": "sélectionnez une autre session pour changer",
     "send": "envoyer",
     "send/queue": "envoyer/mettre en file",
     "send/session": "envoyer/session",
@@ -1104,6 +1220,7 @@
     "straightforward": "simple",
     "sub-agents": "sous-agents",
     "subtle": "délicat",
+    "the cancel key to cancel %s": "touche d'annulation pour annuler : %s",
     "the session's target is not running": "la cible de la session n'est pas en cours d'exécution",
     "there is no other workspace": "il n'y a pas d'autre espace de travail",
     "this chat has no project to search": "cette conversation n'a pas de projet où rechercher",
@@ -1130,6 +1247,7 @@
     "view": "vue",
     "voice dictation could not use the microphone: %s": "la dictée vocale n'a pas pu utiliser le micro : %s",
     "voice dictation failed: %s": "la dictée vocale a échoué : %s",
+    "waiting": "en attente",
     "web": "web",
     "working": "au travail",
     "←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes": "←/→ onglets · ↑/↓ sessions · Enter ouvre · Esc ferme"
