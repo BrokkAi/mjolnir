@@ -93,7 +93,7 @@ mj doctor instructions --platform linux
 mj doctor instructions --platform macos
 ```
 
-Doctor checks configuration compatibility, harness authentication, worker binaries, container runtimes, SSH targets, AWS prerequisites, and Apple Container support. Results are classified as ready, warning, fixable, or unsupported.
+Doctor checks configuration compatibility, harness authentication, worker binaries, container runtimes, SSH targets, AWS prerequisites, and Apple container support. Results are classified as ready, warning, fixable, or unsupported.
 
 `doctor instructions` prints preparation steps for a Linux or macOS host. Existing agent skills can still use `mj setup instructions`.
 
