@@ -3,7 +3,9 @@
 
 package worker
 
-import "testing"
+import (
+	"testing"
+)
 
 func TestASameUserProcessWhoseEnvironmentPsCannotShowIsUnreadable(t *testing.T) {
 	wanted := "MJ_SESSION_ID=abc"

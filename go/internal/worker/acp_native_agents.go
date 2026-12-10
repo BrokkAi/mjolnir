@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 	"time"
 
 	acp "github.com/BrokkAi/acp-go"
@@ -97,6 +99,94 @@ func refreshAvailability(ctx context.Context, connection *acp.Connection, sessio
 		event = core.RuntimeEventWarning{Message: "Subagent availability remains unknown: " + failure.Error()}
 	}
 	return emitRuntimeEvent(ctx, events, event)
+}
+
+// renameNewCodexSession titles a freshly created Codex session for a
+// managed child with the child's task name, before its first prompt,
+// using the bridge's `_session/rename` ({sessionId, title}). An
+// explicit title stops the bridge's fire-and-forget title generation
+// for that session outright, so no title thread is left starting
+// harness processes when the child's first turn ends. The bridge echoes
+// the title back as an ordinary session_info_update, which the relay
+// journals like any other. Fail-open throughout: a bridge that rejects
+// the method (an older one without sessionIndex) or any other error is
+// logged and startup continues — titling must never fail a session. A
+// missing or blank task name skips the call without a word.
+//
+// Startup waits only until the rename frame is on the wire, never for
+// its reply: acp-go has no async call, and its single write loop writes
+// queued frames in order, so once the tap has witnessed this frame on
+// the one outgoing stream every later frame — the first prompt above
+// all — reaches the bridge after it, and the bridge records the
+// explicit title synchronously when the request arrives, ahead of any
+// later frame. A bridge that never answers the rename therefore cannot
+// hold startup; the reply is collected in the background and a failure
+// is only logged. The wait is bound by ctx (the session's), so it ends
+// cleanly when the session ends.
+func renameNewCodexSession(ctx context.Context, connection *acp.Connection, boundary *responseTap, spec *LaunchSpec, sessionID schema.SessionId) {
+	title, titled := codexChildTitle(spec)
+	if !titled {
+		return
+	}
+	params := jsonvalue.Object{
+		{Key: "sessionId", Value: string(sessionID)},
+		{Key: "title", Value: title},
+	}
+	report := func(err error) {
+		slog.Warn("could not title the new Codex session before its first prompt; continuing",
+			"session_id", string(sessionID), "error", err)
+	}
+	if boundary == nil {
+		// No tap to witness the write: keep the bounded reply wait.
+		var raw json.RawMessage
+		err := connection.Call(ctx, "_session/rename", params, &raw)
+		spec.ACPActivity.Mark()
+		if err != nil {
+			report(err)
+		}
+		return
+	}
+	written, cancelWatch := boundary.watchWritten("_session/rename")
+	defer cancelWatch()
+	callCtx, cancelCall := context.WithCancel(context.WithoutCancel(ctx))
+	answered := make(chan error, 1)
+	go func() {
+		var raw json.RawMessage
+		answered <- connection.Call(callCtx, "_session/rename", params, &raw)
+	}()
+	select {
+	case <-written:
+		spec.ACPActivity.Mark()
+	case err := <-answered:
+		// The call ended before its frame was witnessed written (it
+		// could not be queued): nothing is on the wire to order.
+		cancelCall()
+		spec.ACPActivity.Mark()
+		if err != nil {
+			report(err)
+		}
+		return
+	case <-ctx.Done():
+		cancelCall()
+		return
+	}
+	go func() {
+		defer cancelCall()
+		if err := <-answered; err != nil && !errors.Is(err, context.Canceled) {
+			report(err)
+		}
+	}()
+}
+
+// codexChildTitle is the explicit title a managed child's Codex session
+// gets: its task name, when it has a non-blank one. The one decision both
+// the sessionIndex capability and the rename follow.
+func codexChildTitle(spec *LaunchSpec) (string, bool) {
+	if spec.Harness != core.HarnessKindCodex || !spec.ManagedSubagent || spec.TaskName == nil {
+		return "", false
+	}
+	title := strings.TrimSpace(*spec.TaskName)
+	return title, title != ""
 }
 
 // NativeAgentRouter routes notifications addressed to native child sessions.

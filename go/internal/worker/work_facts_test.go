@@ -229,12 +229,12 @@ func TestRenamesAndPathsWithSpacesAreOneChangeEach(t *testing.T) {
 // workFactsTestObserver is an observer whose Git must never run.
 func workFactsTestObserver(session string, worker uint32) WorkObserver {
 	return WorkObserver{
-		SessionID:      session,
-		WorkerPID:      worker,
-		Directory:      "/nonexistent",
-		Git:            "/nonexistent/git-must-not-run",
-		HarnessReadyMs: new(atomic.Int64),
-		Children:       &ObserverChildren{},
+		SessionID:     session,
+		WorkerPID:     worker,
+		Directory:     "/nonexistent",
+		Git:           "/nonexistent/git-must-not-run",
+		HarnessLaunch: new(atomic.Pointer[harnessLaunchRecord]),
+		Children:      &ObserverChildren{},
 	}
 }
 
@@ -260,7 +260,7 @@ func TestASlowScanDoesNotTurnAHelperIntoTheAgentsWork(t *testing.T) {
 	worker := uint32(4_000_000)
 	observer := workFactsTestObserver("one-sampling-instant", worker)
 	sampledMs := core.EpochMillis()
-	observer.HarnessReadyMs.Store(sampledMs - 1_000)
+	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 1_000})
 	row := func(pid uint32, ageMs int64) ProcRow {
 		return ProcRow{Pid: pid, Ppid: worker, AgeMs: ageMs, Marker: WorkFactsMarkerAbsent}
 	}
@@ -387,7 +387,7 @@ func TestAProcessNearReadinessCountsAsWorkAtWholeSecondResolution(t *testing.T) 
 	worker := uint32(4_000_000)
 	observer := workFactsTestObserver("whole-second-ages", worker)
 	sampledMs := core.EpochMillis()
-	observer.HarnessReadyMs.Store(sampledMs - 10_000)
+	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 10_000})
 	row := func(pid uint32, ageMs int64) ProcRow {
 		return ProcRow{Pid: pid, Ppid: worker, AgeMs: ageMs, Marker: WorkFactsMarkerAbsent}
 	}
@@ -408,6 +408,192 @@ func TestAProcessNearReadinessCountsAsWorkAtWholeSecondResolution(t *testing.T) 
 	pids := workFactsShownPids(facts.Value)
 	slices.Sort(pids)
 	if !slices.Equal(pids, []uint32{12, 13}) {
+		t.Fatalf("%v %+v", pids, *facts.Value)
+	}
+}
+
+// A busy Codex-like tree: the harness timeline (ready 700 s ago,
+// whole-second resolution) against the agent's work in one table.
+// Ownership is per process: the declared lazy helper stays out, the
+// agent's shell under the harness stays in, and so does everything under
+// that shell.
+func TestHarnessOwnedHelpersAreNotTheAgentsWork(t *testing.T) {
+	const root = "/harness/root"
+	described := map[uint32]Described{
+		101: {Command: "supervisor", Exe: workFactsPtr("/bin/supervisor"), Identity: "boot:101"},
+		105: {Command: "codex app-server", Exe: workFactsPtr(root + "/node_modules/.bin/codex"), Identity: "boot:105"},
+		// Lazily spawned by codex on its first exec tool call: born after
+		// readiness, during a tool, running the install's declared helper.
+		110: {Command: root + "/codex-code-mode-host --listen grpc+stdio://", Exe: workFactsPtr(root + "/node_modules/@openai/codex-linux-x64/vendor/linux-x64/bin/codex-code-mode-host"), ExeAuthoritative: true, Identity: "boot:110"},
+		// A post-turn-looking cluster that is no declared helper: with no
+		// quiet rule left, processes like these are reported (the rename
+		// at session open stops the real ones arising at all).
+		111: {Command: "bash -lc snapshot", Exe: workFactsPtr("/bin/bash"), Identity: "boot:111"},
+		112: {Command: "sh git-wrapper", Exe: workFactsPtr("/bin/sh"), Identity: "boot:112"},
+		113: {Command: "git rev-parse HEAD", Exe: workFactsPtr("/usr/bin/git"), Identity: "boot:113"},
+		// Exit confirmed between the table read and the re-read.
+		114: {Command: "", Exe: nil, Identity: "", Gone: true},
+		120: {Command: "bash -lc cargo build", Exe: workFactsPtr("/bin/bash"), Identity: "boot:120"},
+		121: {Command: "cargo build", Exe: workFactsPtr("/usr/bin/cargo"), Identity: "boot:121"},
+		122: {Command: root + "/bin/tool", Exe: workFactsPtr(root + "/bin/tool"), Identity: "boot:122"},
+		123: {Command: "sleep 60", Exe: workFactsPtr("/usr/bin/sleep"), Identity: "boot:123"},
+		124: {Command: "sleep 61", Exe: workFactsPtr("/usr/bin/sleep"), Identity: "boot:124"},
+		126: {Command: "bash -lc late", Exe: workFactsPtr("/bin/bash"), Identity: "boot:126"},
+		127: {Command: "bash -lc during-capture", Exe: workFactsPtr("/bin/bash"), Identity: "boot:127"},
+		// The agent's own shell exec'd the managed harness binary: an
+		// in-root exe under a harness parent, but not a declared lazy
+		// helper — the agent's work even with its tool in flight.
+		128: {Command: root + "/node_modules/.bin/codex exec build", Exe: workFactsPtr(root + "/node_modules/.bin/codex"), ExeAuthoritative: true, Identity: "boot:128"},
+		// Identity unreadable for a reason that does not confirm exit:
+		// the process is live and stays reported.
+		129: {Command: "sleep 63", Exe: workFactsPtr("/usr/bin/sleep"), Identity: ""},
+		300: {Command: "sleep 62", Exe: workFactsPtr("/usr/bin/sleep"), Identity: "boot:300"},
+	}
+	rows := []ProcRow{
+		workFactsRow(101, workFactsWorker, 800_000, true),
+		workFactsRow(105, 101, 800_000, true),
+		workFactsRow(110, 105, 300_000, true),
+		workFactsRow(111, 105, 3_000, true),
+		workFactsRow(112, 111, 2_900, true),
+		workFactsRow(113, 112, 2_800, true),
+		workFactsRow(114, 105, 20_000, true),
+		workFactsRow(120, 105, 30_000, true),
+		workFactsRow(121, 120, 29_000, true),
+		workFactsRow(122, 120, 28_000, true),
+		// Orphaned onto the worker, the subreaper: the worker owns
+		// nothing, however it was born.
+		workFactsRow(123, workFactsWorker, 100, true),
+		workFactsRow(124, 120, 100, true),
+		workFactsRow(126, 105, 4_500, true),
+		workFactsRow(127, 105, 100, true),
+		// Born during a tool, running the managed harness binary itself.
+		workFactsRow(128, 105, 30_000, true),
+		// Live, but its identity would not re-read.
+		workFactsRow(129, 105, 25_000, true),
+		workFactsRow(300, 1, 20_000, true),
+	}
+	describe := func(row *ProcRow) Described { return described[row.Pid] }
+	harnessAge := int64(700_000)
+	scan := ScanContext{
+		WorkerPID:        workFactsWorker,
+		HarnessAgeMs:     &harnessAge,
+		HarnessRoot:      root,
+		HarnessHelpers:   []string{"codex-code-mode-host"},
+		ResolutionMs:     1_000,
+		OwnExe:           workFactsPtr("/bin/mj-worker"),
+		ObserverChildren: map[uint32]struct{}{},
+	}
+	reported := func(scan *ScanContext) []uint32 {
+		facts := selectProcesses(rows, scan, describe)
+		pids := make([]uint32, 0, len(facts.Identities))
+		for _, identity := range facts.Identities {
+			pids = append(pids, identity.Pid)
+		}
+		slices.Sort(pids)
+		return pids
+	}
+	// The declared helper and the confirmed-gone process out; the
+	// agent's shell and its cargo, the install-root executable it ran
+	// itself, the orphan, the exec'd harness binary, the live process
+	// whose identity would not re-read and the detached process in.
+	if got, want := reported(&scan), []uint32{111, 112, 113, 120, 121, 122, 123, 124, 126, 127, 128, 129, 300}; !slices.Equal(got, want) {
+		t.Fatalf("with root: got %v, want %v", got, want)
+	}
+	// An unknown install root proves no provenance: the lazy helper is
+	// reported too.
+	noRoot := scan
+	noRoot.HarnessRoot = ""
+	if got, want := reported(&noRoot), []uint32{110, 111, 112, 113, 120, 121, 122, 123, 124, 126, 127, 128, 129, 300}; !slices.Equal(got, want) {
+		t.Fatalf("no root: got %v, want %v", got, want)
+	}
+}
+
+func workFactsPtr(s string) *string { return &s }
+
+// The scan reads readiness, the install root and its declared helpers
+// from the one launch record the relay writes.
+func TestAScanReadsTheInstallRootFromTheSharedOwner(t *testing.T) {
+	worker := uint32(4_000_000)
+	observer := workFactsTestObserver("shared-owner", worker)
+	sampledMs := core.EpochMillis()
+	root := "/harness/root"
+	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 700_000, Root: root, Helpers: []string{"codex-code-mode-host"}})
+	described := map[uint32]Described{
+		11: {Command: "codex app-server", Exe: workFactsPtr(root + "/bin/codex"), Identity: "boot:11"},
+		12: {Command: "code-mode-host", Exe: workFactsPtr(root + "/bin/codex-code-mode-host"), ExeAuthoritative: true, Identity: "boot:12"},
+		13: {Command: "bash -lc snapshot", Exe: workFactsPtr("/bin/bash"), Identity: "boot:13"},
+		14: {Command: "bash -lc cargo build", Exe: workFactsPtr("/bin/bash"), Identity: "boot:14"},
+	}
+	row := func(pid, ppid uint32, ageMs int64) ProcRow {
+		return ProcRow{Pid: pid, Ppid: ppid, AgeMs: ageMs, Marker: WorkFactsMarkerAbsent}
+	}
+	facts := scanProcessesFrom(&observer, func(string) (ProcessTable, error) {
+		return ProcessTable{
+			Rows: []ProcRow{
+				row(11, worker, 800_000),
+				row(12, 11, 300_000),
+				row(13, 11, 3_000),
+				row(14, 11, 30_000),
+			},
+			Reader:       newProcessReader(func(row *ProcRow) Described { return described[row.Pid] }),
+			SampledMs:    sampledMs,
+			ResolutionMs: 1_000,
+		}, nil
+	})
+	if facts.Value == nil {
+		t.Fatal(facts.Reason)
+	}
+	// Longest running first: the agent's cargo build, then the snapshot
+	// shell; the declared helper under codex is the harness's own.
+	if pids := workFactsShownPids(facts.Value); !slices.Equal(pids, []uint32{14, 13}) {
+		t.Fatalf("%v %+v", pids, *facts.Value)
+	}
+}
+
+// The scan loads the launch record once, before the table: a harness
+// restart that stores a new launch while the table is read cannot pair
+// the old launch's readiness with the new one's root. Under the new
+// launch (readiness 1 s ago, another root) process 14 — started after
+// the first launch's readiness, long before the second's — would read
+// as a helper, and the declared helper 12 as unproven work. Under the
+// one record the scan loaded, 12 is the harness's own and 14 is work.
+func TestAScanCannotMixTwoLaunchesReadinessAndRoot(t *testing.T) {
+	worker := uint32(4_000_000)
+	observer := workFactsTestObserver("one-launch", worker)
+	sampledMs := core.EpochMillis()
+	root := "/harness/root"
+	observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 700_000, Root: root, Helpers: []string{"codex-code-mode-host"}})
+	described := map[uint32]Described{
+		11: {Command: "codex app-server", Exe: workFactsPtr(root + "/bin/codex"), Identity: "boot:11"},
+		12: {Command: "code-mode-host", Exe: workFactsPtr(root + "/bin/codex-code-mode-host"), ExeAuthoritative: true, Identity: "boot:12"},
+		13: {Command: "bash -lc cargo build", Exe: workFactsPtr("/bin/bash"), Identity: "boot:13"},
+		14: {Command: "codex app-server", Exe: workFactsPtr(root + "/bin/codex"), Identity: "boot:14"},
+	}
+	row := func(pid, ppid uint32, ageMs int64) ProcRow {
+		return ProcRow{Pid: pid, Ppid: ppid, AgeMs: ageMs, Marker: WorkFactsMarkerAbsent}
+	}
+	facts := scanProcessesFrom(&observer, func(string) (ProcessTable, error) {
+		// The restart stores its launch while the table is being read.
+		observer.HarnessLaunch.Store(&harnessLaunchRecord{ReadyMs: sampledMs - 1_000, Root: "/other/root", Helpers: []string{"codex-code-mode-host"}})
+		return ProcessTable{
+			Rows: []ProcRow{
+				row(11, worker, 800_000),
+				row(12, 11, 100),
+				row(13, 11, 100),
+				// Started after the first launch's readiness, before
+				// the second launch's: only the loaded record
+				// reports it.
+				row(14, worker, 500_000),
+			},
+			Reader:       newProcessReader(func(row *ProcRow) Described { return described[row.Pid] }),
+			SampledMs:    sampledMs,
+			ResolutionMs: 0,
+		}, nil
+	})
+	if facts.Value == nil {
+		t.Fatal(facts.Reason)
+	}
+	if pids := workFactsShownPids(facts.Value); !slices.Equal(pids, []uint32{14, 13}) {
 		t.Fatalf("%v %+v", pids, *facts.Value)
 	}
 }

@@ -107,6 +107,36 @@ type ManagedHarness struct {
 	CacheRoot   *string
 	lease       *core.FileLock
 	managedNode *ManagedNodeRuntime
+	// installRoot is this launch's install directory with symlinks
+	// resolved (resolvedInstallRoot): the directory the lease file sits
+	// in for a leased install, the baked directory otherwise. The
+	// managed Node.js runtime is installed separately and is never
+	// under it.
+	installRoot string
+}
+
+// resolvedInstallRoot is install with symlinks resolved: the work-facts
+// scan compares it against /proc/<pid>/exe, which reports the resolved
+// executable path, so a configured cache path behind a symlink would
+// never prefix-match the real helper. "" when resolution fails — then
+// no root is recorded and the provenance proof stays inactive rather
+// than judging against a path the kernel never reports.
+func resolvedInstallRoot(install string) string {
+	resolved, err := filepath.EvalSymlinks(install)
+	if err != nil {
+		slog.Warn("could not resolve the harness install root; lazy-helper provenance is off for this launch", "path", install, "error", err)
+		return ""
+	}
+	return resolved
+}
+
+// InstallRoot is the directory this launch's harness executables were
+// installed under, or "" when the launch names none.
+func (m *ManagedHarness) InstallRoot() string {
+	if m == nil {
+		return ""
+	}
+	return m.installRoot
 }
 
 // Release is Rust's Drop: it releases the installation's lease and the
@@ -918,6 +948,7 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 		CacheRoot:     cacheRoot,
 		lease:         lease,
 		managedNode:   managedNode,
+		installRoot:   resolvedInstallRoot(install),
 	}, nil
 }
 

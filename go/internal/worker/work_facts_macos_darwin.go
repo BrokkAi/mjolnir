@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -83,15 +84,25 @@ func readTable(sessionID string) (ProcessTable, error) {
 	}
 	reader := newProcessReader(func(row *ProcRow) Described {
 		command := commands[row.Pid]
+		// macOS has no cgo-free kernel-owned executable path (proc_pidpath
+		// needs libproc), so the provenance proof, which requires one,
+		// never applies here: ExeAuthoritative stays false. The first word
+		// of ps text is only a hint — the shell can rewrite it with
+		// exec -a — and serves the own-executable comparison alone.
 		var exe *string
 		if program, _, _ := strings.Cut(command, " "); strings.HasPrefix(program, "/") {
 			exe = &program
 		}
 		identity, err := core.ProcessBirthIdentity(row.Pid)
+		gone := false
 		if err != nil {
 			identity = ""
+			// Gone only when the kernel confirms no such process;
+			// any other failure (a permission refusal) keeps it
+			// reported.
+			gone = syscall.Kill(int(row.Pid), 0) == syscall.ESRCH
 		}
-		return Described{Command: command, Exe: exe, Identity: identity}
+		return Described{Command: command, Exe: exe, Identity: identity, Gone: gone}
 	})
 	return ProcessTable{
 		Rows:      rows,
