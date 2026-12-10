@@ -251,6 +251,18 @@ func relayEventDigestOver(event *RelayEvent, observation json.Marshaler) (string
 // in-record back-reference. This keeps a corrupt record from invalidating
 // its successors.
 func ValidateRelayEvent(previousOrdinal uint64, previousDigest string, event *RelayEvent) error {
+	if err := ValidateRelayEventLink(previousOrdinal, previousDigest, event); err != nil {
+		return err
+	}
+	return ValidateRelayEventSelf(event)
+}
+
+// ValidateRelayEventLink checks an event's place in the chain after a
+// trusted cursor: ordinal continuity and, for v1, the back-link. It does
+// not check the event's own digest (ValidateRelayEventSelf does), so a
+// reader can tell an event that fails only its own digest from one that
+// is also out of place.
+func ValidateRelayEventLink(previousOrdinal uint64, previousDigest string, event *RelayEvent) error {
 	if err := ValidateRelayDigest(previousDigest, "previous cursor digest"); err != nil {
 		return err
 	}
@@ -264,7 +276,7 @@ func ValidateRelayEvent(previousOrdinal uint64, previousDigest string, event *Re
 	if event.Format == RelayEventFormatV1 && event.PreviousDigest != previousDigest {
 		return fmt.Errorf("relay event %d previous digest does not match cursor", event.Ordinal)
 	}
-	return ValidateRelayEventSelf(event)
+	return nil
 }
 
 // ValidateRelayEventSelf verifies a record purely against itself: its digest

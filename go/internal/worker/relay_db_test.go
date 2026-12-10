@@ -1682,7 +1682,7 @@ func TestDualEngineDifferentialSessionLifecycleMatchesExactDigestsAndState(t *te
 }
 
 func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
-	for _, corruption := range []string{"json", "metadata", "gap", "link", "latest", "missing_frontier"} {
+	for _, corruption := range []string{"json", "metadata", "gap", "link", "link_and_self", "latest", "missing_frontier"} {
 		root := t.TempDir()
 		relay := dbMust(DurableRelayOpen(root, "corrupt-test", "test"))
 		for index := 1; index <= 4; index++ {
@@ -1698,6 +1698,13 @@ func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
 			event.PreviousDigest = core.RelayEventGenesisDigest
 			event.Digest = dbMust(core.RelayEventDigest(&event))
 			dbExec(relay.db.conn, "UPDATE outbox_events SET digest = ?1, payload = ?2 WHERE ordinal = 2", event.Digest, dbMust(core.SerdeJSON(event)))
+		case "link_and_self":
+			// A v1 row out of place in the chain whose own digest also
+			// fails: the self-digest failure must not make it skippable.
+			event := events[1]
+			event.Format = core.RelayEventFormatV1
+			event.PreviousDigest = core.RelayEventGenesisDigest
+			dbExec(relay.db.conn, "UPDATE outbox_events SET payload = ?1 WHERE ordinal = 2", dbMust(core.SerdeJSON(event)))
 		case "metadata":
 			dbExec(relay.db.conn, "UPDATE outbox_events SET digest = 'invalid' WHERE ordinal = 2")
 		case "gap":
