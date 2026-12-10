@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -33,6 +34,25 @@ import (
 
 // feedTestModule is `module_path!()` of the Rust test module.
 const feedTestModule = "mj_daemon::daemon::feed::tests"
+
+func TestConcurrentSurfaceNoticesKeepIDOrder(t *testing.T) {
+	state := testRuntimeState(t)
+	var wg sync.WaitGroup
+	for range 128 {
+		wg.Go(func() { state.pushNotice("", "refresh failed") })
+	}
+	wg.Wait()
+	notices := state.notices.Lock()
+	defer state.notices.Unlock()
+	if len(*notices) != pushSurfaceNoticeRetainedNotices {
+		t.Fatalf("retained %d notices", len(*notices))
+	}
+	for i := 1; i < len(*notices); i++ {
+		if (*notices)[i-1].notice.ID >= (*notices)[i].notice.ID {
+			t.Fatalf("notice IDs out of order: %d, %d", (*notices)[i-1].notice.ID, (*notices)[i].notice.ID)
+		}
+	}
+}
 
 // feedPublish is `RuntimeHistory::publish`.
 func feedPublish(history *runtimeHistory, next wiretypes.RuntimeProjection) error {
