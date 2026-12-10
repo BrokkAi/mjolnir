@@ -1751,6 +1751,16 @@ type DashboardState struct {
 	// lastEventConsumed is whether a handler took responsibility for the
 	// event being dispatched.
 	lastEventConsumed bool
+	// nowFunc overrides time.Now for Priority age rendering when tests need
+	// deterministic timestamps.
+	nowFunc func() time.Time
+}
+
+func (d *DashboardState) now() time.Time {
+	if d.nowFunc != nil {
+		return d.nowFunc()
+	}
+	return time.Now()
 }
 
 // WorkspaceViewState is dashboard-only state retained while the user

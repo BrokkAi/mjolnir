@@ -605,6 +605,16 @@ func TestToolDisplayTitleStripsRunPrefixForToolNamesOnly(t *testing.T) {
 		{"Run default_api:update_steps", "default_api:update_steps"},
 		{"Run mcp_mj-agents_spawn_worker", "mj_spawn_worker"},
 		{"Run mcp_mj-agents_spawn_worker [in_progress]", "mj_spawn_worker [in_progress]"},
+		{"mj-agents_spawn_worker", "mj_spawn_worker"},
+		{"Run mj-agents_spawn_worker [in_progress]", "mj_spawn_worker [in_progress]"},
+		{"mcp  mj-agents  spawn worker", "mj_spawn_worker"},
+		{"mcp  mj-agents  fetch /repo/x", "mj_fetch /repo/x"},
+		{"mcp  mj-agents  fetch /repo/file  name", "mj_fetch /repo/file  name"},
+		{"mcp  mj-agents  append decision context", "mj_append_decision_context"},
+		{"mcp  mj-agents  read remote /repo/big.go", "mj_read_remote /repo/big.go"},
+		{"mcp  mj-review  request review", "mj_request_review"},
+		{"mcp  mj-agents  bogus tool", "mcp  mj-agents  bogus tool"},
+		{"mcp  github  list issues", "mcp  github  list issues"},
 		{"Run mcp_github_list_issues", "mcp_github_list_issues"},
 		{"Run", "Run"},
 		{"Run [in_progress]", "Run [in_progress]"},
@@ -617,6 +627,11 @@ func TestToolDisplayTitleStripsRunPrefixForToolNamesOnly(t *testing.T) {
 		if got := ToolDisplayTitle(entry[0]); got != entry[1] {
 			t.Fatalf("title: %s: got %q, want %q", entry[0], got, entry[1])
 		}
+	}
+
+	longArgument := strings.Repeat("word ", 10000)
+	if got, want := ToolDisplayTitle("mcp  mj-agents  fetch "+longArgument), "mj_fetch "+strings.TrimSpace(longArgument); got != want {
+		t.Fatalf("long dsh argument: got %q, want %q", got, want)
 	}
 
 	call := newTranscriptTestCall("steps", "Run update_steps").kind(acp.ToolKindOther).build()

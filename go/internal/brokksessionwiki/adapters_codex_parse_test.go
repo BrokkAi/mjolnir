@@ -182,12 +182,23 @@ func TestCodexMcpToolFailuresAreMarkedAsErrors(t *testing.T) {
 // Some Codex rollouts record an MCP call only as its `mcp_tool_call_end`
 // event, with no `function_call` or output beside it. Those calls were not
 // indexed at all. A call that also has a `function_call` is not repeated.
+// Mjolnir's own MCP calls keep their server on both paths (the paired
+// call's namespace, the unpaired event's invocation server), so they
+// render through the allowlist with only identifier fields. A paired call
+// recorded without a namespace takes the server from its duplicate end
+// event by call id, wherever the event falls; an event paired by
+// identical arguments to a different tool's call leaves it untouched.
 func TestCodexMcpCallsRecordedOnlyAsEventsAreIndexed(t *testing.T) {
 	s := codexParseFixture(t, "codex", "codex/rollout-2026-07-08T12-00-00-mcp-events-only.jsonl")
 	want := []string{
 		"→ navigate(https://example.invalid/a) ⇒ ok · 2 lines",
 		"→ navigate(https://example.invalid/b) ⇒ error · 1 line — tool call failed: timeout",
 		"→ navigate(https://example.invalid/c) ⇒ ok · 1 line",
+		"→ mj-agents.fetch(01234567, /repo/file) ⇒ ok · 1 line",
+		"→ mj-agents.send_message(01234567, accepted via mailbox) ⇒ ok · 1 line",
+		"→ mj-agents.send_message(01234567, accepted via mailbox) ⇒ ok · 1 line",
+		"→ navigate(https://example.invalid/same) ⇒ pending",
+		"→ mj-agents.send_message(01234567, accepted via mailbox) ⇒ ok · 1 line",
 	}
 	if got := codexToolLines(s); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %q\nwant %q", got, want)

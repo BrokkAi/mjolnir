@@ -244,7 +244,7 @@ func (d *DashboardState) settlePriorityView(
 			width:     max(inner.Dx()-priorityRailWidth-priorityRightMargin, 1),
 			height:    height,
 			focused:   focused,
-			now:       time.Now(),
+			now:       d.now(),
 		}
 		if session, ok := d.NotificationFormSession(); ok {
 			context.activeChat = chats[session]

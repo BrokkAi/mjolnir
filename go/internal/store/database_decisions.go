@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync/atomic"
+	"unicode/utf8"
 )
 
 // decisionCardsWriteRevision moves every time a decision write commits, so a
@@ -60,7 +61,7 @@ func (e DecisionConflictError) Error() string { return "decision response confli
 func readDecision(q Queryer, session, id string) (core.DecisionCard, error) {
 	var c core.DecisionCard
 	var opts, ev, qa string
-	err := q.QueryRow(`SELECT decision_id,session_id,status,created_at_ms,resolved_at_ms,response_kind,chosen_option_id,response_note,headline,recommendation,summary,options_json,evidence_json,context_qa_json FROM decision_cards WHERE session_id=?1 AND decision_id=?2`, session, id).Scan(&c.DecisionID, &c.SessionID, &c.Status, &c.CreatedAtMs, &c.ResolvedAtMs, &c.ResponseKind, &c.ChosenOptionID, &c.ResponseNote, &c.Headline, &c.Recommendation, &c.Summary, &opts, &ev, &qa)
+	err := q.QueryRow(`SELECT decision_id,session_id,status,created_at_ms,resolved_at_ms,response_kind,chosen_option_id,response_note,headline,recommendation,summary,options_json,evidence_json,context_qa_json,kind,COALESCE(review_root,''),COALESCE(review_round,0) FROM decision_cards WHERE session_id=?1 AND decision_id=?2`, session, id).Scan(&c.DecisionID, &c.SessionID, &c.Status, &c.CreatedAtMs, &c.ResolvedAtMs, &c.ResponseKind, &c.ChosenOptionID, &c.ResponseNote, &c.Headline, &c.Recommendation, &c.Summary, &opts, &ev, &qa, &c.Kind, &c.ReviewRoot, &c.ReviewRound)
 	if err != nil {
 		return c, err
 	}
@@ -274,6 +275,9 @@ func withdrawDecisionWith(conn *Connection, session, id string) (WithdrawDecisio
 		if err != nil {
 			return out, err
 		}
+		if c.IsReviewCheckin() {
+			return out, fmt.Errorf("review check-in cards are owned by the review gate and cleared automatically when answered or the review chain advances")
+		}
 		if c.Status == core.DecisionCardStatusAnswered {
 			return WithdrawDecisionOutcome{Status: "already_answered", Card: c}, nil
 		}
@@ -301,71 +305,85 @@ func RespondDecision(in RespondDecisionInput) (RespondDecisionOutcome, error) {
 	return out, err
 }
 func respondDecisionWith(conn *Connection, in RespondDecisionInput) (RespondDecisionOutcome, error) {
+	return decisionTx(conn, func(tx *Transaction) (RespondDecisionOutcome, error) { return respondDecisionInTx(tx, in) })
+}
+
+func respondDecisionInTx(tx *Transaction, in RespondDecisionInput) (RespondDecisionOutcome, error) {
+	var out RespondDecisionOutcome
+	c, err := readDecision(tx, in.SessionID, in.DecisionID)
+	if err != nil {
+		return out, err
+	}
+	if c.Status == core.DecisionCardStatusAnswered {
+		if c.ResponseKind == in.Kind && c.ChosenOptionID == in.OptionID && c.ResponseNote == in.Note {
+			return RespondDecisionOutcome{Card: c, Duplicate: true}, nil
+		}
+		return out, DecisionConflictError{c}
+	}
+	if c.Status != core.DecisionCardStatusOpen {
+		return out, DecisionConflictError{c}
+	}
+	if c.IsReviewCheckin() {
+		var archived bool
+		if err := tx.QueryRow("SELECT archived FROM sessions WHERE session_id=?1", in.SessionID).Scan(&archived); err != nil {
+			return out, err
+		}
+		if archived {
+			return out, core.RefusalPrecondition("target session is archived and cannot receive messages")
+		}
+	}
+	now := core.EpochMillis()
+	event, err := core.ValidateDecisionResponse(c, in.Kind, in.OptionID, in.Note, now)
+	if err != nil {
+		return out, err
+	}
+	encoded, err := core.SerdeJSON(event)
+	if err != nil {
+		return out, err
+	}
+	seq, err := nextDecisionChangeSeq(tx)
+	if err != nil {
+		return out, err
+	}
+	_, err = tx.Exec("UPDATE decision_cards SET status='answered',response_kind=?1,chosen_option_id=?2,response_note=?3,resolved_at_ms=?4,change_seq=?6 WHERE decision_id=?5", in.Kind, in.OptionID, in.Note, now, in.DecisionID, seq)
+	if err != nil {
+		return out, err
+	}
+	_, err = EnqueueMailboxEventWith(tx, event.Key, in.SessionID, string(encoded), true, false)
+	if err != nil {
+		return out, err
+	}
+	c.Status = core.DecisionCardStatusAnswered
+	c.ResponseKind = in.Kind
+	c.ChosenOptionID = in.OptionID
+	c.ResponseNote = in.Note
+	c.ResolvedAtMs = &now
+	return RespondDecisionOutcome{Card: c}, nil
+}
+
+// RespondReviewCheckinDecision atomically commits the answer, mailbox, and review state.
+func RespondReviewCheckinDecision(in RespondDecisionInput, state *core.TurnReviewState) (RespondDecisionOutcome, error) {
+	out, err := submitDatabaseWrite("respond review check-in", func(conn *Connection) (RespondDecisionOutcome, error) {
+		return respondReviewCheckinDecisionWith(conn, in, state)
+	})
+	if err == nil && !out.Duplicate {
+		NotifyMailboxOutboxChanged()
+	}
+	return out, err
+}
+
+func respondReviewCheckinDecisionWith(conn *Connection, in RespondDecisionInput, state *core.TurnReviewState) (RespondDecisionOutcome, error) {
 	return decisionTx(conn, func(tx *Transaction) (RespondDecisionOutcome, error) {
-		var out RespondDecisionOutcome
-		c, err := readDecision(tx, in.SessionID, in.DecisionID)
+		result, err := respondDecisionInTx(tx, in)
 		if err != nil {
-			return out, err
+			return result, err
 		}
-		if c.Status == core.DecisionCardStatusAnswered {
-			if c.ResponseKind == in.Kind && c.ChosenOptionID == in.OptionID && c.ResponseNote == in.Note {
-				return RespondDecisionOutcome{Card: c, Duplicate: true}, nil
+		if !result.Duplicate && state != nil {
+			if err := saveTurnReviewStateWith(tx, in.SessionID, state); err != nil {
+				return RespondDecisionOutcome{}, err
 			}
-			return out, DecisionConflictError{c}
 		}
-		if c.Status != core.DecisionCardStatusOpen {
-			return out, DecisionConflictError{c}
-		}
-		switch in.Kind {
-		case core.DecisionResponseKindOption:
-			found := false
-			for _, o := range c.Options {
-				if o.ID == in.OptionID {
-					found = true
-					break
-				}
-			}
-			if !found {
-				return out, fmt.Errorf("invalid option")
-			}
-		case core.DecisionResponseKindNote:
-			if in.OptionID != "" || strings.TrimSpace(in.Note) == "" {
-				return out, fmt.Errorf("invalid note")
-			}
-		case core.DecisionResponseKindDismiss:
-			if in.OptionID != "" || in.Note != "" {
-				return out, fmt.Errorf("invalid dismissal")
-			}
-		default:
-			return out, fmt.Errorf("invalid response kind")
-		}
-		now := core.EpochMillis()
-		event := core.DecisionResponseMailboxEvent(c, in.Kind, in.OptionID, in.Note, now)
-		if err := core.ValidateDecisionResponseBudget(event); err != nil {
-			return out, err
-		}
-		encoded, err := core.SerdeJSON(event)
-		if err != nil {
-			return out, err
-		}
-		seq, err := nextDecisionChangeSeq(tx)
-		if err != nil {
-			return out, err
-		}
-		_, err = tx.Exec("UPDATE decision_cards SET status='answered',response_kind=?1,chosen_option_id=?2,response_note=?3,resolved_at_ms=?4,change_seq=?6 WHERE decision_id=?5", in.Kind, in.OptionID, in.Note, now, in.DecisionID, seq)
-		if err != nil {
-			return out, err
-		}
-		_, err = EnqueueMailboxEventWith(tx, event.Key, in.SessionID, string(encoded), true, false)
-		if err != nil {
-			return out, err
-		}
-		c.Status = core.DecisionCardStatusAnswered
-		c.ResponseKind = in.Kind
-		c.ChosenOptionID = in.OptionID
-		c.ResponseNote = in.Note
-		c.ResolvedAtMs = &now
-		return RespondDecisionOutcome{Card: c}, nil
+		return result, nil
 	})
 }
 
@@ -604,4 +622,161 @@ func loadOpenDecisionCardsWith(conn Queryer) ([]VisibleDecisionCard, error) {
 		result = append(result, VisibleDecisionCard{Card: c, Suspended: core.SessionState(r.state) == core.SessionStateStopped})
 	}
 	return result, nil
+}
+
+// LoadDecisionCard reads a card and its appended context in one snapshot.
+func LoadDecisionCard(sessionID, decisionID string) (core.DecisionCard, error) {
+	conn, err := openReader(DatabasePath())
+	if err != nil {
+		return core.DecisionCard{}, err
+	}
+	defer conn.Close()
+	tx, err := conn.BeginWith(TransactionDeferred)
+	if err != nil {
+		return core.DecisionCard{}, err
+	}
+	defer tx.Rollback()
+	c, err := readDecision(tx, sessionID, decisionID)
+	if err != nil {
+		return c, err
+	}
+	return c, tx.Commit()
+}
+
+// UpsertReviewCheckinCard opens a gate card, superseding earlier rounds.
+func UpsertReviewCheckinCard(sessionID, reviewID, root string, round uint32, synthesis string) (core.DecisionCard, error) {
+	return submitDatabaseWrite("upsert review check-in", func(conn *Connection) (core.DecisionCard, error) {
+		return upsertReviewCheckinCardWith(conn, sessionID, reviewID, root, round, synthesis)
+	})
+}
+
+func upsertReviewCheckinCardWith(conn *Connection, sessionID, reviewID, root string, round uint32, synthesis string) (core.DecisionCard, error) {
+	return decisionTx(conn, func(tx *Transaction) (core.DecisionCard, error) {
+		return upsertReviewCheckinCardTx(tx, sessionID, reviewID, root, round, synthesis)
+	})
+}
+
+// reviewCheckinInitialCardBytes reserves half of core.MaxElicitationBytes
+// (64 KiB, enforced on the serialized DecisionCard JSON by
+// core.ValidateDecisionCardSize) for the initial check-in card so follow-up
+// append_decision_context calls keep headroom even when synthesis contains
+// JSON-escaped characters such as <, >, or &.
+const reviewCheckinInitialCardBytes = core.MaxElicitationBytes / 2
+
+func fitReviewCheckinSynthesis(card core.DecisionCard, synthesis string, maxBytes int) string {
+	trimPrefix := func(n int) string {
+		for n > 0 && n < len(synthesis) && !utf8.RuneStart(synthesis[n]) {
+			n--
+		}
+		return synthesis[:n]
+	}
+	fits := func(n int) bool {
+		prefix := trimPrefix(n)
+		if strings.TrimSpace(prefix) != "" {
+			card.Evidence = []core.DecisionEvidenceBlock{core.DecisionEvidenceMarkdown{Text: prefix}}
+		} else {
+			card.Evidence = nil
+		}
+		b, err := json.Marshal(card)
+		return err == nil && len(b) <= maxBytes
+	}
+	if fits(len(synthesis)) {
+		return synthesis
+	}
+	lo, hi := 0, len(synthesis)
+	for lo < hi {
+		mid := lo + (hi-lo+1)/2
+		if fits(mid) {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	return trimPrefix(lo)
+}
+
+func upsertReviewCheckinCardTx(tx *Transaction, sessionID, reviewID, root string, round uint32, synthesis string) (core.DecisionCard, error) {
+	id := core.ReviewCheckinDecisionID(reviewID, root)
+	c, err := readDecision(tx, sessionID, id)
+	if err == nil {
+		return c, nil
+	}
+	if err != sql.ErrNoRows {
+		return c, err
+	}
+	if _, err = withdrawReviewCheckinCardsWith(tx, sessionID, []string{root}); err != nil {
+		return core.DecisionCard{}, err
+	}
+	now := core.EpochMillis()
+	headline := fmt.Sprintf("Review design check-in: %s (round %d)", root, round)
+	options := core.ReviewCheckinDefaultOptions()
+	synthesis = fitReviewCheckinSynthesis(core.DecisionCard{
+		DecisionID:  id,
+		SessionID:   sessionID,
+		Status:      core.DecisionCardStatusOpen,
+		CreatedAtMs: now,
+		UpdatedAtMs: now,
+		Headline:    headline,
+		Options:     options,
+		Kind:        core.DecisionCardKindReviewCheckin,
+		ReviewRoot:  root,
+		ReviewRound: round,
+	}, synthesis, reviewCheckinInitialCardBytes)
+	opts, err := encode(options)
+	if err != nil {
+		return c, err
+	}
+	var evidence []core.DecisionEvidenceBlock
+	if strings.TrimSpace(synthesis) != "" {
+		evidence = append(evidence, core.DecisionEvidenceMarkdown{Text: synthesis})
+	}
+	ev, err := encode(evidence)
+	if err != nil {
+		return c, err
+	}
+	seq, err := nextDecisionChangeSeq(tx)
+	if err != nil {
+		return c, err
+	}
+	_, err = tx.Exec(`INSERT INTO decision_cards(decision_id,session_id,status,created_at_ms,change_seq,headline,options_json,evidence_json,kind,review_root,review_round) VALUES (?1,?2,'open',?3,?4,?5,?6,?7,'review_checkin',?8,?9)`, id, sessionID, now, seq, headline, opts, ev, root, round)
+	if err != nil {
+		return c, err
+	}
+	return readDecision(tx, sessionID, id)
+}
+
+func withdrawReviewCheckinCardsWith(tx *Transaction, sessionID string, roots []string) (int, error) {
+	count := 0
+	for _, root := range roots {
+		rows, err := tx.Query("SELECT decision_id FROM decision_cards WHERE session_id=?1 AND review_root=?2 AND kind='review_checkin' AND status='open'", sessionID, root)
+		if err != nil {
+			return count, err
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err = rows.Scan(&id); err != nil {
+				rows.Close()
+				return count, err
+			}
+			ids = append(ids, id)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return count, err
+		}
+		for _, id := range ids {
+			seq, err := nextDecisionChangeSeq(tx)
+			if err != nil {
+				return count, err
+			}
+			_, err = tx.Exec("UPDATE decision_cards SET status='withdrawn',resolved_at_ms=?1,change_seq=?2 WHERE decision_id=?3", core.EpochMillis(), seq, id)
+			if err != nil {
+				return count, err
+			}
+			count++
+		}
+	}
+	return count, nil
 }

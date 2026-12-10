@@ -926,82 +926,31 @@ func presentationFromTitle(title string, toolKind acp.ToolKind) core.ToolCallPre
 // own MCP servers (`mj-agents`, `mj-review`, `mj-memory`; Codex registers
 // them as `mj_agents` and so on): `mj_<tool>`. Harnesses title such a call
 // `mcp__<server>__<tool>`, `mcp:<server>/<tool>`, `mcp.<server>.<tool>`,
-// `<server>.<tool>`, or Antigravity's `Run mcp_<server>_<tool>` /
-// `mcp_<server>_<tool>`, sometimes followed by a bracketed status such as
-// ` [in_progress]`, which is kept. For any other tool titled `Run <tool>`
+// `<server>.<tool>`, `<server>_<tool>` with a hyphen server name (OpenCode
+// titles `mj-agents_spawn_worker`), or Antigravity's `Run mcp_<server>_<tool>` /
+// `mcp_<server>_<tool>`, dsh-acp's spaced `mcp  <server>  <tool words>`
+// (followed by any argument), sometimes followed by a bracketed status
+// such as ` [in_progress]`, which is kept. For any other tool titled
+// `Run <tool>`
 // (a single tool-name token, optionally followed by a bracketed status),
 // the leading `Run ` prefix is stripped. Multi-word titles and other
 // strings are left alone. Stored titles and the logic that matches on them
 // keep the raw spelling.
 func ToolDisplayTitle(title string) string {
-	trimmed := strings.TrimSpace(title)
-	strippedRun, rest := false, trimmed
-	if after, ok := strings.CutPrefix(trimmed, "Run "); ok {
-		strippedRun, rest = true, strings.TrimLeftFunc(after, unicode.IsSpace)
+	if tool, suffix, ok := core.ParseMjolnirMCPToolTitle(title); ok {
+		return "mj_" + tool.Tool + suffix
 	}
-	name, suffix := rest, ""
-	if head, tail, ok := strings.Cut(rest, " "); ok {
-		if !isBracketedStatusSuffix(tail) {
-			return title
-		}
-		name, suffix = head, rest[len(head):]
-	}
-	if strippedRun && !isToolNameToken(name) {
+	name, suffix, strippedRun, ok := core.ToolTitleToken(title)
+	if !ok {
 		return title
 	}
-	// The first spelling that matches decides; its server must then be one
-	// of Mjolnir's.
-	server, tool, found := "", "", false
-	if after, ok := strings.CutPrefix(name, "mcp__"); ok {
-		server, tool, found = strings.Cut(after, "__")
-	}
-	if !found {
-		if after, ok := strings.CutPrefix(name, "mcp:"); ok {
-			server, tool, found = strings.Cut(after, "/")
-		}
-	}
-	if !found {
-		if after, ok := strings.CutPrefix(name, "mcp."); ok {
-			server, tool, found = strings.Cut(after, ".")
-		}
-	}
-	if !found {
-		if after, ok := strings.CutPrefix(name, "mcp_"); ok && strings.HasPrefix(after, "mj-") {
-			server, tool, found = strings.Cut(after, "_")
-		}
-	}
-	if !found {
-		server, tool, found = strings.Cut(name, ".")
-	}
-	if found && (strings.HasPrefix(server, "mj-") || strings.HasPrefix(server, "mj_")) && tool != "" &&
-		strings.IndexFunc(tool, func(c rune) bool {
-			return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_')
-		}) < 0 {
-		return "mj_" + tool + suffix
+	if strippedRun && !core.IsToolNameToken(name) {
+		return title
 	}
 	if strippedRun {
-		return rest
+		return name + suffix
 	}
 	return title
-}
-
-// isBracketedStatusSuffix is whether tail is one complete `[status]`: a
-// non-empty text between a leading `[` and a trailing `]`, holding no other
-// bracket.
-func isBracketedStatusSuffix(tail string) bool {
-	inner, ok := strings.CutPrefix(tail, "[")
-	if !ok {
-		return false
-	}
-	inner, ok = strings.CutSuffix(inner, "]")
-	return ok && inner != "" && !strings.ContainsAny(inner, "[]")
-}
-
-func isToolNameToken(token string) bool {
-	return token != "" && strings.IndexFunc(token, func(c rune) bool {
-		return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
-			c == '_' || c == '-' || c == '.' || c == ':' || c == '/')
-	}) < 0
 }
 
 func titleSource(title string) string {

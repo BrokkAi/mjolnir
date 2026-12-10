@@ -103,8 +103,13 @@ type ToolResult struct {
 type ToolSummary struct {
 	Name string
 	// Args is a JSON value in acp-go's jsonvalue representation.
-	Args    any
-	Output  *string
+	Args   any
+	Output *string
+	// Outcome is a send_message's extracted outcome text (e.g.
+	// "accepted via mailbox"), read only to render the summary line.
+	// It is never stored as output: full-output storage and
+	// RenderOutput read Output only.
+	Outcome string
 	IsError *bool
 	Lines   *int
 	// ErrorSnippet, when set, is rendered as-is after

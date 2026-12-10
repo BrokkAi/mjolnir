@@ -4289,6 +4289,10 @@ func TestGoldenOperatorAwayDialog(t *testing.T) {
 		symbols := awayCase.symbols
 		testConfig.Advanced.Symbols = &symbols
 		dashboard := NewDashboardState(testConfig, core.NewStateState(), map[string]wiretypes.ProfileQuota{})
+		// Pin render time 5m after runningSession().UpdatedAt ("2026-08-09T01:00:00Z")
+		// so the Priority detail age behind the AFK modal never drifts with the wall clock.
+		fixedNow := time.Date(2026, 8, 9, 1, 5, 0, 0, time.UTC)
+		dashboard.nowFunc = func() time.Time { return fixedNow }
 		var classified []classifiedSession
 		for index, title := range []string{"Explicit question", "Classifier question", "Classifier failure", "Ordinary idle"} {
 			session := runningSession()
