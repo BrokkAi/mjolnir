@@ -73,33 +73,56 @@ func (idx *activeChildrenIndex) update(next *wiretypes.RuntimeProjection) childr
 		ids[id] = struct{}{}
 	}
 	for id := range ids {
+		var oldParent, newParent string
+		var oldKind, newKind core.SubagentKind
+		var oldActive, newActive bool
 		if old := idx.previous.Subagents.GetShared(id); old != nil {
-			delete(idx.managed[old.ParentSessionID], id)
-			dirty[old.ParentSessionID] = struct{}{}
+			if prevRecord := idx.previous.Records.GetShared(id); prevRecord != nil && isActiveMember(prevRecord) {
+				oldActive, oldParent, oldKind = true, old.ParentSessionID, old.Kind
+			}
 		}
 		if child := next.Subagents.GetShared(id); child != nil {
 			if record := next.Records.GetShared(id); record != nil && isActiveMember(record) {
-				if idx.managed[child.ParentSessionID] == nil {
-					idx.managed[child.ParentSessionID] = map[string]core.SubagentKind{}
-				}
-				idx.managed[child.ParentSessionID][id] = child.Kind
-				dirty[child.ParentSessionID] = struct{}{}
+				newActive, newParent, newKind = true, child.ParentSessionID, child.Kind
 			}
+		}
+		if oldActive == newActive && (!oldActive || (oldParent == newParent && oldKind == newKind)) {
+			continue
+		}
+		if oldActive {
+			delete(idx.managed[oldParent], id)
+			dirty[oldParent] = struct{}{}
+		}
+		if newActive {
+			if idx.managed[newParent] == nil {
+				idx.managed[newParent] = map[string]core.SubagentKind{}
+			}
+			idx.managed[newParent][id] = newKind
+			dirty[newParent] = struct{}{}
 		}
 	}
 	for id, child := range idx.previous.NativeAgents.Changes(next.NativeAgents, deepEqualValues[core.NativeAgentSummary]) {
-		if old := idx.previous.NativeAgents.GetShared(id); old != nil {
-			parent := old.Agent.ParentViewID()
-			delete(idx.native[parent], id)
-			dirty[parent] = struct{}{}
+		old := idx.previous.NativeAgents.GetShared(id)
+		var oldParent, newParent string
+		if old != nil {
+			oldParent = old.Agent.ParentViewID()
 		}
 		if child != nil {
-			parent := child.Agent.ParentViewID()
-			if idx.native[parent] == nil {
-				idx.native[parent] = map[string]struct{}{}
+			newParent = child.Agent.ParentViewID()
+		}
+		if (old != nil) == (child != nil) && oldParent == newParent {
+			continue
+		}
+		if old != nil {
+			delete(idx.native[oldParent], id)
+			dirty[oldParent] = struct{}{}
+		}
+		if child != nil {
+			if idx.native[newParent] == nil {
+				idx.native[newParent] = map[string]struct{}{}
 			}
-			idx.native[parent][id] = struct{}{}
-			dirty[parent] = struct{}{}
+			idx.native[newParent][id] = struct{}{}
+			dirty[newParent] = struct{}{}
 		}
 	}
 	for parent := range dirty {

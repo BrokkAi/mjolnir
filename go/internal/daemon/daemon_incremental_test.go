@@ -34,12 +34,23 @@ func TestActiveChildrenIndexMatchesScan(t *testing.T) {
 	check()
 	p.Records.GetMut("child").Archived = false
 	check()
+	managedBefore := &index.lists["other"][0]
+	p.Records.GetMut("child").State = core.SessionStateStopped
+	check()
+	if &index.lists["other"][0] != managedBefore {
+		t.Fatal("unrelated managed record update rebuilt sibling slice")
+	}
 	native := verdNative("native", true, core.NativeAgentStateRunning)
 	p.NativeAgents.Insert(native.Agent.ViewID(), native)
 	check()
+	nativeParent := native.Agent.ParentViewID()
+	nativeBefore := &index.lists[nativeParent][0]
 	native.Agent.Name = "updated"
 	p.NativeAgents.Insert(native.Agent.ViewID(), native)
 	check()
+	if &index.lists[nativeParent][0] != nativeBefore {
+		t.Fatal("unrelated native summary update rebuilt sibling slice")
+	}
 	oldNativeID := native.Agent.ViewID()
 	native.Agent.OwnerSessionID = "other"
 	p.NativeAgents.Remove(oldNativeID)

@@ -371,17 +371,21 @@ func ViewerSnapshotFromConfigRecords(
 		targetLists[key] = ids
 		return ids
 	}
-	var sessions ViewerSessions
-	var suspendableCounts map[string]int
-	for session := range records {
-		if suspendableCounts == nil {
-			suspendableCounts = map[string]int{}
-			for id, child := range state.Subagents.All() {
-				if state.CanSuspendOwnedChild(id) {
-					suspendableCounts[child.ParentSessionID]++
-				}
+	countSuspendable := func(parentID string) int {
+		direct := children.GetShared(parentID)
+		if direct == nil {
+			return 0
+		}
+		count := 0
+		for childID := range direct.Keys() {
+			if state.CanSuspendOwnedChild(childID) {
+				count++
 			}
 		}
+		return count
+	}
+	var sessions ViewerSessions
+	for session := range records {
 		if core.TestFixturesEnabled() {
 			viewerRowVisits.Add(1)
 		}
@@ -492,7 +496,7 @@ func ViewerSnapshotFromConfigRecords(
 			NoLaterHistory:            start.NoLaterHistory,
 			ContainerUpgradeSupported: core.ContainerSettingsUpgradeSupported(session),
 			isSubagentSession:         state.IsSubagentSession(session.ID),
-			owningChildrenToSuspend:   suspendableCounts[session.ID],
+			owningChildrenToSuspend:   countSuspendable(session.ID),
 			ID:                        session.ID,
 			PublicationState:          publicationState,
 			ManagedCheckoutKind:       managedCheckoutKind,
