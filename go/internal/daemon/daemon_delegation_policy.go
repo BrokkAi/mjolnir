@@ -688,6 +688,9 @@ func (p *policy) Quota(update QuotaUpdate) {
 		if notice != nil {
 			p.state.pushNotice("", fmt.Sprintf("Profile %s: %s", request.ProfileID, *notice))
 		}
+		if update.LoginChanged {
+			p.state.mailboxWake.wakeUnchecked()
+		}
 		if claudeGrantRequiresSync(update.Check, update.LoginChanged, len(update.RejectedLogins) > 0) {
 			p.credentials.Handle.SyncProfileNow(request.ProfileID, nil)
 			if _, held := p.batch.RejectedLogins[request.ProfileID]; held {
@@ -708,6 +711,7 @@ func (p *policy) Quota(update QuotaUpdate) {
 		// A login the check rotated is in the profile's home whether
 		// or not its reading still applies.
 		if outcome.CredentialsChanged {
+			p.state.mailboxWake.wakeUnchecked()
 			p.credentials.Handle.SyncProfileNow(profileID, nil)
 		}
 		accepted := func() bool {
