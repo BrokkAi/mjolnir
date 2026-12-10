@@ -324,12 +324,17 @@ func schemaOptionalInteger(value any) (*int64, error) {
 // readSchemaState reads the revision, ledger, and compatibility floor, which
 // must describe one snapshot. A missing floor is only legitimate before
 // compatibility was introduced.
-func readSchemaState(connection *Connection) (schemaState, error) {
+func readSchemaState(connection *Connection, dataVersion ...*int64) (schemaState, error) {
 	snapshot, err := connection.Begin()
 	if err != nil {
 		return schemaState{}, fmt.Errorf("start database compatibility snapshot: %w", err)
 	}
 	defer snapshot.Rollback()
+	if len(dataVersion) != 0 {
+		if err := snapshot.QueryRow("PRAGMA data_version").Scan(dataVersion[0]); err != nil {
+			return schemaState{}, fmt.Errorf("read database data version: %w", err)
+		}
+	}
 	var revision int64
 	if err := snapshot.QueryRow("PRAGMA user_version").Scan(&revision); err != nil {
 		return schemaState{}, fmt.Errorf("read database migration revision: %w", err)
@@ -594,8 +599,9 @@ type storeIdentity struct {
 }
 
 type idleReader struct {
-	connection *Connection
-	identity   storeIdentity
+	connection  *Connection
+	identity    storeIdentity
+	dataVersion int64
 }
 
 // idleReaders is the one owner of this process's read-only store
@@ -618,8 +624,9 @@ type reader struct {
 }
 
 type readerHome struct {
-	path     string
-	identity storeIdentity
+	path        string
+	identity    storeIdentity
+	dataVersion int64
 }
 
 func (r *reader) String() string {
@@ -673,7 +680,7 @@ func (r *reader) Close() {
 		idleReaders.Unlock()
 		_ = connection.Close()
 	} else {
-		idleReaders.byPath[home.path] = append(readers, idleReader{connection: connection, identity: home.identity})
+		idleReaders.byPath[home.path] = append(readers, idleReader{connection: connection, identity: home.identity, dataVersion: home.dataVersion})
 		idleReaders.Unlock()
 	}
 	if len(candidates) == 0 {
@@ -726,7 +733,7 @@ func (r *reader) Close() {
 
 // reuseIdleReader takes an idle connection to the file path names now, and
 // closes the ones to a file it no longer names.
-func reuseIdleReader(path string, identity storeIdentity) *Connection {
+func reuseIdleReader(path string, identity storeIdentity) *idleReader {
 	idleReaders.Lock()
 	defer idleReaders.Unlock()
 	readers, ok := idleReaders.byPath[path]
@@ -746,9 +753,9 @@ func reuseIdleReader(path string, identity storeIdentity) *Connection {
 		idleReaders.byPath[path] = kept
 		return nil
 	}
-	reused := kept[len(kept)-1].connection
+	reused := kept[len(kept)-1]
 	idleReaders.byPath[path] = kept[:len(kept)-1]
-	return reused
+	return &reused
 }
 
 // discardIdleReaders closes and drops every idle pooled reader for path.
@@ -775,8 +782,8 @@ func inSynctestBubble() bool {
 
 // checkSchemaSupported is readSchemaState + ensureSupported: a checkout
 // refuses a store another build migrated, new connection or reused alike.
-func checkSchemaSupported(connection *Connection) error {
-	state, err := readSchemaState(connection)
+func checkSchemaSupported(connection *Connection, dataVersion ...*int64) error {
+	state, err := readSchemaState(connection, dataVersion...)
 	if err == nil {
 		err = state.ensureSupported()
 	}
@@ -789,7 +796,7 @@ func checkSchemaSupported(connection *Connection) error {
 // conversion on the same database without stalling independent stores. The one
 // setup for both openReaderStrict's misses and openReader's unpooled test
 // reads; callers own the connection (pooled or closed on return, by home).
-func openReadOnlyConnection(path string) (*Connection, error) {
+func openReadOnlyConnection(path string, dataVersion ...*int64) (*Connection, error) {
 	initMu, release := acquireStoreInitLock(schemaCacheKey(path))
 	defer release()
 	initMu.RLock()
@@ -807,41 +814,52 @@ func openReadOnlyConnection(path string) (*Connection, error) {
 		_ = connection.Close()
 		return nil, err
 	}
-	if err := checkSchemaSupported(connection); err != nil {
+	if err := checkSchemaSupported(connection, dataVersion...); err != nil {
 		_ = connection.Close()
 		return nil, err
 	}
 	return connection, nil
 }
 
-// openReaderStrict is a read-only connection to path, reused when one is
-// idle — unconditionally, on every OS and whether or not test fixtures are
-// enabled, as Rust's open_reader_strict pools. Every checkout checks the
-// store's schema compatibility again, as a new connection did, so a store
-// that another build migrated is refused just the same. On a connection
-// that has already parsed the schema that check is a few small queries;
-// SQLite parses the schema again itself if it changed. The test-mode
-// unpooled policy lives in openReader alone and never reaches here.
+// openReaderStrict pools read-only connections while their store identity
+// remains the same. A changed data version triggers a full schema check.
 func openReaderStrict(path string) (*reader, error) {
 	identity, known := storeIdentityOf(path)
 	var connection *Connection
+	var dataVersion int64 = -1
+	var idle *idleReader
 	if known {
-		connection = reuseIdleReader(path, identity)
+		idle = reuseIdleReader(path, identity)
 	}
-	if connection == nil {
-		opened, err := openReadOnlyConnection(path)
+	if idle == nil {
+		opened, err := openReadOnlyConnection(path, &dataVersion)
 		if err != nil {
 			return nil, err
 		}
 		openedReaders.Add(1)
 		connection = opened
-	} else if err := checkSchemaSupported(connection); err != nil {
-		_ = connection.Close()
-		return nil, err
+	} else {
+		connection = idle.connection
+		var current int64
+		if err := connection.QueryRow("PRAGMA data_version").Scan(&current); err != nil {
+			_ = connection.Close()
+			return nil, err
+		}
+		dataVersion = idle.dataVersion
+		if current != dataVersion {
+			state, err := readSchemaState(connection, &dataVersion)
+			if err == nil {
+				err = state.ensureSupported()
+			}
+			if err != nil {
+				_ = connection.Close()
+				return nil, err
+			}
+		}
 	}
 	reader := &reader{Connection: connection}
 	if known {
-		reader.home = &readerHome{path: path, identity: identity}
+		reader.home = &readerHome{path: path, identity: identity, dataVersion: dataVersion}
 	}
 	return reader, nil
 }
