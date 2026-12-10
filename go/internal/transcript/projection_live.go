@@ -60,21 +60,30 @@ func MaterializedSessionFromLiveBaseline(baseline *core.LiveSessionBaseline) (co
 			"History before recovery unavailable. Earlier transcript, including events through %d, was not recovered; the agent's own conversation is intact.",
 			state.LatestOrdinal)},
 	})
-	if baseline.UnavailableQuestions > 0 {
-		projection.Transcript = append(projection.Transcript, &core.TranscriptItem{
-			StableID:        "system:adoption-questions-unavailable",
-			Position:        state.LatestOrdinal,
-			CreatedAtMs:     now,
-			LastChangedAtMs: now,
-			Body: core.TranscriptBodySystem{
-				Text: "An earlier pending question could not be recovered because its saved history was discarded. Ask the agent to repeat it.",
-			},
-		})
-	}
+	appendUnavailableQuestionsNotice(&projection, baseline, "system:adoption-questions-unavailable", now)
 	if err := projection.Validate(); err != nil {
 		return core.MaterializedSession{}, err
 	}
 	return projection, nil
+}
+
+// appendUnavailableQuestionsNotice tells the user, after a live cut, that a
+// pending question the worker could not hand over is gone and how to get it
+// back. Both live cuts replace pending questions with the baseline's, so
+// both must say so when the baseline reports one it could not include.
+func appendUnavailableQuestionsNotice(projection *core.MaterializedSession, baseline *core.LiveSessionBaseline, stableID string, now int64) {
+	if baseline.UnavailableQuestions == 0 {
+		return
+	}
+	projection.Transcript = append(projection.Transcript, &core.TranscriptItem{
+		StableID:        stableID,
+		Position:        baseline.State.LatestOrdinal,
+		CreatedAtMs:     now,
+		LastChangedAtMs: now,
+		Body: core.TranscriptBodySystem{
+			Text: "An earlier pending question could not be recovered because its saved history was discarded. Ask the agent to repeat it.",
+		},
+	})
 }
 
 // AdvanceMaterializedSessionPastUnreadableHistory builds the projection
@@ -140,6 +149,7 @@ func AdvanceMaterializedSessionPastUnreadableHistory(existing *core.Materialized
 		LastChangedAtMs: now,
 		Body:            core.TranscriptBodySystem{Text: text},
 	})
+	appendUnavailableQuestionsNotice(&projection, baseline, fmt.Sprintf("system:unreadable-history-questions-unavailable:%d-%d", skippedFrom, skippedThrough), now)
 	if err := projection.Validate(); err != nil {
 		return core.MaterializedSession{}, err
 	}
