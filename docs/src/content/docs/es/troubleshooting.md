@@ -88,7 +88,7 @@ Para un clon respaldado por la red, haz commit y push del trabajo y selecciona l
 rama que lo contiene; el valor predeterminado es la rama predeterminada del
 remoto. Para trabajar directamente en el directorio seleccionado con sus cambios
 actuales, desmarca **Crear una copia de trabajo aislada** en la revisión final.
-Consulta [Destinos](/es/targets/#bare-runtimes)
+Consulta [Destinos](/es/targets/#entornos-de-ejecución-bare)
 y [Espacios de trabajo y bundles](/es/workspaces-bundles/).
 
 ## Un perfil de harness no está autenticado
