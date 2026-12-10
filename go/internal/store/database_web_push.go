@@ -129,6 +129,9 @@ func PushUnsubscribe(endpoint string) error {
 	_, err := submitDatabaseWrite("unsubscribe Web Push device", func(db *Connection) (struct{}, error) {
 		return struct{}{}, pushUnsubscribeWith(db, endpoint)
 	})
+	if err == nil {
+		Wake()
+	}
 	return err
 }
 
