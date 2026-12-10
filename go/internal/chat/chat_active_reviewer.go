@@ -4,13 +4,14 @@ package chat
 
 import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // answerReviewer answers a form the reviewer's harness is waiting on.
 func (c *ActiveChat) answerReviewer(role *string, elicitationID string, response core.ElicitationResponse, draft *ChatElicitationDraft) {
 	if role == nil {
 		if draft != nil {
-			err := "The reviewer for this question is no longer available"
+			err := l10n.T("The reviewer for this question is no longer available")
 			c.restoreFailedReviewerElicitation(*draft, err)
 			c.ReportReviewRefusal(err)
 		}
@@ -34,7 +35,7 @@ func (c *ActiveChat) answerReviewer(role *string, elicitationID string, response
 		}
 	}
 	if !ownsQuestion {
-		err := "The reviewer's question is no longer active"
+		err := l10n.T("The reviewer's question is no longer active")
 		if draft != nil {
 			c.restoreFailedReviewerElicitation(*draft, err)
 		}

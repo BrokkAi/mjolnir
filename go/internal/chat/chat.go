@@ -31,6 +31,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // PlanControl is mj_core::acp::PlanControl, re-exported by the chat module.
@@ -82,19 +83,18 @@ func ReviewStatusLine(review *core.ReviewConfig, open bool) string {
 	var armed string
 	switch review.Trigger() {
 	case core.ReviewTriggerPush:
-		armed = "Review trigger is before push"
+		armed = l10n.T("Review trigger is before push")
 	case core.ReviewTriggerOff:
-		armed = "Automatic review is off; /review reviews commits"
+		armed = l10n.T("Automatic review is off; /review reviews commits")
 	}
+	// The clauses are a list the language joins with its own semicolon.
 	if count := len(review.Reviewers); count == 0 {
-		armed += "; no reviewers"
-	} else if count == 1 {
-		armed = fmt.Sprintf("%s; %d reviewer", armed, count)
+		armed = l10n.F("%s; no reviewers", armed)
 	} else {
-		armed = fmt.Sprintf("%s; %d reviewers", armed, count)
+		armed = l10n.Count(count, "%s; %d reviewer", "%s; %d reviewers", armed, count)
 	}
 	if open {
-		return armed + ". A review is open now."
+		return l10n.F("%s. A review is open now.", armed)
 	}
 	return armed
 }
@@ -469,30 +469,31 @@ const (
 )
 
 func (i TurnControlIntent) escapeHint() string {
+	// Each hint starts with its key, which Hints styles apart from the words.
 	switch i {
 	case TurnControlIntentCancel:
-		return "Esc interrupts"
+		return "Esc " + l10n.T("interrupts")
 	case TurnControlIntentSteer:
-		return "Esc steers next"
+		return "Esc " + l10n.T("steers next")
 	case TurnControlIntentApplyQueued:
-		return "Esc applies queued · Ctrl-Esc interrupts"
+		return "Esc " + l10n.T("applies queued") + " · Ctrl-Esc " + l10n.T("interrupts")
 	}
 	panic(fmt.Sprintf("unclassified TurnControlIntent %d", i))
 }
 
-func (i TurnControlIntent) failureNotice(err string) string {
-	var action string
+// failureNotice says the turn control failed, in the language of l: the
+// steering dialog shows it in the reader's, the conversation notice that the
+// transcript stores in English.
+func (i TurnControlIntent) failureNotice(l l10n.Localizer, err string) string {
 	switch i {
 	case TurnControlIntentCancel:
-		action = "Cancellation"
+		return l.F("Cancellation failed: %s", err)
 	case TurnControlIntentSteer:
-		action = "Steering request"
+		return l.F("Steering request failed: %s", err)
 	case TurnControlIntentApplyQueued:
-		action = "Applying queued input"
-	default:
-		panic(fmt.Sprintf("unclassified TurnControlIntent %d", i))
+		return l.F("Applying queued input failed: %s", err)
 	}
-	return fmt.Sprintf("%s failed: %s", action, err)
+	panic(fmt.Sprintf("unclassified TurnControlIntent %d", i))
 }
 
 // SavedChatDraft is the stored composer draft. Drafts saved by older builds
@@ -591,21 +592,22 @@ type PlanReviewFollowup struct {
 	prompt  *string
 }
 
-// queueLabel is the label shown above the composer. A queued configuration
-// change is marked so it is never mistaken for a prompt waiting to be sent.
-func (p *QueuedPrompt) queueLabel() string {
+// queueLine is the row shown above the composer for the queue's number-th
+// entry. A queued configuration change is marked so it is never mistaken for
+// a prompt waiting to be sent.
+func (p *QueuedPrompt) queueLine(number int, preview string) string {
 	isPrompt := p.kind == nil || p.kind.IsPrompt()
 	switch {
 	case isPrompt && p.attachmentsUnsupported:
-		return "queued attachments"
+		return l10n.F("queued attachments %d: %s", number, preview)
 	case isPrompt && len(p.files) > 0:
-		return "queued file"
+		return l10n.F("queued file %d: %s", number, preview)
 	case isPrompt && len(p.images) > 0:
-		return "queued image"
+		return l10n.F("queued image %d: %s", number, preview)
 	case isPrompt:
-		return "queued"
+		return l10n.F("queued %d: %s", number, preview)
 	}
-	return "queued config"
+	return l10n.F("queued config %d: %s", number, preview)
 }
 
 // ReviewerCounts is reviewer history membership and the open sessions
@@ -1379,7 +1381,7 @@ func (s *ChatState) applyDiffstats(toolCallID string, revision uint64, diffstats
 	delete(s.scheduledDiffstats, key)
 	slog.Warn("could not calculate a tool diff summary",
 		"tool_call_id", toolCallID, "revision", revision, "error", err)
-	s.SetNotice(fmt.Sprintf("Could not calculate diff summary: %v", err))
+	s.SetNotice(l10n.F("Could not calculate diff summary: %v", err))
 }
 
 func (s *ChatState) syncElicitation(pending []core.ElicitationRequest) {
@@ -1553,7 +1555,7 @@ func (s *ChatState) restoreFailedReviewerElicitation(draft ChatElicitationDraft,
 	}
 	s.restoreElicitationDraft(draft)
 	if s.elicitation != nil {
-		s.elicitation.setResponseError("Answer was not sent: " + err)
+		s.elicitation.setResponseError(l10n.F("Answer was not sent: %s", err))
 	}
 	return true
 }
@@ -1596,11 +1598,11 @@ func (s *ChatState) boundedEntries(maximumEntries, maximumBytes int) []core.Chat
 func planControlErrorMessage(err core.PlanControlError) string {
 	switch err {
 	case core.PlanControlErrorCodexIncompatible:
-		return "This Codex ACP version does not expose collaboration_mode with plan/default values."
+		return l10n.T("This Codex ACP version does not expose collaboration_mode with plan/default values.")
 	case core.PlanControlErrorGrokIncompatible:
-		return "This Grok Build version does not expose compatible plan/default modes."
+		return l10n.T("This Grok Build version does not expose compatible plan/default modes.")
 	case core.PlanControlErrorIncompatible:
-		return "This ACP harness does not expose compatible plan/default modes."
+		return l10n.T("This ACP harness does not expose compatible plan/default modes.")
 	}
 	panic(fmt.Sprintf("unclassified PlanControlError %d", err))
 }
@@ -1861,7 +1863,7 @@ func (n Notices) SetFailure(notice string) {
 	slot.write(&Notice{text: text, setAt: time.Now(), protected: true})
 	if stacked > 1 && slot.notice != nil {
 		// The log keeps the plain text; only the bar carries the count.
-		slot.notice.text = fmt.Sprintf("%d failures · latest: %s", stacked, text)
+		slot.notice.text = l10n.F("%d failures · latest: %s", stacked, text)
 		slot.generation++
 	}
 }

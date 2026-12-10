@@ -85,7 +85,7 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 │                │Enregistrer une copie de récupération et libérer l'environnement. Reprendre cette   │                │
 │                │session plus tard.                                                                  │                │
 │                │  Exécuter                                                                          │                │
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+│                ╰ ↑↓ parcourir · Clic/Enter exécuter · Tab changer de champ · Esc fermer ────────────╯                │
 ╰──────────────                                                                                          ──────────────╯
 Enter ouvrir ·                                                                                           tte
 === French name (120x44) ===
@@ -114,7 +114,7 @@ Enter ouvrir ·                                                                 
 │                │Enregistrer une copie de récupération et libérer l'environnement. Reprendre cette   │                │
 │                │session plus tard.                                                                  │                │
 │                │  Exécuter                                                                          │                │
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+│                ╰ ↑↓ parcourir · Clic/Enter exécuter · Tab changer de champ · Esc fermer ────────────╯                │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                      ││                                                                              │
@@ -160,7 +160,7 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 │                │Enregistrer une copie de récupération et libérer l'environnement. Reprendre cette   │                │
 │                │session plus tard.                                                                  │                │
 │                │  Exécuter                                                                          │                │
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+│                ╰ ↑↓ parcourir · Clic/Enter exécuter · Tab changer de champ · Esc fermer ────────────╯                │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                      │╰──────────────────────────────────────────────────────────────────────────────╯
@@ -203,7 +203,7 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 │                │› Copier l'ID de session                                                            │                │
 │                │Copier l'ID complet de la session sélectionnée dans le presse-papiers.              │                │
 │                │  Exécuter                                                                          │                │
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+│                ╰ ↑↓ parcourir · Clic/Enter exécuter · Tab changer de champ · Esc fermer ────────────╯                │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                      ││                                                                              │
@@ -247,7 +247,7 @@ Enter ouvrir · / rechercher (filtre a/b/w/i/d) · Tab volet · . actions │ ct
 │                │zzz                                                                                 │                │
 │                │Aucune commande correspondante                                                      │                │
 │                │Essayez le nom d'une commande ou un mot de sa description.                          │                │
-│                ╰ ↑↓ browse · Click/Enter runs · Tab moves · Esc closes ─────────────────────────────╯                │
+│                ╰ ↑↓ parcourir · Clic/Enter exécuter · Tab changer de champ · Esc fermer ────────────╯                │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                      ││                                                                              │

@@ -740,7 +740,8 @@ func TestGoldenChatQueuedPromptEditing(t *testing.T) {
 	})
 	chat.ApplyMaterialized(&session, nil, nil)
 	goldenState(&output, "queued config before editing", chat, goldenWidth, goldenHeight, nil, func(chat *ChatState) []string {
-		return []string{"queue label: " + chat.queuedPrompts[0].queueLabel()}
+		// The label is the row without its number and preview.
+		return []string{"queue label: " + strings.TrimSuffix(chat.queuedPrompts[0].queueLine(1, ""), " 1: ")}
 	})
 	action = chat.HandleKey(ctrl('p'))
 	goldenState(&output, "Ctrl-P peels queued config into composer", chat, goldenWidth, goldenHeight, action, func(chat *ChatState) []string {
