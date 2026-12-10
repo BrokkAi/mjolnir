@@ -325,7 +325,7 @@ func (s *TargetRuntimeSettings) WithCurrentSSHOptions(current *TargetRuntimeSett
 		return nil
 	}
 	recorded, now := recordedConnection.SSH, nowConnection.SSH
-	if s.Kind != current.Kind || sshConnectionEqual(recorded, now) {
+	if s.Kind != current.Kind || SSHConnectionEqual(recorded, now) {
 		return nil
 	}
 	if !sameSSHPlace(recorded, now) {

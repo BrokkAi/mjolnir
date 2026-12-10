@@ -11,6 +11,10 @@ type RejectedRuntime struct {
 	Label       string  `json:"label"`
 	Detail      string  `json:"detail"`
 	Remediation *string `json:"remediation"`
+	// Unsupported is whether the machine's platform cannot run this kind at
+	// all, such as Apple container on Linux: nothing to fix, so a summary
+	// of what a machine runs leaves it out. An older daemon omits it.
+	Unsupported bool `json:"unsupported,omitempty"`
 }
 
 func (r *RejectedRuntime) UnmarshalJSON(data []byte) error {

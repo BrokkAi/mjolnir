@@ -36,6 +36,7 @@ import {
 } from '../../api/types';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
+import { NoContainerEngine } from '../../components/NoContainerEngine';
 import { MountsEditor } from './MountsEditor';
 import { PathInput } from './PathInput';
 import { GIB, formatGiB, parseGiB } from '../gib';
@@ -154,6 +155,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const dispatchAction = useSessionStore(state => state.dispatchAction);
   const pushToast = useUiStore(state => state.pushToast);
   const navigate = useUiStore(state => state.navigate);
+  const addMachine = useUiStore(state => state.addMachine);
 
   const [options, setOptions] = useState<LaunchOptions | null>(null);
   const [projects, setProjects] = useState<ProjectCatalogView | null>(null);
@@ -975,10 +977,11 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
               </select>
             </Field>
             <AvailabilityBadge status={targetBadge.status} reason={targetBadge.reason} />
+            {meta?.no_container_engine && <NoContainerEngine />}
             {/* The select lists only where a session can run today. */}
             <button
               type="button"
-              onClick={() => navigate({ name: 'settings', path: ['machines'] })}
+              onClick={() => addMachine({ name: 'new', workspaceId })}
               className="self-start text-xs font-medium text-accent hover:underline"
             >
               Add machine…
