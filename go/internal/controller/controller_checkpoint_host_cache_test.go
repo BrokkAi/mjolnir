@@ -120,6 +120,21 @@ func (l *localSSH) hostPath(t *testing.T, path string) string {
 	return local
 }
 
+// remoteHome is the stand-in host's HOME as the host spells it, which an SSH
+// login reports and a promotion may already know (on Windows, Git's MSYS
+// shell spells %TEMP% as /tmp).
+func (l *localSSH) remoteHome(t *testing.T) string {
+	t.Helper()
+	spec := core.NewCommandSpec("ssh", []string{"fixture", `printf %s "$HOME"`})
+	shell := l.shellCommand(&spec)
+	output, err := core.ProcessExecutor{}.Execute(&shell)
+	requireNoError(t, err)
+	if output.Status != 0 {
+		t.Fatalf("read the stand-in host's HOME: %s", output.Stderr)
+	}
+	return string(output.Stdout)
+}
+
 // hostModeChecked is whether the stand-in host keeps POSIX file modes. A real
 // host does; on Windows the stand-in is this machine's filesystem through
 // Git's MSYS shell, which keeps none.
@@ -285,6 +300,7 @@ func TestPromotingRetainedStagingSendsNoArchiveBytesAndReusesTheKnownHome(t *tes
 	}
 	installIsolatedWriter(t)
 	home := t.TempDir()
+	remoteHome := newLocalSSH(home).remoteHome(t)
 	writeShim(t, home, "sync", "touch \"$HOME/sync-called\"\nexit 1")
 	staging, data, sha := stageOnHost(t, home, "sess-1", "op-1")
 	locator := hostCacheContainerLocator()
@@ -304,7 +320,7 @@ func TestPromotingRetainedStagingSendsNoArchiveBytesAndReusesTheKnownHome(t *tes
 		Locator:         locator,
 		SourceHostPath:  staging,
 		RemoveSource:    true,
-		KnownRemoteHome: &home,
+		KnownRemoteHome: &remoteHome,
 		SHA256:          sha,
 		StagingRowID:    &rowID,
 	}, executor)
@@ -405,6 +421,7 @@ func TestPromotionCopiesThenRenamesWhenStagingIsOnAnotherFilesystem(t *testing.T
 	}
 	installIsolatedWriter(t)
 	home := t.TempDir()
+	remoteHome := newLocalSSH(home).remoteHome(t)
 	// `ln` across filesystems fails with EXDEV; the shim fails the same way.
 	writeShim(t, home, "ln", "echo 'ln: Invalid cross-device link' >&2\nexit 1")
 	staging, data, sha := stageOnHost(t, home, "sess-x", "op-x")
@@ -418,7 +435,7 @@ func TestPromotionCopiesThenRenamesWhenStagingIsOnAnotherFilesystem(t *testing.T
 			Locator:         locator,
 			SourceHostPath:  source,
 			RemoveSource:    true,
-			KnownRemoteHome: &home,
+			KnownRemoteHome: &remoteHome,
 			SHA256:          sha,
 			StagingRowID:    &row,
 		}
@@ -488,6 +505,7 @@ func TestPromotionOfTamperedStagingFailsVisiblyWithoutUploadingOrCaching(t *test
 	}
 	installIsolatedWriter(t)
 	home := t.TempDir()
+	remoteHome := newLocalSSH(home).remoteHome(t)
 	staging, data, sha := stageOnHost(t, home, "sess-t", "op-t")
 	locator := hostCacheContainerLocator()
 	executor := newLocalSSH(home)
@@ -501,7 +519,7 @@ func TestPromotionOfTamperedStagingFailsVisiblyWithoutUploadingOrCaching(t *test
 		Locator:         locator,
 		SourceHostPath:  staging,
 		RemoveSource:    true,
-		KnownRemoteHome: &home,
+		KnownRemoteHome: &remoteHome,
 		SHA256:          sha,
 		StagingRowID:    &rowID,
 	}, executor)
@@ -532,6 +550,7 @@ func TestInterruptedPromotionLeavesAStagingRowThatDestroyAndExpiryReap(t *testin
 	}
 	installIsolatedWriter(t)
 	home := t.TempDir()
+	remoteHome := newLocalSSH(home).remoteHome(t)
 	staging, _, sha := stageOnHost(t, home, "sess-c", "op-c")
 	locator := hostCacheContainerLocator()
 	down := newLocalSSH(home)
@@ -548,7 +567,7 @@ func TestInterruptedPromotionLeavesAStagingRowThatDestroyAndExpiryReap(t *testin
 		Locator:         locator,
 		SourceHostPath:  staging,
 		RemoveSource:    true,
-		KnownRemoteHome: &home,
+		KnownRemoteHome: &remoteHome,
 		SHA256:          sha,
 		StagingRowID:    &rowID,
 	}, down)
@@ -846,6 +865,7 @@ func TestRecordingAStagingRowWakesTheExpiryTaskAndAmbiguousFailuresKeepCacheRows
 	}
 	installIsolatedWriter(t)
 	home := t.TempDir()
+	remoteHome := newLocalSSH(home).remoteHome(t)
 	locator := hostCacheContainerLocator()
 
 	// Recording wakes a task that is sleeping on an empty table.
@@ -869,7 +889,7 @@ func TestRecordingAStagingRowWakesTheExpiryTaskAndAmbiguousFailuresKeepCacheRows
 			Locator:         locator,
 			SourceHostPath:  staging,
 			RemoveSource:    false,
-			KnownRemoteHome: &home,
+			KnownRemoteHome: &remoteHome,
 			SHA256:          sha,
 			StagingRowID:    nil,
 		}, executor)
