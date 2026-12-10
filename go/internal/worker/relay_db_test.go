@@ -5,7 +5,6 @@ package worker
 import (
 	"bytes"
 	"compress/gzip"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -1810,28 +1809,8 @@ func TestUnreadableOutboxAttachReportsARecoveryCursor(t *testing.T) {
 	}
 }
 
-// rustFloatAssessmentObservation is the observation shape of the
-// Rust-written event that wedged three sessions on 2026-12-10: a turn
-// assessment whose quota probability Rust's formatter writes in exponent
-// form below 1e-5, where Go's digest encoder writes decimal form.
-func rustFloatAssessmentObservation() core.RelayObservationTurnAssessmentUpdated {
-	assessment := core.TurnAssessmentPending("turn-1", 2, 1000, core.CompletionEvidenceBounded("end_turn", nil))
-	quota := 6.640116052643908e-06
-	assessment.Glide = &core.Probabilities{
-		Input:          core.Distribution[core.Input]{Probabilities: core.Input{None: 1}},
-		Failure:        core.Distribution[core.Failure]{Probabilities: core.Failure{None: 1 - quota, Quota: quota}},
-		Work:           core.Distribution[core.Work]{Probabilities: core.Work{Finished: 1}},
-		Background:     core.Distribution[core.Background]{Probabilities: core.Background{Unneeded: 1}},
-		TurnState:      core.Distribution[core.TurnState]{Probabilities: core.TurnState{Finished: 1}},
-		PermissionVeto: core.Distribution[core.PermissionVeto]{Probabilities: core.PermissionVeto{NoRequest: 1}},
-	}
-	return core.RelayObservationTurnAssessmentUpdated{Assessment: assessment}
-}
-
-// One self-invalid event (the Rust-float fixture) mid-page: the readable
-// prefix before it is served as a normal page, an attach whose first
-// event is the damaged one refuses naming its ordinal and stored digest,
-// and attaching after it with that digest serves the rest.
+// A self-invalid event mid-page leaves its readable prefix available and
+// names the damaged row in the refusal.
 func TestUnreadableOutboxSelfInvalidEventServesPrefixAndNamesDamage(t *testing.T) {
 	root := t.TempDir()
 	relay := dbMust(DurableRelayOpen(root, "skip-test", "test"))
@@ -1842,47 +1821,14 @@ func TestUnreadableOutboxSelfInvalidEventServesPrefixAndNamesDamage(t *testing.T
 	events := dbMust(relay.db.recentOutboxEvents(4))
 
 	damaged := events[2]
-	damaged.Observation = rustFloatAssessmentObservation()
-	const (
-		decimalForm  = "0.000006640116052643908"
-		exponentForm = "6.640116052643908e-6"
-	)
-	var digestPayload []byte
-	var domain []byte
-	switch damaged.Format {
-	case core.RelayEventFormatV2:
-		digestPayload = dbMust(core.SerdeJSON(struct {
-			Ordinal      uint64  `json:"ordinal"`
-			RecordedAtMs int64   `json:"recorded_at_ms"`
-			CommandID    *string `json:"command_id,omitempty"`
-			Observation  any     `json:"observation"`
-		}{Ordinal: damaged.Ordinal, RecordedAtMs: damaged.RecordedAtMs, CommandID: damaged.CommandID, Observation: damaged.Observation}))
-		domain = core.RelayEventDigestDomainV2
-	case core.RelayEventFormatV1:
-		digestPayload = dbMust(core.SerdeJSON(struct {
-			Ordinal        uint64  `json:"ordinal"`
-			PreviousDigest string  `json:"previous_digest"`
-			RecordedAtMs   int64   `json:"recorded_at_ms"`
-			CommandID      *string `json:"command_id,omitempty"`
-			Observation    any     `json:"observation"`
-		}{Ordinal: damaged.Ordinal, PreviousDigest: damaged.PreviousDigest, RecordedAtMs: damaged.RecordedAtMs, CommandID: damaged.CommandID, Observation: damaged.Observation}))
-		domain = core.RelayEventDigestDomain
-	default:
-		t.Fatalf("unexpected fixture format %d", damaged.Format)
+	payload := dbMust(core.SerdeJSON(&damaged))
+	payload = bytes.Replace(payload, []byte(`"event 3"`), []byte(`"corrupted"`), 1)
+	var corrupted core.RelayEvent
+	dbNoErr(json.Unmarshal(payload, &corrupted))
+	if err := core.ValidateRelayEventSelf(&corrupted); err == nil {
+		t.Fatal("corrupted event verifies")
 	}
-	rewritten := bytes.Replace(digestPayload, []byte(decimalForm), []byte(exponentForm), 1)
-	if bytes.Equal(rewritten, digestPayload) {
-		t.Fatalf("digest payload carries no decimal float to rewrite: %s", digestPayload)
-	}
-	hash := sha256.New()
-	hash.Write(domain)
-	hash.Write(rewritten)
-	damaged.Digest = core.LowerHex(hash.Sum(nil))
-	if err := core.ValidateRelayEventSelf(&damaged); err == nil {
-		t.Fatal("fixture must fail Go self-validation")
-	}
-	payload := bytes.Replace(dbMust(core.SerdeJSON(&damaged)), []byte(decimalForm), []byte(exponentForm), 1)
-	dbExec(relay.db.conn, "UPDATE outbox_events SET payload = ?1, digest = ?2 WHERE ordinal = 3", payload, damaged.Digest)
+	dbExec(relay.db.conn, "UPDATE outbox_events SET payload = ?1 WHERE ordinal = 3", payload)
 
 	attach := func(afterOrdinal uint64, afterDigest string) core.RelayResponseEnvelope {
 		return relay.Handle(core.RelayRequestEnvelope{

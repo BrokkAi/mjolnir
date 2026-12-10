@@ -2,9 +2,8 @@
 
 // Part C of .agents/plans/replace-unverifiable-workers.md (narrow skip):
 // a daemon synced to the event before the damage, attached to a real Go
-// DurableRelay whose next event fails the worker's own digest check (the
-// synthetic Rust-float fixture below stands in for the owner's event
-// 5236), tombstones exactly that event through the normal projection
+// DurableRelay whose next event fails the worker's own digest check (a
+// corrupted journal row), tombstones exactly that event through the normal projection
 // path and then applies the following events normally.
 
 package sessionruntime
@@ -12,7 +11,6 @@ package sessionruntime
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -24,37 +22,9 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
-// rustFloatDecimal is how Go encodes the fixture's quota probability;
-// rustFloatExponent is how Rust encoded it in the incident journal. The
-// two texts decode to the same float, so only a digest computed over the
-// exponent text (as Rust computed it) fails Go's self-check.
-const (
-	rustFloatDecimal  = "0.000006640116052643908"
-	rustFloatExponent = "6.640116052643908e-6"
-)
-
-func rustFloatAssessmentObservation() core.RelayObservationTurnAssessmentUpdated {
-	assessment := core.TurnAssessmentPending("turn-1", 2, 1000, core.CompletionEvidenceBounded("end_turn", nil))
-	quota := 6.640116052643908e-06
-	assessment.Glide = &core.Probabilities{
-		Input:          core.Distribution[core.Input]{Probabilities: core.Input{None: 1}},
-		Failure:        core.Distribution[core.Failure]{Probabilities: core.Failure{None: 1 - quota, Quota: quota}},
-		Work:           core.Distribution[core.Work]{Probabilities: core.Work{Finished: 1}},
-		Background:     core.Distribution[core.Background]{Probabilities: core.Background{Unneeded: 1}},
-		TurnState:      core.Distribution[core.TurnState]{Probabilities: core.TurnState{Finished: 1}},
-		PermissionVeto: core.Distribution[core.PermissionVeto]{Probabilities: core.PermissionVeto{NoRequest: 1}},
-	}
-	return core.RelayObservationTurnAssessmentUpdated{Assessment: assessment}
-}
-
-// rewriteRelayEventAsRustFloat rewrites one outbox row (the relay must be
-// shut down) as a Rust-written event: the assessment observation with the
-// quota probability in exponent text, and the digest recomputed over the
-// rewritten digest-payload bytes in the same domain and layout as
-// core.RelayEventDigest. The snapshot frontier digest moves with it, as a
-// Rust-written journal's snapshot would record it. Returns the rewritten
-// digest.
-func rewriteRelayEventAsRustFloat(t *testing.T, root string, ordinal uint64) string {
+// corruptRelayEvent changes the stored observation without changing its digest.
+// The relay must be shut down while its journal is edited.
+func corruptRelayEvent(t *testing.T, root string, ordinal uint64) string {
 	t.Helper()
 	db, err := sql.Open("sqlite", filepath.Join(root, core.RelayDBFile))
 	if err != nil {
@@ -69,72 +39,28 @@ func rewriteRelayEventAsRustFloat(t *testing.T, root string, ordinal uint64) str
 	if err := json.Unmarshal(payload, &event); err != nil {
 		t.Fatal(err)
 	}
-	event.Observation = rustFloatAssessmentObservation()
-	event.Digest = ""
-	decimal, err := core.SerdeJSON(&event)
-	if err != nil {
+	if err := core.ValidateRelayEventSelf(&event); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(decimal, []byte(rustFloatDecimal)) {
-		t.Fatalf("fixture float is not in Go decimal form: %s", decimal)
+	damaged := bytes.Replace(payload, []byte(`"placeholder"`), []byte(`"corrupted"`), 1)
+	if bytes.Equal(damaged, payload) {
+		t.Fatalf("missing placeholder in %s", payload)
 	}
-	var digestPayload []byte
-	var domain []byte
-	switch event.Format {
-	case core.RelayEventFormatV2:
-		mirror := struct {
-			Ordinal      uint64  `json:"ordinal"`
-			RecordedAtMs int64   `json:"recorded_at_ms"`
-			CommandID    *string `json:"command_id,omitempty"`
-			Observation  any     `json:"observation"`
-		}{Ordinal: event.Ordinal, RecordedAtMs: event.RecordedAtMs, CommandID: event.CommandID, Observation: event.Observation}
-		digestPayload, err = core.SerdeJSON(mirror)
-		domain = core.RelayEventDigestDomainV2
-	case core.RelayEventFormatV1:
-		mirror := struct {
-			Ordinal        uint64  `json:"ordinal"`
-			PreviousDigest string  `json:"previous_digest"`
-			RecordedAtMs   int64   `json:"recorded_at_ms"`
-			CommandID      *string `json:"command_id,omitempty"`
-			Observation    any     `json:"observation"`
-		}{Ordinal: event.Ordinal, PreviousDigest: event.PreviousDigest, RecordedAtMs: event.RecordedAtMs, CommandID: event.CommandID, Observation: event.Observation}
-		digestPayload, err = core.SerdeJSON(mirror)
-		domain = core.RelayEventDigestDomain
-	default:
-		t.Fatalf("unexpected fixture format %d", event.Format)
-	}
-	if err != nil {
+	var corrupted core.RelayEvent
+	if err := json.Unmarshal(damaged, &corrupted); err != nil {
 		t.Fatal(err)
 	}
-	rewritten := bytes.Replace(digestPayload, []byte(rustFloatDecimal), []byte(rustFloatExponent), 1)
-	if bytes.Equal(rewritten, digestPayload) {
-		t.Fatalf("digest payload carries no decimal float to rewrite: %s", digestPayload)
+	if err := core.ValidateRelayEventSelf(&corrupted); err == nil {
+		t.Fatal("corrupted event verifies")
 	}
-	h := sha256.New()
-	h.Write(domain)
-	h.Write(rewritten)
-	digest := core.LowerHex(h.Sum(nil))
-	// The fixture fails Go's self-check exactly as the incident event did.
-	event.Digest = digest
-	if err := core.ValidateRelayEventSelf(&event); err == nil {
-		t.Fatal("rewritten fixture passes Go self-validation")
-	}
-	final, err := core.SerdeJSON(&event)
-	if err != nil {
+	if _, err := db.Exec("UPDATE outbox_events SET payload=?1 WHERE ordinal=?2", damaged, ordinal); err != nil {
 		t.Fatal(err)
 	}
-	final = bytes.Replace(final, []byte(rustFloatDecimal), []byte(rustFloatExponent), 1)
-	if _, err := db.Exec("UPDATE outbox_events SET payload=?1, digest=?2 WHERE ordinal=?3", final, digest, ordinal); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec("UPDATE meta SET latest_digest=?1 WHERE id=1", digest); err != nil {
-		t.Fatal(err)
-	}
-	return digest
+	return event.Digest
 }
 
 // rewriteLockedRelayEvent shuts the shared relay down, rewrites the event
-// as the Rust-float fixture, reopens the same root, swaps it into the
+// as a corrupted row, reopens the same root, swaps it into the
 // locked relay the peer serves, and proves an attach from the previous
 // cursor now refuses with the unreadable_history flag naming the damaged
 // event itself. Returns the damaged event's stored digest.
@@ -143,7 +69,7 @@ func rewriteLockedRelayEvent(t *testing.T, relay *lockedRelay, root string, ordi
 	relay.mu.Lock()
 	relay.relay.Shutdown()
 	relay.mu.Unlock()
-	digest := rewriteRelayEventAsRustFloat(t, root, ordinal)
+	digest := corruptRelayEvent(t, root, ordinal)
 	reopened, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
 	if err != nil {
 		t.Fatal(err)

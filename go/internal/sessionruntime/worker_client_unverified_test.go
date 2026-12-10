@@ -5,8 +5,6 @@ package sessionruntime
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -25,72 +23,34 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
-// unverifiedAssessment is the observation shape of the Rust-written event
-// that wedged three sessions on 2026-12-10: a turn assessment whose quota
-// probability (6.640116052643908e-6) Rust's ryu formatter writes in exponent
-// form below 1e-5, where Go's digest encoder writes decimal form.
-func unverifiedAssessment() core.RelayObservationTurnAssessmentUpdated {
-	return core.RelayObservationTurnAssessmentUpdated{Assessment: core.TurnAssessment{
-		TurnID:           "turn-1",
-		CompletedOrdinal: 1,
-		Revision:         1,
-		Glide: &core.Probabilities{
-			Input:          core.Distribution[core.Input]{Probabilities: core.Input{None: 1}},
-			Failure:        core.Distribution[core.Failure]{Probabilities: core.Failure{Quota: 6.640116052643908e-6}},
-			Work:           core.Distribution[core.Work]{Probabilities: core.Work{Finished: 1}},
-			TurnState:      core.Distribution[core.TurnState]{Probabilities: core.TurnState{Finished: 1}},
-			PermissionVeto: core.Distribution[core.PermissionVeto]{Probabilities: core.PermissionVeto{}},
-			Background:     core.Distribution[core.Background]{Probabilities: core.Background{}},
-		},
-	}}
-}
-
-// unverifiedFixtureEvent is a v2 event whose digest was computed over the
-// exponent-form payload, exactly as the Rust worker wrote it. Go recomputes
-// the digest over its decimal encoding and rejects the event.
+// unverifiedFixtureEvent changes an observation after its digest was computed.
 func unverifiedFixtureEvent(t *testing.T) core.RelayEvent {
 	t.Helper()
-	type payloadV2 struct {
-		Ordinal      uint64 `json:"ordinal"`
-		RecordedAtMs int64  `json:"recorded_at_ms"`
-		Observation  any    `json:"observation"`
-	}
-	encoded, err := core.SerdeJSON(payloadV2{Ordinal: 1, RecordedAtMs: 100, Observation: unverifiedAssessment()})
+	event := core.RelayEvent{Format: core.RelayEventFormatV2, Ordinal: 1, RecordedAtMs: 100, Observation: core.RelayObservationWarning{Message: "original"}}
+	digest, err := core.RelayEventDigest(&event)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Rewrite the quota number's text into Rust's exponent form.
-	quota := `"quota":`
-	at := strings.Index(string(encoded), quota)
-	if at < 0 {
-		t.Fatalf("fixture payload carries no quota: %s", encoded)
+	event.Digest = digest
+	encoded, err := core.SerdeJSON(&event)
+	if err != nil {
+		t.Fatal(err)
 	}
-	rest := string(encoded)[at+len(quota):]
-	end := strings.IndexAny(rest, ",}")
-	if end < 0 {
-		t.Fatalf("fixture payload quota is unterminated: %s", encoded)
+	damaged := strings.Replace(string(encoded), `"original"`, `"corrupted"`, 1)
+	if damaged == string(encoded) {
+		t.Fatal("missing original message")
 	}
-	if rest[:end] == "6.640116052643908e-6" {
-		t.Fatalf("fixture premise fails: Go already encodes the quota in exponent form: %s", encoded)
+	if err := json.Unmarshal([]byte(damaged), &event); err != nil {
+		t.Fatal(err)
 	}
-	rewritten := string(encoded)[:at+len(quota)] + "6.640116052643908e-6" + rest[end:]
-	hash := sha256.New()
-	hash.Write(core.RelayEventDigestDomainV2)
-	hash.Write([]byte(rewritten))
-	return core.RelayEvent{
-		Format:       core.RelayEventFormatV2,
-		Ordinal:      1,
-		RecordedAtMs: 100,
-		Digest:       hex.EncodeToString(hash.Sum(nil)),
-		Observation:  unverifiedAssessment(),
-	}
+	return event
 }
 
 func TestUnverifiedFixtureEventFailsDigestVerification(t *testing.T) {
 	event := unverifiedFixtureEvent(t)
 	err := core.ValidateRelayEventSelf(&event)
 	if err == nil || !strings.Contains(err.Error(), "relay event 1 digest is invalid") {
-		t.Fatalf("fixture must fail Go digest verification like the Rust event did: %v", err)
+		t.Fatalf("fixture must fail digest verification: %v", err)
 	}
 	good := event
 	digest, err := core.RelayEventDigest(&good)
@@ -99,7 +59,7 @@ func TestUnverifiedFixtureEventFailsDigestVerification(t *testing.T) {
 	}
 	good.Digest = digest
 	if err := core.ValidateRelayEventSelf(&good); err != nil {
-		t.Fatalf("the same event under Go's encoding must verify: %v", err)
+		t.Fatalf("the same event with a corrected digest must verify: %v", err)
 	}
 }
 
@@ -300,11 +260,7 @@ func TestConnectCarriesHelloAndStatusOnVerificationFailure(t *testing.T) {
 			}
 			if ok, isOk := response.Body.(core.RelayResponseBodyOk); isOk {
 				if attached, isAttached := ok.Payload.(core.RelayResponsePayloadAttached); isAttached && len(attached.Events) > 0 {
-					// Serve the journaled event rewritten, as the other
-					// build wrote it: its digest no longer recomputes
-					// under this build's encoding. (The float-form
-					// fidelity of the real event is proven by the
-					// fixture test above; this exercises the carry.)
+					// Change the journaled observation without updating its digest.
 					event := attached.Events[0]
 					warning := event.Observation.(core.RelayObservationWarning)
 					warning.Message += " (rewritten)"
