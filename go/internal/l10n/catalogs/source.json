@@ -87,11 +87,6 @@
         "internal/tui/actions.go"
       ]
     },
-    "Answer this request in the session.": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
     "Anywhere": {
       "in": [
         "internal/tui/actions.go"
@@ -153,16 +148,6 @@
       ]
     },
     "Choose the profile, project, target, and mounts in the full wizard.": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
-    "Clear & Next": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
-    "Clear & Next in the Priority view.": {
       "in": [
         "internal/tui/actions.go"
       ]
@@ -278,7 +263,17 @@
         "internal/tui/palette.go"
       ]
     },
+    "Dismiss": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
     "Dismiss notification": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
+    "Dismiss this Decision Card without selecting an option.": {
       "in": [
         "internal/tui/actions.go"
       ]
@@ -804,6 +799,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Retired: was to ignore all notifications from a session.": {
+      "in": [
+        "internal/tui/actions.go"
+      ]
+    },
     "Run": {
       "in": [
         "internal/tui/palette.go"
@@ -970,11 +970,6 @@
       ]
     },
     "Skip": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
-    "Skip this card and ignore all notifications from its session.": {
       "in": [
         "internal/tui/actions.go"
       ]
@@ -1227,11 +1222,6 @@
       ]
     },
     "menu": {
-      "in": [
-        "internal/tui/actions.go"
-      ]
-    },
-    "next": {
       "in": [
         "internal/tui/actions.go"
       ]
