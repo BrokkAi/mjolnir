@@ -11,7 +11,15 @@ linters:
     - gochecksumtype
     # Catch incorrect use of parallel tests.
     - tparallel
+    # Log calls: constant messages, snake_case keys (AGENTS.md "Logging").
+    - sloglint
   settings:
+    sloglint:
+      no-mixed-args: true
+      static-msg: true
+      key-naming-case: snake
+      # session_id, profile_id and error are the standard names.
+      forbidden-keys: ["session", "profile", "err"]
     exhaustive:
       default-signifies-exhaustive: true
     gochecksumtype:
