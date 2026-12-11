@@ -53,7 +53,7 @@ func testKillProcess(pid int) error {
 	if err != nil {
 		return err
 	}
-	defer windows.CloseHandle(process)
+	defer func() { _ = windows.CloseHandle(process) }()
 	return windows.TerminateProcess(process, 1)
 }
 
