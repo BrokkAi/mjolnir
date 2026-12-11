@@ -267,7 +267,7 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 	// discovery and Muse's single-repository check read that list.
 	visited := []string{primary}
 	for _, directory := range workerWorkspace.WorkingDirectories {
-		visited = append(visited, core.Join(visited[len(visited)-1], directory))
+		visited = append(visited, core.JoinForSSH(backend.HostOS(), visited[len(visited)-1], directory))
 	}
 	cwd := visited[len(visited)-1]
 	visited = visited[:len(visited)-1]
