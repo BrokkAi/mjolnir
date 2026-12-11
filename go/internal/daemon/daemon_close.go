@@ -1613,7 +1613,10 @@ func (r *RuntimeState) resumeStartupCleanups(ctx context.Context, immediately bo
 	for _, sessionID := range ids {
 		result, err := r.startAutomaticLifecycle(ctx, sessionID, lifecycleKindStartupCleanup,
 			func(ctx context.Context, _ *RuntimeState, sessionID string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
-				return blocking(ctx, func() (daemonLifecycleResult, error) {
+				// The durable startup-cleanup record stays until this work
+				// succeeds, and the waiter below retries it, so every failure
+				// here is one that will be retried.
+				result, err := blocking(ctx, func() (daemonLifecycleResult, error) {
 					loaded, err := controller.ControllerLoad()
 					if err != nil {
 						return nil, err
@@ -1629,6 +1632,7 @@ func (r *RuntimeState) resumeStartupCleanups(ctx context.Context, immediately bo
 					}
 					return daemonLifecycleResultDone{}, nil
 				})
+				return result, core.RetryScheduled(err)
 			})
 		if err != nil {
 			slog.Debug("startup cleanup admission deferred", "session_id", sessionID, "error", errorChainText(err))

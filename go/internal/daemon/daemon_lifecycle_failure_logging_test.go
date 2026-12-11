@@ -543,9 +543,11 @@ func TestPhonePublicationFailureLogsCauseInBothOrderings(t *testing.T) {
 				replies := pendingActionReplies{}
 				publishPhoneActionStart(phoneActionStarted{actionID: 7, sessionID: id, published: publisher}, active, actions, cancellations, &replies, state)
 				if !cancelFirst {
-					got := <-observed
-					if got == nil || errors.Is(got, core.ErrOperationCancelled) {
-						t.Fatalf("publication observation = %v", got)
+					// The publisher asks for cancellation before it sends its
+					// error, so the waiter may see either one; what must not
+					// vary is the logged level and cause, checked below.
+					if got := <-observed; got == nil {
+						t.Fatal("the create observed no publication outcome")
 					}
 				}
 				close(release)
@@ -616,6 +618,52 @@ func TestMoveDestinationCleanupRetryLogsWarningWithoutError(t *testing.T) {
 	}
 	if _, ok := saved.PreparedDestination.State.(core.PreparedDestinationStateCleanupPending); !ok {
 		t.Fatalf("destination retry state = %#v", saved.PreparedDestination.State)
+	}
+}
+
+func TestStartupCleanupReloadFailureRemainsPendingForRetry(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	config := core.DefaultConfig()
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("startup-cleanup-retry", core.DefaultWorkspaceID, core.SessionStateStartupCleanup)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The work's controller load fails, while the lifecycle's subsequent
+	// state reload succeeds so its separate error path cannot mask the retry.
+	state.controllerLoader = func() (controller.Controller, error) { return loaded, nil }
+	if err := os.WriteFile(core.ConfigPath(), []byte("invalid = ["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state.resumeStartupCleanups(t.Context(), true)
+	pollDaemonTest(t, 30*time.Second, "startup cleanup retry warning", func() bool {
+		return strings.Contains(logs.String(), "failed startup cleanup remains pending; retry in 30s")
+	})
+	text := logs.String()
+	if !strings.Contains(text, "level=WARN msg=\"failed startup cleanup remains pending; retry in 30s\"") || !strings.Contains(text, "level=DEBUG msg=\"lifecycle cleanup will retry\"") {
+		t.Fatalf("missing retry diagnostics:\n%s", text)
+	}
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, "level=ERROR") {
+			t.Errorf("retry logged at ERROR: %s", line)
+		}
+	}
+	saved, err := store.LoadSessionRecord(session.ID)
+	if err != nil || saved == nil || saved.State != core.SessionStateStartupCleanup {
+		t.Fatalf("startup cleanup record = %#v (%v), want pending", saved, err)
 	}
 }
 
