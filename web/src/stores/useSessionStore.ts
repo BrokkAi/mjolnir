@@ -83,7 +83,8 @@ interface SessionState {
   staleDetailIds: Record<string, true>;
   /**
    * Renewed by every row change and `detail_changed`, so an in-flight detail fetch can tell it
-   * is stale. Kept only for sessions something can compare one against (`tracksDetailEpoch`).
+   * is stale. Kept only for sessions something can compare one against (`tracksDetailEpoch`):
+   * every transition that ends that releases it (`releaseDetailEpochs`).
    */
   detailEpochs: Record<string, number>;
   detailLoadingIds: Record<string, true>;
@@ -136,6 +137,21 @@ const nextDetailEpoch = () => ++lastDetailEpoch;
 /** A session needs a detail epoch only while it has a held row, a cached detail row or a request in flight. */
 function tracksDetailEpoch(id: string, rows: Record<string, SessionRow>, cache: Record<string, SessionRow>): boolean {
   return Boolean(rows[id] || cache[id]) || detailRequests.has(id);
+}
+/** `epochs` without the entries of those `ids` that nothing tracks any more. */
+function releaseDetailEpochs(
+  epochs: Record<string, number>,
+  ids: Iterable<string>,
+  rows: Record<string, SessionRow>,
+  cache: Record<string, SessionRow>,
+): Record<string, number> {
+  let next = epochs;
+  for (const id of ids) {
+    if (!(id in next) || tracksDetailEpoch(id, rows, cache)) continue;
+    if (next === epochs) next = { ...epochs };
+    delete next[id];
+  }
+  return next;
 }
 /** Ref-counted session IDs currently mounted by open views so LRU never evicts them. */
 const pinnedOnDemand = new Map<string, number>();
@@ -600,11 +616,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       if (onDemandCloned) {
         onDemandOrder = onDemandOrder.filter(key => Boolean(onDemandSessionsById[key]));
       }
-      if (sessionsChanged) {
-        for (const id of Object.keys(detailEpochs)) {
-          if (!tracksDetailEpoch(id, sessionsById, onDemandSessionsById)) delete detailEpochs[id];
-        }
-      }
+      detailEpochs = releaseDetailEpochs(detailEpochs, changes.map(([id]) => id), sessionsById, onDemandSessionsById);
       for (const id of detailChangedIds) {
         if (!tracksDetailEpoch(id, sessionsById, onDemandSessionsById)) continue;
         const held = sessionsById[id];
@@ -676,14 +688,17 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             const staleDetailIds = { ...state.staleDetailIds };
             if (changedMeanwhile) staleDetailIds[id] = true;
             else delete staleDetailIds[id];
+            const evicted: string[] = [];
             while (order.length > 64) {
               const index = order.findIndex(other => other !== id && !pinnedOnDemand.has(other));
               if (index < 0) break;
-              const [evicted] = order.splice(index, 1);
-              delete cache[evicted];
-              delete staleDetailIds[evicted];
+              const [gone] = order.splice(index, 1);
+              evicted.push(gone);
+              delete cache[gone];
+              delete staleDetailIds[gone];
             }
-            return { onDemandSessionsById: cache, onDemandOrder: order, detailErrors, staleDetailIds };
+            const detailEpochs = releaseDetailEpochs(state.detailEpochs, evicted, state.sessionsById, cache);
+            return { onDemandSessionsById: cache, onDemandOrder: order, detailErrors, staleDetailIds, detailEpochs };
           }
           changedMeanwhile = (state.detailEpochs[id] ?? 0) !== epoch;
           const { [id]: _error, ...detailErrors } = state.detailErrors;
@@ -735,7 +750,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         detailRequests.delete(id);
         set(state => {
           const { [id]: _done, ...detailLoadingIds } = state.detailLoadingIds;
-          return { detailLoadingIds };
+          return { detailLoadingIds, detailEpochs: releaseDetailEpochs(state.detailEpochs, [id], state.sessionsById, state.onDemandSessionsById) };
         });
       }
     }
@@ -756,7 +771,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       const { [id]: _removed, ...onDemandSessionsById } = state.onDemandSessionsById;
       const { [id]: _stale, ...staleDetailIds } = state.staleDetailIds;
       const row = state.sessionsById[id] ?? state.onDemandSessionsById[id];
-      return { onDemandSessionsById, onDemandOrder: state.onDemandOrder.filter(key => key !== id), staleDetailIds, sessionRemovalEpoch: state.sessionRemovalEpoch + 1, ...catalogEpochs(state, row ? [row] : [], !row, []) };
+      const detailEpochs = releaseDetailEpochs(state.detailEpochs, [id], state.sessionsById, onDemandSessionsById);
+      return { onDemandSessionsById, onDemandOrder: state.onDemandOrder.filter(key => key !== id), staleDetailIds, detailEpochs, sessionRemovalEpoch: state.sessionRemovalEpoch + 1, ...catalogEpochs(state, row ? [row] : [], !row, []) };
     });
   },
 

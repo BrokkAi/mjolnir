@@ -220,7 +220,11 @@ describe('session store: snapshot and stream frames', () => {
   it('keeps detail epochs only for sessions still held, cached or being fetched', async () => {
     sessions().applySnapshot(snapshot([liveRow('a'), liveRow('b')], { sequence: 1 }));
     let release!: (response: Response) => void;
-    mockFetch({ '/api/v1/sessions/b/row': () => new Promise<Response>(resolve => { release = resolve; }) });
+    mockFetch({
+      '/api/v1/sessions/b/row': () => new Promise<Response>(resolve => { release = resolve; }),
+      '/api/v1/sessions/gone/row': () => jsonResponse({ error: 'gone' }, { status: 404 }),
+      '/api/v1/sessions/new/row': () => jsonResponse({ row: liveRow('new') }),
+    });
     const pending = sessions().ensureSessionDetail('b', { force: true });
     // Both leave the feed: only the one with a request in flight keeps an epoch,
     // and that request still sees that its session changed.
@@ -229,9 +233,28 @@ describe('session store: snapshot and stream frames', () => {
     release(jsonResponse({ row: liveRow('b', { title: 'Old' }) }));
     await pending;
     expect(sessions().staleDetailIds.b).toBe(true);
+
+    // Every way out of the cache releases the epoch too: a 404 once its request ends,
+    // eviction, and forgetting a destroyed session.
+    const old = Array.from({ length: 64 }, (_, index) => `old-${index}`);
+    useSessionStore.setState(state => ({
+      onDemandSessionsById: { ...state.onDemandSessionsById, gone: liveRow('gone'), ...Object.fromEntries(old.map(id => [id, liveRow(id)])) },
+      onDemandOrder: [...old, ...state.onDemandOrder, 'gone'],
+    }));
+    sessions().applyFrame(delta(2, 3, { detail_changed: ['gone', 'old-0'] }));
+    expect(sessions().detailEpochs.gone).toBeDefined();
+    expect(sessions().detailEpochs['old-0']).toBeDefined();
+    await expect(sessions().ensureSessionDetail('gone')).rejects.toThrow();
+    expect(sessions().detailEpochs.gone).toBeUndefined();
+    await sessions().ensureSessionDetail('new');
+    expect(sessions().onDemandSessionsById['old-0']).toBeUndefined();
+    expect(sessions().detailEpochs['old-0']).toBeUndefined();
+    sessions().forgetDestroyedSession('b');
+    expect(sessions().detailEpochs.b).toBeUndefined();
+
     // A replacement snapshot keeps epochs for its rows and the cached detail, not for history.
-    sessions().applySnapshot(snapshot([liveRow('c')], { sequence: 3 }));
-    expect(Object.keys(sessions().detailEpochs).sort()).toEqual(['b', 'c']);
+    sessions().applySnapshot(snapshot([liveRow('c')], { sequence: 4 }));
+    expect(Object.keys(sessions().detailEpochs).sort()).toEqual(['c', ...Object.keys(sessions().onDemandSessionsById)].sort());
   });
 
   it('keeps on-demand detail stale when it changes during an in-flight fetch', async () => {
