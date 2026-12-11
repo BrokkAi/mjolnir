@@ -695,13 +695,9 @@ func TestGoldenElicitationDialog(t *testing.T) {
 	steps = append(steps, "click Other, write Valkey: "+pageAnswer(toggles))
 	elAppendGoldenState(&output, "Claude clicks and Space toggle the pick", elRenderedInPane(toggles, 100, 20), steps)
 
-	// A double-click on an option is an activation, as on any other list:
-	// the option ends picked and the question is answered. A real
-	// double-click lands twice on one screen cell, and the first click moves
-	// the cursor, which reflows the rows below it, so the second click lands
-	// on whatever row now occupies that cell. Starting from the default
-	// cursor on the first option, that is Other on the recorded form and Dragonfly once
-	// a third option follows Memcached.
+	// A second completed click on a different row after reflow picks that
+	// row instead of confirming the first option.
+
 	withDragonfly := elFixture(t, "claude-ask-user-question.json")
 	question := elPath(withDragonfly, "requestedSchema", "properties", "question_0").(map[string]any)
 	question["oneOf"] = append(question["oneOf"].([]any), map[string]any{
@@ -727,11 +723,20 @@ func TestGoldenElicitationDialog(t *testing.T) {
 			return character == '│' || unicode.IsSpace(character)
 		})
 		response := elClickCellAt(double, column, row, first.Add(DoubleClickInterval/2))
+		if response != nil || double.currentQuestion != 0 || double.confirmed.contains(0) {
+			t.Fatalf("%s: changed-target click confirmed the question", c.label)
+		}
+		if c.label == "with Dragonfly after Memcached" {
+			selected := double.values[double.displayFields[0].field].(*fieldValueSingle).Selected
+			if selected == nil || *selected != 2 {
+				t.Fatalf("changed-target click selected %v, want Dragonfly", selected)
+			}
+		}
 		steps = append(steps, fmt.Sprintf("%s: second click lands on %s; %s, answered=%t, now on question %d, response=%s",
 			c.label, core.RustDebugString(underCell), pageAnswer(double), double.confirmed.contains(0),
 			double.currentQuestion+1, elOptionResponseDebug(response)))
 	}
-	elAppendGoldenState(&output, "Claude double-click picks the option and answers", elRenderedInPane(double, 100, 20), steps)
+	elAppendGoldenState(&output, "Claude second click after reflow picks its current target", elRenderedInPane(double, 100, 20), steps)
 
 	// Enter submits what is already there; it never turns the cursor into a
 	// pick. A required question with no pick or Other text stays unanswered.
@@ -1026,6 +1031,22 @@ func TestGoldenElicitationDialog(t *testing.T) {
 		elAppendGoldenState(&output, c.label, elRenderedInPane(dialog, 100, 30),
 			[]string{"field value=" + elFieldValueDebug(dialog.values[0])})
 	}
+
+	detailSpace := elPlanReview(4)
+	elKey(detailSpace, tea.KeyDown, 0)
+	elKey(detailSpace, ' ', 0)
+	firstSpace := elResultContentDebug(detailSpace.questionContent(0))
+	detailField := *detailSpace.displayFields[0].custom
+	firstText := detailSpace.values[detailField].(*fieldValueText).Input.Value()
+	elKey(detailSpace, ' ', 0)
+	secondText := detailSpace.values[detailField].(*fieldValueText).Input.Value()
+	if firstText != "" || secondText != " " {
+		t.Fatalf("detail Space text: first %q, second %q", firstText, secondText)
+	}
+	elAppendGoldenState(&output, "Space picks then edits detail", elRenderedInPane(detailSpace, 100, 14), []string{
+		"first Space: " + firstSpace + "; text=" + core.RustDebugString(firstText),
+		"second Space: " + elResultContentDebug(detailSpace.questionContent(0)) + "; text=" + core.RustDebugString(secondText),
+	})
 
 	revise := elPlanReview(4)
 	elAppendGoldenState(&output, "plan review implement option selected", elRenderedInPane(revise, 100, 30), nil)

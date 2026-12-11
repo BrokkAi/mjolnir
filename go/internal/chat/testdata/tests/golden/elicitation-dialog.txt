@@ -208,29 +208,29 @@ Space on Redis: Ok({"question_0": String("Redis")})
 Space on Redis again: Ok({})
 click Other, write Valkey: Ok({"question_0_custom": String("Valkey")})
 
-=== Claude double-click picks the option and answers (100x20) ===
-╭ × Question 2/2 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+=== Claude second click after reflow picks its current target (100x20) ===
+╭ × Question 1/2 · 2 unanswered ───────────────────────────────────────────────────────────────────╮
 │ QUESTION  Question                                                                               │
-│Targets                                                                                           │
-│Which platforms should CI cover?                                                                  │
+│Cache                                                                                             │
+│Which cache should the service use?                                                               │
 │                                                                                                  │
 │Please answer the following questions.                                                            │
-│☐ 1  linux                                                                                        │
-│☐ 2  macos                                                                                        │
-│☐ 3  windows                                                                                      │
+│  1  Redis                                                                                        │
+│  2  Memcached                                                                                    │
+│›  3  Dragonfly                                                                                   │
+│    Redis-compatible, multi-threaded                                                              │
 │✎ Other                                                                                           │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
+│  Next     Previous     Decline     Cancel                                                        │
 │                                                                                                  │
-│  Confirm     Previous     Decline     Cancel                                                     │
-│                                                                                                  │
-│Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
+│Option 3 chosen — Enter or Next continues. · Alt+←/→ steps                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-recorded form: second click lands on "✎ Other"; Ok({"question_0": String("Memcached")}), answered=true, now on question 2, response=None
-with Dragonfly after Memcached: second click lands on "3  Dragonfly"; Ok({"question_0": String("Memcached")}), answered=true, now on question 2, response=None
+recorded form: second click lands on "✎ Other"; Ok({"question_0": String("Memcached")}), answered=false, now on question 1, response=None
+with Dragonfly after Memcached: second click lands on "3  Dragonfly"; Ok({"question_0": String("Dragonfly")}), answered=false, now on question 1, response=None
 
 === Claude Enter does not pick the cursor option (100x20) ===
 ╭ × Question 1/2 · 2 unanswered ───────────────────────────────────────────────────────────────────╮
@@ -621,6 +621,24 @@ field value=Boolean(true)
 │Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 field value=Boolean(true)
+
+=== Space picks then edits detail (100x14) ===
+╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮
+│ QUESTION  Plan review                                                                            │
+│plan-line-00                                                                                      │
+│plan-line-01                                                                                      │
+│plan-line-02                                                                                      │
+│1/1  Architecture (required)                                                                      │
+│  1  Implement                                                                                    │
+│›  2  Revise                                                                                      │
+│    Describe what the agent should change                                                         │
+│>                                                                                                 │
+│  Confirm option 2     Decline     Cancel                                                         │
+│                                                                                                  │
+│PgUp/PgDn scroll · Option 2 chosen — Enter or Confirm sends it; Alt+2 clears.                     │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+first Space: Ok({"question_0": String("revise")}); text=""
+second Space: Ok({"question_0": String("revise")}); text=" "
 
 === plan review implement option selected (100x30) ===
 ╭ × Question 1/1 · 1 unanswered ───────────────────────────────────────────────────────────────────╮

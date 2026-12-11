@@ -1029,6 +1029,19 @@ func (d *elicitationDialog) handleKeyInView(key tea.KeyMsg) *core.ElicitationRes
 		return nil
 	}
 	d.error = nil
+	// On an unpicked detail option, Space picks before it edits the detail.
+	if code == ' ' && modifiers == 0 && !d.confirmingUnanswered {
+		if focused, ok := d.view.form.Focused(); ok && focused.kind == elicitationControlKindField && focused.field < len(d.displayFields) {
+			display := d.displayFields[focused.field]
+			if display.customOption != nil && d.optionCursors[display.field] == *display.customOption {
+				if value, single := d.values[display.field].(*fieldValueSingle); single && (value.Selected == nil || *value.Selected != *display.customOption) {
+					d.view.form.CancelPointer()
+					d.pickOption(display, *display.customOption)
+					return nil
+				}
+			}
+		}
+	}
 	// Inline custom answers retain their parent question's focus. Text
 	// editing and option navigation are distinct operations on that page.
 	if _, custom, ok := d.editableField(); ok && custom &&
@@ -1123,36 +1136,33 @@ func (d *elicitationDialog) handleMouseInView(mouse tea.MouseMsg, now time.Time)
 	if wheel {
 		d.view.lastOptionClick = nil
 	}
-	// The dialog alone decides double-clicks on pages that pick on purpose:
-	// a second click on the cell of the last option click, within the
-	// interval, is a double-click on the option drawn there then, whatever
-	// the first click has since reflowed onto that cell. The second click
-	// must be one the form completed (pressed and released on one control);
-	// a release after a press elsewhere confirms nothing.
+	// Only a completed second click on the same option confirms it. The
+	// first click can reflow the list, moving another option under the cell.
+	clickedIndex, clickedRow, clicked := 0, 0, false
+	if click {
+		switch interaction := result.Action.(type) {
+		case InteractionSelect[elicitationControl]:
+			if interaction.ID.kind == elicitationControlKindField {
+				clickedIndex, clickedRow, clicked = interaction.ID.field, interaction.Index, true
+			}
+		case InteractionActivate[elicitationControl]:
+			if interaction.ID.kind == elicitationControlKindField {
+				if row, ok := d.view.form.Selected(interaction.ID); ok {
+					clickedIndex, clickedRow, clicked = interaction.ID.field, row, true
+				}
+			}
+		}
+	}
 	if click && d.view.lastOptionClick != nil {
 		first := *d.view.lastOptionClick
 		d.view.lastOptionClick = nil
-		if result.Action != nil && first.column == event.X && first.row == event.Y && now.Sub(first.at) <= DoubleClickInterval {
+		if clicked && clickedIndex == first.field && clickedRow == first.option &&
+			first.column == event.X && first.row == event.Y && now.Sub(first.at) <= DoubleClickInterval {
 			return d.doubleClickOption(first.field, first.option)
 		}
 	}
 	if result.Action != nil {
 		interaction := result.Action
-		clickedIndex, clickedRow, clicked := 0, 0, false
-		if click {
-			switch interaction := interaction.(type) {
-			case InteractionSelect[elicitationControl]:
-				if interaction.ID.kind == elicitationControlKindField {
-					clickedIndex, clickedRow, clicked = interaction.ID.field, interaction.Index, true
-				}
-			case InteractionActivate[elicitationControl]:
-				if interaction.ID.kind == elicitationControlKindField {
-					if row, ok := d.view.form.Selected(interaction.ID); ok {
-						clickedIndex, clickedRow, clicked = interaction.ID.field, row, true
-					}
-				}
-			}
-		}
 		if clicked && clickedIndex < len(d.displayFields) && d.picksOnPurpose(d.displayFields[clickedIndex]) {
 			return d.clickOptionOnPurpose(clickedIndex, clickedRow, event, now)
 		}
@@ -1549,8 +1559,8 @@ func (d *elicitationDialog) scrollMessage(delta int) {
 
 // clickOptionOnPurpose is a single click on row of a page that picks on
 // purpose, the list's own activation included. On an option it toggles the
-// option as Space does and records the click, so a second click on the same
-// cell is a double-click on this option. On the text row it starts writing.
+// option as Space does and records the click for double-click detection.
+// On the text row it starts writing.
 func (d *elicitationDialog) clickOptionOnPurpose(index, row int, mouse tea.Mouse, now time.Time) *core.ElicitationResponse {
 	d.focusControl(index)
 	d.selectOption(row)
