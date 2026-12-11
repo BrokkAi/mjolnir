@@ -452,12 +452,7 @@ func recordMissingMoveArchives(state *core.StateState, operations []core.MoveOpe
 			continue
 		}
 		record := state.Sessions.GetShared(operation.Selection.SessionID)
-		var published *string
-		if record != nil {
-			published = record.LastError
-		}
-		if operation.IsActive() ||
-			!(published != nil && strings.HasPrefix(*published, core.MoveFailurePrefix)) {
+		if operation.IsActive() || record == nil || record.FailureKind() != core.SessionFailureMove {
 			if err := store.SaveMoveOperation(&operation); err != nil {
 				return err
 			}
@@ -475,8 +470,7 @@ func RecordFinishedMoveRecovery(state *core.StateState, operation *core.MoveOper
 	record := state.Sessions.GetShared(operation.Selection.SessionID)
 	operation.UpdatedAt = now()
 	if !operation.IsActive() &&
-		record != nil && record.LastError != nil &&
-		strings.HasPrefix(*record.LastError, core.MoveFailurePrefix) {
+		record != nil && record.FailureKind() == core.SessionFailureMove {
 		generation, err := store.LoadSuspendGeneration(operation.Selection.SessionID)
 		if err != nil {
 			return err
@@ -487,7 +481,7 @@ func RecordFinishedMoveRecovery(state *core.StateState, operation *core.MoveOper
 			failedMoveRecovery(operation, state, generation != nil),
 			operation.OperationID,
 		)
-		_, err = store.SaveMoveOutcome(operation, &message, false)
+		_, err = store.SaveMoveOutcome(operation, &message, core.SessionFailureMove, false)
 		return err
 	}
 	return store.SaveMoveOperation(operation)

@@ -525,7 +525,7 @@ func buildObservation(
 	observation.Closing = session.Lifecycle == sessionruntime.ViewerLifecycleCategorySuspending
 	// A live session publishes no raw error text, so a reason on one can
 	// only be the sentence a failed close recorded.
-	if session.LaunchError != nil && core.IsPublicLifecycleError(*session.LaunchError) && session.Operation == nil {
+	if session.LaunchError != nil && session.LaunchErrorKind.Public() && session.Operation == nil {
 		reason := *session.LaunchError
 		observation.CloseFailure = &reason
 	}

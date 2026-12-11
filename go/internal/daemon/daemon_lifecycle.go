@@ -1059,12 +1059,12 @@ func (t *lifecycleTask) run() {
 	if failed && !handedOff && lifecycleWasAccepted {
 		switch kind {
 		case lifecycleKindSuspend, lifecycleKindRestart, lifecycleKindUpgradeContainer:
-			state.recordLifecycleFailure(ctx, sessionID, t.operationReference, failure, kind.failurePrefix())
+			state.recordLifecycleFailure(ctx, sessionID, t.operationReference, failure, kind.failureKind())
 		default:
 		}
 	}
 	if failed && (kind == lifecycleKindForceDestroy || kind == lifecycleKindDestroyStopped) {
-		state.recordLifecycleFailure(ctx, sessionID, t.operationReference, failure, kind.failurePrefix())
+		state.recordLifecycleFailure(ctx, sessionID, t.operationReference, failure, kind.failureKind())
 	}
 	state.noteLifecycleOutcome(sessionID)
 	if err := reachTestHook(ctx, "lifecycle_reservation_before_result_publication"); err != nil {

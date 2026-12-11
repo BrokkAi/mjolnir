@@ -2835,6 +2835,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < sessionFailureFactsRevision {
+		schemaTestExec(t, connection, "DROP TABLE IF EXISTS session_failure_facts")
+	}
 	if version < sessionNoticeWordsRevision {
 		restorePre194SessionNoticeWords(t, connection)
 	}
@@ -5477,5 +5480,42 @@ func TestSessionNoticeWordsForwardMigration(t *testing.T) {
 	}
 	if got := recorded.Words.In(l10n.For("fr")); got != "Échec de la relecture : the reviewer stopped" {
 		t.Fatalf("the words in French = %q", got)
+	}
+}
+
+// A revision-194 store told a session's failure by how its sentence began.
+// The migration gives those rows a kind, a raw error gets none, and when an
+// older daemon then replaces last_error the kind stops counting: the
+// compatibility floor stays where it was.
+func TestSessionFailureFactsForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	connection := schemaTestWriter(t, path)
+	moved, raw := session("legacy-move-failure", "project"), session("legacy-raw-failure", "project")
+	schemaTestMust(t, SaveSessionTo(path, &moved))
+	schemaTestMust(t, SaveSessionTo(path, &raw))
+	stampSchemaVersion(t, path, sessionFailureFactsRevision-1)
+	schemaTestExec(t, connection, `UPDATE sessions SET last_error='the move did not finish while restoring the destination. Resume it. The daemon log records the reason under reference op-1'
+         WHERE session_id='legacy-move-failure';
+         UPDATE sessions SET last_error='ssh: connect to host build-7 port 22: Connection refused' WHERE session_id='legacy-raw-failure'`)
+	connection.Close()
+
+	migrated := schemaTestWriter(t, path)
+	schemaTestExpectState(t, schemaTestState(t, migrated), schemaVersion, minimumCompatibleVersion)
+	kindOf := func(id string) core.SessionFailureKind {
+		t.Helper()
+		state, err := LoadStateFrom(path)
+		schemaTestMust(t, err)
+		return state.Sessions.Index(id).FailureKind()
+	}
+	if got := kindOf("legacy-move-failure"); got != core.SessionFailureMove {
+		t.Fatalf("a failed Move from before the table has kind %q", got)
+	}
+	if got := kindOf("legacy-raw-failure"); got != "" {
+		t.Fatalf("a raw error was given the kind %q", got)
+	}
+	// A revision-194 build writes last_error alone.
+	schemaTestExec(t, migrated, "UPDATE sessions SET last_error='container could not start' WHERE session_id='legacy-move-failure'")
+	if got := kindOf("legacy-move-failure"); got != "" {
+		t.Fatalf("an older build's new error kept the kind %q of the failure it replaced", got)
 	}
 }

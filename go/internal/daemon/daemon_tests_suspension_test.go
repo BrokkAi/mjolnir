@@ -27,7 +27,7 @@ import (
 // item of state.rs: it records why a suspension did not finish, as a close
 // lifecycle's failure is recorded.
 func (r *RuntimeState) recordFailedClose(ctx context.Context, sessionID string, reference string, failure *lifecycleFailure) {
-	r.recordLifecycleFailure(ctx, sessionID, reference, failure, core.CloseFailurePrefix)
+	r.recordLifecycleFailure(ctx, sessionID, reference, failure, core.SessionFailureClose)
 }
 
 func TestSuspensionIntentSurvivesRestartAndMissingWorkerReportsFailure(t *testing.T) {

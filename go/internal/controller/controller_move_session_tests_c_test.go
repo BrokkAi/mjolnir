@@ -696,7 +696,7 @@ func TestInPlaceMoveCancelledAfterStartedSettlesDestinationAndInstallsRecentHand
 	stale := core.MoveFailurePrefix + ": stale cancellation failure"
 	{
 		session := fixture.Controller.State.Sessions.GetMut(core.LatchRelaySession)
-		session.LastError = &stale
+		session.SetLastFailure(core.SessionFailureMove, stale)
 		requireNoError(t, store.SaveSession(session))
 	}
 	if session := tcLoadSession(t); session.LastProfile != InPlaceSourceProfile {
@@ -972,7 +972,7 @@ func TestRetryingDispatchReleasedReleasesAndClearsTheQueueHold(t *testing.T) {
 	}
 	session := tcLoadSession(t)
 	interruptedMessage := core.MoveFailurePrefix + " Move failed: interrupted while releasing dispatch"
-	session.LastError = &interruptedMessage
+	session.SetLastFailure(core.SessionFailureMove, interruptedMessage)
 	requireNoError(t, store.SaveLifecycleSession(&session))
 	admission := store.SessionAdmission(core.LatchRelaySession)
 	executor := stagedMoveExecutor()

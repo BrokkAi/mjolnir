@@ -10,7 +10,9 @@ import (
 	"maps"
 	"runtime"
 	"slices"
+	"strings"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -166,6 +168,9 @@ func (c *RelayClient) reviewerRequest(role *string, request core.ReviewerRequest
 func (c *RelayClient) RespondElicitation(ctx context.Context, elicitationID string, response core.ElicitationResponse) error {
 	payload, err := c.Call(ctx, core.RelayRequestRespondElicitation{ElicitationID: elicitationID, Response: response})
 	if err != nil {
+		if elicitationHadEnded(err) {
+			return client.ElicitationNotPending{Err: err}
+		}
 		return err
 	}
 	if resolved, ok := payload.(core.RelayResponsePayloadElicitationResolved); ok {
@@ -175,6 +180,23 @@ func (c *RelayClient) RespondElicitation(ctx context.Context, elicitationID stri
 		return fmt.Errorf("relay resolved elicitation %s, expected %s", core.RustDebugString(resolved.ElicitationID), core.RustDebugString(elicitationID))
 	}
 	return errors.New("relay returned an unexpected elicitation response")
+}
+
+// elicitationHadEnded is whether the worker refused an answer because the
+// elicitation was no longer pending. The worker says so in the error's
+// detail; a worker from before that detail says it only in its message, and
+// that one sentence of an older worker is read here, the single place that
+// turns it into the typed fact.
+func elicitationHadEnded(err error) bool {
+	var rejected *RelayRejected
+	if !errors.As(err, &rejected) {
+		return false
+	}
+	if _, ended := rejected.Err.Detail.(core.RelayErrorDetailElicitationNotPending); ended {
+		return true
+	}
+	return rejected.Err.Detail == nil && rejected.Err.Code == core.RelayErrorCodeInvalidState &&
+		strings.HasSuffix(rejected.Err.Message, " is no longer pending")
 }
 
 // StopBackgroundTask asks the live worker to stop one process-local

@@ -202,12 +202,14 @@ func quotedFieldList(names []string) string {
 // WithPublicFailure joins only this Move's current public diagnostic.
 // Resume and a new turn retire that diagnostic; a later lifecycle error must
 // not replace it.
-func (r ViewerMoveRecovery) WithPublicFailure(publicError *string) ViewerMoveRecovery {
+func (r ViewerMoveRecovery) WithPublicFailure(publicError *string, kind core.SessionFailureKind) ViewerMoveRecovery {
 	r.FailureNotice = nil
 	if publicError != nil {
 		message := *publicError
+		// The reference is the operation's own ID, which the sentence ends
+		// with: an identity compared whole, not wording.
 		if (r.Phase == "failed" || r.Phase == "cancelled") &&
-			strings.HasPrefix(message, core.MoveFailurePrefix) &&
+			kind == core.SessionFailureMove &&
 			strings.HasSuffix(message, "reference "+r.OperationID) {
 			r.FailureNotice = &message
 		}

@@ -326,6 +326,7 @@ esac
 				movesMust(t, store.SaveLifecycleSession(loaded.State.Sessions.GetShared(id)))
 				_, err = loaded.RecordFailedClose(
 					id,
+					core.SessionFailureClose,
 					fmt.Sprintf("%s: Teardown was interrupted; retry suspension.", core.CloseFailurePrefix),
 					nil,
 				)

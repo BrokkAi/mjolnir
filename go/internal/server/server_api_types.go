@@ -149,6 +149,10 @@ type ApiSession struct {
 	// a running session. Why a turn failed travels in LastTurnDiagnostic,
 	// which a single-session query fills.
 	Error *string `json:"error,omitempty" serde:"default"`
+	// ErrorKind is what kind of failure Error is, when the controller
+	// recorded one: "close", "restart", "move", "container_upgrade" or
+	// "destruction" for a lifecycle operation that did not finish.
+	ErrorKind core.SessionFailureKind `json:"error_kind,omitempty" serde:"default"`
 	// StorageProblem is why this session's target cannot take writes: its
 	// disk is full.
 	StorageProblem *string `json:"storage_problem,omitempty" serde:"default"`
@@ -937,6 +941,7 @@ func ApiSessionFromViewer(session *ViewerSession) ApiSession {
 		Relay:                     nil,
 		HasError:                  session.HasError,
 		Error:                     session.LaunchError,
+		ErrorKind:                 session.LaunchErrorKind,
 		StorageProblem:            session.StorageProblem,
 		ProfileLoginError:         nil,
 		CreatedAt:                 session.CreatedAt,

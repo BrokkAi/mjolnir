@@ -214,19 +214,20 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 	if session.LastError != nil {
 		lastError = moveFinishPtr(*session.LastError)
 	}
+	lastErrorKind := session.FailureKind()
 	var releasedHandoffs []string
 	var status string
 	var errorText, recovery *string
 	if resultErr == nil {
 		core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindCompleted})
-		if lastError != nil && strings.HasPrefix(*lastError, core.MoveFailurePrefix) {
-			lastError = nil
+		if lastErrorKind == core.SessionFailureMove {
+			lastError, lastErrorKind = nil, ""
 		}
 		status = "completed"
 	} else if settledCancellation != nil {
 		core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindSettledCancellation})
-		if lastError != nil && strings.HasPrefix(*lastError, core.MoveFailurePrefix) {
-			lastError = nil
+		if lastErrorKind == core.SessionFailureMove {
+			lastError, lastErrorKind = nil, ""
 		}
 		status = "cancelled"
 		errorText = moveFinishPtr(*settledCancellation)
@@ -278,6 +279,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		)
 		if !settledReloadError {
 			lastError = moveFinishPtr(failedMoveMessage(&phase, cancelled, recoveryText, operation.OperationID))
+			lastErrorKind = core.SessionFailureMove
 		}
 		operation.Error = moveFinishPtr(errorMessage)
 		if cancelled {
@@ -298,7 +300,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		(latest.State == core.SessionStateRunning || latest.State == core.SessionStateDisconnected) {
 		operation.QueueAdmissionFinished = true
 	}
-	failedClosingSource, err := store.SaveMoveOutcome(operation, lastError, failClosingSource)
+	failedClosingSource, err := store.SaveMoveOutcome(operation, lastError, lastErrorKind, failClosingSource)
 	if err != nil {
 		return core.MoveOutcome{}, err
 	}
@@ -322,7 +324,10 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 	if record == nil {
 		return core.MoveOutcome{}, errors.New("Move outcome session")
 	}
-	record.LastError = lastError
+	record.LastError, record.LastFailure = nil, nil
+	if lastError != nil {
+		record.SetLastFailure(lastErrorKind, *lastError)
+	}
 	record.UpdatedAt = operation.UpdatedAt
 	if failedClosingSource {
 		record.State = core.SessionStateError
@@ -559,10 +564,12 @@ func (c *Controller) saveInPlaceMoveOutcome(operation *core.MoveOperation) error
 		session != nil &&
 		session.State == core.SessionStateClosing
 	var lastError *string
+	var lastErrorKind core.SessionFailureKind
 	if session != nil && session.LastError != nil {
 		lastError = moveFinishPtr(*session.LastError)
+		lastErrorKind = session.FailureKind()
 	}
-	failedClosingSource, err := store.SaveMoveOutcome(operation, lastError, failClosingSource)
+	failedClosingSource, err := store.SaveMoveOutcome(operation, lastError, lastErrorKind, failClosingSource)
 	if err != nil {
 		return err
 	}

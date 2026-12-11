@@ -454,8 +454,7 @@ func (c *Controller) recoverMoveManagedBody(ctx context.Context, admission *core
 			if retained {
 				if record := c.State.Sessions.GetMut(id); record != nil {
 					if previous.LastError != nil {
-						lastError := *previous.LastError
-						record.LastError = &lastError
+						record.CopyLastFailure(&previous)
 					} else {
 						record.LastError = nil
 					}

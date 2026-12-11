@@ -3,8 +3,6 @@
 package daemon
 
 import (
-	"strings"
-
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -44,8 +42,7 @@ func InterruptedDestroySessionIDs(controllerArg *controller.Controller) []string
 	for _, session := range controllerArg.State.Sessions.All() {
 		if session.State == core.SessionStateError &&
 			session.Target != nil &&
-			session.LastError != nil &&
-			strings.HasPrefix(*session.LastError, core.DestructionFailurePrefix) {
+			session.FailureKind() == core.SessionFailureDestruction {
 			ids = append(ids, session.ID)
 		}
 	}

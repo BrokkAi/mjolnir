@@ -604,6 +604,9 @@ type MoveOutcome struct {
 	// reject unknown fields, so this must not join the wire shape.
 	PublicError *string `json:"-"`
 	Recovery    *string `json:"recovery"`
+	// RecoveryWords is Recovery in pieces, for the notice the daemon pushes
+	// to each client in its language. In-process only, as PublicError is.
+	RecoveryWords *l10n.Message `json:"-"`
 }
 
 func (o *MoveOutcome) UnmarshalJSON(data []byte) error {

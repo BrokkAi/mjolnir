@@ -7902,6 +7902,11 @@
         "internal/tui/notify.go"
       ]
     },
+    "Finished forward recovery for upgraded Move %s on destination.": {
+      "in": [
+        "internal/controller/controller_move_session_admit.go"
+      ]
+    },
     "Finishing dictation… click the microphone again to cancel": {
       "in": [
         "internal/chat/chat_active_dispatch.go"
@@ -9933,6 +9938,11 @@
     "Move %s for %s (operation %s)": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Move %s was interrupted before the destination took ownership and was rolled back to the source after upgrading. Run `mj move` again.": {
+      "in": [
+        "internal/controller/controller_move_session_recovery.go"
       ]
     },
     "Move a session to another configured profile and/or target": {
