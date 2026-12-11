@@ -323,6 +323,42 @@ func TestCrashRecoverySelectsLaunchSegments(t *testing.T) {
 		})
 	}
 
+	for _, hasExit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy clock rollback exit=%t", hasExit), func(t *testing.T) {
+			root := t.TempDir()
+			logs := filepath.Join(root, "logs")
+			if err := os.Mkdir(logs, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			// The earlier launch has the lexically later name after clock rollback.
+			old := "mj-daemon-20261201T000000.000Z-42.log"
+			newer := "mj-daemon-20251101T000000.000Z-42.log"
+			for name, modified := range map[string]int64{old: 1000, newer: 4000} {
+				path := filepath.Join(logs, name)
+				if err := os.WriteFile(path, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				previousDaemonSetModified(t, path, modified)
+			}
+			warnings := previousDaemonWarnings(t, func() {
+				if hasExit {
+					reportExitRecord(root, &core.DaemonExitRecord{Pid: 42}, nil, nil, nil)
+				} else {
+					reportUncleanPreviousDaemonAt(root, previousDaemonMetadataOf(42), nil, func() (time.Time, bool) { return time.Time{}, false }, nil)
+				}
+			})
+			if !strings.Contains(warnings, "last_seen=1970-01-01T01:06:40Z") {
+				t.Fatalf("warnings = %s", warnings)
+			}
+			for _, name := range []string{old, newer} {
+				archived := previousDaemonCrashedLogName(t, name, nil)
+				if !previousDaemonIsFile(filepath.Join(logs, archived)) {
+					t.Fatalf("missing %s", archived)
+				}
+			}
+		})
+	}
+
 	for _, legacyFirst := range []bool{true, false} {
 		t.Run(fmt.Sprintf("legacy first=%t", legacyFirst), func(t *testing.T) {
 			root := t.TempDir()

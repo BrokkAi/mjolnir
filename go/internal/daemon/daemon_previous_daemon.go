@@ -174,6 +174,23 @@ func keepCrashedLogs(path string, launchID *string) []string {
 	return []string{destination}
 }
 
+// archivePreviousLogs preserves every unclaimed PID-only candidate. A named
+// launch is unambiguous and contributes only its highest segment.
+func archivePreviousLogs(paths []string, named bool, launchID *string) (*time.Time, []string) {
+	if named {
+		paths = []string{client.LatestDaemonLog(paths)}
+	}
+	var lastSeen *time.Time
+	var kept []string
+	for _, path := range paths {
+		if at, ok := lastLoggedAt(path); ok && (lastSeen == nil || at.After(*lastSeen)) {
+			lastSeen = &at
+		}
+		kept = append(kept, keepCrashedLogs(path, launchID)...)
+	}
+	return lastSeen, kept
+}
+
 func rfc3339(timeArg time.Time) string {
 	return timeArg.UTC().Format("2006-01-02T15:04:05Z")
 }
@@ -243,12 +260,8 @@ func reportUncleanPreviousDaemonAt(dataDir string, previous async.Result[client.
 			if previousLaunch != nil && previousLaunch.Pid == metadata.Pid && previousLaunch.LogFile != nil {
 				name = &logName{name: previousLaunch.LogFile}
 			}
-			path := client.LatestDaemonLog(selectedLogs(dataDir, metadata.Pid, name, claimed))
-			var lastSeen *time.Time
-			if at, ok := lastLoggedAt(path); ok {
-				lastSeen = &at
-			}
-			keptLogs := keepCrashedLogs(path, previousID)
+			paths := selectedLogs(dataDir, metadata.Pid, name, claimed)
+			lastSeen, keptLogs := archivePreviousLogs(paths, name != nil, previousID)
 			attrs := []any{"previous_pid", metadata.Pid}
 			if previousID != nil {
 				attrs = append(attrs, "launch_id", *previousID)
@@ -361,12 +374,8 @@ func reportExitRecord(dataDir string, record *core.DaemonExitRecord, previous *s
 			name.name = matchedLaunch.LogFile
 		}
 	}
-	path := client.LatestDaemonLog(selectedLogs(dataDir, previousPid, name, claimed))
-	var lastSeen *time.Time
-	if at, ok := lastLoggedAt(path); ok {
-		lastSeen = &at
-	}
-	keptLogs := keepCrashedLogs(path, record.LaunchID)
+	paths := selectedLogs(dataDir, previousPid, name, claimed)
+	lastSeen, keptLogs := archivePreviousLogs(paths, name != nil, record.LaunchID)
 	attrs := []any{"previous_pid", previousPid}
 	if record.LaunchID != nil {
 		attrs = append(attrs, "launch_id", *record.LaunchID)
