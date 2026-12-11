@@ -5325,12 +5325,36 @@ func (v RelayErrorDetailStoreMismatch) MarshalJSON() ([]byte, error) {
 	return relayInternalJSON("kind", "store_mismatch", plain(v))
 }
 
+// RelayErrorDetailElicitationNotPending: the answered elicitation had already
+// ended on the worker (answered elsewhere, withdrawn, or expired). A worker
+// from before this variant says so only in its message.
+type RelayErrorDetailElicitationNotPending struct {
+	ElicitationID string `json:"elicitation_id"`
+}
+
+func (RelayErrorDetailElicitationNotPending) isRelayErrorDetail() {}
+
+// MarshalJSON writes the serde-tagged form of RelayErrorDetailElicitationNotPending.
+func (v RelayErrorDetailElicitationNotPending) MarshalJSON() ([]byte, error) {
+	type plain RelayErrorDetailElicitationNotPending
+	return relayInternalJSON("kind", "elicitation_not_pending", plain(v))
+}
+
+// ElicitationNotPending is the worker's refusal of an answer to an
+// elicitation that had already ended. Readers decide by the type.
+type ElicitationNotPending struct{ ElicitationID string }
+
+func (e ElicitationNotPending) Error() string {
+	return fmt.Sprintf("elicitation %s is no longer pending", rustDebugString(e.ElicitationID))
+}
+
 // relayErrorDetailVariants decodes each RelayErrorDetail variant by its wire name.
 var relayErrorDetailVariants = map[string]func(json.RawMessage) (RelayErrorDetail, error){
 	"reload_in_progress":         relayInternalVariant[RelayErrorDetailReloadInProgress, RelayErrorDetail]("kind", false),
 	"reload_failed_after_commit": relayInternalVariant[RelayErrorDetailReloadFailedAfterCommit, RelayErrorDetail]("kind", false),
 	"desynchronized":             relayInternalVariant[RelayErrorDetailDesynchronized, RelayErrorDetail]("kind", false),
 	"store_mismatch":             relayInternalVariant[RelayErrorDetailStoreMismatch, RelayErrorDetail]("kind", false),
+	"elicitation_not_pending":    relayInternalVariant[RelayErrorDetailElicitationNotPending, RelayErrorDetail]("kind", false),
 }
 
 // UnmarshalRelayErrorDetailJSON decodes the serde-tagged form of RelayErrorDetail.

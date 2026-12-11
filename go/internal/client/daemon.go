@@ -1551,14 +1551,45 @@ func (e DaemonRefusal) Error() string { return e.Message }
 // whose delivery the daemon itself could not confirm.
 const DeliveryUnconfirmedCode = "delivery_unconfirmed"
 
+// ElicitationNotPendingCode is the code of a daemon answer for an answer to
+// an elicitation that had already ended.
+const ElicitationNotPendingCode = "elicitation_not_pending"
+
+// ElicitationNotPending: the answered elicitation had already ended on the
+// worker (answered elsewhere, withdrawn, or expired). Err is the worker's
+// refusal, whose text this error keeps.
+type ElicitationNotPending struct{ Err error }
+
+func (e ElicitationNotPending) Error() string { return e.Err.Error() }
+func (e ElicitationNotPending) Unwrap() error { return e.Err }
+
+// IsElicitationNotPending is whether err, from a session handle of either
+// kind, says the answered elicitation had already ended.
+func IsElicitationNotPending(err error) bool {
+	if errors.As(err, new(ElicitationNotPending)) {
+		return true
+	}
+	var failure *HttpApiError
+	if errors.As(err, &failure) {
+		return failure.Code != nil && *failure.Code == ElicitationNotPendingCode
+	}
+	var refusal DaemonRefusal
+	return errors.As(err, &refusal) && refusal.Code == ElicitationNotPendingCode
+}
+
 // FailureCodeOf is the code a daemon answer carries for err: the fact the
 // client decides by, so the answer's words are free to change.
 func FailureCodeOf(err error) *string {
-	if errors.As(err, new(DeliveryUnconfirmed)) {
-		code := DeliveryUnconfirmedCode
-		return &code
+	code := ""
+	switch {
+	case errors.As(err, new(DeliveryUnconfirmed)):
+		code = DeliveryUnconfirmedCode
+	case errors.As(err, new(ElicitationNotPending)):
+		code = ElicitationNotPendingCode
+	default:
+		return nil
 	}
-	return nil
+	return &code
 }
 
 // refusalOf is the refusal for a failed HTTP answer, with its code.

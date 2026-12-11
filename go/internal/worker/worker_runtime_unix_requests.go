@@ -505,6 +505,11 @@ func elicitationResponse(ctx context.Context, envelope core.RelayRequestEnvelope
 					"ACP runtime stopped before resolving the elicitation")
 			case refusal != nil:
 				body = compactionError(core.RelayErrorCodeInvalidState, refusal.Error())
+				var ended core.ElicitationNotPending
+				if errors.As(refusal, &ended) {
+					body = core.RelayError(core.RelayErrorCodeInvalidState, refusal.Error(), false,
+						core.RelayErrorDetailElicitationNotPending{ElicitationID: ended.ElicitationID})
+				}
 			default:
 				body = core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadElicitationResolved{
 					ElicitationID: request.ElicitationID,
