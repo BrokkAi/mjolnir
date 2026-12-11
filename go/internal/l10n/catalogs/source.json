@@ -18227,6 +18227,11 @@
         "internal/server/server_api_sessions.go"
       ]
     },
+    "bare targets have fixed host resources": {
+      "in": [
+        "internal/targets/targets_resources.go"
+      ]
+    },
     "billing: %s": {
       "in": [
         "internal/cli/api_commands.go"

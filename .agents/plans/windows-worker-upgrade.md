@@ -47,6 +47,9 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 ## Decision Log
 
+- Decision: Windows recovery does not use the POSIX managed-worktree existence check. The worker checks its working directory at startup and records a typed, visible missing-directory failure; POSIX recovery retains its existing precheck.
+  Date/Author: 2026-12-11, parent after Milestone 3 live proof.
+
 - Decision: local Windows destroy drains the birth-qualified recorded job in-process before removing files on every successful kill-stop path, including a free worker lock; cancellation and stop errors still prevent deletion.
   Date/Author: 2026-12-11, parent after #2012 round 10 review.
 

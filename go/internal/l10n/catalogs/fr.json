@@ -3978,6 +3978,7 @@
     "background task %s: %s": "tâche en arrière-plan %s : %s",
     "background task cannot be stopped": "la tâche en arrière-plan ne peut pas être arrêtée",
     "background task is no longer running": "la tâche en arrière-plan n'est plus en cours d'exécution",
+    "bare targets have fixed host resources": "les cibles bare ont les ressources fixes de leur hôte",
     "billing: %s": "facturation : %s",
     "blocked by other limit": "bloqué par une autre limite",
     "blockers:": "blocages :",
