@@ -19,6 +19,13 @@
         ]
       }
     },
+    "EC2 host": {
+      "Destroyed %s.": {
+        "in": [
+          "internal/cli/ec2_destroy.go"
+        ]
+      }
+    },
     "activity clock": {
       "BG": {
         "in": [
@@ -107,6 +114,28 @@
       "renamed": {
         "in": [
           "internal/core/local_git.go"
+        ]
+      }
+    },
+    "check status": {
+      "fixable": {
+        "in": [
+          "internal/setup/doctor.go"
+        ]
+      },
+      "ready": {
+        "in": [
+          "internal/setup/doctor.go"
+        ]
+      },
+      "unsupported": {
+        "in": [
+          "internal/setup/doctor.go"
+        ]
+      },
+      "warning": {
+        "in": [
+          "internal/setup/doctor.go"
         ]
       }
     },
@@ -462,6 +491,18 @@
       "none": {
         "in": [
           "internal/tui/wizards_render.go"
+        ]
+      }
+    },
+    "queued command kind": {
+      "config": {
+        "in": [
+          "internal/cli/main.go"
+        ]
+      },
+      "prompt": {
+        "in": [
+          "internal/cli/main.go"
         ]
       }
     },
@@ -1050,7 +1091,8 @@
     },
     "    fix: %s": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
       ]
     },
     "    handback:": {
@@ -1169,6 +1211,11 @@
     "  provider session cost: %.4f %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "  remediation: %s": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "  target %s  host %s  profile %s": {
@@ -1492,6 +1539,18 @@
       ],
       "other": "%d VMs"
     },
+    "%d attached client": {
+      "in": [
+        "internal/cli/main.go"
+      ],
+      "other": "%d attached clients"
+    },
+    "%d build cache release failed or could not be confirmed in the last %d days. Latest status, on %s: %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ],
+      "other": "%d build cache releases failed or could not be confirmed in the last %d days. Latest status, on %s: %s"
+    },
     "%d builds, %d compilations from cache, %s of compiler time saved, %s cloned": {
       "in": [
         "internal/tui/setup_previews.go"
@@ -1579,6 +1638,22 @@
       ],
       "other": "%d important"
     },
+    "%d is not in %d..%d": {
+      "in": [
+        "internal/cli/clapstyle.go"
+      ]
+    },
+    "%d is not in %d..=%d": {
+      "in": [
+        "internal/cli/clapstyle.go"
+      ]
+    },
+    "%d leftover scratch index file": {
+      "in": [
+        "internal/setup/doctor.go"
+      ],
+      "other": "%d leftover scratch index files"
+    },
     "%d match": {
       "in": [
         "internal/tui/resume.go"
@@ -1590,6 +1665,18 @@
         "internal/tui/resume.go"
       ],
       "other": "%d minutes ago"
+    },
+    "%d model advertised, %d offered through `models`.": {
+      "in": [
+        "internal/setup/doctor_catalog.go"
+      ],
+      "other": "%d models advertised, %d offered through `models`."
+    },
+    "%d model advertised, all offered.": {
+      "in": [
+        "internal/setup/doctor_catalog.go"
+      ],
+      "other": "%d models advertised, all offered."
     },
     "%d more": {
       "in": [
@@ -1631,6 +1718,18 @@
       ],
       "other": "%d queued"
     },
+    "%d queued command found. [D]iscard queued work (default) or [S]tart after move? ": {
+      "in": [
+        "internal/cli/main.go"
+      ],
+      "other": "%d queued commands found. [D]iscard queued work (default) or [S]tart after move? "
+    },
+    "%d queued command requires an explicit --queue discard|start with --yes": {
+      "in": [
+        "internal/cli/main.go"
+      ],
+      "other": "%d queued commands require an explicit --queue discard|start with --yes"
+    },
     "%d reported an unknown scope": {
       "in": [
         "internal/cli/api_commands.go"
@@ -1664,6 +1763,7 @@
     },
     "%d session": {
       "in": [
+        "internal/cli/main.go",
         "internal/tui/render_sessions.go",
         "internal/tui/workspaces.go"
       ],
@@ -1952,6 +2052,21 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "%s %s: %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "%s (%s, target %s, %s)": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "%s (built-in `%s` target; the dashboard downloads its image when it starts)": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "%s (in place)": {
       "in": [
         "internal/tui/palette.go"
@@ -2003,6 +2118,11 @@
       ],
       "other": "%s +%d lines"
     },
+    "%s Check %s.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "%s Checking the Git identity on this host before choosing new settings…": {
       "in": [
         "internal/tui/wizards_dashboard_new_session.go"
@@ -2011,6 +2131,16 @@
     "%s Choose the settings for the new session.": {
       "in": [
         "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "%s Could not compare it with the daemon's start time: %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "%s Every container takes a session keyring, so `podman run` fails with `crun: create keyring` once the quota is gone.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "%s GB": {
@@ -2048,6 +2178,61 @@
         "internal/tui/palette.go"
       ]
     },
+    "%s If this profile should use an existing installation, select its home in Setup.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "%s Image %s is present on %s. Run `mj doctor --json --smoke` to verify a disposable run.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "%s It was rebuilt after daemon %d started, which froze the copy it serves.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "%s Linux targets": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "%s No daemon is running, so the next session uses this file.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "%s Or export a provider key OpenCode reads, such as DEEPSEEK_API_KEY, and run `mj daemon restart`.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "%s Recovery: %s": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "%s Rootless containers share the login user's inotify instances; the Ubuntu default of 128 fails worker bootstrap with `Too many open files` at about 30 containers.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "%s See %s.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "%s Settings": {
+      "in": [
+        "internal/cli/go.go"
+      ]
+    },
+    "%s Those credentials last until %s.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "%s ago": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -2055,7 +2240,8 @@
     },
     "%s and %s": {
       "in": [
-        "internal/core/subagent.go"
+        "internal/core/subagent.go",
+        "internal/setup/doctor.go"
       ]
     },
     "%s answered, but nothing on it can run a session.": {
@@ -2094,6 +2280,31 @@
         "internal/tui/palette.go"
       ]
     },
+    "%s at %s (authenticated)": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "%s at %s (not authenticated)": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "%s at %s with Codex profile %s (authenticated)": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "%s at %s with Codex profile %s (not authenticated)": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "%s cannot reach GitHub noninteractively. SSH: %s. HTTPS: %s.": {
+      "in": [
+        "internal/setup/doctor_github.go"
+      ]
+    },
     "%s changed in another client. Reopen Settings to edit the latest value.": {
       "in": [
         "internal/client/settings_save.go"
@@ -2114,9 +2325,30 @@
         "internal/client/settings_machine_check.go"
       ]
     },
+    "%s does not exist": {
+      "in": [
+        "internal/setup/doctor.go",
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "%s does not support Nitro Enclaves": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "%s exited with %s: %s%s": {
+      "in": [
+        "internal/cli/ec2_aws.go"
+      ]
+    },
     "%s fable cap": {
       "in": [
         "internal/tui/render_quotas.go"
+      ]
+    },
+    "%s failed its readiness check. Verify this profile in Settings › Profiles.": {
+      "in": [
+        "internal/setup/setup_availability.go"
       ]
     },
     "%s from %s": {
@@ -2129,14 +2361,44 @@
         "internal/chat/chat_elicitation.go"
       ]
     },
+    "%s has digest %s; %s.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "%s has no default subnet; trying the next placement": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "%s has no local NVMe instance storage for --zfs-cache": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "%s hourly / %s recent": {
       "in": [
         "internal/tui/session_cpu_report.go"
       ]
     },
+    "%s is a configured image: sessions run its worker when it is this Mjolnir's build (%s), and otherwise install the host worker. %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "%s is a configured image: this build installs the host worker it was built with, and runs the image's worker only when it has none and the image's is build %s. %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "%s is already an attached directory destination.": {
       "in": [
         "internal/tui/wizards.go"
+      ]
+    },
+    "%s is already on %s; unchanged. (operation %s)": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "%s is in progress.": {
@@ -2154,6 +2416,11 @@
         "internal/tui/dashboard_input.go"
       ]
     },
+    "%s is invalid: %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "%s is no longer available.": {
       "in": [
         "internal/tui/availability.go"
@@ -2164,9 +2431,19 @@
         "internal/tui/availability.go"
       ]
     },
+    "%s is not a folder": {
+      "in": [
+        "internal/cli/go.go"
+      ]
+    },
     "%s is not an SSH destination. Enter user@host, host:port, or a Host from your SSH config.": {
       "in": [
         "internal/client/settings_edit.go"
+      ]
+    },
+    "%s is not available and no configured target uses it, so the built-in `%s` target is marked unavailable, which does not fail the check: %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "%s is not available.": {
@@ -2174,9 +2451,44 @@
         "internal/tui/availability.go"
       ]
     },
+    "%s is not installed here. Install %s, or turn the profile off in Settings › Profiles.": {
+      "in": [
+        "internal/setup/setup_availability.go"
+      ]
+    },
+    "%s is not installed here: %s does not exist and `%s` is not on PATH. Install %s, or turn the profile off in Settings › Profiles.": {
+      "in": [
+        "internal/setup/setup_availability.go"
+      ]
+    },
+    "%s is not offered in %s": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "%s is not one of %s": {
       "in": [
         "internal/client/settings_edit.go"
+      ]
+    },
+    "%s is older than %s, the oldest Git version Mjolnir supports. Before-push review cannot review merged work with it.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "%s is present and authentication is available": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "%s is present and authentication is available; provider keys from the environment: %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "%s is readable only by its owner": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "%s is required": {
@@ -2189,9 +2501,24 @@
         "internal/tui/actions.go"
       ]
     },
+    "%s is the development image published from master: this build installs the host worker it was built with, and runs the image's worker only when it has none and the image's is build %s. %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "%s is unavailable: %s.": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "%s is valid": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "%s meets the minimum required version %s.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "%s must be a number": {
@@ -2204,9 +2531,29 @@
         "internal/chat/chat_elicitation.go"
       ]
     },
+    "%s needs --workspace NAME: every session lives in a workspace": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "%s needs --workspace NAME: every session lives in a workspace. Workspaces:": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "%s needs --workspace NAME: every session lives in a workspace; this instance has none yet": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "%s new target": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "%s now allows %s inotify instances and %s kernel keys per user.": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "%s on %s": {
@@ -2229,9 +2576,24 @@
         "internal/tui/combined.go"
       ]
     },
+    "%s reported %s: %w": {
+      "in": [
+        "internal/setup/setup_machines.go"
+      ]
+    },
+    "%s reported no readable kernel keyring, inotify, or sshd limits.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "%s review": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "%s runs %s on %s, which the Mjolnir worker supports.": {
+      "in": [
+        "internal/setup/setup_machines.go"
       ]
     },
     "%s runs %s.": {
@@ -2264,6 +2626,11 @@
         "internal/tui/dashboard_sessions.go"
       ]
     },
+    "%s target: %s": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "%s then ": {
       "in": [
         "internal/tui/render_footer.go"
@@ -2287,6 +2654,21 @@
     "%s unknown": {
       "in": [
         "internal/tui/render_quota_pools.go"
+      ]
+    },
+    "%s was written by a newer Mjolnir (config version %d; this build supports %d)": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "%s worker is available from %s: %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "%s worker will be verified and downloaded from %s when needed.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "%s | Enter: retry | Esc: live": {
@@ -2331,6 +2713,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "%s, and remove the HTTPS rewrite with `git config --global --unset-all url.https://github.com/.insteadOf`": {
+      "in": [
+        "internal/setup/doctor_github.go"
+      ]
+    },
     "%s, or %s": {
       "in": [
         "internal/core/config_harness.go"
@@ -2344,6 +2731,16 @@
     "%s. A review is open now.": {
       "in": [
         "internal/chat/chat.go"
+      ]
+    },
+    "%s. Or use HTTPS: on %s, run `gh auth login` then `gh auth setup-git` (it records gh's absolute path, which non-interactive SSH needs when gh is not on PATH), then run `%s` and `%s`. Rerun `mj doctor` afterwards.": {
+      "in": [
+        "internal/setup/doctor_github.go"
+      ]
+    },
+    "%s. Two builds can report the same version, so the files are what tell them apart. Code rebuilt since that daemon started is not running.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "%s: %.1f× pace, exhausts in %s": {
@@ -2360,12 +2757,21 @@
       "in": [
         "internal/chat/chat_config_picker.go",
         "internal/chat/chat_input_state.go",
+        "internal/cli/main.go",
         "internal/client/settings_detection.go",
         "internal/client/settings_machine_check.go",
+        "internal/setup/doctor.go",
+        "internal/setup/doctor_ssh.go",
+        "internal/setup/setup_startup.go",
         "internal/tui/palette.go",
         "internal/tui/render_quotas.go",
         "internal/tui/wizards_render.go",
         "internal/tui/wizards_subagents.go"
+      ]
+    },
+    "%s: %s\n%s": {
+      "in": [
+        "internal/setup/setup_startup.go"
       ]
     },
     "%s: %s → %s": {
@@ -2412,7 +2818,13 @@
     },
     "%s; %s": {
       "in": [
+        "internal/setup/doctor.go",
         "internal/tui/session_cpu_report.go"
+      ]
+    },
+    "%s; %s; %s.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "%s; no reviewers": {
@@ -2486,19 +2898,45 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "--env %s must be KEY=VALUE": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
     "--finished-only can only be combined with --role agent": {
       "in": [
         "internal/cli/api_commands.go"
       ]
     },
+    "--forget-uncertain applies only to an uncertain launch or an instance EC2 did not list": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "--forget-uncertain requires a local record": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "--mbx-remote-region requires --mbx-remote": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "--memory-gib is too large": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
       ]
     },
     "--orchestrators requires Mjolnir delegation (--subagents mjolnir)": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "--path must be inside a repository": {
+      "in": [
+        "internal/cli/image_commands.go"
       ]
     },
     "--project-directory PATH (%s)": {
@@ -2546,6 +2984,16 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "--subnet is outside --zone": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "--subnet requires exactly one --zone in one region": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "--workspace NAME (one of: %s)": {
       "in": [
         "internal/cli/api_commands.go"
@@ -2559,6 +3007,11 @@
     "--workspace NAME (this instance has none yet. Create one with `mj workspaces create NAME`)": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "--zfs-cache is not available for Nitro hosts": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     ".mj/keep/ size: %d byte (not saved on suspend)": {
@@ -2618,6 +3071,11 @@
         "internal/chat/chat_attachments.go"
       ]
     },
+    "A Git credential helper on %s supplies github.com credentials, but Git there does not rewrite %s to HTTPS, and SSH fails: %s. Agents' pushes to SSH GitHub remotes will fail.": {
+      "in": [
+        "internal/setup/doctor_github.go"
+      ]
+    },
     "A checkpoint does not preserve the whole environment.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -2664,6 +3122,11 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "A startup file may be waiting for input, exiting early, or taking longer than the probe allows. Fix that file, then rerun `mj doctor`; an explicit [profiles.<id>.environment] PATH cannot be used until the probe succeeds.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "A turn is currently running; suspend will ask before interrupting.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -2699,9 +3162,34 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "AWS account %s differs from the host's account %s; select its original credentials": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "AWS account profile": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "AWS credentials for profile %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "AWS credentials for profile %s on target %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "AWS identity has no ARN partition": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "AWS launch response omitted the Spot request ID; retain the operation for recovery": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "AWS region": {
@@ -2712,6 +3200,21 @@
     "AWS region. Omitted uses the saved host's region or the AWS default": {
       "in": [
         "internal/cli/ec2.go"
+      ]
+    },
+    "AWS region/profile differs from the saved host; use the recorded region/profile": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "AWS returned no available zones": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "AWS returned no instance type": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "Abort any in-progress Git operation (merge, rebase, cherry-pick, revert, am, bisect)": {
@@ -2755,6 +3258,16 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Active sessions keep working; Mjolnir reattaches to them on your next invocation.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Active work will be interrupted and restored into a fresh environment.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Active work will be interrupted; the session is restored into a fresh environment.": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -2762,6 +3275,7 @@
     },
     "Active work will be interrupted; the session keeps its environment.": {
       "in": [
+        "internal/cli/main.go",
         "internal/tui/wizards_render.go"
       ]
     },
@@ -2782,6 +3296,11 @@
         "internal/tui/setup_render.go"
       ]
     },
+    "Add %s to `models` in [profiles.%s], or change the model the profile's harness starts with.": {
+      "in": [
+        "internal/setup/doctor_catalog.go"
+      ]
+    },
     "Add (model, effort) pairs per category (one per provider). Straightforward enables Mjolnir sub-agents.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -2792,9 +3311,24 @@
         "internal/tui/actions.go"
       ]
     },
+    "Add a GitHub SSH key to %s (`ssh-keygen -t ed25519`, then add the public key at https://github.com/settings/keys)": {
+      "in": [
+        "internal/setup/doctor_github.go"
+      ]
+    },
     "Add a follow-up while the agent works…": {
       "in": [
         "internal/chat/chat_active_render.go"
+      ]
+    },
+    "Add a line such as `models = [%s]` under [profiles.%s] in config.toml, listing the models you want. `mj models --profile %s --unrestricted` lists every value.": {
+      "in": [
+        "internal/setup/doctor_catalog.go"
+      ]
+    },
+    "Add a profile in Settings → Agent Profiles and choose Sign in, or install and sign in to a supported harness and choose Detect profiles. Open Mjolnir, press %s for Settings.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "Add a profile, then choose Sign in. Detect profiles finds installed agents.": {
@@ -2881,6 +3415,11 @@
     "Add reviewer to choose up to three reviewers. Review runs before push when at least one reviewer is set.": {
       "in": [
         "internal/client/settings_view.go"
+      ]
+    },
+    "Add the host key with `ssh-keyscan -H %s >> ~/.ssh/known_hosts`. Verify the fingerprint out of band before trusting it; if the key changed, remove the stale entry with `ssh-keygen -R %s` first.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "Add, list, or remove the MCP servers every session receives": {
@@ -3021,9 +3560,19 @@
         "internal/tui/decision_cards.go"
       ]
     },
+    "Amazon Bedrock usage billing": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Amazon EC2": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "An Amazon Bedrock API key is available.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "An SSH destination cannot start with '-'.": {
@@ -3034,6 +3583,11 @@
     "An agent": {
       "in": [
         "internal/tui/ui_requests.go"
+      ]
+    },
+    "An agent profile is enabled. No project bundle is configured; sessions start from a project directory, and a bundle is only needed to start from a saved set of repositories.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "An entry named %s already exists.": {
@@ -3088,14 +3642,34 @@
         "internal/tui/wizards.go"
       ]
     },
+    "Apple container %s is available and its service is running.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Apple container is installed, but its service is stopped. Mjolnir starts it automatically when launching a session.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Apple container mounts copy-on-write attachments read-only. Read-write is available.": {
       "in": [
         "internal/tui/wizards_render.go"
       ]
     },
+    "Apple container on %s passed the disposable run/exec/remove smoke test for image %s.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "Apple container over SSH": {
       "in": [
         "internal/tui/wizards.go"
+      ]
+    },
+    "Apple container runtime": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "Application failed: %s": {
@@ -3119,9 +3693,24 @@
         "internal/cli/root.go"
       ]
     },
+    "Apply container settings and restart?": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Apply settings and restart…": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Apply the change to a running session with `mj restart <session>` or to a stopped one with `mj resume <session>`.": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
+    "Applying mj's kernel limits to %s (%s).": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "Applying queued input failed: %s": {
@@ -3204,6 +3793,11 @@
     "Assistant: ": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "At least one profile, bundle, and target are configured.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "At most three reviewers are allowed.": {
@@ -3368,6 +3962,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Blockers:": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Branch": {
       "in": [
         "internal/tui/palette.go"
@@ -3403,6 +4002,11 @@
         "internal/tui/dialogs_container.go"
       ]
     },
+    "Build cache on %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Build cache settings change in the terminal Settings, which inspects this machine's mbx installation first.": {
       "in": [
         "internal/client/settings_view.go"
@@ -3411,6 +4015,16 @@
     "Build caches": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Build it with `cargo build --release --target %s -p brokk-mj-worker --bin mj-worker`, install `mj-worker-%s` beside `mj`, or set MJ_WORKER_BINARY, MJ_WORKER_DIR, or MJ_WORKER_URL with MJ_WORKER_SHA256.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Build output of removed sessions": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "Build, push, and assign an image from the repository's mise recipe": {
@@ -3664,9 +4278,54 @@
         "internal/tui/setup_render.go"
       ]
     },
+    "ChatGPT subscription quota": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Check access to %s and install or upgrade mbx from Settings › Setup › Machines, then rerun `mj doctor`.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Check access to the local session store, then rerun `mj doctor`.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Check origin": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Check that %s is up and reachable from this machine: wake it, bring up the VPN, or refresh the cloud session that exposes it, then run `ssh %s true` by hand.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Check that `df -Pk` runs on the host.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Check that `df` runs here.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Check that `df` runs on the host.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Check that the OpenCode database is readable by this user. Sessions on this profile fail to start until it is.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Check that the host is reachable and `df` runs on it.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "Checked creates a clean, separate checkout. Unchecked uses the original directory with its current files.": {
@@ -3710,6 +4369,12 @@
       "in": [
         "internal/tui/dialogs_git_identity.go"
       ]
+    },
+    "Checking what %s can run did not finish within %d second.": {
+      "in": [
+        "internal/setup/setup_machines.go"
+      ],
+      "other": "Checking what %s can run did not finish within %d seconds."
     },
     "Checking what %s can run…": {
       "in": [
@@ -3821,6 +4486,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Choose the remote project folder once using Change setup. A local path is not a remote path.": {
+      "in": [
+        "internal/cli/go.go"
+      ]
+    },
     "Claude Pro, Max, Team, or an Anthropic API key": {
       "in": [
         "internal/tui/setup_render.go"
@@ -3834,6 +4504,16 @@
     "Claude profiles only: mint a long-lived subscription token with `claude setup-token` and store it for every session of this profile": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Claude subscription quota": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Claude, Codex, DSH, and OpenCode sessions may opt in, up to %d sub-agents at once per session. Sub-agents may use any enabled profile that offers the configured model and effort.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Clean cache": {
@@ -3891,6 +4571,11 @@
     "Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Enter all": {
       "in": [
         "internal/tui/session_usage_report.go"
+      ]
+    },
+    "Client token: %s; discovery: %s": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "Clipboard read already in progress…": {
@@ -4040,6 +4725,11 @@
         "internal/tui/dialogs.go"
       ]
     },
+    "Configure AWS credentials for this profile's AWS_PROFILE, renew its SSO login with `aws sso login --profile <AWS_PROFILE>`, or supply an authorized AWS role. Native harness login is not required.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Configured SSH machine ID or OpenSSH destination for the new host": {
       "in": [
         "internal/cli/migrate.go"
@@ -4140,6 +4830,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Container architecture %s is unsupported; Mjolnir supports x86_64 and aarch64 Linux workers.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Container destination:": {
       "in": [
         "internal/tui/dialogs_container.go"
@@ -4165,6 +4860,16 @@
         "internal/tui/actions.go"
       ]
     },
+    "Container settings replacement pending; accepted work will finish first.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Container settings replacement waits for accepted work. Omit --queue or clear the queue before confirming.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Container size and mounts apply to container targets only.": {
       "in": [
         "internal/tui/dialogs_container.go"
@@ -4183,6 +4888,16 @@
     "Container upgrade reattaches the existing workspace and build cache mounts.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Container worker binary": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Container worker binary for target %s": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "Containerized sessions": {
@@ -4224,6 +4939,11 @@
     "Continue working": {
       "in": [
         "internal/tui/workspaces.go"
+      ]
+    },
+    "Continue? [y/N] ": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Controls daemon reviews and new sessions immediately. When off, Stage 1 is skipped and review goes to utility/ACP.": {
@@ -4287,6 +5007,11 @@
         "internal/cli/migrate.go"
       ]
     },
+    "Correct or remove the entry in [profiles.%s] in config.toml. `mj models --profile %s --unrestricted` lists the exact values the profile advertises.": {
+      "in": [
+        "internal/setup/doctor_catalog.go"
+      ]
+    },
     "Could not add the runtimes of %s: %s": {
       "in": [
         "internal/tui/setup_machine_check.go"
@@ -4302,14 +5027,39 @@
         "internal/chat/chat.go"
       ]
     },
+    "Could not check %s on %s: %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Could not check %s: %s": {
       "in": [
         "internal/tui/setup_machine_check.go"
       ]
     },
+    "Could not check Apple container: %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Could not check host mbx for targets %s: %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Could not check the container engine on %s: %s": {
       "in": [
         "internal/daemon/daemon_process_run.go"
+      ]
+    },
+    "Could not check the session store: %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Could not check whether image %s is present in local Podman storage: %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Could not clear: %s": {
@@ -4326,6 +5076,11 @@
     "Could not confirm the reply: %s; checking its status.": {
       "in": [
         "internal/tui/notifications_pane.go"
+      ]
+    },
+    "Could not determine the Git version from %s; Git %s or newer is required.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "Could not dismiss %d notification: %s": {
@@ -4352,6 +5107,26 @@
     "Could not identify the prompt: %v": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "Could not inspect Docker image %s: %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Could not inspect Nitro sandbox image %s on %s: %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Could not inspect remote Apple container image %s on %s: %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Could not inspect remote Docker image %s on %s: %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "Could not install mbx: %s": {
@@ -4405,6 +5180,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "Could not measure free space: %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "Could not measure what sessions use: %s": {
       "in": [
         "internal/tui/setup_results.go"
@@ -4445,6 +5225,11 @@
         "internal/chat/chat_events.go"
       ]
     },
+    "Could not read launch notices: %s": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Could not read the Git identity on this host: %s": {
       "in": [
         "internal/tui/dialogs_git_identity.go"
@@ -4453,6 +5238,16 @@
     "Could not read the checkout: %s": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Could not read the kernel keyring quota, inotify instance limit, or sshd MaxStartups from %s: %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Could not read the store fence: %s": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Could not read this sub-agent's transcript: %s\nOpen it again to retry.": {
@@ -4483,6 +5278,16 @@
     "Could not restore pending prompts: %v": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "Could not run `git --version`: %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Could not run `ssh %s true`: %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "Could not save Settings: %s": {
@@ -4520,6 +5325,11 @@
         "internal/tui/native_agents.go"
       ]
     },
+    "Could not tell which build daemon %d runs: %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Could not upgrade mbx: %s": {
       "in": [
         "internal/tui/setup_previews.go"
@@ -4543,6 +5353,11 @@
         "internal/tui/surface_controls.go",
         "internal/tui/wizards_render.go",
         "internal/tui/workspaces.go"
+      ]
+    },
+    "Create %s. It needs no login; it holds the profile's optional %s and, when DSH runs there, the key DSH saves.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Create a separate session-owned clone on the selected or default branch.": {
@@ -4575,6 +5390,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Create an IAM role for sessions that the host's AWS login may assume, and set `[profiles.%s.aws] role_arn = \"arn:aws:iam::<account>:role/<name>\"`. Sessions then receive short-lived credentials limited to that role and to a Bedrock-only session policy.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Create isolated checkout": {
       "in": [
         "internal/tui/dialogs_render.go",
@@ -4584,6 +5404,11 @@
     "Create new work or open a session.": {
       "in": [
         "internal/tui/render_sessions.go"
+      ]
+    },
+    "Create one with `mj workspaces create NAME`.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Create session": {
@@ -4596,14 +5421,29 @@
         "internal/cli/root.go"
       ]
     },
+    "Created %s (%s) at %s in %s (%s, %s).": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "Created %s. Next, Mjolnir prepares it and opens sign-in.": {
       "in": [
         "internal/tui/setup_draft.go"
       ]
     },
+    "Creating %s. Recovery/cleanup: %s": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "Creating session": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "Credentials in config.toml": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Ctrl+] cancels · Ctrl+Q quits": {
@@ -4618,6 +5458,7 @@
     },
     "Current image: %s (%s)": {
       "in": [
+        "internal/cli/main.go",
         "internal/tui/dialogs_render.go"
       ]
     },
@@ -4669,6 +5510,26 @@
     "Daemon": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Daemon %d is recorded but not running; the next command starts one from this build.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Daemon %d runs this build (version %s).": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Daemon ancestry": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Daemon build": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "Daemon profile to associate with the session. Needed when several enabled profiles run this harness": {
@@ -4817,6 +5678,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Destination container size: %d CPUs, %s GiB.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Destination delegation policy: native, mjolnir, or none (no delegation tools). Omit to retain the session's policy, or the recorded policy when retrying a sealed Move": {
       "in": [
         "internal/cli/main.go"
@@ -4838,6 +5704,11 @@
       ]
     },
     "Destination target template. Omit to retain the current target": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Destination uses fixed/default resources; inherited sizing will be removed.": {
       "in": [
         "internal/cli/main.go"
       ]
@@ -4872,6 +5743,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Destroyed %s.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "DestroyedWithDataLoss": {
       "in": [
         "internal/core/state.go"
@@ -4881,6 +5757,11 @@
       "in": [
         "internal/core/state.go",
         "internal/tui/lib.go"
+      ]
+    },
+    "Destroying %s and its sessions, disks, and owned cloud resources.": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "Destroy…": {
@@ -5087,6 +5968,11 @@
         "internal/cli/root.go"
       ]
     },
+    "Discovered %s. Configured profile authentication is checked below.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Discovering available subagent models. Unset models remain None until you choose one.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -5110,6 +5996,16 @@
     "Disk full": {
       "in": [
         "internal/tui/render_sessions.go"
+      ]
+    },
+    "Disk full on %s: %s. Mjolnir refuses writes there, and sessions that write there wait instead of restarting.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Disk low on %s: %s.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "Disks": {
@@ -5166,6 +6062,46 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Disposable run/exec/remove and OverlayFS attachment smoke test passed for image %s.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Disposable run/exec/remove and read-only attachment smoke test passed for image %s. %s.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Disposable run/exec/remove smoke test failed for image %s on %s: %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Disposable run/exec/remove smoke test failed for image %s: %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Disposable run/exec/remove smoke test failed: %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Disposable run/exec/remove smoke test passed for image %s on %s, but %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Disposable run/exec/remove smoke test passed for image %s on %s.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Disposable run/exec/remove smoke test passed for image %s.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Do not start the destination daemon after activation": {
       "in": [
         "internal/cli/migrate.go"
@@ -5173,7 +6109,18 @@
     },
     "Docker": {
       "in": [
-        "internal/client/settings_schema.go"
+        "internal/client/settings_schema.go",
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Docker %s is available.": {
+      "in": [
+        "internal/setup/setup_machines.go"
+      ]
+    },
+    "Docker %s is connected to a Linux daemon.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Docker container": {
@@ -5181,9 +6128,19 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Docker image for target %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Docker over SSH": {
       "in": [
         "internal/tui/wizards.go"
+      ]
+    },
+    "Docker prerequisites cannot be evaluated until %s.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Docker uses session-owned OverlayFS volumes on the Docker host; read-only skips the overlay.": {
@@ -5199,6 +6156,11 @@
     "Download image policy": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Downloading %s …": {
+      "in": [
+        "internal/cli/app_command.go"
       ]
     },
     "Drafts": {
@@ -5232,9 +6194,34 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "EC2 is waiting for IAM instance profile %s to propagate. Retrying in %s.": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "EC2 launch template": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "EC2 provisioning task failed: %w": {
+      "in": [
+        "internal/cli/ec2.go"
+      ]
+    },
+    "EC2 record has mismatched operation ID": {
+      "in": [
+        "internal/cli/ec2_record.go"
+      ]
+    },
+    "EC2 selector changed targets while waiting for its lock": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "EC2 still lists instance %s; run destroy without --forget-uncertain": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "Earlier messages": {
@@ -5275,6 +6262,11 @@
     "Editing the most recently queued prompt": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "Effective SSH server limits on %s are unknown; passwordless `sudo -n sshd -T` could not read them.": {
+      "in": [
+        "internal/setup/doctor_sshd.go"
       ]
     },
     "Effective: Off": {
@@ -5701,6 +6693,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Fenced the store in %s to %s. No daemon will start on it, and clients will not spawn one, until `%s`. Detached workers keep running.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Fetch: %s": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -5729,6 +6726,11 @@
     "Filter: ": {
       "in": [
         "internal/tui/surface_controls.go"
+      ]
+    },
+    "Finalizing imported session…": {
+      "in": [
+        "internal/cli/import_dashboard.go"
       ]
     },
     "Find, adopt, or explicitly destroy managed workers missing from state": {
@@ -5761,14 +6763,69 @@
         "internal/tui/actions.go"
       ]
     },
+    "Fix config.toml, then rerun `mj doctor`.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Fix safe blockers": {
       "in": [
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Fix the configured image or Apple container runtime on %s, then run `mj doctor --json --smoke` again.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Fix the configured image or Docker runtime on %s, then run `mj doctor --json --smoke` again.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Fix the configured image or Docker runtime, then run `mj doctor --json --smoke` again.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Fix the configured image or Podman runtime on %s, then run `mj doctor --json --smoke` again.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Fix the configured image or Podman runtime, then run `mj doctor --json --smoke` again.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Fix the configured image or container runtime, then run `mj doctor --json --smoke` again.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Fix the configured image or the sandbox engine on %s, then run `mj doctor --json --smoke` again.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Fix the host as the message says, or recreate it with `mj ec2 create --runtime nitro`.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "Fix the invalid settings draft before opening Code Review: %s": {
       "in": [
         "internal/tui/setup_draft.go"
+      ]
+    },
+    "Fix the profile's Codex configuration or AWS_PROFILE setting.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Fix the reported error in config.toml, then rerun `mj doctor`.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "Fix:": {
@@ -5861,9 +6918,46 @@
         "internal/cli/ec2.go"
       ]
     },
+    "Forgot %d snapshot cache copy on the destroyed host.": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ],
+      "other": "Forgot %d snapshot cache copies on the destroyed host."
+    },
+    "Forgot local operation %s and its keys; AWS resources and configuration were not checked or deleted.": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "Forgot local operation %s and its keys; EC2 does not list instance %s as running, and AWS resources and configuration were not deleted.": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "Former spelling of `mj doctor instructions`": {
       "in": [
         "internal/cli/root.go"
+      ]
+    },
+    "Found %d retired-harness session. %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ],
+      "other": "Found %d retired-harness sessions. %s"
+    },
+    "Free at least %s on %s of %s.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Free space on %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Free space on %s before it fills up.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "From the machine's own mbx setup": {
@@ -5931,6 +7025,16 @@
         "internal/tui/dialogs_git_identity.go"
       ]
     },
+    "Git on %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Git on %s rewrites %s to HTTPS, but %s. Mjolnir's source fetch and publication checks there will fail for those GitHub remotes; agents' pushes in a session use the session's synced GitHub token instead.": {
+      "in": [
+        "internal/setup/doctor_github.go"
+      ]
+    },
     "Git on this host has no commit author, so sessions cannot commit. Mjolnir saves this to your global Git configuration.": {
       "in": [
         "internal/tui/dialogs_git_identity.go"
@@ -5946,14 +7050,44 @@
         "internal/core/suspend_consent.go"
       ]
     },
+    "GitHub accepted no SSH key (%s)": {
+      "in": [
+        "internal/setup/doctor_github.go"
+      ]
+    },
+    "GitHub access from target %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "GitHub events": {
       "in": [
         "internal/client/settings_schema.go"
       ]
     },
+    "GitHub over HTTPS: Git on %s rewrites SSH GitHub URLs to HTTPS, and a Git credential helper there supplies github.com credentials.": {
+      "in": [
+        "internal/setup/doctor_github.go"
+      ]
+    },
+    "GitHub over SSH for %s and over HTTPS for %s: on %s, `ssh -T git@github.com` authenticates and a Git credential helper supplies github.com credentials.": {
+      "in": [
+        "internal/setup/doctor_github.go"
+      ]
+    },
+    "GitHub over SSH: `ssh -T git@github.com` authenticates noninteractively on %s.": {
+      "in": [
+        "internal/setup/doctor_github.go"
+      ]
+    },
     "GitHub owner login whose installation should receive a token": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "GitHub's host key is unknown or has changed (%s)": {
+      "in": [
+        "internal/setup/doctor_github.go"
       ]
     },
     "Give the selected session your own title.": {
@@ -6047,6 +7181,31 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Harness home discovery": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Harness homes cannot be checked until %s.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Harness profile %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Harness profile %s login": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Harness profiles": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Harness reasoning effort to select before the first prompt": {
       "in": [
         "internal/cli/api_commands.go"
@@ -6087,6 +7246,16 @@
         "internal/tui/render_capacity.go"
       ]
     },
+    "Host limits for target %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Host mbx %s is compatible with the shared build cache for targets %s.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Host runtime to install. Nitro hosts run workloads in isolated microVMs": {
       "in": [
         "internal/cli/ec2.go"
@@ -6095,6 +7264,11 @@
     "Host totals unavailable; resource limits cannot be checked.": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "Host-based Match rules were evaluated against the client address and may differ because UseDNS is enabled.": {
+      "in": [
+        "internal/setup/doctor_sshd.go"
       ]
     },
     "Host: %d CPU · %s GiB RAM · committed; %s": {
@@ -6123,9 +7297,24 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "IAM instance profile %s has an unexpected role": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "IAM role %s already exists for a different purpose": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "ID": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "INSTANCE": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "Id of the input request to answer, as `mj elicitations` lists it": {
@@ -6136,6 +7325,11 @@
     "Idle": {
       "in": [
         "internal/client/usage_format.go"
+      ]
+    },
+    "If the worker never becomes idle, the only way forward is to destroy it: %s": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Ignore": {
@@ -6161,6 +7355,36 @@
     "Ignore notifications for this session": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "Image %s is not present in Apple container storage on %s: %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Image %s is not present in Docker storage.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Image %s is not present in local Podman storage.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Image %s is not present in remote Docker storage on %s: %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Image %s is present in Docker storage.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Image %s is present in local Podman storage.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Image paste is unavailable in a text answer field": {
@@ -6223,6 +7447,11 @@
         "internal/cli/import.go"
       ]
     },
+    "Import cancelled; no Mjolnir files were changed.": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
     "Import the most recently modified session": {
       "in": [
         "internal/cli/import.go"
@@ -6236,6 +7465,11 @@
     "Important update": {
       "in": [
         "internal/core/notification_message.go"
+      ]
+    },
+    "Imported %s as Mjolnir session %s (bundle %s)": {
+      "in": [
+        "internal/cli/import.go"
       ]
     },
     "Importing": {
@@ -6266,6 +7500,11 @@
     "In Sessions, its actions menu has: Dismiss notification or Destroy session.": {
       "in": [
         "internal/tui/dashboard_standby.go"
+      ]
+    },
+    "In an SSH connection to the host, run `set -- $SSH_CONNECTION; sudo sshd -T -C \"user=$(id -un),addr=$1,host=$1,laddr=$3,lport=$4\"` and check MaxSessions and MaxStartups; mj recommends 200 and 100:30:300 respectively.": {
+      "in": [
+        "internal/setup/doctor_sshd.go"
       ]
     },
     "In workspace %s: %s": {
@@ -6359,15 +7598,85 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Inspect with mj move-sources --session %s, then pass --cleanup OPERATION --yes to delete that source and its excluded files": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Inspecting listener": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Install Podman with `sudo apt update && sudo apt install -y podman uidmap` (Debian/Ubuntu) or `sudo dnf install -y podman shadow-utils` (Fedora).": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Install an OpenSSH client and put `ssh` on PATH: `sudo apt update && sudo apt install -y openssh-client` (Debian/Ubuntu) or `sudo dnf install -y openssh-clients` (Fedora).": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Install and start Docker, then make sure `docker info` succeeds as the user running mj.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Install crane on %s.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Install curl or Node.js 22 or newer with npm and npx where your shell startup files set PATH (~/.zprofile or ~/.zshrc for zsh; ~/.bash_profile or ~/.bashrc for bash; ~/.tcshrc or ~/.cshrc and ~/.login for tcsh/csh), or set an explicit [profiles.<id>.environment] PATH, then restart the worker or resume the session.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "Install mbx": {
       "in": [
         "internal/tui/dialogs_render.go",
         "internal/tui/setup_previews.go"
+      ]
+    },
+    "Install mbx on %s from Settings › Setup › Machines to enable the shared build cache.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Install or upgrade to Git %s or newer on %s, ensure it is the `git` found on PATH, then rerun `mj doctor`.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Install the AWS CLI to let doctor verify the chain, or verify the profile's AWS credentials through the harness. Native harness login is not required.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Install the official signed package: %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Install your public key on the host with `ssh-copy-id %s`.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Install your public key on the host with `ssh-copy-id -i %s.pub %s`.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Installed and opened Mjolnir Desktop (%s).": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
+    "Installed, daemon running, and disposable run/exec/remove smoke test passed.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "Installing %s": {
@@ -6383,6 +7692,11 @@
     "Installing mbx…": {
       "in": [
         "internal/tui/setup_previews.go"
+      ]
+    },
+    "Installing mj's pinned mbx on the new host.": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "Instance types in preference order (comma-separated). Also accepts --type": {
@@ -6450,6 +7764,26 @@
     "Isolate configuration, database, daemon, and logs under `instances/<name>`. This is a different `mj` world, not a harness profile; explicit `MJ_CONFIG_DIR`/`MJ_DATA_DIR` still take precedence": {
       "in": [
         "internal/cli/root.go"
+      ]
+    },
+    "It carries no Mjolnir worker, so sessions install the host worker.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "It carries this Mjolnir's worker (build %s), which sessions run directly.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "It carries worker build %s, not this Mjolnir's %s, so sessions install the host worker.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "It carries worker build %s, which this development build runs only when it has no worker of its own.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "It edits `%s` to add mbx to PATH.": {
@@ -6582,6 +7916,11 @@
     "Launch a host (Ubuntu with rootless Podman, or Amazon Linux with Nitro Sandboxes) and add an SSH machine/target. Charges continue until you stop or destroy the VM": {
       "in": [
         "internal/cli/ec2.go"
+      ]
+    },
+    "Launched %s; waiting for EC2 running state and cloud-init.": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "Leave every session as it is, for a consumer a person follows up on": {
@@ -6817,6 +8156,7 @@
     },
     "Locating native session…": {
       "in": [
+        "internal/cli/import_dashboard.go",
         "internal/tui/dialogs.go"
       ]
     },
@@ -6838,6 +8178,16 @@
     "Lost": {
       "in": [
         "internal/core/state.go"
+      ]
+    },
+    "M Plan usage API": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "MARKET": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "MCP Servers": {
@@ -6868,6 +8218,26 @@
     "Machine %s already connects to %s.": {
       "in": [
         "internal/client/settings_edit.go"
+      ]
+    },
+    "Machine %s has no runtime, so no session can run there, and it can run none. %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Machine %s has no runtime, so no session can run there, and it did not answer: %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Machine %s has no runtime, so no session can run there, and its SSH check failed: %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Machine %s has no runtime, so no session can run there. It can run these runtimes: %s.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "Machine %s has no runtime: %s": {
@@ -6921,6 +8291,41 @@
         "internal/tui/wizards_projects.go"
       ]
     },
+    "Make sure %s can reach github.com on port 22, then add a GitHub SSH key there": {
+      "in": [
+        "internal/setup/doctor_github.go"
+      ]
+    },
+    "Make sure `docker info` succeeds, then run `docker pull %s`.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Make the change named above. Sessions on this profile are refused until then; the rest of Mjolnir keeps working.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Make the change named above. Sessions on this target are refused until then.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Make the controller's AWS login (profile %s) able to assume the role: allow sts:AssumeRole on it, and name the login in the role's trust policy with sts:SetSourceIdentity allowed (source_identity is on). Sessions on this profile are refused until then.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Make the controller's AWS login (profile %s) able to assume the role: allow sts:AssumeRole on it, and name the login in the role's trust policy. Sessions on this profile are refused until then.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Make the file readable by the user running Mjolnir.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Manage agent profiles": {
       "in": [
         "internal/tui/actions.go"
@@ -6959,6 +8364,11 @@
     "Marked this workspace read; questions and failures stay flagged.": {
       "in": [
         "internal/tui/dashboard_sessions.go"
+      ]
+    },
+    "MaxSessions %d, MaxStartups %s. Mj multiplexes worker relay sessions over shared SSH connections.": {
+      "in": [
+        "internal/setup/doctor_sshd.go"
       ]
     },
     "Maximum Spot price in USD per hour. Omitted caps at the On-Demand price": {
@@ -7041,9 +8451,84 @@
         "internal/tui/setup_previews.go"
       ]
     },
+    "Mjolnir Desktop is not published for %s on %s. On another computer, install it and connect to this daemon.": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
+    "Mjolnir configuration": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Mjolnir daemon %s (version %s) started %s; %s; web viewer %s": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Mjolnir daemon is already stopped.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Mjolnir daemon is not answering: %w": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Mjolnir daemon is stopped (no %s).": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Mjolnir daemon restarted as PID %d, running this build.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Mjolnir daemon restarted as PID %d.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Mjolnir daemon stopped after stopping its %d active sessions.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Mjolnir daemon stopped after stopping its active session.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Mjolnir daemon stopped.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Mjolnir daemon stopped; detached workers remain active. `%s` suspends them too.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Mjolnir daemon stopped; no sessions were active.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Mjolnir guardian": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Mjolnir has fixable prerequisites; follow the remediation lines under each `fixable` check above.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Mjolnir left these in repositories it does not own: %s.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "Mjolnir never destroys a harness's own session.": {
@@ -7066,6 +8551,16 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Mjolnir workers run on Linux and macOS, on x86_64 or arm64.": {
+      "in": [
+        "internal/setup/setup_machines.go"
+      ]
+    },
+    "Mjolnir's local Podman target requires Linux or WSL2.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Model": {
       "in": [
         "internal/client/settings_schema.go",
@@ -7075,6 +8570,11 @@
     "Model %d": {
       "in": [
         "internal/tui/setup_search.go"
+      ]
+    },
+    "Model catalogue of profile %s": {
+      "in": [
+        "internal/setup/doctor_catalog.go"
       ]
     },
     "Mon Jan 2 15:04": {
@@ -7097,14 +8597,49 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "Move %s for %s (operation %s)": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Move a session to another configured profile and/or target": {
       "in": [
         "internal/cli/root.go"
       ]
     },
+    "Move cancellation requested for %s. If its dispatch release was already committed, the Move is finishing rather than cancelling.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Move cancelled for %s (operation %s)": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Move each value into %s as `%s = \"...\"` (mode 600) and refer to it as `%s = { from_secret = \"%s\" }`, or use `{ from_env = \"%s\" }` to read the daemon's environment.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Move failed at destination %s / %s.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Move failed for %s (operation %s)": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Move for %s will continue after daemon upgrade. (operation %s)": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Move interrupted for %s (operation %s)": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Move is unavailable now: %s.": {
@@ -7152,6 +8687,11 @@
         "internal/tui/wizards_dashboard_begin.go"
       ]
     },
+    "Move session %s from %s/%s to %s/%s.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Move session…": {
       "in": [
         "internal/tui/actions.go"
@@ -7197,6 +8737,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Moved %s to %s; ready and idle. (operation %s)": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Move…": {
       "in": [
         "internal/tui/palette.go"
@@ -7205,6 +8750,11 @@
     "Moving": {
       "in": [
         "internal/tui/lib.go"
+      ]
+    },
+    "Moving %s to %s/%s (operation %s)…": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Moving session": {
@@ -7255,6 +8805,11 @@
     "Native session UUID to import": {
       "in": [
         "internal/cli/import.go"
+      ]
+    },
+    "Native session parsed.": {
+      "in": [
+        "internal/cli/import_dashboard.go"
       ]
     },
     "Native tool cache directory": {
@@ -7319,6 +8874,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "New sessions receive it; apply it to a running session with `mj restart <session>` or to a stopped one with `mj resume <session>`.": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
     "New sessions use these defaults and the new Jev setting; running sessions follow it after their next resume or restart. Web listener changes apply on its next start.": {
       "in": [
         "internal/tui/setup_results.go"
@@ -7381,14 +8941,34 @@
         "internal/tui/actions.go"
       ]
     },
+    "Nitro mbx-check exited with status %d: %s %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Nitro sandbox": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "Nitro sandboxes cannot attach host directories; these are dropped when the session starts.": {
       "in": [
         "internal/tui/wizards_render.go"
       ]
     },
+    "Nitro sandboxes for target %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "No": {
       "in": [
         "internal/chat/chat_elicitation.go"
+      ]
+    },
+    "No %s home was found in the default or environment-overridden locations.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "No %s sessions": {
@@ -7401,6 +8981,16 @@
         "internal/tui/setup_render.go"
       ]
     },
+    "No Mjolnir daemon is running; the next command starts one from this build.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "No Mjolnir refs or scratch index files were found in the configured repositories.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "No active sessions.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -7410,6 +9000,11 @@
       "in": [
         "internal/tui/actions.go",
         "internal/tui/workspaces.go"
+      ]
+    },
+    "No agent profile is enabled, so no session can start. Local targets are supplied automatically.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "No agents configured. Choose Add to add one.": {
@@ -7457,6 +9052,11 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "No container target is configured.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "No conversation open": {
       "in": [
         "internal/tui/combined.go"
@@ -7472,6 +9072,11 @@
         "internal/tui/priority_view.go"
       ]
     },
+    "No default or environment-overridden harness homes were found; configured profile homes are checked below.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "No detached drafts.": {
       "in": [
         "internal/tui/workspaces.go"
@@ -7480,6 +9085,11 @@
     "No dismissible notification is active": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "No harness profiles are configured.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "No importable sessions": {
@@ -7506,6 +9116,16 @@
     "No live sessions": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "No local-docker target is configured.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "No local-podman target is configured.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "No matches": {
@@ -7556,6 +9176,11 @@
     "No messages yet — send a prompt to begin.": {
       "in": [
         "internal/chat/chat_transcript_render.go"
+      ]
+    },
+    "No native mbx is installed; targets %s run without the shared build cache.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "No profile is available here.": {
@@ -7649,6 +9274,16 @@
         "internal/tui/dashboard_sessions.go"
       ]
     },
+    "No usable %s worker source: %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "No usable authentication was detected for %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "No usable runtime was found.": {
       "in": [
         "internal/client/settings_detection.go"
@@ -7657,6 +9292,11 @@
     "No visible listener was found. It may have exited, or your account may not have permission to inspect it. Retry or use another port.": {
       "in": [
         "internal/tui/dialogs.go"
+      ]
+    },
+    "No worker binary resolves for %s: %s": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "No workspaces.": {
@@ -7687,6 +9327,16 @@
     "Not available there: %s. Detect runtimes on the Runtimes page says why.": {
       "in": [
         "internal/client/settings_machine_check.go"
+      ]
+    },
+    "Not checked: %s": {
+      "in": [
+        "internal/setup/doctor_catalog.go"
+      ]
+    },
+    "Not checked: %s. Start Mjolnir and rerun `mj doctor` once its models are discovered.": {
+      "in": [
+        "internal/setup/doctor_catalog.go"
       ]
     },
     "Not sent — %s": {
@@ -7759,6 +9409,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "OPERATION": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "Off": {
       "in": [
         "internal/client/settings_schema.go",
@@ -7791,9 +9446,34 @@
         "internal/client/settings_view.go"
       ]
     },
+    "On %s, run %s, then rerun `mj doctor`.": {
+      "in": [
+        "internal/setup/doctor_github.go"
+      ]
+    },
+    "On %s, run `gh auth login` then `gh auth setup-git` (it records gh's absolute path, which non-interactive SSH needs when gh is not on PATH). Or, if that host uses a GitHub SSH key, remove the rewrite with `git config --global --unset-all url.https://github.com/.insteadOf`. Rerun `mj doctor` afterwards.": {
+      "in": [
+        "internal/setup/doctor_github.go"
+      ]
+    },
+    "On %s, run: %s. mbx also removes this output once it reaches its target.max_age.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "On %s: %s See %s.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "On runtimes that keep configured approvals, Mjolnir reviews the tool permission requests that reach it after the harness applies its own rules. The top-level Guardian setting must also be enabled. Off: pending requests go to your permission form. Applies to new sessions.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "On the host, put these lines in /etc/ssh/sshd_config.d/60-mj-mux.conf:\n%s\nThis works only if sshd_config includes sshd_config.d/*.conf (most Linux distributions do). Otherwise add the settings to sshd_config itself. Run `sudo sshd -t` to validate before reloading. On Linux with systemd, reload with `sudo systemctl reload \"$(systemctl show -p Id --value sshd.service)\"`. On macOS, launchd starts sshd for each new connection, so reconnect to apply the settings. Reconnect existing SSH masters, then rerun `mj doctor` to verify the effective values.": {
+      "in": [
+        "internal/setup/doctor_sshd.go"
       ]
     },
     "On · %s": {
@@ -7845,6 +9525,7 @@
     },
     "Only the harness and profile are replaced; the environment and workspace are kept.": {
       "in": [
+        "internal/cli/main.go",
         "internal/tui/wizards_render.go"
       ]
     },
@@ -7859,6 +9540,21 @@
         "internal/tui/resume.go",
         "internal/tui/surface_controls.go",
         "internal/tui/workspaces.go"
+      ]
+    },
+    "Open Mjolnir and press %s for Settings to add an agent profile.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Open Mjolnir and press %s for Settings to add or enable an agent profile.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Open Mjolnir, press %s for Settings, and choose Agent Profiles to detect accounts or add a profile.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Open Settings with these changes staged for the person to review and save. Paths are the Settings page paths, which match the configuration file's keys: `notify.bell=false`, `theme=dark`, `advanced.auto_afk_minutes=30`. A value that reads as JSON (`true`, `30`, `null`) is used as that value; anything else is text, and `null` clears a field": {
@@ -7989,6 +9685,16 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Opened Mjolnir Desktop (%s).": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
+    "Opened the Mjolnir Desktop installer (%s). Finish it, then run `mj app` again.": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
     "Opening %s in the browser…": {
       "in": [
         "internal/chat/chat_active_dispatch.go"
@@ -8018,6 +9724,16 @@
     "Operation: %s": {
       "in": [
         "internal/tui/combined.go"
+      ]
+    },
+    "Operator away: off": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Operator away: on": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Option %d chosen — Enter or Confirm sends it; Alt+%d clears.": {
@@ -8095,6 +9811,11 @@
     "Origin depends on clone": {
       "in": [
         "internal/core/suspend_consent.go"
+      ]
+    },
+    "Original cwd: %s": {
+      "in": [
+        "internal/cli/import.go"
       ]
     },
     "Other": {
@@ -8180,6 +9901,11 @@
     "PROVIDER": {
       "in": [
         "internal/tui/wizards_picker.go"
+      ]
+    },
+    "PUBLIC IP": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "Pace": {
@@ -8301,7 +10027,19 @@
     },
     "Podman": {
       "in": [
-        "internal/client/settings_schema.go"
+        "internal/cli/ec2_create.go",
+        "internal/client/settings_schema.go",
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Podman %s has a valid rootless UID map.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Podman %s has a valid rootless UID map. %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Podman container": {
@@ -8309,9 +10047,31 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Podman did not report rootless overlay operation": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "Podman image for target %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Podman is supported on Linux hosts only; on macOS use Apple container or Docker.": {
+      "in": [
+        "internal/setup/doctor_harness.go",
+        "internal/setup/doctor_ssh.go",
+        "internal/setup/setup_machines.go"
+      ]
+    },
     "Podman over SSH": {
       "in": [
         "internal/tui/wizards.go"
+      ]
+    },
+    "Podman prerequisites cannot be evaluated until %s.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Podman uses :O copy-on-write overlays; read-only skips the overlay.": {
@@ -8329,9 +10089,19 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Preloading %s on %s.": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "Preparing %s: %s": {
       "in": [
         "internal/core/targets.go"
+      ]
+    },
+    "Preparing file %d/%d: %s": {
+      "in": [
+        "internal/cli/import_dashboard.go"
       ]
     },
     "Preparing files before queueing the prompt…": {
@@ -8348,6 +10118,11 @@
       "in": [
         "internal/tui/wizards_dashboard.go",
         "internal/tui/wizards_projects.go"
+      ]
+    },
+    "Preparing repository %d/%d: %s": {
+      "in": [
+        "internal/cli/import_dashboard.go"
       ]
     },
     "Preparing the move before queueing the prompt…": {
@@ -8610,6 +10385,11 @@
         "internal/cli/import.go"
       ]
     },
+    "Proceed? [y/N]: ": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
     "Process %d of %d: %s (PID %d)": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -8633,6 +10413,21 @@
     "Profile capability hydration failed: %s": {
       "in": [
         "internal/tui/setup_events.go"
+      ]
+    },
+    "Profile is disabled; home and authentication checks were skipped.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Profile login status": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Profile model catalogues": {
+      "in": [
+        "internal/setup/doctor_catalog.go"
       ]
     },
     "Profile the session runs its harness from": {
@@ -8793,6 +10588,26 @@
         "internal/core/targets.go"
       ]
     },
+    "Pull it on %s with `ssh %s container image pull %s`, or run `mj doctor --json --smoke`.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Pull it on %s with `ssh %s docker pull %s`, or run `mj doctor --json --smoke`.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Pull it with `docker pull %s`, or run `mj doctor --json --smoke`.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Pull it with `podman pull %s` or run `mj doctor --json --smoke` to verify the full pull-and-run path.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Pull only if missing": {
       "in": [
         "internal/core/targets.go"
@@ -8861,6 +10676,12 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "Queued work (%d command):": {
+      "in": [
+        "internal/cli/main.go"
+      ],
+      "other": "Queued work (%d commands):"
+    },
     "Queued work was selected for discard.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -8869,6 +10690,16 @@
     "Queued work was selected to run after the move.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Queued work will be discarded after destination readiness.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Queued work will start after destination readiness.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Quick reply to %s: %s. %s\nUnsent text:\n%s": {
@@ -8919,6 +10750,21 @@
     "RAM must be at least 4 GiB.": {
       "in": [
         "internal/tui/wizards_resources.go"
+      ]
+    },
+    "REGION": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "Raise `fs.inotify.max_user_instances` and `user.max_inotify_instances` from %d to %d with sysctl on %s; hosts mj makes get /etc/sysctl.d/90-mj-limits.conf from `mj ec2 create` or `mj ec2 tune`.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Raise `kernel.keys.maxkeys` and `kernel.keys.maxbytes` with sysctl on %s, and close finished sessions promptly.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "Raw checkout is kept in place; untracked files do not travel with the snapshot.": {
@@ -8981,6 +10827,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Read them by hand on %s: `cat /proc/key-users /proc/sys/kernel/keys/maxkeys /proc/sys/fs/inotify/max_user_instances` and `grep -ri maxstartups /etc/ssh/sshd_config /etc/ssh/sshd_config.d`.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "Read this session and every descendant, including cleaned-up children": {
       "in": [
         "internal/cli/api_commands.go"
@@ -9004,6 +10855,11 @@
     "Reading the checkout": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "Rebooting %s to reserve the Nitro Enclaves memory pool.": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "Receive activity on watched GitHub issues and pull requests. This switch controls only the GitHub event source. Mailbox hooks, peer messages and child reports remain available at tool boundaries and through idle wakes.": {
@@ -9030,6 +10886,11 @@
     "Recommendation:": {
       "in": [
         "internal/tui/decision_cards.go"
+      ]
+    },
+    "Reconnect to observe the daemon-owned move operation.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Record this Git revision as the diff base, when it should not be --at": {
@@ -9105,6 +10966,11 @@
         "internal/cli/ec2.go"
       ]
     },
+    "Registered %s target %s.": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "Registering on the daemon — cannot be cancelled.": {
       "in": [
         "internal/tui/dialogs.go"
@@ -9125,6 +10991,71 @@
         "internal/tui/dialogs_container.go"
       ]
     },
+    "Remote Apple container for target %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Remote Apple container runtime": {
+      "in": [
+        "internal/setup/setup_machines.go"
+      ]
+    },
+    "Remote Docker %s is available via %s; disposable run/exec/remove and read-only attachment smoke test passed for image %s. %s.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Remote Docker %s is available via %s; disposable run/exec/remove and remote OverlayFS attachment smoke test passed for image %s.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Remote Docker %s is available via %s; image %s is present.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Remote Docker for target %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Remote Podman for target %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Remote build cache for target %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Remote build cache is used only on Nitro targets. This target uses its existing build cache settings.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Remote cache is off for this host. AWS denied IAM profile setup (%s). Grant iam:%s to the EC2 provisioning identity.": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "Remote cache is off for this host. AWS denied launch with IAM instance profile %s. Grant iam:PassRole on the role %s to the EC2 provisioning identity: %s": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "Remote rootless Podman %s is available via %s, but %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Remote rootless Podman %s is available via %s. Run `mj doctor --json --smoke` to verify the image end to end.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "Remove": {
       "in": [
         "internal/tui/review_settings.go",
@@ -9137,6 +11068,11 @@
     "Remove %d": {
       "in": [
         "internal/tui/setup_render.go"
+      ]
+    },
+    "Remove `[profiles.%s.aws]`, or configure Bedrock (the AWS credential chain) for this profile.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Remove a configured MCP server by name": {
@@ -9189,6 +11125,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Remove them yourself when you are ready:\n%s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Removed machine %s and its %d runtime %s.": {
       "in": [
         "internal/client/settings_edit.go"
@@ -9203,6 +11144,11 @@
     "Removed project %s.": {
       "in": [
         "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "Removed the fence to %s. The next `mj` command starts a daemon on this store.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Removed; kept so the old name says what replaced it": {
@@ -9292,6 +11238,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Repair the installation or reinstall the official signed package: %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Replace an existing destination session history index": {
       "in": [
         "internal/cli/migrate.go"
@@ -9305,6 +11256,11 @@
     "Replace the file if it already exists": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "Replaced an earlier fence to %s.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Replay events after this sequence; omit to follow new events only": {
@@ -9589,6 +11545,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Retired-harness sessions": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Retired: the main area is one viewport. Kept so existing `[keys]` entries still resolve.": {
       "in": [
         "internal/tui/actions.go"
@@ -9693,6 +11654,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Review leftovers in your repositories": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Review permission requests using the local classifier and utility/ACP review path.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -9726,6 +11692,11 @@
     "Review them, then Save.": {
       "in": [
         "internal/client/settings_detection.go"
+      ]
+    },
+    "Review this preview, then pass --acknowledge-writable-layer-loss to queue the upgrade.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Review trigger is before push": {
@@ -9844,9 +11815,84 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "Rootless Podman": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Rootless Podman %s is available.": {
+      "in": [
+        "internal/setup/setup_machines.go"
+      ]
+    },
+    "Route: %s": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Run": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "Run `chmod 600 %s`.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Run `mj daemon restart` from this build if rebuilt code is not taking effect.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Run `mj daemon restart` from this build. It now fails rather than reporting success if another client's build wins.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Run `mj daemon restart` if rebuilt worker code is not taking effect.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Run `mj daemon restart` so new sessions use the rebuilt worker. Sessions already running keep their worker until they are quiet enough to be upgraded.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Run `mj doctor --json --smoke` to verify remote attachments.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Run `mj doctor` for non-interactive validation.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Run `mj login --profile %s`. Interrupted authentication-failed work continues when the new login reaches its worker.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Run `mj login --profile %s`; it signs in through the harness's ACP flow or its CLI (`%s %s` against %s).": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Run `mj` and add an agent profile; that writes config.toml. Then rerun `mj doctor`.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Run `ssh %s true` by hand and resolve the error it reports: %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Run `ssh %s true`. If it hangs or fails, fix the connection; if it succeeds, a runtime command on %s is hanging.": {
+      "in": [
+        "internal/setup/setup_machines.go"
       ]
     },
     "Run disposable container smoke tests where supported": {
@@ -9857,6 +11903,11 @@
     "Run in": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Run this profile's Bedrock sessions on a container or SSH target without AWS credentials in its environment, or use the target's own identity deliberately and give it only the access sessions need.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "Running": {
@@ -9889,6 +11940,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Runtimes for machine %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "Runtimes…": {
       "in": [
         "internal/tui/pane_controls.go"
@@ -9909,6 +11965,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "SSH access for target %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "SSH arguments": {
       "in": [
         "internal/client/settings_schema.go"
@@ -9917,6 +11978,11 @@
     "SSH bare": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "SSH daemon launches require an explicit remote path; use `mj %s --path /path/on/%s`": {
+      "in": [
+        "internal/cli/go.go"
       ]
     },
     "SSH destination: user@host, or a Host from your SSH config": {
@@ -9934,6 +12000,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "SSH server limits for target %s": {
+      "in": [
+        "internal/setup/doctor_sshd.go"
+      ]
+    },
     "SSH to %s failed": {
       "in": [
         "internal/client/settings_machine_check.go"
@@ -9946,7 +12017,8 @@
     },
     "STATE": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/cli/api_commands.go",
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "STATUS": {
@@ -10007,6 +12079,11 @@
         "internal/tui/setup_results.go"
       ]
     },
+    "Saved account %s is unavailable. Use Change setup to choose an account, or %s to restore it.": {
+      "in": [
+        "internal/cli/go.go"
+      ]
+    },
     "Saved attachment draft was discarded: %v": {
       "in": [
         "internal/chat/chat_input_state.go"
@@ -10020,6 +12097,11 @@
     "Saved draft: %s; Enter sends this text.": {
       "in": [
         "internal/tui/priority_cards.go"
+      ]
+    },
+    "Saved target %s is unavailable. Use Change setup or %s to restore it.": {
+      "in": [
+        "internal/cli/go.go"
       ]
     },
     "Saved — %s": {
@@ -10040,6 +12122,11 @@
     "Saving Git identity…": {
       "in": [
         "internal/tui/dialogs_git_identity.go"
+      ]
+    },
+    "Saving imported session…": {
+      "in": [
+        "internal/cli/import_dashboard.go"
       ]
     },
     "Saving settings…": {
@@ -10150,6 +12237,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Secrets file": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Select Sessions, Targets, or Profiles before cycling the pane size.": {
       "in": [
         "internal/tui/dashboard_panes.go"
@@ -10198,6 +12290,16 @@
     "Select the previous workspace tab.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Selected %s session %s at %s": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "Selected %s session %s at %s (profile %s)": {
+      "in": [
+        "internal/cli/import.go"
       ]
     },
     "Selected profile %s is no longer available. Choose a profile again.": {
@@ -10384,6 +12486,16 @@
         "internal/tui/actions.go"
       ]
     },
+    "Session configuration": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Session environment": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Session failed": {
       "in": [
         "internal/tui/combined.go",
@@ -10480,14 +12592,44 @@
         "internal/tui/dialogs_git_identity.go"
       ]
     },
+    "Sessions cannot start until the account's shell environment can be read: %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Sessions here share the build cache (%s).": {
       "in": [
         "internal/tui/setup_results.go"
       ]
     },
+    "Sessions on %s receive the controller host's own AWS credentials, unscoped: anything running in a session can use everything those credentials allow.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Sessions pane": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Sessions run the worker baked into %s, this release's own image, so no host worker is needed.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Sessions start %s as an interactive login shell (%d ms) and find node at %s, npm at %s, and npx at %s; their PATH has %d entries.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Sessions start %s as an interactive login shell (%d ms), but their PATH (%d entries) has no %s, and it has no curl for Mjolnir to install its pinned Node.js.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Sessions start %s as an interactive login shell (%d ms); their PATH (%d entries) has no %s. Mjolnir will install its pinned Node.js, npm, and npx with curl before a Node-based harness starts.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "Sessions use %s (%d session)": {
@@ -10499,6 +12641,11 @@
     "Set (hidden)": {
       "in": [
         "internal/client/settings_view.go"
+      ]
+    },
+    "Set `platform` on this %s target to check its worker binary; the remote architecture is unknown until provisioning.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "Set either a local repository directory or a GitHub source for each repository.": {
@@ -10554,6 +12701,7 @@
     },
     "Settings": {
       "in": [
+        "internal/cli/go.go",
         "internal/client/settings_page.go",
         "internal/tui/actions.go",
         "internal/tui/dialogs_render.go",
@@ -10793,6 +12941,16 @@
         "internal/cli/migrate.go"
       ]
     },
+    "Skipped .mj/keep/ paths (deleted when managed source is retired; kept on raw checkout):": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "Skipped: config.toml was written by a newer Mjolnir (config version %d; this build supports %d). Update Mjolnir to that build or newer.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Some queued work may already have been accepted; only retry on this exact destination.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -10896,6 +13054,21 @@
         "internal/tui/wizards_render.go"
       ],
       "other": "Start %d queued commands on resume"
+    },
+    "Start `mj` to add them.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Start a session for the project to download its image.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Start a session on target %s, or use Test in the Targets pane: the first use installs the sandbox engine on %s.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
     },
     "Start a turn if the session is idle when the worker receives the event": {
       "in": [
@@ -11093,6 +13266,11 @@
         "internal/tui/stopped_subagents.go"
       ]
     },
+    "Stopped the Mjolnir daemon.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Stopping": {
       "in": [
         "internal/tui/lib.go"
@@ -11129,6 +13307,11 @@
         "internal/tui/dashboard_workspaces.go"
       ],
       "other": "Sub-agents %s were stopped by the suspend"
+    },
+    "Sub-agent policy": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
     },
     "Sub-agent question": {
       "in": [
@@ -11230,6 +13413,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "Suspended %s.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Suspended sessions older than this are archived once indexed. Blank keeps every session.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -11260,6 +13448,12 @@
       "in": [
         "internal/tui/lib.go"
       ]
+    },
+    "Suspending %d active session…": {
+      "in": [
+        "internal/cli/main.go"
+      ],
+      "other": "Suspending %d active sessions…"
     },
     "Suspending also suspends %d children with their own environments and drops their untracked files.": {
       "in": [
@@ -11353,6 +13547,7 @@
     },
     "TARGET": {
       "in": [
+        "internal/cli/ec2_destroy.go",
         "internal/tui/resume.go",
         "internal/tui/wizards_picker.go"
       ]
@@ -11375,6 +13570,11 @@
     "TLS private key file": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "TYPE": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "Tab controls · ↑/↓ choose · Space toggle · Enter answer · Alt+←/→ questions": {
@@ -11402,6 +13602,11 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "Target %s environment": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Target actions": {
       "in": [
         "internal/tui/actions.go",
@@ -11415,6 +13620,7 @@
     },
     "Target image: %s (%s)": {
       "in": [
+        "internal/cli/main.go",
         "internal/tui/dialogs_render.go"
       ]
     },
@@ -11559,6 +13765,21 @@
         "internal/tui/resume.go"
       ]
     },
+    "The AWS credential chain failed (exit %d): %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "The AWS credential chain is available; model access is checked by the harness.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "The Apple container check exited with status %d: %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "The EC2 instance will be created and checked after you confirm Move.": {
       "in": [
         "internal/cli/main.go",
@@ -11584,6 +13805,27 @@
     "The Mjolnir daemon is not reachable; the text remains in Prompt history": {
       "in": [
         "internal/chat/chat_history.go"
+      ]
+    },
+    "The Mjolnir daemon is not running. Sessions whose workers are still running keep working; `%s` suspends them.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "The Mjolnir daemon is still running with no active sessions. `%s` stops it.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "The Mjolnir daemon is still running, and %d active session keeps working; Mjolnir reattaches to them on your next invocation.": {
+      "in": [
+        "internal/cli/main.go"
+      ],
+      "other": "The Mjolnir daemon is still running, and %d active sessions keep working; Mjolnir reattaches to them on your next invocation."
+    },
+    "The `container` command is not installed: %s": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "The active import has not finished.": {
@@ -11677,6 +13919,16 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "The daemon speaks protocol %d while this build speaks %d; status/stop/restart work, and other commands will replace it on next use.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "The daemon was replaced; resubmitting this reproducible image operation once.": {
+      "in": [
+        "internal/cli/image_commands.go"
+      ]
+    },
     "The dashboard remains responsive while the import runs.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -11707,9 +13959,39 @@
         "internal/client/settings_hidden.go"
       ]
     },
+    "The host's AWS login assumed %s for a probe session that exists only for this check, named like a real session (mj-<32 hex digits>); sessions on %s receive credentials limited to it.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "The image operation completed before cancellation.": {
+      "in": [
+        "internal/cli/image_commands.go"
+      ]
+    },
     "The imported session will use this project on the daemon host.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "The inotify instance limit on %s could not be read.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "The kernel keyring quota for the login user on %s could not be read.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "The login user on %s holds %d of its %d kernel keyring quota, and `kernel.keys.maxkeys` is %d.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "The login user on %s holds %d of its %d kernel keyring quota.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "The managed clone and any unpublished work in its recovery copy will be removed.": {
@@ -11730,6 +14012,41 @@
     "The pane to resize": {
       "in": [
         "internal/cli/ui_command.go"
+      ]
+    },
+    "The platform of this host could not be read over SSH, so its worker binary is not checked; see `runtime.ssh-bare.%s`.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "The probe reported no filesystem.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "The profile advertises %d models and has no `models` allow-list, so all of them fill model pickers, sub-agent choices, review slots and Autoconfigure.": {
+      "in": [
+        "internal/setup/doctor_catalog.go"
+      ]
+    },
+    "The profile advertises %d models, which looks like an OpenRouter catalogue and has no `models` allow-list, so all of them fill model pickers, sub-agent choices, review slots and Autoconfigure.": {
+      "in": [
+        "internal/setup/doctor_catalog.go"
+      ]
+    },
+    "The profile uses the AWS credential chain, but doctor could not probe it: %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "The profile's AWS identity could not be selected: %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "The profile's current model %s is not in `models`. It stays offered so sessions never run a model their picker hides.": {
+      "in": [
+        "internal/setup/doctor_catalog.go"
       ]
     },
     "The prompt could not be steered and remains queued.": {
@@ -11755,6 +14072,11 @@
     "The reviewer's request had already ended (answered elsewhere, withdrawn, or expired), so this answer was not delivered.": {
       "in": [
         "internal/chat/chat_remote.go"
+      ]
+    },
+    "The running daemon did not report profile login status: %v": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "The session command queue could not accept the resend; try again": {
@@ -11790,6 +14112,11 @@
     "The session was not imported.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "The session wrote to scratch repositories under temporary directories; they will not be part of the session's workspace on resume:": {
+      "in": [
+        "internal/cli/import.go"
       ]
     },
     "The session's full ID": {
@@ -11835,6 +14162,16 @@
     "The spinner preference is being saved": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "The store is fenced. %s": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "The store is not fenced.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "The sub-agent's current target is no longer configured.": {
@@ -11893,6 +14230,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "These Git checkouts have uncommitted changes:": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
     "These changed directories are outside Git and won't be included:": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -11901,6 +14243,11 @@
     "These checkouts have uncommitted changes:": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "These edited directories are outside Git and cannot be included:": {
+      "in": [
+        "internal/cli/import.go"
       ]
     },
     "These scratch repositories are in temporary directories and stay outside the import:": {
@@ -11949,6 +14296,21 @@
         "internal/chat/chat_active_dispatch.go",
         "internal/chat/chat_input_state.go",
         "internal/chat/chat_remote.go"
+      ]
+    },
+    "This changes the harness or model service; the transcript handoff is text-only.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "This daemon runs build %s, not this client's build (%s); commands work, but code you rebuilt is not running. Run `mj daemon restart` from this build.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "This daemon runs this build.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "This draft has no associated session.": {
@@ -12207,9 +14569,19 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Trust GitHub's SSH host key on %s: run `ssh -T git@github.com` there by hand, accept the key only if its fingerprint matches %s, and if the key changed run `ssh-keygen -R github.com` first": {
+      "in": [
+        "internal/setup/doctor_github.go"
+      ]
+    },
     "Try a command name or a word from its description.": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "Trying %s in %s (%s).": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "Turn": {
@@ -12314,6 +14686,11 @@
         "internal/tui/decision_cards.go"
       ]
     },
+    "Untracked files: %d, nested repositories: %d, untracked stashes: %d": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "Untracked items": {
       "in": [
         "internal/core/suspend_consent.go"
@@ -12337,6 +14714,16 @@
     "Up/Down/PgUp/PgDn: scroll | Esc: return": {
       "in": [
         "internal/chat/chat_earlier.go"
+      ]
+    },
+    "Update Mjolnir to that build or newer. Do not lower the version value by hand or replace the file.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Update Mjolnir to the build that wrote config.toml or newer, then rerun `mj doctor`.": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "Updating goal…": {
@@ -12419,6 +14806,11 @@
       ],
       "other": "Use %d repositories"
     },
+    "Use %s to remove the selected session and its owned environment. To look for orphan workers, run `mj recover scan`.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Use /goal clear to remove the goal.": {
       "in": [
         "internal/chat/chat_input_state.go"
@@ -12494,6 +14886,46 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Verify SSH access and use Test in the Targets pane to update the Nitro engine.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Verify `ssh %s container system status` succeeds, then pull %s on that host.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Verify `ssh %s docker info` succeeds, then pull %s on that host.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Verify `ssh %s` succeeds noninteractively from this host, then install and start Docker Engine there; make sure `docker info` succeeds for the configured SSH user.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Verify `ssh %s` succeeds noninteractively from this host, then install rootless Podman 4.0 or newer there. See %s.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Verify `ssh %s` succeeds, then run `mj doctor` again.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Verify that the host is reachable and that `container system status --format json` answers.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Verify the Nitro host's instance profile and its S3 read permissions, then rerun `mj doctor`.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Viewer code: ": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -12522,6 +14954,11 @@
     "Wait until this turn, as `mj new` or `mj message` printed it, or a later one, has ended, and say how. The wait does not follow what the session does after the turn (a turn the agent starts on its own, background work, an automatic continuation); the answer names that as `next`. It describes the latest turn that ended (a session keeps only that turn's outcome and reply), and `--json` reports it as `turn_id` beside `requested_turn_id`. Omit it to wait until the session settles: idle, with nothing queued, including after turns the agent starts on its own": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "Waiting for %s.": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "Waiting for a start slot": {
@@ -12589,9 +15026,39 @@
         "internal/tui/actions.go"
       ]
     },
+    "Warning: --mbx-remote and --mbx-remote-region apply only to Nitro hosts. Ignoring them for Podman.": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "Warning: Nitro engine preparation failed: %s. The host is registered.": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "Warning: could not forget the destroyed host's snapshot cache copies: %s": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "Warning: could not plan EC2 image warming: %s\nThe host is registered; the background image refresher can retry.": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "Warning: dev image predownload failed for %s: %s. The host is registered; the background image refresher can retry.": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "Warning: weekly cross-role reserve inactive: %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "Warning: worker pre-stage failed: %s. The host is registered.": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "Watcher": {
@@ -12627,6 +15094,7 @@
     },
     "Welcome to Mjolnir": {
       "in": [
+        "internal/cli/main.go",
         "internal/tui/welcome.go"
       ]
     },
@@ -12774,6 +15242,21 @@
     "Work with a clear method. Add one or more (model, effort) pairs.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Worker availability cannot be checked until %s.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Worker binary for %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "Worker binary for SSH target %s": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "Working": {
@@ -12964,6 +15447,11 @@
         "internal/chat/components_dialog_core.go"
       ]
     },
+    "ZONE": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "Zones in preference order; repeat or separate with commas. Listed regions without explicit zones try all available ordinary zones": {
       "in": [
         "internal/cli/ec2.go"
@@ -12972,6 +15460,11 @@
     "Zoom pane": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "[%s.environment] holds %s as plain text; config.toml is copied into isolated instances and read as ordinary configuration": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "[Q %d]": {
@@ -13021,6 +15514,16 @@
         "internal/cli/clapstyle.go"
       ]
     },
+    "[profiles.%s.aws] names %s, but %s, so it has no effect. Sessions run without role-scoped credentials.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "[profiles.%s.aws] names %s, but it has no effect on sessions on target %s: %s. Those sessions run with that target's own AWS identity, not role-scoped credentials.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "[prompt]": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -13051,9 +15554,44 @@
         "internal/tui/resume.go"
       ]
     },
+    "`%s` suspends every session and stops the daemon.": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "`-` reads the prompt from standard input, but standard input is a terminal": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "`fs.inotify.max_user_instances` on %s is %d.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "`git --version` failed (exit %d): %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "`git credential fill` did not answer in time; a credential helper may be waiting for input": {
+      "in": [
+        "internal/setup/doctor_github.go"
+      ]
+    },
+    "`mj cancel-turn` was replaced by `mj interrupt-turn`": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "`mj checkpoint` was removed; `mj suspend` saves the session": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "`mj close` was replaced by `mj suspend` and `mj destroy`": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "`mj prompt` sends as the user, so it cannot run inside a session (MJ_SESSION_ID is set). Send with `mj message`, then follow with `mj wait`.": {
@@ -13064,6 +15602,32 @@
     "`mj wait --session %s` returns once the session is suspended": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "`models` lists %s that the profile does not advertise, so it is not offered.": {
+      "in": [
+        "internal/setup/doctor_catalog.go"
+      ],
+      "other": "`models` lists %s that the profile does not advertise, so they are not offered."
+    },
+    "`ssh %s true` failed: %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "`ssh %s true` succeeds noninteractively from this host.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "`ssh -T git@github.com` failed (%s)": {
+      "in": [
+        "internal/setup/doctor_github.go"
+      ]
+    },
+    "`uname -sm` on %s exited with status %d: %s": {
+      "in": [
+        "internal/setup/setup_machines.go"
       ]
     },
     "a server retry is armed (attempt %d); do not send another prompt yet": {
@@ -13089,6 +15653,11 @@
     "a similar value exists: %s": {
       "in": [
         "internal/cli/clapstyle.go"
+      ]
+    },
+    "a suspension task failed: %s": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "a value is required for '%s' but none was supplied": {
@@ -13122,9 +15691,34 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "add --clear-resources to remove the inherited container sizing when moving to a fixed host: %w": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "add a file or image to the prompt": {
       "in": [
         "internal/chat/chat_autocomplete.go"
+      ]
+    },
+    "added MCP server %s": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
+    "adopted worker %s": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "adopted worker %s; reattaching": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "adoption outcome unknown: no final reply was received; the install may still complete. Check this instance's session state before retrying recover adopt": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "age unknown": {
@@ -13141,6 +15735,26 @@
     "already queued event %s for session %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "an MCP server environment entry needs a name": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
+    "an MCP server named %s is already configured; remove it first with `mj mcp remove %s`": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
+    "an MCP server needs a command after `--`": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
+    "an earlier create for %s remains; use mj ec2 list, then destroy its operation before retrying": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "an operation is in progress": {
@@ -13179,6 +15793,11 @@
         "internal/chat/chat_composer.go"
       ]
     },
+    "attempts cleaned up": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "auto-AFK after %d min": {
       "in": [
         "internal/client/settings_schema.go"
@@ -13187,6 +15806,11 @@
     "automatic budget": {
       "in": [
         "internal/client/settings_page.go"
+      ]
+    },
+    "availability check cancelled": {
+      "in": [
+        "internal/setup/setup_availability.go"
       ]
     },
     "availability unknown": {
@@ -13255,9 +15879,24 @@
         "internal/tui/actions.go"
       ]
     },
+    "cancelled pending container upgrade": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "cancelling the turn on %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "cannot infer region from --zone": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "cannot parse integer from empty string": {
+      "in": [
+        "internal/cli/clapstyle.go"
       ]
     },
     "change any setting advertised by the active agent": {
@@ -13342,6 +15981,31 @@
         "internal/chat/components.go"
       ]
     },
+    "config.toml does not exist": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "config.toml exists": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "config.toml is not valid": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "config.toml is valid": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "config.toml was written by a newer Mjolnir (config version %d)": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "config: %s": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -13350,6 +16014,11 @@
     "configure at least one profile and target first": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "connect to move daemon: %w": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "connection lost: %v": {
@@ -13362,6 +16031,16 @@
         "internal/tui/session_cpu_report.go"
       ]
     },
+    "container settings replacement cancelled": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "container upgrade pending; accepted work will finish first": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "continue it with `mj resume --history %s`": {
       "in": [
         "internal/cli/api_commands.go"
@@ -13372,9 +16051,19 @@
         "internal/tui/native_agents.go"
       ]
     },
+    "copy selection to the terminal clipboard: %w": {
+      "in": [
+        "internal/cli/terminal_guard.go"
+      ]
+    },
     "could not inspect Git repo: %v": {
       "in": [
         "internal/cli/import_dashboard.go"
+      ]
+    },
+    "could not run `git credential fill`: %s": {
+      "in": [
+        "internal/setup/doctor_github.go"
       ]
     },
     "could not stop %d background task(s)": {
@@ -13387,9 +16076,45 @@
         "internal/tui/wizards_render.go"
       ]
     },
+    "crane %s at %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "crane at %s (version unavailable)": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "crane is missing": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "create": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "create %s: %w": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
+    "create a file in %s: %w": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
+    "create import staging directory: %w": {
+      "in": [
+        "internal/cli/import.go",
+        "internal/cli/import_dashboard.go"
+      ]
+    },
+    "create setup state directory: %w": {
+      "in": [
+        "internal/setup/setup_startup.go"
       ]
     },
     "credential expired": {
@@ -13437,9 +16162,20 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "dashboard startup task failed: %w": {
+      "in": [
+        "internal/cli/main.go",
+        "internal/cli/splash.go"
+      ]
+    },
     "data lost": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "decode AWS CLI JSON response: %w": {
+      "in": [
+        "internal/cli/ec2_aws.go"
       ]
     },
     "decode blocker remediation result: %w": {
@@ -13455,6 +16191,11 @@
     "decode session diff metadata: %w": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "decode the checksum of %s: %w": {
+      "in": [
+        "internal/cli/app_command.go"
       ]
     },
     "decode the listing: %w": {
@@ -13477,6 +16218,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "destroyed orphan worker resource %s": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "destruction accepted for %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -13492,6 +16238,16 @@
         "internal/core/state_session_move.go"
       ]
     },
+    "disabled, so sub-agents do not use it": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "discover controller public IPv4; alternatively pass --ssh-cidr: %w": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "disk full": {
       "in": [
         "internal/cli/api_commands.go",
@@ -13501,6 +16257,36 @@
     "disk low": {
       "in": [
         "internal/tui/palette.go"
+      ]
+    },
+    "disposable run/exec/remove smoke test passed for image %s": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "download %s: %w": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
+    "draw the startup splash: %w": {
+      "in": [
+        "internal/cli/splash.go"
+      ]
+    },
+    "draw the terminal frame: %w": {
+      "in": [
+        "internal/cli/terminal_guard.go"
+      ]
+    },
+    "draw the terminal frame: read the terminal size: %w": {
+      "in": [
+        "internal/cli/terminal_guard.go"
+      ]
+    },
+    "drop --cpus and --memory-gib: a fixed host uses its own CPU and memory: %w": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "dry in %dd %dh": {
@@ -13533,9 +16319,30 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "enable terminal raw mode: %w": {
+      "in": [
+        "internal/cli/terminal_guard.go"
+      ]
+    },
+    "enable unambiguous terminal key reporting: %w": {
+      "in": [
+        "internal/cli/terminal_guard.go"
+      ]
+    },
+    "enter alternate screen and enable terminal input modes: %w": {
+      "in": [
+        "internal/cli/terminal_guard.go"
+      ]
+    },
+    "environment variable %s is given more than once": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
     "error:": {
       "in": [
-        "internal/cli/clapstyle.go"
+        "internal/cli/clapstyle.go",
+        "internal/cli/main.go"
       ]
     },
     "error: %s": {
@@ -13579,6 +16386,11 @@
         "internal/tui/render_sessions.go"
       ]
     },
+    "find this mj executable: %w": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
     "first 50 matches · keep typing": {
       "in": [
         "internal/chat/components.go"
@@ -13599,6 +16411,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "generate EC2 operation ID: %w": {
+      "in": [
+        "internal/cli/ec2_record.go"
+      ]
+    },
     "git delta: %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -13607,6 +16424,11 @@
     "git delta: unavailable": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "github.com did not answer (%s)": {
+      "in": [
+        "internal/setup/doctor_github.go"
       ]
     },
     "give one value; set a list or table one setting at a time": {
@@ -13634,9 +16456,49 @@
         "internal/tui/setup_results.go"
       ]
     },
+    "host migration only supports Unix hosts": {
+      "in": [
+        "internal/cli/migrate.go"
+      ]
+    },
     "idle; usage shows after the next request": {
       "in": [
         "internal/tui/render_quota_pools.go"
+      ]
+    },
+    "image %s is present": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "image %s will download on first use": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "image build cancelled": {
+      "in": [
+        "internal/cli/image_commands.go"
+      ]
+    },
+    "image is not published by Canonical": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "image operation ended with the previous daemon": {
+      "in": [
+        "internal/cli/image_commands.go"
+      ]
+    },
+    "import progress consumer closed: %w": {
+      "in": [
+        "internal/cli/import_dashboard.go"
+      ]
+    },
+    "import task panicked: %w": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "import the %s session %s, which the index read from %s: %w": {
@@ -13649,9 +16511,19 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "imported session disappeared": {
+      "in": [
+        "internal/cli/import_dashboard.go"
+      ]
+    },
     "in %.1fs": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "in container %s": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "in-progress operations (would be aborted):": {
@@ -13670,6 +16542,11 @@
         "internal/cli/api_client_fetch.go"
       ]
     },
+    "incomplete or no longer in AWS inventory": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "inline tools": {
       "in": [
         "internal/client/settings_schema.go"
@@ -13678,6 +16555,11 @@
     "input %d": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "input contains invalid characters": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "input is pending; inspect it with `mj elicitations --session %s`, answer with `mj respond --session %s --elicitation <id> '<json>'`, or use `mj prompt --return-on-input`": {
@@ -13695,6 +16577,31 @@
         "internal/chat/chat_attachments.go"
       ]
     },
+    "install %s: %w": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
+    "instance %s": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "instance not visible; retry destroy": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "instance ownership does not match provisioning record": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "instance type does not support Ubuntu amd64 or arm64": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "instruction": {
       "in": [
         "internal/chat/chat_autocomplete.go"
@@ -13703,6 +16610,16 @@
     "interrupts": {
       "in": [
         "internal/chat/chat.go"
+      ]
+    },
+    "invalid digit found in string": {
+      "in": [
+        "internal/cli/clapstyle.go"
+      ]
+    },
+    "invalid managed EC2 operation ID %s": {
+      "in": [
+        "internal/cli/ec2_record.go"
       ]
     },
     "invalid value '%s' for '%s'": {
@@ -13715,6 +16632,11 @@
         "internal/cli/clapparse.go"
       ]
     },
+    "inventory unavailable": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "isolated checkout": {
       "in": [
         "internal/tui/go.go"
@@ -13723,6 +16645,11 @@
     "it cannot be continued: it never received a prompt": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "it failed to stop; `%s` says why": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "it finishes in the background; check removal with `mj sessions --session %s`": {
@@ -13738,6 +16665,22 @@
     "it is not available": {
       "in": [
         "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "its Codex config.toml could not be read (%s)": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "its models were still being discovered after %d second": {
+      "in": [
+        "internal/cli/main.go"
+      ],
+      "other": "its models were still being discovered after %d seconds"
+    },
+    "join recipe collection: %w": {
+      "in": [
+        "internal/cli/image_commands.go"
       ]
     },
     "just now": {
@@ -13771,6 +16714,26 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "launch outcome is uncertain; instance client-token and operation tags and spot request operation tags found no instance. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "launch outcome is uncertain; instance client-token and operation tags found no instance. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "launch outcome is uncertain; no spot request was found by operation tags. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "launch with IAM instance profile %s was denied: %s: %w": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "leave Mjolnir without stopping the worker": {
       "in": [
         "internal/chat/chat_autocomplete.go"
@@ -13779,6 +16742,26 @@
     "leave plan mode and implement": {
       "in": [
         "internal/chat/chat_autocomplete.go"
+      ]
+    },
+    "left by tracked session in state %s; destroy only": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "list searched instance operation tags; destroy searches instance client-token and operation tags": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "list searched instance operation tags; destroy searches instance client-token and operation tags, and spot request operation tags": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "load project workspace bindings task failed: %w": {
+      "in": [
+        "internal/cli/go.go"
       ]
     },
     "loading…": {
@@ -13802,6 +16785,16 @@
     "local bare": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "local is reserved for this computer": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "lock setup: %w": {
+      "in": [
+        "internal/setup/setup_startup.go"
       ]
     },
     "login expired": {
@@ -13832,6 +16825,46 @@
     "lower bound: totals from the %d of %d turns that reported a whole turn; %d started turns without a completion report": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "machine or target %s already exists": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "machine or target %s was added concurrently; the VM is retained": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "machine runtime detection cancelled": {
+      "in": [
+        "internal/setup/setup_machines.go"
+      ]
+    },
+    "make the installer executable: %w": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
+    "managed EC2 host %s already exists in %s": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "managed host disappeared before teardown": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "managed instance has no operation tag": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "managed instance has no target tag": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "managed target lost: %s": {
@@ -13900,6 +16933,11 @@
         "internal/cli/import_dashboard.go"
       ]
     },
+    "mj go needs an interactive terminal": {
+      "in": [
+        "internal/cli/go.go"
+      ]
+    },
     "mj new needs more than it was given. Pass:\n  %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -13915,9 +16953,49 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "mj simple needs an enabled agent profile; add one in Settings → Agent Profiles and enable it first": {
+      "in": [
+        "internal/cli/simple.go"
+      ]
+    },
+    "mj simple needs an interactive terminal": {
+      "in": [
+        "internal/cli/simple.go"
+      ]
+    },
+    "mj simple requires `%s` to be a local bare target": {
+      "in": [
+        "internal/cli/simple.go"
+      ]
+    },
+    "mj simple requires the built-in `%s` target; it is unavailable in this configuration": {
+      "in": [
+        "internal/cli/simple.go"
+      ]
+    },
     "model %s; effort %s:": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "move cancellation requested for %s": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "move cancelled before interruption": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "move cancelled: %s": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "move failed: %s": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "move needs recovery": {
@@ -13928,6 +17006,26 @@
     "move queue needs retry": {
       "in": [
         "internal/tui/resume.go"
+      ]
+    },
+    "multiple VMs match %s; use an instance or operation ID": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "multiple provisioning records match %s; use an operation ID": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "multiple targets match %s; use an operation ID": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "name a destination with --target, --profile, or --cpus/--memory-gib; or pass --cancel to cancel a dormant Move": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "name a task id or use --all": {
@@ -13990,14 +17088,39 @@
         "internal/tui/session_cpu_report.go"
       ]
     },
+    "no Git credential helper supplies a password for github.com": {
+      "in": [
+        "internal/setup/doctor_github.go"
+      ]
+    },
+    "no MCP server named %s is configured; configured: %s": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
+    "no MCP server named %s is configured; none are configured": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
     "no checkpoint · %s": {
       "in": [
         "internal/tui/resume.go"
       ]
     },
+    "no configured MCP servers": {
+      "in": [
+        "internal/cli/mcp.go"
+      ]
+    },
     "no desktop clipboard is reachable: run Hel in a Wayland session with wl-clipboard installed, or an X11 session with xclip installed": {
       "in": [
         "internal/chat/clipboard.go"
+      ]
+    },
+    "no enabled agent profiles are configured; add one in Settings → Agent Profiles": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "no enabled profile %s": {
@@ -14015,6 +17138,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "no further details": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "no host or target %s: the daemon has no hosts": {
       "in": [
         "internal/cli/api_commands.go"
@@ -14030,9 +17158,19 @@
         "internal/core/targets_capacity_report.go"
       ]
     },
+    "no importable native session: %s": {
+      "in": [
+        "internal/cli/import_dashboard.go"
+      ]
+    },
     "no indexed session %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "no instance role attached": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "no match": {
@@ -14045,6 +17183,21 @@
         "internal/tui/setup_results.go"
       ]
     },
+    "no mj-managed host or local provisioning operation matches %s": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "no output": {
+      "in": [
+        "internal/setup/doctor_github.go"
+      ]
+    },
+    "no outstanding owned environment": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "no profile %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -14055,14 +17208,34 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "no quota for provider %s, counted as 100%% left when choosing a sub-agent's profile": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "no quota report yet": {
       "in": [
         "internal/cli/api_commands.go"
       ]
     },
+    "no repository namespace to check": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "no requested EC2 placement succeeded; all refused attempts were cleaned up (history: %s)": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
     "no review is open": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "no running Mjolnir daemon reported the models": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "no session %s": {
@@ -14085,6 +17258,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "no ssh machine named %s; check the name with `mj ec2 list`": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "no stoppable background tasks in %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -14100,9 +17278,24 @@
         "internal/tui/actions.go"
       ]
     },
+    "no unique default subnet in %s; pass --subnet": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "no workspace exists; run `mj` to create one": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "no workspace was selected": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "non-interactive moves require --yes": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "none for this session": {
@@ -14112,6 +17305,7 @@
     },
     "not cached": {
       "in": [
+        "internal/cli/main.go",
         "internal/tui/dialogs_render.go"
       ]
     },
@@ -14135,9 +17329,35 @@
         "internal/tui/render_quota_pools.go"
       ]
     },
+    "note: %d worker created by other or unknown instances were not listed; pass --all-instances to include them": {
+      "in": [
+        "internal/cli/main.go"
+      ],
+      "other": "note: %d workers created by other or unknown instances were not listed; pass --all-instances to include them"
+    },
     "note: %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "nothing to recover": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "nothing to recover for this instance": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "number too large to fit in target type": {
+      "in": [
+        "internal/cli/clapstyle.go"
+      ]
+    },
+    "number too small to fit in target type": {
+      "in": [
+        "internal/cli/clapstyle.go"
       ]
     },
     "on pace · safe": {
@@ -14167,12 +17387,23 @@
     },
     "open folder %s: %w": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/cli/api_commands.go",
+        "internal/cli/go.go"
+      ]
+    },
+    "open setup lock: %w": {
+      "in": [
+        "internal/setup/setup_startup.go"
       ]
     },
     "open the conversation to interrupt its shell": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "operation %s owns more than one VM; inspect its AWS tags before destroying it": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "operation observation is unavailable; check session status": {
@@ -14193,6 +17424,21 @@
     "own unmeasured": {
       "in": [
         "internal/tui/session_cpu_report.go"
+      ]
+    },
+    "ownership verified": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "owns a retiring environment": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "owns an active environment": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "p50 %d ms · avg %.0f ms": {
@@ -14227,9 +17473,29 @@
         "internal/tui/actions.go"
       ]
     },
+    "parse daemon start time %s: %s": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "parse elicitation response JSON: %w": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "pass --allow-dirty and --allow-omitted-non-git to acknowledge import safety warnings": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "pass --allow-dirty to acknowledge import safety warnings": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "pass --allow-omitted-non-git to acknowledge import safety warnings": {
+      "in": [
+        "internal/cli/import.go"
       ]
     },
     "pass --key with --value": {
@@ -14237,9 +17503,19 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "pass --region when destroying a host with no local record": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "pass --value with --key": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "pass --zone or --region": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "pass the message text, --prompt-file, or `-` to read standard input": {
@@ -14277,6 +17553,11 @@
         "internal/tui/render_quota_pools.go"
       ]
     },
+    "pay-per-use through %s, counted as 100%% left when choosing a sub-agent's profile": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "payg": {
       "in": [
         "internal/tui/session_usage_report.go"
@@ -14290,6 +17571,16 @@
     "pinned": {
       "in": [
         "internal/tui/render_quotas.go"
+      ]
+    },
+    "premature end of input": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "prepare move: %w": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "priced turn cost: %s USD (%d provider, %d estimated, %d missing costs)": {
@@ -14312,9 +17603,19 @@
         "internal/tui/session_cpu_report.go"
       ]
     },
+    "profile %s runs %s, not %s": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
     "profile %s: %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "profile detection cancelled": {
+      "in": [
+        "internal/setup/setup_startup.go"
       ]
     },
     "project": {
@@ -14340,6 +17641,16 @@
     "provider cost for the session so far: %.4f %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "provisioning operation %s no longer exists": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "provisioning resources were retained for inspection; %s: %w": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "pushed %s to %s": {
@@ -14382,9 +17693,19 @@
         "internal/chat/chat.go"
       ]
     },
+    "quota as %s reports it": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "quota check refused · next in %d min": {
       "in": [
         "internal/wiretypes/quota.go"
+      ]
+    },
+    "quota from %s": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "rate limited": {
@@ -14412,6 +17733,12 @@
         "internal/tui/actions.go"
       ]
     },
+    "read %s: %w": {
+      "in": [
+        "internal/cli/app_command.go",
+        "internal/cli/ec2_record.go"
+      ]
+    },
     "read attachment %s: %s": {
       "in": [
         "internal/chat/chat_attachments.go"
@@ -14422,6 +17749,16 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "read current directory for workspace name: %w": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "read current folder: %w": {
+      "in": [
+        "internal/cli/go.go"
+      ]
+    },
     "read file injection result: %w": {
       "in": [
         "internal/cli/api_client.go"
@@ -14430,6 +17767,31 @@
     "read prompt file %s: %w": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "read recipe %s: %w": {
+      "in": [
+        "internal/cli/image_commands.go"
+      ]
+    },
+    "read recipe %s: stream did not contain valid UTF-8": {
+      "in": [
+        "internal/cli/image_commands.go"
+      ]
+    },
+    "read setup state: %w": {
+      "in": [
+        "internal/setup/setup_startup.go"
+      ]
+    },
+    "read terminal input during the startup splash: %w": {
+      "in": [
+        "internal/cli/splash.go"
+      ]
+    },
+    "read terminal input: %w": {
+      "in": [
+        "internal/cli/terminal_guard.go"
       ]
     },
     "read the API response body: %s: %w": {
@@ -14482,6 +17844,11 @@
         "internal/cli/api_client.go"
       ]
     },
+    "read the terminal size: %w": {
+      "in": [
+        "internal/cli/terminal_guard.go"
+      ]
+    },
     "recover the failed transition first": {
       "in": [
         "internal/tui/actions.go"
@@ -14510,9 +17877,34 @@
         "internal/tui/render_quotas.go"
       ]
     },
+    "refusal cleanup failed; %s; no further launches attempted: %w": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "release v%s has no Mjolnir Desktop installers. Download one from https://github.com/BrokkAi/mjolnir/releases and run `mj app` again.": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
+    "remote cache readable": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "remove local EC2 keys %s: %w": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "remove the goal without interrupting the current turn": {
       "in": [
         "internal/chat/chat_autocomplete.go"
+      ]
+    },
+    "removed MCP server %s": {
+      "in": [
+        "internal/cli/mcp.go"
       ]
     },
     "rename profile": {
@@ -14533,6 +17925,11 @@
     "reset due, awaiting reading": {
       "in": [
         "internal/tui/render_quotas.go"
+      ]
+    },
+    "resolve recipe path: %w": {
+      "in": [
+        "internal/cli/image_commands.go"
       ]
     },
     "resolving provider": {
@@ -14625,9 +18022,19 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "ring the terminal bell: %w": {
+      "in": [
+        "internal/cli/terminal_guard.go"
+      ]
+    },
     "ro · read-only": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "run `mj doctor --json --smoke` to verify a disposable sandbox": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
       ]
     },
     "running, %s": {
@@ -14648,6 +18055,26 @@
     "same-host pipe": {
       "in": [
         "internal/core/state_session_move.go"
+      ]
+    },
+    "save project workspace task failed: %w": {
+      "in": [
+        "internal/cli/go.go"
+      ]
+    },
+    "saved instance %s exists without expected ownership tags; restore its tags before destroying it": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "saved instance %s is not visible in EC2; a recent launch can be absent from inventory briefly. Retry destroy later, or check AWS and use --forget-uncertain to delete only the local record and keys": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "saved instance %s matched more than one EC2 instance; inspect its AWS tags before destroying it": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
       ]
     },
     "scanning %d/%d": {
@@ -14762,10 +18189,35 @@
         "internal/tui/actions.go"
       ]
     },
+    "set the terminal title: %w": {
+      "in": [
+        "internal/cli/terminal_guard.go"
+      ]
+    },
     "settings": {
       "in": [
         "internal/chat/chat_autocomplete.go",
         "internal/tui/actions.go"
+      ]
+    },
+    "setup cancelled": {
+      "in": [
+        "internal/setup/setup_startup.go"
+      ]
+    },
+    "several profiles are configured; pass --profile with one of: %s": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "several profiles run %s; select the registration profile with --profile: %s": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "several workspaces exist; pass `--workspace NAME`": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "shared folder": {
@@ -14808,6 +18260,11 @@
         "internal/tui/session_usage_report.go"
       ]
     },
+    "some regions could not be inventoried; see inventory errors above": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "some similar arguments exist: %s": {
       "in": [
         "internal/cli/clapstyle.go"
@@ -14828,6 +18285,26 @@
         "internal/cli/api_client_fetch.go"
       ]
     },
+    "spot request has an unknown state; retain the operation for inspection": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "sshd MaxStartups is %s.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "sshd MaxStartups is not set in a readable sshd_config file, so sshd's default applies unless an unreadable drop-in overrides it.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "sshd MaxStartups is not set in sshd_config, so sshd's default applies.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "stale: %s": {
       "in": [
         "internal/core/targets_capacity_report.go"
@@ -14836,6 +18313,11 @@
     "stale: sampled %s": {
       "in": [
         "internal/core/targets_capacity_report.go"
+      ]
+    },
+    "start %s: %w": {
+      "in": [
+        "internal/cli/app_command.go"
       ]
     },
     "start a new conversation and clear pending mail, keeping workspace and history": {
@@ -14862,6 +18344,11 @@
     "sub-agents": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "sub-agents may use it": {
+      "in": [
+        "internal/setup/doctor_harness.go"
       ]
     },
     "subagents: %d working (session worker is %s)": {
@@ -14895,6 +18382,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "terminal input closed during the startup splash": {
+      "in": [
+        "internal/cli/splash.go"
+      ]
+    },
     "the Mjolnir API answered %s": {
       "in": [
         "internal/cli/api_client.go"
@@ -14908,6 +18400,27 @@
     "the Mjolnir API answered %s: %s Configure [subagents.straightforward] and optionally [subagents.subtle] in config.toml or TUI Settings → Sub-agents.": {
       "in": [
         "internal/cli/api_client.go"
+      ]
+    },
+    "the Mjolnir daemon was left running; %d session did not stop:\n  %s": {
+      "in": [
+        "internal/cli/main.go"
+      ],
+      "other": "the Mjolnir daemon was left running; %d sessions did not stop:\n  %s"
+    },
+    "the S3 cache prefix cannot contain IAM wildcards or policy variables": {
+      "in": [
+        "internal/cli/ec2_create.go"
+      ]
+    },
+    "the Settings command in the command palette": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "the account shell": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "the argument '%s' cannot be used multiple times": {
@@ -14940,14 +18453,29 @@
         "internal/cli/api_client_fetch.go"
       ]
     },
+    "the daemon connection ended while the Move was running, usually a daemon upgrade or restart; an accepted Move continues under the next daemon, so do not start another one: watch the session, and run `mj move` again with the same options only if it stays disconnected: %w": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "the daemon did not publish its loopback HTTP API endpoint; restart the daemon": {
       "in": [
         "internal/cli/api_client.go"
       ]
     },
+    "the daemon did not report it": {
+      "in": [
+        "internal/setup/doctor_catalog.go"
+      ]
+    },
     "the daemon did not say where the path resolved; it predates `mj fetch`": {
       "in": [
         "internal/cli/api_client_fetch.go"
+      ]
+    },
+    "the daemon has pinned no worker": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "the daemon's view of this session is %s": {
@@ -14960,9 +18488,19 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "the downloaded %s does not match the checksum in the release; it was not installed": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
     "the following required arguments were not provided:": {
       "in": [
         "internal/cli/clapparse.go"
+      ]
+    },
+    "the host did not report its boot ID": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "the import was cancelled": {
@@ -14983,6 +18521,16 @@
     "the local machine": {
       "in": [
         "internal/client/settings_machine_check.go"
+      ]
+    },
+    "the pinned worker cache holds %s instead": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "the release's update manifest has no checksum for %s": {
+      "in": [
+        "internal/cli/app_command.go"
       ]
     },
     "the server at this URL did not answer with %s; it is not a Mjolnir API": {
@@ -15015,9 +18563,19 @@
         "internal/client/settings_edit.go"
       ]
     },
+    "this Mjolnir can read config.toml": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "this chat has no project to search": {
       "in": [
         "internal/chat/chat_history.go"
+      ]
+    },
+    "this content is in the daemon's pinned worker cache": {
+      "in": [
+        "internal/setup/doctor.go"
       ]
     },
     "this daemon predates the Mjolnir API; run `mj daemon restart`": {
@@ -15028,6 +18586,16 @@
     "this daemon speaks Mjolnir API version %s; this `mj` speaks %s. Upgrade whichever is older.": {
       "in": [
         "internal/cli/api_client.go"
+      ]
+    },
+    "this host": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "this instance": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "this is a page of settings; name one of the settings on it": {
@@ -15043,6 +18611,12 @@
     "this is the outcome of turn %d, not of turn %d; a session keeps only its latest turn's outcome and reply": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "this machine": {
+      "in": [
+        "internal/setup/doctor.go",
+        "internal/setup/doctor_github.go"
       ]
     },
     "this profile's harness reports no models or efforts": {
@@ -15188,6 +18762,11 @@
         "internal/chat/chat_history.go"
       ]
     },
+    "uncertain launch": {
+      "in": [
+        "internal/cli/ec2_destroy.go"
+      ]
+    },
     "unexpected argument '%s' found": {
       "in": [
         "internal/cli/clapparse.go"
@@ -15209,6 +18788,21 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "unknown image operation on the current daemon; rerun mj image build": {
+      "in": [
+        "internal/cli/image_commands.go"
+      ]
+    },
+    "unknown instance": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "unknown profile %s; configured profiles: %s": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "unknown session %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -15224,6 +18818,21 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "unknown workspace %s": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "unknown workspace %s. Workspaces:": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "unknown workspace %s; this instance has none yet": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "unlimited credits": {
       "in": [
         "internal/cli/api_commands.go"
@@ -15232,6 +18841,16 @@
     "unmeasured": {
       "in": [
         "internal/tui/session_usage_report.go"
+      ]
+    },
+    "unreadable (%s)": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
+    "unrecognized setup state in %s": {
+      "in": [
+        "internal/setup/setup_startup.go"
       ]
     },
     "unrecognized subcommand '%s'": {
@@ -15284,6 +18903,11 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "v1 resource; profile and bundle unknown": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "value": {
       "in": [
         "internal/chat/chat_autocomplete.go"
@@ -15322,7 +18946,8 @@
     },
     "warning: %s": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/cli/api_commands.go",
+        "internal/cli/main.go"
       ]
     },
     "warning: HEAD %s does not descend from base %s; the diff includes history changes, not only session work. Pass --base to pick another base.": {
@@ -15343,6 +18968,11 @@
     "week 0%": {
       "in": [
         "internal/tui/render_quotas.go"
+      ]
+    },
+    "worker adopted; reattaching interrupted; check this instance's session state": {
+      "in": [
+        "internal/cli/main.go"
       ]
     },
     "worker relay is %s": {
@@ -15380,6 +19010,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "write the installer: %w": {
+      "in": [
+        "internal/cli/app_command.go"
+      ]
+    },
     "write the session diff: %w": {
       "in": [
         "internal/cli/api_commands.go"
@@ -15388,6 +19023,11 @@
     "wrote %d bytes to %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "zone %s is outside the requested regions": {
+      "in": [
+        "internal/cli/ec2_create.go"
       ]
     },
     "←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes": {

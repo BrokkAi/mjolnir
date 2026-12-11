@@ -399,7 +399,7 @@ func TestPromotingRetainedStagingSendsNoArchiveBytesAndReusesTheKnownHome(t *tes
 	if second == cached {
 		t.Fatal("the second copy took the first one's path")
 	}
-	got, err = os.ReadFile(second)
+	got, err = os.ReadFile(executor.hostPath(t, second))
 	requireNoError(t, err)
 	if !bytes.Equal(got, data) {
 		t.Fatal("the second copy differs")

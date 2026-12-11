@@ -39,6 +39,7 @@ func RelayObservationStateful(observation RelayObservation) (StatefulObservation
 		RelayObservationRetryAssessmentResolved, RelayObservationCommandRejected,
 		RelayObservationCommandInterrupted, RelayObservationMailboxHookLeaseCreated,
 		RelayObservationMailboxHookLeaseReturned, RelayObservationMailboxEventsDelivered,
+		RelayObservationFinishedKeysRetired,
 		RelayObservationConfigurationUpdated, RelayObservationCheckpointReady,
 		// A restart ends any turn the harness started on its own, so it now
 		// moves durable state instead of only the frontier.
@@ -115,7 +116,7 @@ func (s *RelaySnapshot) ApplyStatefulObservation(stateful StatefulObservation, o
 		s.ApplySessionModesConfigured(observation.Modes)
 	case RelayObservationCommandQueued:
 		if err := s.ApplyCommandQueued(observation.CommandID, observation.Command, observation.CreatedAtMs,
-			observation.InsertAtFront, ordinal, recordedAtMs); err != nil {
+			observation.InsertAtFront, ordinal, recordedAtMs, observation.FinishedKeyPins); err != nil {
 			return err
 		}
 	case RelayObservationCommandStarted:
@@ -186,9 +187,11 @@ func (s *RelaySnapshot) ApplyStatefulObservation(stateful StatefulObservation, o
 		}
 	case RelayObservationMailboxEventsDelivered:
 		if err := s.ApplyMailboxEventsDelivered(observation.EventKeys, observation.Path, observation.PromptCommandID,
-			observation.HookEvent, observation.Events, observation.LeaseID, observation.Steering, ordinal); err != nil {
+			observation.HookEvent, observation.Events, observation.LeaseID, observation.Steering, ordinal, observation.FinishedKeyPins); err != nil {
 			return err
 		}
+	case RelayObservationFinishedKeysRetired:
+		s.ApplyFinishedKeysRetired(observation.EventKeys)
 	case RelayObservationPermissionAutoApproved, RelayObservationSessionFault, RelayObservationWarning,
 		RelayObservationUserShellOutput, RelayObservationTerminalOutput, RelayObservationNotice:
 		panic("frontier-only observation cannot construct StatefulObservation")

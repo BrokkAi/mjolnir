@@ -2660,3 +2660,91 @@ func TestArchivedPrimaryQueryFollowsWithoutNoticeAndTimelineWakesTarget(t *testi
 		t.Fatalf("report-only targets = %v, want [child-report-only]", reportTargets)
 	}
 }
+
+func TestFinishedReceiptConvergenceAndRetirement(t *testing.T) {
+	if !mailboxIsolatedChild(t, "TestFinishedReceiptConvergenceAndRetirement", "MJ_TEST_FINISHED_RECEIPTS") {
+		return
+	}
+	for _, order := range []string{"project-first", "enqueue-first"} {
+		record := session(order, "project")
+		record.State = core.SessionStateRunning
+		mailboxTestMust(t, SaveSession(&record))
+		event := mailboxTestSessionEvent("subagent-finished-"+order, "child")
+		project := func() {
+			t.Helper()
+			mutation := core.MaterializedSessionMutation{MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{core.MaterializedMailboxDeliveryEventAccepted{EventKey: event.Key, Ordinal: 17}}, FinishedKeyPins: []core.FinishedKeyPin{{EventKey: event.Key, PinID: "pin-1"}}}
+			if _, err := applyProjectionEventTest(DatabasePath(), order, 1, core.RelayEventGenesisDigest, EventDigest(1), &mutation); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if order == "project-first" {
+			project()
+		}
+		mailboxTestEnqueueDefault(t, event, order, false)
+		if order == "enqueue-first" {
+			project()
+		}
+		state, uncertainty := mailboxTestStateAndUncertainty(t, order, event.Key)
+		if state != (MailboxDeliveryStateAccepted{Value: 17}) || uncertainty != nil {
+			t.Fatalf("%s: %v %v", order, state, uncertainty)
+		}
+		pending, err := PendingMailboxEvents(10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range pending {
+			if row.EventKey == event.Key {
+				t.Fatalf("%s: accepted event pending", order)
+			}
+		}
+		correction := "subagent-finished-unanswered-" + order
+		noReceipt := "subagent-finished-no-receipt-" + order
+		conn := mailboxTestOpenDefault(t)
+		pendingKey := "subagent-finished-pending-" + order
+		uncertainKey := "subagent-finished-uncertain-" + order
+		for _, key := range []string{pendingKey, uncertainKey} {
+			mailboxTestEnqueueDefault(t, mailboxTestSessionEvent(key, "child"), order, false)
+			mailboxTestExec(t, conn, "INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms) VALUES (?1,?2,17,1)", order, key)
+		}
+		mailboxTestExec(t, conn, "UPDATE mailbox_outbox SET accepted_at='now' WHERE event_key=?1", uncertainKey)
+		mailboxTestExec(t, conn, "INSERT INTO mailbox_delivery_attempts(event_key,attempt_id,command_id,uncertain_reason) VALUES (?1,'attempt','command','unknown')", uncertainKey)
+		got, err := SettledFinishedKeys(order, []core.FinishedKeyPin{{EventKey: event.Key, PinID: "pin-1"}, {EventKey: event.Key, PinID: "wrong"}, {EventKey: event.Key, PinID: ""}, {EventKey: correction, PinID: "pin-2"}, {EventKey: noReceipt, PinID: "pin-3"}, {EventKey: pendingKey, PinID: "pin-4"}, {EventKey: uncertainKey, PinID: "pin-5"}, {EventKey: "other", PinID: "pin-6"}})
+		if err != nil || len(got) != 1 || got[0].EventKey != event.Key {
+			t.Fatalf("%s: settled %v: %v", order, got, err)
+		}
+	}
+}
+
+func TestFinishedPinMirrorCutRestoresExactToken(t *testing.T) {
+	if !mailboxIsolatedChild(t, "TestFinishedPinMirrorCutRestoresExactToken", "MJ_TEST_FINISHED_PIN_CUT") {
+		return
+	}
+	record := session("pin-cut", "project")
+	record.State = core.SessionStateRunning
+	mailboxTestMust(t, SaveSession(&record))
+	event := mailboxTestSessionEvent("subagent-finished-pin-cut", "child")
+	mailboxTestEnqueueDefault(t, event, record.ID, false)
+	conn := mailboxTestOpenDefault(t)
+	mailboxTestExec(t, conn, "INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms,pin_id) VALUES (?1,?2,3,0,'pin-after')", record.ID, event.Key)
+	t0 := core.CanonicalMailbox{PendingEvents: []core.MailboxEvent{event}}
+	mailboxTestMust(t, ReofferMirrorMailboxEvents(record.ID, &t0, 4))
+	var current sql.NullString
+	mailboxTestMust(t, conn.QueryRow("SELECT pin_id FROM mailbox_delivery_state WHERE session_id=?1 AND event_key=?2", record.ID, event.Key).Scan(&current))
+	if current.Valid {
+		t.Fatalf("T0 retained %q", current.String)
+	}
+	t1 := core.CanonicalMailbox{DeliveredEventKeys: map[string]uint64{event.Key: 5}, FinishedKeyPins: map[string]string{event.Key: "pin-at-cut"}}
+	mailboxTestMust(t, ReofferMirrorMailboxEvents(record.ID, &t1, 5))
+	mailboxTestMust(t, conn.QueryRow("SELECT pin_id FROM mailbox_delivery_state WHERE session_id=?1 AND event_key=?2", record.ID, event.Key).Scan(&current))
+	if !current.Valid || current.String != "pin-at-cut" {
+		t.Fatalf("T1 pin %v", current)
+	}
+	state, err := MailboxDeliveryStateOf(record.ID, event.Key)
+	if err != nil || state != (MailboxDeliveryStateAccepted{Value: 5}) {
+		t.Fatalf("T1 receipt = %v: %v", state, err)
+	}
+	settled, err := SettledFinishedKeys(record.ID, []core.FinishedKeyPin{{EventKey: event.Key, PinID: "pin-at-cut"}})
+	if err != nil || len(settled) != 1 {
+		t.Fatalf("T1 settlement = %v: %v", settled, err)
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -896,8 +897,15 @@ func TestGuardianAlignmentSendsSettledDenialOnTheNextTurn(t *testing.T) {
 
 func TestGuardianRelayTimeoutUsesTheAwayAnswerForAntigravity(t *testing.T) {
 	temp := t.TempDir()
-	endpoint := &GuardianEndpoint{}
+	release := make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	defer releaseOnce()
+	endpoint := &GuardianEndpoint{afterRegistration: func() time.Duration {
+		<-release
+		return 200 * time.Millisecond
+	}}
 	session := startScriptedHarness(t, temp, []string{"touch marker"}, nil, nil, endpoint, func(spec *LaunchSpec) {
+		spec.guardianReviewTimeout = 24 * time.Hour
 		spec.Harness = core.HarnessKindAntigravity
 		spec.ExecutionPolicy = core.ExecutionPolicyConfiguredApprovals
 		spec.ApprovalChoices = core.DefaultApprovalChoices()
@@ -908,8 +916,8 @@ func TestGuardianRelayTimeoutUsesTheAwayAnswerForAntigravity(t *testing.T) {
 	if count := endpoint.pendingCount(); count != 1 {
 		t.Fatalf("%d pending", count)
 	}
-	// Rust advances a paused clock by the review timeout; Go waits it out.
-	time.Sleep(core.GuardianReviewTimeout)
+
+	releaseOnce()
 
 	var request core.ElicitationRequest
 	for {

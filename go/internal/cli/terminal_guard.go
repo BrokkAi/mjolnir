@@ -20,7 +20,6 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -35,6 +34,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // What crossterm writes for the commands the guard executes.
@@ -118,7 +118,7 @@ func enterTerminalGuard(console uv.Console, askBackground func(uv.Console)) (gua
 	g.noticeOwnership = claimTerminalNotices()
 	if _, err := console.MakeRaw(); err != nil {
 		g.noticeOwnership.Close()
-		return nil, fmt.Errorf("enable terminal raw mode: %w", err)
+		return nil, l10n.Errorf("enable terminal raw mode: %w", err)
 	}
 	// Restore terminal modes on every error after raw mode is enabled, and
 	// when a panic unwinds through here.
@@ -153,7 +153,7 @@ func enterTerminalGuard(console uv.Console, askBackground func(uv.Console)) (gua
 	g.keyboardEnhancement = supportsKeyboardEnhancement(console)
 	if g.keyboardEnhancement {
 		if err := g.write(keyboardEnhancementPush); err != nil {
-			return nil, fmt.Errorf("enable unambiguous terminal key reporting: %w", err)
+			return nil, l10n.Errorf("enable unambiguous terminal key reporting: %w", err)
 		}
 		keyboardPushed = true
 	}
@@ -163,11 +163,11 @@ func enterTerminalGuard(console uv.Console, askBackground func(uv.Console)) (gua
 	// drag reports too. Shift+drag still reaches the terminal's own
 	// selection.
 	if err := g.write(enterAlternateScreen + enableMouseCapture + enableBracketedPaste); err != nil {
-		return nil, fmt.Errorf("enter alternate screen and enable terminal input modes: %w", err)
+		return nil, l10n.Errorf("enter alternate screen and enable terminal input modes: %w", err)
 	}
 	columns, rows, err := console.GetSize()
 	if err != nil {
-		return nil, fmt.Errorf("read the terminal size: %w", err)
+		return nil, l10n.Errorf("read the terminal size: %w", err)
 	}
 	g.renderer = uv.NewTerminalRenderer(&g.pending, console.Environ())
 	// The renderer owns the whole screen, positions the cursor absolutely
@@ -230,7 +230,7 @@ func (g *terminalGuard) startInput() (terminalEvents, error) {
 func (g *terminalGuard) draw(render func(*chat.Frame)) error {
 	columns, rows, err := g.console.GetSize()
 	if err != nil {
-		return fmt.Errorf("draw the terminal frame: read the terminal size: %w", err)
+		return l10n.Errorf("draw the terminal frame: read the terminal size: %w", err)
 	}
 	if columns != g.columns || rows != g.rows {
 		g.resize(columns, rows)
@@ -249,7 +249,7 @@ func (g *terminalGuard) draw(render func(*chat.Frame)) error {
 			g.renderer.MoveTo(position.X, position.Y)
 		}
 		if err := g.renderer.Flush(); err != nil {
-			return fmt.Errorf("draw the terminal frame: %w", err)
+			return l10n.Errorf("draw the terminal frame: %w", err)
 		}
 		// Cursor visibility follows the frame, written when it changes.
 		if !g.cursorKnown || g.cursorIsVisible != shown {
@@ -268,7 +268,7 @@ func (g *terminalGuard) draw(render func(*chat.Frame)) error {
 	// keeps showing the old screen until it times the update out.
 	g.pending.WriteString(endSynchronizedUpdate)
 	if _, err := g.console.Writer().Write(g.pending.Bytes()); err != nil {
-		return fmt.Errorf("draw the terminal frame: %w", err)
+		return l10n.Errorf("draw the terminal frame: %w", err)
 	}
 	return nil
 }
@@ -278,7 +278,7 @@ func (g *terminalGuard) draw(render func(*chat.Frame)) error {
 // everywhere.
 func (g *terminalGuard) ringBell() error {
 	if err := g.write("\x07"); err != nil {
-		return fmt.Errorf("ring the terminal bell: %w", err)
+		return l10n.Errorf("ring the terminal bell: %w", err)
 	}
 	return nil
 }
@@ -289,7 +289,7 @@ func (g *terminalGuard) setTitle(title string) error {
 		return nil
 	}
 	if err := g.write(setTitleSequence(title)); err != nil {
-		return fmt.Errorf("set the terminal title: %w", err)
+		return l10n.Errorf("set the terminal title: %w", err)
 	}
 	g.title = &title
 	return nil
@@ -306,7 +306,7 @@ func setTitleSequence(title string) string {
 func (g *terminalGuard) copyToTerminalClipboard(text string) error {
 	sequence := "\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte(text)) + "\x1b\\"
 	if err := g.write(sequence); err != nil {
-		return fmt.Errorf("copy selection to the terminal clipboard: %w", err)
+		return l10n.Errorf("copy selection to the terminal clipboard: %w", err)
 	}
 	return nil
 }
@@ -369,7 +369,7 @@ type terminalInput struct {
 func startTerminalInput(console uv.Console) (*terminalInput, terminalEvents, error) {
 	reader, err := uv.NewCancelReader(console.Reader())
 	if err != nil {
-		return nil, nil, fmt.Errorf("read terminal input: %w", err)
+		return nil, nil, l10n.Errorf("read terminal input: %w", err)
 	}
 	ctx, stopReading := context.WithCancel(context.Background())
 	var source io.Reader = reader
@@ -414,7 +414,7 @@ func startTerminalInput(console uv.Console) (*terminalInput, terminalEvents, err
 			case <-resized:
 				width, height, err := console.GetSize()
 				if err != nil {
-					send(terminalEvent{err: fmt.Errorf("read the terminal size: %w", err)})
+					send(terminalEvent{err: l10n.Errorf("read the terminal size: %w", err)})
 					return
 				}
 				send(terminalEvent{msg: tea.WindowSizeMsg{Width: width, Height: height}})
@@ -433,7 +433,7 @@ func startTerminalInput(console uv.Console) (*terminalInput, terminalEvents, err
 			}
 		}
 		if err := <-streamed; err != nil && ctx.Err() == nil {
-			send(terminalEvent{err: fmt.Errorf("read terminal input: %w", err)})
+			send(terminalEvent{err: l10n.Errorf("read terminal input: %w", err)})
 		}
 		signal.Stop(resized)
 		close(resizeStopped)
