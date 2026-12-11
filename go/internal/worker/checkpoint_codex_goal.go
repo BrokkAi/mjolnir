@@ -241,7 +241,7 @@ func codexGoalRead(connection codexGoalQueryer, threadID string) (*codexGoal, er
 func codexGoalOpen(path string, readOnly bool, immediate bool) (*sql.DB, error) {
 	// database_path resolved every directory, so the database file itself is
 	// the only place a link can remain.
-	if info, err := os.Lstat(path); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+	if info, err := os.Lstat(path); err == nil && core.ModeIsLink(info.Mode()) {
 		return nil, errors.New("unable to open database file: symbolic link in path")
 	}
 	mode := "rw"

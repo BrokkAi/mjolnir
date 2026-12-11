@@ -61,7 +61,7 @@ func TestDaemonAPIExchange(t *testing.T) {
 	}
 
 	root := t.TempDir()
-	serverRoot, err := filepath.EvalSymlinks(root)
+	serverRoot, err := core.EvalSymlinks(root)
 	if err != nil {
 		t.Fatal(err)
 	}

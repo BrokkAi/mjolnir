@@ -878,7 +878,7 @@ var (
 // place that can spend a Claude refresh token, whichever path asked.
 func slotRecord(source LoginSource) *claudeSlot {
 	directory := filepath.Dir(source.marker())
-	canonical, err := filepath.EvalSymlinks(directory)
+	canonical, err := core.EvalSymlinks(directory)
 	if err != nil {
 		canonical = directory
 	}

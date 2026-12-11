@@ -393,7 +393,7 @@ func TestResolveUsesLastMatchingIndexRowAndValidatesState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := filepath.EvalSymlinks(second)
+	want, err := core.EvalSymlinks(second)
 	if err != nil {
 		t.Fatal(err)
 	}

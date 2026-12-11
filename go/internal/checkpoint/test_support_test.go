@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -23,7 +22,7 @@ func TestMain(m *testing.M) {
 		// A Windows account's temporary directory can be spelled with an
 		// 8.3 name (`C:\Users\RUNNER~1\...`), while Git reports the long
 		// one. The tests look for their directories in what Git reports.
-		long, err := filepath.EvalSymlinks(os.TempDir())
+		long, err := core.EvalSymlinks(os.TempDir())
 		if err != nil {
 			panic(err)
 		}
