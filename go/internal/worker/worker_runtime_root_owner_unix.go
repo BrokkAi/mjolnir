@@ -114,17 +114,21 @@ func WorkerRootOwnerFromReexec(root string, fd int) (*WorkerRootOwner, error) {
 // the previous run's worker.log, which may end in a panic trace, to
 // worker.previous.log, then truncates worker.log in place. Copying rather
 // than renaming keeps worker.log where it is throughout, so it never goes
-// missing or keeps the previous run's output. Only the owner may replace the
-// shared diagnostic log or startup records.
+// missing. When the copy fails, the new run appends to worker.log instead,
+// so the previous run's output is not lost and the tail is still the
+// current run's. Only the owner may replace the shared diagnostic log or
+// startup records.
 func (o *WorkerRootOwner) PrepareStartup(reexec bool) error {
+	keepExisting := reexec
 	if !reexec {
 		o.ClearStartupRecords()
 		if err := o.keepPreviousLog(); err != nil {
-			core.DiagnosticStderr("Mjolnir: could not keep the previous worker.log: %v", err)
+			core.DiagnosticStderr("Mjolnir: could not keep the previous worker.log; appending to it: %v", err)
+			keepExisting = true
 		}
 	}
 	flags := os.O_CREATE | os.O_WRONLY
-	if reexec {
+	if keepExisting {
 		flags |= os.O_APPEND
 	} else {
 		flags |= os.O_TRUNC
@@ -142,15 +146,24 @@ func (o *WorkerRootOwner) PrepareStartup(reexec bool) error {
 	return nil
 }
 
-// keepPreviousLog replaces worker.previous.log with a copy of worker.log. The
-// worker logs at warn by default, so the file is small.
+// keepPreviousLog streams worker.log into worker.previous.log, replacing it
+// atomically, so a failed copy never leaves a partial previous log.
 func (o *WorkerRootOwner) keepPreviousLog() error {
-	body, err := os.ReadFile(filepath.Join(o.root, "worker.log"))
+	source, err := os.Open(filepath.Join(o.root, "worker.log"))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	return core.AtomicWriteExisting(filepath.Join(o.root, "worker.previous.log"), body)
+	defer source.Close()
+	root, err := core.ConfinedDirOpenRoot(o.root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if _, err := root.WriteAtomicallyFromReader("worker.previous.log", source, nil, core.PublishReplace); err != nil {
+		return err
+	}
+	return nil
 }

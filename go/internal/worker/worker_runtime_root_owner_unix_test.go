@@ -158,4 +158,22 @@ func TestFreshStartPreservesPreviousWorkerLog(t *testing.T) {
 			t.Fatalf("%s = %q, want %q", name, got, want)
 		}
 	}
+
+	// When the copy cannot be made, the new run appends rather than erasing
+	// the previous run's output.
+	blocked := t.TempDir()
+	if err := os.WriteFile(filepath.Join(blocked, "worker.log"), []byte("panic trace\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(blocked, "worker.previous.log"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	rootOwnerChild(t, blocked, "prepare-startup")
+	got, err := os.ReadFile(filepath.Join(blocked, "worker.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "panic trace\nnew run\n" {
+		t.Fatalf("worker.log after a failed copy = %q", got)
+	}
 }
