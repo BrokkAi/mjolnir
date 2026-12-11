@@ -34,8 +34,10 @@ func runGit(encoded string) int {
 			return reportMainError(err)
 		}
 		if !probe.Status.Success() {
-			fmt.Fprintln(os.Stderr, core.WindowsGitMissingDirectorySentinel)
-			return core.WindowsGitMissingDirectoryStatus
+			if _, err := os.Stderr.Write(probe.Stderr); err != nil {
+				return reportMainError(err)
+			}
+			return probe.Status.ExitCode()
 		}
 		request.Args = []string{"-C", path, "rev-parse", "--verify", "HEAD"}
 	}

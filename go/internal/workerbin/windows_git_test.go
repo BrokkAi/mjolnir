@@ -1,6 +1,7 @@
 package workerbin
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,12 +54,21 @@ func TestWindowsGitRequestRunsGitAndValidatesProjects(t *testing.T) {
 	if !out.Status.Success() || strings.TrimSpace(string(out.Stdout)) != `value%"&` {
 		t.Fatalf("status %v stdout %q stderr %q", out.Status, out.Stdout, out.Stderr)
 	}
-	for _, path := range []string{filepath.Join(repo, "missing"), t.TempDir()} {
-		out = run(core.WindowsGitRequest{ValidateProject: path})
-		if out.Status.ExitCode() != core.WindowsGitMissingDirectoryStatus || !strings.Contains(string(out.Stderr), core.WindowsGitMissingDirectorySentinel) {
-			t.Fatalf("%s: %v %q", path, out.Status, out.Stderr)
-		}
+	missing := filepath.Join(repo, "missing")
+	out = run(core.WindowsGitRequest{ValidateProject: missing})
+	if out.Status.ExitCode() != core.WindowsGitMissingDirectoryStatus || !strings.Contains(string(out.Stderr), core.WindowsGitMissingDirectorySentinel) {
+		t.Fatalf("%s: %v %q", missing, out.Status, out.Stderr)
 	}
+	plain := t.TempDir()
+	out = run(core.WindowsGitRequest{ValidateProject: plain})
+	if out.Status.Success() || out.Status.ExitCode() == core.WindowsGitMissingDirectoryStatus || len(out.Stderr) == 0 || strings.Contains(string(out.Stderr), core.WindowsGitMissingDirectorySentinel) {
+		t.Fatalf("%s: %v %q", plain, out.Status, out.Stderr)
+	}
+	diagnostic, err := core.RunWithInput(exec.Command("git", "-C", plain, "rev-parse", "--git-dir"), nil)
+	if err != nil || !bytes.Equal(out.Stderr, diagnostic.Stderr) {
+		t.Fatalf("Git diagnostic changed: got %q, want %q (%v)", out.Stderr, diagnostic.Stderr, err)
+	}
+
 	out = run(core.WindowsGitRequest{ValidateProject: repo})
 	if !out.Status.Success() {
 		t.Fatalf("%v %s", out.Status, out.Stderr)

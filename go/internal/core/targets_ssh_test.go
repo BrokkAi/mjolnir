@@ -2085,3 +2085,14 @@ func skipWithoutSSHConnectionSharing(t *testing.T) {
 		t.Skip("Windows OpenSSH has no connection sharing (ControlMaster), so a Windows controller connects per command")
 	}
 }
+
+func TestWindowsBareProjectValidationKeepsGitDiagnostic(t *testing.T) {
+	ssh := SshTarget{Destination: "windows.test", Os: SshHostOsWindows}
+	executor := &sshExecuteOnly{execute: func(*CommandSpec) (CommandOutput, error) {
+		return CommandOutput{Status: 128, Stderr: []byte("fatal: dubious ownership; configure safe.directory\n")}, nil
+	}}
+	err := ValidateBareProjectDirectory(&ssh, `C:\repo`, executor)
+	if err == nil || !strings.Contains(err.Error(), "fatal: dubious ownership; configure safe.directory") {
+		t.Fatalf("%v", err)
+	}
+}
