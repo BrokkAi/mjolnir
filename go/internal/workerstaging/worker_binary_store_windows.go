@@ -38,24 +38,8 @@ func withWindowsStoreLock(store string, fn func() error) (result error) {
 	return fn()
 }
 
-func openWindowsShared(path string, access uint32) (*os.File, error) {
-	path, err := core.ExtendedLengthPath(path)
-	if err != nil {
-		return nil, err
-	}
-	name, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return nil, err
-	}
-	handle, err := windows.CreateFile(name, access, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
-	if err != nil {
-		return nil, err
-	}
-	return os.NewFile(uintptr(handle), path), nil
-}
-
 func windowsLinkCount(path string) (count uint32, result error) {
-	f, err := openWindowsShared(path, windows.FILE_READ_ATTRIBUTES)
+	f, err := core.OpenWindowsFile(path, windows.FILE_READ_ATTRIBUTES, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS)
 	if err != nil {
 		return 0, err
 	}
@@ -68,7 +52,7 @@ func windowsLinkCount(path string) (count uint32, result error) {
 }
 
 func windowsFileDigest(path string) (digest string, result error) {
-	f, err := openWindowsShared(path, windows.GENERIC_READ)
+	f, err := core.OpenWindowsFile(path, windows.GENERIC_READ, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS)
 	if err != nil {
 		return "", err
 	}
@@ -81,7 +65,7 @@ func windowsFileDigest(path string) (digest string, result error) {
 }
 
 func touchWindowsWorker(path string, now time.Time) (result error) {
-	f, err := openWindowsShared(path, windows.FILE_WRITE_ATTRIBUTES)
+	f, err := core.OpenWindowsFile(path, windows.FILE_WRITE_ATTRIBUTES, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS)
 	if err != nil {
 		return err
 	}
