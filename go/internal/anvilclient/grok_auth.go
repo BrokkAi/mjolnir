@@ -202,7 +202,7 @@ func (m *grokAuthManager) resolve(ctx context.Context, rejectedToken *string) (g
 	if err != nil {
 		return grokCredential{}, err
 	}
-	defer lockFile.Close()
+	defer lockFile.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 
 	store, err = readGrokStore(m.path)
 	if err != nil {
@@ -417,7 +417,7 @@ func acquireGrokLock(path string) (*os.File, error) {
 			return file, nil
 		}
 		if time.Since(start) >= grokLockTimeout {
-			file.Close()
+			file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 			if err == nil {
 				err = errors.New("the lock is held by another process")
 			}

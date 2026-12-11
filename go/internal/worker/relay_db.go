@@ -510,7 +510,7 @@ func relayDBCopyFile(source, destination string) error {
 	if err != nil {
 		return err
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	info, err := input.Stat()
 	if err != nil {
 		return err
@@ -520,7 +520,7 @@ func relayDBCopyFile(source, destination string) error {
 		return err
 	}
 	if _, err := io.Copy(output, input); err != nil {
-		output.Close()
+		output.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return err
 	}
 	return output.Close()

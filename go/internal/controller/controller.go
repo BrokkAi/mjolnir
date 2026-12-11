@@ -106,18 +106,18 @@ func controllerStoreGuardLockIsFreeAt(directory string) (bool, error) {
 	}
 	locked, err := core.TryLockFile(file, false)
 	if err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return false, fmt.Errorf("probe controller lock %s: %w", path, err)
 	}
 	if !locked {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return false, nil
 	}
 	if err := core.NewFileLock(file).Release(); err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return false, err
 	}
-	file.Close()
+	file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 	return true, nil
 }
 
@@ -136,11 +136,11 @@ func controllerStoreGuardTryAcquireAt(directory string) (*ControllerStoreGuard, 
 	}
 	locked, err := core.TryLockFile(file, false)
 	if err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return nil, fmt.Errorf("lock controller store %s: %w", directory, err)
 	}
 	if !locked {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return nil, nil
 	}
 	lock := core.NewFileLock(file)
@@ -174,11 +174,11 @@ func AcquireMigrationLockAt(directory string) (*core.FileLock, error) {
 	}
 	locked, err := core.TryLockFile(file, false)
 	if err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return nil, fmt.Errorf("lock controller store %s: %w", directory, err)
 	}
 	if !locked {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return nil, &StoreAlreadyOwnedError{DataDir: directory}
 	}
 	return core.NewFileLock(file), nil
@@ -1493,7 +1493,7 @@ func (c *Controller) RenameProfileID(oldID string, newID string) error {
 	if err != nil {
 		return err
 	}
-	defer configOwner.Close()
+	defer configOwner.Close() //nolint:errcheck // config lock: closing releases the lock; nothing is written
 	journal := configRenameJournal{Kind: configRenameKindProfile, OldID: oldID, NewID: newID}
 	if err := writeConfigRenameJournal(&journal); err != nil {
 		return err
@@ -1573,7 +1573,7 @@ func (c *Controller) RenameTargetID(oldID string, newID string) error {
 	if err != nil {
 		return err
 	}
-	defer configOwner.Close()
+	defer configOwner.Close() //nolint:errcheck // config lock: closing releases the lock; nothing is written
 	journal := configRenameJournal{Kind: configRenameKindTarget, OldID: oldID, NewID: newID}
 	if err := writeConfigRenameJournal(&journal); err != nil {
 		return err

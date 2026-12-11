@@ -456,7 +456,7 @@ func (s *AttachmentStore) lock() (*FileLock, error) {
 		return nil, err
 	}
 	if err := attachmentLockFile(file); err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return nil, fmt.Errorf("lock attachment store: %w", err)
 	}
 	return NewFileLock(file), nil
@@ -498,7 +498,7 @@ func (s *AttachmentStore) RemoveSessionData() error {
 		return err
 	}
 	syncErr := tombstone.Sync()
-	tombstone.Close()
+	tombstone.Close() //nolint:errcheck // empty tombstone already synced: its existence is the record
 	if syncErr != nil {
 		return syncErr
 	}
@@ -517,7 +517,7 @@ func attachmentSyncDir(path string) error {
 	if err != nil {
 		return err
 	}
-	defer dir.Close()
+	defer dir.Close() //nolint:errcheck // read-only handle
 	return dir.Sync()
 }
 
@@ -530,12 +530,12 @@ func attachmentPersist(dir, path string, data []byte) error {
 	}
 	name := file.Name()
 	if _, err := file.Write(data); err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		RemoveLeftover(name, LeftoverScratch)
 		return err
 	}
 	if err := file.Sync(); err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		RemoveLeftover(name, LeftoverScratch)
 		return err
 	}

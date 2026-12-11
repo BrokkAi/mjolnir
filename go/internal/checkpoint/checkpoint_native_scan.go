@@ -526,7 +526,7 @@ func collectKimiSessionIndex(indexPath string, info fs.FileInfo, sessionID strin
 	if err != nil {
 		return err
 	}
-	defer index.Close()
+	defer index.Close() //nolint:errcheck // read-only handle
 	var entries []byte
 	reader := bufio.NewReader(index)
 	for lineNumber := 0; ; lineNumber++ {
@@ -1149,7 +1149,7 @@ func sqliteSnapshotFileIn(path string, label string, staging *string, edit func(
 
 // removeSqliteSnapshotFile closes and removes a sqliteSnapshotFile copy.
 func removeSqliteSnapshotFile(snapshot *os.File) {
-	snapshot.Close()
+	snapshot.Close() //nolint:errcheck // nothing is written through this handle
 	core.RemoveLeftover(snapshot.Name(), core.LeftoverScratch)
 }
 
@@ -1315,7 +1315,7 @@ func codexRolloutHasThreadID(path string, threadID string) bool {
 	if err != nil {
 		return false
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	reader := bufio.NewReader(file)
 	for range 8 {
 		line, err := reader.ReadString('\n')

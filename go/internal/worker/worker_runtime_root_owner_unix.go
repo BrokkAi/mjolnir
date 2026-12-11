@@ -71,7 +71,7 @@ func WorkerRootOwnerFromReexec(root string, fd int) (*WorkerRootOwner, error) {
 	lock := core.NewFileLock(file)
 	release := func() {
 		lock.Drop()
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 	}
 	root, err := core.Canonicalize(root)
 	if err != nil {
@@ -138,7 +138,7 @@ func (o *WorkerRootOwner) PrepareStartup(reexec bool) error {
 		core.DiagnosticStderr("Mjolnir: could not open worker.log; retaining inherited stderr: %v", err)
 		return nil
 	}
-	defer log.Close()
+	defer log.Close() //nolint:errcheck // dup2 made stderr its own copy; nothing is written through this descriptor
 	// dup2 installs the open log as stderr; log remains valid here.
 	if err := unix.Dup2(int(log.Fd()), unix.Stderr); err != nil {
 		core.DiagnosticStderr("Mjolnir: could not redirect worker log: %v", err)
@@ -156,12 +156,12 @@ func (o *WorkerRootOwner) keepPreviousLog() error {
 	if err != nil {
 		return err
 	}
-	defer source.Close()
+	defer source.Close() //nolint:errcheck // read-only handle
 	root, err := core.ConfinedDirOpenRoot(o.root)
 	if err != nil {
 		return err
 	}
-	defer root.Close()
+	defer root.Close() //nolint:errcheck // directory handle: nothing is written through it
 	if _, err := root.WriteAtomicallyFromReader("worker.previous.log", source, nil, core.PublishReplace); err != nil {
 		return err
 	}

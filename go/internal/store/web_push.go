@@ -287,11 +287,11 @@ func webPushPublishNoClobber(directory, path string, document []byte) error {
 	temporary := file.Name()
 	defer core.RemoveLeftover(temporary, core.LeftoverSecret) // the VAPID private key
 	if _, err := file.Write(document); err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return err
 	}
 	if err := file.Sync(); err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return err
 	}
 	if err := file.Close(); err != nil {

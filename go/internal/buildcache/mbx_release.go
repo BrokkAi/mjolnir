@@ -509,7 +509,7 @@ func failuresPath() string {
 
 // recordFailure appends one line. A line this short is one `write` on an
 // append-mode file, so concurrent teardowns do not interleave.
-func recordFailure(release *BuildStateRelease, errorText string) error {
+func recordFailure(release *BuildStateRelease, errorText string) (err error) {
 	path := failuresPath()
 	if parent, ok := pathParent(path); ok && parent != "" {
 		if err := os.MkdirAll(parent, 0o777); err != nil {
@@ -526,7 +526,11 @@ func recordFailure(release *BuildStateRelease, errorText string) error {
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() {
+		if closeErr := file.Close(); err == nil && closeErr != nil {
+			err = closeErr
+		}
+	}()
 	errorRunes := []rune(errorText)
 	if len(errorRunes) > 512 {
 		errorRunes = errorRunes[:512]

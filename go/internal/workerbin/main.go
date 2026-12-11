@@ -1117,7 +1117,7 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		if err != nil {
 			return exportError(err)
 		}
-		defer fetched.Close()
+		defer fetched.Close() //nolint:errcheck // anonymous spool already read back; closing discards it
 		if err := core.ReachTestHook("fetch_source_ready"); err != nil {
 			return err
 		}

@@ -2540,7 +2540,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 func acceptControlConnections(ctx context.Context, listener *core.LocalListener, accepted func(net.Conn)) error {
 	stop := context.AfterFunc(ctx, func() { _ = listener.Close() })
 	defer stop()
-	defer listener.Close()
+	defer listener.Close() //nolint:errcheck // listener: closing it cannot lose data
 	// A peer is authenticated off the accept loop, so one that stalls its
 	// handshake cannot hold up the others (Rust finishes each in its own task).
 	var finishing sync.WaitGroup
@@ -5880,7 +5880,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	candidatesHanded := false
 	defer func() {
 		if candidatesDir != nil && !candidatesHanded {
-			candidatesDir.Close()
+			candidatesDir.Close() //nolint:errcheck // directory handle: nothing is written through it
 		}
 	}()
 	// sweepRetired: a committed reload renames the candidate before the
@@ -5896,7 +5896,7 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		candidatesHanded = true
 		candidates, candidateID := candidatesDir, *request.CandidateID
 		go func() {
-			defer candidates.Close()
+			defer candidates.Close() //nolint:errcheck // directory handle: nothing is written through it
 			sweepRetiredCandidateIn(candidates, candidateID)
 		}()
 	}

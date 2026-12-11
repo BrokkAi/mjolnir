@@ -535,7 +535,7 @@ func stageRewrittenArchive(sourceArchive, destinationArchive string, manifest *c
 	keep := false
 	defer func() {
 		if !keep {
-			temporary.Close()
+			temporary.Close() //nolint:errcheck // closed and checked on the success path
 			core.RemoveLeftover(temporary.Name(), core.LeftoverScratch)
 		}
 	}()
@@ -553,7 +553,7 @@ func stageRewrittenArchive(sourceArchive, destinationArchive string, manifest *c
 		return "", fmt.Errorf("fsync purged archive: %w", err)
 	}
 	if err := temporary.Close(); err != nil {
-		return "", fmt.Errorf("fsync purged archive: %w", err)
+		return "", fmt.Errorf("close purged archive: %w", err)
 	}
 	keep = true
 	return temporary.Name(), nil
@@ -780,7 +780,7 @@ func notesForRepository(sourceArchive string, manifest *core.ArchiveManifest, re
 			repository.Metadata.ID, err)}, nil
 	}
 	defer func() {
-		spool.Close()
+		spool.Close() //nolint:errcheck // scratch file removed right after; its contents are not kept
 		core.RemoveLeftover(spool.Name(), core.LeftoverScratch)
 	}()
 	reader := bufio.NewReader(spool)
@@ -837,7 +837,7 @@ func spoolBundle(sourceArchive string, descriptor *core.PayloadDescriptor, cance
 	keep := false
 	defer func() {
 		if !keep {
-			spool.Close()
+			spool.Close() //nolint:errcheck // already failing; the earlier error is reported
 			core.RemoveLeftover(spool.Name(), core.LeftoverScratch)
 		}
 	}()

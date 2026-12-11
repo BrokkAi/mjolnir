@@ -434,11 +434,14 @@ func truncateAndWrite(path string, content []byte) error {
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // closed and checked on the success path
 	if _, err := file.Write(content); err != nil {
 		return err
 	}
-	return file.Sync()
+	if err := file.Sync(); err != nil {
+		return err
+	}
+	return file.Close()
 }
 
 // processReadBytes is this process's `rchar` from /proc/self/io, or 0 when it

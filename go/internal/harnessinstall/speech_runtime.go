@@ -328,7 +328,7 @@ func extractBzip2Members(ctx context.Context, archive string, members map[string
 	if err != nil {
 		return fmt.Errorf("open archive %s: %w", archive, err)
 	}
-	defer file.Close()
+	defer file.Close() //nolint:errcheck // read-only handle
 	reader := tar.NewReader(bzip2.NewReader(cancellableReader{ctx: ctx, inner: bufio.NewReaderSize(file, 1024*1024)}))
 	remaining := len(members)
 	found := map[string]bool{}

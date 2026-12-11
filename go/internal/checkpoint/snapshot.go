@@ -201,7 +201,7 @@ func untrackedFileIdentity(path string, metadata fs.FileInfo) (core.FileIdentity
 		if err != nil {
 			return "", fmt.Errorf("open untracked file %s: %w", path, err)
 		}
-		defer file.Close()
+		defer file.Close() //nolint:errcheck // read-only handle
 		hasher.Write([]byte("file\x00"))
 		opened, err := file.Stat()
 		if err != nil {
@@ -1211,12 +1211,12 @@ func writeLaunchRecordTemp(parent string, record LaunchRecord) (string, error) {
 		return "", err
 	}
 	if _, err := file.Write(data); err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		core.RemoveLeftover(file.Name(), core.LeftoverScratch)
 		return "", err
 	}
 	if err := file.Sync(); err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
 		core.RemoveLeftover(file.Name(), core.LeftoverScratch)
 		return "", err
 	}
@@ -1864,7 +1864,7 @@ func privateIndex(runner GitCommandRunner, checkout string) (snapshotTempFile, e
 		return snapshotTempFile{}, err
 	}
 	temporary := snapshotTempFile{path: file.Name()}
-	file.Close()
+	file.Close() //nolint:errcheck // nothing is written through this handle
 	exists, err := checkpointTryExists(index)
 	if err != nil {
 		temporary.remove()
@@ -1898,7 +1898,7 @@ func snapshotCopyModified(source, destination string) error {
 	if err != nil {
 		return err
 	}
-	file.Close()
+	file.Close() //nolint:errcheck // nothing is written through this handle
 	info, err := os.Stat(source)
 	if err != nil {
 		return err
@@ -3090,7 +3090,7 @@ func writeSnapshotPack(runner GitCommandRunner, checkout string, tips []string, 
 	}
 	keep := false
 	defer func() {
-		published.Close()
+		published.Close() //nolint:errcheck // closed and checked on the success path
 		if !keep {
 			core.RemoveLeftover(published.Name(), core.LeftoverScratch)
 		}
@@ -3123,6 +3123,9 @@ func writeSnapshotPack(runner GitCommandRunner, checkout string, tips []string, 
 	}
 	if bytes.Equal(header[8:12], []byte{0, 0, 0, 0}) {
 		return "", nil
+	}
+	if err := published.Close(); err != nil {
+		return "", fmt.Errorf("close snapshot pack: %w", err)
 	}
 	keep = true
 	return published.Name(), nil
@@ -5895,7 +5898,7 @@ func installSnapshotPack(runner GitCommandRunner, objectFormat string, pack stri
 	if err != nil {
 		return err
 	}
-	defer source.Close()
+	defer source.Close() //nolint:errcheck // read-only handle
 	hashBytes := int64(20)
 	if objectFormat == "sha256" {
 		hashBytes = 32
@@ -6140,7 +6143,7 @@ func snapshotCopyFile(source string, destination string) error {
 	if err != nil {
 		return err
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	info, err := input.Stat()
 	if err != nil {
 		return err
@@ -6150,7 +6153,7 @@ func snapshotCopyFile(source string, destination string) error {
 		return err
 	}
 	if _, err := io.Copy(output, input); err != nil {
-		output.Close()
+		output.Close() //nolint:errcheck // already failing; the earlier error is reported
 		return err
 	}
 	if err := output.Close(); err != nil {

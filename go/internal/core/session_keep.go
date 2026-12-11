@@ -296,12 +296,12 @@ func createKeepDirectory(checkout, sessionID string) (string, error) {
 	if root == nil {
 		return "", fmt.Errorf("checkout %s is missing", checkout)
 	}
-	defer root.Close()
+	defer root.Close() //nolint:errcheck // read-only handle
 	created, err := root.CreateDirAll(relative)
 	if err != nil {
 		return "", fmt.Errorf("create session keep directory %s: %w", checkout, err)
 	}
-	defer created.Close()
+	defer created.Close() //nolint:errcheck // read-only handle
 	resolved, err := Canonicalize(created.Path())
 	if err != nil {
 		return "", fmt.Errorf("resolve session keep directory %s: %w", created.Path(), err)
@@ -390,14 +390,20 @@ func AppendGitInfoExclude(repository, line string) error {
 	if err != nil {
 		return fmt.Errorf("open %s: %w", exclude, err)
 	}
-	defer file.Close()
 	if existing != "" && !strings.HasSuffix(existing, "\n") {
 		if _, err := file.WriteString("\n"); err != nil {
+			file.Close() //nolint:errcheck // already failing; the earlier error is reported
 			return err
 		}
 	}
-	_, err = file.WriteString(line + "\n")
-	return err
+	if _, err := file.WriteString(line + "\n"); err != nil {
+		file.Close() //nolint:errcheck // already failing; the earlier error is reported
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("write %s: %w", exclude, err)
+	}
+	return nil
 }
 
 func sessionKeepGit(cwd string, args []string, purpose string) (ProcessOutput, error) {

@@ -493,7 +493,7 @@ func pinnedCacheUseShared(cacheRoot string) (*pinnedCacheUse, error) {
 		return nil, err
 	}
 	if err := lockSharedBlocking(file); err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return nil, fmt.Errorf("lock the pinned worker cache for use: %w", rustIOError(err))
 	}
 	return &pinnedCacheUse{lock: core.NewFileLock(file), file: file}, nil
@@ -508,11 +508,11 @@ func pinnedCacheUseExclusive(cacheRoot string) (*pinnedCacheUse, error) {
 	}
 	locked, err := core.TryLockFile(file, false)
 	if err != nil {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return nil, fmt.Errorf("lock the pinned worker cache for collection: %w", rustIOError(err))
 	}
 	if !locked {
-		file.Close()
+		file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 		return nil, nil
 	}
 	return &pinnedCacheUse{lock: core.NewFileLock(file), file: file}, nil
@@ -521,7 +521,7 @@ func pinnedCacheUseExclusive(cacheRoot string) (*pinnedCacheUse, error) {
 // drop releases the hold (Rust's Drop for the owned FileLock and its file).
 func (u *pinnedCacheUse) drop() {
 	u.lock.Drop()
-	u.file.Close()
+	u.file.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
 }
 
 // logDisplay is a log field value written as Rust's tracing writes a `%`
@@ -776,7 +776,7 @@ func recordBuildPin(cacheRoot, buildID, arch string, requirement WorkerBinaryReq
 		}
 		defer core.RemoveLeftover(staged.Name(), core.LeftoverScratch)
 		if _, err := staged.WriteString(digest); err != nil {
-			staged.Close()
+			staged.Close() //nolint:errcheck // already failing; the earlier error is reported
 			return err
 		}
 		if err := staged.Close(); err != nil {
@@ -910,7 +910,7 @@ func recordIndexedPin(cacheRoot, source, digest string) {
 		}
 		defer core.RemoveLeftover(staged.Name(), core.LeftoverScratch)
 		if _, err := staged.WriteString(digest); err != nil {
-			staged.Close()
+			staged.Close() //nolint:errcheck // already failing; the earlier error is reported
 			return err
 		}
 		if err := staged.Close(); err != nil {
@@ -945,7 +945,7 @@ func CopyWorkerSourceToCache(source, cacheRoot string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("open worker source %s: %w", source, rustIOError(err))
 	}
-	defer input.Close()
+	defer input.Close() //nolint:errcheck // read-only handle
 	info, err := input.Stat()
 	if err != nil {
 		return "", fmt.Errorf("stat worker source %s: %w", source, rustIOError(err))
@@ -955,7 +955,7 @@ func CopyWorkerSourceToCache(source, cacheRoot string) (string, error) {
 		return "", fmt.Errorf("create pinned worker staging file %s: %w", cacheRoot, rustIOError(err))
 	}
 	discard := func() {
-		temporary.Close()
+		temporary.Close() //nolint:errcheck // already failing; the earlier error is reported
 		core.RemoveLeftover(temporary.Name(), core.LeftoverScratch)
 	}
 	digest := sha256.New()
@@ -1005,10 +1005,13 @@ func CopyWorkerSourceToCache(source, cacheRoot string) (string, error) {
 // an artifact another daemon may have already captured.
 func PublishCachedWorker(temporary *os.File, cacheRoot, digest string) (string, error) {
 	name := temporary.Name()
-	temporary.Close()
+	closeErr := temporary.Close()
 	// The temporary name never becomes the artifact: publication links it
 	// under the artifact's name, as persist_noclobber does.
 	defer core.RemoveLeftover(name, core.LeftoverScratch)
+	if closeErr != nil {
+		return "", fmt.Errorf("write pinned worker staging file %s: %w", name, rustIOError(closeErr))
+	}
 	if err := core.VerifyUnpublishedWorkerBuild(name); err != nil {
 		return "", err
 	}
@@ -1059,7 +1062,7 @@ func syncDirectory(directory string) error {
 	if err != nil {
 		return err
 	}
-	defer handle.Close()
+	defer handle.Close() //nolint:errcheck // read-only handle
 	return handle.Sync()
 }
 

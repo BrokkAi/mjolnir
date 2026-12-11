@@ -206,7 +206,7 @@ func supervisedChildSpawnWithStdio(command *exec.Cmd, piped bool) (*SupervisedCh
 	child := &SupervisedChild{stop: make(chan struct{}), done: make(chan struct{})}
 	readDone := make(chan error, 1)
 	go func() {
-		defer reader.Close()
+		defer reader.Close() //nolint:errcheck // pipe end: closing it cannot lose data
 		chunk := make([]byte, 8192)
 		for {
 			count, err := reader.Read(chunk)
@@ -728,7 +728,7 @@ func CaptureWithStdoutFile(ctx context.Context, command *exec.Cmd) (ProcessOutpu
 	if err != nil {
 		return ProcessOutput{}, fmt.Errorf("create subprocess stdout file: %w", err)
 	}
-	defer stdoutFile.Close()
+	defer stdoutFile.Close() //nolint:errcheck // unnamed scratch file, already read back
 	var stderr bytes.Buffer
 	command.Stdin = nil
 	command.Stdout, command.Stderr = stdoutFile, &stderr
@@ -795,7 +795,7 @@ func RunForwardedWithOptionalStdoutFile(ctx context.Context, command *exec.Cmd, 
 		if err != nil {
 			return nil, fmt.Errorf("create subprocess stdout file: %w", err)
 		}
-		defer file.Close()
+		defer file.Close() //nolint:errcheck // unnamed scratch file, already read back
 		stdoutFile = file
 		command.Stdout = file
 	}
@@ -1088,7 +1088,7 @@ func SpawnDetached(command *exec.Cmd, logPath string) (uint32, error) {
 	if err != nil {
 		return 0, fmt.Errorf("open detached process log %s: %w", logPath, err)
 	}
-	defer log.Close()
+	defer log.Close() //nolint:errcheck // the child writes its own copy; this process writes nothing here
 	command.Stdin = nil
 	command.Stdout, command.Stderr = log, log
 	return spawnDetachedPlatform(command)

@@ -323,17 +323,21 @@ func microvmAllocateSlot(layout MicrovmLayout) (uint32, error) {
 // reflink-capable filesystem (XFS with `reflink=1`, btrfs). Fails visibly
 // elsewhere: a full copy of an 11 GiB image per VM is not a fallback worth
 // hiding.
-func microvmReflink(source string, destination string) error {
+func microvmReflink(source string, destination string) (err error) {
 	sourceFile, err := os.Open(source)
 	if err != nil {
 		return fmt.Errorf("open %s: %w", source, microvmIOError(err))
 	}
-	defer sourceFile.Close()
+	defer sourceFile.Close() //nolint:errcheck // read-only handle
 	destinationFile, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
 	if err != nil {
 		return fmt.Errorf("create %s: %w", destination, microvmIOError(err))
 	}
-	defer destinationFile.Close()
+	defer func() {
+		if closeErr := destinationFile.Close(); err == nil && closeErr != nil {
+			err = fmt.Errorf("close %s: %w", destination, microvmIOError(closeErr))
+		}
+	}()
 	if err := unix.IoctlFileClone(int(destinationFile.Fd()), int(sourceFile.Fd())); err != nil {
 		_ = os.Remove(destination)
 		return fmt.Errorf("clone %s to %s: the state directory needs a reflink-capable filesystem (XFS created with reflink=1, or btrfs): %w", source, destination, microvmIOError(err))
