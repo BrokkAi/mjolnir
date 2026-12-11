@@ -657,7 +657,7 @@ func TestInPlaceMoveOutcomeDoesNotFailACloseOwnedRow(t *testing.T) {
 		}
 		return state.Sessions.Index(record.ID).State
 	}
-	failed, err := saveMoveOutcomeWith(connection, &intent, &failure, true)
+	failed, err := saveMoveOutcomeWith(connection, &intent, &failure, &core.KindedSessionFailure{Kind: core.SessionFailureMove, Text: failure}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -670,7 +670,7 @@ func TestInPlaceMoveOutcomeDoesNotFailACloseOwnedRow(t *testing.T) {
 	if _, err := connection.Exec("UPDATE session_moves SET close_requested_operation_id=NULL WHERE session_id=?1", record.ID); err != nil {
 		t.Fatal(err)
 	}
-	failed, err = saveMoveOutcomeWith(connection, &intent, &failure, true)
+	failed, err = saveMoveOutcomeWith(connection, &intent, &failure, &core.KindedSessionFailure{Kind: core.SessionFailureMove, Text: failure}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -731,7 +731,7 @@ func TestInPlaceMoveOutcomeRequiresDurableCloseAuthority(t *testing.T) {
 			}
 		}
 		failure := "failure"
-		failed, err := saveMoveOutcomeWith(connection, &intent, &failure, true)
+		failed, err := saveMoveOutcomeWith(connection, &intent, &failure, &core.KindedSessionFailure{Kind: core.SessionFailureMove, Text: failure}, true)
 		if err != nil {
 			t.Fatalf("%s: %v", label, err)
 		}
@@ -780,7 +780,7 @@ func TestMoveOutcomeCommitsTheMessageWithTheResultAndRollsBackBothOnFailure(t *t
 	intent.Phase = core.MovePhaseFailed
 	diagnostic, message := "private diagnostic", "public message"
 	intent.Error = &diagnostic
-	if _, err := saveMoveOutcomeWith(connection, &intent, &message, true); err == nil {
+	if _, err := saveMoveOutcomeWith(connection, &intent, &message, &core.KindedSessionFailure{Kind: core.SessionFailureMove, Text: message}, true); err == nil {
 		t.Fatal("the refused message must fail the outcome")
 	}
 	if loaded := moveTestLoad(t, connection, record.ID); loaded == nil || loaded.Phase != core.MovePhaseCapturing {
@@ -796,7 +796,7 @@ func TestMoveOutcomeCommitsTheMessageWithTheResultAndRollsBackBothOnFailure(t *t
 	if _, err := connection.Exec("DROP TRIGGER refuse_move_message"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := saveMoveOutcomeWith(connection, &intent, &message, true); err != nil {
+	if _, err := saveMoveOutcomeWith(connection, &intent, &message, &core.KindedSessionFailure{Kind: core.SessionFailureMove, Text: message}, true); err != nil {
 		t.Fatal(err)
 	}
 	var closeKind *string

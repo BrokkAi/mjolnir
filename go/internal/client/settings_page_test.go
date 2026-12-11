@@ -264,7 +264,7 @@ func TestReviewersCanBeEditedAndNoTriggerIsOffered(t *testing.T) {
 	}
 }
 
-func TestGuardianGpuEditsAndDiscoverySurviveWireAndSave(t *testing.T) {
+func TestGuardianGpuClearSurvivesWireAndSave(t *testing.T) {
 	config := core.DefaultConfig()
 	_, draft := DraftOpen(&config)
 	page := []string{"guardian"}
@@ -284,27 +284,12 @@ func TestGuardianGpuEditsAndDiscoverySurviveWireAndSave(t *testing.T) {
 		t.Fatal("no GPU device row")
 		return nil
 	}
-	if text, ok := render().(SettingsControlText); !ok || !text.Number {
-		t.Fatalf("control = %#v", render())
-	}
-	set := func(text string) SettingsEdit { return SettingsEditSet{Path: path, Text: &text} }
-	for _, bad := range []string{"-1", "1.2", "2147483648"} {
-		if _, err := Apply(&draft, page, set(bad)); err == nil {
-			t.Fatalf("%q applied", bad)
-		}
-	}
-	if _, err := Apply(&draft, page, set("7")); err != nil {
-		t.Fatal(err)
-	}
-	SetGuardianGpus(&draft, []core.GuardianGpuDevice{{Index: 0, Name: "Test"}})
+	settingsSet(&draft, uint64(7), "guardian", "gpu_device")
 	choice, ok := render().(SettingsControlChoice)
 	if !ok {
 		t.Fatalf("expected choices, got %#v", render())
 	}
-	has := func(label string) bool {
-		return slices.ContainsFunc(choice.Choices, func(c SettingsChoice) bool { return c.Label == label })
-	}
-	if !has("GPU 0: Test") || !has("GPU 7 (not currently detected)") {
+	if len(choice.Choices) != 2 {
 		t.Fatalf("choices = %+v", choice.Choices)
 	}
 	clear, err := UnmarshalSettingsEditJSON([]byte(`{"kind":"set","path":["guardian","gpu_device"],"choice":null}`))

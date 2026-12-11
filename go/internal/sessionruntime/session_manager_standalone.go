@@ -1801,12 +1801,12 @@ func (s *StandaloneSession) SyncProjectMemory(ctx context.Context, memoryRelay *
 		return nil
 	}
 	if ctx.Err() != nil {
-		return errors.New("project-memory synchronization for checkpoint was cancelled")
+		return core.OperationCancelled("project-memory synchronization for checkpoint was cancelled")
 	}
 	relay, err := ConnectRelayClient(ctx, memoryRelay, s.Materialized.SessionID)
 	if err != nil {
 		if ctx.Err() != nil {
-			return errors.New("project-memory synchronization for checkpoint was cancelled")
+			return core.OperationCancelled("project-memory synchronization for checkpoint was cancelled")
 		}
 		return fmt.Errorf("open the project-memory relay connection: %w", err)
 	}
@@ -1828,7 +1828,7 @@ func (s *StandaloneSession) FenceProjectMemory(ctx context.Context, memoryRelay 
 	root := target.CanonicalRoot
 	canonical, err := core.ReadCanonicalState(root)
 	if ctx.Err() != nil {
-		return errors.New("project-memory fence was cancelled")
+		return core.OperationCancelled("project-memory fence was cancelled")
 	}
 	// Rust's "canonical read task failed" names only a failed task; the
 	// read's own error passes through as it is.
@@ -1837,7 +1837,7 @@ func (s *StandaloneSession) FenceProjectMemory(ctx context.Context, memoryRelay 
 	}
 	relay, err := ConnectRelayClient(ctx, memoryRelay, s.Materialized.SessionID)
 	if ctx.Err() != nil {
-		return errors.New("project-memory fence was cancelled")
+		return core.OperationCancelled("project-memory fence was cancelled")
 	}
 	if err != nil {
 		return fmt.Errorf("open project-memory fence relay: %w", err)
@@ -1874,11 +1874,11 @@ func (s *StandaloneSession) syncProjectMemoryOn(ctx context.Context, relay *Rela
 		return nil
 	}
 	if ctx.Err() != nil {
-		return errors.New("project-memory synchronization for checkpoint was cancelled")
+		return core.OperationCancelled("project-memory synchronization for checkpoint was cancelled")
 	}
 	baseline, replica, err := relay.ProjectMemorySnapshot(ctx)
 	if ctx.Err() != nil {
-		return errors.New("project-memory synchronization for checkpoint was cancelled")
+		return core.OperationCancelled("project-memory synchronization for checkpoint was cancelled")
 	}
 	if err != nil {
 		// Upgraded workers receive the current matching memory launch config.
@@ -2285,12 +2285,12 @@ snapshot:
 
 func installProjectMemoryAndNotify(ctx context.Context, worker ProjectMemoryWorker, sessionID string, baseline *core.ProjectMemorySnapshot, replica *core.ProjectMemorySnapshot, sync CanonicalSync) error {
 	if ctx.Err() != nil {
-		return errors.New("project-memory synchronization for checkpoint was cancelled")
+		return core.OperationCancelled("project-memory synchronization for checkpoint was cancelled")
 	}
 	install, installed, err := InstallMergedTree(ctx, worker, baseline, replica, sync.Tree)
 	if err != nil {
 		if ctx.Err() != nil {
-			return errors.New("project-memory synchronization for checkpoint was cancelled")
+			return core.OperationCancelled("project-memory synchronization for checkpoint was cancelled")
 		}
 		return err
 	}

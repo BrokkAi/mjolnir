@@ -2109,7 +2109,7 @@ func TestAuthenticationRecoveryHandlesBothOrdersOfInstallAndFailure(t *testing.T
 			Command:   runtimeRelayTestsPrompt("finish this task"),
 		})
 		assertPrompt(t, nextCommand(t, commands.rx), "user-request", "finish this task")
-		diagnostic := core.TurnDiagnosticFromACP(runtimeRelayAuthRequired())
+		diagnostic := core.TurnDiagnosticFromACP(core.HarnessKindClaude, runtimeRelayAuthRequired())
 		fingerprint := core.CredentialFingerprint([]byte("old-access"))
 		diagnostic.LoginFingerprint = &fingerprint
 		failed := core.RuntimeEventPromptFinished{
@@ -10333,7 +10333,7 @@ func TestQuotaFailedWakeReplaysActualInputOnceAcrossRetriesAndRestart(t *testing
 		claim(relay)
 		var diagnostic core.TurnDiagnostic
 		if isAuth {
-			diagnostic = core.TurnDiagnosticFromACP(acpTestsRPCError(-32000, "Authentication required", nil))
+			diagnostic = core.TurnDiagnosticFromACP(core.HarnessKindCodex, acpTestsRPCError(-32000, "Authentication required", nil))
 		} else {
 			diagnostic = core.TurnDiagnostic{Message: "context too long"}
 		}

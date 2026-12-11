@@ -42,7 +42,7 @@ func (c *Controller) ExecuteMove(ctx context.Context, admission *core.SessionAdm
 func (c *Controller) executeParkedInPlaceMove(ctx context.Context, admission *core.SessionAdmission, operation *core.MoveOperation, executor core.CommandExecutor) error {
 	id := operation.Selection.SessionID
 	if operation.CancellationRequested {
-		return errors.New("Move cancelled")
+		return core.OperationCancelled("Move cancelled")
 	}
 	previous := *c.State.Sessions.Index(id)
 	nativeContinuity, err := c.moveNativeContinuity(operation)
@@ -141,7 +141,7 @@ func (c *Controller) executeMoveOwned(ctx context.Context, admission *core.Sessi
 	}
 	preparation = preparationCopy
 	if executor.CancellationRequested() {
-		return errors.New("move cancelled before source interruption")
+		return core.OperationCancelled("move cancelled before source interruption")
 	}
 	// `DispatchReleased` already admitted the destination queue, so it
 	// never enters the pre-admission block below. Retrying it must finish
@@ -620,7 +620,7 @@ func (c *Controller) executeInPlacePostHold(ctx context.Context, operation *core
 		}
 	}
 	if executor.CancellationRequested() {
-		return errors.New("in-place Move cancelled after holding dispatch")
+		return core.OperationCancelled("in-place Move cancelled after holding dispatch")
 	}
 	if executor.ShutdownInterrupted() {
 		return errors.New("in-place Move interrupted by daemon shutdown after holding dispatch")
@@ -839,7 +839,7 @@ func (c *Controller) executeInPlaceQuiesce(ctx context.Context, executor core.Co
 			return nil
 		}
 		if executor.CancellationRequested() {
-			return errors.New("in-place Move cancelled while waiting for active work to stop")
+			return core.OperationCancelled("in-place Move cancelled while waiting for active work to stop")
 		}
 		if executor.ShutdownInterrupted() {
 			return errors.New("in-place Move interrupted by daemon shutdown while waiting for active work to stop")
@@ -1036,7 +1036,7 @@ func (c *Controller) executeCrossTargetMove(ctx context.Context, admission *core
 			return stoppedChildren
 		}
 		if executor.CancellationRequested() {
-			return errors.New("Move cancelled before source interruption")
+			return core.OperationCancelled("Move cancelled before source interruption")
 		}
 		executor.NotifyNotice("Stopping source")
 		err := func() error {
@@ -1095,7 +1095,7 @@ func (c *Controller) executeCrossTargetMove(ctx context.Context, admission *core
 		operation.RecoverySession = &recovery
 	}
 	if executor.CancellationRequested() {
-		return errors.New("move cancelled after source capture; snapshot and source environment retained")
+		return core.OperationCancelled("move cancelled after source capture; snapshot and source environment retained")
 	}
 	core.MoveMachineStep(operation, core.MoveMachineEvent{Kind: core.MoveMachineEventKindCapturePublished})
 	operation.UpdatedAt = now()

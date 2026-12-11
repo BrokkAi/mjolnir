@@ -31,13 +31,8 @@ type RuntimeNoticeWindowsRuntimeMissing struct {
 	Missing []string
 }
 
-type RuntimeNoticeCudaLibrariesMissing struct {
-	Missing []string
-}
-
 func (RuntimeNoticePlatformUnsupported) isRuntimeNotice()   {}
 func (RuntimeNoticeWindowsRuntimeMissing) isRuntimeNotice() {}
-func (RuntimeNoticeCudaLibrariesMissing) isRuntimeNotice()  {}
 
 // Notice receives the runtime preparation's notices on background work.
 type Notice = func(RuntimeNotice)

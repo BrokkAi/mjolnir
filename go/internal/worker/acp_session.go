@@ -40,7 +40,7 @@ func mcodePromptNeedsRestart(harness core.HarnessKind, rpc *acp.RPCError, hasPen
 	if harness != core.HarnessKindMcode || hasPendingElicitations || cancelling {
 		return false
 	}
-	diagnostic := core.TurnDiagnosticFromACP(rpc)
+	diagnostic := core.TurnDiagnosticFromACP(harness, rpc)
 	raw := acpErrorText(rpc)
 	diagnostic.Message = raw
 	if rpc.Code == acp.ErrorCodeAuthRequired || rpc.Code == rpcCodeRequestCancelled ||
@@ -268,7 +268,7 @@ func (s *servedSession) reportPreviousPrompt(accumulated **core.TokenUsage, answ
 		return nil
 	}
 	rpc := acpRPCError(answer.err)
-	diagnostic := core.TurnDiagnosticFromACP(rpc)
+	diagnostic := core.TurnDiagnosticFromACP(s.spec.Harness, rpc)
 	_, warning := promptErrorOutcome(s.spec.Harness, rpc, &diagnostic, s.lastAgentMessage.text())
 	if warning != nil {
 		return s.emit(core.RuntimeEventWarning{Message: *warning})
@@ -278,8 +278,8 @@ func (s *servedSession) reportPreviousPrompt(accumulated **core.TokenUsage, answ
 
 // startupRequestError keeps evidence from the ACP response before the
 // worker records a text error.
-func startupRequestError(err *acp.RPCError, step string) error {
-	diagnostic := core.TurnDiagnosticFromACP(err)
+func startupRequestError(harness core.HarnessKind, err *acp.RPCError, step string) error {
+	diagnostic := core.TurnDiagnosticFromACP(harness, err)
 	authFailure := !diagnostic.IsUsageLimit() &&
 		(err.Code == acp.ErrorCodeAuthRequired || core.TurnDiagnosticReportsAuthFailure(&diagnostic))
 	if authFailure {
@@ -585,7 +585,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 	}, &initialized)
 	spec.ACPActivity.Mark()
 	if initializeErr != nil {
-		return nil, startupRequestError(acpRPCError(initializeErr), "initialize ACP bridge")
+		return nil, startupRequestError(spec.Harness, acpRPCError(initializeErr), "initialize ACP bridge")
 	}
 	if initialized.ProtocolVersion != schema.ProtocolVersion(1) {
 		return nil, fmt.Errorf("ACP bridge negotiated unsupported protocol ProtocolVersion(%d)", initialized.ProtocolVersion)
@@ -834,7 +834,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		createErr := connection.Call(context.WithoutCancel(ctx), "session/new", request, &created)
 		spec.ACPActivity.Mark()
 		if createErr != nil {
-			return nil, startupRequestError(acpRPCError(createErr), "create ACP session")
+			return nil, startupRequestError(spec.Harness, acpRPCError(createErr), "create ACP session")
 		}
 		if capability != nil && created.Meta != nil {
 			if err := publish(ctx, spec, events, created.Meta); err != nil {
@@ -2424,7 +2424,7 @@ func (s *servedSession) promptFinished(requestID string, answer asyncResult[prom
 		// The raw error, JSON data and all, goes to the log; the
 		// conversation gets one line.
 		slog.Warn("prompt failed", "harness", harness.DisplayName(), "error", acpErrorText(rpc))
-		failed := core.TurnDiagnosticFromACP(rpc)
+		failed := core.TurnDiagnosticFromACP(harness, rpc)
 		reason, warning := promptErrorOutcome(harness, rpc, &failed, s.lastAgentMessage.text())
 		diagnostic = &failed
 		if warning != nil {

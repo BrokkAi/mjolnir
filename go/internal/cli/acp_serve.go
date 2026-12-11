@@ -894,7 +894,7 @@ func acpWaitForSessionStart(ctx context.Context, client *apiClient, sessionID st
 // acpLifecycleFailure is the sentence a failed suspension or destruction
 // recorded on the session.
 func acpLifecycleFailure(session *server.ApiSession) *string {
-	if session.Error != nil && core.IsPublicLifecycleError(*session.Error) {
+	if session.Error != nil && session.ErrorKind.Public() {
 		return session.Error
 	}
 	return nil

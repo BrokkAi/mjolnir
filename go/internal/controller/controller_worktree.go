@@ -847,7 +847,7 @@ func refreshSourceOrigin(executor core.CommandExecutor, target core.ManagedWorkt
 	defer releaseLock()
 	for !lock.TryLock() {
 		if executor.CancellationRequested() {
-			return errors.New("operation cancelled while waiting to fetch origin")
+			return core.OperationCancelled("operation cancelled while waiting to fetch origin")
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

@@ -27,12 +27,12 @@ export function DestroyDialog({
       // `ControllerAction::Destroy` is deliberately absent from the wire;
       // destroy has its own POST route.
       await destroySession(session.id);
-      useSessionStore.getState().forgetDestroyedSession(session.id);
+      useSessionStore.getState().noteDestroyRequested(session.id);
       const route = useUiStore.getState().route;
       if (route.name === 'conversation' && route.sessionId === session.id) {
         navigate({ name: 'workspace', workspaceId: session.workspace_id });
       }
-      pushToast('success', t('Session destroyed.'));
+      pushToast('success', t('Destroy requested.'));
       onClose();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));

@@ -851,15 +851,15 @@ func (r *RuntimeState) failUnfinishedProvisioning(ctx context.Context, sessionID
 	}
 }
 
-func (r *RuntimeState) recordLifecycleFailure(ctx context.Context, sessionID string, reference string, failure *lifecycleFailure, prefix string) {
-	cause := failure.publicMessage(prefix, reference)
+func (r *RuntimeState) recordLifecycleFailure(ctx context.Context, sessionID string, reference string, failure *lifecycleFailure, kind core.SessionFailureKind) {
+	cause := failure.publicWords(kind.PrefixWords(), reference)
 	reason := failure.reason
 	applied, err := blocking(ctx, func() (bool, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
 			return false, err
 		}
-		return loaded.RecordFailedClose(sessionID, cause, reason)
+		return loaded.RecordFailedClose(sessionID, kind, cause, reason)
 	})
 	switch {
 	case err != nil:

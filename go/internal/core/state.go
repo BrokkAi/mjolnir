@@ -2919,6 +2919,12 @@ type SessionRecord struct {
 	// only for a session that is stopped or failed. The one exception is a
 	// sentence the controller composed for the person; see CloseFailurePrefix.
 	LastError *string `json:"last_error,omitempty"`
+	// LastFailure says what kind of failure LastError is, when the writer
+	// knew. It belongs to one text: FailureKind reads it only while its Text
+	// is LastError, so a writer that replaces LastError alone cannot leave a
+	// kind that describes another failure. Database-owned; omitted from
+	// portable session formats.
+	LastFailure *KindedSessionFailure `json:"-"`
 	// FailureGeneration is the database-owned failure occurrence; omitted
 	// from portable session formats.
 	FailureGeneration uint64 `json:"-"`
@@ -3321,9 +3327,11 @@ func defaultSessionWorkspaceID() string { return DefaultWorkspaceID }
 // A close that fails is non-destructive: the session goes back to the state
 // it was running in. Its reason therefore has to be published for a live
 // session, which the raw error chains in the same field never are. The
-// controller composes a sentence for the person and tags it with this
-// prefix, and the projection reads the tag to tell the two apart. Written
-// in one place and read in one place, so the tag cannot drift.
+// controller composes a sentence for the person and records its kind
+// (SessionFailureKind) beside it; the projection reads the kind to tell the
+// two apart. The prefix is only how the sentence begins. Nothing decides by
+// it, except the migration that gave a kind to rows written before kinds
+// were stored.
 const DestructionFailurePrefix = "the destruction did not finish"
 
 const CloseFailurePrefix = "the suspension did not finish"
@@ -3334,15 +3342,123 @@ const MoveFailurePrefix = "the move did not finish"
 
 const ContainerUpgradeFailurePrefix = "the container upgrade did not finish; its environment and recovery intent were retained"
 
-// IsPublicLifecycleError recognizes safe lifecycle outcomes, including
-// records saved before the rename.
-func IsPublicLifecycleError(text string) bool {
-	return strings.HasPrefix(text, CloseFailurePrefix) ||
-		strings.HasPrefix(text, RestartFailurePrefix) ||
-		strings.HasPrefix(text, MoveFailurePrefix) ||
-		strings.HasPrefix(text, ContainerUpgradeFailurePrefix) ||
-		strings.HasPrefix(text, DestructionFailurePrefix) ||
-		strings.HasPrefix(text, "the close did not finish")
+// SessionFailureKind is what kind of failure a session's LastError records,
+// for the failures the controller decides by. Empty is any other failure: a
+// raw error chain. Stored in session_failure_facts.kind, so the names stay.
+type SessionFailureKind string
+
+const (
+	SessionFailureClose            SessionFailureKind = "close"
+	SessionFailureRestart          SessionFailureKind = "restart"
+	SessionFailureMove             SessionFailureKind = "move"
+	SessionFailureContainerUpgrade SessionFailureKind = "container_upgrade"
+	SessionFailureDestruction      SessionFailureKind = "destruction"
+	// SessionFailureDeferredCleanup: a target cleanup that ran after the
+	// session quiesced failed. Not public: its text is a raw error.
+	SessionFailureDeferredCleanup SessionFailureKind = "deferred_cleanup"
+)
+
+// Public is whether the failure's text is a sentence the controller
+// composed for the person, safe to publish whatever state the session is in.
+func (k SessionFailureKind) Public() bool {
+	switch k {
+	case SessionFailureClose, SessionFailureRestart, SessionFailureMove,
+		SessionFailureContainerUpgrade, SessionFailureDestruction:
+		return true
+	case SessionFailureDeferredCleanup:
+		return false
+	}
+	return false
+}
+
+// PrefixWords is how the published sentence of a public failure begins.
+func (k SessionFailureKind) PrefixWords() l10n.Message {
+	switch k {
+	case SessionFailureClose:
+		return l10n.Msg(CloseFailurePrefix)
+	case SessionFailureRestart:
+		return l10n.Msg(RestartFailurePrefix)
+	case SessionFailureMove:
+		return l10n.Msg(MoveFailurePrefix)
+	case SessionFailureContainerUpgrade:
+		return l10n.Msg(ContainerUpgradeFailurePrefix)
+	case SessionFailureDestruction:
+		return l10n.Msg(DestructionFailurePrefix)
+	case SessionFailureDeferredCleanup:
+		// Not published: its text is a raw error, with no sentence to begin.
+		return l10n.Message{}
+	}
+	return l10n.Message{}
+}
+
+// KindedSessionFailure is the kind of one recorded failure text, and the
+// text in pieces when its writer made it in pieces: each reader words it in
+// their own language.
+type KindedSessionFailure struct {
+	Kind  SessionFailureKind
+	Text  string
+	Words *l10n.Message
+}
+
+// SetLastFailure records text as this session's failure of kind.
+func (r *SessionRecord) SetLastFailure(kind SessionFailureKind, text string) {
+	r.LastError = &text
+	r.LastFailure = nil
+	if kind != "" {
+		r.LastFailure = &KindedSessionFailure{Kind: kind, Text: text}
+	}
+}
+
+// SetLastFailureWords records a sentence made in pieces as this session's
+// failure of kind. The English it reads as is the recorded text.
+func (r *SessionRecord) SetLastFailureWords(kind SessionFailureKind, words l10n.Message) {
+	text := words.English()
+	r.LastError = &text
+	r.LastFailure = &KindedSessionFailure{Kind: kind, Text: text, Words: &words}
+}
+
+// CopyLastFailure makes this session's failure the one source records.
+func (r *SessionRecord) CopyLastFailure(source *SessionRecord) {
+	r.LastError, r.LastFailure = nil, nil
+	if source.LastError == nil {
+		return
+	}
+	text := *source.LastError
+	r.LastError = &text
+	if fact := source.lastFailure(); fact != nil {
+		copied := *fact
+		r.LastFailure = &copied
+	}
+}
+
+// lastFailure is the fact that belongs to LastError, or nil.
+func (r *SessionRecord) lastFailure() *KindedSessionFailure {
+	if r.LastError == nil || r.LastFailure == nil || r.LastFailure.Text != *r.LastError {
+		return nil
+	}
+	return r.LastFailure
+}
+
+// LastFailureFact is the fact recorded with LastError, for the store and for
+// a writer that carries the failure to another record; nil when there is
+// none.
+func (r *SessionRecord) LastFailureFact() *KindedSessionFailure { return r.lastFailure() }
+
+// LastErrorWords is LastError in pieces, when its writer made it in pieces.
+func (r *SessionRecord) LastErrorWords() *l10n.Message {
+	if fact := r.lastFailure(); fact != nil {
+		return fact.Words
+	}
+	return nil
+}
+
+// FailureKind is the kind of the failure LastError records, or empty when
+// there is none or its writer named no kind.
+func (r *SessionRecord) FailureKind() SessionFailureKind {
+	if fact := r.lastFailure(); fact != nil {
+		return fact.Kind
+	}
+	return ""
 }
 
 // TargetLabel is how a target is named beside a session, wherever a surface
@@ -3528,7 +3644,7 @@ func (r *SessionRecord) TargetRuntimeSettings(config *Config) (*TargetRuntimeSet
 // state this session is in, because the controller wrote it for the person
 // rather than copying an error chain into it.
 func (r *SessionRecord) PublicError() (string, bool) {
-	if r.LastError != nil && IsPublicLifecycleError(*r.LastError) {
+	if r.FailureKind().Public() {
 		return *r.LastError, true
 	}
 	return "", false

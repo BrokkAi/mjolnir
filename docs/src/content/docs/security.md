@@ -173,6 +173,11 @@ to you regardless of a profile's `mjolnir_guardian` choice. With the global
 setting enabled, a profile may still opt out with `mjolnir_guardian = false`.
 `local_classifier = false` skips the local first stage and proceeds to utility
 or ACP review. `use_gpu` takes effect when the background server next starts.
+On Linux, Stage 1 uses WebGPU without a CUDA install when a suitable GPU is available. A legacy
+`gpu_device` setting prevents WebGPU selection; clear it to use the GPU
+automatically. If the graphics driver rejects every hardware adapter but has a
+software Vulkan adapter, WebGPU may use software emulation, which is correct
+but can be slower than the CPU path.
 
 Under configured approvals, permission review escalates from any optional
 native harness reviewer, to the Mjolnir guardian, to you. The harness keeps its

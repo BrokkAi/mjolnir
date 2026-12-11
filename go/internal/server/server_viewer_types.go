@@ -16,6 +16,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -473,6 +474,12 @@ func ViewerSnapshotFromConfigRecords(
 				launchError = &publicError
 			}
 		}
+		var launchErrorKind core.SessionFailureKind
+		var launchErrorWords *l10n.Message
+		if launchError != nil {
+			launchErrorKind = session.FailureKind()
+			launchErrorWords = session.LastErrorWords()
+		}
 		var reviewUnavailable *string
 		if reason, ok := session.ReviewUnavailable(); ok {
 			reviewUnavailable = &reason
@@ -535,6 +542,8 @@ func ViewerSnapshotFromConfigRecords(
 			// owes the person a reason, so the controller's safe sentence is
 			// published whatever state the session is in (#1081).
 			LaunchError:               launchError,
+			LaunchErrorKind:           launchErrorKind,
+			LaunchErrorWords:          launchErrorWords,
 			ReviewTrigger:             review.Trigger(),
 			ReviewCount:               len(review.Reviewers),
 			ReviewUnavailable:         reviewUnavailable,
@@ -827,6 +836,13 @@ type ViewerSession struct {
 	// sessions`/`mj wait` can show the reason instead of a bare "failed to
 	// launch".
 	LaunchError *string `json:"launch_error,omitempty" serde:"default"`
+	// LaunchErrorKind is what kind of failure LaunchError is, when the
+	// controller recorded one: readers decide by it, never by the text.
+	LaunchErrorKind core.SessionFailureKind `json:"launch_error_kind,omitempty" serde:"default"`
+	// LaunchErrorWords is LaunchError in pieces, when the controller made it
+	// in pieces: each delivery words it in the language of the client it
+	// goes to (LaunchErrorIn). Not on the wire.
+	LaunchErrorWords *l10n.Message `json:"-"`
 	// StorageProblem is "disk full: precision-3260 has 0 B free on / ..."
 	// while the disk this session's target writes to is full. The daemon's
 	// storage owner decides; automatic recovery waits on the same fact.
@@ -1444,4 +1460,12 @@ func clonePointer[T any](value *T) *T {
 	}
 	copied := *value
 	return &copied
+}
+
+// LaunchErrorIn is LaunchError in l's language, when it was made in pieces.
+func (s *ViewerSession) LaunchErrorIn(l l10n.Localizer) (string, bool) {
+	if s.LaunchError == nil || s.LaunchErrorWords == nil {
+		return "", false
+	}
+	return s.LaunchErrorWords.In(l), true
 }

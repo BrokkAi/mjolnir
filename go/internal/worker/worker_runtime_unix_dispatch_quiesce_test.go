@@ -71,7 +71,7 @@ func TestPromptCompletionClosesAdmissionBeforeQueuedPromptCanDispatch(t *testing
 	relay.operatorAway.restartAfterPrompt("first-0001")
 	inFlight := map[string]core.RelayCommand{"first-0001": first}
 	configuration := sessionConfigurationReady
-	busy := core.TurnDiagnosticFromACP(&acp.RPCError{
+	busy := core.TurnDiagnosticFromACP(core.HarnessKindMcode, &acp.RPCError{
 		Code: rpcCodeInternalError, Message: "Internal error",
 		Data: json.RawMessage(`{"code":"local_session_busy","retryable":true,"reason":"turn-wait-timeout"}`),
 	})

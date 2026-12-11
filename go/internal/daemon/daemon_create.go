@@ -1015,7 +1015,7 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 				}
 				defer handoff.Release()
 				if cancelled.Load() {
-					return errors.New("launch retry cancelled before admission")
+					return core.OperationCancelled("launch retry cancelled before admission")
 				}
 				type retryBegun struct {
 					operationID       *string
@@ -1124,7 +1124,7 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 	}
 	publicationTiming.End()
 	if publicationError != nil {
-		control.RequestCancel("session publication failed")
+		control.RequestCancelForFailure("session publication failed")
 	}
 	executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
 	// The commit and the write that marks the session running
@@ -1141,7 +1141,7 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 		}
 		if !control.GrantCommit() {
 			admission.Release()
-			return errors.New("session creation cancelled before commit")
+			return core.OperationCancelled("session creation cancelled before commit")
 		}
 		commitAdmission = admission
 		return nil
@@ -1154,10 +1154,14 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 	provision := loadedState.RunCreate(ctx, sessionID, &executor, inputs.rememberLaunchChoices, recovering, commit, interrupted)
 	commitAdmission.Release()
 	if parent != nil && provision != nil {
+		// The provisioning failure stays the result whatever happens here:
+		// it is what the caller and the outcome log must see. The mailbox
+		// sweep reconciles the parent's reports later, and the operation's
+		// own reload after this work reports a reload problem that persists.
 		if err := state.ReloadController(ctx); err != nil {
-			return nil, err
-		}
-		if err := state.reconcileParentReports(ctx, *parent); err != nil {
+			slog.Warn("could not reload the controller to reconcile the parent's child reports",
+				"child_session_id", sessionID, "parent_session_id", *parent, "error", errorChainText(err))
+		} else if err := state.reconcileParentReports(ctx, *parent); err != nil {
 			slog.Warn("could not enqueue the parent's finished child reports after provisioning failure",
 				"child_session_id", sessionID, "parent_session_id", *parent, "error", errorChainText(err))
 		}
@@ -1188,7 +1192,7 @@ func awaitCreatePublication(ctx context.Context, receiver publication, control *
 		}
 		return published.Err
 	case <-cancelled:
-		return errors.New("session creation cancelled before publication")
+		return core.OperationCancelled("session creation cancelled before publication")
 	case <-ctx.Done():
 		return ctx.Err()
 	}

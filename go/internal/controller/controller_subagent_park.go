@@ -758,7 +758,7 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 			defer admitted.Release()
 		}
 		if executor.CancellationRequested() {
-			return struct{}{}, errors.New("sub-agent wake cancelled")
+			return struct{}{}, core.OperationCancelled("sub-agent wake cancelled")
 		}
 		if err := executor.EndResumableWork("subagent unpark launch"); err != nil {
 			return struct{}{}, err
@@ -842,7 +842,7 @@ func acquireContainerStartForWake(ctx context.Context, gate *async.Semaphore, ex
 			if late := <-done; late.permit != nil {
 				late.permit.Release()
 			}
-			return nil, errors.New("sub-agent wake cancelled")
+			return nil, core.OperationCancelled("sub-agent wake cancelled")
 		}
 		select {
 		case result := <-done:
