@@ -157,12 +157,11 @@ function useShortcuts(): void {
 /** Tell the operating system what needs the person: the dock badge and a notification per new request. */
 function useSystemAttention(): void {
   const rows = useSessionStore(state => state.sessionsById);
-  const attentionCount = useSessionStore(state => state.attentionCount);
   const seen = useRef<Set<string> | null>(null);
   useEffect(() => {
     if (!bridge) return;
     const waiting = Object.values(rows).filter(row => rank(row.attention) <= 2 && !(row.detail !== false && row.notifications_ignored));
-    bridge.setAttention(attentionCount);
+    bridge.setAttention(waiting.length);
     const ids = new Set(waiting.map(row => row.id));
     // The first snapshot is the state of the world, not news.
     if (seen.current) {
@@ -172,7 +171,7 @@ function useSystemAttention(): void {
       }
     }
     seen.current = ids;
-  }, [rows, attentionCount]);
+  }, [rows]);
   useEffect(() => bridge?.onOpenSession(id => useDesktop.getState().open(id)), []);
 }
 
