@@ -46,7 +46,7 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Decision Log
 
-- Decision: retain the independent Go capture and self-contained shell hook, with one documented destination-identity rule and a cross-implementation test. Normalize separators only in drive and UNC paths, and use the normalized identity for both comparison and stacked receipt hashes.
+- Decision: retain the independent Go capture and self-contained shell hook, with one documented destination-identity rule and a cross-implementation test. Normalize separators only in Windows drive and UNC paths; Unix paths keep their exact bytes. Exact destination strings match even when relative, while stacked receipt identities require non-relative destinations.
   Date/Author: 2026-12-11, parent after review.
 
 - Decision: fail closed on Windows path authorization by folding only the drive or volume prefix; compare all ordinary components by exact spelling and retain case-distinct additional directories. This supersedes the case-insensitive comparison choice. Two spellings of the same path on ordinary NTFS can consequently be denied; #1969 tracks comparison by filesystem identity.

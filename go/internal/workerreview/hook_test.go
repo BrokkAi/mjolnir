@@ -1027,16 +1027,22 @@ func TestRemoteIdentityMatchesHook(t *testing.T) {
 	if err := os.WriteFile(path, []byte(script[start:end]+"\nremote_identity \"$MJ_TEST_REMOTE_URL\""), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	windows := runtime.GOOS == "windows"
+	unixBackslash := `//server/share\repo`
+	if windows {
+		unixBackslash = `//server/share/repo`
+	}
 	for _, test := range []struct {
 		input, identity string
 		valid           bool
 	}{
-		{`\\server\share\repo`, `//server/share/repo`, true},
+		{`\\server\share\repo`, `//server/share/repo`, windows},
+		{`//server/share\repo`, unixBackslash, true},
 		{`//server/share/repo`, `//server/share/repo`, true},
-		{`C:\repo\origin.git`, `C:/repo/origin.git`, true},
-		{`C:/repo/origin.git`, `C:/repo/origin.git`, true},
-		{`C://repo/origin.git`, `C:/repo/origin.git`, true},
-		{`C:\\repo\\origin.git`, `C:/repo/origin.git`, true},
+		{`C:\repo\origin.git`, `C:/repo/origin.git`, windows},
+		{`C:/repo/origin.git`, `C:/repo/origin.git`, windows},
+		{`C://repo/origin.git`, `C:/repo/origin.git`, windows},
+		{`C:\\repo\\origin.git`, `C:/repo/origin.git`, windows},
 		{`ssh://host/repo`, `ssh://host/repo`, true},
 		{`https://example.com/a//b`, `https://example.com/a//b`, true},
 		{`git@github.com:org/repo`, `git@github.com:org/repo`, true},
@@ -1057,6 +1063,29 @@ func TestRemoteIdentityMatchesHook(t *testing.T) {
 		}
 		if output.Status.Success() != valid || (valid && string(output.Stdout) != got) {
 			t.Errorf("hook %q: %q valid=%v, Go %q valid=%v stderr=%s", test.input, output.Stdout, output.Status.Success(), got, valid, output.Stderr)
+		}
+	}
+	comparison := filepath.Join(t.TempDir(), "compare.sh")
+	if err := os.WriteFile(comparison, []byte(script[start:end]+"\nsame_remote_url \"$MJ_TEST_FIRST\" \"$MJ_TEST_SECOND\""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range []struct {
+		first, second string
+		equal         bool
+	}{
+		{"../origin.git", "../origin.git", true},
+		{"../origin.git", "../other.git", false},
+		{`//server/share\repo`, `//server/share/repo`, windows},
+		{`C:\repo`, `C:/repo`, windows},
+	} {
+		command := exec.Command(hookTestShell(t), comparison)
+		command.Env = append(os.Environ(), "MJ_TEST_FIRST="+pair.first, "MJ_TEST_SECOND="+pair.second)
+		output, err := core.RunWithInput(command, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := sameRemoteDestination(pair.first, pair.second); got != pair.equal || output.Status.Success() != got {
+			t.Errorf("%q vs %q: Go=%v hook=%v want=%v", pair.first, pair.second, got, output.Status.Success(), pair.equal)
 		}
 	}
 }
@@ -1390,6 +1419,9 @@ func TestCleanPublishedFeatureMergeIsNotADefaultBranchExemption(t *testing.T) {
 // Capture records a scoped receipt and the actual hook accepts it for the
 // same destination, including Windows spellings that Git passes differently.
 func TestStackedCaptureReceiptMatchesHookForWindowsRemotePaths(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows destination spellings")
+	}
 	for _, test := range []struct {
 		name, fetch, push string
 	}{
@@ -1433,5 +1465,47 @@ func TestStackedCaptureReceiptMatchesHookForWindowsRemotePaths(t *testing.T) {
 				t.Fatal("receipt accepted for a different destination")
 			}
 		})
+	}
+}
+
+func TestRelativeOriginAllowsReviewedCleanMergeToDefault(t *testing.T) {
+	temp, root, _ := hookTestReviewedFeature(t)
+	testsGit(root, "remote", "set-url", "origin", "../origin.git")
+	hookTestPublishUpstream(t, temp, "upstream-relative.txt", []byte("published\n"))
+	hookTestMergeUpstream(root)
+	hookTestAcceptedAsACleanMerge(t, hookTestPush(t, root, true, "HEAD:refs/heads/main"))
+}
+
+func TestUnixBackslashRemoteCannotBorrowStackedReceipt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix backslash is a filename character")
+	}
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	initial := testsGit(root, "rev-parse", "HEAD")
+	testsGit(root, "checkout", "-qb", "prerequisite")
+	pushTestCommit(t, root, "prerequisite")
+	testsGit(root, "push", "-q", "origin", "prerequisite")
+	testsGit(root, "checkout", "-qb", "feature", "origin/prerequisite")
+	commit := pushTestCommit(t, root, "feature")
+	fetch := `//server/share\repo`
+	testsGit(root, "remote", "set-url", "origin", fetch)
+	capture := pushTestCapture(t, root, initial)
+	if capture.Stacked == nil {
+		t.Fatal("capture did not select a stacked base")
+	}
+	id := pushTestOriginID(t, root)
+	pushTestRecordScoped(t, root, testsGit(root, "rev-parse", "HEAD^{tree}"), commit, &id)
+	hookTestInstall(t, root)
+	command := exec.Command(hookTestShell(t), filepath.Join(root, ".git", "hooks", "pre-push"), "origin", `//server/share/repo`)
+	command.Dir = root
+	command.Env = append(os.Environ(), "MJ_REVIEW_GATE=1")
+	input := fmt.Sprintf("refs/heads/feature %s refs/heads/feature %s\n", commit, strings.Repeat("0", len(commit)))
+	result, err := core.RunWithInput(command, []byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status.Success() {
+		t.Fatal("receipt accepted for a different Unix path")
 	}
 }

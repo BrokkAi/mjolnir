@@ -30,27 +30,25 @@ tmp=$(mktemp "${TMPDIR:-/tmp}/mj-review-gate.XXXXXXXXXX") || exit 1
 trap 'rm -f "$tmp" "$tmp.bases" "$tmp.diff"' 0
 trap 'exit 1' HUP INT TERM
 cat > "$tmp" || exit 1
-# Classify non-relative destinations and normalize separators only in drive
-# and UNC paths, never URLs. Capture follows the same rule in remoteIdentity;
-# TestRemoteIdentityMatchesHook checks both implementations.
+# Exact destination strings match, even when relative. Only Windows drive
+# and UNC paths normalize separators; Unix paths and URLs keep their spelling.
+# Capture follows the same identity rule; TestRemoteIdentityMatchesHook checks both.
 remote_identity() {
   cr=$(printf '\r')
   case "$1" in ''|*'
 '*|*"$cr"*) return 1 ;; esac
+  case "$(uname -s)" in MINGW*|MSYS*) windows_paths=true ;; *) windows_paths=false ;; esac
   case "$1" in
     file://*) case "$1" in file:///*) printf '%s' "$1"; return 0 ;; *) return 1 ;; esac ;;
-    [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:/*|[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:\\*) ;;
+    [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:*)
+      [ "$windows_paths" = true ] || return 1
+      case "$1" in [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:/*|[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:\\*) kind=drive ;; *) return 1 ;; esac ;;
+    //*) if [ "$windows_paths" = true ]; then kind=unc; else printf '%s' "$1"; return 0; fi ;;
+    \\\\*|\\/*|/\\*) [ "$windows_paths" = true ] || { case "$1" in /*) printf '%s' "$1"; return 0 ;; *) return 1 ;; esac; }; kind=unc ;;
+    /*) printf '%s' "$1"; return 0 ;;
     *://*)
       url_scheme=${1%%://*}
-      case "$url_scheme" in ''|[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]*|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-]*) ;; *) printf '%s' "$1"; return 0 ;; esac ;;
-  esac
-  # Normalize slashes only after recognizing an absolute drive or UNC path.
-  case "$1" in
-    [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:/*|[abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:\\*) kind=drive ;;
-    //*) kind=unc ;;
-    \\\\*|\\/*|/\\*) kind=unc ;;
-    /*) printf '%s' "$1"; return 0 ;;
-    [abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]:*) return 1 ;;
+      case "$url_scheme" in ''|[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]*|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-]*) return 1 ;; *) printf '%s' "$1"; return 0 ;; esac ;;
     *:*)
       url_host=${1%%:*}; url_path=${1#*:}
       case "$url_host" in ''|*/*|*\\*) return 1 ;; esac
@@ -63,6 +61,7 @@ remote_identity() {
   printf '%s' "$normalized"
 }
 same_remote_url() {
+  [ "$1" = "$2" ] && return 0
   sr_first=$(remote_identity "$1") || return 1
   sr_second=$(remote_identity "$2") || return 1
   [ "$sr_first" = "$sr_second" ]

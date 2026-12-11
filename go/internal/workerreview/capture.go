@@ -700,9 +700,9 @@ func isAncestor(runner checkpoint.GitCommandRunner, root, a, b string) (bool, er
 
 func isASCIIAlpha(b byte) bool { return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
 
-// remoteIdentity classifies non-relative remote destinations and normalizes
-// separators only in drive and UNC paths, never URLs. The persisted hook
-// follows the same rule; TestRemoteIdentityMatchesHook checks both.
+// remoteIdentity classifies non-relative destinations. Only Windows drive and
+// UNC paths normalize separators; Unix paths and URLs keep their spelling.
+// The hook follows the same rule; TestRemoteIdentityMatchesHook checks both.
 func remoteIdentity(url string) (string, bool) {
 	if url == "" || strings.ContainsAny(url, "\r\n") {
 		return "", false
@@ -713,7 +713,7 @@ func remoteIdentity(url string) (string, bool) {
 
 	drive := len(url) >= 3 && isASCIIAlpha(url[0]) && url[1] == ':' && (url[2] == '/' || url[2] == '\\')
 	unc := len(url) >= 2 && (url[0] == '/' || url[0] == '\\') && (url[1] == '/' || url[1] == '\\')
-	if drive || unc {
+	if runtime.GOOS == "windows" && (drive || unc) {
 		normalized := strings.ReplaceAll(url, `\`, "/")
 		for strings.Contains(normalized, "//") {
 			normalized = strings.ReplaceAll(normalized, "//", "/")
@@ -722,6 +722,9 @@ func remoteIdentity(url string) (string, bool) {
 			normalized = "/" + normalized
 		}
 		return normalized, true
+	}
+	if len(url) >= 2 && isASCIIAlpha(url[0]) && url[1] == ':' {
+		return "", false
 	}
 	if scheme, _, ok := strings.Cut(url, "://"); ok {
 		valid := scheme != "" && isASCIIAlpha(scheme[0])
@@ -736,11 +739,19 @@ func remoteIdentity(url string) (string, bool) {
 	if strings.HasPrefix(url, "/") {
 		return url, true
 	}
-	if len(url) >= 2 && isASCIIAlpha(url[0]) && url[1] == ':' {
-		return "", false
-	}
 	host, path, ok := strings.Cut(url, ":")
 	return url, ok && host != "" && path != "" && !strings.ContainsAny(host, "/\\")
+}
+
+// sameRemoteDestination keeps exact equality for relative destinations while
+// allowing Windows drive and UNC separator variants to match.
+func sameRemoteDestination(first, second string) bool {
+	if first == second {
+		return true
+	}
+	a, aOK := remoteIdentity(first)
+	b, bOK := remoteIdentity(second)
+	return aOK && bOK && a == b
 }
 
 // originURLID names origin by a hash of its URL when fetch and push agree
@@ -757,9 +768,11 @@ func originURLID(runner checkpoint.GitCommandRunner, root string) (*string, erro
 	if fetch.Status != 0 || push.Status != 0 || !utf8.Valid(fetch.Stdout) || !utf8.Valid(push.Stdout) {
 		return nil, nil
 	}
-	url, fetchOK := remoteIdentity(strings.TrimRight(string(fetch.Stdout), "\r\n"))
-	pushURL, pushOK := remoteIdentity(strings.TrimRight(string(push.Stdout), "\r\n"))
-	if !fetchOK || !pushOK || url != pushURL {
+	fetchURL := strings.TrimRight(string(fetch.Stdout), "\r\n")
+	pushURL := strings.TrimRight(string(push.Stdout), "\r\n")
+	url, fetchOK := remoteIdentity(fetchURL)
+	_, pushOK := remoteIdentity(pushURL)
+	if !fetchOK || !pushOK || !sameRemoteDestination(fetchURL, pushURL) {
 		return nil, nil
 	}
 	output, err := runner.Run(root, &checkpoint.GitCommand{
