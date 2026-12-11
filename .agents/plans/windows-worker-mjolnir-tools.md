@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [x] (2026-12-11) The pre-push hook uses the shared Git long-path setting for its own Git calls. A native Windows stacked-receipt push exercises a loose ref beyond MAX_PATH with the calling Git configured to disable long paths.
+
 - [x] (2026-12-11) Windows SSH borrowed-worker cleanup uses the typed cleanup plan and the read-only pinned worker, targeting only the child worker and profile. On minastirith, an unreviewed push of e8caf682 was refused, request_review returned clean, and the same commit pushed to the disposable bare remote; the reviewer worker, profile and report paths were absent afterwards. The isolated daemon was stopped and its PID exited.
 
 - [x] (2026-12-11) Windows review preparation uses the shared Git long-path arguments; native gate-startup tests cover long session-start refs.
@@ -135,6 +137,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision (2026-12-11): apply the shared core.longpaths Git configuration inside the self-contained review hook as well as the worker Git runner; a caller need not carry the worker’s setting into the hook. The hook keeps its own Git commands and does not change the environment of any earlier hook.
 
 - Decision (parent, 2026-12-11): route Windows SSH borrowed-child cleanup through the existing typed cleanup plan and read-only pinned-store runner. Stop the child before deleting only its worker and profile roots; never touch the parent checkout or upload during cleanup. This extends the target-operations cleanup-plan owner.
 

@@ -138,6 +138,9 @@ func (g SystemGit) RunToFile(repository string, command *GitCommand, output *os.
 	return GitOutput{Status: result.Status.ExitCode(), Stdout: result.Stdout, Stderr: result.Stderr}, nil
 }
 
+// HostGitLongPathsConfig is also used by the self-contained review hook.
+const HostGitLongPathsConfig = "core.longpaths=true"
+
 // HostGitArguments is arguments with the configuration every Git started on
 // this host needs. Git for Windows refuses a path longer than Windows'
 // MAX_PATH of 260 characters unless core.longpaths is set, which its
@@ -149,7 +152,7 @@ func HostGitArguments(arguments []string) []string {
 	if runtime.GOOS != "windows" {
 		return arguments
 	}
-	return append([]string{"-c", "core.longpaths=true"}, arguments...)
+	return append([]string{"-c", HostGitLongPathsConfig}, arguments...)
 }
 
 // hostGitEnvironment is the process environment with what every Git started
