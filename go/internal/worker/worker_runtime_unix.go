@@ -2952,11 +2952,10 @@ func retainChangedEnvironment(environment, explicit, base map[string]string) {
 // none. Startup and an in-place restart share it.
 func initializeLaunchEnvironment(config *core.WorkerLaunchConfig, startupDirectory string) {
 	// The config owns its maps, as Rust's does; the caller's stay untouched.
-	config.TargetEnvironment = maps.Clone(config.TargetEnvironment)
-	environment := maps.Clone(config.TargetEnvironment)
-	if environment == nil {
-		environment = map[string]string{}
-	}
+	targetEnvironment := make(map[string]string, len(config.TargetEnvironment))
+	applyEnvOverrides(targetEnvironment, config.TargetEnvironment)
+	config.TargetEnvironment = targetEnvironment
+	environment := maps.Clone(targetEnvironment)
 	applyEnvOverrides(environment, config.Environment)
 	for _, directive := range []string{core.SessionNitroMbxEnv, core.SessionGitConfigIncludePath, core.FastinoKeyEnvironment} {
 		removeEnvKey(environment, directive)

@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -158,12 +157,11 @@ func RemoveEnvironmentForTarget(environment map[string]string, name string, targ
 
 // ApplyEnvironmentForTarget replaces target keys while preserving their spelling.
 func ApplyEnvironmentForTarget(environment, overrides map[string]string, target SshHostOs) {
-	names := slices.Sorted(maps.Keys(overrides))
-	if target.IsWindows() {
-		slices.Reverse(names)
-	}
-	for _, name := range names {
-		SetEnvironmentForTarget(environment, name, overrides[name], target)
+	for name := range overrides {
+		winner, value, _ := LookupEnvironmentKeyForTarget(overrides, name, target)
+		if winner == name {
+			SetEnvironmentForTarget(environment, name, value, target)
+		}
 	}
 }
 

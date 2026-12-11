@@ -5,9 +5,10 @@
 package worker
 
 import (
-	"maps"
 	"runtime"
 	"strings"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // envKeyMatches compares environment variable names: case-insensitively on
@@ -31,22 +32,16 @@ func removeEnvKey(environment map[string]string, name string) {
 // applyEnvOverrides sets every override on environment, replacing a
 // variable whose name matches under envKeyMatches and keeping its spelling.
 func applyEnvOverrides(environment map[string]string, overrides map[string]string) {
-	for name, value := range overrides {
-		key := name
-		for existing := range environment {
-			if envKeyMatches(existing, name) {
-				key = existing
-				break
-			}
-		}
-		removeEnvKey(environment, name)
-		environment[key] = value
+	target := core.SshHostOsPosix
+	if runtime.GOOS == "windows" {
+		target = core.SshHostOsWindows
 	}
+	core.ApplyEnvironmentForTarget(environment, overrides, target)
 }
 
 func supervisorEnvironment(spec *AcpSupervisorSpec, inherited map[string]string) map[string]string {
 	environment := make(map[string]string, len(inherited)+len(spec.Environment))
-	maps.Copy(environment, inherited)
+	applyEnvOverrides(environment, inherited)
 	applyEnvOverrides(environment, spec.Environment)
 	// Remove exclusions after the merge so a target's login environment
 	// cannot reintroduce a variable already stripped from the spec (#1160).

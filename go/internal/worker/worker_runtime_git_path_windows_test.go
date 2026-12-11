@@ -3,7 +3,9 @@
 package worker
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -77,5 +79,50 @@ func TestWindowsGitResolutionUsesStagedProfilePath(t *testing.T) {
 	resolved, err := resolveCommand("git.exe", environment)
 	if err != nil || !strings.EqualFold(resolved, filepath.Join(profileDir, "git.exe")) {
 		t.Fatalf("resolved Git = %q, %v", resolved, err)
+	}
+}
+
+func TestWindowsProfileAndSupervisorPathWinnerReachesChild(t *testing.T) {
+	if os.Getenv("MJ_PATH_CHILD") == "1" {
+		fmt.Print(os.Getenv("PATH"))
+		os.Exit(0)
+	}
+	upper, mixed := t.TempDir(), t.TempDir()
+	for _, dir := range []string{upper, mixed} {
+		if err := os.WriteFile(filepath.Join(dir, "git.exe"), []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	profile := map[string]string{"PATH": upper, "Path": mixed}
+	staged := map[string]string{}
+	core.ApplyEnvironmentForTarget(staged, profile, core.SshHostOsWindows)
+	if got, ok := core.LookupEnvironmentForTarget(staged, "PATH", core.SshHostOsWindows); !ok || got != mixed {
+		t.Fatalf("staged PATH = %q, %v", got, ok)
+	}
+	// A retained supervisor spec can also contain both spellings.
+	spec := AcpSupervisorSpec{Environment: profile}
+	environment := supervisorEnvironment(&spec, map[string]string{"PATH": upper, "Path": upper, "SystemRoot": os.Getenv("SystemRoot"), "MJ_PATH_CHILD": "1"})
+	count := 0
+	for name := range environment {
+		if strings.EqualFold(name, "PATH") {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("supervisor PATH entries = %v", environment)
+	}
+	resolved, err := resolveCommand("git.exe", environment)
+	if err != nil || !strings.EqualFold(resolved, filepath.Join(mixed, "git.exe")) {
+		t.Fatalf("resolved Git = %q, %v", resolved, err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(executable, "-test.run=^TestWindowsProfileAndSupervisorPathWinnerReachesChild$")
+	command.Env = workerRuntimeEnvironmentList(environment)
+	output, err := core.RunCapturingStdout(command)
+	if err != nil || !output.Status.Success() || string(output.Stdout) != mixed {
+		t.Fatalf("child PATH = %q, status = %v, err = %v", output.Stdout, output.Status, err)
 	}
 }

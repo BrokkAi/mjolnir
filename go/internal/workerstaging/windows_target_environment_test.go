@@ -1,6 +1,7 @@
 package workerstaging
 
 import (
+	"maps"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -50,6 +51,56 @@ func TestStagedTargetEnvironmentRespectsTargetKeyCase(t *testing.T) {
 				t.Fatalf("POSIX target PATH lost: %v", launch.Environment)
 			}
 		})
+	}
+}
+
+func TestEnvironmentLayersChooseLookupWinner(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		target        core.SshHostOs
+		base, profile map[string]string
+		want          map[string]string
+	}{
+		{"windows same layer", core.SshHostOsWindows, nil, map[string]string{"PATH": "upper", "Path": "mixed"}, map[string]string{"Path": "mixed"}},
+		{"windows both layers", core.SshHostOsWindows, map[string]string{"PATH": "base-upper", "Path": "base-mixed"}, map[string]string{"PATH": "profile-upper", "Path": "profile-mixed"}, map[string]string{"Path": "profile-mixed"}},
+		{"windows existing spelling", core.SshHostOsWindows, map[string]string{"PATH": "base"}, map[string]string{"PATH": "profile-upper", "Path": "profile-mixed"}, map[string]string{"PATH": "profile-mixed"}},
+		{"posix distinct", core.SshHostOsPosix, map[string]string{"PATH": "base"}, map[string]string{"PATH": "upper", "Path": "mixed"}, map[string]string{"PATH": "upper", "Path": "mixed"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := map[string]string{}
+			core.ApplyEnvironmentForTarget(got, tc.base, tc.target)
+			core.ApplyEnvironmentForTarget(got, tc.profile, tc.target)
+			if !maps.Equal(got, tc.want) {
+				t.Fatalf("environment = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWindowsStagedProfileSelectsOnePathFromDuplicateSpellings(t *testing.T) {
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	profile := codexLoginProfile(t, filepath.Join(t.TempDir(), "profile"), "chatgpt")
+	profile.Environment = core.EnvironmentFromMap(map[string]string{"PATH": "profile-upper", "Path": "profile-mixed"})
+	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	settings.Environment = map[string]string{"PATH": "target-upper", "Path": "target-mixed"}
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}, Workspace: "workspace/" + sessionID}
+	project := "/repo"
+	session := store.CheckpointTestSession(sessionID)
+	session.ProjectDirectory = &project
+	session.Target = core.TargetLocatorSshBare{Host: "test", Workspace: "workspace/" + sessionID}
+	config := core.DefaultConfig()
+	launch, _, _, err := WorkerLaunchConfig(&session, &profile, nil, &locator, localBareLaunchWorkspace(sessionID), &settings, &config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for key := range launch.Environment {
+		if strings.EqualFold(key, "PATH") {
+			count++
+		}
+	}
+	if _, value, found := core.LookupEnvironmentKeyForTarget(launch.Environment, "PATH", core.SshHostOsWindows); count != 1 || !found || value != "profile-mixed" {
+		t.Fatalf("staged PATH = %v", launch.Environment)
 	}
 }
 

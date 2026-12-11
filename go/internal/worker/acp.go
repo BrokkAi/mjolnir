@@ -1436,10 +1436,7 @@ func startBridgeProcess(spec *LaunchSpec, extraArgs ...string) (*bridgeChild, io
 	}
 	command := exec.Command(program, append(slices.Clone(spec.Args), extraArgs...)...)
 	command.Args[0] = spec.Command
-	command.Env = make([]string, 0, len(spec.Environment))
-	for name, value := range spec.Environment {
-		command.Env = append(command.Env, name+"="+value)
-	}
+	command.Env = workerRuntimeEnvironmentList(spec.Environment)
 	command.Dir = spec.Cwd
 	command.Stdin = stdinRead
 	command.Stdout = stdoutWrite
