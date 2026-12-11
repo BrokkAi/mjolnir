@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -18,6 +19,87 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
+
+func TestDestroyRefreshesOldWorkerBeforeCollection(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	entry, cutoff := filepath.Join(dir, "store-entry"), filepath.Join(dir, "cutoff")
+	for _, path := range []string{entry, cutoff} {
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old, threshold := time.Now().Add(-25*time.Hour), time.Now().Add(-24*time.Hour)
+	if err := os.Chtimes(entry, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(cutoff, threshold, threshold); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_TEST_STORE_ENTRY", entry)
+	t.Setenv("MJ_TEST_STORE_CUTOFF", cutoff)
+	collection := filepath.Join(dir, "collection-ran")
+	t.Setenv("MJ_TEST_COLLECTION", collection)
+	script := `#!/bin/sh
+printf 'MJOLNIR-SSH-SESSION-STARTED\n'
+case "$*" in
+ *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
+ *--hel-run*)
+   if [ ! -e "$MJ_TEST_STORE_ENTRY" ]; then exit 1; fi
+   case "$*" in
+     *windows-store*ensure*) touch "$MJ_TEST_STORE_ENTRY";;
+     *missing-control*) printf 'missing\n';;
+   esac
+   printf 'hel-run-start\nhel-run-exit: 0\n' >&2; exit 0;;
+ *stop*)
+   : > "$MJ_TEST_COLLECTION"
+   if [ "$MJ_TEST_STORE_ENTRY" -ot "$MJ_TEST_STORE_CUTOFF" ]; then rm "$MJ_TEST_STORE_ENTRY"; fi
+   exit 1;;
+ *) exit 0;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	source := filepath.Join(dir, "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
+	}})
+	workspace, err := store.CreateWorkspace("Windows cleanup collection")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("windows-cleanup-collection", workspace.ID, core.SessionStateRunning)
+	session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `.local\share\hel\workspaces\` + session.ID}
+	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, WorkspacePrefix: `.local\share\hel\workspaces`})
+	session.TargetRuntime = &settings
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	if err := state.ForceDestroySession(t.Context(), session.ID, controller.BranchDispositionKeep); err != nil {
+		t.Fatalf("destroy after collection: %v", err)
+	}
+	if current, err := store.LoadSessionRecord(session.ID); err != nil || current != nil {
+		t.Fatalf("session after destroy: %+v, %v", current, err)
+	}
+	if _, err := os.Stat(entry); err != nil {
+		t.Fatalf("prepared worker collected: %v", err)
+	}
+	if _, err := os.Stat(collection); err != nil {
+		t.Fatalf("collection did not run during destroy: %v", err)
+	}
+}
 
 func TestPhoneDestroyMissingWindowsWorkerPreparesAfterAdmissionAndRetries(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {

@@ -2,6 +2,7 @@ package workerstaging
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,8 +16,15 @@ func TestWindowsCleanupPreparationDoesNotPublishWithoutConfirmedMiss(t *testing.
 		targets.NewIsolatedTest(targets.TestName("worker::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()).Run()
 		return
 	}
-	digest := strings.Repeat("a", 64)
-	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{{Arch: "x86_64", Requirement: WorkerBinaryRequirementWindows}: {Availability: WorkerBinaryAvailabilityRemote{URL: "http://127.0.0.1:1/forbidden", SHA256: digest}}}})
+	source := filepath.Join(t.TempDir(), "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := core.WorkerExecutableDigest(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	PinnedWorkerBinarySources.Set(&WorkerBinarySourceSnapshot{Entries: map[WorkerBinarySourceKey]WorkerBinarySourceResult{{Arch: "x86_64", Requirement: WorkerBinaryRequirementWindows}: {Availability: WorkerBinaryAvailabilityLocal{Path: source}}}})
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
 	for _, tc := range []struct {
 		name    string
@@ -34,7 +42,8 @@ func TestWindowsCleanupPreparationDoesNotPublishWithoutConfirmedMiss(t *testing.
 				if command.Purpose == "detect target platform" {
 					return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
 				}
-				if calls != 2 || !strings.Contains(strings.Join(command.Args, " "), digest) {
+				args := strings.Join(command.Args, " ")
+				if calls != 2 || !strings.Contains(args, digest) || !strings.Contains(args, "ensure") {
 					t.Fatalf("unexpected command: %v", command.Args)
 				}
 				return tc.output, nil

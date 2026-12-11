@@ -40,8 +40,12 @@ func TestWindowsCleanupPreparationDoesNotHoldAdmission(t *testing.T) {
 		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName("daemon::tests", t.Name())).Env(isolated, "1").IsolatedStore(t.TempDir()))
 		return
 	}
+	source := filepath.Join(t.TempDir(), "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
 	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
-		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityRemote{URL: "http://127.0.0.1:1/forbidden", SHA256: strings.Repeat("a", 64)}},
+		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
 	}})
 	executor := &pausedWindowsCleanupProbe{entered: make(chan struct{}), release: make(chan struct{})}
 	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
