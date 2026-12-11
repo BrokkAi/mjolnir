@@ -49,9 +49,6 @@ func assertRecordedTarget(t *testing.T, connection Queryer, id, expectedKind str
 
 func rewriteFixture(t *testing.T) (string, string, MigrationRewriteSpec) {
 	t.Helper()
-	if !core.LocalSessionsAvailable {
-		t.Skip("#1291: records a POSIX source machine's local bare sessions, which a Windows controller's store refuses as its own")
-	}
 	root := t.TempDir()
 	old := "/old-data"
 	oldConfig := filepath.Join(root, "old-home/config")
@@ -99,6 +96,47 @@ func rewriteTestLocalBare(spec *MigrationRewriteSpec, id string) core.TargetLoca
 	return core.TargetLocatorLocalBare{WorkerRoot: core.DataLayoutAt(spec.OldDataRoot).WorkerRoot(id)}
 }
 
+// rewriteSaveSourceSession records record in the staged store as the source
+// machine wrote it. The source is another machine, whose local bare worker
+// root lies under its own data root (spec.OldDataRoot); the rewrite is what
+// turns that root into a host-bare target. This machine's store accepts a
+// local bare root only as a path on this machine (a drive path on Windows),
+// so the record is saved with its root spelled for this machine, and the
+// copies the save made of that root (the target, its environment worker and
+// the environment's placement) are then set back to the source's text. A root
+// that is already a path here, as on Unix, is saved as it is.
+func rewriteSaveSourceSession(t *testing.T, path string, record core.SessionRecord) {
+	t.Helper()
+	bare, ok := record.Target.(core.TargetLocatorLocalBare)
+	if !ok {
+		schemaTestSaveSession(t, path, record)
+		return
+	}
+	here := record
+	here.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.ToSlash(bare.WorkerRoot))}
+	schemaTestSaveSession(t, path, here)
+	connection := schemaTestOpen(t, path)
+	schemaTestExec(t, connection, "UPDATE session_targets SET workspace=?2 WHERE session_id=?1 AND kind='local-bare'", record.ID, pathToBlob(bare.WorkerRoot))
+	schemaTestExec(t, connection, "UPDATE environment_workers SET workspace=?2 WHERE worker_session_id=?1 AND kind='local-bare'", record.ID, pathToBlob(bare.WorkerRoot))
+	rows, err := connection.Query("SELECT environment_id,placement_json FROM environments WHERE owner_session_id=?1", record.ID)
+	schemaTestMust(t, err)
+	placements := map[string]EnvironmentPlacement{}
+	for rows.Next() {
+		var id, encoded string
+		schemaTestMust(t, rows.Scan(&id, &encoded))
+		var placement EnvironmentPlacement
+		schemaTestMust(t, json.Unmarshal([]byte(encoded), &placement))
+		placements[id] = placement
+	}
+	schemaTestMust(t, rows.Err())
+	schemaTestMust(t, rows.Close())
+	for id, placement := range placements {
+		placement.Target = record.Target
+		schemaTestExec(t, connection, "UPDATE environments SET placement_json=?2 WHERE environment_id=?1", id, rewriteTestJSON(t, placement))
+	}
+	schemaTestMust(t, connection.Close())
+}
+
 func TestMigrationRewriteIsFencedAndRollsBackMissingManagedCheckpoint(t *testing.T) {
 	_, path, spec := rewriteFixture(t)
 	encoded, err := json.Marshal(spec)
@@ -116,9 +154,9 @@ func TestMigrationRewriteIsFencedAndRollsBackMissingManagedCheckpoint(t *testing
 	record.Target = rewriteTestLocalBare(&spec, "one")
 	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
 	record.TargetRuntime = &runtime
-	projectDirectory := "/work/project"
+	projectDirectory := core.LocalPathFixture("/work/project")
 	record.ProjectDirectory = &projectDirectory
-	schemaTestSaveSession(t, path, record)
+	rewriteSaveSourceSession(t, path, record)
 	connection := schemaTestOpen(t, path)
 	readKind := func() string {
 		t.Helper()
@@ -192,9 +230,9 @@ func TestMigrationRewriteIsIdempotentWhenRetriedAfterCommit(t *testing.T) {
 	record.Target = rewriteTestLocalBare(&spec, "one")
 	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
 	record.TargetRuntime = &runtime
-	projectDirectory := "/work/project"
+	projectDirectory := core.LocalPathFixture("/work/project")
 	record.ProjectDirectory = &projectDirectory
-	schemaTestSaveSession(t, path, record)
+	rewriteSaveSourceSession(t, path, record)
 	connection := schemaTestOpen(t, path)
 	schemaTestMust(t, setStoreFence(connection, &spec.ExpectedFence))
 	schemaTestMust(t, connection.Close())
@@ -255,11 +293,11 @@ func TestMigrationPreconditionsDistinguishResolvedAndPendingAmbiguousTemplates(t
 	record := session("one", "project")
 	record.Checkpoint = nil
 	record.Target = rewriteTestLocalBare(&spec, "one")
-	schemaTestSaveSession(t, path, record)
+	rewriteSaveSourceSession(t, path, record)
 	legacySession := session("legacy", "project")
 	legacySession.Checkpoint = nil
 	legacySession.Target = rewriteTestLocalBare(&spec, "legacy")
-	schemaTestSaveSession(t, path, legacySession)
+	rewriteSaveSourceSession(t, path, legacySession)
 	connection := schemaTestOpen(t, path)
 	placement := EnvironmentPlacementFromSession(&record)
 	schemaTestExec(t, connection, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('env','one','reclaimed',?1)", rewriteTestJSON(t, placement))
@@ -373,11 +411,11 @@ func TestMigrationRewriteDiscoveryPreservesHistoricalKindsAndRefusesAmbiguity(t 
 	current := session("one", "project")
 	current.Checkpoint = nil
 	current.TargetTemplateID = "podman"
-	schemaTestSaveSession(t, path, current)
+	rewriteSaveSourceSession(t, path, current)
 	other := session("other", "project")
 	other.Checkpoint = nil
 	other.Target = rewriteTestLocalBare(&spec, "other")
-	schemaTestSaveSession(t, path, other)
+	rewriteSaveSourceSession(t, path, other)
 	connection := schemaTestOpen(t, path)
 	schemaTestExec(t, connection, "INSERT INTO environments(environment_id,owner_session_id,phase,placement_json) VALUES ('old-env','other','reclaimed',?1)", rewriteTestJSON(t, EnvironmentPlacementFromSession(&other)))
 	schemaTestExec(t, connection, "INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,resource_id,target_template_id) VALUES ('old-lease','old-env','other','local-docker','old','local')")
@@ -447,7 +485,7 @@ func TestMigrationRewritePreservesMixedRemoteDiscoveryHistory(t *testing.T) {
 	local.Checkpoint = nil
 	local.TargetTemplateID = "mixed-ssh"
 	local.Target = rewriteTestLocalBare(&spec, "local")
-	schemaTestSaveSession(t, path, local)
+	rewriteSaveSourceSession(t, path, local)
 	remote := local
 	remote.ID = "remote"
 	remote.Target = core.TargetLocatorSshBare{Host: "remote", Workspace: "/work/remote"}
@@ -569,7 +607,7 @@ func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 	}
 	archive := filepath.Join(spec.OldDataRoot, "sessions/archive.hel.zip")
 	record.Checkpoint.ArchivePath = archive
-	schemaTestSaveSession(t, path, record)
+	rewriteSaveSourceSession(t, path, record)
 	remote := session("remote", "project")
 	remote.Checkpoint = nil
 	remote.TargetTemplateID = "remote-b"
@@ -592,7 +630,7 @@ func TestMigrationRewritesRetainedMovesLeasesAndHostHistory(t *testing.T) {
 	legacySession := session("legacy", "project")
 	legacySession.Target = rewriteTestLocalBare(&spec, "legacy")
 	legacySession.Checkpoint = nil
-	schemaTestSaveSession(t, path, legacySession)
+	rewriteSaveSourceSession(t, path, legacySession)
 	podman := session("podman", "project")
 	podman.Checkpoint = nil
 	podman.TargetTemplateID = "podman"

@@ -1,7 +1,7 @@
 ---
 title: Referencia de la CLI
 description: Comandos públicos de mj para el tablero, la configuración inicial, el diagnóstico, el inicio de sesión, la importación, los puntos de control, el control del daemon y la recuperación.
-sourceHash: "43d1ee3e725d"
+sourceHash: "214e3198af5f"
 ---
 
 Ejecutar `mj` sin subcomando inicia el daemon por usuario cuando hace falta y abre el tablero en el terminal. Si no existe ningún espacio de trabajo, crea uno con el nombre del directorio actual y lo deja listo para una nueva sesión explícita. En caso contrario, abre el espacio de trabajo solicitado o el que se abrió más recientemente. La interfaz del terminal necesita al menos 60 columnas, y 80 para que la barra lateral Sesiones se sitúe junto a la conversación.
@@ -252,7 +252,11 @@ completo las herramientas de delegación; todas las sesiones lo aceptan. Un
 reintento de un traslado sellado conserva su política registrada; una política
 explícita distinta se rechaza.
 
-Cuando `[subagents].oracle` está configurado, todas las sesiones que poseen un espacio de trabajo reciben automáticamente el oráculo de solo lectura, independientemente de la política de delegación. `--subagent-oracle M` reemplaza el modelo del oráculo para esta sesión. `--subagent-oracle-effort` requiere `--subagent-oracle`, y `adaptive` no es válido.
+Cuando `[subagents].oracle` está configurado, todas las sesiones que poseen un
+espacio de trabajo reciben automáticamente el oráculo de solo lectura,
+independientemente de la política de delegación. `--subagent-oracle M`
+reemplaza el modelo del oráculo para esta sesión. `--subagent-oracle-effort`
+requiere `--subagent-oracle`, y `adaptive` no es válido.
 
 Una sesión que trabaja en una copia de trabajo bare en un host SSH no puede
 moverse a otra máquina. Su árbol de trabajo es la propia copia de trabajo, así
@@ -469,7 +473,11 @@ mj new --workspace eval --bundle product --target builder \
   [tipos de tarea de los subagentes](/es/profiles/) para ver cómo reparten el
   trabajo las sesiones principales.
   Mjolnir elige por cuota un perfil activado que ofrezca su modelo y su esfuerzo.
-- Cuando `[subagents].oracle` está configurado, todas las sesiones que poseen un espacio de trabajo reciben automáticamente el asesor de solo lectura disponible mediante `ask_oracle`, independientemente de la política de delegación o del harness. `--subagent-oracle M` reemplaza su modelo para esta sesión; `--subagent-oracle-effort` lo requiere, y `adaptive` no es válido.
+- Cuando `[subagents].oracle` está configurado, todas las sesiones que poseen un
+  espacio de trabajo reciben automáticamente el asesor de solo lectura
+  disponible mediante `ask_oracle`, independientemente de la política de
+  delegación o del harness. `--subagent-oracle M` reemplaza su modelo para esta
+  sesión; `--subagent-oracle-effort` lo requiere, y `adaptive` no es válido.
 - `mj new --review off|push` establece el modo de revisión de la sesión, en
   lugar de `[review]`. `mj import <harness>` acepta la misma opción para la
   sesión que adopta. Repite `--reviewer MODEL[:EFFORT]` hasta tres veces para elegir revisores. Consulta la
