@@ -171,11 +171,25 @@ export function isHistoryStale(cached: CachedTranscript, row: SessionRow | undef
   return ordinal !== null && cached.historyOrdinal !== null && ordinal > cached.historyOrdinal;
 }
 
+const utf8Encoder = new TextEncoder();
+
+/** Match SQLite's default BINARY (UTF-8 byte) collation used by history cursors. */
+function compareUtf8Binary(a: string, b: string): number {
+  if (a === b) return 0;
+  const ab = utf8Encoder.encode(a);
+  const bb = utf8Encoder.encode(b);
+  const len = Math.min(ab.length, bb.length);
+  for (let i = 0; i < len; i += 1) {
+    if (ab[i] !== bb[i]) return ab[i] - bb[i];
+  }
+  return ab.length - bb.length;
+}
+
 function compareHistoryOrder(
   a: Pick<HistoryEntry, 'position' | 'stable_id'>,
   b: Pick<HistoryEntry, 'position' | 'stable_id'>,
 ): number {
-  return a.position - b.position || a.stable_id.localeCompare(b.stable_id);
+  return a.position - b.position || compareUtf8Binary(a.stable_id, b.stable_id);
 }
 
 /**
@@ -499,7 +513,7 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
           if (current.historyEpoch !== historyEpoch) return current;
           const known = new Set(current.olderItems.map(item => item.stable_id));
           const olderItems = [...current.olderItems, ...page.items.filter(item => !known.has(item.stable_id))].sort(
-            (a, b) => a.position - b.position || a.stable_id.localeCompare(b.stable_id),
+            compareHistoryOrder,
           );
           return {
             ...current,

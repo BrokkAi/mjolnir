@@ -1299,6 +1299,52 @@ describe('conversation fetch gating', () => {
     expect(refreshed.historyCursor).toEqual({ position: 50, stable_id: 'h50' });
     expect(refreshed.hasMoreHistory).toBe(true);
   });
+
+  it('uses SQLite UTF-8 binary cursor order when refreshing a page split across equal positions', async () => {
+    const parked = {
+      ...liveRow('p3'),
+      lifecycle: 'suspended' as const,
+      state: 'parked',
+      capabilities: { ...liveRow('p3').capabilities, open: false, read_history: true },
+    };
+    sessions().applySnapshot(snapshot([parked], { sequence: 1 }));
+    // In SQLite BINARY collation, 'B' (0x42) < '_' (0x5F) < 'a' (0x61), whereas localeCompare orders 'a' before 'B'.
+    net = mockFetch({
+      '/api/v1/sessions/p3/history': url => {
+        const params = new URL(url, 'http://localhost').searchParams;
+        if (params.get('before_position') === '10' && params.get('before_id') === 'a') {
+          return jsonResponse({
+            items: [
+              { stable_id: 'B', position: 10, role: 'user', text: 'upper comes first in binary order' },
+              { stable_id: '_', position: 10, role: 'agent', text: 'underscore before lower' },
+            ],
+            before: null,
+            frontier: 20,
+          });
+        }
+        return jsonResponse({
+          items: [
+            { stable_id: 'a', position: 10, role: 'user', text: 'lower comes after upper in binary order' },
+            { stable_id: 'z', position: 20, role: 'agent', text: 'newest' },
+          ],
+          before: { position: 10, stable_id: 'a' },
+          frontier: 20,
+        });
+      },
+    });
+    await open('p3');
+    await transcripts().loadEarlierHistory('p3');
+    expect(transcripts().entries.p3.olderItems.map(item => item.stable_id)).toEqual(['B', '_', 'a', 'z']);
+    expect(transcripts().entries.p3.hasMoreHistory).toBe(false);
+
+    // Reconnect refreshes page 1 starting at (10, 'a'); 'B' and '_' must remain preserved in binary order.
+    sessions().applySnapshot(snapshot([parked], { sequence: 2 }));
+    await flush();
+    const refreshed = transcripts().entries.p3;
+    expect(refreshed.olderItems.map(item => item.stable_id)).toEqual(['B', '_', 'a', 'z']);
+    expect(refreshed.hasMoreHistory).toBe(false);
+    expect(refreshed.historyCursor).toBeNull();
+  });
 });
 
 describe('hash routing', () => {
