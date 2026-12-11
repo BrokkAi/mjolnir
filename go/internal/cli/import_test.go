@@ -167,6 +167,9 @@ func TestInvalidReviewFlagsStopImportBeforeArchiveCreation(t *testing.T) {
 }
 
 func TestRawImportsOfferWorktreeChoiceAndReportDirtySourceChanges(t *testing.T) {
+	if !core.LocalSessionsAvailable {
+		t.Skip("#1291: imports onto a local bare target, which on a Windows controller has no managed worktree (#1791)")
+	}
 	if rerunInIsolatedChild(t, "MJ_TEST_IMPORT_WORKTREE_CHOICE") {
 		return
 	}
