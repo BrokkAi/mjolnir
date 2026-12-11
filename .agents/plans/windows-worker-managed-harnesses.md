@@ -20,6 +20,7 @@ This plan is the critical path for three other plans running in parallel: their 
 - [x] (2026-12-11) Round 7: shared Windows file opens preserve delete sharing and support extended-length paths; interrupted repair and opener tests pass natively with unprefixed paths over 260 characters.
 - [x] (2026-12-11) Round 8: npm invokes the already-resolved managed Node path directly, independent of PATH and PATHEXT.
 - [x] (2026-12-11) Round 9: Windows lease names mark published installs; missing-lease partial trees are removed and republished under the install lock.
+- [x] (2026-12-11) Round 11: concurrency fixtures release paused extraction and installer locks and wait for their goroutines on every test exit, before temporary directories are removed.
 - [ ] Milestone 2 (including Windows session-creation preparation; Windows storage tracking is #1967): Claude, Codex, npm Muse and Mcode bridges from the managed install on Windows; the host-`PATH` launch removed; live proof on `minastirith`. Push immediately: other tracks wait for it.
 - [ ] Milestone 3: Kimi Code, Grok and native Muse from pinned Windows artifacts.
 - [ ] Milestone 4: managed preparation for worker upgrade on Windows (remove the upgrade-path skip and add its Windows space probe). Starts only after the upgrade track's Milestone 2 is on `master`.

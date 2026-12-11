@@ -1264,6 +1264,7 @@ func TestCancellingNodeExtractionStopsTheWriterBeforeStagingIsReleased(t *testin
 	// however the goroutines are scheduled.
 	reached := make(chan struct{}, 1)
 	resume := make(chan struct{})
+	var resumeOnce sync.Once
 	// The hook pauses the first extraction under root only: the later
 	// install that proves the cache is repaired must run unhindered. The
 	// wait is bounded so a broken test fails instead of hanging.
@@ -1282,20 +1283,27 @@ func TestCancellingNodeExtractionStopsTheWriterBeforeStagingIsReleased(t *testin
 	token, cancel := context.WithCancel(context.Background())
 	ctx := core.WithPreparationCancellation(context.Background(), token)
 	result := make(chan error, 1)
+	finished := make(chan struct{})
 	go func() {
+		defer close(finished)
 		runtime, err := installManagedNode(ctx, root, cancelledEnvironment, metadata, core.NodeMinimumVersion)
 		if runtime != nil {
 			runtime.Release()
 		}
 		result <- err
 	}()
+	t.Cleanup(func() {
+		cancel()
+		resumeOnce.Do(func() { close(resume) })
+		<-finished
+	})
 	select {
 	case err := <-result:
 		t.Fatalf("install ended before extraction paused: %v", err)
 	case <-reached:
 	}
 	cancel()
-	close(resume)
+	resumeOnce.Do(func() { close(resume) })
 	err := <-result
 	if err == nil {
 		t.Fatal("a cancelled install must fail")
@@ -2732,10 +2740,23 @@ func TestBakedNodeReceiptAndPathSkipSubprocessesAndWrites(t *testing.T) {
 		err  error
 	}
 	installing := make(chan installed, 1)
+	installDone := make(chan struct{})
 	go func() {
+		defer close(installDone)
 		node, err := installManagedNode(ctx, cachedRoot, environment, metadata, core.NodeMinimumVersion)
 		installing <- installed{node, err}
 	}()
+	t.Cleanup(func() {
+		lock.Drop()
+		<-installDone
+		select {
+		case remaining := <-installing:
+			if remaining.node != nil {
+				remaining.node.Release()
+			}
+		default:
+		}
+	})
 	select {
 	case got := <-installing:
 		t.Fatalf("the installer did not wait for its lock: %+v", got)
@@ -3062,6 +3083,8 @@ func TestWindowsRepairSerializesResolutionAndSupervisorLease(t *testing.T) {
 	reached := make(chan struct{})
 	resume := make(chan struct{})
 	var once sync.Once
+	var resumeOnce sync.Once
+	var workers sync.WaitGroup
 	registerNodeExtractionHook(root, func(index int) {
 		if index == 0 {
 			once.Do(func() { close(reached); <-resume })
@@ -3072,10 +3095,33 @@ func TestWindowsRepairSerializesResolutionAndSupervisorLease(t *testing.T) {
 		err     error
 	}
 	repair := make(chan result, 1)
+	competing := make(chan result, 1)
+	supervisor := make(chan *core.FileLock, 1)
+	supervisorErr := make(chan error, 1)
+	workers.Add(1)
 	go func() {
+		defer workers.Done()
 		v, err := installManagedNode(context.Background(), root, maps.Clone(environment), metadata, core.NodeMinimumVersion)
 		repair <- result{v, err}
 	}()
+	t.Cleanup(func() {
+		resumeOnce.Do(func() { close(resume) })
+		workers.Wait()
+		for _, results := range []chan result{repair, competing} {
+			select {
+			case remaining := <-results:
+				if remaining.runtime != nil {
+					remaining.runtime.Release()
+				}
+			default:
+			}
+		}
+		select {
+		case lease := <-supervisor:
+			lease.Drop()
+		default:
+		}
+	})
 	select {
 	case <-reached:
 	case early := <-repair:
@@ -3084,14 +3130,15 @@ func TestWindowsRepairSerializesResolutionAndSupervisorLease(t *testing.T) {
 		}
 		t.Fatalf("repair exited before extraction: %v", early.err)
 	}
-	competing := make(chan result, 1)
+	workers.Add(1)
 	go func() {
+		defer workers.Done()
 		v, err := installManagedNode(context.Background(), root, maps.Clone(environment), metadata, core.NodeMinimumVersion)
 		competing <- result{v, err}
 	}()
-	supervisor := make(chan *core.FileLock, 1)
-	supervisorErr := make(chan error, 1)
+	workers.Add(1)
 	go func() {
+		defer workers.Done()
 		lease, err := AcquireSupervisorLease(filepath.Join(install, core.LeaseFile))
 		if err != nil {
 			supervisorErr <- err
@@ -3101,14 +3148,18 @@ func TestWindowsRepairSerializesResolutionAndSupervisorLease(t *testing.T) {
 	}()
 	select {
 	case v := <-competing:
+		if v.runtime != nil {
+			v.runtime.Release()
+		}
 		t.Fatalf("resolution passed while repair was incomplete: %v", v.err)
 	case err := <-supervisorErr:
 		t.Fatalf("supervisor failed during repair: %v", err)
-	case <-supervisor:
+	case lease := <-supervisor:
+		lease.Drop()
 		t.Fatal("supervisor leased an incomplete install")
 	case <-time.After(100 * time.Millisecond):
 	}
-	close(resume)
+	resumeOnce.Do(func() { close(resume) })
 	a := <-repair
 	if a.err != nil {
 		t.Fatal(a.err)
