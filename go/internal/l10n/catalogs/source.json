@@ -15843,6 +15843,11 @@
         "internal/setup/doctor_harness.go"
       ]
     },
+    "Target access settings changed before provisioning. Destroy the session and create it again.": {
+      "in": [
+        "internal/controller/controller_provisioning.go"
+      ]
+    },
     "Target actions": {
       "in": [
         "internal/tui/actions.go",
@@ -16783,6 +16788,11 @@
     "This computer will use the daemon on %s. To change that, edit [daemon] in %s.": {
       "in": [
         "internal/cli/daemon_choice.go"
+      ]
+    },
+    "This daemon has no usable pinned Windows worker for this host. Install the matching worker and restart the daemon, then retry destroy.": {
+      "in": [
+        "internal/workerstaging/windows_cleanup_prepare.go"
       ]
     },
     "This daemon runs build %s, not this client's build (%s); commands work, but code you rebuilt is not running. Run `mj daemon restart` from this build.": {
@@ -22840,6 +22850,11 @@
     "susp": {
       "in": [
         "internal/tui/session_usage_report.go"
+      ]
+    },
+    "suspend is not yet supported on Windows targets; run `mj destroy %s` to remove this session": {
+      "in": [
+        "internal/daemon/daemon_close.go"
       ]
     },
     "suspend requested before the upgrade needs consent: %s": {

@@ -868,14 +868,11 @@ func TestAWindowsSessionStagesMjolnirIntegrationsForClaudeOrKimi(t *testing.T) {
 		if !slices.Equal(launch.BridgeArgs, args) {
 			t.Fatalf("%v: bridge args %q", kind, launch.BridgeArgs)
 		}
-		// The message grant is present; keep the independently owned raw-record assertion.
 		if launch.Environment[core.SessionMessageMCPEnv] != "1" {
 			t.Fatal("message MCP grant missing")
 		}
-		for _, name := range []string{core.SessionRawLaunchRecordEnv} {
-			if _, present := launch.Environment[name]; present {
-				t.Fatalf("%s is set", name)
-			}
+		if launch.Environment[core.SessionRawLaunchRecordEnv] != "1" {
+			t.Fatal("raw launch baseline is not enabled")
 		}
 		if launch.HarnessRuntime != core.HarnessRuntimePolicyManaged {
 			t.Fatalf("%v: harness runtime %v", kind, launch.HarnessRuntime)

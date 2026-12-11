@@ -792,17 +792,47 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 			return client.RegisteredSession{}, nil, nil, err
 		}
 	}
+	// A Windows destination is published before admission and its checked
+	// configuration is carried through registration and provisioning.
+	unpreparedWindows := errors.New("Windows destination requires preparation")
+prepareDestination:
+	var preparedTarget *preparedCreateTarget
+	for {
+		template, windows := config.Targets[request.TargetTemplateID].(core.TargetTemplateSshBare)
+		if !windows || !template.SSH.Os.IsWindows() {
+			break
+		}
+		ssh := core.SshTargetFromSshConnection(&template.SSH)
+		locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh}
+		if err := prepareWindowsCreateHosts(ctx, windowsCreateHostInventory{prospective: &locator}, &control); err != nil {
+			return client.RegisteredSession{}, nil, nil, err
+		}
+		checked, err := blocking(ctx, controller.ControllerLoad)
+		if err != nil {
+			return client.RegisteredSession{}, nil, nil, err
+		}
+		if reflect.DeepEqual(config.Targets[request.TargetTemplateID], checked.Config.Targets[request.TargetTemplateID]) {
+			preparedTarget = &preparedCreateTarget{id: request.TargetTemplateID, template: checked.Config.Targets[request.TargetTemplateID]}
+			break
+		}
+		config = checked.Config
+	}
 	containerAdmission, err := r.admitContainerLaunch(ctx, request.TargetTemplateID, request.ResourceAllocation, nil, nil, nil)
 	if err != nil {
 		return client.RegisteredSession{}, nil, nil, err
 	}
-	defer containerAdmission.Drop()
+	if core.TestHooksEnabled() {
+		if err := core.ReachTestHook("fresh_create_after_capacity"); err != nil {
+			containerAdmission.Drop()
+			return client.RegisteredSession{}, nil, nil, err
+		}
+	}
 	// Discovery is restartable preparation, not admitted lifecycle work.
 	upgradeWork, err := core.UpgradeActivityUnlessDraining("session admission")
 	if err != nil {
+		containerAdmission.Drop()
 		return client.RegisteredSession{}, nil, nil, err
 	}
-	defer upgradeWork.Release()
 	var subagentPreference store.SubagentPreferenceWrite
 	switch {
 	// A copied launch carries its source's policy (possibly downgraded for
@@ -814,10 +844,17 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	default:
 		subagentPreference = store.SubagentPreferenceWriteIfAbsent
 	}
+	var retryConfig core.Config
 	registration, err := blocking(ctx, func() (createRegistration, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
 			return createRegistration{}, err
+		}
+		if preparedTarget != nil {
+			preparedTarget.apply(&loaded.Config)
+		} else if template, ok := loaded.Config.Targets[request.TargetTemplateID].(core.TargetTemplateSshBare); ok && template.SSH.Os.IsWindows() {
+			retryConfig = loaded.Config
+			return createRegistration{}, unpreparedWindows
 		}
 		pathExecutor := control.executor().WithDeadline(30 * time.Second)
 		var projectDirectory *string
@@ -894,8 +931,16 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		}, nil
 	})
 	if err != nil {
+		upgradeWork.Release()
+		containerAdmission.Drop()
+		if errors.Is(err, unpreparedWindows) {
+			config = retryConfig
+			goto prepareDestination
+		}
 		return client.RegisteredSession{}, nil, nil, err
 	}
+	defer containerAdmission.Drop()
+	defer upgradeWork.Release()
 	registered := registration.registered
 	admissionTiming.SetSessionID(registered.Session.ID)
 	endAdmissionTiming()
@@ -915,6 +960,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	// accepts it.
 	owned = true
 	if err := r.startCreateLifecycle(ctx, sessionID, control, createInputs{
+		preparedTarget:        preparedTarget,
 		child:                 nil,
 		publication:           publication,
 		rememberLaunchChoices: request.RememberLaunchChoices,
@@ -942,6 +988,50 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 // under its own request key, so a replayed spawn joins it instead of
 // starting a second one.
 func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID string, control LifecycleControl, inputs createInputs, recoveryOperation *string) error {
+	if recoveryOperation != nil {
+		var hosts windowsCreateHostInventory
+		if inputs.preparedWindowsHosts != nil {
+			hosts = *inputs.preparedWindowsHosts
+		} else {
+			var err error
+			hosts, err = windowsCreateHosts(ctx, sessionID)
+			if err != nil {
+				inputs.dropPublication()
+				return err
+			}
+		}
+		if !hosts.empty() {
+			if err := prepareWindowsCreateHosts(ctx, hosts, &control); err != nil {
+				inputs.dropPublication()
+				return err
+			}
+			if core.TestHooksEnabled() {
+				if err := core.ReachTestHook("windows_create_prepared"); err != nil {
+					return err
+				}
+			}
+		}
+		loaded, err := loadPreparedCreateController(ctx, sessionID, hosts)
+		if err != nil {
+			inputs.dropPublication()
+			return err
+		}
+		inputs.preparedWindowsHosts = &hosts
+		inputs.preparedTarget = preparedTargetForRecovery(loaded, sessionID, hosts)
+		if inputs.releasePreparation != nil {
+			if control.Cancelled.Load() {
+				return context.Canceled
+			}
+			inputs.releasePreparation()
+			inputs.releasePreparation = nil
+			control = NewLifecycleControl()
+		}
+	}
+	if recoveryOperation != nil && core.TestHooksEnabled() {
+		if err := core.ReachTestHook("windows_create_replay_before_admission"); err != nil {
+			return err
+		}
+	}
 	recovering := recoveryOperation != nil
 	scheduledAt := time.Now()
 	automatic := recovering || inputs.child != nil
@@ -961,6 +1051,28 @@ func (r *RuntimeState) startCreateLifecycle(ctx context.Context, sessionID strin
 	}
 	result, err := r.admitLifecycle(ctx, sessionID, lifecycleKindCreate, start,
 		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+			if recovering {
+				matches, err := matchesCreateIntent(sessionID, *recoveryOperation)
+				if err != nil {
+					return nil, err
+				}
+				if !matches {
+					return daemonLifecycleResultDone{}, nil
+				}
+			}
+			if inputs.preparedTarget != nil {
+				if core.TestHooksEnabled() {
+					if err := core.ReachTestHook("fresh_create_before_controller_load"); err != nil {
+						return nil, err
+					}
+				}
+				loaded, err := blocking(ctx, controller.ControllerLoad)
+				if err != nil {
+					return nil, err
+				}
+				inputs.preparedTarget.apply(&loaded.Config)
+				inputs.preparedController = &loaded
+			}
 			return state.runAdmittedCreate(ctx, sessionID, control.Cancelled, control, inputs, recovering, scheduledAt)
 		})
 	if err != nil {
@@ -995,19 +1107,32 @@ func endAcceptanceWithLifecycle(what string, sessionID string, result lifecycleW
 	})
 }
 
-func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.SessionRecord, requestKey string, control LifecycleControl) (startedLifecycle, error) {
+func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.SessionRecord, requestKey string, control LifecycleControl, hosts windowsCreateHostInventory) (startedLifecycle, error) {
 	accepted, acceptance := async.NewWatch[*async.Result[struct{}]](nil)
 	scheduledAt := time.Now()
 	started, err := r.admitPreparedLifecycle(ctx, record.ID, lifecycleKindCreate,
 		lifecycleStartRequest(requestKey, nil, &control), acceptance,
 		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
 			defer accepted.Close()
+			prepared, err := loadPreparedCreateController(ctx, sessionID, hosts)
+			if errors.Is(err, errWindowsCreateDestinationChanged) {
+				accepted.SendReplace(&async.Result[struct{}]{Err: err})
+				return daemonLifecycleResultDone{}, nil
+			}
+			if err != nil {
+				return nil, err
+			}
 			cancelled := control.Cancelled
 			capacity, err := state.admitContainerLaunch(ctx, record.TargetTemplateID, record.ResourceAllocation, &sessionID, map[string]struct{}{sessionID: {}}, nil)
 			if err != nil {
 				return nil, err
 			}
 			defer capacity.Drop()
+			if core.TestHooksEnabled() {
+				if err := core.ReachTestHook("failed_create_retry_after_capacity"); err != nil {
+					return nil, err
+				}
+			}
 			if err := func() error {
 				handoff, err := core.UpgradeActivityUnlessDraining("failed launch retry admission")
 				if err != nil {
@@ -1068,14 +1193,29 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 			if err := state.ReloadController(ctx); err != nil {
 				return nil, err
 			}
+			loaded, err := blocking(ctx, controller.ControllerLoad)
+			if err != nil {
+				return nil, err
+			}
+			preparedTargetForRecovery(prepared, sessionID, hosts).apply(&loaded.Config)
 			capacity.Drop()
-			return state.runAdmittedCreate(ctx, sessionID, cancelled, control, createInputs{}, true, scheduledAt)
+			return state.runAdmittedCreate(ctx, sessionID, cancelled, control, createInputs{preparedController: &loaded}, true, scheduledAt)
 		})
 	if err != nil {
 		accepted.Close()
 		return startedLifecycle{}, err
 	}
 	endAcceptanceWithLifecycle("failed launch retry acceptance", record.ID, started.result, accepted)
+	_, checkErr := started.confirmAcceptance(ctx)
+	if errors.Is(checkErr, errWindowsCreateDestinationChanged) {
+		_, _ = runtimeStateWaitLifecycleResult(ctx, started.result)
+		started.result.Close()
+		started.acceptance.Close()
+		if ctx.Err() != nil {
+			return startedLifecycle{}, ctx.Err()
+		}
+		return startedLifecycle{}, checkErr
+	}
 	return started, nil
 }
 
@@ -1092,10 +1232,16 @@ func (r *RuntimeState) runAdmittedCreate(ctx context.Context, sessionID string, 
 		controller controller.Controller
 		err        error
 	}
-	loaded, err := core.SpawnBlocking(func() loadedController {
-		loaded, err := controller.ControllerLoad()
-		return loadedController{controller: loaded, err: err}
-	}).Join(ctx)
+	var loaded loadedController
+	var err error
+	if inputs.preparedController != nil {
+		loaded.controller = *inputs.preparedController
+	} else {
+		loaded, err = core.SpawnBlocking(func() loadedController {
+			loaded, err := controller.ControllerLoad()
+			return loadedController{controller: loaded, err: err}
+		}).Join(ctx)
+	}
 	loading.End()
 	if err != nil {
 		return nil, fmt.Errorf("load controller for daemon create task: %w", err)
@@ -1208,7 +1354,114 @@ func awaitCreatePublication(ctx context.Context, receiver publication, control *
 // discarded. Capacity is not admitted again: the original create passed
 // that gate, and refusing here would strand a session the person already
 // has.
-func (r *RuntimeState) recoverCreates(ctx context.Context, intents []store.SessionCreateIntent) (map[string]struct{}, error) {
+func (r *RuntimeState) recoverCreates(ctx, shutdown context.Context, intents []store.SessionCreateIntent) (map[string]struct{}, error) {
+	return r.recoverCreatesUsing(ctx, shutdown, intents, r.startCreateLifecycle)
+}
+
+type recoveredCreateStarter func(context.Context, string, LifecycleControl, createInputs, *string) error
+
+// matchesCreateIntent checks ownership of the exact durable create attempt.
+func matchesCreateIntent(sessionID, operationID string) (bool, error) {
+	intents, err := store.LoadSessionCreateIntents()
+	if err != nil {
+		return false, err
+	}
+	for _, intent := range intents {
+		if intent.SessionID == sessionID && intent.OperationID == operationID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// Recover the bootstrap snapshot once, after startup admission is released.
+func (r *RuntimeState) recoverWindowsCreate(ctx, shutdown context.Context, id, operationID string, inputs createInputs, start recoveredCreateStarter) {
+	goLogged("recover Windows create", func() {
+		err := afterStartupWindowsCleanupRecovery(ctx, shutdown, func(recoveryCtx context.Context) error {
+			gate := r.sessionGate()
+			changed := gate.Subscribe()
+			var attempt *core.RecoveryAttempt
+			for attempt == nil {
+				if !gate.WaitForBackgroundRelease(recoveryCtx, id, core.BackgroundWorkWorkerPreparation, changed) {
+					return context.Canceled
+				}
+				attempt, _ = gate.TryStart(id, core.BackgroundWorkWorkerPreparation)
+				if recoveryCtx.Err() != nil {
+					attempt.Release()
+					return recoveryCtx.Err()
+				}
+			}
+			defer attempt.Release()
+			inputs.releasePreparation = attempt.Release
+			control := NewLifecycleControl()
+			control.Cancelled = attempt.Cancellation()
+			prepareErr := start(recoveryCtx, id, control, inputs, &operationID)
+			cancelled := attempt.Cancelled()
+			attempt.Release()
+			if recoveryCtx.Err() != nil {
+				return recoveryCtx.Err()
+			}
+			if prepareErr == nil && !cancelled {
+				return nil
+			}
+			if cancelled {
+				prepareErr = errors.New("interrupted create preparation was cancelled by another session action")
+				if !gate.WaitForBackgroundRelease(recoveryCtx, id, core.BackgroundWorkWorkerPreparation, changed) {
+					return context.Canceled
+				}
+				competitor := withOwner(r, func(owner *runtimeStateOwner) lifecycleWatch {
+					if active := owner.lifecycle[id]; active != nil && active.isRunning() {
+						return active.result.Clone()
+					}
+					return nil
+				})
+				if competitor != nil {
+					_, _ = runtimeStateWaitLifecycleResult(recoveryCtx, competitor)
+					competitor.Close()
+					if recoveryCtx.Err() != nil {
+						return recoveryCtx.Err()
+					}
+				}
+			}
+			if core.TestHooksEnabled() {
+				if err := core.ReachTestHook("windows_create_settle_before_admission"); err != nil {
+					return err
+				}
+			}
+			settlement := lifecycleStartRequest("", nil, nil).automatic()
+			settlement.queueAutomatic = true
+			started, err := r.admitLifecycleMode(recoveryCtx, id, lifecycleKindCreate, settlement, nil, admissionModeFreshRequest, false,
+				boxedLifecycleWork(func(ctx context.Context, _ *RuntimeState, sessionID string, _ LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+					found, err := matchesCreateIntent(sessionID, operationID)
+					if err != nil {
+						return nil, err
+					}
+					if !found {
+						return daemonLifecycleResultDone{}, nil
+					}
+					loaded, err := controller.ControllerLoad()
+					if err != nil {
+						return nil, err
+					}
+					if err := loaded.FailInterruptedCreate(ctx, sessionID, prepareErr); err != nil {
+						return nil, err
+					}
+					return daemonLifecycleResultDone{}, nil
+				}))
+			if err != nil {
+				return err
+			}
+			started.destroyAdmission.Release()
+			started.result.Close()
+			return nil
+		})
+		if err != nil && !errors.Is(err, context.Canceled) {
+			slog.Warn("could not settle interrupted create", "session_id", id, "error", err)
+		}
+	})
+}
+
+func (r *RuntimeState) recoverCreatesUsing(ctx, shutdown context.Context, intents []store.SessionCreateIntent, start recoveredCreateStarter) (map[string]struct{}, error) {
 	owned := map[string]struct{}{}
 	for _, intent := range intents {
 		creating := withOwner(r, func(owner *runtimeStateOwner) bool {
@@ -1251,10 +1504,27 @@ func (r *RuntimeState) recoverCreates(ctx context.Context, intents []store.Sessi
 			inputs.child = recovered
 		}
 		operationID := intent.OperationID
-		if err := r.startCreateLifecycle(ctx, intent.SessionID, NewLifecycleControl(), inputs, &operationID); err != nil {
+		id := intent.SessionID
+		hosts, err := windowsCreateHosts(ctx, id)
+		if err != nil {
 			return nil, err
 		}
-		owned[intent.SessionID] = struct{}{}
+		inputs.preparedWindowsHosts = &hosts
+		owned[id] = struct{}{}
+		if !hosts.empty() {
+			r.recoverWindowsCreate(ctx, shutdown, id, operationID, inputs, start)
+			continue
+		}
+		if err := start(ctx, id, NewLifecycleControl(), inputs, &operationID); err != nil {
+			if errors.Is(err, errWindowsCreateDestinationChanged) {
+				// This session's replay failed before admission; settle it
+				// after startup instead of failing the whole daemon bootstrap.
+				r.recoverWindowsCreate(ctx, shutdown, id, operationID, inputs,
+					func(context.Context, string, LifecycleControl, createInputs, *string) error { return err })
+				continue
+			}
+			return nil, err
+		}
 	}
 	return owned, nil
 }
@@ -1292,10 +1562,38 @@ func (r *RuntimeState) waitCreateOutcome(ctx context.Context, sessionID string) 
 	}
 }
 
+// preparedCreateTarget is the exact Windows template whose host was prepared.
+type preparedCreateTarget struct {
+	id       string
+	template core.TargetTemplate
+}
+
+// apply overlays only the destination whose Windows helper was prepared.
+func (p *preparedCreateTarget) apply(config *core.Config) {
+	if p != nil {
+		config.Targets[p.id] = p.template
+	}
+}
+
+func preparedTargetForRecovery(loaded *controller.Controller, sessionID string, hosts windowsCreateHostInventory) *preparedCreateTarget {
+	if hosts.prospective == nil {
+		return nil
+	}
+	session := loaded.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return nil
+	}
+	return &preparedCreateTarget{id: session.TargetTemplateID, template: loaded.Config.Targets[session.TargetTemplateID]}
+}
+
 type createInputs struct {
 	publication           publication
 	rememberLaunchChoices bool
 	child                 *core.SubagentRecord
+	preparedWindowsHosts  *windowsCreateHostInventory
+	preparedController    *controller.Controller
+	preparedTarget        *preparedCreateTarget
+	releasePreparation    func()
 }
 
 // Tells a create that its phone was told the session exists.

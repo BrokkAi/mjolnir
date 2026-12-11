@@ -12,14 +12,43 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 ## Progress
 
+- [x] Merge tools staging with the shared pinned read-only runner; retain both message integration and the raw launch baseline.
+
+- [x] Merge integration: the upstream startup-cleanup logging test passes the recovery cancellation context to the extended cleanup entry point.
+
+- [x] Fresh Create pins only the prepared Windows target; POSIX registration reloads after capacity, and a POSIX-to-Windows change returns to preparation. Fresh Create, Retry Launch, and interrupted-create replay read the current profile and other configuration through the same target overlay.
+
+- [x] Round 24: admitted create replay rechecks its exact durable intent before mutation, sharing the failed-replay settlement check.
+
+- [x] Master merge audit: phone Destroy records the typed destruction failure; failed-startup raw errors clear any previous lifecycle failure kind.
+
+- [x] Fresh Windows Create carries its checked registration configuration into provisioning while loading current session state after lifecycle admission; its review finding was overridden by the parent.
+
+- [x] Round 20: Retry Launch checks the recorded access settings using provisioning's shared comparison before preparing any host, including after a destination change.
+
+- [x] Round 19: Windows Retry Launch refuses repointed access settings as POSIX does; stopped-proof local cleanup checks cancellation before each removal.
+
+- [x] Round 18: a POSIX-to-Windows change during bootstrap replay settles that session after startup; startup-cleanup preparation follows daemon shutdown cancellation.
+
+- [x] Round 17: interrupted-create failure settlement queues behind person actions in lifecycle admission; fresh Create prepares and registers against the same checked destination, re-preparing if the template changes.
+
+- [x] Interrupted creates replay once from the bootstrap snapshot. Failed Windows preparation settles through failed-startup cleanup; handoff retains the intent.
+
+- [x] Create recovery checks the prepared destination before lifecycle admission, and uses the checked controller for provisioning.
+
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/4f6d9df8b86e711e8d817cf586085b72/recon.md`, not checked in); cross-OS follow-up filed as #1957; plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/27342692a3c8d865007f67dad37256ce/findings.md` of that session's clone) and reconnaissance of #1791 (`.mj/agents/a22b64e458b0ee714ce7ec4d80a97315/recon.md`). Move and recovery split out.
 - [x] (2026-12-11) Milestone 1: capture and real-worker live-sync tests ported and passed natively on Windows; SQLite and large-append tests passed.
-- [ ] Milestone 2: live check pending managed-harness Milestone 2; running checkpoints (mirror publication) enabled for Windows sessions, including the raw launch record; live proof (after the managed-harness track's Milestone 2 is on `master`).
-- [ ] Milestone 3: live checks pending managed-harness Milestone 2; suspend and in-place resume on the same Windows target, keeping the user's checkout; native harness state checked against real Claude Code and Codex; daemon-restart and failed-launch-retry cases; cross-OS refusal reworded; crossed Claude-to-Codex resume and Windows Move refusal tests pending.
+- [ ] Milestone 2: Go raw-record and owned-root cleanups use the read-only host-store runner; native Windows cleanup tests cover long paths, read-only and absent files, stop-before-remove, sharing retries and runner markers. Managed-harness Milestone 2 is on master; the live SSH destroy, mirror and delta checks remain pending. Suspend preflight remains guarded until Milestone 3.
+- [ ] Round-13 cleanup policy follows Linux; unavailable startup pins still settle interrupted creates in both Provisioning and Disconnected. Review pending.
+- [ ] Milestone 3: suspend and in-place resume on the same Windows target, keeping the user's checkout; native harness state checked against real Claude Code and Codex; daemon-restart and failed-launch-retry cases; cross-OS refusal reworded; crossed Claude-to-Codex resume and Windows Move refusal tests pending.
 
 
 ## Surprises & Discoveries
+
+- Observation: `checkpoint.RemoveLaunchRecord` already reads Git output as bytes, validates the session ID and reports file removal errors, while tolerating failure to remove the empty session directory. A wrapper treats only a failed Git probe as a successful no-op, matching the POSIX cleanup's treatment of all `rev-parse` failures.
+
+- Observation: the launch record captures initial refs, stash and worktrees. Without it, raw capture includes all local refs and stashes; Windows needs the same baseline as POSIX. Removal happens after worker teardown, so the Windows cleanup uses the daemon build in the host worker store because a session worker executable is not guaranteed to remain.
 
 - Observation: the worker's live-capture code is already compiled for Windows. Its file name contains `unix`, but Go reads only a final `_<GOOS>` or `_<GOOS>_<GOARCH>` suffix as a build constraint, so `worker_runtime_unix_live_sync.go` has none.
   Evidence: `go/internal/worker/worker_runtime_unix_live_sync.go` has no `//go:build` line; its prepare, read and release handlers (around `go/internal/worker/worker_runtime_unix.go:4282`) contain no Windows refusal.
@@ -30,6 +59,74 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 
 ## Decision Log
+
+- Decision (2026-12-11): the upstream startup-cleanup logging test supplies the shutdown context required by this track’s recovery entry point; this is a merge-only test adaptation.
+
+- Decision: the previously unassigned archive-preview and container-upgrade daemon test fixtures use `SessionFailureKind` and clear the paired failure value when clearing its text, matching the merged typed-failure contract.
+
+- Decision: fix master’s newly non-exhaustive `SessionFailureKind` switches in `core/state.go` while merging typed lifecycle failures; explicitly listing deferred cleanup preserves the existing default results and makes lint pass.
+
+- Decision (2026-12-11, user): Windows Retry Launch refuses a repointed target as POSIX does, superseding the round-9 connection rewrite. Stopped-proof local cleanup checks cancellation before each removal; in-progress removal remains #2036.
+
+- Decision (2026-12-11): the one-shot failure settlement uses the existing queue in `daemon_lifecycle.go` behind person requests; that previously unassigned file gains the admission option for this settlement. Fresh Create carries the checked target configuration into registration; a changed destination is prepared within the request before admission; preparation failure stops registration.
+
+- Decision (2026-12-11, user): interrupted Windows creates replay once from the bootstrap snapshot, like Linux. Preparation failure settles through the existing failed-startup cleanup; handoff preserves the intent. A competing lifecycle cancels preparation, and the bootstrap owner waits for it before settling any remaining intent. This supersedes the round-10 periodic create-retry decision.
+
+- Decision (2026-12-11): bind recovering create provisioning to the controller loaded after preparation and before lifecycle admission. If the destination changed, fail the single replay and settle its failed startup without admitting a create or recording a success.
+  Rationale: a successful receipt for an attempt that did not provision can cause the durable retry to join that receipt forever.
+
+- Decision: Windows inherits master's destroy policy: Force Destroy is best-effort per step, cancellation aborts, and sub-agent stop remains strict. Stopped Destroy keeps target teardown strict and raw-record cleanup warning-only. Cancellation is checked before local session data is deleted. This supersedes the round-9 and round-12 Windows-specific retention decisions below. Accepted consequence: Force Destroy may delete the record and checkpoints even when a reachable Windows worker could not be stopped, as on Linux. Download cancellation remains tracked by #2011.
+  Date/Author: 2026-12-11, user.
+
+- Decision (cleanup policy superseded by round 13; create failure settlement superseded by the one-shot decision above): helper cleanup failures on an unconfirmed Windows placement retain the session for retry, including a stopped session's raw launch record. Confirmed loss retains the existing warning behavior. Unavailable startup pins use the existing unfinished-provisioning failure owner for Disconnected creates with durable intents as well as Provisioning creates.
+  Date/Author: 2026-12-11, parent after round-11 review.
+
+- Decision (superseded by round 13): direct Destroy classifies a removed Windows placement before admission with the existing `PlacementNoLongerConfigured` owner and carries that evidence to the permit-checked destroy. Windows Resume remains refused. Settings > Machines offers Remove and Save; the refusal names this action and asks the user to retry Destroy.
+  Date/Author: 2026-12-11, parent after lost-host path check.
+
+- Decision (create retry superseded by the 2026-12-11 user decision above): interrupted create preparation failures leave the durable create intent for the existing startup-cleanup retry tick. A conditional store update records the failure and backoff without overwriting a changed lifecycle; the tick uses the existing per-session worker-preparation slot. Definitively unavailable pinned builds settle the existing startup failure. `store/database_session_create.go` owns the conditional intent update. Borrowed-worker teardown handles confirmed-loss failures one environment at a time and continues to reachable environments.
+  Date/Author: 2026-12-11, parent after round-10 review.
+
+- Decision (retention policy superseded by round 13; connection rewrite superseded by round 19): a confirmed lost placement permits best-effort destroy to report that placement's remote cleanup failure as a warning, including a missing pinned helper. Other placements, unconfirmed loss, cancellation and local database failures retain the session. Retry Launch and interrupted-create replay prepare the recorded retirement hosts and prospective owned Windows destination before admission. A changed destination is prepared again and the checked controller configuration is carried into provisioning; failure to prepare the destination stops the attempt before reservation. After retiring the old owned placement, `controller_provisioning.go` replaces its recorded Windows SSH connection with the selected destination and clears the old host's tool-cache placement; its other access settings still pass the existing comparison.
+  Date/Author: 2026-12-11, user and parent after round-9 review.
+
+- Decision (Force Destroy retention superseded by round 13): tag the two remote errors returned by the tools-owned `stopWorkersInEnvironments` with their environment and worker, preserving messages and causes, so a borrowed child's destroy can identify the matching lost placement. Other-host and database failures still propagate for strict cleanup.
+  Date/Author: 2026-12-11, parent ownership ruling.
+
+- Decision: all phone actions check accepted cancellation before dispatch, including the early Destroy, Move, Resume and Suspend branches. An acknowledged Destroy cancelled before dispatch leaves the session and its files intact. The cross-platform regression is in the new `phone_action_cancellation_test.go`.
+  Date/Author: 2026-12-11, parent after round-8 review.
+
+- Decision (Force Destroy retention superseded by round 13): raw launch cleanup and its preparation use the durable environment placement, with the session's recorded target as the legacy fallback; neither uses the current template as the destination. This corrects both Windows and POSIX SSH cleanup. Missing or unusable pinned Windows workers carry the existing cleanup-required classification and restart guidance for strict callers. Create and failed-launch Resume preparation share the lifecycle control's cancellation with their subprocesses.
+  Date/Author: 2026-12-11, parent after round-7 review.
+
+- The existing raw-launch lifecycle fixture in `controller_lifecycle_tests_b2_test.go` now supplies its recorded local placement, matching the durable placement required by cleanup.
+
+- Decision: every cleanup preparation uses the store's ensure operation before admission. It verifies and refreshes an existing entry under the store lock, so ordinary collection cannot remove an aged, unlinked build between preparation and cleanup. Publication follows a confirmed miss; no new pin is introduced.
+  Date/Author: 2026-12-11, parent after review.
+
+- Decision (missing-helper retention superseded by round 13): phone Destroy keeps immediate acceptance and never prepares a worker. A confirmed missing helper settles the affected session into Error with translated guidance to destroy from the desktop app or command line, which prepare first. If child cleanup fails before the controller's destroy step, settle the parent with the existing failed-destroy mechanism too. Workspace suspend refuses Windows before host contact. The single daemon-owned destroy path remains tracked in #2016.
+  Date/Author: 2026-12-11, user at the round-6 review check-in.
+
+- Decision: cleanup preparation and read-only execution choose the same startup-pinned source and digest. Ensure the host entry by digest first; only a confirmed miss materializes that source. An absent pin reports the captured startup failure and restart guidance; it is not re-resolved later.
+  Date/Author: 2026-12-11, user and parent at the round-6 review check-in.
+
+- Decision: while Windows suspend is refused before cleanup, no suspend path prepares a Windows helper. Milestone 3 adds preparation before admission together with Windows suspend, including parent and workspace closes.
+  Date/Author: 2026-12-11, parent after tracing workspace close.
+
+- Decision: interrupted Windows create, close and destroy recovery prepare only after startup recovery releases its admission, and cancel preparation on handoff so the durable intent remains for the next daemon. Failed-create startup cleanup uses the existing per-session worker-preparation slot to deduplicate background work before its read-only cleanup admission. Windows suspend, including an interrupted close, refuses locally before any host preparation and names `mj destroy <session>` as the available action; a regression checks the interrupted record can be destroyed. The narrow scheduling changes in `daemon_process_run.go` and `daemon_create.go` preserve the existing recovery owners and the plan-owned suspend gate.
+  Date/Author: 2026-12-11, parent after cleanup review.
+
+- Decision: prepare the daemon's Windows build before lifecycle admission for destroy and its owned child and retired hosts, and before creation so failed-create cleanup can run even when no session executable exists. The store ensure operation checks the helper and refreshes its age; only a confirmed miss permits publication. An unlaunchable existing image may incur an extra upload, whose publication then reports the access error. Transport failures and started-but-incomplete commands never trigger publication. After admission cleanup only reads the store.
+  Date/Author: 2026-12-11, parent.
+
+- Decision: `daemon_create.go`, `daemon_process_run.go`, `server_runtime_run.go`, `controller_environment.go`, `core/upgrade.go`, translation catalogs, and new daemon/workerstaging preparation helpers are needed to publish before admission, including recovery and failed creation. Extend the existing `ControlWorkerStager` boundary for read-only store operations; coordinate the upgrade track's local-owner additions on that same boundary. Replace the obsolete PowerShell cleanup test with exact-path, stopped-proof, stop-before-remove and sharing-retry coverage.
+  Date/Author: 2026-12-11, parent and implementer.
+
+- Decision: Mjolnir sends no PowerShell to Windows targets; use direct programs or Go worker subcommands. The interactive user shell is outside this rule.
+  Date/Author: 2026-12-10, user.
+
+- Decision: run raw launch record cleanup and exact owned-root cleanup in Go with the current daemon build from the host worker store. A running Windows image cannot be deleted, so no temporary pin is needed. Cleanup paths use the already-published build without publication or waiting for the store lock; prepare it before admission on main paths. The shared runner recognizes `hel-run-start` before work and `hel-run-exit: <n>` on completion, strips both markers and never retries a started operation. This replaces the PowerShell script after three non-clean reviews exposed Windows path, error, and encoding fragility.
+  Date/Author: 2026-12-10, user after Milestone 2 review check-in.
 
 - Decision: refuse all Move operations with a Windows endpoint, including same-target and Windows-to-Windows, before state changes; explain that same-target suspend/resume is supported. Move still uses POSIX commands.
   Date/Author: 2026-12-11, parent after advisor review.
@@ -95,7 +192,7 @@ Milestone 1 finishes proving capture on Windows. Port `go/internal/worker/worker
 
 Milestone 2 enables running checkpoints. Narrow the operating-system check so that a Windows source with a Windows (or no) destination passes, and remove the checkpoint refusal at its call sites in `controller_checkpoint_mirror_source.go` and `controller_lifecycle.go`. Find out what the raw launch record (`worker_launch.go:1080`) records and whether a Windows checkpoint baseline needs it; if it does, remove the gate and make its deletion at `controller_lifecycle.go:4221` and `4245-4249` run on Windows too. Prove live that a Windows session's mirror is published and that a later edit produces a delta, not a full copy.
 
-Milestone 3 enables suspend and in-place resume. Remove the suspend and resume refusals (`controller_lifecycle.go`, `controller_resume_session.go`, `daemon_close.go:635`, `daemon_resume.go:345`), keeping the failed-launch retry first. Fix `restoreTargetPath` to use the target-path helpers in `go/internal/core/target_path.go` (a Windows drive or UNC path is absolute; home expansion uses the Windows form), and give `mkdir -p` and every other target-side step on the suspend and resume paths a Windows form: prefer a `hel.exe` subcommand started with the direct-command builder; use the PowerShell builder only for a step no worker executable can do. Make relay clearing and the in-place root reset in `targets_worker_daemon.go` work on Windows if these paths need them. Follow the attached-checkout rules in the Decision Log. Check native harness state: in a live Windows session with real Claude Code, and then with Codex, list the directories each harness writes for the session's `C:\...` working directory, compare them with the names `checkpoint_harness_paths.go` computes and `checkpoint_restore.go` relocates, and fix any mismatch (outside `snapshot*.go`) before claiming resume works. Reword the cross-OS refusal per the Decision Log and add a test that resume between a Windows target and a Linux target refuses, in both directions, before any state changes. Prove it live (Validation).
+Milestone 3 enables suspend and in-place resume. Remove the suspend and resume refusals (`controller_lifecycle.go`, `controller_resume_session.go`, `daemon_close.go:635`, `daemon_resume.go:345`), keeping the failed-launch retry first. Fix `restoreTargetPath` to use the target-path helpers in `go/internal/core/target_path.go` (a Windows drive or UNC path is absolute; home expansion uses the Windows form), and give `mkdir -p` and every other target-side step on the suspend and resume paths a Windows form: use a `hel.exe` subcommand or another direct program started with the Windows direct-command builder; do not send PowerShell to the target. Make relay clearing and the in-place root reset in `targets_worker_daemon.go` work on Windows if these paths need them. Follow the attached-checkout rules in the Decision Log. Check native harness state: in a live Windows session with real Claude Code, and then with Codex, list the directories each harness writes for the session's `C:\...` working directory, compare them with the names `checkpoint_harness_paths.go` computes and `checkpoint_restore.go` relocates, and fix any mismatch (outside `snapshot*.go`) before claiming resume works. Reword the cross-OS refusal per the Decision Log and add a test that resume between a Windows target and a Linux target refuses, in both directions, before any state changes. Prove it live (Validation).
 
 
 ## Concrete Steps
@@ -166,12 +263,28 @@ Live tests use only the isolated instance and scratch directories under `%TEMP%`
 
 ## Artifacts and Notes
 
+- POSIX raw-record cleanup: missing directory and any failed Git probe (including not a repository) return success; an absent record returns success; a present record is removed. The POSIX script's final `rmdir ... || true` also masks an `rm` failure. Windows deliberately reports deletion failures, as requested in review, instead of masking them; a non-empty session directory is retained. Native scratch tests passed: missing directory, not a repository, absent record, present record and other Git failure exit 0; a record held without FILE_SHARE_DELETE exits 1.
+
+- Windows raw launch cleanup: a Go worker subcommand resolves Git common directory from bytes and removes the record with Go file operations. Native tests cover a long record path, non-ASCII common directory and a locked record. The Windows native owned-root and runner-marker tests pass on minastirith; live destroy over SSH remains pending. Startup recovery tests exercise a missing helper with a blocked fake-SSH upload, cleanup after startup, durable retry after handoff, and suspension refusing before any host command.
+
+- On minastirith, an aged, unlinked store entry survives actual store collection after preparation and runs the owned-root cleanup. A daemon-level destroy regression drives collection between preparation and cleanup and confirms the session is removed.
+
+- Round-10 native tests passed for raw and owned-root cleanup, sharing failures, store preparation and lost-placement destroy. The create-recovery regressions exercise absent and old recorded targets, a configured independent child, and destination changes after preparation for both Retry Launch and startup replay; each failure after reservation removes the prepared destination's owned roots.
+
+- Create-recovery tests exercise a preparation that fails then retries after its backoff and an unavailable pin that becomes a visible startup failure. Destroy cancellation tests preserve local session data after cancellation during remote cleanup.
+
+- Native Windows tests and daemon inventory tests exercise recorded SSH placements after a target template is repointed or removed, for Windows and POSIX. A missing startup pin leaves a Windows session in Error with restart guidance; a cancelled phone create stops a blocked worker upload.
+
+- Phone destroy does not publish a helper; Force Destroy follows the same best-effort cleanup policy as Linux. A failed strict child stop still settles the parent through the existing failure path.
+
 - Native minastirith: `TestMultiRepoLiveSyncWorkerPrepareReadReleaseRealFiles`, `TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging`, `TestLiveSyncSqlitePageDeltaReconstructsALiveWalSnapshot`, and `TestLiveSyncLargeAppendReadsOnlyTailAndNewBytes` passed.
 
 Record here the target-side commands given Windows forms, the harness-state directory comparison for Claude Code and Codex, the native test output, and short transcripts of the live acceptance runs.
 
 
 ## Interfaces and Dependencies
+
+The cleanup subcommands accept exact owned paths (files or directories) and use the shared host-store runner; they do not name an attached checkout. The runner requires start and exit markers supplied by `worker --hel-run`.
 
 At the end of this plan the operating-system check in `go/internal/controller/controller.go` refuses only paths that cross between Windows and POSIX (with a message naming #1957) and every Move with a Windows endpoint (until the later Move plan); the suspend, resume and checkpoint paths have no other Windows refusal; `restoreTargetPath` handles Windows paths. No new Go package is created.
 

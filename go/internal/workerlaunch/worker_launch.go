@@ -1096,7 +1096,6 @@ func sessionLaunchConfigWithSourceAndResolver(config *core.Config, state *core.S
 	_, attached := checkout.(core.CheckoutAttached)
 	_, storedHistory := history.(workerstaging.LaunchHistoryStored)
 	if subagent == nil &&
-		!backend.HostOS().IsWindows() &&
 		attached &&
 		!(session.Project != nil && session.Project.PrimaryIsPlainDirectory()) &&
 		storedHistory &&
