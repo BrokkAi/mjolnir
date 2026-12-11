@@ -75,8 +75,8 @@ type WorkerRecoveryOutcome struct {
 // replace it. A full-disk exit updates the storage owner; an ACP startup
 // failure ends recovery.
 func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, executor core.CommandExecutor) (*core.WorkerHarnessStartupFailure, error) {
-	command := plan.ExitRecord
-	if command == nil {
+	exitRecord := plan.ExitRecord
+	if exitRecord == nil {
 		return nil, nil
 	}
 	id := ""
@@ -89,14 +89,11 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	}
 	paths := core.SessionStoragePathsOf(plan.SourceTarget, id, workspace)
 	host := paths.Host
-	output, err := executor.Execute(command)
-	if err == nil {
-		output, err = core.CheckedCommandOutput(command, output)
-	}
+	output, err := exitRecord.Read(executor)
 	if err != nil {
 		return nil, fmt.Errorf("read the dead worker's exit record on %s: %w", host, err)
 	}
-	record, err := workerstaging.ReadWorkerExitRecord(output.Stdout)
+	record, err := workerstaging.ReadWorkerExitRecord(output)
 	if err != nil {
 		// The read succeeded and the owner proved the worker dead. An
 		// interrupted in-place write cannot be repaired by retrying it.

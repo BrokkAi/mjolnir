@@ -411,10 +411,13 @@ func InstallSessionExecutable(executor core.CommandExecutor, locator *core.Targe
 // destination. sessionRoot is the session's worker root, nil for an install
 // outside one.
 func installBinaryAt(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, source *string, destination string, sessionRoot *string) error {
-	if ssh := WindowsHost(locator); ssh != nil && source != nil {
-		// A Windows host has its own store and link scripts, and no
-		// registry of pins to sweep.
-		return installWindowsWorkerBinary(executor, ssh, locator, sessionID, *source, destination)
+	if windows, ok := targets.WindowsTargetOf(locator); ok && source != nil {
+		// A Windows host has its own store and link steps, and no registry
+		// of pins to sweep: PowerShell over SSH, Go on this machine.
+		if windows.Local() {
+			return installLocalWindowsWorkerBinary(locator, sessionID, *source, destination)
+		}
+		return installWindowsWorkerBinary(executor, windows.SSH, locator, sessionID, *source, destination)
 	}
 	root, err := StoreRoot(locator, sessionID)
 	if err != nil {

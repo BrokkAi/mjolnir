@@ -620,8 +620,18 @@ func TestWorktreeChoiceSurvivesReloadAndControlsCreation(t *testing.T) {
 	requireNoError(t, worktreeTestsCleanup(controller, record.ID, executor))
 }
 
+// plainDirectoryRefusal is what refuses a managed checkout in a plain
+// directory on the local bare target: a Git project is required, except
+// that a Windows target has no managed checkout at all (#1791), and says so
+// whatever the directory is.
+func plainDirectoryRefusal(posix, windows string) string {
+	if (core.TargetTemplateLocalBare{}).HostOS().IsWindows() {
+		return windows
+	}
+	return posix
+}
+
 func TestExplicitWorktreeCreationRejectsPlainDirectories(t *testing.T) {
-	skipLocalBareOnWindows(t)
 	directory := t.TempDir()
 	record := RawSessionOn("localhost", directory)
 	explicit := true
@@ -634,7 +644,7 @@ func TestExplicitWorktreeCreationRejectsPlainDirectories(t *testing.T) {
 		t.Fatalf("options for a plain directory = %+v", options)
 	}
 	_, err = controller.prepareManagedRawWorktree(id, core.ProcessExecutor{})
-	requireErrorContains(t, err, "requires a Git project")
+	requireErrorContains(t, err, plainDirectoryRefusal("requires a Git project", "a managed clone is not yet supported on Windows targets (#1791)"))
 	if _, err := os.Stat(filepath.Join(directory, ".git")); err == nil {
 		t.Fatal("the plain directory became a repository")
 	}
@@ -879,14 +889,13 @@ func TestAGithubSSHOriginWithoutAKeyIsFetchedOverHTTPS(t *testing.T) {
 }
 
 func TestALaunchBaseOnAPlainDirectoryFailsInsteadOfBeingIgnored(t *testing.T) {
-	skipLocalBareOnWindows(t)
 	directory := t.TempDir()
 	record := RawSessionOn("localhost", directory)
 	record.LaunchBase = ctlStr("HEAD")
 	id := record.ID
 	controller := worktreeTestsController(worktreeTestsLocalBareConfig(), record)
 	_, err := controller.prepareManagedRawWorktree(id, core.ProcessExecutor{})
-	requireErrorContains(t, err, "requires a Git project")
+	requireErrorContains(t, err, plainDirectoryRefusal("requires a Git project", "`branch` and `base` need a managed clone"))
 }
 
 func TestLocalBareValidationAcceptsProjectsAndPlainDirectoriesButRejectsMissingPaths(t *testing.T) {

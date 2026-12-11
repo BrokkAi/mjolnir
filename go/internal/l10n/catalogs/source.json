@@ -14241,11 +14241,6 @@
         "internal/setup/doctor_harness.go"
       ]
     },
-    "Sessions on this Windows computer itself are not available yet. Until they are, run the session in a container target, such as docker, or on an SSH host.": {
-      "in": [
-        "internal/core/session_host.go"
-      ]
-    },
     "Sessions pane": {
       "in": [
         "internal/tui/actions.go"

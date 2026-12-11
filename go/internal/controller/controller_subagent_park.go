@@ -861,17 +861,13 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 			return observeErr
 		}
 	}
-	command := workerstaging.WorkerExitRecordCommand(backend, workerRoot)
+	exitRecord := workerstaging.WorkerExitRecordReadOf(backend, workerRoot)
 	exit, exitErr := func() (*workerstaging.WorkerExitRecord, error) {
-		output, err := executor.Execute(&command)
+		output, err := exitRecord.Read(executor)
 		if err != nil {
 			return nil, err
 		}
-		output, err = core.CheckedCommandOutput(&command, output)
-		if err != nil {
-			return nil, err
-		}
-		return workerstaging.ReadWorkerExitRecord(output.Stdout)
+		return workerstaging.ReadWorkerExitRecord(output)
 	}()
 	var missingDirectory *core.WorkerHarnessStartupFailure
 	switch {

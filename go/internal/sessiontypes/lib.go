@@ -84,10 +84,10 @@ type WorkerRecoveryPlan struct {
 	Workspace    *WorkerWorkspace
 	// LivenessProbe runs the control worker, so it installs it first.
 	LivenessProbe targets.WorkerControlPlan
-	// ExitRecord prints the dead worker's own exit record, read before a
-	// restart replaces it, so a worker that died of a full disk is not
-	// restarted onto the same full disk.
-	ExitRecord *core.CommandSpec
+	// ExitRecord reads the dead worker's own exit record before a restart
+	// replaces it, so a worker that died of a full disk is not restarted
+	// onto the same full disk.
+	ExitRecord *targets.WorkerExitRecordRead
 	// BinaryRefresh refreshes a stale installed worker before restarting it.
 	// The digest is computed inside the recovery task so hashing a large
 	// binary never blocks a controller UI loop. Nil is Rust's None.
