@@ -355,6 +355,32 @@ func TestDownloadsRejectStaleBuildsEvenWithTheExpectedChecksum(t *testing.T) {
 	requireErrorContains(t, err, "has build 3.3.0")
 }
 
+func TestWarmURLPinRejectsCorruptionWithValidStamp(t *testing.T) {
+	const child = "MJ_CORRUPT_URL_PIN_CHILD"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName(testsModule, t.Name())).
+			IsolatedStore(t.TempDir()).Env(child, "1").Run()
+		return
+	}
+	original := []byte("original worker bytes" + core.WorkerBuildStamp())
+	sum := sha256.Sum256(original)
+	digest := core.LowerHex(sum[:])
+	cache := core.CurrentDataLayout().PinnedWorkersDir()
+	path := filepath.Join(cache, digest, "hel")
+	writeFixture(t, path, []byte("corrupted worker bytes"+core.WorkerBuildStamp()))
+	remote := WorkerBinaryAvailabilityRemote{URL: "http://127.0.0.1:1/unused", SHA256: digest, Triple: "x86_64-pc-windows-msvc"}
+	snapshot := WorkerBinarySourceSnapshotCapture(cache, func(string, WorkerBinaryRequirement) (WorkerBinaryAvailability, error) {
+		return remote, nil
+	})
+	_, err := snapshot.Resolve("x86_64", WorkerBinaryRequirementWindows)
+	requireErrorContains(t, err, "does not match")
+	if remoteWorkerVerified(cache, digest) {
+		t.Fatal("corrupted artifact was memoized as verified")
+	}
+	_, err = DownloadWorker(remote.URL, digest, remote.Triple)
+	requireErrorContains(t, err, "does not match")
+}
+
 // digestExecutor answers every command with installedLine, as a target's
 // digest probe of its installed worker.
 func digestExecutor(installedLine string, recorder *commandRecorder) *workerTestExecutor {

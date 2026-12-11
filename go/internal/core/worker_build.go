@@ -412,6 +412,22 @@ func VerifyWorkerBuild(path string) error {
 	return checkWorkerStamp(path, contents.stamp, contents.stampErr)
 }
 
+// VerifiedWorkerBuildDigest verifies the build stamp and returns the digest
+// from the same read, including on platforms without executable memoization.
+func VerifiedWorkerBuildDigest(path string) (string, error) {
+	contents, err := executableContents(path)
+	if err != nil {
+		return "", err
+	}
+	if err := checkWorkerStamp(path, contents.stamp, contents.stampErr); err != nil {
+		return "", err
+	}
+	if contents.digest == nil {
+		return "", errors.New("worker executable was read without its digest")
+	}
+	return *contents.digest, nil
+}
+
 // VerifyUnpublishedWorkerBuild is VerifyWorkerBuild for a file that is about
 // to be published under another name, such as a download's temporary file:
 // one stamp-only scan, outside the memo, so one-off paths are never recorded

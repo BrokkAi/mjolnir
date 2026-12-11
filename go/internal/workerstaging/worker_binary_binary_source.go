@@ -340,7 +340,7 @@ func WorkerBinarySourceSnapshotCapture(cacheRoot string, resolve func(arch strin
 			digest := remotePins[index].digest
 			path := remoteWorkerKey(cacheRoot, digest)
 			if ValidateWorkerSHA256(digest) == nil && isFile(path) {
-				remotePins[index].err = core.VerifyWorkerBuild(path)
+				remotePins[index].err = verifyCachedWorker(path, digest)
 				if remotePins[index].err == nil {
 					rememberVerifiedRemoteWorker(cacheRoot, digest)
 				}
@@ -1112,10 +1112,7 @@ func syncDirectory(directory string) error {
 }
 
 func verifyCachedWorker(path, digest string) error {
-	if err := core.VerifyWorkerBuild(path); err != nil {
-		return err
-	}
-	actual, err := core.WorkerExecutableDigest(path)
+	actual, err := core.VerifiedWorkerBuildDigest(path)
 	if err != nil {
 		return err
 	}

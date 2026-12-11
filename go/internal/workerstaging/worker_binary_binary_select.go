@@ -439,17 +439,10 @@ func downloadWorker(url, expectedSHA256, triple string) (string, error) {
 		return "", rustIOError(err)
 	}
 	if isFile(destination) {
-		actual, err := core.WorkerExecutableDigest(destination)
-		if err != nil {
-			return "", fmt.Errorf("read cached worker for %s from %s: %w", triple, destination, err)
+		if err := verifyCachedWorker(destination, digest); err != nil {
+			return "", err
 		}
-		if actual == digest {
-			if err := core.VerifyWorkerBuild(destination); err != nil {
-				return "", err
-			}
-			return destination, nil
-		}
-		return "", fmt.Errorf("content-addressed worker cache %s does not match %s checksum", destination, expectedSHA256)
+		return destination, nil
 	}
 	body, err := onDedicatedThread(func() ([]byte, error) {
 		client := &http.Client{Timeout: 120 * time.Second}
