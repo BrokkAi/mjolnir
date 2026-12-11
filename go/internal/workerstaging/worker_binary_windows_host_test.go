@@ -121,7 +121,7 @@ func TestABuildMissingFromTheWindowsStoreIsUploadedOnceVerifiedAndLinked(t *test
 		t.Fatal(err)
 	}
 	seen := host.seen
-	if len(seen) != 5 {
+	if len(seen) != 4 {
 		t.Fatalf("%d commands", len(seen))
 	}
 	if !strings.Contains(seen[0].script, `"verify"`) || !strings.Contains(seen[0].script, digest) {
@@ -145,7 +145,7 @@ func TestABuildMissingFromTheWindowsStoreIsUploadedOnceVerifiedAndLinked(t *test
 	if err != nil || !bytes.Equal(decoded, payload) {
 		t.Fatal("uploaded bytes differ", err)
 	}
-	for i, operation := range []string{"publish", "cleanup", "collect"} {
+	for i, operation := range []string{"publish", "cleanup"} {
 		if !strings.Contains(seen[i+2].script, operation) {
 			t.Fatalf("missing %s: %s", operation, seen[i+2].script)
 		}
@@ -154,7 +154,7 @@ func TestABuildMissingFromTheWindowsStoreIsUploadedOnceVerifiedAndLinked(t *test
 	if err := installWindowsWorkerBinary(hit.executor(), ssh, &locator, windowsTestSession, source, destination); err != nil {
 		t.Fatal(err)
 	}
-	if len(hit.seen) != 3 || !strings.Contains(hit.seen[1].script, "link") || len(hit.seen[1].input) != 0 {
+	if len(hit.seen) != 2 || !strings.Contains(hit.seen[1].script, "link") || len(hit.seen[1].input) != 0 {
 		t.Fatalf("cache hit: %+v", hit.seen)
 	}
 

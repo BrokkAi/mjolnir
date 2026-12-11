@@ -148,7 +148,6 @@ func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarg
 				return linkErr
 			}
 		} else {
-			collectWindowsWorkersBestEffort(executor, ssh, entry, store)
 			return nil
 		}
 	}
@@ -188,19 +187,11 @@ func installWindowsWorkerBinary(executor core.CommandExecutor, ssh *core.SshTarg
 	if _, err := targets.ExecuteChecked(executor, cleanup); err != nil {
 		slog.Warn("could not remove completed Windows worker upload", "upload", upload, "error", err.Error())
 	}
-	collectWindowsWorkersBestEffort(executor, ssh, entry, store)
 	return nil
 }
 
 // ErrWindowsWorkerNeedsPreparation means preparation must run outside a permit.
 var ErrWindowsWorkerNeedsPreparation = errors.New("Windows worker build needs preparation")
-
-func collectWindowsWorkersBestEffort(executor core.CommandExecutor, ssh *core.SshTarget, entry, store string) {
-	collect := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, entry, []string{"windows-store", "--operation", "collect", "--store", store}).WithPurpose("collect unused worker builds")
-	if _, err := targets.ExecuteChecked(executor, collect); err != nil {
-		slog.Warn("could not collect unused Windows worker builds", "error", err.Error())
-	}
-}
 
 // WindowsPrivateWriteError explains a pre-release worker lacking the writer.
 func WindowsPrivateWriteError(err error) error {

@@ -775,15 +775,7 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 			})
 		}()
 		if observeErr != nil {
-			source := ""
-			if workerstaging.WindowsHost(&backend) != nil {
-				var err error
-				source, err = prepareFailedWakeWindowsEvidence(executor, &backend, sessionID)
-				if err != nil {
-					return struct{}{}, err
-				}
-			}
-			return struct{}{}, c.settleFailedUnpark(ctx, owner, sessionID, observeErr, &staging, &previousSession, moveDestination, staged, executor, &backend, workerRoot, source)
+			return struct{}{}, c.settleFailedUnpark(ctx, owner, sessionID, observeErr, &staging, &previousSession, moveDestination, staged, executor, &backend, workerRoot)
 		}
 		// Rust keeps the observing connection until the closure ends.
 		defer observed.Close()
@@ -801,25 +793,6 @@ func (c *Controller) UnparkSubagentWorker(ctx context.Context, admission *core.S
 		return struct{}{}, nil
 	})
 	return err
-}
-
-// The wake is durable; publication can yield daemon handoff admission.
-func prepareFailedWakeWindowsEvidence(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID string) (string, error) {
-	if err := executor.BeginResumableWork(); err != nil {
-		return "", err
-	}
-	source, prepareErr := workerstaging.WorkerBinaryFor(backend, executor)
-	if prepareErr == nil {
-		_, prepareErr = workerstaging.NewWindowsStoreRunner(executor, backend, source)
-	}
-	if err := executor.EndResumableWork("settle failed sub-agent wake"); err != nil {
-		return "", err
-	}
-	if prepareErr != nil {
-		slog.Warn("could not prepare failed wake exit evidence", "session_id", sessionID, "error", prepareErr.Error())
-		return "", nil
-	}
-	return source, nil
 }
 
 // Wait for a start slot of the container's gate. Cancellation is checked
@@ -864,7 +837,7 @@ func acquireContainerStartForWake(ctx context.Context, gate *async.Semaphore, ex
 func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.WorkerPermit, sessionID string, observeErr error, staging *Controller, previousSession *core.SessionRecord, moveDestination *struct {
 	V0 *core.SessionRecord
 	V1 core.ParkedMoveLaunch
-}, staged workerlaunch.StagedWorkerProfile, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot, windowsSource string) error {
+}, staged workerlaunch.StagedWorkerProfile, executor core.CommandExecutor, backend *core.TargetsTargetLocator, workerRoot string) error {
 	probe, err := workerstaging.ProbeWorkerLiveness(executor, backend, sessionID, workerRoot)
 	if err != nil {
 		return fmt.Errorf("check whether the failed unpark worker exited: %w", err)
@@ -892,7 +865,16 @@ func (c *Controller) settleFailedUnpark(ctx context.Context, owner *store.Worker
 		var output core.CommandOutput
 		var err error
 		if workerstaging.WindowsHost(backend) != nil {
-			output, err = workerstaging.RunWindowsWorkerProbeWithSource(executor, backend, windowsSource, workerRoot, "exit")
+			if !dead {
+				return nil, nil
+			}
+			// The wake has already established this build. Never publish while
+			// its permit is held; missing evidence leaves the diagnostic empty.
+			source, sourceErr := workerstaging.WorkerBinaryFor(backend, executor)
+			if sourceErr != nil {
+				return nil, sourceErr
+			}
+			output, err = workerstaging.RunWindowsWorkerProbeWithSource(executor, backend, source, workerRoot, "exit")
 			if err == nil && output.Status != 0 {
 				err = fmt.Errorf("read Windows worker exit: %s", output.Stderr)
 			}

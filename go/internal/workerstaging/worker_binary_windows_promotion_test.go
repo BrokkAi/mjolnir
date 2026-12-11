@@ -28,6 +28,110 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func TestWindowsCleanupDoesNotWaitForStoreLock(t *testing.T) {
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "store")
+	image := filepath.Join(dir, "image")
+	pin := filepath.Join(dir, "pin")
+	upload := filepath.Join(storePath, ".upload-test")
+	if err := os.MkdirAll(upload, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(upload, "partial"), []byte("worker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(image, []byte("worker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(image, pin); err != nil {
+		t.Fatal(err)
+	}
+	held, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() { done <- withWindowsStoreLock(storePath, func() error { close(held); <-release; return nil }) }()
+	select {
+	case <-held:
+	case err := <-done:
+		t.Fatalf("lock holder: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("store lock not acquired")
+	}
+	removed := make(chan error, 1)
+	go func() {
+		removed <- errors.Join(RemoveWindowsWorkerPin(storePath, pin), RemoveWindowsUpload(storePath, upload))
+	}()
+	select {
+	case err := <-removed:
+		if err != nil {
+			close(release)
+			t.Fatalf("remove: %v", err)
+		}
+	case <-time.After(time.Second):
+		close(release)
+		err := <-removed
+		lockErr := <-done
+		t.Fatalf("cleanup waited for store lock: %v (holder: %v)", err, lockErr)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(pin); !os.IsNotExist(err) {
+		t.Fatalf("pin remains: %v", err)
+	}
+	if _, err := os.Stat(upload); !os.IsNotExist(err) {
+		t.Fatalf("upload remains: %v", err)
+	}
+	if err := RemoveWindowsUpload(storePath, upload); err != nil {
+		t.Fatalf("repeat upload removal: %v", err)
+	}
+	if err := RemoveWindowsUpload(storePath, dir); err == nil {
+		t.Fatal("accepted upload outside store")
+	}
+	missingStore := filepath.Join(dir, "missing-store")
+	if err := RemoveWindowsWorkerPin(missingStore, pin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(missingStore); !os.IsNotExist(err) {
+		t.Fatalf("cleanup created store: %v", err)
+	}
+}
+
+func TestWindowsCacheHitLinkCollectsOldUnreferencedBuild(t *testing.T) {
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "store")
+	data := []byte("current worker")
+	digest := fmt.Sprintf("%x", sha256.Sum256(data))
+	current := filepath.Join(storePath, digest, "hel.exe")
+	old := filepath.Join(storePath, strings.Repeat("b", 64), "hel.exe")
+	for _, path := range []string{current, old} {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	aged := time.Now().Add(-25 * time.Hour)
+	if err := os.Chtimes(old, aged, aged); err != nil {
+		t.Fatal(err)
+	}
+	pin := filepath.Join(dir, "root", "hel.prepared-test.exe")
+	if err := LinkWindowsWorker(storePath, digest, pin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("old build remains: %v", err)
+	}
+	entryInfo, err := os.Stat(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinInfo, err := os.Stat(pin)
+	if err != nil || !os.SameFile(entryInfo, pinInfo) {
+		t.Fatalf("current entry not pinned: %v", err)
+	}
+}
+
 func TestWindowsRecoveryLinkDoesNotRecreateDestroyedRoot(t *testing.T) {
 	dir := t.TempDir()
 	root := filepath.Join(dir, "worker")

@@ -47,6 +47,12 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 ## Decision Log
 
+- Decision: failed Windows wake settlement probes liveness first and, only for a dead worker, reads exit evidence through the already published build without publishing or waiting for the store lock under the worker permit.
+  Date/Author: 2026-12-11, parent after round 20 review.
+
+- Decision: deleting a unique Windows prepared pin or a completed unique upload directory does not take the store lock; concurrent collection sees either the still-pinned entry or one ready for collection, while link creation remains serialized. Cache-hit linking collects in its existing locked section, with no separate collection command. Missing entries during sweep or collection are harmless.
+  Date/Author: 2026-12-11, parent after store cleanup audit.
+
 - Decision: preparation is the sole owner of the installed-build comparison, returning not prepared, current, or a prepared pin; admitted recovery uses that result without a second digest read. Prepared-pin cleanup uses the shutdown-only executor so cancellation of preparation cannot strand the link.
   Date/Author: 2026-12-11, parent after round 19 review.
 

@@ -159,6 +159,9 @@ func collectWindowsWorkersLocked(store string, now time.Time) error {
 		if !e.IsDir() && strings.HasPrefix(e.Name(), ".retired-") {
 			path := filepath.Join(store, e.Name())
 			info, err := e.Info()
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
 			if err != nil {
 				return err
 			}
@@ -166,13 +169,16 @@ func collectWindowsWorkersLocked(store string, now time.Time) error {
 				continue
 			}
 			count, err := windowsLinkCount(path)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
 			if err != nil {
 				return err
 			}
 			if count != 1 {
 				continue
 			}
-			if err := os.Remove(path); err != nil && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 				return err
 			}
 			continue
@@ -183,11 +189,14 @@ func collectWindowsWorkersLocked(store string, now time.Time) error {
 		dir := filepath.Join(store, e.Name())
 		if strings.HasPrefix(e.Name(), ".upload-") {
 			info, err := e.Info()
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
 			if err != nil {
 				return err
 			}
 			if info.ModTime().Before(now.Add(-24 * time.Hour)) {
-				if err := os.RemoveAll(dir); err != nil && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+				if err := os.RemoveAll(dir); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 					return err
 				}
 			}
@@ -208,6 +217,9 @@ func collectWindowsWorkersLocked(store string, now time.Time) error {
 			continue
 		}
 		count, err := windowsLinkCount(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -215,7 +227,7 @@ func collectWindowsWorkersLocked(store string, now time.Time) error {
 			continue
 		}
 		if err := os.Remove(path); err != nil {
-			if errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 				continue
 			}
 			return err
@@ -378,22 +390,24 @@ func LinkWindowsWorkerForRoot(store, digest, root, sweepRoot string, live []stri
 			return err
 		}
 		if sweepRoot != "" {
-			return sweepWindowsWorkerStagingsLocked(sweepRoot, live)
+			if err := sweepWindowsWorkerStagingsLocked(sweepRoot, live); err != nil {
+				return err
+			}
+		}
+		if err := collectWindowsWorkersLocked(store, time.Now()); err != nil {
+			slog.Warn("could not collect unused Windows worker builds", "error", err.Error())
 		}
 		return nil
 	})
 }
 
-// RemoveWindowsWorkerPin removes a pin under the store lock. A running image
-// still has its store name while its pin is removed.
-func RemoveWindowsWorkerPin(store, pin string) error {
-	return withWindowsStoreLock(store, func() error {
-		err := os.Remove(pin)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	})
+// RemoveWindowsWorkerPin removes a unique link without serializing collection.
+func RemoveWindowsWorkerPin(_ string, pin string) error {
+	err := os.Remove(pin)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // RemoveWindowsUpload removes an upload after its publishing process exits.
@@ -409,7 +423,7 @@ func RemoveWindowsUpload(store, upload string) error {
 	if !strings.EqualFold(filepath.Dir(absoluteUpload), absoluteStore) || !strings.HasPrefix(filepath.Base(absoluteUpload), ".upload-") {
 		return errors.New("invalid worker upload directory")
 	}
-	return withWindowsStoreLock(store, func() error { return os.RemoveAll(absoluteUpload) })
+	return os.RemoveAll(absoluteUpload)
 }
 
 func sweepWindowsWorkerStagingsLocked(root string, live []string) error {
@@ -465,8 +479,3 @@ func WindowsWorkerSelfMatches(expected string) (bool, error) {
 
 // PromoteWindowsWorker installs a previously pinned worker.
 func PromoteWindowsWorker(prepared, root string) error { return promoteWindowsWorker(prepared, root) }
-
-// CollectWindowsWorkers removes aged, unreferenced worker images.
-func CollectWindowsWorkers(store string, now time.Time) error {
-	return collectWindowsWorkers(store, now)
-}

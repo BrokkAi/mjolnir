@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -88,11 +87,6 @@ func windowsWorkerStore(c workerCommandWindowsStore) error {
 		}
 		_, err = fmt.Fprintln(os.Stdout, digest)
 		return err
-	case "collect":
-		if c.store == "" {
-			return errors.New("collect requires store")
-		}
-		return workerstaging.CollectWindowsWorkers(c.store, time.Now())
 	default:
 		return errors.New("unknown Windows worker store operation")
 	}
