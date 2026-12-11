@@ -146,7 +146,7 @@ func TestWindowsMemorySeedHoldsLockWhileReceivingStream(t *testing.T) {
 func TestWindowsMemorySeedRecoversInterruptedSwap(t *testing.T) {
 	root := t.TempDir()
 	destination := filepath.Join(root, ".hel-memory-seed")
-	previous := filepath.Join(root, ".memory-seed-previous")
+	previous := filepath.Join(root, ".memory-seed-previous-"+testMemorySeedBoot+"-1-1")
 	if err := os.Mkdir(destination, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -154,6 +154,13 @@ func TestWindowsMemorySeedRecoversInterruptedSwap(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Rename(destination, previous); err != nil {
+		t.Fatal(err)
+	}
+	older := filepath.Join(root, ".memory-seed-previous-"+testMemorySeedBoot+"-0-1")
+	if err := os.Mkdir(older, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(older, "older"), []byte("older seed"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// A crash before the new seed's rename leaves only the aside copy.

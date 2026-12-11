@@ -39,7 +39,7 @@ func TestWindowsMemorySeedRestoresPreviousWhenPublicationIsBlocked(t *testing.T)
 	if err := core.WindowsMemorySeed("stage", destination, testMemorySeedBoot, 1, bytes.NewReader(stream)); err != nil {
 		t.Fatal(err)
 	}
-	staging := filepath.Join(root, ".memory-seed-stage-"+testMemorySeedBoot+"-1")
+	staging := filepath.Join(root, ".memory-seed-stage-"+testMemorySeedBoot+"-1-1")
 	// Deliberately omit FILE_SHARE_DELETE so this handle reproduces a blocked
 	// rename; the shared opener normally includes it to avoid this problem.
 	longPath, err := core.ExtendedLengthPath(staging)
@@ -98,7 +98,7 @@ func TestWindowsMemorySeedWarnsWhenPublishedStageCleanupIsBlocked(t *testing.T) 
 	if err := core.WindowsMemorySeed("publish", destination, testMemorySeedBoot, 2, nil); err != nil {
 		t.Fatal(err)
 	}
-	stale := filepath.Join(root, ".memory-seed-stage-"+testMemorySeedBoot+"-1")
+	stale := filepath.Join(root, ".memory-seed-stage-"+testMemorySeedBoot+"-1-1")
 	if err := os.Mkdir(stale, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -181,6 +181,64 @@ func TestWindowsMemorySeedWarnsWhenPublishedStageCleanupIsBlocked(t *testing.T) 
 	for _, want := range []string{"could not remove superseded project memory seed stages", "session-test", "target-seed"} {
 		if !strings.Contains(logs.String(), want) {
 			t.Fatalf("daemon warning lacks %q: %s", want, logs.String())
+		}
+	}
+}
+
+func TestWindowsMemorySeedHeldAsideDoesNotBlockLaterPublications(t *testing.T) {
+	root := core.ShortTempDir(t)
+	destination := filepath.Join(root, ".hel-memory-seed")
+	source := filepath.Join(root, "source")
+	if err := os.Mkdir(source, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "note"), []byte("seed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := seedArchive(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aside := filepath.Join(root, ".memory-seed-previous-"+testMemorySeedBoot+"-1-held")
+	if err := os.Mkdir(aside, 0700); err != nil {
+		t.Fatal(err)
+	}
+	held := filepath.Join(aside, "held")
+	if err := os.WriteFile(held, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	longPath, err := core.ExtendedLengthPath(held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, err := windows.UTF16PtrFromString(longPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := windows.CloseHandle(handle); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := os.Mkdir(destination, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	for _, seq := range []uint64{2, 3} {
+		logs.Reset()
+		if err := core.WindowsMemorySeedWithLogger("stage", destination, testMemorySeedBoot, seq, bytes.NewReader(stream), logger); err != nil {
+			t.Fatal(err)
+		}
+		if err := core.WindowsMemorySeedWithLogger("publish", destination, testMemorySeedBoot, seq, nil, logger); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(logs.String(), "could not remove previous project memory seed") {
+			t.Fatalf("missing warning: %s", logs.String())
 		}
 	}
 }
