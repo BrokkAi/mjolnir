@@ -6,17 +6,12 @@
 // A summary holder cannot answer yet — it shows the published card message
 // while its detail loads, then goes live.
 
-import { useEffect, useState } from 'react';
 import { isSummaryRow, type ElicitationRequest, type SessionRow, type ViewerSession } from '../../api/types';
 import { t, tf } from '../../l10n';
-import { selectDetailStale, selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
+import { selectDetailError, selectDetailStale, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { parseReviewerQuestionId, useUiStore } from '../../stores/useUiStore';
 import { ElicitationHost } from '../elicitation/ElicitationHost';
 import { elicitationTimestamp, openRouteFor, relativeTime } from './notificationsLogic';
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 function findMatchingRequest(
   detail: ViewerSession | undefined,
@@ -98,35 +93,13 @@ export function InlineElicitationCard({
     (!reviewedParentRow || isSummaryRow(reviewedParentRow) || parentStale);
   const fetchSessionId = holderNeedsDetail ? holderId : parentNeedsDetail ? reviewedParentId : null;
   const needsDetail = fetchSessionId !== null;
-  const [attempt, setAttempt] = useState(0);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(needsDetail);
-
-  useEffect(() => {
-    if (!fetchSessionId) {
-      setLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    // Retry (attempt > 0) forces the read; an unforced one is a no-op for a confirmed-missing session.
-    useSessionStore
-      .getState()
-      .ensureSessionDetail(fetchSessionId, attempt > 0 ? { force: true } : undefined)
-      .then(() => {
-        if (!cancelled) setLoading(false);
-      })
-      .catch((failure: unknown) => {
-        if (!cancelled) {
-          setLoading(false);
-          setError(messageOf(failure));
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [attempt, fetchSessionId]);
+  // The store owns this lookup: it loads the session the card needs, and retaining it keeps an
+  // error (including a confirmed-missing one) for as long as the card is mounted, across remounts.
+  useRetainedSessionDetail(fetchSessionId);
+  const error = useSessionStore(state => (fetchSessionId ? selectDetailError(state, fetchSessionId) : undefined));
+  const retry = () => {
+    if (fetchSessionId) void useSessionStore.getState().ensureSessionDetail(fetchSessionId, { force: true }).catch(() => {});
+  };
 
   const targetRow = parentMatch ? (reviewedParentRow ?? row) : (holderRow ?? row);
   const targetSessionId = parentMatch ? reviewedParentId : (holderRow ? holderId : row.id);
@@ -174,18 +147,16 @@ export function InlineElicitationCard({
           </p>
           <button
             type="button"
-            onClick={() => setAttempt(value => value + 1)}
+            onClick={retry}
             className="mt-1 min-h-9 rounded border border-line bg-surface px-2 text-xs font-semibold text-fg"
           >
             {t('Retry')}
           </button>
         </div>
       ) : (
-        loading && (
-          <p role="status" className="mt-1 text-[13px] text-muted">
-            {t('Loading question…')}
-          </p>
-        )
+        <p role="status" className="mt-1 text-[13px] text-muted">
+          {t('Loading question…')}
+        </p>
       )}
     </div>
   ) : (

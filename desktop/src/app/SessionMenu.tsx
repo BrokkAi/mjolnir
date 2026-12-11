@@ -137,7 +137,8 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
         id: 'refresh', label: t('Refresh'), icon: <RefreshCw size={14} />,
         run: () => {
           const store = useSessionStore.getState();
-          if (!store.sessionsById[id] || selectSessionRow(store, id)?.detail === false) void store.ensureSessionDetail(id).catch(() => {});
+          // An explicit refresh asks again even about a session confirmed missing.
+          if (!store.sessionsById[id] || selectSessionRow(store, id)?.detail === false) void store.ensureSessionDetail(id, { force: true }).catch(() => {});
           void useTranscriptStore.getState().syncConversation(id, { force: true });
         },
       },

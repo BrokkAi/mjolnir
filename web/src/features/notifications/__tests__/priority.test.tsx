@@ -726,6 +726,63 @@ describe('Decisions tab', () => {
     expect(requests).toBe(2);
   });
 
+  it('keeps a missing question holder retryable after the card remounts', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    hydrate([summaryElicitation('s1')], []);
+    let requests = 0;
+    mockFetch({
+      '/api/v1/sessions/s1/row': () => {
+        requests += 1;
+        return requests === 1
+          ? new Response(JSON.stringify({ error: 'gone' }), { status: 404 })
+          : jsonResponse({ revision: 1, row: detailElicitation('s1') });
+      },
+    });
+    const view = render(<NotificationsView />);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Could not load the question/);
+    // Coming back to Priority shows the stored error and Retry, without asking again on its own.
+    view.unmount();
+    render(<NotificationsView />);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Could not load the question/);
+    expect(requests).toBe(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByTestId('elicitation-dock')).toBeInTheDocument();
+    expect(requests).toBe(2);
+  });
+
+  it('keeps an ordinary error for a question holder outside the stream until Retry', async () => {
+    useUiStore.setState({ priorityTab: 'decisions' });
+    const parent: ViewerSession = liveRow('parent-1', {
+      title: 'Parent',
+      notification_card: {
+        badge: 'needs_input',
+        entries: [],
+        dismissal: null,
+        holder: 'child-1',
+        form: { source: 'elicitation', request_id: 'e1', message: 'Child question?', raised_at_ms: NOW - 1_000 },
+      },
+      last_message_at_ms: NOW - 1_000,
+    });
+    const childDetail: ViewerSession = liveRow('child-1', {
+      title: 'Child',
+      subagent_parent_id: 'parent-1',
+      notification_card: null,
+      pending_elicitations: [{ id: 'e1', message: 'Child question?', fields: [{ id: 'colour', title: 'Colour', kind: 'text', required: false }] }],
+    });
+    // The holder is neither in the stream nor cached: only the card's retention keeps its error.
+    hydrate([parent], []);
+    let requests = 0;
+    mockFetch({
+      '/api/v1/sessions/child-1/row': () =>
+        ++requests === 1 ? new Response(JSON.stringify({ error: 'boom' }), { status: 500 }) : jsonResponse({ revision: 1, row: childDetail }),
+    });
+    render(<NotificationsView />);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Could not load the question: boom/);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByTestId('elicitation-dock')).toBeInTheDocument();
+    expect(requests).toBe(2);
+  });
+
   it('refreshes a cached detail holder marked stale when a new elicitation arrives', async () => {
     useUiStore.setState({ priorityTab: 'decisions' });
     // Cached detail row has an empty pending_elicitations list, while a newer
