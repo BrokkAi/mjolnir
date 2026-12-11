@@ -714,7 +714,11 @@ func newCliCommand(parsed *cli) *cobra.Command {
 				repeated(flags, &clearProfile.protected, "protected", "protected", "", false)
 			}, func() workerCommand { return clearProfile }),
 		leaf("ensure-directory", "Create a target directory", true,
-			func(flags *pflag.FlagSet) { path(flags, &ensureDirectory.path, "path", "") },
+			func(flags *pflag.FlagSet) {
+				path(flags, &ensureDirectory.path, "path", "")
+				flag(flags, &ensureDirectory.printAbsolute, "print_absolute", "", true)
+				optionalPath(flags, &ensureDirectory.excludeIn, "exclude_in", "")
+			},
 			func() workerCommand { return ensureDirectory }),
 		leaf("write-private-file", "Atomically write a private file from stdin", true,
 			func(flags *pflag.FlagSet) {

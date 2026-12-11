@@ -4440,12 +4440,11 @@ func readLinesArguments(layout *controller.SessionExportLayout, path string, act
 // fetchTargetPath resolves a caller path to the export root it resolves
 // under and the target-side path the worker receives.
 func fetchTargetPath(layout *controller.SessionExportLayout, path string) (string, string, error) {
-	// The path is target-side POSIX text whatever host the daemon runs on, so
-	// classify it by its root component: on a Windows daemon a Linux target's
-	// `/tmp/x` has no prefix and `is_absolute` would misfire, treating it as
-	// relative and refusing it as a climb out of the boundary.
+	// The path belongs to the target, not the daemon. Keep the existing POSIX
+	// classification and recognize drive-rooted paths on a Windows target.
 	var root, targetPath string
-	if pathHasRoot(path) {
+	_, windows := targets.WindowsTargetOf(&layout.Backend)
+	if (windows && core.IsAbsoluteForSSH(core.SshHostOsWindows, path)) || (!windows && pathHasRoot(path)) {
 		exportRoot, _, err := exportRootAndPath(layout, ".")
 		if err != nil {
 			return "", "", err
@@ -4703,6 +4702,16 @@ func workerCommandSpecFor(layout *controller.SessionExportLayout, session string
 	root, err := core.WorkerRoot(&layout.Backend, session)
 	if err != nil {
 		return core.CommandSpec{}, err
+	}
+	if windows, ok := targets.WindowsTargetOf(&layout.Backend); ok {
+		if binaryArg == "hel" {
+			return windows.WorkerCommand(core.SshTrafficClassBulk, root, arguments).WithPurpose(purpose), nil
+		}
+		binary := targets.WindowsWorkerFile(root, binaryArg+".exe")
+		if windows.Local() {
+			return core.NewCommandSpec(binary, append([]string{"worker"}, arguments...)).WithPurpose(purpose), nil
+		}
+		return targets.WindowsWorkerSubcommand(core.SshTrafficClassBulk, windows.SSH, binary, arguments).WithPurpose(purpose), nil
 	}
 	argv := append([]string{root + "/" + binaryArg, "worker"}, arguments...)
 	return core.CommandOnLocator(core.SshTrafficClassBulk, &layout.Backend, session, argv, purpose)

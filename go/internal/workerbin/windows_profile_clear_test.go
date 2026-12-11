@@ -34,3 +34,21 @@ func TestClearWindowsProfileWorkerCommandPreservesProtectedPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestEnsureDirectoryAcceptsReportOptions(t *testing.T) {
+	directory := filepath.Join(t.TempDir(), "reports", "child")
+	parsed, err := parseCli([]string{"hel", "worker", "ensure-directory", "--path", directory, "--print-absolute"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	command, ok := parsed.command.(commandWorker).command.(workerCommandEnsureDirectory)
+	if !ok || !command.printAbsolute || command.path != directory {
+		t.Fatalf("command = %#v", parsed.command)
+	}
+	if err := runCommand(context.Background(), parsed.command, nil); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(directory); err != nil || !info.IsDir() {
+		t.Fatalf("report directory: %v", err)
+	}
+}

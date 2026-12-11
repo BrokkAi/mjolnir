@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 type OrchestratorPlacement struct {
@@ -74,6 +75,35 @@ func prepareReportDirArgv(directory string, excludeIn *string) []string {
 // Run [`PREPARE_REPORT_DIR_SCRIPT`] on `backend` and return the absolute
 // directory it printed.
 func prepareReportDir(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID string, directory string, excludeIn *string) (string, error) {
+	if windows, ok := targets.WindowsTargetOf(backend); ok {
+		if windows.Local() {
+			return core.PrepareSubagentReportDirectory(directory, excludeIn)
+		}
+		runner, err := workerstaging.NewPinnedWindowsStoreRunnerReadOnly(executor, backend)
+		if err != nil {
+			return "", err
+		}
+		args := []string{"ensure-directory", "--path", core.TextForSSH(core.SshHostOsWindows, directory), "--print-absolute"}
+		if excludeIn != nil {
+			args = append(args, "--exclude-in", core.TextForSSH(core.SshHostOsWindows, *excludeIn))
+		}
+		output, err := runner.Run(args)
+		if err != nil {
+			return "", fmt.Errorf("create the sub-agent report directory: %w", err)
+		}
+		if output.Status != 0 {
+			return "", fmt.Errorf("create the sub-agent report directory: %s", strings.TrimSpace(string(output.Stderr)))
+		}
+		text, err := stringFromUTF8(output.Stdout)
+		if err != nil {
+			return "", fmt.Errorf("the sub-agent report directory is not UTF-8: %w", err)
+		}
+		absolute := strings.TrimRight(text, "\r\n")
+		if absolute == "" {
+			return "", errors.New("the target did not report a sub-agent report directory")
+		}
+		return absolute, nil
+	}
 	command, err := core.CommandOnLocator(
 		core.SshTrafficClassControl,
 		backend,
@@ -843,9 +873,15 @@ func ensureParentMayDelegate(parent *core.SessionRecord) error {
 // resolves it, and the repository whose `info/exclude` must list it.
 func subagentReportRoot(parent *core.SessionRecord, backend *core.TargetsTargetLocator, checkout core.Checkout) (string, *string) {
 	if project, ok := checkout.ProjectDirectory(); ok {
+		if _, windows := targets.WindowsTargetOf(backend); windows {
+			return core.JoinForSSH(core.SshHostOsWindows, project, core.ProjectReportRootDir), &project
+		}
 		project = strings.TrimRight(project, "/")
 		return fmt.Sprintf("%s/%s", project, core.ProjectReportRootDir), &project
 	}
 	workspace := targets.WorkspaceRoot(backend, parent.ContainerWorkspace, parent.ID)
+	if _, windows := targets.WindowsTargetOf(backend); windows {
+		return core.JoinForSSH(core.SshHostOsWindows, workspace, core.ReportRootDir), nil
+	}
 	return fmt.Sprintf("%s/%s", strings.TrimRight(workspace, "/"), core.ReportRootDir), nil
 }

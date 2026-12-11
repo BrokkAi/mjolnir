@@ -12,6 +12,8 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Windows child report roots use the daemon-pinned, read-only host-store worker and the direct ensure-directory command; local Windows uses the same Go directory operation in process. Windows report reads use target path rules and direct worker argv. An isolated real Codex session spawned a normal child, received `WIN-CHILD-HANDBACK-82EA` and read `WIN-CHILD-REPORT-82EA` from its report; the test session was destroyed and the daemon stopped. Review remains pending.
+
 - [ ] (2026-12-11) Review fixes prepare the Windows seed helper before a child wake acquires its permit; refresh and candidate seeds use a read-only prepared runner (or local in-process operation). Windows profile clearing and candidate manifest staging use direct worker commands. Native refresh/candidate tests pass. Windows SSH Move and resume still require their owners to prepare and pass the runner before the permit when those refusals lift.
 
 - [ ] (2026-12-11) Prepared Windows MCP registration, Claude tool-boundary mailbox, Codex turn-end mailbox, monitor and project-memory gates after isolated live proofs. Review gate remains closed until Windows child cleanup lands and a clean review permits a push; Kimi history registration remains closed. Native endpoint and profile tests and cross-target staging tests pass.
@@ -115,6 +117,10 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision (parent, 2026-12-11): report preparation uses the existing ensure-directory command through the daemon's pinned read-only host-store runner, so it never depends on the parent worker's build or uploads while registering a child. On local Windows the same Go operation runs in process. A Windows orchestrator cannot select a different bare target today (`daemon_create.go` rejects a bare target other than the parent's), so its host already has the parent's pinned build.
+
+- Decision (tools implementer, 2026-12-11): the report-read path also needs target-aware project splitting in `controller_checkpoint_layout.go` and direct Windows worker commands in `server_runtime_api.go`; neither file is assigned to another Windows track. Extract the existing pinned-digest selection from upgrade-owned `workerstaging/worker_binary_process.go` as approved by the parent. `pathHasRoot` itself is unchanged; its only caller now selects the Windows target rule.
 
 - Decision (parent, 2026-12-11): POSIX parked-child refresh already installs the seed under the session permit (`controller_subagent_park.go` RunAdmitted and `worker_launch.go` refresh); Windows inherits that small seed transfer and lock. Prepare the helper with `workerstaging.PrepareWindowsMemorySeedRunner` before RunAdmitted and use its read-only runner inside. `controller_move_session_execute.go` candidate staging and `controller_resume_restore.go` refresh must prepare and pass the same runner before their permits when their Windows refusals lift; they fail visibly without it today.
 
