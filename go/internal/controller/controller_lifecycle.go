@@ -4229,6 +4229,19 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 	})
 }
 
+// removeLaunchRecordScript removes a session's raw launch record on a POSIX
+// host; its arguments are the project directory and the session id. A record
+// that is already gone, and a directory that still holds something, are
+// success. A record that cannot be deleted is a failure, which the exit status
+// reports; the directory itself is left when it cannot be removed, as the local
+// checkpoint.RemoveLaunchRecord leaves it.
+const removeLaunchRecordScript = "dir=$1; id=$2; " +
+	"[ -d \"$dir\" ] || exit 0; " +
+	"common=$(git -C \"$dir\" rev-parse --git-common-dir 2>/dev/null) || exit 0; " +
+	"case \"$common\" in /*) ;; *) common=\"$dir/$common\" ;; esac; " +
+	"rm -f \"$common/mj/sessions/$id/launch\" || exit 1; " +
+	"rmdir \"$common/mj/sessions/$id\" 2>/dev/null || true"
+
 func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor core.CommandExecutor) error {
 	if c.State.Subagents.ContainsKey(session.ID) ||
 		session.ManagedWorktree != nil ||
@@ -4264,17 +4277,11 @@ func (c *Controller) removeRawLaunchRecord(session *core.SessionRecord, executor
 		if !valid {
 			return fmt.Errorf("invalid session id %s for remote raw launch record removal", core.RustDebugString(session.ID))
 		}
-		script := "dir=$1; id=$2; " +
-			"[ -d \"$dir\" ] || exit 0; " +
-			"common=$(git -C \"$dir\" rev-parse --git-common-dir 2>/dev/null) || exit 0; " +
-			"case \"$common\" in /*) ;; *) common=\"$dir/$common\" ;; esac; " +
-			"rm -f \"$common/mj/sessions/$id/launch\"; " +
-			"rmdir \"$common/mj/sessions/$id\" 2>/dev/null || true"
 		ssh := core.SshTargetFromSshConnection(&template.SSH)
 		spec := core.SSHCommandOwned(core.SshTrafficClassControl, &ssh, []string{
 			"sh",
 			"-c",
-			script,
+			removeLaunchRecordScript,
 			"mj-remove-launch",
 			projectDirectory,
 			session.ID,
