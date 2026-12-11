@@ -3382,8 +3382,8 @@ func applyProfileEnvironmentDelta(config *core.WorkerLaunchConfig, before map[st
 		}
 	}
 	for _, name := range append(slices.Clone(config.ExcludedEnvironment), core.FastinoKeyEnvironment) {
-		delete(environment, name)
-		delete(spec.Environment, name)
+		removeEnvKey(environment, name)
+		removeEnvKey(spec.Environment, name)
 	}
 }
 
@@ -3509,6 +3509,9 @@ func prepareHarnessPrivate(
 		}
 	}
 	noGithubCredentials := config.NoGithubCredentials
+	if noGithubCredentials {
+		config.ExcludedEnvironment = credentialFreeExclusions(config.ExcludedEnvironment, sessionEnvironment)
+	}
 	var gitConfigInclude *string
 	if include, ok := config.TargetEnvironment[core.SessionGitConfigIncludePath]; ok {
 		gitConfigInclude = &include

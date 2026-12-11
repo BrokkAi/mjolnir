@@ -727,13 +727,7 @@ func (k HarnessKind) ConfigureHomeEnvironmentForTarget(home string, targetOS Ssh
 	configRoot := home
 	if k.NestedHome() {
 		environment["XDG_DATA_HOME"] = TextForSSH(targetOS, JoinForSSH(targetOS, home, ".data"))
-		parentPath := home
-		if targetOS.IsWindows() {
-			parentPath = strings.ReplaceAll(parentPath, `\`, "/")
-		}
-		if parent, ok := ProjectParent(parentPath); ok {
-			configRoot = TextForSSH(targetOS, parent)
-		}
+		configRoot = ParentForSSH(targetOS, home)
 	}
 	environment[k.HomeEnv()] = TextForSSH(targetOS, configRoot)
 	if k == HarnessKindDsh {

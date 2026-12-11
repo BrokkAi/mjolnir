@@ -13,6 +13,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -532,6 +534,34 @@ func configureGitWithoutCredentials(root string, environment map[string]string, 
 		`exec "$real_git" -c credential.https://github.com.helper= -c credential.https://gist.github.com.helper= -c http.https://github.com.extraheader= -c http.https://gist.github.com.extraheader= -c core.sshCommand=` +
 		core.PosixQuote(sshCommand) + " \"$@\"\n"
 	return writeExecutable(filepath.Join(paths.bin, "git"), wrapper)
+}
+
+// credentialFreeExclusions names every inherited variable removed by the
+// credential-free Git setup so launch composition cannot restore it.
+func credentialFreeExclusions(excluded []string, environments ...map[string]string) []string {
+	add := func(name string) {
+		if !slices.ContainsFunc(excluded, func(existing string) bool { return envKeyMatches(existing, name) }) {
+			excluded = append(excluded, name)
+		}
+	}
+	for _, name := range core.GithubAuthenticationEnvironment {
+		add(name)
+	}
+	for _, name := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_SSH", "GIT_SSH_COMMAND", originalGitConfigGlobal} {
+		add(name)
+	}
+	for _, environment := range environments {
+		for name := range environment {
+			key := name
+			if runtime.GOOS == "windows" {
+				key = strings.ToUpper(key)
+			}
+			if isIndexedGitConfigName(key, "KEY") || isIndexedGitConfigName(key, "VALUE") {
+				add(name)
+			}
+		}
+	}
+	return excluded
 }
 
 func credentialFreeEnvironment(root string, environment map[string]string) {

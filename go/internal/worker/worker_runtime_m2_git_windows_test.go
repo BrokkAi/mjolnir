@@ -14,6 +14,26 @@ import (
 )
 
 func TestWindowsCredentialFreeLaunchOmitsHostGitHubCredentials(t *testing.T) {
+	if os.Getenv("MJ_TEST_CREDENTIAL_ENV_CHILD") != "1" {
+		executable, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		command := exec.Command(executable, "-test.run=^TestWindowsCredentialFreeLaunchOmitsHostGitHubCredentials$", "-test.v")
+		command.Env = append(os.Environ(),
+			"MJ_TEST_CREDENTIAL_ENV_CHILD=1", "GH_TOKEN=host-secret", "GITHUB_TOKEN=host-secret",
+			"GH_ENTERPRISE_TOKEN=host-secret", "GITHUB_ENTERPRISE_TOKEN=host-secret",
+			"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=credential.helper", "GIT_CONFIG_VALUE_0=inherited-helper",
+			"GIT_CONFIG_PARAMETERS='credential.helper'='parameter-helper'")
+		output, err := core.RunWithInput(command, nil)
+		if err != nil || !output.Status.Success() {
+			t.Fatalf("credential-free worker process: %v\n%s\n%s", err, output.Stdout, output.Stderr)
+		}
+		return
+	}
+	if os.Getenv("GIT_CONFIG_KEY_0") != "credential.helper" {
+		t.Fatal("worker did not inherit the test Git configuration")
+	}
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	setup := filepath.Join(root, "setup")
@@ -28,9 +48,6 @@ func TestWindowsCredentialFreeLaunchOmitsHostGitHubCredentials(t *testing.T) {
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
-	}
-	for _, name := range core.GithubAuthenticationEnvironment {
-		t.Setenv(name, "host-secret")
 	}
 	environment := map[string]string{"HOME": home, "Path": os.Getenv("PATH"), "Gh_Token": "host-secret"}
 	token := filepath.Join(root, "github-token")
@@ -54,7 +71,12 @@ func TestWindowsCredentialFreeLaunchOmitsHostGitHubCredentials(t *testing.T) {
 			t.Fatalf("launch environment retained %s", name)
 		}
 	}
-	command := exec.Command(git, "config", "--global", "--get", "credential.helper")
+	for _, name := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_PARAMETERS"} {
+		if _, found := core.LookupEnvironment(launch.environment, name); found {
+			t.Fatalf("launch environment retained %s", name)
+		}
+	}
+	command := exec.Command(git, "config", "--get-all", "credential.helper")
 	command.Dir = root
 	for name, value := range launch.environment {
 		command.Env = append(command.Env, name+"="+value)

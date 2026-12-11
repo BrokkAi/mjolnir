@@ -279,13 +279,15 @@ func FilterWindowsCodexFilesystemGrants(home string) ([]string, error) {
 		return nil, fmt.Errorf("parse staged Codex config: %w", err)
 	}
 	permissions, _ := config["permissions"].(map[string]any)
-	personal, _ := permissions["personal"].(map[string]any)
-	filesystem, _ := personal["filesystem"].(map[string]any)
 	var removed []string
-	for key := range filesystem {
-		if strings.HasPrefix(key, "/") && !strings.HasPrefix(key, "//") {
-			removed = append(removed, key)
-			delete(filesystem, key)
+	for _, profile := range permissions {
+		table, _ := profile.(map[string]any)
+		filesystem, _ := table["filesystem"].(map[string]any)
+		for key := range filesystem {
+			if strings.HasPrefix(key, "/") && !strings.HasPrefix(key, "//") {
+				removed = append(removed, key)
+				delete(filesystem, key)
+			}
 		}
 	}
 	if len(removed) == 0 {

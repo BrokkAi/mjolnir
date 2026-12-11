@@ -40,6 +40,8 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Surprises & Discoveries
 
+- M2 review found Codex can select any named permissions profile and inherited Git environment variables can be reintroduced by launch composition. The staged filter now visits every permissions profile; the credential-free setup records removed names in the existing supervisor exclusion list, including inherited indexed Git config and GitHub tokens.
+
 - A Linux controller previously calculated a nested Windows profile home using Linux path separators, so native Muse could not read its staged login. The controller now asks the single core environment calculation to use the target OS. Its first native retry authenticated and reached the same quota limit as the Linux control.
 
 - Round 18 selection audit: a healthy cache hit retains the old install path's abandoned-staging sweep and obsolete-directory collection while holding its install lock. Fake Node scripts used by login and container preparation now answer the combined probe; the remaining version-only fakes are used by shell preflight, a deliberately blocked cancellation probe, cache health, or a freeze test with an already-selected runtime. Image selection excludes symlinked managed binaries before executing them.
@@ -69,6 +71,8 @@ This plan is the critical path for three other plans running in parallel: their 
 
 
 ## Decision Log
+
+- Decision: use the tools track's shared `core.ParentForSSH` for target profile homes. Credential-free launch carries its removed variable names through the existing `ExcludedEnvironment` mechanism in `worker_runtime.go` and its launch setup, including names inherited from the worker process and its resolved login environment. Parent, 2026-12-11, after M2 round 2.
 
 - Decision: after M2 review, fold the native Kimi and Grok artifacts and native Muse executable layout into M2; keep local Windows on the managed policy. The local Windows integration fixture seeds a private managed cache using the production receipt and lease contracts, so it exercises the same selection. Retain the platform-neutral credential-free Git environment on Windows while the POSIX wrappers remain deferred to #1796. Translate the Windows Codex notice. Parent, 2026-12-11.
 - Decision: compute staged harness home environment once with the target OS in core and pass that OS from the controller; retain OpenCode's worker-side recomputation only for older persisted launches that predate its config pin. Parent, 2026-12-11.

@@ -236,3 +236,20 @@ func TestHostPathKeyEquivalence(t *testing.T) {
 		}
 	}
 }
+
+func TestParentForSSHUsesTargetSeparators(t *testing.T) {
+	for _, tc := range []struct {
+		os         SshHostOs
+		path, want string
+	}{
+		{SshHostOsWindows, `.local\profiles\id\muse`, `.local\profiles\id`},
+		{SshHostOsWindows, `C:\profile\muse`, `C:\profile`},
+		{SshHostOsWindows, `C:\muse`, `C:\`},
+		{SshHostOsWindows, `C:/profile/muse`, `C:\profile`},
+		{SshHostOsPosix, `/profile\\name/muse`, `/profile\\name`},
+	} {
+		if got := ParentForSSH(tc.os, tc.path); got != tc.want {
+			t.Errorf("ParentForSSH(%s, %q) = %q, want %q", tc.os, tc.path, got, tc.want)
+		}
+	}
+}

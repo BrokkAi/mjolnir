@@ -681,6 +681,7 @@ func TestStagingReproducesTheSkillsTreeTheSyncWillPush(t *testing.T) {
 func TestWindowsCodexStagingOmitsOnlyPosixFilesystemGrants(t *testing.T) {
 	home := t.TempDir()
 	config := `model = "example"
+default_permissions = "team"
 [permissions.personal]
 extends = ":workspace"
 [permissions.personal.filesystem]
@@ -691,6 +692,11 @@ extends = ":workspace"
 "relative/path" = "read"
 "C:\\cache" = "write"
 "//server/share" = "read"
+[permissions.team]
+extends = ":workspace"
+[permissions.team.filesystem]
+"/srv/team" = "read"
+"D:\\team" = "write"
 [other]
 value = "preserved"
 `
@@ -701,7 +707,7 @@ value = "preserved"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(removed, []string{"/home/user/cache", "/mnt/data"}) {
+	if !slices.Equal(removed, []string{"/home/user/cache", "/mnt/data", "/srv/team"}) {
 		t.Fatalf("removed %q", removed)
 	}
 	data, err := os.ReadFile(filepath.Join(home, "config.toml"))
@@ -721,9 +727,15 @@ value = "preserved"
 			t.Errorf("missing %q", key)
 		}
 	}
-	for _, key := range removed {
-		if _, ok := fs[key]; ok {
-			t.Errorf("kept %q", key)
+	team := result["permissions"].(map[string]any)["team"].(map[string]any)["filesystem"].(map[string]any)
+	if result["default_permissions"] != "team" || team[`D:\team`] != "write" {
+		t.Fatalf("team settings changed: %v", result)
+	}
+	for _, table := range []map[string]any{fs, team} {
+		for _, key := range removed {
+			if _, ok := table[key]; ok {
+				t.Errorf("kept %q", key)
+			}
 		}
 	}
 }
