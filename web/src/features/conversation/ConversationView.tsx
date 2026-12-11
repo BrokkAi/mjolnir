@@ -3,7 +3,7 @@ import { AlertTriangle, LoaderCircle, RefreshCw } from 'lucide-react';
 import { isSummaryRow } from '../../api/types';
 import type { ViewerSession } from '../../api/types';
 import { ElicitationHost } from '../elicitation/ElicitationHost';
-import { selectDetailLoading, selectDetailError, selectDetailStale, selectSessionGone, selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
+import { selectDetailLoading, selectDetailError, selectDetailStale, selectSessionRow, useSessionStore } from '../../stores/useSessionStore';
 import { isHistoryOnly, useTranscriptStore } from '../../stores/useTranscriptStore';
 import { Composer } from './Composer';
 import { ConversationHeader } from './ConversationHeader';
@@ -125,7 +125,6 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
   const cached = useTranscriptStore(state => state.entries[sessionId]);
   const detailLoading = useSessionStore(state => selectDetailLoading(state, sessionId));
   const detailError = useSessionStore(state => selectDetailError(state, sessionId));
-  const gone = useSessionStore(state => selectSessionGone(state, sessionId));
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const closeSheet = useCallback(() => setSheet(null), []);
 
@@ -163,9 +162,7 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
   }, [session, sessionId]);
 
   let body: ReactNode;
-  if (gone) {
-    body = <p>{t('This session no longer exists.')}</p>;
-  } else if (!session) {
+  if (!session) {
     body = detailError ? <ErrorCard message={detailError} onRetry={retryTranscript} /> : (
       <Centered>
         <LoaderCircle className="size-5 animate-spin" aria-hidden />

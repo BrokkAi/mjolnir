@@ -69,7 +69,6 @@ interface SessionDetail {
   /** A scheduled re-read after the stream moved the session mid-fetch. */
   retry?: ReturnType<typeof setTimeout>;
   error?: string;
-  gone?: boolean;
 }
 
 interface SessionState {
@@ -82,6 +81,7 @@ interface SessionState {
   decisionCardsCursor: RuntimeCursor | null;
   sessionsById: Record<string, SessionRow>;
   details: Record<string, SessionDetail>;
+  missingSessions: Record<string, true>;
   onDemandOrder: string[];
   sessionRemovalEpoch: number;
   suspendedCatalogEpoch: number;
@@ -106,7 +106,7 @@ interface SessionState {
   /** Fetch detail for a summary row or a stale detail row; resolves with the fresh row. */
   ensureSessionDetail: (id: string, options?: { force?: boolean }) => Promise<SessionRow | undefined>;
   dispatchAction: (action: ControllerAction) => Promise<ActionResult>;
-  forgetDestroyedSession: (id: string) => void;
+  noteDestroyRequested: (id: string) => void;
   /** Record a conversation version seen outside the stream; never lowers a known `latest_seq`. */
   noteConversationVersion: (id: string, version: ConversationVersion) => void;
   handleSignedOut: () => void;
@@ -177,7 +177,7 @@ export function useRetainedSessionDetail(
   const signedOut = useSessionStore(state => state.auth === 'signed_out');
   const inLive = useSessionStore(state => Boolean(id && state.sessionsById[id]));
   const needsDetail = useSessionStore(state =>
-    Boolean(id && !state.details[id]?.gone && (state.sessionsById[id]?.detail === false || state.details[id]?.stale === true || (!selectSessionRow(state, id) && !state.details[id]?.error))),
+    Boolean(id && (state.sessionsById[id]?.detail === false || state.details[id]?.stale === true || (!selectSessionRow(state, id) && !selectDetailError(state, id)))),
   );
   const detailEpoch = useSessionStore(state => (id ? state.details[id]?.epoch ?? 0 : 0));
   const onErrorRef = useRef(onError);
@@ -190,7 +190,7 @@ export function useRetainedSessionDetail(
     const release = retainSessionDetail(id);
     const state = useSessionStore.getState();
     const liveRow = state.sessionsById[id];
-    if (!state.details[id]?.gone && (!liveRow || liveRow.detail === false || state.details[id]?.stale)) {
+    if ((!liveRow || liveRow.detail === false || state.details[id]?.stale)) {
       void state.ensureSessionDetail(id).catch(error => {
         if (!cancelled) onErrorRef.current?.(error);
       });
@@ -333,7 +333,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   decisionCards: [],
   decisionCardsCursor: null,
   sessionsById: {},
-  details: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0,
+  details: {}, missingSessions: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0,
   attentionRowIds: new Set(), elicitationRowIds: new Set(), attentionCount: 0,
   interned: {},
   cursor: null,
@@ -414,7 +414,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       decisionCards: [],
       decisionCardsCursor: null,
       sessionsById: {},
-  details: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0,
+  details: {}, missingSessions: {}, onDemandOrder: [], sessionRemovalEpoch: 0, suspendedCatalogEpoch: 0, childCatalogEpoch: 0, childCatalogEpochs: {}, catalogResetEpoch: 0,
   attentionRowIds: new Set(), elicitationRowIds: new Set(), attentionCount: 0,
       interned: {},
       cursor: null,
@@ -441,7 +441,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       for (const id of new Set([...Object.keys(state.details), ...Object.keys(rows)])) {
         const old = state.details[id];
         const detail: SessionDetail = { ...old, epoch: ++lastDetailEpoch };
-        if (rows[id]) { delete detail.row; delete detail.gone; delete detail.stale; }
+        if (rows[id]) { delete detail.row; delete detail.stale; }
         else if (detail.row && state.meta !== null) detail.stale = true;
         putDetail(details, id, detail, Boolean(rows[id]));
       }
@@ -452,6 +452,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       decisionCards: snapshot.decision_cards !== undefined ? sortDecisionCards(snapshot.decision_cards) : state.decisionCards,
       decisionCardsCursor: snapshot.decision_cards !== undefined ? snapshot.cursor : null,
       sessionsById: rows,
+      missingSessions: clearMissing(state.missingSessions, Object.keys(rows)),
       sessionRemovalEpoch: state.sessionRemovalEpoch + (Object.keys(state.sessionsById).some(id => !rows[id]) ? 1 : 0),
       ...derived(state, rows, Object.keys(rows), snapshot.decision_cards ?? state.decisionCards, meta.launch_failures, true),
       details,
@@ -613,7 +614,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         editDetail(id, detail => {
           if (row) {
             delete detail.row;
-            delete detail.gone;
             if (previous && previous.detail !== false && row.detail === false) detail.stale = true; else delete detail.stale;
           } else delete detail.stale;
         });
@@ -639,6 +639,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         frame.metadata.launch_failures !== undefined;
       return {
         sessionsById, details, onDemandOrder, sessionRemovalEpoch,
+        missingSessions: clearMissing(current.missingSessions, changes.filter(([, row]) => row).map(([id]) => id)),
         ...catalogEpochs(current, membershipChanges, frame.suspended_sessions_changed === true, frame.children_changed_parents ?? []),
         ...(needsDerived
           ? derived(current, sessionsById, changes.map(([id]) => id), frame.metadata.decision_cards ?? current.decisionCards, frame.metadata.launch_failures ?? current.meta?.launch_failures)
@@ -659,7 +660,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   ensureSessionDetail: async (id, options) => {
     const state = get();
     const current = state.sessionsById[id];
-    if (state.details[id]?.gone) return undefined;
     if (!options?.force && current && current.detail !== false && !state.details[id]?.stale) return current;
     const active = state.details[id]?.request;
     if (active) { await active.promise; return selectSessionRow(get(), id); }
@@ -698,16 +698,16 @@ export const useSessionStore = create<SessionState>((set, get) => ({
               putDetail(details, evicted, old, Boolean(state.sessionsById[evicted]));
             }
             details[id] = detail;
-            return { details, onDemandOrder };
+            return { details, onDemandOrder, missingSessions: clearMissing(state.missingSessions, [id]) };
           }
           if (!changed || held.detail === false) {
             const rows = { ...state.sessionsById, [id]: changed ? overlaySummary(row, held as SessionSummary) : row };
             if (changed) detail.stale = true; else delete detail.stale;
             details[id] = detail;
-            return { sessionsById: rows, details, ...derived(state, rows, [id], state.decisionCards, state.meta?.launch_failures) };
+            return { sessionsById: rows, details, missingSessions: clearMissing(state.missingSessions, [id]), ...derived(state, rows, [id], state.decisionCards, state.meta?.launch_failures) };
           }
           details[id] = detail;
-          return { details };
+          return { details, missingSessions: clearMissing(state.missingSessions, [id]) };
         });
         if (!authoritative()) return;
         if (changed) scheduleDetailRetry(id); else cancelDetailRetry(id);
@@ -716,11 +716,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         if (!authoritative()) return;
         if (get().details[id]?.epoch !== epoch) { scheduleDetailRetry(id); return; }
         if (error instanceof ApiError && error.status === 404 && !get().sessionsById[id]) {
-          set(state => {
-            const details = { ...state.details };
-            putDetail(details, id, { epoch: ++lastDetailEpoch, pins: details[id]?.pins, gone: true }, false);
-            return { details, onDemandOrder: state.onDemandOrder.filter(key => key !== id) };
-          });
+          set(state => ({ ...dropSessionDetail(state, id), missingSessions: { ...state.missingSessions, [id]: true } }));
           throw error;
         }
         set(state => ({ details: { ...state.details, [id]: { ...state.details[id], error: describe(error) } } }));
@@ -747,13 +743,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     return result;
   },
 
-  forgetDestroyedSession: id => {
-    set(state => {
-      const row = selectSessionRow(state, id);
-      const details = { ...state.details };
-      putDetail(details, id, { epoch: ++lastDetailEpoch, pins: state.details[id]?.pins, gone: true }, Boolean(state.sessionsById[id]));
-      return { details, onDemandOrder: state.onDemandOrder.filter(key => key !== id), sessionRemovalEpoch: state.sessionRemovalEpoch + 1, ...catalogEpochs(state, row ? [row] : [], !row, []) };
-    });
+  noteDestroyRequested: id => {
+    set(state => dropSessionDetail(state, id));
   },
 
   noteConversationVersion: (id, version) =>
@@ -806,14 +797,13 @@ export function selectSessionRow(state: Pick<SessionState, 'sessionsById' | 'det
   return state.sessionsById[id] ?? state.details[id]?.row;
 }
 export const selectDetailLoading = (state: SessionState, id: string): boolean => Boolean(state.details[id]?.request);
-export const selectDetailError = (state: SessionState, id: string): string | undefined => state.details[id]?.error;
-export const selectSessionGone = (state: SessionState, id: string): boolean => !state.sessionsById[id] && state.details[id]?.gone === true;
+export const selectDetailError = (state: SessionState, id: string): string | undefined => state.missingSessions[id] ? t('This session no longer exists.') : state.details[id]?.error;
 /**
  * The row to show for `id`: the store's, else one the caller got elsewhere (a catalog
  * page, the row a menu opened with), but never once the store knows the session is gone.
  */
 export function selectSessionRowOr(state: SessionState, id: string, fallback: SessionRow | undefined): SessionRow | undefined {
-  return selectSessionRow(state, id) ?? (selectSessionGone(state, id) ? undefined : fallback);
+  return selectSessionRow(state, id) ?? (state.missingSessions[id] ? undefined : fallback);
 }
 export const selectDetailStale = (state: SessionState, id: string): boolean => state.details[id]?.stale === true;
 export const selectDetailEpoch = (state: SessionState, id: string): number => state.details[id]?.epoch ?? 0;
@@ -861,4 +851,18 @@ function catalogEpochs(state: SessionState, membershipChanges: SessionRow[], sus
     childCatalogEpoch: state.childCatalogEpoch + (parents.size ? 1 : 0),
     childCatalogEpochs,
   };
+}
+
+function clearMissing(missing: Record<string, true>, ids: string[]): Record<string, true> {
+  if (!ids.some(id => missing[id])) return missing;
+  const next = { ...missing };
+  for (const id of ids) delete next[id];
+  return next;
+}
+
+function dropSessionDetail(state: SessionState, id: string) {
+  const row = selectSessionRow(state, id);
+  const details = { ...state.details };
+  putDetail(details, id, { epoch: ++lastDetailEpoch, pins: details[id]?.pins }, Boolean(state.sessionsById[id]));
+  return { details, onDemandOrder: state.onDemandOrder.filter(key => key !== id), sessionRemovalEpoch: state.sessionRemovalEpoch + 1, ...catalogEpochs(state, row ? [row] : [], !row, []) };
 }

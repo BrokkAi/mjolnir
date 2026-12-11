@@ -15,7 +15,7 @@ import {
   type SessionResourceAllocation,
 } from '../../api/types';
 import { t, tc, tf, tfc, tn } from '../../l10n';
-import { selectSessionGone, selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
+import { selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { RawConversionPreview, formatBytes } from '../resume/RawConversionPreview';
@@ -92,7 +92,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   const detail = row && !isSummaryRow(row) ? row : undefined;
   const loading = useSessionStore(state => selectDetailLoading(state, sessionId));
-  const gone = useSessionStore(state => selectSessionGone(state, sessionId));
   const detailError = useSessionStore(state => selectDetailError(state, sessionId) ?? '');
   // The store owns the detail error: a failed fetch records it and a later
   // successful refresh clears it.
@@ -380,8 +379,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         </p>
       </div>
 
-      {gone && <p role="status">{t('This session no longer exists.')}</p>}
-      {(loading || (!detail && !detailError && !gone)) && (
+      {(loading || (!detail && !detailError)) && (
         <p className="flex items-center gap-2 text-sm text-muted" role="status">
           <LoaderCircle className="size-4 animate-spin" aria-hidden />
           {t('Loading session details…')}

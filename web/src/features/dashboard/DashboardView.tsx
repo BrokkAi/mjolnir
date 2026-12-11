@@ -7,7 +7,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { SessionRow, ViewerSession } from '../../api/types';
 import { selectedWorkspaceId } from '../../stores/selectors';
-import { selectSessionGone, selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
+import { selectDetailLoading, selectDetailError, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { t, tf, tn } from '../../l10n';
 import { SessionCard } from './SessionCard';
@@ -71,7 +71,6 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
   const [dismissedFailures, setDismissedFailures] = useState<ReadonlySet<string>>(() => new Set());
 
   const parent = useSessionStore(state => subagentParentId ? selectSessionRow(state, subagentParentId) : undefined);
-  const parentGone = useSessionStore(state => subagentParentId ? selectSessionGone(state, subagentParentId) : false);
   const reviewer = childKind === 'reviewer';
   const detailLoading = useSessionStore(state =>
     subagentParentId ? selectDetailLoading(state, subagentParentId) : false,
@@ -109,7 +108,7 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
     );
   }, [parent, reviewer, rows, children, subagentParentId, workspaceId]);
 
-  const parentPending = Boolean(subagentParentId && !parent && (detailLoading || (!detailError && !parentGone)));
+  const parentPending = Boolean(subagentParentId && !parent && (detailLoading || (!detailError)));
   const parentFailed = Boolean(subagentParentId && !parent && !detailLoading && detailError);
   const notices = (noticesValue ?? []).filter(notice => !dismissedNotices.has(notice.id));
   const launchFailures = (failuresValue ?? []).filter(
@@ -309,7 +308,7 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
         </section>
       )}
 
-      {parentGone ? <p role="status">{t('This session no longer exists.')}</p> : parentFailed ? (
+      {parentFailed ? (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/50 bg-danger/10 p-3 text-sm text-danger">
           <p>{tf('Could not load the parent session: %s', detailError ?? '')}</p>
           <button
@@ -339,7 +338,7 @@ export default function DashboardView({ workspaceId, subagentParentId, childKind
 
       {page.error && <div role="alert">{page.error} <button type="button" disabled={page.loading} onClick={page.retry}>{t('Retry')}</button></div>}
       {visibleSessions.length === 0 ? (
-        !page.error && !page.loading && !parentPending && !parentFailed && !parentGone && (
+        !page.error && !page.loading && !parentPending && !parentFailed && (
           <section className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-surface px-6 py-10 text-center">
             <FolderKanban className="size-9 text-muted" aria-hidden />
             <h2 className="text-lg font-semibold text-fg">

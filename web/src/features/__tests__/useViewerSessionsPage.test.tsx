@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { useSessionStore } from '../../stores/useSessionStore';
+import { selectDetailError, selectSessionRowOr, useSessionStore } from '../../stores/useSessionStore';
 import { cursor, jsonResponse, liveRow, mockFetch, snapshot } from '../../test-utils';
 import { useViewerSessionsPage } from '../useViewerSessionsPage';
 
@@ -253,4 +253,58 @@ it('reports loading=true synchronously on initial render and query changes for e
     return page;
   });
   expect(disabledObserved[0]).toBe(false);
+});
+
+it('hides a confirmed missing catalog row until a successful detail retry', async () => {
+  useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
+  let catalogCalls = 0;
+  let releaseCatalog!: (response: Response) => void;
+  let releaseRetry!: (response: Response) => void;
+  let detailCalls = 0;
+  const row = liveRow('missing', { lifecycle: 'suspended' });
+  mockFetch({
+    '/api/v1/viewer/sessions': () => ++catalogCalls === 1
+      ? jsonResponse({ sessions: [row], total: 1, has_more: false })
+      : new Promise<Response>(resolve => { releaseCatalog = resolve; }),
+    '/api/v1/sessions/missing/row': () => ++detailCalls === 1
+      ? jsonResponse({ error: 'missing' }, { status: 404 })
+      : new Promise<Response>(resolve => { releaseRetry = resolve; }),
+  });
+  const { result } = renderHook(() => useViewerSessionsPage({ scope: 'suspended' }));
+  await waitFor(() => expect(result.current.rows).toHaveLength(1));
+  await act(async () => { await useSessionStore.getState().ensureSessionDetail('missing').catch(() => {}); });
+  await waitFor(() => expect(catalogCalls).toBe(2));
+  expect(result.current.rows).toEqual([]);
+  expect(result.current.total).toBe(0);
+  let retry!: Promise<unknown>;
+  act(() => { retry = useSessionStore.getState().ensureSessionDetail('missing', { force: true }); });
+  expect(selectSessionRowOr(useSessionStore.getState(), 'missing', row)).toBeUndefined();
+  expect(selectDetailError(useSessionStore.getState(), 'missing')).toBe('This session no longer exists.');
+  await act(async () => { releaseRetry(jsonResponse({ row })); await retry; });
+  await act(async () => releaseCatalog(jsonResponse({ sessions: [row], total: 1, has_more: false })));
+  await waitFor(() => expect(result.current.rows).toHaveLength(1));
+  expect(selectSessionRowOr(useSessionStore.getState(), 'missing', row)).toBeDefined();
+});
+
+it('does not restore catalog actions after an old upsert and removal following destroy acceptance', async () => {
+  useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
+  const row = liveRow('s1', { lifecycle: 'suspended' });
+  let catalogCalls = 0;
+  let releaseRefresh!: (response: Response) => void;
+  mockFetch({
+    '/api/v1/viewer/sessions': () => ++catalogCalls === 1
+      ? jsonResponse({ sessions: [row], total: 1, has_more: false })
+      : new Promise<Response>(resolve => { releaseRefresh = resolve; }),
+    '/api/v1/sessions/s1/row': () => jsonResponse({ error: 'missing' }, { status: 404 }),
+  });
+  const { result } = renderHook(() => useViewerSessionsPage({ scope: 'suspended' }));
+  await waitFor(() => expect(result.current.rows).toHaveLength(1));
+  act(() => useSessionStore.getState().noteDestroyRequested('s1'));
+  await waitFor(() => expect(catalogCalls).toBe(2));
+  act(() => useSessionStore.getState().applyFrame({ kind: 'delta', from: cursor(1), cursor: cursor(2), metadata: { revision: 2, server_time_ms: 2, generated_at: 't2' }, sessions: [['s1', row]], detail_changed: [], interned: {} }));
+  act(() => useSessionStore.getState().applyFrame({ kind: 'delta', from: cursor(2), cursor: cursor(3), metadata: { revision: 3, server_time_ms: 3, generated_at: 't3' }, sessions: [['s1', null]], detail_changed: [], interned: {} }));
+  await act(async () => { await useSessionStore.getState().ensureSessionDetail('s1').catch(() => {}); });
+  await act(async () => releaseRefresh(jsonResponse({ sessions: [row], total: 1, has_more: false })));
+  expect(result.current.rows).toEqual([]);
+  expect(selectSessionRowOr(useSessionStore.getState(), 's1', row)).toBeUndefined();
 });

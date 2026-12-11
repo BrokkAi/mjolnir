@@ -86,6 +86,16 @@ describe('session store: snapshot and stream frames', () => {
     expect(sessions().sessionsById.s1).toBeDefined();
   });
 
+  it('allows a fresh detail read after an accepted destroy fails', async () => {
+    sessions().applySnapshot(snapshot([], { sequence: 1 }));
+    const release = retainSessionDetail('s1');
+    mockFetch({ '/api/v1/sessions/s1/row': () => jsonResponse({ row: liveRow('s1') }) });
+    sessions().noteDestroyRequested('s1');
+    await sessions().ensureSessionDetail('s1', { force: true });
+    expect(selectSessionRow(sessions(), 's1')).toBeDefined();
+    release();
+  });
+
   it('evicts least recently used stopped rows and force refreshes', async () => {
     sessions().applySnapshot(snapshot([], { sequence: 1 }));
     const routes = Object.fromEntries(Array.from({ length: 65 }, (_, i) => [
@@ -178,11 +188,11 @@ describe('session store: snapshot and stream frames', () => {
   it('invalidates the appropriate catalog when a cached session is destroyed', () => {
     useSessionStore.setState({ details: { child: { row: liveRow('child', { subagent_parent_id: 'parent' }), epoch: 1 }, root: { row: liveRow('root'), epoch: 2 } }, onDemandOrder: ['child', 'root'] });
     const before = sessions().suspendedCatalogEpoch;
-    sessions().forgetDestroyedSession('child');
+    sessions().noteDestroyRequested('child');
     expect(sessions().suspendedCatalogEpoch).toBe(before);
     expect(sessions().childCatalogEpochs.parent).toBe(1);
-    sessions().forgetDestroyedSession('root');
-    sessions().forgetDestroyedSession('unknown');
+    sessions().noteDestroyRequested('root');
+    sessions().noteDestroyRequested('unknown');
     expect(sessions().suspendedCatalogEpoch).toBe(before + 2);
   });
 
@@ -247,7 +257,7 @@ describe('session store: snapshot and stream frames', () => {
     await sessions().ensureSessionDetail('new');
     expect(sessions().details['old-0']?.row).toBeUndefined();
     expect(sessions().details['old-0']?.epoch).toBeUndefined();
-    sessions().forgetDestroyedSession('b');
+    sessions().noteDestroyRequested('b');
     expect(sessions().details['b']?.epoch).toBeUndefined();
 
     // A replacement snapshot keeps epochs for its rows and the cached detail, not for history.

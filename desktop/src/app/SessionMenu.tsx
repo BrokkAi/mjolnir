@@ -375,7 +375,7 @@ export function SessionMenuHost() {
   const menuId = menu?.sessionId;
   const menuLoading = useSessionStore(state => (menuId ? selectDetailLoading(state, menuId) : false));
   const menuError = useSessionStore(state => (menuId ? selectDetailError(state, menuId) : undefined));
-  // The row captured when the menu opened stands in only until the store has its own, an error or a gone session.
+  // The row captured when the menu opened stands in only until the store has its own, an error or a confirmed missing session.
   const fallback = menuError ? undefined : menu?.row;
   const session = useSessionStore(state => (menu ? selectSessionRowOr(state, menu.sessionId, fallback) : undefined));
   useRetainedSessionDetail(menuId);

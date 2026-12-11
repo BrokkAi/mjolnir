@@ -239,6 +239,34 @@ describe('resume and session history', () => {
     expect(screen.queryByRole('button', { name: 'Resume session' })).not.toBeInTheDocument();
   });
 
+  it('hides a missing selection through retry and reselection while the catalog refresh waits', async () => {
+    seedStore([]);
+    let catalogCalls = 0;
+    let releaseCatalog!: (response: Response) => void;
+    let releaseRetry!: (response: Response) => void;
+    let detailCalls = 0;
+    mockFetch({
+      '/api/v1/viewer/sessions': () => ++catalogCalls === 1
+        ? jsonResponse({ sessions: [suspendedSummary()], total: 1, has_more: false })
+        : new Promise<Response>(resolve => { releaseCatalog = resolve; }),
+      '/api/v1/sessions/s1/row': () => ++detailCalls === 1
+        ? jsonResponse({ error: 'gone' }, { status: 404 })
+        : new Promise<Response>(resolve => { releaseRetry = resolve; }),
+    });
+    const view = render(<SuspendedSessions workspaceId="w1" sessionId="s1" />);
+    expect(await screen.findByText('This session no longer exists.')).toBeInTheDocument();
+    await waitFor(() => expect(catalogCalls).toBe(2));
+    expect(screen.queryByRole('button', { name: /Paused work/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(screen.queryByRole('button', { name: 'Resume session' })).not.toBeInTheDocument();
+    view.rerender(<SuspendedSessions workspaceId="w1" />);
+    view.rerender(<SuspendedSessions workspaceId="w1" sessionId="s1" />);
+    expect(screen.queryByRole('button', { name: 'Resume session' })).not.toBeInTheDocument();
+    await act(async () => releaseRetry(jsonResponse({ row: suspendedDetail() })));
+    await act(async () => releaseCatalog(jsonResponse({ sessions: [suspendedSummary()], total: 1, has_more: false })));
+    expect(await screen.findByRole('button', { name: /Paused work/ })).toBeInTheDocument();
+  });
+
   it('runs the resume preflight, shows a raw-checkout conversion, and acknowledges before resuming', async () => {
     seedStore([suspendedSummary()]);
     const bodies: Record<string, unknown>[] = [];

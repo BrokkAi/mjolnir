@@ -24,6 +24,7 @@ type PageData = Omit<ViewerSessionsPageState, 'loadMore' | 'retry' | 'refresh'> 
 const emptyPage = (queryKey = '', loading = false): PageData => ({ queryKey, rows: [], total: 0, loading, error: '', hasMore: false });
 
 export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, options?: { enabled?: boolean; limit?: number }): ViewerSessionsPageState {
+  const missing = useSessionStore(state => state.missingSessions);
   const scopeEpoch = useSessionStore(state => {
     const base =
       query?.scope === 'suspended'
@@ -155,5 +156,6 @@ export function useViewerSessionsPage(query: ViewerSessionsPageQuery | null, opt
   }, [fetchPage]);
   const refresh = useCallback(() => setRefreshEpoch(value => value + 1), []);
   const visible = page.queryKey === key ? page : emptyPage(key, enabled);
-  return { rows: visible.rows, total: visible.total, loading: visible.loading, error: visible.error, hasMore: visible.hasMore, loadMore, retry, refresh };
+  const rows = visible.rows.filter(row => !missing[row.id]);
+  return { rows, total: Math.max(0, visible.total - (visible.rows.length - rows.length)), loading: visible.loading, error: visible.error, hasMore: visible.hasMore, loadMore, retry, refresh };
 }

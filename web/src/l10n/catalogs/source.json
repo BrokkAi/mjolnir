@@ -2464,6 +2464,11 @@
         "web/src/features/conversation/ConversationHeader.tsx"
       ]
     },
+    "Destroy requested.": {
+      "in": [
+        "web/src/features/lifecycle/DestroyDialog.tsx"
+      ]
+    },
     "Destroy session": {
       "in": [
         "web/src/features/lifecycle/DestroyDialog.tsx",
@@ -5412,11 +5417,6 @@
         "web/src/features/conversation/ConversationHeader.tsx"
       ]
     },
-    "Session destroyed.": {
-      "in": [
-        "web/src/features/lifecycle/DestroyDialog.tsx"
-      ]
-    },
     "Session details": {
       "in": [
         "desktop/src/app/SidePanel.tsx"
@@ -6502,11 +6502,7 @@
     },
     "This session no longer exists.": {
       "in": [
-        "desktop/src/app/Conversation.tsx",
-        "web/src/features/conversation/ConversationView.tsx",
-        "web/src/features/dashboard/DashboardView.tsx",
-        "web/src/features/move/MoveView.tsx",
-        "web/src/features/resume/SuspendedSessions.tsx"
+        "web/src/stores/useSessionStore.ts"
       ]
     },
     "This target allows at most %d CPU per container.": {

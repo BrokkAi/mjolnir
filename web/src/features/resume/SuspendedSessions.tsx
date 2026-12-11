@@ -13,7 +13,7 @@ import {
   type ViewerProfile,
   type ViewerTarget,
 } from '../../api/types';
-import { selectSessionGone, selectDetailLoading, selectDetailError, selectSessionRowOr, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
+import { selectDetailLoading, selectDetailError, selectSessionRowOr, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
 import { MountsEditor } from '../new-session/MountsEditor';
 import { RawConversionPreview } from './RawConversionPreview';
@@ -155,7 +155,6 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
   const detailLoading = useSessionStore(state =>
     selectedId ? selectDetailLoading(state, selectedId) : false,
   );
-  const gone = useSessionStore(state => selectedId ? selectSessionGone(state, selectedId) : false);
   const detailError = useSessionStore(state => (selectedId ? (selectDetailError(state, selectedId) ?? '') : ''));
 
   useEffect(() => {
@@ -382,8 +381,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
             )}
           </div>
 
-          {gone && <p role="status">{t('This session no longer exists.')}</p>}
-          {!selected && !gone && !detailLoading && !detailError && (
+          {!selected && !detailLoading && !detailError && (
             <p className="flex items-center gap-2 text-sm text-muted" role="status">
               <LoaderCircle className="size-4 animate-spin" aria-hidden />
               {t('Loading session details…')}

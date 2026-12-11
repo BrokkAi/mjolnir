@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { emptyTranscript, useTranscriptStore } from '../../../stores/useTranscriptStore';
-import { selectDetailLoading, selectSessionGone, selectSessionRow, useRetainedSessionDetail, useSessionStore } from '../../../stores/useSessionStore';
+import { selectDetailLoading, selectSessionRow, retainSessionDetail, useSessionStore } from '../../../stores/useSessionStore';
 import { useConversationRoute } from '../../../components/shell/useConversationRoute';
 import { useUiStore } from '../../../stores/useUiStore';
 import { cursor, entry, jsonResponse, liveRow, mockFetch, snapshot } from '../../../test-utils';
@@ -201,20 +201,14 @@ describe('ConversationView', () => {
     useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
     const pending: Array<(response: Response) => void> = [];
     mockFetch({ '/api/v1/sessions/s1/row': () => new Promise<Response>(resolve => pending.push(resolve)) });
-    function RetainedView() {
-      useRetainedSessionDetail('s1');
-      return <ConversationView sessionId="s1" />;
-    }
-    render(<RetainedView />);
+    const release = retainSessionDetail('s1');
+    void useSessionStore.getState().ensureSessionDetail('s1');
     expect(pending).toHaveLength(1);
     expect(selectDetailLoading(useSessionStore.getState(), 's1')).toBe(true);
-    act(() => useSessionStore.getState().forgetDestroyedSession('s1'));
+    act(() => useSessionStore.getState().noteDestroyRequested('s1'));
     expect(selectDetailLoading(useSessionStore.getState(), 's1')).toBe(false);
-    expect(selectSessionGone(useSessionStore.getState(), 's1')).toBe(true);
-    expect(screen.getByText('This session no longer exists.')).toBeInTheDocument();
     await act(async () => pending[0](jsonResponse({ row: liveRow('s1', { title: 'Before destroy' }) })));
     expect(selectSessionRow(useSessionStore.getState(), 's1')).toBeUndefined();
-    expect(selectSessionGone(useSessionStore.getState(), 's1')).toBe(true);
 
     // A later live publication revives the id. A second old response must not end its new request.
     act(() => useSessionStore.getState().applyFrame({ kind: 'delta', from: cursor(1), cursor: cursor(2), metadata: { revision: 2, server_time_ms: 2, generated_at: 't2' }, sessions: [['s1', liveRow('s1')]], detail_changed: [], interned: {} }));
@@ -222,8 +216,8 @@ describe('ConversationView', () => {
     mockFetch({ '/api/v1/sessions/s1/row': () => new Promise<Response>(resolve => { oldResolve = resolve; }) });
     let oldRequest!: Promise<unknown>;
     act(() => { oldRequest = useSessionStore.getState().ensureSessionDetail('s1', { force: true }); });
-    act(() => useSessionStore.getState().forgetDestroyedSession('s1'));
-    // A subsequent live update clears gone and authorizes a replacement request.
+    act(() => useSessionStore.getState().noteDestroyRequested('s1'));
+    // A subsequent live update authorizes a replacement request.
     act(() => useSessionStore.getState().applyFrame({ kind: 'delta', from: cursor(2), cursor: cursor(3), metadata: { revision: 3, server_time_ms: 3, generated_at: 't3' }, sessions: [['s1', liveRow('s1')]], detail_changed: [], interned: {} }));
     let replacementResolve!: (response: Response) => void;
     mockFetch({ '/api/v1/sessions/s1/row': () => new Promise<Response>(resolve => { replacementResolve = resolve; }) });
@@ -235,6 +229,7 @@ describe('ConversationView', () => {
     await act(async () => { replacementResolve(jsonResponse({ row: liveRow('s1', { title: 'Replacement' }) })); await replacement; });
     expect(selectDetailLoading(useSessionStore.getState(), 's1')).toBe(false);
     expect(selectSessionRow(useSessionStore.getState(), 's1')?.title).toBe('Replacement');
+    release();
   });
 
   it.each(['updated', 'destroyed'])('refreshes an open stopped session when detail changes: %s', async outcome => {
@@ -262,7 +257,7 @@ describe('ConversationView', () => {
     expect(state.details['s1']?.stale).toBeUndefined();
     if (outcome === 'destroyed') {
       expect(state.details['s1']?.row).toBeUndefined();
-      expect(state.details['s1']?.gone).toBe(true);
+      expect(state.missingSessions['s1']).toBe(true);
     } else {
       expect(state.details['s1']?.row?.title).toBe('Updated');
       expect(state.details['s1']?.error).toBeUndefined();
