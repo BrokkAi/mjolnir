@@ -225,6 +225,21 @@ describe('session store: snapshot and stream frames', () => {
     expect(sessions().details).toBe(current.details);
   });
 
+  it('lets a 404 hide a live row the stream has not removed yet, until a newer live row shows it', async () => {
+    sessions().applySnapshot(snapshot([liveRow('s1')], { sequence: 1 }));
+    mockFetch({ '/api/v1/sessions/s1/row': () => jsonResponse({ error: 'gone' }, { status: 404 }) });
+    await expect(sessions().ensureSessionDetail('s1', { force: true })).rejects.toThrow();
+    expect(sessions().sessionsById.s1).toBeDefined();
+    expect(selectSessionRow(sessions(), 's1')).toBeUndefined();
+    expect(sessions().missingSessions.s1).toBe(true);
+    // The removal frame catching up keeps it missing; a later live row is positive evidence.
+    sessions().applyFrame(delta(1, 2, { sessions: [['s1', null]] }));
+    expect(sessions().missingSessions.s1).toBe(true);
+    sessions().applyFrame(delta(2, 3, { sessions: [['s1', liveRow('s1')]] }));
+    expect(sessions().missingSessions.s1).toBeUndefined();
+    expect(selectSessionRow(sessions(), 's1')).toBeDefined();
+  });
+
   it('keeps detail epochs only for sessions still held, cached or being fetched', async () => {
     sessions().applySnapshot(snapshot([liveRow('a'), liveRow('b')], { sequence: 1 }));
     let release!: (response: Response) => void;
