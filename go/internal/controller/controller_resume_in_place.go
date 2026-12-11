@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -41,7 +42,7 @@ type inPlaceRestorePlan struct {
 		V0 core.CanonicalMailbox
 		V1 uint64
 	}
-	resumeNotices       []string
+	resumeNotices       []l10n.Message
 	profile             core.HarnessProfile
 	nativeContinuity    bool
 	retainNative        bool
@@ -626,9 +627,9 @@ func (c *Controller) planInPlaceRestore(previous *core.SessionRecord, profileID 
 		return inPlaceRestorePlan{}, fmt.Errorf("session profile %s is missing; it names the profile home to remove", core.RustDebugString(previous.LastProfile))
 	}
 	previousProfileRoot := targets.RemovableProfileRoot(&backend, sessionID, &sourceProfile)
-	resumeNotices := []string{}
+	resumeNotices := []l10n.Message{}
 	if selection != nil && restoreRepositories && len(selection.MissingRepositories) != 0 {
-		resumeNotices = []string{fmt.Sprintf(
+		resumeNotices = []l10n.Message{l10n.Msg(
 			"The recovery copy did not restore these repositories: %s.",
 			strings.Join(selection.MissingRepositories, ", "),
 		)}

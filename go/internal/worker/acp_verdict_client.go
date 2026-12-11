@@ -208,7 +208,7 @@ func (a *VerdictAttempt) finish(outcome, reason string) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	logger.Info("Jev decision outcome", "target", "mj_jev", "request_id", a.id, "session", a.session,
+	logger.Info("Jev decision outcome", "target", "mj_jev", "request_id", a.id, "session_id", a.session,
 		"generation", a.generation, "phase", verdictDebugVariant(string(a.phase)),
 		"elapsed_ms", uint64(time.Since(a.started).Milliseconds()), "outcome", outcome, "reason", reason)
 	if a.diagnostic != nil {
@@ -813,7 +813,7 @@ func (c VerdictClient) askGlideLogged(
 		diagnostic = &attempt
 	}
 	attempt := c.newAttempt(diagnostic, session, generation, evidence.Phase)
-	slog.Info("GLiDE classification requested", "target", "mj_jev", "session", session,
+	slog.Info("GLiDE classification requested", "target", "mj_jev", "session_id", session,
 		"generation", generation, "summary_bytes", len(evidence.TranscriptSummary))
 	answer, err := func() (core.Probabilities, error) {
 		if evidence.Authorization == nil {
@@ -847,16 +847,16 @@ func (c VerdictClient) askGlideLogged(
 		return answer, nil
 	}()
 	if err == nil {
-		slog.Info("GLiDE classification received", "target", "mj_jev", "session", session,
+		slog.Info("GLiDE classification received", "target", "mj_jev", "session_id", session,
 			"generation", generation, "probabilities", fmt.Sprintf("%+v", answer))
 	} else {
 		if refusal := finalGlideRefusal(err); refusal != nil {
 			slog.Warn("GLiDE refused the request; a retry cannot fix it, so the assessment is final",
-				"target", "mj_jev", "session", session, "generation", generation,
+				"target", "mj_jev", "session_id", session, "generation", generation,
 				"status", refusal.status, "code", refusal.code, "messages", refusal.messages,
 				"user_bytes", refusal.userBytes, "request_bytes", refusal.requestBytes)
 		} else {
-			slog.Warn("GLiDE classification failed", "target", "mj_jev", "session", session,
+			slog.Warn("GLiDE classification failed", "target", "mj_jev", "session_id", session,
 				"generation", generation, "error", err.Error())
 		}
 	}

@@ -169,7 +169,7 @@ func DefaultBranch(source *NetworkGitSource, executor CommandExecutor) (string, 
 		return "", fmt.Errorf("invalid Git fetch URL %s: %w", DisplayURL(source.FetchURL), err)
 	}
 	if executor.CancellationRequested() {
-		return "", errors.New("operation cancelled while resolving the remote default branch")
+		return "", fmt.Errorf("%w while resolving the remote default branch", ErrOperationCancelled)
 	}
 
 	// Keep the source as an argument, including any configured credentials.
@@ -190,7 +190,7 @@ func DefaultBranch(source *NetworkGitSource, executor CommandExecutor) (string, 
 		return "", fmt.Errorf("could not resolve the default branch from %s: %s", DisplayURL(source.FetchURL), detail)
 	}
 	if executor.CancellationRequested() {
-		return "", errors.New("operation cancelled while resolving the remote default branch")
+		return "", fmt.Errorf("%w while resolving the remote default branch", ErrOperationCancelled)
 	}
 	if output.Status != 0 {
 		detail := sanitizeDiagnostic(strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "�")), source.FetchURL)

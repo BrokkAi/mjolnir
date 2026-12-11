@@ -162,7 +162,7 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 	// that client's l10n.Localizer.
 	l10n.Configure(string(l10n.English))
 	if worker, found := core.FindWorkerAncestor(uint32(os.Getpid())); found {
-		slog.Warn(core.DaemonAncestryWarning(&worker), "worker_root", worker.Root)
+		slog.Warn("daemon ancestry warning", "detail", core.DaemonAncestryWarning(&worker), "worker_root", worker.Root)
 	}
 	// Checked before the store is locked so a bad value fails fast and leaves
 	// no daemon state behind.
@@ -230,7 +230,7 @@ func RunDaemonProcess(ctx context.Context, launchID *string, logFile *string) er
 		slog.Warn("could not read previous daemon launch identity", "error", readErr)
 	}
 	// Preserve the predecessor's identity until its crash has been reported.
-	reportUncleanPreviousDaemon(previousLaunch)
+	reportUncleanPreviousDaemon(previousLaunch, logFile)
 	maintainDaemonLaunchSidecar(sidecar, launchID, logFile)
 	databaseWriter, err := guard.StartDatabaseWriter()
 	if err != nil {

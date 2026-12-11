@@ -1727,7 +1727,7 @@ func withSSHRefusalRetry(
 			return CommandOutput{}, fmt.Errorf("%s failed: %w", command.Purpose, err)
 		}
 		if !SleepUnlessCancelled(delay, isCancelled) {
-			return CommandOutput{}, fmt.Errorf("operation cancelled while %s", command.Purpose)
+			return CommandOutput{}, fmt.Errorf("%w while %s", ErrOperationCancelled, command.Purpose)
 		}
 	}
 }
@@ -1994,7 +1994,7 @@ func streamCommandWithStdin(
 ) (CommandOutput, error) {
 	started := time.Now()
 	if isCancelled() {
-		return CommandOutput{}, errors.New("operation cancelled")
+		return CommandOutput{}, ErrOperationCancelled
 	}
 	ownTree := !command.Detaches
 	child, stdin, stdout, stderr, err := spawnTargetChild(process, true, ownTree)
@@ -2073,7 +2073,7 @@ func streamCommandWithStdin(
 					// and the exit status says why.
 					return inputResult{}
 				default:
-					return inputResult{err: errors.New("operation cancelled")}
+					return inputResult{err: ErrOperationCancelled}
 				}
 			}
 			// The command stage owns SSH startup and post-EOF work. Start the
@@ -2099,7 +2099,7 @@ func streamCommandWithStdin(
 				// length-less child never sees EOF after a partial stream.
 				if isCancelled() {
 					<-childDone
-					return inputResult{err: errors.New("operation cancelled")}
+					return inputResult{err: ErrOperationCancelled}
 				}
 				count, err := input.Read(buffer)
 				if count > 0 {
@@ -2202,7 +2202,7 @@ func streamCommandWithStdin(
 				}
 				endReply()
 				joinWriter()
-				return nil, fmt.Errorf("operation cancelled while %s", command.Purpose)
+				return nil, fmt.Errorf("%w while %s", ErrOperationCancelled, command.Purpose)
 			}
 			if status == nil && inputFailed.Load() {
 				terminateCancellableChild(child, false)
@@ -2529,17 +2529,21 @@ func targetsSeconds(duration time.Duration) string {
 	return strconv.FormatFloat(duration.Seconds(), 'f', -1, 64)
 }
 
+// ErrOperationCancelled identifies an operation stopped by cancellation.
+var ErrOperationCancelled = errors.New("operation cancelled")
+
 type cancelledOperationError struct {
 	message string
 	cause   error
 }
 
-func (e *cancelledOperationError) Error() string { return e.message }
-func (e *cancelledOperationError) Unwrap() error { return e.cause }
+func (e *cancelledOperationError) Error() string        { return e.message }
+func (e *cancelledOperationError) Unwrap() error        { return e.cause }
+func (e *cancelledOperationError) Is(target error) bool { return target == ErrOperationCancelled }
 
 func (e CancellableProcessExecutor) cancellationError(purpose string) error {
 	if e.cancelled.Load() || e.shutdownRequested() {
-		return errors.New("operation cancelled while " + purpose)
+		return fmt.Errorf("%w while %s", ErrOperationCancelled, purpose)
 	}
 	if e.token != nil {
 		if cause := e.token.Err(); cause != nil {
@@ -2558,7 +2562,7 @@ func (e CancellableProcessExecutor) cancellationError(purpose string) error {
 			return fmt.Errorf("timed out after %s s while %s", targetsSeconds(timeout), purpose)
 		}
 	}
-	return errors.New("operation cancelled while " + purpose)
+	return fmt.Errorf("%w while %s", ErrOperationCancelled, purpose)
 }
 
 func (e CancellableProcessExecutor) checkCancelled(purpose string) error {
@@ -2574,10 +2578,8 @@ func (e CancellableProcessExecutor) describeCancellation(command *CommandSpec, e
 	if err == nil || !e.IsCancelled() {
 		return err
 	}
-	for cause := err; cause != nil; cause = errors.Unwrap(cause) {
-		if strings.HasPrefix(cause.Error(), "operation cancelled") {
-			return e.cancellationError(command.Purpose)
-		}
+	if errors.Is(err, ErrOperationCancelled) {
+		return e.cancellationError(command.Purpose)
 	}
 	return err
 }

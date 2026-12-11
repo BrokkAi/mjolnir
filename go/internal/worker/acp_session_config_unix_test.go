@@ -32,7 +32,7 @@ func TestACodexBridgeRestartStartsOnAModelAcceptedAfterTheWorkerDid(t *testing.T
 import json, os, sys
 spec = json.load(open(sys.argv[1]))
 pinned = spec['environment'].get('CODEX_CONFIG')
-with open(sys.argv[2], 'a') as log:
+with open(sys.argv[2], 'a', newline='\n') as log:
     log.write((json.loads(pinned)['model'] if pinned else 'unpinned') + '\n')
 model = 'default'
 def options():

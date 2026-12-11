@@ -46,7 +46,7 @@ func TestAnAgentThatExitsWithoutAnsweringIsReportedNotAwaited(t *testing.T) {
 func TestAManagedQuotaHarnessStaysLeasedUntilItsChildStops(t *testing.T) {
 	directory := t.TempDir()
 	cache := filepath.Join(directory, "cache")
-	root, err := core.ManagedHarnessCacheRoot(cache, "")
+	root, err := core.ManagedHarnessCacheRoot(map[string]string{"XDG_CACHE_HOME": cache, "HOME": "", "LocalAppData": cache})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -747,7 +747,7 @@ func (r *RuntimeState) admitContainerLaunchSized(ctx context.Context, targetID s
 		if sessionID != nil {
 			attributes = append(attributes, "session_id", *sessionID)
 		}
-		slog.Warn(text, attributes...)
+		slog.Warn("container capacity overcommitted", append(attributes, "detail", text)...)
 		if sessionID != nil {
 			r.pushNoticeMsg(*sessionID, words)
 		}

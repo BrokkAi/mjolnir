@@ -12,11 +12,39 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // testProcessExists reports whether pid names a running process.
 func testProcessExists(pid int) bool {
 	return client.ProcessIsAlive(uint32(pid))
+}
+
+// testShortTempRoot is where a test makes a directory short enough for a
+// socket path: the temporary directory, which Windows keeps short.
+func testShortTempRoot() string { return os.TempDir() }
+
+// testHostPath is an absolute path on this host spelled from a POSIX one:
+// on the temporary directory's drive, since a Windows path without one is
+// not absolute.
+func testHostPath(posix string) string {
+	return filepath.VolumeName(os.TempDir()) + filepath.FromSlash(posix)
+}
+
+// testShellScriptEnv carries a script to Git's shell: the MSYS runtime
+// rewrites quotes and backslashes on its Windows command line, so a script
+// travels in the environment instead.
+const testShellScriptEnv = "MJ_TEST_SHELL_SCRIPT"
+
+// testShellCommand is the program, arguments and added environment that
+// run script in a POSIX shell: Git for Windows' sh (core.POSIXShell).
+func testShellCommand(t *testing.T, script string) (string, []string, map[string]string) {
+	t.Helper()
+	shell, err := core.POSIXShell()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return shell, []string{"-c", `eval "$` + testShellScriptEnv + `"`}, map[string]string{testShellScriptEnv: script}
 }
 
 // testKillProcess terminates pid at once.
@@ -25,7 +53,7 @@ func testKillProcess(pid int) error {
 	if err != nil {
 		return err
 	}
-	defer windows.CloseHandle(process)
+	defer func() { _ = windows.CloseHandle(process) }()
 	return windows.TerminateProcess(process, 1)
 }
 

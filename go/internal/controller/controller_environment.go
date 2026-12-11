@@ -219,7 +219,7 @@ func reclamationAcquireWithLoss(ctx context.Context, admission *core.SessionAdmi
 		return removedPlacement && workerSharesPlacement(placement, worker)
 	}
 	if removedPlacement {
-		slog.Warn("retiring placement confirmed gone", "session_id", environment.OwnerSessionID, "target", fmt.Sprintf("%+v", placement.Target))
+		slog.Warn("retiring placement confirmed gone", "session_id", environment.OwnerSessionID, "target_id", placement.TargetTemplateID, "machine_id", placement.MachineID)
 	}
 	// Reviewers can nest under workers. Suspend/ForceDestroy acquire
 	// parent then child, so retirement must take ancestors first too.
@@ -263,7 +263,7 @@ func reclamationAcquireWithLoss(ctx context.Context, admission *core.SessionAdmi
 		worker := workers[i]
 		removed := workerRemoved(&worker)
 		if removed && !(removedPlacement && worker.SessionID == environment.OwnerSessionID) {
-			slog.Warn("retiring worker placement removed from configuration", "session_id", worker.SessionID, "target", fmt.Sprintf("%+v", worker.Target))
+			slog.Warn("retiring worker placement removed from configuration", "session_id", worker.SessionID, "target_id", worker.TargetTemplateID, "machine_id", worker.MachineID)
 		}
 		if removed {
 			continue

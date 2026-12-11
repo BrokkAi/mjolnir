@@ -1598,13 +1598,21 @@ func (r *RuntimeState) deliverQueuedSessionMessage(ctx context.Context, sessionI
 	return ordinal, true, nil
 }
 
+func logPromptHistoryFailure(sessionID string, err error) {
+	if errors.Is(err, context.Canceled) || core.IsRuntimeShuttingDown(err) || isUpgradeHandoffRefusal(err) {
+		slog.Debug("prompt history recording was interrupted", "session_id", sessionID, "error", err)
+		return
+	}
+	slog.Error("prompt history could not be stored", "session_id", sessionID, "error", err)
+}
+
 func (r *RuntimeState) submitHumanPrompt(ctx context.Context, sessionID string, handle *client.SessionHandle, commandID string, prompt []schema.ContentBlock, historyText *string) (uint64, error) {
 	if historyText != nil {
 		text := *historyText
 		if _, err := blocking(ctx, func() (struct{}, error) {
 			return struct{}{}, store.RecordUserPrompt(sessionID, commandID, text)
 		}); err != nil {
-			slog.Warn("prompt history could not be stored", "session_id", sessionID, "error", errorChainText(err))
+			logPromptHistoryFailure(sessionID, err)
 		}
 	}
 	var priorOrdinal uint64
@@ -1629,7 +1637,7 @@ func (r *RuntimeState) submitStartupPrompt(ctx context.Context, sessionID string
 	if _, err := blocking(ctx, func() (struct{}, error) {
 		return struct{}{}, store.RecordUserPrompt(sessionID, commandID, text)
 	}); err != nil {
-		slog.Warn("the queued prompt's history could not be stored", "session_id", sessionID, "error", errorChainText(err))
+		logPromptHistoryFailure(sessionID, err)
 	}
 	blocks := []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: text}}}
 	if prompt != nil {

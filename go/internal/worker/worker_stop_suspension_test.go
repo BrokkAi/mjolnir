@@ -1,5 +1,7 @@
 // Port of the tests of mj-worker/src/worker_stop/suspension.rs
 // (publication_tests and accepted_scope_tests).
+//
+// Linux and macOS only: a Windows worker does not suspend (#1795).
 
 //go:build linux || darwin
 

@@ -253,7 +253,7 @@ func (c *dashboardContext) emitNotifications() error {
 		if notify.Mode == core.NotifyModeSystem {
 			core.SpawnBlocking(func() struct{} {
 				if err := postSystemNotification(notification); err != nil {
-					slog.Warn("desktop notification failed", "error", err, "session", notification.SessionID)
+					slog.Warn("desktop notification failed", "error", err, "session_id", notification.SessionID)
 				}
 				return struct{}{}
 			})

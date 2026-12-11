@@ -443,7 +443,7 @@ func TestAFailingCLILeavesTheHandoffWithTheRecentTranscript(t *testing.T) {
 // claudeInstalledPinnedCLI is the pinned Claude Code, when this host has
 // installed it.
 func claudeInstalledPinnedCLI() (string, bool) {
-	root, err := core.ManagedHarnessCacheRoot(os.Getenv("XDG_CACHE_HOME"), os.Getenv("HOME"))
+	root, err := core.ManagedHarnessCacheRoot(map[string]string{"XDG_CACHE_HOME": os.Getenv("XDG_CACHE_HOME"), "HOME": os.Getenv("HOME")})
 	if err != nil {
 		return "", false
 	}

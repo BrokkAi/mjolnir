@@ -104,7 +104,7 @@ func loginIsolationFakeManagedAntigravity(t *testing.T, root string, script stri
 	t.Helper()
 	kind := core.HarnessKindAntigravity
 	selected := core.Pin(kind)
-	cache, err := core.ManagedHarnessCacheRoot("", root)
+	cache, err := core.ManagedHarnessCacheRoot(map[string]string{"HOME": root, "LocalAppData": root})
 	if err != nil {
 		t.Fatal(err)
 	}

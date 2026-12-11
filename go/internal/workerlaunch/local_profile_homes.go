@@ -41,7 +41,6 @@ package workerlaunch
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -83,7 +82,7 @@ func LinkProfileHomesOfEarlierSessions(state *core.StateState) []LinkedProfileHo
 		switch {
 		case err != nil:
 			slog.Warn(
-				fmt.Sprintf("could not link the staged home of a session an earlier release started: %v", err),
+				"could not link the staged home of a session an earlier release started", "error", err,
 				"session_id", session.ID,
 			)
 		case ok:

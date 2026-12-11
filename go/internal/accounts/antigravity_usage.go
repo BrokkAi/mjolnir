@@ -70,9 +70,7 @@ func AntigravityUsageQuery(ctx context.Context, home string, environment map[str
 		}
 		// Retain Located until capture completes: its lease protects the
 		// running CLI.
-		if located.Managed != nil {
-			defer located.Managed.Release()
-		}
+		defer located.Release()
 		for name, value := range located.Environment {
 			runEnvironment[name] = value
 		}

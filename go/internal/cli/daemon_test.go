@@ -2215,6 +2215,18 @@ func TestUnknownWaiterPidUsesOnlyMatchingLaunchSidecarLog(t *testing.T) {
 		t.Fatalf("output = %q", output)
 	}
 
+	// A failure after midnight belongs to the latest numeric segment.
+	segmentOne := strings.TrimSuffix(named, ".log") + ".1.log"
+	segmentTen := strings.TrimSuffix(named, ".log") + ".10.log"
+	check(t, os.WriteFile(segmentOne, []byte("intermediate trace"), 0o600))
+	check(t, os.WriteFile(segmentTen, []byte("late failure"), 0o600))
+	path, output = launched.outputSinceLaunch(context.Background(), stderr)
+	if path != segmentTen || !strings.Contains(output, "late failure") {
+		t.Fatalf("rotated diagnostics = %q, %q", path, output)
+	}
+	check(t, os.Remove(segmentOne))
+	check(t, os.Remove(segmentTen))
+
 	diagnostics := func() (*string, *core.DaemonExitRecord) {
 		t.Helper()
 		log, exit, err := launchDiagnostics(directory, &id, 0, nil, map[string]struct{}{})

@@ -506,7 +506,7 @@ func decodeStagedOwnershipProfile(data []byte) (harvestStoppedLoginStagedOwnersh
 func (c *Controller) harvestParkedLogin(ctx context.Context, sessionID string, session *core.SessionRecord, backend *core.TargetsTargetLocator, executor core.CommandExecutor) {
 	if _, err := c.harvestStoppedLogin(ctx, sessionID, session, backend, executor); err != nil {
 		slog.Warn("could not pull parked native login",
-			"session_id", sessionID, "profile", session.LastProfile, "error", err.Error())
+			"session_id", sessionID, "profile_id", session.LastProfile, "error", err.Error())
 	}
 }
 

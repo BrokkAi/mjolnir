@@ -544,7 +544,7 @@ func refreshWithCacheRoot(ctx context.Context, logger *slog.Logger, client **Cod
 	if outcome.err != nil {
 		failure := codexAsQueryError(outcome.err)
 		discardFailedClient(ctx, logger, client, failure.needsFreshClient())
-		logger.Warn("codex quota query failed: " + failure.Error())
+		logger.Warn("codex quota query failed", "error", failure)
 		return CodexUsageStatusUnavailable{Reason: failure.unavailableReason()}
 	}
 	return CodexUsageStatusAvailable{Report: report}

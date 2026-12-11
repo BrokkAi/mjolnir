@@ -12,6 +12,7 @@ import (
 
 // Hard-won: #1589: rotating Git setup hid the stable cargo and mbx launchers.
 func TestMbxLaunchersSurviveShellResetAndGitReload(t *testing.T) {
+	skipOnWindows(t, windowsLacksToolCaches)
 	root := t.TempDir()
 	bin := filepath.Join(root, "bin")
 	if err := os.Mkdir(bin, 0755); err != nil {

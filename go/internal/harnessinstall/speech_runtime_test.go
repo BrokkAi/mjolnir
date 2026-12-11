@@ -348,3 +348,15 @@ func TestALargeDownloadIsBoundedByProgressNotByItsLength(t *testing.T) {
 		t.Fatalf("the silence was reported after %s", waited)
 	}
 }
+
+func TestSpeechRootKeepsLegacyCacheLocation(t *testing.T) {
+	root := t.TempDir()
+	local := t.TempDir()
+	got, err := speechRoot(map[string]string{"XDG_CACHE_HOME": root, "HOME": t.TempDir(), "LocalAppData": local})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(root, "mjolnir", "speech"); got != want {
+		t.Fatalf("speech root = %q, want %q", got, want)
+	}
+}

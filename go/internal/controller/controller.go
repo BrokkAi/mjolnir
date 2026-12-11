@@ -674,7 +674,7 @@ func interpretNetworkSource(source string, shorthand core.Shorthand) (interprete
 		return interpretedRepositorySource{}, fmt.Errorf("use a Git URL, GitHub owner/repository, or an existing local repository: %w", err)
 	}
 	if stripped {
-		slog.Warn(core.HTTPUserinfoRemoved)
+		slog.Warn("HTTP userinfo removed", "detail", core.HTTPUserinfoRemoved)
 	}
 	identity := core.RepositoryIdentityFromRemoteWith(accepted, shorthand)
 	if identity == nil {
@@ -925,7 +925,7 @@ func (c *Controller) PreparePersistedSessions() error {
 	}
 	for _, session := range c.State.Sessions.All() {
 		if issue, ok := c.State.ConfigurationIssue(session, &c.Config); ok {
-			slog.Warn(issue, "session_id", session.ID)
+			slog.Warn("session configuration issue", "session_id", session.ID, "detail", issue)
 		}
 	}
 	if err := c.backfillTargetRuntime(); err != nil {

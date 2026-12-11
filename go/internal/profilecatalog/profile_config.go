@@ -524,9 +524,9 @@ func finishDirectDiscovery(profileID string, discovery Discovery, err error) (co
 	case failure == nil:
 	case DiscoveryIsUnsupported(failure):
 		// A permanent platform limitation, not a failure.
-		slog.Debug("profile discovery unsupported", "profile", profileID, "error", failure.Error())
+		slog.Debug("profile discovery unsupported", "profile_id", profileID, "error", failure.Error())
 	default:
-		slog.Warn("profile discovery failed", "profile", profileID, "error", failure.Error(), "diagnostics", probeDiagnostics(failure))
+		slog.Warn("profile discovery failed", "profile_id", profileID, "error", failure.Error(), "diagnostics", probeDiagnostics(failure))
 	}
 	if err != nil {
 		return core.ProfileConfig{}, err
