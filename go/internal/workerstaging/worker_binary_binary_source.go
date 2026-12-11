@@ -131,16 +131,27 @@ func WorkerSiblingNames(controller string) []string {
 	return names
 }
 
+// nativeWorkerName is the file name of the worker built or packaged for this
+// machine beside `mj`: `mj-worker`, or `mj-worker.exe` on Windows, as
+// go/scripts/build.sh writes it into go/bin and the release archive carries
+// it.
+func nativeWorkerName() string {
+	if runtime.GOOS == "windows" {
+		return "mj-worker.exe"
+	}
+	return "mj-worker"
+}
+
 // SelectNativeWorker: a local-bare session runs on the controller host, so
 // it may use the native worker built or packaged beside `mj`. Managed
-// targets never consider this name because a macOS or glibc binary is not
-// portable into Linux targets. False when there is none.
+// targets never consider this name because a macOS, glibc or Windows binary
+// is not portable into Linux targets. False when there is none.
 func SelectNativeWorker(controller string, isFile func(path string) bool) (path string, source string, ok bool) {
 	directory, ok := pathParent(controller)
 	if !ok {
 		return "", "", false
 	}
-	worker := pathJoin(directory, "mj-worker")
+	worker := pathJoin(directory, nativeWorkerName())
 	if isFile(worker) {
 		return worker, "native worker beside mj", true
 	}
@@ -255,6 +266,8 @@ func (r WorkerBinaryRequirement) Triple(arch string) string {
 		return arch + "-pc-windows-msvc"
 	case r == WorkerBinaryRequirementLocalHost && runtime.GOOS == "darwin":
 		return arch + "-apple-darwin"
+	case r == WorkerBinaryRequirementLocalHost && runtime.GOOS == "windows":
+		return arch + "-pc-windows-msvc"
 	}
 	return arch + "-unknown-linux-musl"
 }

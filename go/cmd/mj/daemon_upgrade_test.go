@@ -322,7 +322,7 @@ func oldStore(t testing.TB, storage *daemonStorage) string {
 	// Hard-won: #1187: revision-121 cleanup triggers referenced tables removed by this legacy fixture.
 	// Hard-won: 128c9a3de: revision-126 fixtures omitted historical harness constraints.
 	// Hard-won: 98c2e5999: kept revision 193's pin_id, which its migration adds, so every upgrade from this store failed.
-	// Hard-won: 19a2cadff: kept revision 194's session_notices.words, which its migration adds, so every upgrade from this store failed.
+	// Hard-won: 19a2cadff: kept revision 194's session_notices.words the same way.
 	executeBatch(t, connection, `ALTER TABLE session_targets DROP COLUMN data_root;
          DROP INDEX materialized_transcript_update_ordinal;
          DROP INDEX materialized_transcript_unsettled;

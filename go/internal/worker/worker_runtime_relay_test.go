@@ -666,6 +666,12 @@ func expectDaemonLaunchFailure(t *testing.T, root string, config core.WorkerLaun
 // stubRuntimeBridge writes an executable bridge that exits with status 1.
 func stubRuntimeBridge(t *testing.T, root string) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		// Windows starts only a file with an executable extension: the
+		// fake-command launcher, stub-bridge.exe.
+		core.InstallFakeCommand(root, "stub-bridge", "#!/bin/sh\nexit 1\n")
+		return filepath.Join(root, "stub-bridge.exe")
+	}
 	path := filepath.Join(root, "stub-bridge")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -1421,7 +1427,7 @@ func TestCredentialExchangeStaysOnTheConnectionAndOutOfRelayState(t *testing.T) 
 				t.Fatalf("%s: repaired credentials are absent: %#v", step.name, state)
 			}
 			for _, name := range []string{"aws-config", "aws-empty-credentials"} {
-				if mode := runtimeRelayFileMode(t, filepath.Join(temp, name)); mode != 0o600 {
+				if mode := runtimeRelayFileMode(t, filepath.Join(temp, name)); testHasOwnerOnlyModes() && mode != 0o600 {
 					t.Fatalf("%s mode = %o", name, mode)
 				}
 			}
@@ -8432,6 +8438,7 @@ func TestASessionWithoutReviewCaptureBindsItsSocketInATreeThatCannotBeStaged(t *
 // #1192: the worker answers the daemon during harness preparation, and the
 // status response names the step currently owned by the preparation task.
 func TestTheControlSocketAnswersWhileTheHarnessIsPrepared(t *testing.T) {
+	skipOnWindows(t, windowsLacksHarnessResolution)
 	temp := core.ShortTempDir(t)
 	root := filepath.Join(temp, "worker")
 	runtimeRelayMkdirAll(t, root)
