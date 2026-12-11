@@ -1,5 +1,6 @@
 import { ActionCardBadge, ActionCardShell } from '../../components/ActionCard';
-// The conversation card keeps its question body scrollable and actions visible.
+// In a conversation the whole card is one scrollport and its actions stick to
+// the bottom edge, so even a short viewport reaches every control.
 import { Check, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import type { ElicitationRequest, ElicitationResponse, ViewerSession } from '../../api/types';
@@ -200,7 +201,7 @@ export function ElicitationCard({
   };
 
   const header = (
-    <header className={`flex shrink-0 items-start gap-3 ${variant === 'inline' ? '' : 'border-b border-line bg-surface px-4 pt-3 pb-3'}`}>
+    <header className={`flex items-start gap-3 ${variant === 'inline' ? '' : 'border-b border-line bg-surface px-4 pt-3 pb-3'}`}>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
           <ActionCardBadge tone={request.tool_permission ? 'warn' : 'accent'}>{request.tool_permission ? t('Permission') : t('Question')}</ActionCardBadge>
@@ -250,7 +251,7 @@ export function ElicitationCard({
   const body = (
     <div
       data-testid="elicitation-sheet-body"
-      className={variant === 'inline' ? 'mt-2' : 'flex-1 min-h-0 overflow-y-auto overscroll-contain [overflow-anchor:none] px-4 py-4'}
+      className={variant === 'inline' ? 'mt-2' : 'px-4 py-4'}
     >
       <div className={`flex w-full min-w-0 flex-col gap-4 ${variant === 'inline' ? '' : 'mx-auto max-w-2xl'}`}>
         <MarkdownContent text={request.message} />
@@ -286,7 +287,7 @@ export function ElicitationCard({
   ) : null;
 
   const footer = (
-    <footer className={variant === 'inline' ? 'mt-3' : 'shrink-0 border-t border-line bg-surface px-4 pt-3 pb-3'}>
+    <footer className={variant === 'inline' ? 'mt-3' : 'sticky bottom-0 border-t border-line bg-surface px-4 pt-3 pb-3'}>
       <div className={variant === 'inline' ? 'w-full' : 'mx-auto w-full max-w-2xl'}>
         {message}
         <div className="flex flex-wrap items-center gap-2">

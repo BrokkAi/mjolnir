@@ -6,7 +6,7 @@ export const CARD_BUTTON_CLASS = 'min-h-10 rounded-lg border border-line px-3 te
 export const CARD_PRIMARY_BUTTON_CLASS = 'min-h-10 rounded-lg bg-accent px-4 text-sm font-semibold text-accent-fg disabled:opacity-50';
 
 export function ActionCardShell({ active, bounded, className = '', children, ...props }: ComponentProps<'article'> & { active?: boolean; bounded?: boolean }) {
-  return <article tabIndex={0} {...props} className={`min-w-0 rounded-2xl border bg-surface p-4 ${active ? 'border-accent/60 ring-1 ring-accent/40' : 'border-line'} ${bounded ? 'max-h-[min(70dvh,calc(100dvh-13rem))] flex flex-col overflow-hidden' : ''} ${className}`}>{children}</article>;
+  return <article tabIndex={0} {...props} className={`min-w-0 rounded-2xl border bg-surface p-4 ${active ? 'border-accent/60 ring-1 ring-accent/40' : 'border-line'} ${bounded ? 'max-h-[min(70dvh,calc(100dvh-13rem))] overflow-y-auto overscroll-contain [overflow-anchor:none]' : ''} ${className}`}>{children}</article>;
 }
 
 export function ActionCardBadge({ tone, children }: { tone: 'accent' | 'warn' | 'muted'; children: ReactNode }) {

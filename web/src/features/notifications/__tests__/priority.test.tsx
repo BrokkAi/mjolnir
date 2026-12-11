@@ -536,7 +536,6 @@ describe('Decisions tab', () => {
     expect(within(groups[0].querySelector('header') as HTMLElement).getByRole('button', { name: 'Open Session ↗' })).toBeInTheDocument();
     const elicitation = screen.getByTestId('elicitation-card-s1');
     expect(within(elicitation).getByRole('button', { name: 'Confirm selection' })).toBeInTheDocument();
-    expect(within(elicitation).queryByTestId('elicitation-dock')).not.toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(within(elicitation).queryByRole('button', { name: 'Dismiss' })).not.toBeInTheDocument();
     // The Decision Card keeps its explicit Dismiss answer.
@@ -1424,10 +1423,8 @@ describe('Decisions tab', () => {
     await act(async () => {
       resolveSubmit?.(new Response(null, { status: 202 }));
     });
-    await waitFor(() => expect(screen.queryByTestId('elicitation-dock')).not.toBeInTheDocument());
     fireEvent.click(screen.getByRole('tab', { name: 'Decisions (1)' }));
-    expect(screen.queryByTestId('elicitation-dock')).not.toBeInTheDocument();
-    expect(screen.getByText('Answer sent.')).toBeInTheDocument();
+    expect(await screen.findByText('Answer sent.')).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: /Allow/ })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Confirm selection' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Decline' })).toBeDisabled();
@@ -1529,7 +1526,8 @@ describe('Decisions tab', () => {
     await act(async () => {
       resolveSubmit?.(new Response(null, { status: 202 }));
     });
-    await waitFor(() => expect(screen.queryByTestId('elicitation-dock')).not.toBeInTheDocument());
+    expect(await screen.findByText('Answer sent.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Confirm selection/ })).toBeDisabled();
     expect(fetchMock.calls.filter(call => call.url === '/api/v1/actions')).toHaveLength(1);
   });
 

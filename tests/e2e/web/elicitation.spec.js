@@ -103,13 +103,14 @@ test('the card is one scroll container with rendered Markdown, previews and wide
     await expect(dialog.locator('pre code', { hasText: 'diff --git' })).toBeVisible();
     await expect(dialog.getByText('Recommended')).toBeVisible();
 
-    // The body is the card scrollport; code previews may scroll horizontally.
+    // The card itself is the one vertical scrollport; code previews may
+    // scroll horizontally.
     const scrollables = await dialog.evaluate(root =>
-      [...root.querySelectorAll('*')]
+      [root, ...root.querySelectorAll('*')]
         .filter(element => element.tagName !== 'PRE' && /(auto|scroll)/.test(getComputedStyle(element).overflowY))
         .map(element => element.getAttribute('data-testid') || element.tagName),
     );
-    expect(scrollables).toEqual(['elicitation-sheet-body']);
+    expect(scrollables).toEqual(['elicitation-inline-card']);
 
     // Full-width tappable options on a 390px phone.
     for (const name of ['Fast path', 'Safe path']) {
@@ -118,6 +119,11 @@ test('the card is one scroll container with rendered Markdown, previews and wide
       expect(box.width).toBeGreaterThan(280);
     }
     await expectNoHorizontalOverflow(page);
+
+    // A phone in landscape leaves the card little height; its actions must
+    // stay on screen rather than be clipped below the question.
+    await page.setViewportSize({ width: 844, height: 320 });
+    await expect(dialog.getByRole('button', { name: 'Confirm selection' })).toBeInViewport({ ratio: 1 });
     await guards.assertClean();
   } finally {
     await context.close();

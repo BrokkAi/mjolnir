@@ -107,18 +107,18 @@ describe('elicitation rendering', () => {
     // Toggling the preview must not select the option it lives inside.
     expect(screen.getByRole('radio', { name: /Alpha/ })).not.toBeChecked();
 
-    const bodies = screen.getAllByTestId('elicitation-sheet-body');
-    expect(bodies).toHaveLength(1);
-    expect(bodies[0].className).toContain('overflow-y-auto');
-    expect(bodies[0].className).toContain('overscroll-contain');
-    let ancestor = bodies[0].parentElement;
+    const card = screen.getByTestId('elicitation-inline-card');
+    expect(card.className).toContain('overflow-y-auto');
+    expect(card.className).toContain('overscroll-contain');
+    expect(card.querySelectorAll('[class*="overflow-y-auto"]')).toHaveLength(0);
+    let ancestor = card.parentElement;
     while (ancestor && ancestor !== document.body) {
       expect(ancestor.className).not.toContain('overflow-y-auto');
       ancestor = ancestor.parentElement;
     }
   });
 
-  it('bounds the inline desktop card so its body scrolls inside one scrollport', () => {
+  it('bounds the conversation card into one scrollport with its actions pinned', () => {
     const options = Array.from({ length: 40 }, (_, index) => ({
       value: `o${index}`,
       title: `Option ${index}`,
@@ -131,9 +131,8 @@ describe('elicitation rendering', () => {
 
     const card = screen.getByTestId('elicitation-inline-card');
     expect(card.className).toMatch(/max-h-\[min\(70dvh,calc\(100dvh-13rem\)\)\]/);
-    expect(card.className).toContain('overflow-hidden');
-    expect(card.className).not.toContain('overflow-y-auto');
-    expect(card).toContainElement(screen.getByTestId('elicitation-sheet-body'));
+    expect(card.className).toContain('overflow-y-auto');
+    expect(card.querySelector('footer')?.className).toContain('sticky bottom-0');
   });
 
   it('retains a phone draft after remounting', () => {
