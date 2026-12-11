@@ -651,7 +651,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 			return counts
 		})
 		state.resumeRetainedCleanups(ctx)
-		state.resumeStartupCleanups(ctx, true)
+		state.resumeStartupCleanups(ctx, cancellation, true)
 		slog.Info("daemon startup: recovery of moves, restarts and cleanups queued",
 			"moves", moves, "restarts", restarts, "creates", creates,
 			"retained_cleanups", counts.retained, "startup_cleanups", counts.startup)
@@ -1289,7 +1289,7 @@ func runDaemonRuntime(ctx context.Context, epilogueStarted *atomic.Bool, ownerPI
 			case <-backgroundPolicyTick:
 				progress.phase(servingPhaseBackgroundPolicy)
 				state.refreshBackgroundPolicies()
-				state.resumeStartupCleanups(ctx, false)
+				state.resumeStartupCleanups(ctx, cancellation, false)
 			case <-interruptedClose.Ready():
 				progress.phase(servingPhaseSuspensionRecovery)
 				completed, received, _ := interruptedClose.TryRecv()

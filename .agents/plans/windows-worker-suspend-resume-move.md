@@ -12,6 +12,8 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 ## Progress
 
+- [x] Round 18: a POSIX-to-Windows change during bootstrap replay settles that session after startup; startup-cleanup preparation follows daemon shutdown cancellation.
+
 - [x] Round 17: interrupted-create failure settlement queues behind person actions in lifecycle admission; fresh Create prepares and registers against the same checked destination, re-preparing if the template changes.
 
 - [x] Interrupted creates replay once from the bootstrap snapshot. Failed Windows preparation settles through failed-startup cleanup; handoff retains the intent.

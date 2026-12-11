@@ -422,3 +422,71 @@ esac
 		t.Fatal("create did not register")
 	}
 }
+
+func TestWindowsStartupCleanupPreparationStopsOnDaemonShutdown(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("MJ_TEST_CLEANUP_SHUTDOWN", root)
+	script := `#!/bin/sh
+printf 'MJOLNIR-SSH-SESSION-STARTED\n'
+case "$*" in
+ *PROCESSOR_ARCHITECTURE*) printf 'AMD64\n'; exit 0;;
+ *tar.exe*) cat >/dev/null; : > "$MJ_TEST_CLEANUP_SHUTDOWN/upload-started"; exec sleep 60;;
+ *--hel-run*) exit 1;;
+ *) exit 0;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(root, "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
+	}})
+	workspace, err := store.CreateWorkspace("shutdown cleanup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("shutdown-cleanup", workspace.ID, core.SessionStateStartupCleanup)
+	session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: `.local\share\hel\workspaces\shutdown-cleanup`}
+	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+	runtime := core.TargetRuntimeSettingsFromTemplate(template)
+	session.TargetRuntime = &runtime
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	shutdown, cancelShutdown := context.WithCancel(t.Context())
+	defer cancelShutdown()
+	state.resumeStartupCleanups(t.Context(), shutdown, true)
+	pollDaemonTest(t, daemonTestWait, "cleanup upload", func() bool {
+		_, err := os.Stat(filepath.Join(root, "upload-started"))
+		return err == nil
+	})
+	cancelShutdown()
+	pollDaemonTest(t, daemonTestWait, "cancelled cleanup preparation released", func() bool {
+		attempt, refusal := state.sessionGate().TryStart(session.ID, core.BackgroundWorkWorkerPreparation)
+		if refusal != nil {
+			return false
+		}
+		attempt.Release()
+		return true
+	})
+	if admitted := withOwner(state, func(owner *runtimeStateOwner) bool { return owner.lifecycle[session.ID] != nil }); admitted {
+		t.Fatal("cleanup lifecycle was admitted after shutdown")
+	}
+	record, err := store.ReadDurableSessionRecord(session.ID)
+	if err != nil || record == nil || record.State != core.SessionStateStartupCleanup {
+		t.Fatalf("cleanup admitted after shutdown: %+v, %v", record, err)
+	}
+}

@@ -1595,7 +1595,7 @@ func (r *RuntimeState) startDeferredCleanup(ctx context.Context, sessionID strin
 }
 
 // Recovery is teardown only: never reconnect or reprovision a failed worker.
-func (r *RuntimeState) resumeStartupCleanups(ctx context.Context, immediately bool) {
+func (r *RuntimeState) resumeStartupCleanups(ctx, shutdown context.Context, immediately bool) {
 	r.resumeMoveDestinationCleanups(ctx, immediately)
 	ids := withOwner(r, func(owner *runtimeStateOwner) []string {
 		var ids []string
@@ -1640,7 +1640,7 @@ func (r *RuntimeState) resumeStartupCleanups(ctx context.Context, immediately bo
 		}
 		goLogged("prepare Windows startup cleanup", func() {
 			defer attempt.Release()
-			err := afterStartupWindowsCleanupRecovery(ctx, ctx, func(recoveryCtx context.Context) error {
+			err := afterStartupWindowsCleanupRecovery(ctx, shutdown, func(recoveryCtx context.Context) error {
 				hosts, err := windowsCleanupHosts(recoveryCtx, sessionID)
 				if err != nil {
 					return err
@@ -1649,7 +1649,7 @@ func (r *RuntimeState) resumeStartupCleanups(ctx context.Context, immediately bo
 				if err := prepareWindowsCleanupHostsUsing(recoveryCtx, hosts, executor); err != nil {
 					return err
 				}
-				if attempt.Cancelled() {
+				if attempt.Cancelled() || recoveryCtx.Err() != nil || shutdown.Err() != nil {
 					return context.Canceled
 				}
 				attempt.Release()

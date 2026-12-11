@@ -431,8 +431,8 @@ func TestWindowsFailedCreateCleanupPreparesOnceAndLeavesDurableRetryOnHandoff(t 
 	}
 	defer startup.Release()
 	ctx, cancel := context.WithCancel(t.Context())
-	state.resumeStartupCleanups(ctx, true)
-	state.resumeStartupCleanups(ctx, true)
+	state.resumeStartupCleanups(ctx, ctx, true)
+	state.resumeStartupCleanups(ctx, ctx, true)
 	if second, refusal := state.sessionGate().TryStart(session.ID, core.BackgroundWorkWorkerPreparation); refusal == nil {
 		second.Release()
 		t.Fatal("the retry tick did not reserve a single preparation")
@@ -658,4 +658,55 @@ func TestInterruptedCreateSettlementQueuesBehindPerson(t *testing.T) {
 		t.Fatal("queued person did not finish")
 	}
 	pollDaemonTest(t, daemonTestWait, "create settled", func() bool { present, err := store.HasSessionCreateIntent(session.ID); return err == nil && !present })
+}
+
+func TestInterruptedPosixCreateRepointedToWindowsDoesNotBlockStartup(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	config := core.DefaultConfig()
+	config.Targets["machine"] = core.TargetTemplateLocalBare{}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("repointed replay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("repointed-replay", workspace.ID, core.SessionStateProvisioning)
+	session.TargetTemplateID = "machine"
+	if err := store.SaveNewSession(&session, nil, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	intents, err := store.LoadSessionCreateIntents()
+	if err != nil || len(intents) != 1 {
+		t.Fatalf("intents=%v err=%v", intents, err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	start := func(ctx context.Context, id string, control LifecycleControl, inputs createInputs, operation *string) error {
+		config.Targets["machine"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+		if err := config.Save(); err != nil {
+			return err
+		}
+		return state.startCreateLifecycle(ctx, id, control, inputs, operation)
+	}
+	startup, err := core.UpgradeStartupRecovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer startup.Release()
+	if _, err := state.recoverCreatesUsing(t.Context(), t.Context(), intents, start); err != nil {
+		t.Fatalf("one session blocked startup: %v", err)
+	}
+	if present, err := store.HasSessionCreateIntent(session.ID); err != nil || !present {
+		t.Fatalf("settled before startup released: %v, %v", present, err)
+	}
+	startup.Release()
+	pollDaemonTest(t, daemonTestWait, "repointed create failed-startup settlement", func() bool {
+		record, err := store.ReadDurableSessionRecord(session.ID)
+		return err == nil && record != nil && store.FailedFirstLaunch(record, false, nil)
+	})
+	if present, err := store.HasSessionCreateIntent(session.ID); err != nil || present {
+		t.Fatalf("intent after settlement: %v, %v", present, err)
+	}
 }

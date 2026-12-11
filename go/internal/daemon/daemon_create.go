@@ -1415,6 +1415,13 @@ func (r *RuntimeState) recoverCreatesUsing(ctx, shutdown context.Context, intent
 			continue
 		}
 		if err := start(ctx, id, NewLifecycleControl(), inputs, &operationID); err != nil {
+			if errors.Is(err, errWindowsCreateDestinationChanged) {
+				// This session's replay failed before admission; settle it
+				// after startup instead of failing the whole daemon bootstrap.
+				r.recoverWindowsCreate(ctx, shutdown, id, operationID, inputs,
+					func(context.Context, string, LifecycleControl, createInputs, *string) error { return err })
+				continue
+			}
 			return nil, err
 		}
 	}
