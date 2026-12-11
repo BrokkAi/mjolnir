@@ -22,7 +22,7 @@ Four parallel Windows plans remove PowerShell from the files they own. This plan
 
 - Expanding USERPROFILE in the outer cmd lets metacharacters be parsed as commands by the inner cmd. The `set USERPROFILE` builtin prints it as data; its `/c` argument still needs quotes because OpenSSH otherwise appends a stray quote.
 
-- Observation: Windows OpenSSH starts a non-interactive command in the user's home directory with `cmd.exe` as the default shell, so relative paths resolve against `%USERPROFILE%` and `cmd.exe` expands `%VAR%` references, even inside double quotes.
+- Observation: Windows OpenSSH may start a non-interactive command outside the user's home directory. Relative worker paths therefore explicitly change to `%USERPROFILE%`; `cmd.exe` expands `%VAR%` references even inside double quotes.
   Evidence: `.agents/plans/native-windows-worker-mvp.md` ("Surprises & Discoveries").
 - Observation: Windows OpenSSH passes raw bytes unchanged to a native program's standard input; a 131,072-byte transfer matched its SHA-256 (upgrade track, 2026-12-10). The ~4 KiB stall the MVP found was PowerShell's own stdin reader.
 
@@ -34,7 +34,7 @@ Four parallel Windows plans remove PowerShell from the files they own. This plan
 - Decision: no PowerShell in any command Mjolnir sends to a Windows target. The user's own shell and local controller features are out of scope.
   Rationale: repository owner, 2026-12-10, after PowerShell 5.1 defects in many review rounds.
   Date/Author: 2026-12-10, repository owner.
-- Decision: the platform probe runs `echo %PROCESSOR_ARCHITECTURE%` through the default shell, with nothing else. If the output is a known architecture (`AMD64`, `ARM64`, `x86`), the default shell is `cmd.exe` and the architecture is known. If it is the literal text `%PROCESSOR_ARCHITECTURE%`, the default shell is not `cmd.exe`, and the probe refuses with a message telling the user to make `cmd.exe` the OpenSSH default shell (remove the `DefaultShell` value under `HKLM\SOFTWARE\OpenSSH`) and offering the exact command.
+- Decision: the platform probe runs `echo %PROCESSOR_ARCHITECTURE%` through the default shell, with nothing else. If the output is a known architecture (`AMD64`, `ARM64`), the default shell is `cmd.exe` and the architecture is known. If it is the literal text `%PROCESSOR_ARCHITECTURE%`, the host may not be Windows or the default shell may not be `cmd.exe`, and the probe refuses with a message telling the user to make `cmd.exe` the OpenSSH default shell (remove the `DefaultShell` value under `HKLM\SOFTWARE\OpenSSH`) and offering the exact command.
   Rationale: one native command answers both questions the PowerShell probe asked (registry `DefaultShell` and architecture), and Mjolnir's direct commands need `cmd.exe` as the shell anyway.
   Date/Author: 2026-12-10, parent session.
 - Decision: the home lookup runs `cmd /d /u /c "set USERPROFILE"`, and the controller decodes the output as UTF-16LE.

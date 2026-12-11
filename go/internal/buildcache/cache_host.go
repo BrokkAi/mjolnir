@@ -13,6 +13,7 @@
 package buildcache
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -68,25 +69,51 @@ const homePurpose = "resolve remote home directory"
 
 func parseHomeOutput(output *core.CommandOutput, os core.SshHostOs) (string, error) {
 	if output.Status != 0 {
-		return "", fmt.Errorf("Could not resolve remote home: %s", trimmedLossy(output.Stderr))
+		detail := trimmedLossy(output.Stderr)
+		if os.IsWindows() && bytes.Contains(output.Stderr, []byte{0}) && len(output.Stderr)%2 == 0 {
+			units := make([]uint16, len(output.Stderr)/2)
+			for i := range units {
+				units[i] = binary.LittleEndian.Uint16(output.Stderr[i*2:])
+			}
+			detail = strings.TrimSpace(string(utf16.Decode(units)))
+		}
+		return "", fmt.Errorf("Could not resolve remote home: %s", detail)
 	}
 	var home string
 	var err error
 	if os.IsWindows() {
-		if len(output.Stdout)%2 != 0 {
-			return "", errors.New("Remote home is not valid UTF-16LE")
-		}
-		units := make([]uint16, len(output.Stdout)/2)
-		for i := range units {
-			units[i] = binary.LittleEndian.Uint16(output.Stdout[i*2:])
-		}
-		for _, line := range strings.Split(string(utf16.Decode(units)), "\r\n") {
-			name, value, ok := strings.Cut(line, "=")
-			if ok && strings.EqualFold(name, "USERPROFILE") {
-				home = value
+		// AutoRun can print arbitrary bytes before cmd's UTF-16 output.
+		marker := []byte{'U', 0, 'S', 0, 'E', 0, 'R', 0, 'P', 0, 'R', 0, 'O', 0, 'F', 0, 'I', 0, 'L', 0, 'E', 0, '=', 0}
+		start := -1
+		for i := 0; i+len(marker) <= len(output.Stdout); i++ {
+			match := true
+			for j, b := range marker {
+				c := output.Stdout[i+j]
+				if j%2 == 0 && c >= 'a' && c <= 'z' {
+					c -= 'a' - 'A'
+				}
+				if c != b {
+					match = false
+					break
+				}
+			}
+			if match && (i == 0 || output.Stdout[i-1] == '\n' || (i >= 2 && output.Stdout[i-2] == '\n' && output.Stdout[i-1] == 0)) {
+				start = i + len(marker)
 				break
 			}
 		}
+		if start < 0 {
+			return "", errors.New("Remote USERPROFILE is missing or empty")
+		}
+		data := output.Stdout[start:]
+		if len(data)%2 != 0 {
+			return "", errors.New("Remote home is not valid UTF-16LE")
+		}
+		units := make([]uint16, len(data)/2)
+		for i := range units {
+			units[i] = binary.LittleEndian.Uint16(data[i*2:])
+		}
+		home, _, _ = strings.Cut(string(utf16.Decode(units)), "\r\n")
 		if home == "" {
 			return "", errors.New("Remote USERPROFILE is missing or empty")
 		}

@@ -28,15 +28,20 @@ type TargetPlatform struct {
 // TargetPlatformParse reads `uname -sm` output (Rust: TargetPlatform::parse).
 func TargetPlatformParse(uname string) (TargetPlatform, error) {
 	// Windows SSH reports only the architecture, unlike uname.
-	windowsArch := strings.TrimSpace(uname)
+	windowsArch := ""
+	for _, line := range strings.Split(uname, "\n") {
+		if strings.TrimSpace(line) != "" {
+			windowsArch = strings.TrimSpace(line)
+		}
+	}
 	if windowsArch == "%PROCESSOR_ARCHITECTURE%" {
-		return TargetPlatform{}, errors.New(`OpenSSH needs cmd.exe as its default shell; remove DefaultShell under HKLM\SOFTWARE\OpenSSH with: reg delete HKLM\SOFTWARE\OpenSSH /v DefaultShell /f`)
+		return TargetPlatform{}, errors.New(`The host is not Windows (set os = "posix"), or its OpenSSH default shell is not cmd.exe; remove DefaultShell under HKLM\SOFTWARE\OpenSSH with: reg delete HKLM\SOFTWARE\OpenSSH /v DefaultShell /f`)
 	}
 	switch strings.ToUpper(windowsArch) {
 	case "AMD64", "ARM64", "X86":
 		arch, err := NormalizeArchitecture(windowsArch)
 		if err != nil {
-			return TargetPlatform{}, err
+			return TargetPlatform{}, fmt.Errorf("unsupported Windows platform response %s: %w", core.RustDebugString(uname), err)
 		}
 		return TargetPlatform{Os: TargetOsWindows, Architecture: arch}, nil
 	}
@@ -125,7 +130,11 @@ func ProbeSSHPlatform(executor core.CommandExecutor, ssh *core.SshTarget) (Targe
 		if err != nil {
 			return TargetPlatform{}, err
 		}
-		return TargetPlatformParse(text)
+		platform, parseErr := TargetPlatformParse(text)
+		if parseErr != nil && ssh.Os == core.SshHostOsWindows {
+			return TargetPlatform{}, fmt.Errorf("Windows platform probe returned %s: %w", core.RustDebugString(text), parseErr)
+		}
+		return platform, parseErr
 	}
 	platform, err := probe(ssh)
 	if err != nil && ssh.Os == core.SshHostOsPosix {

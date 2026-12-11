@@ -21,6 +21,7 @@ func TestDetectsSupportedPlatformsAndRejectsUnknownResponses(t *testing.T) {
 		{"Linux x86_64\n", TargetOsLinux, "x86_64"},
 		{"Windows AMD64", TargetOsWindows, "x86_64"},
 		{"Windows ARM64\r\n", TargetOsWindows, "aarch64"},
+		{"AutoRun output\r\nAMD64\r\n", TargetOsWindows, "x86_64"},
 	} {
 		platform, err := TargetPlatformParse(supported.text)
 		if err != nil {

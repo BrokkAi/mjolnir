@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"testing"
 	"unicode/utf16"
 
@@ -163,12 +164,31 @@ func TestWindowsHomeSelectsExactVariable(t *testing.T) {
 		input, want string
 		missing     bool
 	}{
-		{"USERPROFILE_EXTRA=wrong\r\nuserprofile=C:\\Users\\right\r\n", `C:\Users\right`, false},
+		{"autorun junk\nUSERPROFILE_EXTRA=wrong\r\nuserprofile=C:\\Users\\right\r\n", `C:\Users\right`, false},
 		{"USERPROFILE_EXTRA=wrong\r\n", "", true},
 	} {
 		home, err := parseHomeOutput(&core.CommandOutput{Stdout: encode(test.input)}, core.SshHostOsWindows)
 		if (err != nil) != test.missing || home != test.want {
 			t.Fatalf("%q: %q %v", test.input, home, err)
 		}
+	}
+}
+
+func TestWindowsHomeIgnoresAutoRunBytesAndDecodesErrors(t *testing.T) {
+	encode := func(s string) []byte {
+		var b []byte
+		for _, u := range utf16.Encode([]rune(s)) {
+			b = binary.LittleEndian.AppendUint16(b, u)
+		}
+		return b
+	}
+	stdout := append([]byte("autorun!\n"), encode("USERPROFILE=C:\\Users\\Zoë\r\n")...)
+	home, err := parseHomeOutput(&core.CommandOutput{Stdout: stdout}, core.SshHostOsWindows)
+	if err != nil || home != `C:\Users\Zoë` {
+		t.Fatalf("%q %v", home, err)
+	}
+	_, err = parseHomeOutput(&core.CommandOutput{Status: 1, Stderr: encode("missing Zoë\r\n")}, core.SshHostOsWindows)
+	if err == nil || !strings.Contains(err.Error(), "missing Zoë") {
+		t.Fatal(err)
 	}
 }
