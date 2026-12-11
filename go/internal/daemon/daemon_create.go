@@ -1313,11 +1313,13 @@ func (r *RuntimeState) resumeInterruptedCreatesUsing(ctx context.Context, start 
 			slog.Warn("could not read interrupted create", "session_id", intent.SessionID, "error", err)
 			continue
 		}
-		if record == nil || store.CreateIntentIsStale(record) || record.LastError == nil {
+		if record == nil || store.CreateIntentIsStale(record) {
 			continue
 		}
-		if updated, err := time.Parse(time.RFC3339Nano, record.UpdatedAt); err == nil && time.Since(updated) < 30*time.Second {
-			continue
+		if record.LastError != nil {
+			if updated, err := time.Parse(time.RFC3339Nano, record.UpdatedAt); err == nil && time.Since(updated) < 30*time.Second {
+				continue
+			}
 		}
 		running := withOwner(r, func(owner *runtimeStateOwner) bool {
 			active := owner.lifecycle[intent.SessionID]

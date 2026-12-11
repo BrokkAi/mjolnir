@@ -19,7 +19,12 @@ import (
 func TestWindowsRecoveringCreatePreparesDestinationBeforeReservation(t *testing.T) {
 	for _, replay := range []bool{false, true} {
 		for _, oldHost := range []bool{false, true} {
-			for _, repointed := range []bool{false, true} {
+			for _, mode := range []string{"normal", "repointed", "tick-without-error"} {
+				repointed := mode == "repointed"
+				tickOnly := mode == "tick-without-error"
+				if tickOnly && (!replay || oldHost) {
+					continue
+				}
 				name := "retry"
 				if replay {
 					name = "startup"
@@ -31,6 +36,9 @@ func TestWindowsRecoveringCreatePreparesDestinationBeforeReservation(t *testing.
 				}
 				if repointed {
 					name += "-repointed"
+				}
+				if tickOnly {
+					name += "-tick-without-error"
 				}
 				t.Run(name, func(t *testing.T) {
 					if !isolatedTestStore(t, daemonTestsModule) {
@@ -143,7 +151,13 @@ esac
 							t.Fatal(err)
 						}
 						defer startup.Release()
-						if _, err := state.recoverCreatesUsing(ctx, ctx, intents, state.startCreateLifecycle); err != nil {
+						if tickOnly {
+							record, err := store.ReadDurableSessionRecord(session.ID)
+							if err != nil || record == nil || record.LastError != nil {
+								t.Fatalf("unfinished create has unexpected error: %+v, %v", record, err)
+							}
+							state.resumeInterruptedCreatesUsing(ctx, state.startCreateLifecycle)
+						} else if _, err := state.recoverCreatesUsing(ctx, ctx, intents, state.startCreateLifecycle); err != nil {
 							t.Fatal(err)
 						}
 						if _, err := os.Stat(filepath.Join(root, "uploads")); !os.IsNotExist(err) {

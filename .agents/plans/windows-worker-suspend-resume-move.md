@@ -12,6 +12,8 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 ## Progress
 
+- [x] Round 15: the retry tick picks up every unowned unfinished create intent; a recorded error applies backoff but is not required for retry.
+
 - [x] Round 14: create recovery checks the prepared destination before lifecycle admission, leaving no receipt on a changed destination; the durable intent retains one recovery key. A transient failure preparing the changed destination is retried by the existing tick.
 
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/4f6d9df8b86e711e8d817cf586085b72/recon.md`, not checked in); cross-OS follow-up filed as #1957; plan written.
