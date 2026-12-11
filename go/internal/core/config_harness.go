@@ -98,7 +98,7 @@ var AntigravityQuotaPoolAll = [3]AntigravityQuotaPool{
 	AntigravityQuotaPoolGemini, AntigravityQuotaPoolClaude, AntigravityQuotaPoolArgon,
 }
 
-func (p AntigravityQuotaPool) Label() string {
+func (p AntigravityQuotaPool) Label() string { //l10n:ignore a model family's name, the same in every language
 	switch p {
 	case AntigravityQuotaPoolGemini:
 		return "Ge"
@@ -1251,7 +1251,7 @@ func (k HarnessKind) ID() string {
 }
 
 // DisplayName is the product name shown to people.
-func (k HarnessKind) DisplayName() string {
+func (k HarnessKind) DisplayName() string { //l10n:ignore a product or provider name, the same in every language
 	switch k {
 	case HarnessKindCodex:
 		return "Codex"
@@ -1799,14 +1799,14 @@ func quotaProviderLaunchPreferenceKey(provider QuotaProvider) (string, bool) {
 	return "provider:" + string(encoded), true
 }
 
-func (QuotaProviderAnthropic) DisplayName() string { return "Anthropic" }
-func (QuotaProviderOpenAI) DisplayName() string    { return "OpenAI" }
-func (QuotaProviderGoogle) DisplayName() string    { return "Google" }
-func (QuotaProviderXAI) DisplayName() string       { return "xAI" }
-func (QuotaProviderMoonshot) DisplayName() string  { return "Moonshot" }
-func (QuotaProviderDeepSeek) DisplayName() string  { return "DeepSeek" }
-func (QuotaProviderZai) DisplayName() string       { return "Z.ai" }
-func (QuotaProviderMeta) DisplayName() string      { return "Meta" }
+func (QuotaProviderAnthropic) DisplayName() string { return "Anthropic" } //l10n:ignore a product or provider name, the same in every language
+func (QuotaProviderOpenAI) DisplayName() string    { return "OpenAI" }    //l10n:ignore a product or provider name, the same in every language
+func (QuotaProviderGoogle) DisplayName() string    { return "Google" }    //l10n:ignore a product or provider name, the same in every language
+func (QuotaProviderXAI) DisplayName() string       { return "xAI" }       //l10n:ignore a product or provider name, the same in every language
+func (QuotaProviderMoonshot) DisplayName() string  { return "Moonshot" }  //l10n:ignore a product or provider name, the same in every language
+func (QuotaProviderDeepSeek) DisplayName() string  { return "DeepSeek" }  //l10n:ignore a product or provider name, the same in every language
+func (QuotaProviderZai) DisplayName() string       { return "Z.ai" }      //l10n:ignore a product or provider name, the same in every language
+func (QuotaProviderMeta) DisplayName() string      { return "Meta" }      //l10n:ignore a product or provider name, the same in every language
 func (p QuotaProviderOther) DisplayName() string {
 	switch p.Placeholder {
 	case QuotaProviderResolving:

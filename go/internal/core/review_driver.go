@@ -145,7 +145,7 @@ const (
 	RoleStateFailed   RoleState = "failed"
 )
 
-func (s RoleState) Label() string {
+func (s RoleState) Label() string { //l10n:ignore a value the web viewer receives and matches
 	switch s {
 	case RoleStatePending:
 		return "pending"

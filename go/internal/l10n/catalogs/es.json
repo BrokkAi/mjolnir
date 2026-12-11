@@ -303,6 +303,12 @@
       "Thinking": "Razonamiento",
       "Tool": "Herramienta"
     },
+    "transfer route": {
+      "daemon stream": "flujo a través del daemon",
+      "direct pull": "pull directo",
+      "direct push": "push directo",
+      "same-host pipe": "pipe en el mismo host"
+    },
     "usage filter": {
       "All": "Todos"
     },

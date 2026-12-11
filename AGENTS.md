@@ -548,7 +548,11 @@ to a call that draws text (in Go, the calls in the table in
 `title`, `placeholder`, `alt` and `label` attributes). Wrap it in `l10n.T` or
 `t`, or, when it is a name, a command, a path or a key that stays as written,
 end its line with `//l10n:ignore <why>` (web: `// l10n-ignore: <why>`, or
-`{/* l10n-ignore: <why> */}` among JSX children). The pseudo-language
+`{/* l10n-ignore: <why> */}` among JSX children). The Go check also reads
+text built far from where it is drawn: what a method or function named
+`String`, `Label`, `Describe…` or `Display…` returns, and a literal assigned
+to a struct field the table names. A `String` that only logs or stores opts
+out once, on the line of its declaration. The pseudo-language
 (`l10n.Pseudo`; `TestDashboardInPseudoLanguageGolden` and
 `web/src/__tests__/pseudo-language.test.tsx`) draws screens with every message
 marked: when their golden changes, read the diff for plain English outside the

@@ -271,7 +271,7 @@ func (b *Blocker) countedLabel() string {
 // create e5dfbd99 (install worker binary, 84m 42s); and 4 more`. Rendering
 // asks each described hold for its live detail, so call it without the gate
 // held.
-func (b Blocker) String() string {
+func (b Blocker) String() string { //l10n:ignore the blocker list the daemon's reply carries in English, with labels its admission sites chose
 	if len(b.named) == 0 {
 		age := upgradeFormatAge(b.Age)
 		if b.Count == 1 {
