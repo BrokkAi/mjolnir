@@ -488,6 +488,16 @@ func PrepareManagedHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 	return nil
 }
 
+// PrepareManagedHarnessForResumeRepair preserves the existing Windows resume
+// behavior until recovery preparation is handled by #2015. Windows resume is
+// refused before reaching repair today; keep this guard until that changes.
+func PrepareManagedHarnessForResumeRepair(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, worker WorkerInstall, launch *core.WorkerLaunchConfig) error {
+	if _, ok := targets.WindowsTargetOf(locator); ok {
+		return nil
+	}
+	return PrepareManagedHarnessForUpgrade(executor, locator, sessionID, worker, launch)
+}
+
 // prepareWindowsHarnessForUpgrade pins the new worker while it prepares the
 // harness without touching the live worker's executable or launch config.
 func prepareWindowsHarnessForUpgrade(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, worker WorkerInstall, launch *core.WorkerLaunchConfig) error {
@@ -522,11 +532,21 @@ func prepareWindowsHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 	if err != nil {
 		return err
 	}
+	// Cleanup must not depend on the private candidate starting: a definite
+	// non-start is one of the cases in which these files must be removed.
+	source, _ := worker.HostBinary() // StageWorkerBinaryForUpgrade verified this.
+	runner, err := NewWindowsStoreRunnerReadOnly(executor, locator, source)
+	if err != nil {
+		return err
+	}
+	prepared.cleanup = targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, runner.executable,
+		[]string{"windows-store", "--operation", "remove-pin", "--store", windowsText(storeRoot), "--root", executable}).
+		WithPurpose("discard private worker staging")
 	defer func() {
 		if !cleanup {
 			return
 		}
-		cleanup := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, executable,
+		cleanup := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, runner.executable,
 			[]string{"windows-store", "--operation", "remove-pin", "--store", windowsText(storeRoot), "--root", config}).
 			WithPurpose("remove private harness preparation config")
 		if _, err := targets.ExecuteChecked(core.NewShutdownOnly(executor), cleanup); err != nil {
@@ -540,24 +560,31 @@ func prepareWindowsHarnessForUpgrade(executor core.CommandExecutor, locator *cor
 	write := targets.WindowsWorkerSubcommand(core.SshTrafficClassBulk, ssh, executable,
 		[]string{"--hel-run", "write-private-file", "--path", config, "--size", strconv.Itoa(len(body))}).
 		WithSensitiveStdin(body).WithPurpose("stage managed harness launch configuration")
-	written, err := runWindowsStoreOperation(func() (core.CommandOutput, error) {
-		return executor.Execute(&write)
-	}, func() error { return errors.New("staged worker did not start") })
+	runCandidate := func(command *core.CommandSpec) (core.CommandOutput, error) {
+		var raw core.CommandOutput
+		var executeErr error
+		output, err := runWindowsStoreOperation(func() (core.CommandOutput, error) {
+			raw, executeErr = executor.Execute(command)
+			return raw, executeErr
+		}, func() error { return errors.New("staged worker did not start") })
+		if err != nil && (executeErr != nil || !windowsStoreDidNotStart(raw)) {
+			cleanup = false
+			return output, fmt.Errorf("completion unknown; staging retained: %w", err)
+		}
+		return output, err
+	}
+	written, err := runCandidate(&write)
 	if err != nil {
-		cleanup = false
-		return fmt.Errorf("harness config write did not report completion; staging retained: %w", err)
+		return fmt.Errorf("write harness config: %w", err)
 	}
 	if _, err := targets.CheckOutput(&write, written); err != nil {
 		return err
 	}
 	command := targets.WindowsWorkerSubcommand(core.SshTrafficClassControl, ssh, executable,
 		[]string{"--hel-run", "prepare-harness", "--config", config}).WithPurpose("prepare exact managed harness")
-	output, err := runWindowsStoreOperation(func() (core.CommandOutput, error) {
-		return executor.Execute(&command)
-	}, func() error { return errors.New("staged worker did not start") })
+	output, err := runCandidate(&command)
 	if err != nil {
-		cleanup = false
-		return fmt.Errorf("harness preparation did not report completion; staging retained: %w", err)
+		return fmt.Errorf("prepare harness: %w", err)
 	}
 	_, err = targets.CheckOutput(&command, output)
 	return err

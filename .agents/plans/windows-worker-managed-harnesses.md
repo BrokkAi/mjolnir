@@ -14,6 +14,7 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Progress
 
+- [x] (2026-12-11) M4 round 1: resume repair retains its Windows preparation skip; definite helper non-start cleans private staging, while transport loss and incomplete execution retain it.
 - [x] (2026-12-11) M2 Windows CI follow-up: two home-mapping fixtures use native target paths, matching the target-aware home calculation on Windows and POSIX.
 - [x] (2026-12-11) M4 upgrade preparation: Windows uses the prospective candidate to prepare its managed harness before replacement, and checkpoint-only launches skip preparation. Recovery preparation is split into its own #2015 change.
 
@@ -85,6 +86,7 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Decision Log
 
+- Decision: the caller distinguishes upgrade preparation from resume repair; Windows resume is currently refused before repair, and its preparation stays at baseline until the relevant resume or #2015 work explicitly changes it. A Windows helper's definite non-start cleans its candidate and config; uncertain completion retains both. Parent, M4 round 1, 2026-12-11.
 - Decision: keep the home-mapping tests platform-neutral by constructing native paths instead of expecting POSIX spellings from the local-platform helper. Windows CI run 48816447376, 2026-12-11.
 - Decision: ship Windows upgrade preparation independently of #2015 recovery preparation, which remains open. Keep checkpoint-only launches free of harness installation and defer Windows free-space measurements to #1967. An ambiguous SSH completion retains the private `hel.prepared-*` and `.store-harness-config` registration for the daemon's lifetime; the Windows sweep preserves registered names. Repository owner via M4 review check-in, 2026-12-11.
 

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -59,6 +60,86 @@ func TestCheckpointOnlyReplacementSkipsHarnessPreparation(t *testing.T) {
 	}}
 	if err := PrepareManagedHarnessForUpgrade(executor, &locator, session, WorkerInstallHost{Path: "missing"}, &launch); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWindowsResumeRepairSkipsHarnessPreparation(t *testing.T) {
+	const session = "0123456789abcdef"
+	locator := windowsTestLocator()
+	launch := managedCodexLaunch(session, `C:\project`, nil)
+	executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{}, fmt.Errorf("unexpected installer command %s", command.Purpose)
+	}}
+	if err := PrepareManagedHarnessForResumeRepair(executor, &locator, session, WorkerInstallHost{Path: "missing"}, &launch); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWindowsHarnessPreparationCleansOnlyDefiniteNonStarts(t *testing.T) {
+	for _, stage := range []string{"stage managed harness launch configuration", "prepare exact managed harness"} {
+		for _, failure := range []string{"not started", "transport status", "transport error", "started without completion"} {
+			t.Run(stage+"/"+failure, func(t *testing.T) {
+				source := filepath.Join(t.TempDir(), "worker")
+				writeFixture(t, source, StampedWorker([]byte("new worker")))
+				const session = "0123456789abcdef"
+				locator := windowsTestLocator()
+				launch := managedCodexLaunch(session, `C:\project`, nil)
+				before := liveStagingNames(session)
+				t.Cleanup(func() {
+					for _, name := range liveStagingNames(session) {
+						if !slices.Contains(before, name) {
+							(&LiveStaging{key: liveStagingKey{dataDir: core.CurrentDataLayout().Root(), sessionID: session}, name: name}).Release()
+						}
+					}
+				})
+				base := newWindowsTestHost(nil, 0).executor()
+				var purposes []string
+				executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+					purposes = append(purposes, command.Purpose)
+					if command.Purpose == stage {
+						switch failure {
+						case "not started":
+							return core.CommandOutput{Status: 1, Stderr: []byte("cannot start")}, nil
+						case "transport status":
+							return core.CommandOutput{Status: 255}, nil
+						case "transport error":
+							return core.CommandOutput{}, errors.New("connection lost")
+						default:
+							return core.CommandOutput{Stderr: []byte("hel-run-start\n")}, nil
+						}
+					}
+					if command.Purpose == "stage managed harness launch configuration" {
+						return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+					}
+					return base.Execute(command)
+				}}
+				err := PrepareManagedHarnessForUpgrade(executor, &locator, session, WorkerInstallHost{Path: source}, &launch)
+				if err == nil {
+					t.Fatal("expected preparation failure")
+				}
+				retained := failure != "not started"
+				if strings.Contains(err.Error(), "staging retained") != retained {
+					t.Fatalf("incorrect failure classification: %v", err)
+				}
+				for _, purpose := range []string{"remove private harness preparation config", "discard private worker staging"} {
+					found := false
+					for _, got := range purposes {
+						found = found || got == purpose
+					}
+					if found == retained {
+						t.Errorf("cleanup %q: got %v; retained %v", purpose, found, retained)
+					}
+				}
+				after := liveStagingNames(session)
+				want := len(before)
+				if retained {
+					want++
+				}
+				if len(after) != want {
+					t.Fatalf("registered staging before %v, after %v", before, after)
+				}
+			})
+		}
 	}
 }
 
