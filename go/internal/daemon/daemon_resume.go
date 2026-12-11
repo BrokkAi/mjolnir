@@ -309,7 +309,7 @@ func (r *RuntimeState) startResumeSessionWithParent(ctx context.Context, request
 			if err != nil {
 				return startedLifecycle{}, err
 			}
-			inventory, err = prepareRecoveringCreateHosts(ctx, request.SessionID, inventory, &control)
+			inventory, err = prepareRecoveringCreateHosts(ctx, failed, inventory, &control)
 			if err != nil {
 				return startedLifecycle{}, err
 			}

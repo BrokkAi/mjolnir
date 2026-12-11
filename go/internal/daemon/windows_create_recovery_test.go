@@ -59,7 +59,7 @@ func TestWindowsRecoveringCreatePreparesDestinationBeforeReservation(t *testing.
 						t.Fatal(err)
 					}
 					t.Setenv("MJ_TEST_CREATE_HOSTS", root)
-					if failedPreparation {
+					if failedPreparation || (!replay && oldHost) {
 						t.Setenv("MJ_TEST_FAIL_CREATE_PREPARATION", "1")
 					}
 					t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -167,6 +167,20 @@ esac
 							retryDone <- err
 						}()
 					}
+					if !replay && oldHost {
+						select {
+						case err := <-retryDone:
+							if err == nil || !strings.Contains(err.Error(), "Destroy the session and create it again") {
+								t.Fatalf("repointed retry: %v", err)
+							}
+						case <-ctx.Done():
+							t.Fatal("repointed retry did not refuse")
+						}
+						if _, err := os.Stat(filepath.Join(root, "commands")); !os.IsNotExist(err) {
+							t.Fatalf("repointed retry contacted a host: %v", err)
+						}
+						return
+					}
 					if failedPreparation {
 						if err := os.WriteFile(filepath.Join(root, "allow"), nil, 0600); err != nil {
 							t.Fatal(err)
@@ -185,6 +199,15 @@ esac
 							}
 							retryDone <- err
 						}()
+						select {
+						case err := <-retryDone:
+							if err == nil || !strings.Contains(err.Error(), "Destroy the session and create it again") {
+								t.Fatalf("repointed retry after startup failure: %v", err)
+							}
+						case <-ctx.Done():
+							t.Fatal("repointed retry did not refuse")
+						}
+						return
 					}
 					pollDaemonTest(t, daemonTestWait, "Windows upload started", func() bool {
 						_, err := os.Stat(filepath.Join(root, "uploads"))
@@ -210,6 +233,21 @@ esac
 							t.Fatal(err)
 						}
 						expectedHost = "next"
+					}
+					if !replay && repointed {
+						select {
+						case err := <-retryDone:
+							if err == nil || !strings.Contains(err.Error(), "Destroy the session and create it again") {
+								t.Fatalf("repointed retry: %v", err)
+							}
+						case <-ctx.Done():
+							t.Fatal("repointed retry did not refuse")
+						}
+						data, _ := os.ReadFile(filepath.Join(root, "commands"))
+						if strings.Contains(string(data), "next.test") {
+							t.Fatalf("repointed retry contacted new host: %s", data)
+						}
+						return
 					}
 					if replay && repointed {
 						pollDaemonTest(t, 10*time.Second, "changed destination settled", func() bool {

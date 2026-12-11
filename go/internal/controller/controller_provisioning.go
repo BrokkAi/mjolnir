@@ -872,7 +872,10 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 	if err := profile.EnsureReady(session.LastProfile); err != nil {
 		return nil, err
 	}
-	runtime := core.TargetRuntimeSettingsFromTemplateWithGuardian(selected, c.Config.Guardian)
+	runtime, err := validatedProvisioningTargetRuntime(&c.Config, session, selected)
+	if err != nil {
+		return nil, err
+	}
 	// The placement saved once the target exists records the machine
 	// this template runs on.
 	record := c.State.Sessions.GetMut(sessionID)
@@ -881,16 +884,7 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 	} else {
 		record.MachineID = nil
 	}
-	if recorded := session.TargetRuntime; recorded != nil {
-		if selected.Container() != nil {
-			runtime.ExecutionPolicy = recorded.ExecutionPolicy
-		}
-		runtime.ToolCache = recorded.ToolCache
-		runtime.ContainerSettings = recorded.ContainerSettings
-		if !sameTargetRuntimeSettings(recorded, &runtime) {
-			return nil, errors.New(l10n.T("Target access settings changed before provisioning. Destroy the session and create it again."))
-		}
-	} else {
+	if session.TargetRuntime == nil {
 		record.TargetRuntime = &runtime
 		if err := c.persistSessionState(sessionID); err != nil {
 			return nil, err
@@ -930,6 +924,32 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 		return nil, nil
 	}
 	return &managed, nil
+}
+
+// ValidateProvisioningTargetAccess uses the provisioning comparison before
+// Retry Launch contacts any prospective host.
+func (c *Controller) ValidateProvisioningTargetAccess(session *core.SessionRecord) error {
+	selected, ok := c.Config.Targets[session.TargetTemplateID]
+	if !ok {
+		return errors.New("target template disappeared before provisioning")
+	}
+	_, err := validatedProvisioningTargetRuntime(&c.Config, session, selected)
+	return err
+}
+
+func validatedProvisioningTargetRuntime(config *core.Config, session *core.SessionRecord, selected core.TargetTemplate) (core.TargetRuntimeSettings, error) {
+	runtime := core.TargetRuntimeSettingsFromTemplateWithGuardian(selected, config.Guardian)
+	if recorded := session.TargetRuntime; recorded != nil {
+		if selected.Container() != nil {
+			runtime.ExecutionPolicy = recorded.ExecutionPolicy
+		}
+		runtime.ToolCache = recorded.ToolCache
+		runtime.ContainerSettings = recorded.ContainerSettings
+		if !sameTargetRuntimeSettings(recorded, &runtime) {
+			return core.TargetRuntimeSettings{}, errors.New(l10n.T("Target access settings changed before provisioning. Destroy the session and create it again."))
+		}
+	}
+	return runtime, nil
 }
 
 // sameTargetRuntimeSettings is Rust's `==` on the settings: equal when they

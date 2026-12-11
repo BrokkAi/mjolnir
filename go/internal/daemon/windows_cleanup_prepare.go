@@ -93,8 +93,22 @@ func sameWindowsCreateDestination(a, b windowsCreateHostInventory) bool {
 	return reflect.DeepEqual(a.prospective, b.prospective)
 }
 
-func prepareRecoveringCreateHosts(ctx context.Context, sessionID string, hosts windowsCreateHostInventory, control *LifecycleControl) (windowsCreateHostInventory, error) {
+func prepareRecoveringCreateHosts(ctx context.Context, session *core.SessionRecord, hosts windowsCreateHostInventory, control *LifecycleControl) (windowsCreateHostInventory, error) {
+	sessionID := session.ID
 	for {
+		checked, err := loadPreparedCreateController(ctx, sessionID, hosts)
+		if errors.Is(err, errWindowsCreateDestinationChanged) {
+			hosts, err = windowsCreateHosts(ctx, sessionID)
+			if err == nil {
+				continue
+			}
+		}
+		if err != nil {
+			return hosts, err
+		}
+		if err := checked.ValidateProvisioningTargetAccess(session); err != nil {
+			return hosts, err
+		}
 		prepareErr := prepareWindowsCreateHosts(ctx, hosts, control)
 		if ctx.Err() != nil {
 			return hosts, ctx.Err()

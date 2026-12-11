@@ -12,6 +12,8 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 ## Progress
 
+- [x] Round 20: Retry Launch checks the recorded access settings using provisioning's shared comparison before preparing any host, including after a destination change.
+
 - [x] Round 19: Windows Retry Launch refuses repointed access settings as POSIX does; stopped-proof local cleanup checks cancellation before each removal.
 
 - [x] Round 18: a POSIX-to-Windows change during bootstrap replay settles that session after startup; startup-cleanup preparation follows daemon shutdown cancellation.
