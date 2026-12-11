@@ -478,14 +478,14 @@ func (r *httpRequest) build(ctx context.Context, endpoint *endpointState) (*http
 	if value, ok := sshAuthSockHeader(); ok {
 		request.Header.Set(SSHAuthSockHeader, value)
 	}
-	setAcceptLanguage(request)
+	SetAcceptLanguage(request)
 	return request, nil
 }
 
-// setAcceptLanguage states the language this process shows its person, so the
+// SetAcceptLanguage states the language this process shows its person, so the
 // daemon, which serves clients of several languages at once, words its
 // refusals and notices in it. English, the daemon's own, needs no header.
-func setAcceptLanguage(request *http.Request) {
+func SetAcceptLanguage(request *http.Request) {
 	if language := l10n.Active(); language != l10n.English {
 		request.Header.Set("Accept-Language", string(language))
 	}
