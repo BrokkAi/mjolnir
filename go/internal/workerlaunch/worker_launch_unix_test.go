@@ -858,11 +858,8 @@ func TestAWindowsSessionStagesNoMjolnirHooksOrMcpServersForClaudeOrKimi(t *testi
 		if launch.ProjectMemory != nil {
 			t.Fatalf("%v: project memory", kind)
 		}
-		// The harness's own executable on `PATH`, never `sh -c`.
-		command, args := "kimi", []string{"acp"}
-		if kind == core.HarnessKindClaude {
-			command, args = "claude-agent-acp", []string{}
-		}
+		// The worker resolves the normal launch through the managed runtime.
+		command, args := workerstaging.BridgeLaunch(kind, launch.ExecutionPolicy)
 		if launch.BridgeCommand != command {
 			t.Fatalf("%v: bridge command %q", kind, launch.BridgeCommand)
 		}
@@ -875,7 +872,7 @@ func TestAWindowsSessionStagesNoMjolnirHooksOrMcpServersForClaudeOrKimi(t *testi
 		if launch.Environment[core.SessionRawLaunchRecordEnv] != "1" {
 			t.Fatal("raw launch baseline is not enabled")
 		}
-		if launch.HarnessRuntime != core.HarnessRuntimePolicyAmbient {
+		if launch.HarnessRuntime != core.HarnessRuntimePolicyManaged {
 			t.Fatalf("%v: harness runtime %v", kind, launch.HarnessRuntime)
 		}
 		if launch.Cwd != `C:\Users\dev\repo` {

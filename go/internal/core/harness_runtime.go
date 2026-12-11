@@ -647,55 +647,22 @@ func FallbackLaunch(harness HarnessKind, policy ExecutionPolicy) (string, []stri
 	panic(fmt.Sprintf("unknown harness kind %v", harness))
 }
 
-// TargetLaunchRefusal is why a harness cannot launch on template's host, if
-// it cannot. Registration refuses on it, and automatic placement leaves such
-// profiles out of its draw.
+// TargetLaunchRefusal is why a harness cannot launch on template's host.
+// Registration and automatic placement use the same decision as preflight.
 func TargetLaunchRefusal(harness HarnessKind, template TargetTemplate) (string, bool) {
-	if template.HostOS().IsWindows() {
-		if _, _, err := WindowsAmbientLaunch(harness, ExecutionPolicyConfiguredApprovals); err != nil {
-			return err.Error(), true
-		}
+	if !template.HostOS().IsWindows() {
+		return "", false
 	}
-	return "", false
-}
-
-// WindowsAmbientLaunch is the command that starts harness's ACP server on a
-// Windows host, which has no `sh`: the harness's own executable, found on
-// `PATH` (`Ambient`), with the arguments it takes everywhere.
-//
-// Every harness is named, so a new one has to be decided here. A harness whose
-// POSIX launcher does more than start the server is refused: it would start
-// without that setup.
-func WindowsAmbientLaunch(harness HarnessKind, policy ExecutionPolicy) (string, []string, error) {
-	args := func() []string { return slices.Clone(harness.BridgeArgs(policy)) }
 	switch harness {
-	case HarnessKindCodex, HarnessKindClaude, HarnessKindMuse:
-		bridge, ok := NpmBridgeFor(harness)
-		if !ok {
-			panic("npm harness has a bridge")
-		}
-		return bridge.Command, []string{}, nil
-	case HarnessKindKimi:
-		return "kimi", args(), nil
-	case HarnessKindGrok:
-		return "grok", args(), nil
-	case HarnessKindMuseNative:
-		return "muse", args(), nil
-	case HarnessKindMcode:
-		return "mcode", args(), nil
 	case HarnessKindOpenCode:
-		// OpenCode 2 needs `opencode auth import --standalone` before
-		// `opencode acp`.
-		return "", nil, errors.New("OpenCode sessions are not yet supported on Windows targets: its launcher imports the login before it starts")
+		return "OpenCode sessions are not yet supported on Windows targets: its launcher imports the login before it starts", true
 	case HarnessKindAntigravity:
-		// agy takes `--gemini-dir` as an absolute path, which a staged home is
-		// not.
-		return "", nil, errors.New("Antigravity sessions are not yet supported on Windows targets: its launcher needs an absolute home directory")
+		return "Antigravity sessions are not yet supported on Windows targets: its launcher needs an absolute home directory", true
 	case HarnessKindDsh:
-		// dsh-acp's launcher sets its home, system prompt and version check.
-		return "", nil, errors.New("DSH sessions are not yet supported on Windows targets: its launcher prepares its home and checks its version")
+		return "DSH sessions are not yet supported on Windows targets: its launcher prepares its home and checks its version", true
+	default:
+		return "", false
 	}
-	panic(fmt.Sprintf("unknown harness kind %v", harness))
 }
 
 // IsFallbackLaunch reports whether a persisted launch description is the one

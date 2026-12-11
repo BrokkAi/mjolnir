@@ -153,6 +153,9 @@ type workerCommandLiveness struct {
 type workerCommandWindowsProbe struct{ root, mode string }
 type workerCommandWindowsGit struct{ request string }
 
+// workerCommandWindowsMemorySeed installs one ordered project memory seed.
+type workerCommandWindowsMemorySeed struct{ operation, destination, boot, sequence string }
+
 type workerCommandHolder struct {
 	root string
 }
@@ -477,6 +480,7 @@ func (workerCommandExportMoveStream) isWorkerCommand()       {}
 func (workerCommandReceiveMoveStream) isWorkerCommand()      {}
 func (workerCommandLiveness) isWorkerCommand()               {}
 func (workerCommandWindowsGit) isWorkerCommand()             {}
+func (workerCommandWindowsMemorySeed) isWorkerCommand()      {}
 func (workerCommandWindowsProbe) isWorkerCommand()           {}
 func (workerCommandHolder) isWorkerCommand()                 {}
 func (workerCommandStop) isWorkerCommand()                   {}
@@ -918,6 +922,12 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		return writePrivateFile(command.path, command.size, os.Stdin)
 	case workerCommandWindowsStore:
 		return windowsWorkerStore(command)
+	case workerCommandWindowsMemorySeed:
+		sequence, err := strconv.ParseUint(command.sequence, 10, 64)
+		if err != nil {
+			return fmt.Errorf("parse project memory seed sequence: %w", err)
+		}
+		return core.WindowsMemorySeed(command.operation, command.destination, command.boot, sequence, os.Stdin)
 	case workerCommandLaunch:
 		return launchDetachedWorker(command)
 	case workerCommandProxy:

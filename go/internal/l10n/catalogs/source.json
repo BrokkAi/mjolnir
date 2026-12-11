@@ -5094,6 +5094,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Codex on Windows: omitted %d Linux filesystem grants (full list: daemon log): %s": {
+      "in": [
+        "internal/workerlaunch/worker_launch.go"
+      ]
+    },
     "Codex only: the name of a profile file in the account directory, such as ds for ds.config.toml, layered over config.toml like codex -p ds.": {
       "in": [
         "internal/client/settings_schema.go"

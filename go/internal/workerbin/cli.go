@@ -599,6 +599,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var holder workerCommandHolder
 	var windowsProbe workerCommandWindowsProbe
 	var windowsGit workerCommandWindowsGit
+	var windowsMemorySeed workerCommandWindowsMemorySeed
 	var stop workerCommandStop
 	var quiesce workerCommandQuiesce
 	var identityAlive workerCommandIdentityAlive
@@ -725,6 +726,13 @@ func newCliCommand(parsed *cli) *cobra.Command {
 				addClapArg(flags, clapStringValue{&windowsStore.sweepRoot}, clapArgSpec{id: "sweep-root", long: "sweep-root", action: clapSet, nonEmpty: true})
 				addClapArg(flags, clapStringValue{&windowsStore.operation}, clapArgSpec{id: "operation", long: "operation", action: clapSet, nonEmpty: true})
 			}, func() workerCommand { return windowsStore }),
+		leaf("windows-memory-seed", "Stage or publish a Windows project memory seed", true,
+			func(flags *pflag.FlagSet) {
+				text(flags, &windowsMemorySeed.operation, "operation", "")
+				path(flags, &windowsMemorySeed.destination, "destination", "")
+				text(flags, &windowsMemorySeed.boot, "boot", "")
+				text(flags, &windowsMemorySeed.sequence, "sequence", "")
+			}, func() workerCommand { return windowsMemorySeed }),
 		leaf("proxy", "Proxy JSON-lines between stdio and a detached worker", false,
 			func(flags *pflag.FlagSet) { path(flags, &proxy.root, "root", "") },
 			func() workerCommand { return proxy }),
