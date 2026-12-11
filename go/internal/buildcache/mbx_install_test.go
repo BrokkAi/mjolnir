@@ -402,11 +402,18 @@ func TestSshInstallBatchesDiscoveryCompressedStagingAndPublication(t *testing.T)
 		}
 		core.InstallFakeCommand(tools, "uname",
 			"#!/bin/sh\ncase $1 in -sm) echo 'Linux x86_64';; -m) echo x86_64;; *) exit 1;; esac\n")
-		if runtime.GOOS == "darwin" {
+		switch runtime.GOOS {
+		case "darwin":
 			// The simulated Linux host has flock; retain the real fd lock
 			// when running its shell script on a Mac without that utility.
 			core.InstallFakeCommand(tools, "flock",
 				"#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$1\" = -x ] && [ \"$2\" = 9 ] || exit 1\nexec /usr/bin/python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'\n")
+		case "windows":
+			// Git's shell, which plays the Linux host here, has no flock and
+			// no fd lock to take; this test is about batching, and the
+			// lock is proved where flock exists. The call's shape is kept.
+			core.InstallFakeCommand(tools, "flock",
+				"#!/bin/sh\n[ \"$#\" = 2 ] && [ \"$1\" = -x ] && [ \"$2\" = 9 ] || exit 1\n")
 		}
 	}
 	binary := filepath.Join(temp, "downloaded-mbx")
