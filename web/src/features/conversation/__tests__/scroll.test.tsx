@@ -49,7 +49,10 @@ function Harness({ apiRef, ...options }: HarnessProps) {
   return (
     <div data-testid="conversation-scroll" ref={scroll.scrollerRef} onScroll={scroll.onScroll}>
       <div data-testid="conversation-content" ref={scroll.contentRef}>
-        <div data-testid="streaming-row" ref={scroll.streamingRef} />
+        <div data-feed-rows>
+          <div data-testid="head-row" />
+          <div data-testid="streaming-row" ref={scroll.streamingRef} />
+        </div>
       </div>
     </div>
   );
@@ -79,6 +82,13 @@ function stubRect(element: HTMLElement, top: number) {
       y: top,
       toJSON: () => ({}),
     }) as DOMRect;
+}
+
+/** Let a test move the first row within the content, as rows landing above it do. */
+function installHeadRow(): { top: number } {
+  const head = { top: 0 };
+  screen.getByTestId('head-row').getBoundingClientRect = () => ({ top: head.top }) as DOMRect;
+  return head;
 }
 
 function scrollTo(element: HTMLElement, top: number) {
@@ -211,12 +221,14 @@ describe('useConversationScroll', () => {
     const { rerender } = render(<Harness apiRef={apiRef} prependVersion={0} contentVersion="v1" />);
     const scroller = screen.getByTestId('conversation-scroll');
     installGeometry(scroller, geometry);
+    const head = installHeadRow();
     scroller.scrollTop = 0;
     fireEvent.scroll(scroller);
     runFrames();
     expect(apiRef.current?.mode).toBe('detached');
 
     geometry.scrollHeight = 1400;
+    head.top = 400;
     rerender(<Harness apiRef={apiRef} prependVersion={1} contentVersion="v1" />);
 
     expect(scroller.scrollTop).toBe(400);
@@ -230,19 +242,29 @@ describe('useConversationScroll', () => {
 
     // A recreated cache restarts the count at zero: not a prepend either.
     geometry.scrollHeight = 900;
+    head.top = 0;
     rerender(<Harness apiRef={apiRef} prependVersion={0} contentVersion="v3" />);
     expect(scroller.scrollTop).toBe(400);
 
     // An earlier page and a window replacement landing in one render: the
     // replaced window is not a prepend.
     geometry.scrollHeight = 1200;
+    head.top = 200;
     rerender(<Harness apiRef={apiRef} prependVersion={1} historyEpoch={1} contentVersion="v4" />);
     expect(scroller.scrollTop).toBe(400);
 
     // A later earlier page within that window anchors again.
     geometry.scrollHeight = 1400;
+    head.top = 400;
     rerender(<Harness apiRef={apiRef} prependVersion={2} historyEpoch={1} contentVersion="v4" />);
     expect(scroller.scrollTop).toBe(600);
+
+    // An earlier page and new output below landing in one render: only the
+    // rows above the reader move them, not the 350px that grew below.
+    geometry.scrollHeight = 2000;
+    head.top = 650;
+    rerender(<Harness apiRef={apiRef} prependVersion={3} historyEpoch={1} contentVersion="v5" />);
+    expect(scroller.scrollTop).toBe(850);
   });
 
   it('anchors a prepend to where the reader is now when they scrolled while earlier history loaded', () => {
@@ -251,12 +273,14 @@ describe('useConversationScroll', () => {
     const { rerender } = render(<Harness apiRef={apiRef} prependVersion={0} contentVersion="v1" />);
     const scroller = screen.getByTestId('conversation-scroll');
     installGeometry(scroller, geometry);
+    const head = installHeadRow();
     scrollTo(scroller, 0);
     runFrames();
 
     // The request is in flight; the reader scrolls on before it lands.
     scrollTo(scroller, 300);
     geometry.scrollHeight = 1400;
+    head.top = 400;
     rerender(<Harness apiRef={apiRef} prependVersion={1} contentVersion="v1" />);
 
     expect(scroller.scrollTop).toBe(700); // 300 live + 400 prepended, not 0 + 400

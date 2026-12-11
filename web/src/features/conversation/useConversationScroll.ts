@@ -24,6 +24,11 @@ export const STREAM_MARKDOWN_INTERVAL_MS = 100;
 
 export type FollowMode = 'following' | 'detached';
 
+/** Where `node` sits in `content`; scrolling does not change it. */
+function offsetIn(content: Element, node: Element): number {
+  return node.getBoundingClientRect().top - content.getBoundingClientRect().top;
+}
+
 export interface ConversationScrollOptions {
   sessionId: string;
   /** The transcript has loaded at least once, so the initial snap may happen. */
@@ -135,8 +140,8 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
   const previousContent = useRef(contentVersion);
   const previousPrepends = useRef(prependVersion);
   const previousEpoch = useRef(historyEpoch);
-  const previousHeight = useRef(0);
-  const previousTop = useRef(0);
+  // The first rendered row and its offset in the content, for prepend anchoring.
+  const headRow = useRef<{ node: Element; top: number } | null>(null);
   const lastObservedContentHeight = useRef(0);
   const lastMarkedSeq = useRef(0);
   /** The receipt request in flight; replaced on a session change so a stale answer is ignored. */
@@ -210,10 +215,6 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
   const onScroll = useCallback(() => {
     const element = scrollerRef.current;
     if (!element) return;
-    // Keep the prepend anchor on the live position: a reader who scrolls while
-    // an earlier-history request is in flight is restored from where they are now.
-    previousTop.current = element.scrollTop;
-    previousHeight.current = element.scrollHeight;
     const distance = distanceFromEnd(element);
     const current = stateRef.current;
     if (distance > BOTTOM_BAND_PX) {
@@ -298,21 +299,27 @@ export function useConversationScroll(options: ConversationScrollOptions): Conve
 
   // Prepend anchoring: the store reports earlier rows added above the
   // viewport. Only an increase within the same history window counts, so a
-  // recreated cache (back at zero) or a replaced window never anchors. The layout effect runs synchronously after the DOM commit and
-  // before paint, so restoring the delta cannot produce a visible jump.
+  // recreated cache (back at zero) or a replaced window never anchors. Earlier
+  // rows land above the row that was first, and nothing else moves that row
+  // (new output and refreshed stored pages land below it), so its shift is what
+  // the reader is moved by, from wherever they have scrolled to, even when
+  // other changes land in the same render. The layout effect runs synchronously
+  // after the DOM commit and before paint, so the correction cannot be seen.
   useLayoutEffect(() => {
     const element = scrollerRef.current;
+    const content = contentRef.current;
     // The first load of a session is snapped to the end, not anchored.
     const prepended =
       prependVersion > previousPrepends.current &&
       historyEpoch === previousEpoch.current &&
       snappedSession.current === sessionId;
-    if (element) {
-      if (prepended) {
-        element.scrollTop = previousTop.current + (element.scrollHeight - previousHeight.current);
+    if (element && content) {
+      const head = headRow.current;
+      if (prepended && head?.node.isConnected) {
+        element.scrollTop += offsetIn(content, head.node) - head.top;
       }
-      previousHeight.current = element.scrollHeight;
-      previousTop.current = element.scrollTop;
+      const node = content.querySelector('[data-feed-rows] > *');
+      headRow.current = node ? { node, top: offsetIn(content, node) } : null;
     }
     previousPrepends.current = prependVersion;
     previousEpoch.current = historyEpoch;

@@ -198,7 +198,7 @@ describe('session store: snapshot and stream frames', () => {
     sessions().applyFrame(delta(1, 2, { detail_changed: ['stopped-1', 'unknown-stopped'] }));
     expect(sessions().sessionsById).toBe(before.sessionsById);
     expect(sessions().staleDetailIds['stopped-1']).toBe(true);
-    expect(sessions().detailEpochs['stopped-1']).toBe(1);
+    expect(sessions().detailEpochs['stopped-1']).toBeDefined();
     expect(sessions().detailEpochs['unknown-stopped']).toBeUndefined();
     expect(sessions().staleDetailIds['unknown-stopped']).toBeUndefined();
     await sessions().ensureSessionDetail('stopped-1');
@@ -217,6 +217,23 @@ describe('session store: snapshot and stream frames', () => {
     expect(sessions().detailEpochs).toBe(current.detailEpochs);
   });
 
+  it('keeps detail epochs only for sessions still held, cached or being fetched', async () => {
+    sessions().applySnapshot(snapshot([liveRow('a'), liveRow('b')], { sequence: 1 }));
+    let release!: (response: Response) => void;
+    mockFetch({ '/api/v1/sessions/b/row': () => new Promise<Response>(resolve => { release = resolve; }) });
+    const pending = sessions().ensureSessionDetail('b', { force: true });
+    // Both leave the feed: only the one with a request in flight keeps an epoch,
+    // and that request still sees that its session changed.
+    sessions().applyFrame(delta(1, 2, { sessions: [['a', null], ['b', null]] }));
+    expect(Object.keys(sessions().detailEpochs)).toEqual(['b']);
+    release(jsonResponse({ row: liveRow('b', { title: 'Old' }) }));
+    await pending;
+    expect(sessions().staleDetailIds.b).toBe(true);
+    // A replacement snapshot keeps epochs for its rows and the cached detail, not for history.
+    sessions().applySnapshot(snapshot([liveRow('c')], { sequence: 3 }));
+    expect(Object.keys(sessions().detailEpochs).sort()).toEqual(['b', 'c']);
+  });
+
   it('keeps on-demand detail stale when it changes during an in-flight fetch', async () => {
     sessions().applySnapshot(snapshot([], { sequence: 1 }));
     let release!: (response: Response) => void;
@@ -226,7 +243,7 @@ describe('session store: snapshot and stream frames', () => {
       : jsonResponse({ row: liveRow('stopped', { title: 'Fresh' }) }) });
     const pending = sessions().ensureSessionDetail('stopped');
     sessions().applyFrame(delta(1, 2, { detail_changed: ['stopped'] }));
-    expect(sessions().detailEpochs.stopped).toBe(1);
+    expect(sessions().detailEpochs.stopped).toBeDefined();
     release(jsonResponse({ row: liveRow('stopped', { title: 'Old' }) }));
     await pending;
     expect(sessions().staleDetailIds.stopped).toBe(true);

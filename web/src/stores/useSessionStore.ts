@@ -81,7 +81,10 @@ interface SessionState {
   attentionCount: number;
   /** Sessions whose detail row is older than the stream; a fetch replaces it in place. */
   staleDetailIds: Record<string, true>;
-  /** Bumped by every row change and `detail_changed`, so an in-flight detail fetch can tell it is stale. */
+  /**
+   * Renewed by every row change and `detail_changed`, so an in-flight detail fetch can tell it
+   * is stale. Kept only for sessions something can compare one against (`tracksDetailEpoch`).
+   */
   detailEpochs: Record<string, number>;
   detailLoadingIds: Record<string, true>;
   detailErrors: Record<string, string>;
@@ -125,6 +128,15 @@ function upsertSortedDecisionCard(cards: readonly DecisionCard[], card: Decision
 
 let stream: ViewerEventStream | undefined;
 const detailRequests = new Map<string, Promise<void>>();
+// Every detail epoch comes from this one counter, so a value is never reused:
+// once an untracked session's epoch is dropped, nothing that captured it can
+// see it again and mistake a changed session for an unchanged one.
+let lastDetailEpoch = 0;
+const nextDetailEpoch = () => ++lastDetailEpoch;
+/** A session needs a detail epoch only while it has a held row, a cached detail row or a request in flight. */
+function tracksDetailEpoch(id: string, rows: Record<string, SessionRow>, cache: Record<string, SessionRow>): boolean {
+  return Boolean(rows[id] || cache[id]) || detailRequests.has(id);
+}
 /** Ref-counted session IDs currently mounted by open views so LRU never evicts them. */
 const pinnedOnDemand = new Map<string, number>();
 
@@ -420,7 +432,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       onDemandSessionsById,
       onDemandOrder: state.onDemandOrder.filter(id => !rows[id]),
       staleDetailIds: state.meta !== null ? Object.fromEntries(Object.keys(onDemandSessionsById).map(id => [id, true as const])) : {},
-      detailEpochs: Object.fromEntries([...new Set([...Object.keys(state.detailEpochs), ...Object.keys(rows), ...Object.keys(onDemandSessionsById), ...detailRequests.keys()])].map(id => [id, (state.detailEpochs[id] ?? 0) + 1])),
+      detailEpochs: Object.fromEntries([...new Set([...Object.keys(rows), ...Object.keys(onDemandSessionsById), ...detailRequests.keys()])].map(id => [id, nextDetailEpoch()])),
       interned,
       cursor,
       // A snapshot frame lists every session; the REST snapshot lists none, so keep what is known.
@@ -548,7 +560,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         }
       };
       for (const [id, row] of changes) {
-        detailEpochs[id] = (detailEpochs[id] ?? 0) + 1;
+        detailEpochs[id] = nextDetailEpoch();
         const held = sessionsById[id];
         if (
           !held &&
@@ -588,11 +600,16 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       if (onDemandCloned) {
         onDemandOrder = onDemandOrder.filter(key => Boolean(onDemandSessionsById[key]));
       }
+      if (sessionsChanged) {
+        for (const id of Object.keys(detailEpochs)) {
+          if (!tracksDetailEpoch(id, sessionsById, onDemandSessionsById)) delete detailEpochs[id];
+        }
+      }
       for (const id of detailChangedIds) {
+        if (!tracksDetailEpoch(id, sessionsById, onDemandSessionsById)) continue;
         const held = sessionsById[id];
-        if (!held && !onDemandSessionsById[id] && !detailRequests.has(id)) continue;
         if (!epochsCloned) { detailEpochs = { ...detailEpochs }; epochsCloned = true; }
-        detailEpochs[id] = (detailEpochs[id] ?? 0) + 1;
+        detailEpochs[id] = nextDetailEpoch();
         if ((held && held.detail !== false) || (!held && onDemandSessionsById[id])) {
           if (!staleCloned) { staleDetailIds = { ...staleDetailIds }; staleCloned = true; }
           staleDetailIds[id] = true;
