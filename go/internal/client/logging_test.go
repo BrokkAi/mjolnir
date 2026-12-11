@@ -628,35 +628,48 @@ func TestPruneLogsOrdersInterleavedLaunchesByModificationTime(t *testing.T) {
 	})
 }
 
-func TestPruneLogsPreservesSidecarLaunchSegments(t *testing.T) {
-	for _, rotation := range []bool{false, true} {
-		t.Run(fmt.Sprintf("rotation=%t", rotation), func(t *testing.T) {
-			data := t.TempDir()
-			dir := core.DataLayoutAt(data).LogsDir()
-			check(t, os.Mkdir(dir, 0o700))
-			base := "mj-daemon-20000101T000000.000Z-999999998"
-			other := "mj-daemon-20010101T000000.000Z-999999998.log"
-			names := []string{base + ".log", base + ".1.log", base + ".2.log", other}
-			for _, name := range names {
-				path := filepath.Join(dir, name)
-				check(t, os.WriteFile(path, nil, 0o600))
-				check(t, os.Chtimes(path, time.Unix(1000, 0), time.Unix(1000, 0)))
-			}
-			named := names[0]
-			body, err := json.Marshal(core.DaemonLaunch{Pid: 999999998, LaunchID: strings.Repeat("a", 64), LogFile: &named})
-			check(t, err)
-			check(t, os.WriteFile(core.DataLayoutAt(data).DaemonLaunchSidecar(), body, 0o600))
-			if rotation {
-				check(t, pruneLogsForRotation(dir, 0, ""))
-			} else {
-				check(t, pruneLogs(dir, 0, nil))
-			}
-			for i, name := range names {
-				_, err := os.Stat(filepath.Join(dir, name))
-				if (err == nil) != (i < 3) {
-					t.Fatalf("%s: %v", name, err)
+func TestPruneLogsPreservesNewestSidecarSegment(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		pid      uint32
+		otherPID uint32
+	}{
+		{"crashed", 999999998, 999999998},
+		{"live", uint32(os.Getpid()), 999999999},
+	} {
+		for _, rotation := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s rotation=%t", tc.name, rotation), func(t *testing.T) {
+				data := t.TempDir()
+				dir := core.DataLayoutAt(data).LogsDir()
+				check(t, os.Mkdir(dir, 0o700))
+				base := fmt.Sprintf("mj-daemon-20000101T000000.000Z-%d", tc.pid)
+				other := fmt.Sprintf("mj-daemon-20010101T000000.000Z-%d.log", tc.otherPID)
+				names := []string{base + ".log", base + ".1.log", base + ".2.log", other}
+				for i, name := range names {
+					path := filepath.Join(dir, name)
+					check(t, os.WriteFile(path, nil, 0o600))
+					modified := time.Unix(1000, 0)
+					if i == 2 {
+						modified = time.Unix(500, 0)
+					}
+					check(t, os.Chtimes(path, modified, modified))
 				}
-			}
-		})
+				named := names[0]
+				body, err := json.Marshal(core.DaemonLaunch{Pid: tc.pid, LaunchID: strings.Repeat("a", 64), LogFile: &named})
+				check(t, err)
+				check(t, os.WriteFile(core.DataLayoutAt(data).DaemonLaunchSidecar(), body, 0o600))
+				if rotation {
+					check(t, pruneLogsForRotation(dir, 0, ""))
+				} else {
+					check(t, pruneLogs(dir, 0, nil))
+				}
+				for i, name := range names {
+					_, err := os.Stat(filepath.Join(dir, name))
+					if (err == nil) != (i == 2) {
+						t.Fatalf("%s: %v", name, err)
+					}
+				}
+			})
+		}
 	}
 }

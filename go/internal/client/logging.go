@@ -732,7 +732,7 @@ func pruneLogsSinceExcept(directory string, retain int, protectedPID *uint32, re
 		key      *launchKey
 	}
 	logsByKind := map[ProcessKind][]logFile{}
-	latestLive := map[launchKey]logFile{}
+	latestProtected := map[launchKey]logFile{}
 	alive := map[uint32]bool{}
 	for _, entry := range entries {
 		name := entry.Name()
@@ -754,9 +754,6 @@ func pruneLogsSinceExcept(directory string, retain int, protectedPID *uint32, re
 		}
 		log := logFile{path: path, modified: info.ModTime()}
 		if kind != ProcessKindCrashedDaemon && pid != nil {
-			if sidecar != nil && kind == ProcessKindDaemon && parsed.Started == sidecar.Started && *pid == *sidecar.Pid {
-				continue
-			}
 			log.segment = parsed.Segment
 			key := launchKey{kind, parsed.Started, *pid}
 			log.key = &key
@@ -765,10 +762,11 @@ func pruneLogsSinceExcept(directory string, retain int, protectedPID *uint32, re
 				live = (protectedPID != nil && *pid == *protectedPID) || ProcessIsAlive(*pid)
 				alive[*pid] = live
 			}
-			if live {
-				last, found := latestLive[key]
+			inSidecar := sidecar != nil && kind == ProcessKindDaemon && parsed.Started == sidecar.Started && *pid == *sidecar.Pid
+			if live || inSidecar {
+				last, found := latestProtected[key]
 				if !found || parsed.Segment > last.segment || (parsed.Segment == last.segment && path > last.path) {
-					latestLive[key] = log
+					latestProtected[key] = log
 				}
 			}
 		}
@@ -776,7 +774,7 @@ func pruneLogsSinceExcept(directory string, retain int, protectedPID *uint32, re
 	}
 	for _, logs := range logsByKind {
 		logs = slices.DeleteFunc(logs, func(log logFile) bool {
-			return log.path == current || (log.key != nil && latestLive[*log.key].path == log.path)
+			return log.path == current || (log.key != nil && latestProtected[*log.key].path == log.path)
 		})
 		sort.Slice(logs, func(i, j int) bool {
 			if logs[i].modified.Equal(logs[j].modified) {
