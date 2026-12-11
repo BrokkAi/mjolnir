@@ -4,7 +4,6 @@ package server
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"strings"
 
@@ -22,22 +21,22 @@ func githubToken(ctx context.Context, state *serverState, r *http.Request) (*Res
 	var repositories [][2]string
 	if query.Owner != nil {
 		if len(query.Repo) > 0 {
-			return nil, ApiFailureBadRequest("choose --owner or one or more --repo values, not both")
+			return nil, ApiFailureBadRequestf("choose --owner or one or more --repo values, not both")
 		}
 		trimmed := strings.TrimSpace(*query.Owner)
 		if !core.ValidGithubOwnerLogin(trimmed) {
-			return nil, ApiFailureBadRequest("owner must be a valid GitHub owner login")
+			return nil, ApiFailureBadRequestf("owner must be a valid GitHub owner login")
 		}
 		owner = &trimmed
 	} else {
 		if len(query.Repo) == 0 {
-			return nil, ApiFailureBadRequest("supply --owner or at least one --repo OWNER/NAME")
+			return nil, ApiFailureBadRequestf("supply --owner or at least one --repo OWNER/NAME")
 		}
 		repositories = make([][2]string, 0, len(query.Repo))
 		for _, repository := range query.Repo {
 			repoOwner, name, ok := core.GithubOwnerRepo(repository)
 			if !ok || repoOwner+"/"+name != repository {
-				return nil, ApiFailureBadRequest("repo values must use OWNER/NAME form")
+				return nil, ApiFailureBadRequestf("repo values must use OWNER/NAME form")
 			}
 			repositories = append(repositories, [2]string{repoOwner, name})
 		}
@@ -48,7 +47,7 @@ func githubToken(ctx context.Context, state *serverState, r *http.Request) (*Res
 	}
 	token, err := backend.GithubToken(ctx, owner, repositories)
 	if err != nil {
-		return nil, ApiFailureUnavailable(fmt.Sprintf("could not retrieve a GitHub App token: %v", err))
+		return nil, ApiFailureUnavailablef("could not retrieve a GitHub App token: %v", err)
 	}
 	return JSONResponse(http.StatusOK, GithubTokenResponse{Token: token}), nil
 }
@@ -67,11 +66,11 @@ func parseGithubTokenQuery(rawQuery *string) (GithubTokenQuery, error) {
 		case key == "owner" && query.Owner == nil:
 			query.Owner = &value
 		case key == "owner":
-			return GithubTokenQuery{}, ApiFailureBadRequest("owner may be supplied only once")
+			return GithubTokenQuery{}, ApiFailureBadRequestf("owner may be supplied only once")
 		case key == "repo":
 			query.Repo = append(query.Repo, value)
 		default:
-			return GithubTokenQuery{}, ApiFailureBadRequest("unsupported GitHub token query field")
+			return GithubTokenQuery{}, ApiFailureBadRequestf("unsupported GitHub token query field")
 		}
 	}
 	return query, nil

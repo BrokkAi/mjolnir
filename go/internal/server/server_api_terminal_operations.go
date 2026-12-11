@@ -209,7 +209,7 @@ func startupPromptOutcomes(ctx context.Context, state *serverState, r *http.Requ
 		return nil, err
 	}
 	if len(request.CommandIDs) > 128 {
-		return nil, ApiFailureBadRequest("request at most 128 startup prompt outcomes")
+		return nil, ApiFailureBadRequestf("request at most 128 startup prompt outcomes")
 	}
 	backend, err := dashboardBackend(state)
 	if err != nil {
@@ -402,7 +402,7 @@ func resumeSession(ctx context.Context, state *serverState, r *http.Request) (*R
 		return nil, err
 	}
 	if request.SessionID != sessionID {
-		return nil, ApiFailureBadRequest("session id differs from request path")
+		return nil, ApiFailureBadRequestf("session id differs from request path")
 	}
 	recordRequestSession(ctx, request.SessionID)
 	backend, err := dashboardBackend(state)
@@ -423,7 +423,7 @@ func moveSession(ctx context.Context, state *serverState, r *http.Request) (*Res
 		return nil, err
 	}
 	if request.Preparation.Selection.SessionID != sessionID {
-		return nil, ApiFailureBadRequest("session id differs from request path")
+		return nil, ApiFailureBadRequestf("session id differs from request path")
 	}
 	recordRequestSession(ctx, request.Preparation.Selection.SessionID)
 	backend, err := dashboardBackend(state)
@@ -516,7 +516,7 @@ func cancelMove(ctx context.Context, state *serverState, r *http.Request) (*Resp
 		// deliver its operation id instead of silently dropping it.
 		request, err := DecodeCancelMoveRequest(body)
 		if err != nil {
-			return nil, ApiFailureBadRequest(fmt.Sprintf("invalid cancel move request: %v", err))
+			return nil, ApiFailureBadRequestf("invalid cancel move request: %v", err)
 		}
 		operationID = request.OperationID
 	}

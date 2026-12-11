@@ -42,6 +42,9 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Decision Log
 
+- Decision: fail closed on Windows path authorization by folding only the drive or volume prefix; compare all ordinary components by exact spelling and retain case-distinct additional directories. This supersedes the case-insensitive comparison choice. Two spellings of the same path on ordinary NTFS can consequently be denied; #1969 tracks comparison by filesystem identity.
+  Date/Author: 2026-12-10, parent session as the safe default while the user is away.
+
 - Decision: Mjolnir runs no PowerShell on Windows targets; target-side steps use direct programs. Interactive user shells are out of scope. The Windows `mj-util` monitor will use Git for Windows bash in a Job Object, resolved like `sessionruntime.POSIXShell`.
   Date/Author: 2026-12-10, user and parent session.
 

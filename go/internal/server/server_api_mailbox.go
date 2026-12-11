@@ -33,10 +33,10 @@ func enqueueEvent(ctx context.Context, state *serverState, r *http.Request) (*Re
 		}
 	}
 	if strings.TrimSpace(request.Key) == "" || len(request.Key) > maxEventKeyBytes {
-		return nil, ApiFailureBadRequest(fmt.Sprintf("event key must contain 1 to %d bytes", maxEventKeyBytes))
+		return nil, ApiFailureBadRequestf("event key must contain 1 to %d bytes", maxEventKeyBytes)
 	}
 	if strings.TrimSpace(request.Text) == "" || len(request.Text) > maxEventTextBytes {
-		return nil, ApiFailureBadRequest(fmt.Sprintf("event text must contain 1 to %d bytes", maxEventTextBytes))
+		return nil, ApiFailureBadRequestf("event text must contain 1 to %d bytes", maxEventTextBytes)
 	}
 	eventKey := fmt.Sprintf("api:%s:%s", sessionID, request.Key)
 	event := core.MailboxEvent{
@@ -61,7 +61,7 @@ func enqueueEvent(ctx context.Context, state *serverState, r *http.Request) (*Re
 		return nil, ApiFailureFromError(ctx, err)
 	}
 	if _, gone := enqueued.(store.EnqueuedTargetGone); gone {
-		return nil, ApiFailureNotFound(fmt.Sprintf("session %s no longer exists", sessionID))
+		return nil, ApiFailureNotFoundf("session %s no longer exists", sessionID)
 	}
 	return JSONResponse(http.StatusAccepted, MailboxEventResponse{Key: request.Key, Inserted: enqueued.Inserted()}), nil
 }
@@ -103,7 +103,7 @@ func sendMessage(ctx context.Context, state *serverState, r *http.Request) (*Res
 		}), nil
 	}
 	if strings.TrimSpace(request.Text) == "" || len(request.Text) > maxEventTextBytes {
-		return nil, ApiFailureBadRequest(fmt.Sprintf("message text must contain 1 to %d bytes", maxEventTextBytes))
+		return nil, ApiFailureBadRequestf("message text must contain 1 to %d bytes", maxEventTextBytes)
 	}
 	response, err := backend.DeliverMessage(ctx, *request.SenderSessionID, sessionID, request.Text, request.RequestID, core.EpochMillis())
 	if err != nil {

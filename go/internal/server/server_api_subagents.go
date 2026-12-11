@@ -68,14 +68,14 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 		return nil, ApiFailureConflict(err.Error())
 	}
 	if !parentHarness.SupportsDelegationTools() {
-		return nil, ApiFailureConflict(fmt.Sprintf("%s sessions cannot spawn Mjolnir sub-agents", parentHarness.DisplayName()))
+		return nil, ApiFailureConflictf("%s sessions cannot spawn Mjolnir sub-agents", parentHarness.DisplayName())
 	}
 	initialPrompt, err := buildSubagentPrompt(ctx, request.Instructions)
 	if err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(request.TaskName) == "" {
-		return nil, ApiFailureBadRequest("task_name cannot be empty")
+		return nil, ApiFailureBadRequestf("task_name cannot be empty")
 	}
 	taskType := core.SubagentTaskTypeStraightforward
 	if request.TaskType != nil && *request.TaskType != "" {
@@ -119,7 +119,7 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 		Category:   taskType.ID(),
 	})
 	if err != nil {
-		return nil, ApiFailureConflict(fmt.Sprintf("sub-agent creation failed: %v", err))
+		return nil, ApiFailureConflictf("sub-agent creation failed: %v", err)
 	}
 	selection.Reservation.CommitSession(&relation.ChildSessionID)
 	session, err := awaitSessionRecord(ctx, state, relation.ChildSessionID)
@@ -279,10 +279,10 @@ func drawAndReserve[T accounts.ScheduledCandidateRef](ctx context.Context, store
 // choices, drawing a profile by quota.
 func ResolveSubagentPolicySelection(ctx context.Context, backend SubagentBackend, parentProfile string, policy *core.SubagentPolicy, taskType core.SubagentTaskType) (SubagentSelection, error) {
 	if taskType == core.SubagentTaskTypeOracle {
-		return SubagentSelection{}, ApiFailureBadRequest("task_type `oracle` is reserved for the read-only oracle and cannot be spawned as a sub-agent")
+		return SubagentSelection{}, ApiFailureBadRequestf("task_type `oracle` is reserved for the read-only oracle and cannot be spawned as a sub-agent")
 	}
 	if !policy.UsesMjolnir() {
-		return SubagentSelection{}, ApiFailureConflict("this session does not allow Mjolnir sub-agents")
+		return SubagentSelection{}, ApiFailureConflictf("this session does not allow Mjolnir sub-agents")
 	}
 	config, err := backend.SubagentConfig(ctx)
 	if err != nil {
@@ -293,10 +293,10 @@ func ResolveSubagentPolicySelection(ctx context.Context, backend SubagentBackend
 		// A parent launched while subtle was configured can still ask for it.
 		if taskType == core.SubagentTaskTypeSubtle &&
 			len(config.EffectiveChoices(*policy, core.SubagentTaskTypeStraightforward)) > 0 {
-			return SubagentSelection{}, ApiFailureConflict("The user configured only the straightforward task type; spawn this child with task_type `straightforward`")
+			return SubagentSelection{}, ApiFailureConflict("The user configured only the straightforward task type; spawn this child with task_type `straightforward`") //l10n:ignore tells the coding agent how to repeat its spawn call
 		}
 		return SubagentSelection{}, ApiFailureConflict(fmt.Sprintf(
-			"Configure [subagents.%s] or pass --subagent-%s <MODEL> before spawning this Mjolnir sub-agent",
+			"Configure [subagents.%s] or pass --subagent-%s <MODEL> before spawning this Mjolnir sub-agent", //l10n:ignore tells the coding agent how to repeat its spawn call
 			taskType.ID(), taskType.ID()))
 	}
 	category := taskType.ID()
@@ -358,8 +358,8 @@ func ResolveProviderSessionSelection(ctx context.Context, backend SubagentBacken
 		return ProviderSessionSelection{}, ApiFailureFromError(ctx, fmt.Errorf("resolve provider profiles: %w", err))
 	}
 	if len(matching) == 0 {
-		return ProviderSessionSelection{}, ApiFailureBadRequest(fmt.Sprintf(
-			"no enabled profile belongs to provider %s", provider.DisplayName()))
+		return ProviderSessionSelection{}, ApiFailureBadRequestf(
+			"no enabled profile belongs to provider %s", provider.DisplayName())
 	}
 	candidates, err := loadSessionProfileCandidates(ctx, backend)
 	if err != nil {
@@ -473,8 +473,11 @@ func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, candid
 		return ProviderSessionSelection{}, poolRefusal{ApiFailureConflict(none + detail)}
 	}
 	if len(eligible) == 0 {
-		return ProviderSessionSelection{}, poolRefusal{ApiFailureConflict(fmt.Sprintf(
-			"every %s profile is ineligible: %s", poolName, strings.Join(excluded, "; ")))}
+		words := l10n.Msg("every %s profile is ineligible: %s", poolName, strings.Join(excluded, "; "))
+		if poolName == enabledPoolName {
+			words = l10n.Msg("every enabled profile is ineligible: %s", strings.Join(excluded, "; "))
+		}
+		return ProviderSessionSelection{}, poolRefusal{NewApiFailureMsg(http.StatusConflict, words)}
 	}
 	var unhealthy []string
 	eligible = slices.DeleteFunc(eligible, func(entry eligibleProfile) bool {
@@ -485,8 +488,11 @@ func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, candid
 		return false
 	})
 	if len(eligible) == 0 {
-		return ProviderSessionSelection{}, poolRefusal{ApiFailureConflict(fmt.Sprintf(
-			"every eligible %s profile is marked unhealthy: %s", poolName, strings.Join(unhealthy, "; ")))}
+		words := l10n.Msg("every eligible %s profile is marked unhealthy: %s", poolName, strings.Join(unhealthy, "; "))
+		if poolName == enabledPoolName {
+			words = l10n.Msg("every eligible enabled profile is marked unhealthy: %s", strings.Join(unhealthy, "; "))
+		}
+		return ProviderSessionSelection{}, poolRefusal{NewApiFailureMsg(http.StatusConflict, words)}
 	}
 	// When Native delegation is requested on a mixed-harness provider, prefer
 	// profiles with native sub-agents; if none in the provider have them (e.g.
@@ -511,8 +517,11 @@ func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, candid
 	}
 	if len(drawPool) == 0 {
 		reservation.Release()
-		return ProviderSessionSelection{}, poolRefusal{ApiFailureConflict(fmt.Sprintf(
-			"no eligible %s profile has available quota", poolName))}
+		words := l10n.Msg("no eligible %s profile has available quota", poolName)
+		if poolName == enabledPoolName {
+			words = l10n.Msg("no eligible enabled profile has available quota")
+		}
+		return ProviderSessionSelection{}, poolRefusal{NewApiFailureMsg(http.StatusConflict, words)}
 	}
 	return ProviderSessionSelection{ProfileID: drawPool[0].ProfileID, Reservation: reservation}, nil
 }
@@ -594,7 +603,7 @@ func ResolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend,
 	selected, err := draw(resolved.all, enabledPoolName)
 	if err != nil {
 		if refusal, ok := err.(poolRefusal); ok {
-			return ProviderSessionSelection{}, nil, ApiFailureConflict(l10n.F("No profile can start the session now (%s). Enable a profile, log in, or wait for quota.", refusal.failure.Message))
+			return ProviderSessionSelection{}, nil, ApiFailureConflictf("No profile can start the session now (%s). Enable a profile, log in, or wait for quota.", refusal.failure.Message)
 		}
 		return ProviderSessionSelection{}, nil, err
 	}
@@ -618,7 +627,7 @@ type choiceKey struct {
 func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choices []core.SubagentChoice, source modelProfileCandidateSource, category *string) (SubagentSelection, error) {
 	for _, choice := range choices {
 		if choice.Effort != nil && *choice.Effort == "adaptive" {
-			return SubagentSelection{}, ApiFailureBadRequest("adaptive sub-agent effort is not supported")
+			return SubagentSelection{}, ApiFailureBadRequestf("adaptive sub-agent effort is not supported")
 		}
 	}
 	if len(choices) == 1 {
@@ -630,7 +639,7 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 		return resolveModelProfileSelectionMatching(ctx, backend, nil, single.Model, requirement, nil, source, category)
 	}
 	if len(choices) == 0 {
-		return SubagentSelection{}, ApiFailureBadRequest("no model choices configured")
+		return SubagentSelection{}, ApiFailureBadRequestf("no model choices configured")
 	}
 	var (
 		candidates accounts.SubagentCandidates
@@ -699,9 +708,11 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 		return SubagentSelection{}, ApiFailureBadRequest(noProfileOffers(modelNames(), offered, unavailable, source.profileDescription()))
 	}
 	if len(eligible) == 0 {
-		return SubagentSelection{}, ApiFailureConflict(fmt.Sprintf(
-			"every %s profile that can run configured models (%s) is ineligible: %s.",
-			source.profileDescription(), modelNames(), strings.Join(excluded, "; ")))
+		words := l10n.Msg("every enabled profile that can run configured models (%s) is ineligible: %s.", modelNames(), strings.Join(excluded, "; "))
+		if source.configured() {
+			words = l10n.Msg("every configured profile that can run configured models (%s) is ineligible: %s.", modelNames(), strings.Join(excluded, "; "))
+		}
+		return SubagentSelection{}, NewApiFailureMsg(http.StatusConflict, words)
 	}
 	var unhealthy []string
 	eligible = slices.DeleteFunc(eligible, func(entry *choiceCandidate) bool {
@@ -712,8 +723,8 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 		return false
 	})
 	if len(eligible) == 0 {
-		return SubagentSelection{}, ApiFailureConflict(fmt.Sprintf(
-			"every eligible profile is marked unhealthy: %s", strings.Join(unhealthy, "; ")))
+		return SubagentSelection{}, ApiFailureConflictf(
+			"every eligible profile is marked unhealthy: %s", strings.Join(unhealthy, "; "))
 	}
 	powerRanking, err := backend.PowerRanking(ctx)
 	if err != nil {
@@ -759,11 +770,11 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 		return selected, nil
 	}
 	if len(unhealthy) > 0 && len(selectionErrors) == 0 {
-		return SubagentSelection{}, ApiFailureConflict(fmt.Sprintf(
-			"every eligible profile is marked unhealthy: %s", strings.Join(unhealthy, "; ")))
+		return SubagentSelection{}, ApiFailureConflictf(
+			"every eligible profile is marked unhealthy: %s", strings.Join(unhealthy, "; "))
 	}
-	return SubagentSelection{}, ApiFailureBadRequest(fmt.Sprintf(
-		"no eligible profile supports the configured model/effort pairs (%s)", strings.Join(selectionErrors, "; ")))
+	return SubagentSelection{}, ApiFailureBadRequestf(
+		"no eligible profile supports the configured model/effort pairs (%s)", strings.Join(selectionErrors, "; "))
 }
 
 func equalOptionalString(left, right *string) bool {
@@ -777,7 +788,7 @@ func equalOptionalString(left, right *string) bool {
 // session from all enabled, usable profiles and validates its effort.
 func resolveSessionModelProfileSelection(ctx context.Context, backend SubagentBackend, rankingAnchor *string, model string, effort *string) (SubagentSelection, error) {
 	if effort != nil && *effort == "adaptive" {
-		return SubagentSelection{}, ApiFailureBadRequest("adaptive effort is no longer supported")
+		return SubagentSelection{}, ApiFailureBadRequestf("adaptive effort is no longer supported")
 	}
 	requirement := effortRequirement{kind: effortRequirementAny}
 	if effort != nil {
@@ -806,8 +817,12 @@ type modelProfileCandidateSource struct {
 	parentProfile string
 }
 
+// configured is whether the candidates are the profiles the user configured
+// for a session, not every enabled profile.
+func (s modelProfileCandidateSource) configured() bool { return s.kind == candidateSourceSession }
+
 func (s modelProfileCandidateSource) profileDescription() string {
-	if s.kind == candidateSourceSession {
+	if s.configured() {
 		return "configured"
 	}
 	return "enabled"
@@ -864,8 +879,8 @@ func ResolveReviewerModelProfileSelection(ctx context.Context, backend SubagentB
 	// The deadline is the timeout's own: the discovery it bounds failed
 	// because it ran out, whatever the backend reported.
 	if timed.Err() != nil && ctx.Err() == nil {
-		return SubagentSelection{}, ApiFailureUnavailable(fmt.Sprintf(
-			"reviewer model discovery timed out for model %s", core.RustDebugString(model)))
+		return SubagentSelection{}, ApiFailureUnavailablef(
+			"reviewer model discovery timed out for model %s", core.RustDebugString(model))
 	}
 	return SubagentSelection{}, err
 }
@@ -914,7 +929,7 @@ func resolveReviewerSelectionWithin(ctx context.Context, backend SubagentBackend
 		if len(tried) == before {
 			failure := lastError
 			if failure == nil {
-				failure = ApiFailureUnavailable(fmt.Sprintf("no reviewer profile offers model %s", core.RustDebugString(model)))
+				failure = ApiFailureUnavailablef("no reviewer profile offers model %s", core.RustDebugString(model))
 			}
 			return SubagentSelection{}, withCouldNotCheck(failure, unavailableProfiles, lastErrorListed)
 		}
@@ -980,11 +995,11 @@ func ResolvePinnedReviewerModelProfileSelection(ctx context.Context, backend Sub
 	choices, err := backend.ProfileConfig(timed, profile, nil, false)
 	if err != nil {
 		if timed.Err() != nil && ctx.Err() == nil {
-			return SubagentSelection{}, ApiFailureUnavailable(fmt.Sprintf(
-				"review profile %s model discovery timed out", core.RustDebugString(profile)))
+			return SubagentSelection{}, ApiFailureUnavailablef(
+				"review profile %s model discovery timed out", core.RustDebugString(profile))
 		}
-		return SubagentSelection{}, ApiFailureUnavailable(fmt.Sprintf(
-			"review profile %s is unavailable: %v", core.RustDebugString(profile), err))
+		return SubagentSelection{}, ApiFailureUnavailablef(
+			"review profile %s is unavailable: %v", core.RustDebugString(profile), err)
 	}
 	if err := ValidateSelectors(&choices, &model, nil); err != nil {
 		return SubagentSelection{}, ApiFailureFromError(ctx, err)
@@ -1038,8 +1053,8 @@ func resolveModelProfileSelectionFrom(
 		requested := *profileID
 		for _, entry := range unavailable {
 			if entry[0] == requested {
-				return SubagentSelection{}, ApiFailureConflict(fmt.Sprintf(
-					"profile %s is unavailable: %s", core.RustDebugString(requested), entry[1]))
+				return SubagentSelection{}, ApiFailureConflictf(
+					"profile %s is unavailable: %s", core.RustDebugString(requested), entry[1])
 			}
 		}
 		offered = slices.DeleteFunc(offered, func(candidate accounts.SubagentCandidate) bool {
@@ -1115,9 +1130,11 @@ func resolveModelProfileSelectionFrom(
 			return ineligible
 		})
 		if len(matching) == 0 {
-			return SubagentSelection{}, ApiFailureConflict(fmt.Sprintf(
-				"every %s profile that can run model %s is out of subscription quota: %s. Try again after the quota resets.",
-				source.profileDescription(), core.RustDebugString(model), strings.Join(excluded, "; ")))
+			words := l10n.Msg("every enabled profile that can run model %s is out of subscription quota: %s. Try again after the quota resets.", core.RustDebugString(model), strings.Join(excluded, "; "))
+			if source.configured() {
+				words = l10n.Msg("every configured profile that can run model %s is out of subscription quota: %s. Try again after the quota resets.", core.RustDebugString(model), strings.Join(excluded, "; "))
+			}
+			return SubagentSelection{}, NewApiFailureMsg(http.StatusConflict, words)
 		}
 		matching = slices.DeleteFunc(matching, func(candidate *modelCandidate) bool {
 			if note := unhealthyNote(&candidate.candidate, candidate.model.Value); note != nil {
@@ -1127,7 +1144,7 @@ func resolveModelProfileSelectionFrom(
 			return false
 		})
 		if len(matching) == 0 {
-			return SubagentSelection{}, allUnhealthy(model, unhealthy, source.profileDescription())
+			return SubagentSelection{}, allUnhealthy(model, unhealthy, source)
 		}
 		powerRanking, err := backend.PowerRanking(ctx)
 		if err != nil {
@@ -1170,7 +1187,7 @@ func resolveModelProfileSelectionFrom(
 		return selected, nil
 	}
 	if len(unhealthy) > 0 {
-		return SubagentSelection{}, allUnhealthy(model, unhealthy, source.profileDescription())
+		return SubagentSelection{}, allUnhealthy(model, unhealthy, source)
 	}
 	var required string
 	switch requirement.kind {
@@ -1261,9 +1278,9 @@ func modelEfforts(ctx context.Context, backend SubagentBackend, candidate *accou
 	}
 	choices, err := backend.ProfileConfig(ctx, candidate.ProfileID, &model, false)
 	if err != nil {
-		return nil, ApiFailureUnavailable(fmt.Sprintf(
+		return nil, ApiFailureUnavailablef(
 			"could not read the efforts profile %s offers for model %s: %v",
-			core.RustDebugString(candidate.ProfileID), core.RustDebugString(model), err))
+			core.RustDebugString(candidate.ProfileID), core.RustDebugString(model), err)
 	}
 	return choices.Efforts, nil
 }
@@ -1300,19 +1317,19 @@ func childEffort(model string, offered []core.SessionConfigChoice, requested, pa
 	}
 	switch {
 	case requested != nil && *requested == "adaptive":
-		return nil, ApiFailureBadRequest("adaptive effort is no longer supported")
+		return nil, ApiFailureBadRequestf("adaptive effort is no longer supported")
 	case requested != nil && len(offered) == 0:
-		return nil, ApiFailureBadRequest(fmt.Sprintf(
+		return nil, ApiFailureBadRequestf(
 			"model %s offers no effort choices; spawn it without effort, not %s",
-			core.RustDebugString(model), core.RustDebugString(*requested)))
+			core.RustDebugString(model), core.RustDebugString(*requested))
 	case requested != nil && !offers(*requested):
 		values := make([]string, len(offered))
 		for index, choice := range offered {
 			values[index] = choice.Value
 		}
-		return nil, ApiFailureBadRequest(fmt.Sprintf(
+		return nil, ApiFailureBadRequestf(
 			"model %s does not offer %s as effort; choices: %s",
-			core.RustDebugString(model), core.RustDebugString(*requested), strings.Join(values, ", ")))
+			core.RustDebugString(model), core.RustDebugString(*requested), strings.Join(values, ", "))
 	case requested != nil:
 		return cloneOptionalString(requested), nil
 	}
@@ -1337,10 +1354,12 @@ func unhealthyNote(candidate *accounts.SubagentCandidate, model string) *string 
 // allUnhealthy is the refusal when every profile that could run model is
 // marked. It is a conflict, not a bad request: the same spawn succeeds once a
 // mark ends.
-func allUnhealthy(model string, notes []string, profileDescription string) *ApiFailure {
-	return ApiFailureConflict(fmt.Sprintf(
-		"every %s profile that can run model %s failed at the provider just now: %s. Try again after that time.",
-		profileDescription, core.RustDebugString(model), strings.Join(notes, "; ")))
+func allUnhealthy(model string, notes []string, source modelProfileCandidateSource) *ApiFailure {
+	words := l10n.Msg("every enabled profile that can run model %s failed at the provider just now: %s. Try again after that time.", core.RustDebugString(model), strings.Join(notes, "; "))
+	if source.configured() {
+		words = l10n.Msg("every configured profile that can run model %s failed at the provider just now: %s. Try again after that time.", core.RustDebugString(model), strings.Join(notes, "; "))
+	}
+	return NewApiFailureMsg(http.StatusConflict, words)
 }
 
 func nowEpochSeconds() int64 {
@@ -1464,7 +1483,7 @@ func buildSubagentPrompt(ctx context.Context, instructions string) (string, erro
 		return "", ApiFailureFromError(ctx, err)
 	}
 	if len(prompt) > maxSubagentContextBytes {
-		return "", ApiFailureBadRequest(fmt.Sprintf("sub-agent handoff exceeds the %d-byte limit", maxSubagentContextBytes))
+		return "", ApiFailureBadRequestf("sub-agent handoff exceeds the %d-byte limit", maxSubagentContextBytes)
 	}
 	return prompt, nil
 }
@@ -1489,16 +1508,16 @@ func BuildLegacySubagentPrompt(ctx context.Context, backend SubagentBackend, par
 		}
 	}
 	tooLarge := func() *ApiFailure {
-		return ApiFailureBadRequest(fmt.Sprintf("sub-agent handoff exceeds the %d-byte limit", maxSubagentContextBytes))
+		return ApiFailureBadRequest(fmt.Sprintf("sub-agent handoff exceeds the %d-byte limit", maxSubagentContextBytes)) //l10n:ignore reply to a legacy worker's spawn request
 	}
 	for _, sourceRange := range ranges {
 		if legacyPathEscapes(sourceRange.File) {
 			return "", ApiFailureBadRequest(fmt.Sprintf(
-				"source path %s must be relative and must not contain '..'", sourceRange.File))
+				"source path %s must be relative and must not contain '..'", sourceRange.File)) //l10n:ignore reply to a legacy worker's spawn request
 		}
 		if sourceRange.Start == 0 || sourceRange.End < sourceRange.Start {
 			return "", ApiFailureBadRequest(fmt.Sprintf(
-				"invalid source range %s:%d-%d; lines are one-based and inclusive",
+				"invalid source range %s:%d-%d; lines are one-based and inclusive", //l10n:ignore reply to a legacy worker's spawn request
 				sourceRange.File, sourceRange.Start, sourceRange.End))
 		}
 		content, err := backend.ReadContextFile(ctx, parentSessionID, sourceRange.File)
@@ -1510,12 +1529,12 @@ func BuildLegacySubagentPrompt(ctx context.Context, backend SubagentBackend, par
 			return "", ApiFailureFromError(ctx, err)
 		}
 		if !utf8.Valid(content) {
-			return "", ApiFailureBadRequest(fmt.Sprintf("source file %s is not UTF-8 text", sourceRange.File))
+			return "", ApiFailureBadRequest(fmt.Sprintf("source file %s is not UTF-8 text", sourceRange.File)) //l10n:ignore reply to a legacy worker's spawn request
 		}
 		lines := subagentSourceLines(string(content))
 		if sourceRange.End > uint64(len(lines)) {
 			return "", ApiFailureBadRequest(fmt.Sprintf(
-				"source range %s:%d-%d exceeds its %d lines",
+				"source range %s:%d-%d exceeds its %d lines", //l10n:ignore reply to a legacy worker's spawn request
 				sourceRange.File, sourceRange.Start, sourceRange.End, len(lines)))
 		}
 		fmt.Fprintf(&prompt, "\n\n--- source %s, lines %d-%d (one-based, inclusive) ---\n",
