@@ -177,13 +177,17 @@ export async function rawFetch(path: string, request: ApiRequest = {}): Promise<
   };
   for (;;) {
     const response = await fetch(url, init);
+    // A request its owner cancelled while the body drained decides nothing:
+    // it neither raises the upgrade banner nor signs the viewer out.
     if (response.status === 503 && response.headers.get('x-mj-upgrade') === 'pending') {
       await drain(response);
+      request.signal?.throwIfAborted();
       await waitForUpgrade(request.signal);
       continue;
     }
     if (response.status === 401) {
       await drain(response);
+      request.signal?.throwIfAborted();
       hooks.onUnauthorized();
       throw new ApiError(t('unauthorized'), 401);
     }

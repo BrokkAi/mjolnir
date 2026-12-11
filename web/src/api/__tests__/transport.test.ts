@@ -29,6 +29,24 @@ describe('apiFetch', () => {
     expect(failure).toMatchObject({ message: 'session busy', status: 409, code: 'busy' });
   });
 
+  it('leaves the viewer signed in when the owner cancels a 401 request while its body drains', async () => {
+    const unauthorized = vi.fn();
+    configureApi({ onUnauthorized: unauthorized });
+    const owner = new AbortController();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        owner.signal.addEventListener('abort', () => controller.error(owner.signal.reason));
+      },
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { status: 401 })));
+
+    const request = apiFetch('/api/v1/viewer/sessions', { signal: owner.signal });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    owner.abort();
+    await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+    expect(unauthorized).not.toHaveBeenCalled();
+  });
+
   it('waits out an upgrade 503 and sends the identical request body again', async () => {
     const upgrade = vi.fn();
     configureApi({ onUpgrade: upgrade });
