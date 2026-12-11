@@ -544,6 +544,10 @@ func (c *apiClient) do(ctx context.Context, request *apiRequest, authenticated b
 	if authenticated {
 		built.Header.Set("Authorization", "Bearer "+c.token)
 	}
+	// The daemon words its answers in the language of the client it answers;
+	// a command whose output is for programs or agents runs in English and
+	// sends none.
+	client.SetAcceptLanguage(built)
 	response, err := c.http.Do(built)
 	if err != nil {
 		cancel()
