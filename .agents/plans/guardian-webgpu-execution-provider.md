@@ -68,6 +68,12 @@ After this work, a user on x86-64 Linux with a GPU that Dawn accepts, or on macO
   Long-request p50 in an earlier sweep was `bucket` 2.0 s, `simple` 1.2 s, `disabled` 2.5 s. The weight allocator setting `session.use_device_allocator_for_initializers=1` saved nothing (+438 MiB host against +432 MiB).
   Evidence: `m1b/{disabled,bucket,simple}.log`, `m1/cache-*.log`, `m1/init-*.log`. The modes ran on different GPUs, and the sampled peaks can miss short spikes.
 
+- Observation: most of the host memory that loading appears to add is freed memory that has not been returned to the operating system. After load, only about 20 MiB of Go heap is live, about 14 MiB of it tokenizer tables. The rest of the ~140 MiB Go growth is freed pages the runtime has not yet scavenged. glibc keeps about 290 MiB (WebGPU) or 180 MiB (CPU) of native memory freed during model loading, which it does not return until `malloc_trim` is called. The 375 MiB embedding table already runs on WebGPU. `enableInt64`, disabling prepacking, the device initializer allocator, and loading from bytes saved nothing. Both paths already disable ORT's CPU arena; enabling it makes CPU inference about 2.5x faster on long inputs but holds about 2.8 GiB more afterwards.
+  Evidence: `.mj/agents/793211c58b1e98e0c27440a3c8fc9acf/findings.md` (heap profiles under `/mnt/optane/mjolnir-build/ort-webgpu/mem/`).
+
+- Observation: with one `malloc_trim(0)` after load, and `measure` scavenging Go pages before its snapshots, host memory added at load is 68.6 MiB on WebGPU and 627 MiB on CPU. Inference re-grows it. Absolute idle anonymous RSS after 146, 2,048 and 6,099 tokens was 167, 240 and 251 MiB on WebGPU, and 667, 840 and 1,224 MiB on CPU. The CPU growth predates this work and is tracked in #2045.
+  Evidence: `.mj/agents/c235b97cd1041bc6aa57a74502c620ea/trim-cpu.log`, `trim-gpu.log`.
+
 ## Decision Log
 
 - Decision: WebGPU becomes the one GPU mechanism for Stage 1. Retire the CUDA path on Linux at the end of Milestone 2, once the Linux WebGPU path passes its acceptance gate; keep CUDA until then. Retire DirectML on Windows in Milestone 4 only if WebGPU works there without Developer Mode on real hardware; otherwise Windows keeps DirectML and a tracking issue records why.
@@ -133,6 +139,10 @@ After this work, a user on x86-64 Linux with a GPU that Dawn accepts, or on macO
 - Decision: host memory has no hard acceptance threshold. Instead, find where the memory goes and take reasonable steps to shrink it. This replaces the "at most 450 MiB" gate.
   Rationale: the 450 MiB target came from one spike sample at the low end of a measured 425-499 MiB spread; the production median is about 491 MiB, against about 785 MiB for the CPU path. A scratch smaps diff attributes about +316 MiB to unnamed native mappings and +140 MiB to Go heap, and restricting Vulkan to the NVIDIA driver changes nothing. The user asked to "figure out what's going on and take reasonable steps to shrink the memory footprint without a hard gate that you obsess over at any cost". The investigation covers Go heap retention (likely shared with the CPU path), host copies of initializers used by CPU-placed nodes (the WebGPU EP's `enableInt64` option may move int64 Gather and shape operations to the GPU), the CPU arena, prepacking and the model proto. Each change is judged by its saving, its risk and score parity.
   Date/Author: 2026-12-11, user (review of the Milestone 2 gates).
+
+- Decision: after the Wolf session loads, call glibc's `malloc_trim(0)` once, on Linux, for every provider. Do not force a Go GC in the daemon. `guardian_eval measure` scavenges Go pages with `debug.FreeOSMemory()` before both of its snapshots.
+  Rationale: the trim returns about 290 MiB (WebGPU) or 180 MiB (CPU) of native memory that glibc would otherwise keep for the daemon's lifetime, at the cost of one call per load. It goes through purego, so no cgo is needed, and it is a no-op where glibc is absent. Freed Go pages are reused by the daemon or returned by the runtime's background scavenger, so forcing a GC in the daemon would only shrink RSS briefly; in `measure`, scavenging makes the figure count live memory only. Memory regrowth after inference is a separate, pre-existing CPU-path issue (#2045).
+  Date/Author: 2026-12-11, agent, under the user's direction to take reasonable steps without a hard threshold.
 
 ## Outcomes & Retrospective
 
@@ -533,3 +543,5 @@ Revision note (2026-12-11, deferred review round 6 findings): Milestone 2 accept
 Revision note (2026-12-11, Milestone 2 review check-in): `guardian_eval measure` no longer reads GPU telemetry; the user chose this after four review rounds of findings in that sampling. GPU memory is observed by an external `nvidia-smi` sampler matched to `measure`'s PID and timestamped phase boundaries, with 5-second idle windows. The Windows DirectML baseline uses `measure --provider directml`.
 
 Revision note (2026-12-11, Milestone 2 gate decision): the 450 MiB host-memory gate is replaced by an investigation and reasonable reductions, with the measured figures recorded. The latency gate is kept, measured on a lightly loaded host.
+
+Revision note (2026-12-11, memory investigation): most of the apparent load memory was freed pages. The daemon now trims glibc once after load, and `measure` scavenges Go pages before measuring. WebGPU adds about 69 MiB at load and CPU about 627 MiB. Memory regrowth after inference is #2045.
