@@ -396,7 +396,7 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 			delete(environment, "MJ_INSTANCE")
 		}
 	}
-	profile.Kind.ConfigureStagedHomeEnvironment(targetProfileHome, environment)
+	profile.Kind.ConfigureStagedHomeEnvironmentForTarget(targetProfileHome, backend.HostOS(), environment)
 	if err := profile.ConfigureExecutionEnvironment(executionPolicy, environment); err != nil {
 		return fail(err)
 	}

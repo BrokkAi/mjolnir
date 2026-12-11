@@ -1119,8 +1119,12 @@ func windowsManagedProvider(install string, harness core.HarnessKind) string {
 		return filepath.Join(install, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
 	case core.HarnessKindCodex:
 		return filepath.Join(install, "node_modules", "@openai", "codex-win32-x64", "vendor", "x86_64-pc-windows-msvc", "bin", "codex.exe")
-	case core.HarnessKindMuse:
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		return filepath.Join(install, "bin", "muse.exe")
+	case core.HarnessKindKimi:
+		return filepath.Join(install, "bin", "kimi.exe")
+	case core.HarnessKindGrok:
+		return filepath.Join(install, "bin", "grok.exe")
 	default:
 		return ""
 	}
@@ -1206,6 +1210,13 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 			return nil, err
 		}
 		command, args = node, append([]string{script}, bridgeArgs...)
+	case runtime.GOOS == "windows" && (harness == core.HarnessKindKimi || harness == core.HarnessKindGrok || harness == core.HarnessKindMuseNative):
+		command = cliEntrypoint
+		var err error
+		if args, err = nativeACPArgs(harness, executionPolicy, environment); err != nil {
+			dropLease()
+			return nil, err
+		}
 	case harness == core.HarnessKindMuse && EntrypointIsExecutable(filepath.Join(install, "node_modules/.bin/muse-acp")):
 		command, args = filepath.Join(install, "node_modules/.bin/muse-acp"), []string{}
 	case harness == core.HarnessKindMuse:
@@ -1227,11 +1238,15 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 			return nil, err
 		}
 	}
+	entrypoint := filepath.Join(install, selected.Entrypoint)
+	if runtime.GOOS == "windows" && (harness == core.HarnessKindKimi || harness == core.HarnessKindGrok || harness == core.HarnessKindMuseNative) {
+		entrypoint = cliEntrypoint
+	}
 	return &ManagedHarness{
 		Command:       command,
 		Args:          args,
 		Environment:   launchEnvironment,
-		Entrypoint:    filepath.Join(install, selected.Entrypoint),
+		Entrypoint:    entrypoint,
 		CLIEntrypoint: cliEntrypoint,
 		LeasePath:     leasePath,
 		CacheRoot:     cacheRoot,
@@ -3234,10 +3249,53 @@ func installKimiFromMetadata(ctx context.Context, staging string, environment ma
 		return err
 	}
 	entrypoint := filepath.Join(bin, "kimi")
+	if runtime.GOOS == "windows" {
+		entrypoint += ".exe"
+		archive := filepath.Join(staging, artifact.Filename)
+		github := fmt.Sprintf("https://github.com/MoonshotAI/kimi-code/releases/download/%%40moonshot-ai/kimi-code%%40%s/%s", core.KimiVersion, artifact.Filename)
+		if _, overridden := core.LookupEnvironment(environment, "MJ_TEST_KIMI_ARTIFACT_BASE"); overridden && testing.Testing() {
+			destinations = destinations[:1]
+		} else {
+			destinations = []string{github}
+		}
+		if err := downloadVerifiedFirstAsync(ctx, destinations, archive, artifact.Sha256, environment); err != nil {
+			return err
+		}
+		if err := extractKimiZip(core.PreparationCancellation(ctx), archive, entrypoint); err != nil {
+			return err
+		}
+		return os.Remove(archive)
+	}
 	if err := downloadVerifiedFirstAsync(ctx, destinations, entrypoint, artifact.Sha256, environment); err != nil {
 		return err
 	}
 	return os.Chmod(entrypoint, 0o755)
+}
+
+func extractKimiZip(ctx context.Context, archive, destination string) error {
+	z, err := zip.OpenReader(archive)
+	if err != nil {
+		return err
+	}
+	defer z.Close()
+	if len(z.File) != 1 || z.File[0].Name != "kimi.exe" || !z.File[0].Mode().IsRegular() {
+		return errors.New("Kimi archive does not contain exactly one regular kimi.exe")
+	}
+	input, err := z.File[0].Open()
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	output, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0666)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(output, cancellationReader{ctx, input})
+	closeErr := output.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	return closeErr
 }
 
 func installGrok(ctx context.Context, staging string, environment map[string]string) error {
@@ -3270,6 +3328,9 @@ func installGrokFromMetadata(ctx context.Context, staging string, environment ma
 		return err
 	}
 	entrypoint := filepath.Join(bin, "grok")
+	if runtime.GOOS == "windows" {
+		entrypoint += ".exe"
+	}
 	cancellation := core.PreparationCancellation(ctx)
 	extracted, err := core.SpawnBlockingIn(ctx, func() error {
 		return extractZstdFile(cancellation, archive, entrypoint)
@@ -3285,6 +3346,9 @@ func installGrokFromMetadata(ctx context.Context, staging string, environment ma
 	}
 	if err := os.Chmod(entrypoint, 0o755); err != nil {
 		return err
+	}
+	if runtime.GOOS == "windows" {
+		return nil
 	}
 	if err := os.Symlink("grok", filepath.Join(bin, "agent")); err != nil {
 		return fmt.Errorf("create managed Grok agent launcher: %w", err)
@@ -3429,6 +3493,13 @@ func validateEntrypoint(path string, selected core.HarnessPin, harness core.Harn
 			return fmt.Errorf("%s installer did not create %s", harness.DisplayName(), script)
 		}
 		if provider := windowsManagedProvider(path, harness); provider != "" && !EntrypointIsExecutable(provider) {
+			return fmt.Errorf("%s installer did not create %s", harness.DisplayName(), provider)
+		}
+		return nil
+	}
+	if runtime.GOOS == "windows" && (harness == core.HarnessKindKimi || harness == core.HarnessKindGrok || harness == core.HarnessKindMuseNative) {
+		provider := windowsManagedProvider(path, harness)
+		if !EntrypointIsExecutable(provider) {
 			return fmt.Errorf("%s installer did not create %s", harness.DisplayName(), provider)
 		}
 		return nil

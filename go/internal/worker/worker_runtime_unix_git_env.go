@@ -324,6 +324,9 @@ func ConfigureGithubCLI(root string, environment map[string]string, savedHome, e
 // configureGitSetup writes a launch's Git setup at root without mutating
 // the separate session token at tokenPath.
 func configureGitSetup(root, tokenPath string, environment map[string]string, savedHome, extraGlobalInclude *string, noGithubCredentials bool) error {
+	if !supportsPOSIXCredentialWrappers() && !noGithubCredentials {
+		return nil
+	}
 	paths := newGithubCliPaths(root)
 	bin := paths.bin
 	if gitEnvIsSymlink(bin) {
@@ -358,6 +361,11 @@ func configureGitSetup(root, tokenPath string, environment map[string]string, sa
 			return fmt.Errorf("resolve session GitHub token path: %w", err)
 		}
 		body = "token_file=" + core.PosixQuote(absolute) + "\n" + githubCLITokenWrapper
+	}
+	if !supportsPOSIXCredentialWrappers() {
+		// #1796 will enforce repository-local and URL-scoped Git credentials
+		// and block GitHub SSH without relying on POSIX wrappers.
+		return configureGitWithoutCredentials(root, environment, &paths, savedHome, extraGlobalInclude)
 	}
 	if err := writeExecutable(wrapper, wrapperPreamble+body); err != nil {
 		return err
@@ -493,17 +501,22 @@ func configureGitWithoutCredentials(root string, environment map[string]string, 
 	}
 	takeEnvironmentGitConfig(environment)
 	delete(environment, originalGitConfigGlobal)
-	sshWrapper := filepath.Join(paths.bin, "git-ssh")
-	if err := writeExecutable(sshWrapper, wrapperPreamble+gitSSHWrapper); err != nil {
-		return err
+	var sshCommand string
+	if supportsPOSIXCredentialWrappers() {
+		sshWrapper := filepath.Join(paths.bin, "git-ssh")
+		if err := writeExecutable(sshWrapper, wrapperPreamble+gitSSHWrapper); err != nil {
+			return err
+		}
+		sshCommand = core.PosixQuote(sshWrapper)
 	}
-	sshCommand := core.PosixQuote(sshWrapper)
 	for _, host := range []string{"github.com", "gist.github.com"} {
 		entries = append(entries,
 			gitConfigEntry{key: "credential.https://" + host + ".helper"},
 			gitConfigEntry{key: "http.https://" + host + ".extraheader"})
 	}
-	entries = append(entries, gitConfigEntry{key: "core.sshCommand", value: sshCommand})
+	if sshCommand != "" {
+		entries = append(entries, gitConfigEntry{key: "core.sshCommand", value: sshCommand})
+	}
 	rendered, err := renderGitConfig(entries)
 	if err != nil {
 		return err
@@ -512,6 +525,9 @@ func configureGitWithoutCredentials(root string, environment map[string]string, 
 		return err
 	}
 	credentialFreeEnvironment(root, environment)
+	if !supportsPOSIXCredentialWrappers() {
+		return nil
+	}
 	wrapper := wrapperPreamble + gitCredentialFreeWrapper +
 		`exec "$real_git" -c credential.https://github.com.helper= -c credential.https://gist.github.com.helper= -c http.https://github.com.extraheader= -c http.https://gist.github.com.extraheader= -c core.sshCommand=` +
 		core.PosixQuote(sshCommand) + " \"$@\"\n"
@@ -521,14 +537,23 @@ func configureGitWithoutCredentials(root string, environment map[string]string, 
 func credentialFreeEnvironment(root string, environment map[string]string) {
 	core.RemoveGithubAuthenticationEnvironment(environment)
 	for _, name := range []string{"GIT_CONFIG_PARAMETERS", "GIT_SSH", "GIT_SSH_COMMAND"} {
-		delete(environment, name)
+		removeEnvKey(environment, name)
 	}
-	environment["GH_CONFIG_DIR"] = filepath.Join(root, "gh-without-credentials")
-	environment["GIT_CONFIG_GLOBAL"] = filepath.Join(root, "gitconfig")
-	environment["MJ_GITHUB_CREDENTIALS"] = "disabled"
-	environment["GIT_CONFIG_NOSYSTEM"] = "1"
-	environment["GIT_TERMINAL_PROMPT"] = "0"
-	environment["GIT_ASKPASS"] = "/bin/false"
+	askpass := ""
+	if supportsPOSIXCredentialWrappers() {
+		askpass = "/bin/false"
+	}
+	for name, value := range map[string]string{
+		"GH_CONFIG_DIR":         filepath.Join(root, "gh-without-credentials"),
+		"GIT_CONFIG_GLOBAL":     filepath.Join(root, "gitconfig"),
+		"MJ_GITHUB_CREDENTIALS": "disabled",
+		"GIT_CONFIG_NOSYSTEM":   "1",
+		"GIT_TERMINAL_PROMPT":   "0",
+		"GIT_ASKPASS":           askpass,
+	} {
+		removeEnvKey(environment, name)
+		environment[name] = value
+	}
 }
 
 // SeedContainerGithubToken keeps the GitHub token that the controller put in

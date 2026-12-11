@@ -3,10 +3,13 @@
 package harnessinstall
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -15,6 +18,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/klauspost/compress/zstd"
 	"golang.org/x/sys/windows"
 )
 
@@ -220,5 +224,103 @@ func TestWindowsMuseBridgeUsesVerifiedNativeProvider(t *testing.T) {
 	}
 	if err := validateEntrypoint(install, core.Pin(core.HarnessKindMuse), core.HarnessKindMuse); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDirectKimiArtifactInstallsPinnedExecutableWindows(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var archive bytes.Buffer
+	z := zip.NewWriter(&archive)
+	entry, err := z.Create("kimi.exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entry.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server := harnessTestArtifactServer(t, archive.Bytes())
+	metadata := harnessTestMetadata(t, kimiRuntimeJSON)
+	sum := sha256.Sum256(archive.Bytes())
+	harnessTestPlatform(t, metadata)["sha256"] = fmt.Sprintf("%x", sum)
+	staging := t.TempDir()
+	if err := installKimiFromMetadata(context.Background(), staging, map[string]string{"MJ_TEST_KIMI_ARTIFACT_BASE": server}, metadata); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(staging, "bin", "kimi.exe")
+	output, err := core.RunBounded(context.Background(), exec.Command(path, "-test.run=^$"), 4096, 30*time.Second)
+	if err != nil || output.Status == nil || !output.Status.Success() {
+		t.Fatalf("installed executable: %s %s %v", output.Stdout, output.Stderr, err)
+	}
+	if err := validateEntrypoint(staging, core.Pin(core.HarnessKindKimi), core.HarnessKindKimi); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDirectGrokArtifactInstallsWindowsExecutable(t *testing.T) {
+	body := []byte("grok-windows-fixture")
+	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	compressed := encoder.EncodeAll(body, nil)
+	encoder.Close()
+	server := harnessTestArtifactServer(t, compressed)
+	metadata := harnessTestMetadata(t, grokRuntimeJSON)
+	sum := sha256.Sum256(compressed)
+	harnessTestPlatform(t, metadata)["sha256"] = fmt.Sprintf("%x", sum)
+	staging := t.TempDir()
+	if err := installGrokFromMetadata(context.Background(), staging, map[string]string{"MJ_TEST_GROK_ARTIFACT_BASE": server}, metadata); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(staging, "bin", "grok.exe")
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("grok artifact %q: %v", got, err)
+	}
+	if err := validateEntrypoint(staging, core.Pin(core.HarnessKindGrok), core.HarnessKindGrok); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(staging, "bin", "agent")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected POSIX agent symlink: %v", err)
+	}
+}
+
+func TestWindowsKimiZipRejectsUnexpectedEntries(t *testing.T) {
+	for _, name := range []string{"../kimi.exe", "/kimi.exe", `C:\kimi.exe`, "other.exe"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			archive := filepath.Join(root, "input.zip")
+			f, err := os.Create(archive)
+			if err != nil {
+				t.Fatal(err)
+			}
+			z := zip.NewWriter(f)
+			entry, err := z.Create(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := entry.Write([]byte("bad")); err != nil {
+				t.Fatal(err)
+			}
+			if err := z.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := extractKimiZip(context.Background(), archive, filepath.Join(root, "kimi.exe")); err == nil {
+				t.Fatal("unsafe archive accepted")
+			}
+		})
 	}
 }

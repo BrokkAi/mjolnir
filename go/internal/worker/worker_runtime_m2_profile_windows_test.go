@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -52,5 +53,31 @@ func TestWindowsClaudeProfileExcludesGlobalInstructionsWithoutCacheLink(t *testi
 	}
 	if _, err := os.Lstat(filepath.Join(xdg, "mbx", "config.toml")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("cache link exists: %v", err)
+	}
+}
+
+func TestWindowsMuseWritesAuthenticationUnderStagedHome(t *testing.T) {
+	muse := os.Getenv("MJ_TEST_MUSE_EXE")
+	if muse == "" {
+		t.Skip("set MJ_TEST_MUSE_EXE to the pinned managed Windows Muse executable")
+	}
+	root := t.TempDir()
+	home := filepath.Join(root, "config", "muse")
+	environment := map[string]string{}
+	core.HarnessKindMuseNative.ConfigureStagedHomeEnvironmentForTarget(home, core.SshHostOsWindows, environment)
+	if got := environment["XDG_CONFIG_HOME"]; got != filepath.Dir(home) {
+		t.Fatalf("config root %q, want %q", got, filepath.Dir(home))
+	}
+	command := exec.Command(muse, "auth", "set", "--api-key-stdin")
+	command.Env = os.Environ()
+	for name, value := range environment {
+		command.Env = append(command.Env, name+"="+value)
+	}
+	output, err := core.RunWithInput(command, []byte("synthetic-not-a-real-token\n"))
+	if err != nil || !output.Status.Success() {
+		t.Fatalf("write synthetic credential: %v, %s", err, output.Stderr)
+	}
+	if _, err := os.Stat(filepath.Join(home, "auth.json")); err != nil {
+		t.Fatalf("credential missing from staged home: %v", err)
 	}
 }

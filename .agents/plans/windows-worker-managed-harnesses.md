@@ -33,12 +33,14 @@ This plan is the critical path for three other plans running in parallel: their 
 - [x] (2026-12-11) Round 19: image Node demand follows the resolved program, with bundled harness version bounds and no npm requirement; custom native and JavaScript launches retain their distinct requirements.
 - [x] (2026-12-11) Round 20: provider inspection and freezing follow the selected bridge, and cache housekeeping errors warn without rejecting a healthy leased runtime.
 - [ ] Milestone 2 (including Windows session-creation preparation; Windows storage tracking is #1967): Claude, Codex, npm Muse and Mcode bridges from the managed install on Windows; the host-`PATH` launch removed; live proof on `minastirith`. Push immediately: other tracks wait for it.
-- [ ] Milestone 3: Kimi Code, Grok and native Muse from pinned Windows artifacts.
+- [ ] Milestone 3: native Kimi Code, Grok and Muse Windows artifact support was folded into Milestone 2 after review; their live answer proof remains pending usable account quota and login.
 - [ ] Milestone 4: managed preparation for worker upgrade on Windows (remove the upgrade-path skip and add its Windows space probe). Starts only after the upgrade track's Milestone 2 is on `master`.
 - [ ] Milestone 5: Claude stripped-credentials check ported to Windows and run.
 
 
 ## Surprises & Discoveries
+
+- A Linux controller previously calculated a nested Windows profile home using Linux path separators, so native Muse could not read its staged login. The controller now asks the single core environment calculation to use the target OS. Its first native retry authenticated and reached the same quota limit as the Linux control.
 
 - Round 18 selection audit: a healthy cache hit retains the old install path's abandoned-staging sweep and obsolete-directory collection while holding its install lock. Fake Node scripts used by login and container preparation now answer the combined probe; the remaining version-only fakes are used by shell preflight, a deliberately blocked cancellation probe, cache health, or a freeze test with an already-selected runtime. Image selection excludes symlinked managed binaries before executing them.
 
@@ -67,6 +69,9 @@ This plan is the critical path for three other plans running in parallel: their 
 
 
 ## Decision Log
+
+- Decision: after M2 review, fold the native Kimi and Grok artifacts and native Muse executable layout into M2; keep local Windows on the managed policy. The local Windows integration fixture seeds a private managed cache using the production receipt and lease contracts, so it exercises the same selection. Retain the platform-neutral credential-free Git environment on Windows while the POSIX wrappers remain deferred to #1796. Translate the Windows Codex notice. Parent, 2026-12-11.
+- Decision: compute staged harness home environment once with the target OS in core and pass that OS from the controller; retain OpenCode's worker-side recomputation only for older persisted launches that predate its config pin. Parent, 2026-12-11.
 
 - Decision: use `targets.WindowsTargetOf` and `WindowsTarget.WorkerCommand` for the managed preparation and Windows profile filtering after the upgrade and local-session tracks landed; local Windows is not offered until #2012. Parent, 2026-12-11.
 
@@ -239,6 +244,12 @@ The installer is designed to be rerun: a failed or cancelled install leaves no p
 
 
 ## Artifacts and Notes
+
+- Windows artifact SHA-256: Kimi Code 2.6.3 zip `8bde198845d238c32b5e682cf1dac881f766b1aa8cafa60154b329682bdfad1f`; Grok 1.0.89 compressed executable `abe852a2771ed2dc51ec4517897696a2db116f85b592e11274565c38f56a1082`.
+
+- Native Windows Kimi and Grok archive fixtures, checksum metadata tests, unsafe Kimi archive rejection, credential-free Git launch, and synthetic native Muse auth-home test passed. Kimi installed and reached its provider but its weekly quota was exhausted. Grok installed and reached ACP but the real login returned auth_required on both Linux and Windows. Native Muse installed and, after the target-path fix, authenticated and reached the provider; both Windows and Linux controls returned subscription quota exhausted (reset 2026-12-14). An answering turn for each remains pending usable accounts.
+- The local Windows integration test was cross-compiled. Minastirith has no Go installation and the test builds its real client and worker from source, so it could not be run there; its seeded cache selects the stand-in by its receipt and lease, and the test's distinctive response fails visibly if another executable runs.
+- Windows credential-free setup isolates host global Git helpers and GitHub authentication environment variables. Repository-local and URL-scoped Git credentials and GitHub SSH enforcement remain the tools track's #1796.
 
 - The pinned bridges take direct native provider paths: `CLAUDE_CODE_EXECUTABLE` is `node_modules/@anthropic-ai/claude-code/bin/claude.exe`, `CODEX_PATH` is `node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe`, and `MUSE_CLI` is `bin/muse.exe`. Mcode starts its JS package bin via managed Node. Pinned bridge source inspection is recorded in the agent's `windows-bridge-recon.md` report.
 - After upgrade M2 landed, the PowerShell-free staging path was retested on minastirith: Claude `6068b28c`, Codex `47c78ded`, and second Claude `1af431cb` each answered `WINDOWS-MANAGED-OK`. Each worker logged a managed harness cache hit and its LocalAppData Node and bridge paths; `where` found none of the Node, Claude or bridge executables on PATH. The isolated dashboard displayed `Codex on Windows: omitted 4 Linux filesystem grants (full list: daemon log)` during creation, and the daemon INFO log recorded all four paths. The notice remains transient. Native installer concurrency, cancellation, lease recovery, Muse provider, supervisor lease, Claude exclusion, and pinned Codex config tests passed after the merge; Windows and macOS cross-vet and the Go build passed. The full workerstaging suite hit the unrelated pin-cache timestamp flake #2013; five focused repetitions passed.

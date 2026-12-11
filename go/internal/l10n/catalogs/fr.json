@@ -1295,6 +1295,7 @@
     "Closed": "Fermée",
     "Closing": "Fermeture",
     "Code Review": "Relecture de code",
+    "Codex on Windows: omitted %d Linux filesystem grants (full list: daemon log): %s": "Codex sous Windows : %d autorisations de fichiers Linux omises (liste complète : journal du démon) : %s",
     "Codex only: the name of a profile file in the account directory, such as ds for ds.config.toml, layered over config.toml like codex -p ds.": "Codex uniquement : le nom d'un fichier de profil dans le répertoire du compte, par exemple ds pour ds.config.toml, appliqué par-dessus config.toml comme codex -p ds.",
     "Codex profile": "Profil Codex",
     "Codex with a custom provider: newest-flash, session (the session's model), or a model name. Blank: newest-flash.": "Codex avec un fournisseur personnalisé : newest-flash, session (le modèle de la session) ou un nom de modèle. Vide : newest-flash.",

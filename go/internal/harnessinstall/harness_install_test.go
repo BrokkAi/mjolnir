@@ -776,9 +776,6 @@ func TestKimiPinMatchesRuntimeMetadata(t *testing.T) {
 	if metadata["version"] != core.KimiVersion {
 		t.Fatalf("version %v", metadata["version"])
 	}
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows artifacts for Kimi arrive in #1792 Milestone 3")
-	}
 	if _, ok := harnessTestPlatform(t, metadata)["sha256"].(string); !ok {
 		t.Fatal("no sha256")
 	}
@@ -788,9 +785,6 @@ func TestGrokPinMatchesRuntimeMetadata(t *testing.T) {
 	metadata := harnessTestMetadata(t, grokRuntimeJSON)
 	if metadata["version"] != core.GrokVersion {
 		t.Fatalf("version %v", metadata["version"])
-	}
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows artifacts for Grok arrive in #1792 Milestone 3")
 	}
 	if _, ok := harnessTestPlatform(t, metadata)["sha256"].(string); !ok {
 		t.Fatal("no sha256")

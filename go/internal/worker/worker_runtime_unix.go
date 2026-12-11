@@ -3549,10 +3549,8 @@ func prepareHarnessPrivate(
 			}
 		}()
 		tokenPath := filepath.Join(root, "github-token")
-		if supportsPOSIXCredentialWrappers() {
-			if err := configureGitSetup(setup.path, tokenPath, gitEnvironment, workerHome, gitConfigInclude, noGithubCredentials); err != nil {
-				return nil, err
-			}
+		if err := configureGitSetup(setup.path, tokenPath, gitEnvironment, workerHome, gitConfigInclude, noGithubCredentials); err != nil {
+			return nil, err
 		}
 		if initialLaunch && noGithubCredentials {
 			// There is no running harness to protect on worker startup. A
