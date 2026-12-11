@@ -17258,6 +17258,11 @@
         "internal/chat/clipboard.go"
       ]
     },
+    "Windows cleanup on this machine failed; the session was kept. Retry Destroy. If the machine is gone for good, open Settings > Machines, remove it and any other SSH entry for that host, save, then run Destroy again.": {
+      "in": [
+        "internal/controller/controller_lifecycle.go"
+      ]
+    },
     "Windows clipboard helper returned an unsupported format": {
       "in": [
         "internal/chat/clipboard.go"

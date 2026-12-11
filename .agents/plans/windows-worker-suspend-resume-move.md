@@ -16,7 +16,7 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/27342692a3c8d865007f67dad37256ce/findings.md` of that session's clone) and reconnaissance of #1791 (`.mj/agents/a22b64e458b0ee714ce7ec4d80a97315/recon.md`). Move and recovery split out.
 - [x] (2026-12-11) Milestone 1: capture and real-worker live-sync tests ported and passed natively on Windows; SQLite and large-append tests passed.
 - [ ] Milestone 2: Go raw-record and owned-root cleanups use the read-only host-store runner; native Windows cleanup tests cover long paths, read-only and absent files, stop-before-remove, sharing retries and runner markers. Managed-harness Milestone 2 is on master; the live SSH destroy, mirror and delta checks remain pending. Suspend preflight remains guarded until Milestone 3.
-- [ ] Round-11 fixes: a failed startup create preparation remains retryable on the cleanup tick with backoff, and borrowed-worker cleanup continues past a matching lost placement to later environments. Review pending.
+- [ ] Round-12 fixes: a failed Windows cleanup retains the session unless its placement is confirmed lost; unavailable startup pins settle interrupted creates in both Provisioning and Disconnected. Direct Destroy checks a removed Windows placement before admission and carries the existing loss evidence into teardown. Review pending.
 - [ ] Milestone 3: suspend and in-place resume on the same Windows target, keeping the user's checkout; native harness state checked against real Claude Code and Codex; daemon-restart and failed-launch-retry cases; cross-OS refusal reworded; crossed Claude-to-Codex resume and Windows Move refusal tests pending.
 
 
@@ -35,6 +35,12 @@ After this plan, a Windows session keeps a live checkpoint mirror like any other
 
 
 ## Decision Log
+
+- Decision: helper cleanup failures on an unconfirmed Windows placement retain the session for retry, including a stopped session's raw launch record. Confirmed loss retains the existing warning behavior. Unavailable startup pins use the existing unfinished-provisioning failure owner for Disconnected creates with durable intents as well as Provisioning creates.
+  Date/Author: 2026-12-11, parent after round-11 review.
+
+- Decision: direct Destroy classifies a removed Windows placement before admission with the existing `PlacementNoLongerConfigured` owner and carries that evidence to the permit-checked destroy. Windows Resume remains refused. Settings > Machines offers Remove and Save; the refusal names this action and asks the user to retry Destroy.
+  Date/Author: 2026-12-11, parent after lost-host path check.
 
 - Decision: interrupted create preparation failures leave the durable create intent for the existing startup-cleanup retry tick. A conditional store update records the failure and backoff without overwriting a changed lifecycle; the tick uses the existing per-session worker-preparation slot. Definitively unavailable pinned builds settle the existing startup failure. `store/database_session_create.go` owns the conditional intent update. Borrowed-worker teardown handles confirmed-loss failures one environment at a time and continues to reachable environments.
   Date/Author: 2026-12-11, parent after round-10 review.

@@ -188,6 +188,58 @@ func TestPhoneDestroyMissingPinnedWindowsWorkerKeepsSession(t *testing.T) {
 	runPhoneDestroyMissingWindowsWorker(t, false, true)
 }
 
+func TestDirectDestroyConfirmsRemovedWindowsMachineBeforeAdmission(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nprintf 'MJOLNIR-SSH-SESSION-STARTED\\nAMD64\\n'\n"
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{}})
+	config := core.DefaultConfig()
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("removed Windows machine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("removed-windows-machine", workspace.ID, core.SessionStateRunning)
+	session.TargetTemplateID = "removed"
+	machine, err := core.NewMachineID("removed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.MachineID = &machine
+	session.Target = core.TargetLocatorSshBare{Host: "removed.test", Workspace: `.local\share\hel\workspaces\` + session.ID}
+	settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "removed.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"})
+	session.TargetRuntime = &settings
+	project := `C:\checkout`
+	session.ProjectDirectory = &project
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	if err := state.ForceDestroySession(t.Context(), session.ID, controller.BranchDispositionKeep); err != nil {
+		t.Fatalf("destroy removed host: %v", err)
+	}
+	record, err := store.ReadDurableSessionRecord(session.ID)
+	if err != nil || record != nil {
+		t.Fatalf("session after destroy=%+v err=%v", record, err)
+	}
+	notices := resumePublicNotices(state)
+	if len(notices) == 0 || !strings.Contains(notices[len(notices)-1].Text, "Resources may remain") {
+		t.Fatalf("missing loss warning: %+v", notices)
+	}
+}
+
 func runPhoneDestroyMissingWindowsWorker(t *testing.T, withChild, missingPin bool) {
 	t.Helper()
 	if !isolatedTestStore(t, daemonTestsModule) {

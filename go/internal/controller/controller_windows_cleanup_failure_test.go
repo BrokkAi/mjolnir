@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,6 +13,75 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
+
+func TestWindowsDestroyRetainsSessionWhenCleanupHelperFails(t *testing.T) {
+	if !isolatedEnvironmentChild(t, "MJ_TEST_WINDOWS_CLEANUP_STATUS") {
+		return
+	}
+	installIsolatedWriter(t)
+	source := filepath.Join(t.TempDir(), "hel.exe")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{
+		{Arch: "x86_64", Requirement: workerstaging.WorkerBinaryRequirementWindows}: {Availability: workerstaging.WorkerBinaryAvailabilityLocal{Path: source}},
+	}})
+	for i, scenario := range []string{"windows-cleanup", "remove-raw-launch-record", "stopped-raw"} {
+		failure := scenario
+		if scenario == "stopped-raw" {
+			failure = "remove-raw-launch-record"
+		}
+		id := fmt.Sprintf("%032x", 100+i)
+		template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
+		session := store.CheckpointTestSession(id)
+		session.State, session.Checkpoint = core.SessionStateRunning, nil
+		if scenario == "stopped-raw" {
+			session.State = core.SessionStateStopped
+		}
+		session.TargetTemplateID = "winbox"
+		session.Target = core.TargetLocatorSshBare{Host: "win.test", Workspace: ".local/share/hel/workspaces/" + id}
+		runtime := core.TargetRuntimeSettingsFromTemplate(template)
+		session.TargetRuntime = &runtime
+		if failure == "remove-raw-launch-record" {
+			directory := `C:\checkout`
+			session.ProjectDirectory = &directory
+		}
+		config := core.DefaultConfig()
+		config.Targets["winbox"] = template
+		state := core.NewStateState()
+		state.Sessions.Insert(id, session)
+		controller := Controller{Config: config, State: state}
+		PersistControllerFixture(&controller)
+		executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if command.Purpose == "detect target platform" {
+				return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
+			}
+			args := strings.Join(command.Args, " ")
+			if strings.Contains(args, "--hel-run") {
+				if strings.Contains(args, failure) {
+					return core.CommandOutput{Status: 1, Stderr: []byte("hel-run-start\nlocked\nhel-run-exit: 1\n")}, nil
+				}
+				return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+			}
+			return core.CommandOutput{}, nil
+		}}
+		err := store.WorkerTestScope(context.Background(), id, func(ctx context.Context) error {
+			if scenario == "stopped-raw" {
+				_, _, err := controller.DestroySessionControlledWithCheckoutAndLoss(ctx, id, executor, BranchDispositionKeep, CheckoutDispositionRemove, nil)
+				return err
+			}
+			_, err := controller.ForceDestroySession(ctx, id, executor, BranchDispositionKeep)
+			return err
+		})
+		refusal, ok := core.RefusalOf(err)
+		if err == nil || !ok || !strings.Contains(refusal.Message(), "Retry Destroy") || !strings.Contains(refusal.Message(), "Settings > Machines") {
+			t.Fatalf("%s: refusal=%v err=%v", failure, refusal, err)
+		}
+		if got := controller.State.Sessions.GetShared(id); got == nil || (scenario != "stopped-raw" && got.State != core.SessionStateError) {
+			t.Fatalf("%s: lost session: %+v", failure, got)
+		}
+	}
+}
 
 func TestBorrowerLossContinuesThroughOtherEnvironments(t *testing.T) {
 	if !isolatedEnvironmentChild(t, "MJ_TEST_BORROWER_MULTIPLE_LOSS") {

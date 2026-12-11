@@ -372,7 +372,7 @@ func killRetiredEnvironmentWorker(permit *store.WorkerPermit, executor core.Comm
 				return nil
 			}
 		}
-		return err
+		return windowsDestroyCleanupFailure(target, err)
 	}
 	return nil
 }
@@ -416,7 +416,7 @@ func (r *reclamation) removeTargets(ctx context.Context, executor core.CommandEx
 				reports[i].V0, reports[i].V1 = report[0], report[1]
 			}
 			if err := cleanupOwnedReports(r, backend, r.environment.OwnerSessionID, reports, executor); err != nil {
-				return err
+				return windowsDestroyCleanupFailure(backend, err)
 			}
 		default:
 		}
@@ -437,7 +437,7 @@ func (r *reclamation) removeTargets(ctx context.Context, executor core.CommandEx
 				return err
 			}
 			if _, err := plan.Execute(executor, workerstaging.ControlWorker{}); err != nil {
-				return err
+				return windowsDestroyCleanupFailure(target, err)
 			}
 		}
 	}
@@ -497,7 +497,7 @@ func executeOwnedTargetCleanup(ctx context.Context, authority *reclamation, targ
 			return absentErr
 		}
 		if !absent {
-			return err
+			return windowsDestroyCleanupFailure(target, err)
 		}
 		slog.Warn("target cleanup failed but exact absence was confirmed", "session_id", sessionID, "error", err.Error())
 	}
@@ -586,7 +586,7 @@ func stopWorkersInEnvironmentsWithLoss(ctx context.Context, sessionID string, co
 				return err
 			}
 			if err := workerstaging.StopWorker(permit, executor, &target, root); err != nil {
-				if !handle(environmentWorkerRemoteError{cause: err, environment: *environment, worker: workers[i]}) {
+				if !handle(environmentWorkerRemoteError{cause: windowsDestroyCleanupFailure(&target, err), environment: *environment, worker: workers[i]}) {
 					return joinRetirementFailures(failures)
 				}
 				continue
@@ -598,7 +598,7 @@ func stopWorkersInEnvironmentsWithLoss(ctx context.Context, sessionID string, co
 					return err
 				}
 				if _, err := plan.Execute(executor, workerstaging.ControlWorker{}); err != nil {
-					if !handle(environmentWorkerRemoteError{cause: err, environment: *environment, worker: workers[i]}) {
+					if !handle(environmentWorkerRemoteError{cause: windowsDestroyCleanupFailure(&target, err), environment: *environment, worker: workers[i]}) {
 						return joinRetirementFailures(failures)
 					}
 				}
@@ -1363,22 +1363,33 @@ func CommitConfirmedTargetLoss(session *core.SessionRecord, loss *ConfirmedTarge
 	return state, nil
 }
 
-// Build removal evidence while the caller holds configuration and lifecycle admission.
+// RemovedPlacementLoss builds evidence for the session's live placement.
 func RemovedPlacementLoss(session *core.SessionRecord, config *core.Config) (ConfirmedTargetLoss, bool) {
-	if !PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, config) {
-		return ConfirmedTargetLoss{}, false
-	}
 	if session.Target == nil {
 		return ConfirmedTargetLoss{}, false
 	}
+	loss, found, _ := RemovedPlacementLossWithError(session, config)
+	return loss, found
+}
+
+// RemovedPlacementLossWithError also covers stopped attached checkouts whose
+// environment retains the host, and reports failures reading that placement.
+func RemovedPlacementLossWithError(session *core.SessionRecord, config *core.Config) (ConfirmedTargetLoss, bool, error) {
+	target, machine, found, err := lossPlacement(session)
+	if err != nil || !found {
+		return ConfirmedTargetLoss{}, false, err
+	}
+	if !PlacementNoLongerConfigured(target, session.TargetTemplateID, machine, config) {
+		return ConfirmedTargetLoss{}, false, nil
+	}
 	return ConfirmedTargetLoss{
-		target:           session.Target,
-		machineID:        session.MachineID,
+		target:           target,
+		machineID:        machine,
 		targetTemplateID: session.TargetTemplateID,
 		ec2:              nil,
 		machine:          nil,
 		template:         config.Targets[session.TargetTemplateID],
-	}, true
+	}, true, nil
 }
 
 //sumtype:decl

@@ -172,29 +172,41 @@ func TestInterruptedCreateUnavailablePinSurfacesStartupFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session := runtimeTestSession("create-unavailable-pin", workspace.ID, core.SessionStateProvisioning)
-	session.TargetTemplateID = "winbox"
-	if err := store.SaveNewSession(&session, nil, nil, false); err != nil {
-		t.Fatal(err)
+	for _, initial := range []core.SessionState{core.SessionStateProvisioning, core.SessionStateDisconnected} {
+		session := runtimeTestSession("create-unavailable-pin-"+initial.AsStr(), workspace.ID, initial)
+		session.TargetTemplateID = "winbox"
+		if err := store.SaveNewSession(&session, nil, nil, false); err != nil {
+			t.Fatal(err)
+		}
+		intents, err := store.LoadSessionCreateIntents()
+		if err != nil || len(intents) != 1 {
+			t.Fatalf("intents=%v err=%v", intents, err)
+		}
+		state := testRuntimeStateLoadingTheStore(t)
+		start := func(context.Context, string, LifecycleControl, createInputs, *string) error {
+			return fmt.Errorf("pinned worker unavailable: %w", workerstaging.ErrWindowsWorkerNeedsPreparation)
+		}
+		if _, err := state.recoverCreatesUsing(t.Context(), t.Context(), intents, start); err != nil {
+			t.Fatal(err)
+		}
+		pollDaemonTest(t, daemonTestWait, "visible startup failure", func() bool {
+			record, _ := store.ReadDurableSessionRecord(session.ID)
+			return record != nil && record.State == core.SessionStateError && record.LastError != nil && strings.Contains(*record.LastError, "pinned worker unavailable")
+		})
+		remaining, err := store.LoadSessionCreateIntents()
+		if err != nil || len(remaining) != 0 {
+			t.Fatalf("%s intents=%v err=%v", initial.AsStr(), remaining, err)
+		}
 	}
-	intents, err := store.LoadSessionCreateIntents()
-	if err != nil || len(intents) != 1 {
-		t.Fatalf("intents=%v err=%v", intents, err)
+	ordinary := runtimeTestSession("ordinary-disconnected", workspace.ID, core.SessionStateDisconnected)
+	if err := store.SaveSession(&ordinary); err != nil {
+		t.Fatal(err)
 	}
 	state := testRuntimeStateLoadingTheStore(t)
-	start := func(context.Context, string, LifecycleControl, createInputs, *string) error {
-		return fmt.Errorf("pinned worker unavailable: %w", workerstaging.ErrWindowsWorkerNeedsPreparation)
-	}
-	if _, err := state.recoverCreatesUsing(t.Context(), t.Context(), intents, start); err != nil {
-		t.Fatal(err)
-	}
-	pollDaemonTest(t, daemonTestWait, "visible startup failure", func() bool {
-		record, _ := store.ReadDurableSessionRecord(session.ID)
-		return record != nil && record.State == core.SessionStateError && record.LastError != nil && strings.Contains(*record.LastError, "pinned worker unavailable")
-	})
-	remaining, err := store.LoadSessionCreateIntents()
-	if err != nil || len(remaining) != 0 {
-		t.Fatalf("intents=%v err=%v", remaining, err)
+	state.failUnfinishedProvisioning(t.Context(), ordinary.ID, "stale failure")
+	current, err := store.ReadDurableSessionRecord(ordinary.ID)
+	if err != nil || current == nil || current.State != core.SessionStateDisconnected {
+		t.Fatalf("ordinary disconnected=%+v err=%v", current, err)
 	}
 }
 
