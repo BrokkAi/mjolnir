@@ -377,8 +377,11 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			configuration.Goal = &goal
 			mutation.Configuration = &configuration
 		}
-		pushSystemWithID(mutation, event,
-			fmt.Sprintf("%s%d", core.SessionRestartItemPrefix, event.Ordinal), core.SessionRestartText)
+		// The stored text stays the English marker older readers match; the
+		// words let each reader see the line in their language.
+		restarted := l10n.Msg(core.SessionRestartText)
+		pushSystemWithWords(mutation, event,
+			fmt.Sprintf("%s%d", core.SessionRestartItemPrefix, event.Ordinal), core.SessionRestartText, &restarted)
 		if current.ActiveTurn == nil {
 			// Settlement starts at the running turn, or the open autonomous
 			// turn and its adopted start, and otherwise at the markerless

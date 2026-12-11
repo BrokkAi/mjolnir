@@ -2960,7 +2960,8 @@
     },
     "%s set to %s": {
       "in": [
-        "internal/transcript/transcript.go"
+        "internal/transcript/transcript.go",
+        "internal/worker/relay_commands.go"
       ]
     },
     "%s staged %s. Review and press Save to keep, or Esc to discard.": {
@@ -7856,6 +7857,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Execution policy restored": {
+      "in": [
+        "internal/worker/relay_commands.go"
+      ]
+    },
     "Existing bundle to run. Bare targets use `--project-directory` instead": {
       "in": [
         "internal/cli/api_commands.go"
@@ -8388,6 +8394,11 @@
     "Go, Gradle, Turbo and Bazel on local disk. Nx 23.2+ uses ~/.nx. Blank uses ~/.cache/mjolnir/build.": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Goal: %s": {
+      "in": [
+        "internal/worker/relay_commands.go"
       ]
     },
     "Google OAuth login": {
@@ -14497,6 +14508,11 @@
         "internal/daemon/daemon_close.go"
       ]
     },
+    "Session mode: %s": {
+      "in": [
+        "internal/worker/relay_commands.go"
+      ]
+    },
     "Session must be running (idle) or parked to fix suspend blockers (current state: %s).": {
       "in": [
         "internal/daemon/daemon_close.go"
@@ -18138,6 +18154,11 @@
     "[prompt]": {
       "in": [
         "internal/tui/wizards_render.go"
+      ]
+    },
+    "[session restarted]": {
+      "in": [
+        "internal/transcript/projection_observation.go"
       ]
     },
     "[subcommands: %s]": {
