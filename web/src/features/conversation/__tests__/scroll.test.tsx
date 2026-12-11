@@ -38,7 +38,7 @@ function Harness({ apiRef, ...options }: HarnessProps) {
     sessionId: 's1',
     hasLoaded: true,
     contentVersion: 'v1',
-    olderCount: 0,
+    olderHead: null,
     latestSeq: 0,
     streaming: null,
     canMarkRead: false,
@@ -204,10 +204,10 @@ describe('useConversationScroll', () => {
     expect(apiRef.current?.paused).toBe(true);
   });
 
-  it('compensates the viewport synchronously when earlier history is prepended', () => {
+  it('compensates the viewport synchronously when earlier history is prepended, not when stored rows are appended', () => {
     const apiRef: { current: ConversationScroll | null } = { current: null };
     const geometry = { scrollHeight: 1000, clientHeight: 500 };
-    const { rerender } = render(<Harness apiRef={apiRef} olderCount={0} contentVersion="v1" />);
+    const { rerender } = render(<Harness apiRef={apiRef} olderHead={null} contentVersion="v1" />);
     const scroller = screen.getByTestId('conversation-scroll');
     installGeometry(scroller, geometry);
     scroller.scrollTop = 0;
@@ -216,16 +216,22 @@ describe('useConversationScroll', () => {
     expect(apiRef.current?.mode).toBe('detached');
 
     geometry.scrollHeight = 1400;
-    rerender(<Harness apiRef={apiRef} olderCount={1} contentVersion="v1" />);
+    rerender(<Harness apiRef={apiRef} olderHead="a" contentVersion="v1" />);
 
     expect(scroller.scrollTop).toBe(400);
     expect(apiRef.current?.mode).toBe('detached');
+
+    // A refreshed history appends stored rows below the reader: the earliest
+    // row is unchanged, so the viewport stays where it is.
+    geometry.scrollHeight = 1700;
+    rerender(<Harness apiRef={apiRef} olderHead="a" contentVersion="v2" />);
+    expect(scroller.scrollTop).toBe(400);
   });
 
   it('anchors a prepend to where the reader is now when they scrolled while earlier history loaded', () => {
     const apiRef: { current: ConversationScroll | null } = { current: null };
     const geometry = { scrollHeight: 1000, clientHeight: 500 };
-    const { rerender } = render(<Harness apiRef={apiRef} olderCount={0} contentVersion="v1" />);
+    const { rerender } = render(<Harness apiRef={apiRef} olderHead={null} contentVersion="v1" />);
     const scroller = screen.getByTestId('conversation-scroll');
     installGeometry(scroller, geometry);
     scrollTo(scroller, 0);
@@ -234,7 +240,7 @@ describe('useConversationScroll', () => {
     // The request is in flight; the reader scrolls on before it lands.
     scrollTo(scroller, 300);
     geometry.scrollHeight = 1400;
-    rerender(<Harness apiRef={apiRef} olderCount={1} contentVersion="v1" />);
+    rerender(<Harness apiRef={apiRef} olderHead="a" contentVersion="v1" />);
 
     expect(scroller.scrollTop).toBe(700); // 300 live + 400 prepended, not 0 + 400
   });
@@ -303,7 +309,7 @@ describe('useConversationScroll', () => {
         enabled: mounted,
         hasLoaded: true,
         contentVersion: 'v1',
-        olderCount: 0,
+        olderHead: null,
         latestSeq: 0,
         streaming: null,
         canMarkRead: false,

@@ -138,14 +138,14 @@ export default function ConversationView({ sessionId, subagentParentId, childKin
   }, [sessionId, queuedKey, cached?.pendingLocalPrompts.length]);
 
   const streamingKey = useMemo(() => selectStreamingEntryKey(session, cached), [session, cached]);
-  const olderCount = useMemo(() => cached ? visibleOlderItems(cached).length : 0, [cached]);
+  const olderHead = useMemo(() => (cached ? visibleOlderItems(cached)[0]?.stable_id ?? null : null), [cached]);
   const scroll = useConversationScroll({
     sessionId,
     // The transcript scroller only mounts once detail and the first page exist.
     enabled: Boolean(detail && cached?.hasLoaded),
     hasLoaded: Boolean(cached?.hasLoaded),
     contentVersion: cached ? transcriptContentVersion(cached) : 'empty',
-    olderCount,
+    olderHead,
     latestSeq: cached?.latestSeq ?? 0,
     streaming: streamingKey,
     canMarkRead: sessionCanMarkRead(session),

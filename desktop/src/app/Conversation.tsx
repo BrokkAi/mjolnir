@@ -121,7 +121,7 @@ export function Conversation({ sessionId, pane }: { sessionId: string; pane: 'ma
     enabled: Boolean(detail && cached?.hasLoaded),
     hasLoaded: Boolean(cached?.hasLoaded),
     contentVersion: cached ? transcriptContentVersion(cached) : 'empty',
-    olderCount: cached ? visibleOlderItems(cached).length : 0,
+    olderHead: cached ? visibleOlderItems(cached)[0]?.stable_id ?? null : null,
     latestSeq: cached?.latestSeq ?? 0,
     streaming: streamingKey,
     canMarkRead: sessionCanMarkRead(session),
