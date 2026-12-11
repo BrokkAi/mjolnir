@@ -347,7 +347,11 @@ use_gpu = true
 | `enabled` | boolean | no | `true` | Globally enables or disables Mjolnir's permission guardian across all profiles. `false` sends pending requests to you immediately for daemon reviews and new sessions, overriding per-profile `mjolnir_guardian = true`. |
 | `local_classifier` | boolean | no | `true` | Runs the local zero-shot Wolf Defender Jev ONNX approve-only first stage before escalating to utility or ACP review. `false` skips Stage 1 immediately without loading the local model. |
 | `use_gpu` | boolean | no | `true` | Allows the local Wolf classifier to use a GPU execution provider when available (`false` keeps Stage-1 inference on CPU). Takes effect when the background server next starts. |
-| `gpu_device` | integer | no | default device | GPU device index for the local classifier. Takes effect on daemon restart. |
+| `gpu_device` | integer | no | default device | Legacy GPU device index for the local classifier. Clear it to allow automatic WebGPU selection; DirectML on Windows still honors it. Takes effect on daemon restart. |
+
+On Linux, `use_gpu` uses WebGPU without a CUDA install. If the graphics driver
+rejects all hardware adapters but offers software Vulkan, WebGPU may use
+software emulation, which is correct but can be slower than CPU inference.
 | `container_permissions` | string | no | `yolo` | Approval policy for newly created containers: `yolo` or `guardian`. |
 
 ## Automatic review `[review]`

@@ -944,21 +944,10 @@ func OptionLabel(path []string, value, draft any) string {
 func (s SettingsText) OptionLabel(path []string, value, draft any) string {
 	if settingsPathIs(path, "guardian", "gpu_device") {
 		if value == nil {
-			return s.loc.F("Default (GPU %d)", 0)
+			return s.loc.T("Automatic")
 		}
 		index, _ := settingsU64(value)
-		if gpus, ok := settingsArray(settingsGet(draft, "__guardian_gpus")); ok {
-			for _, gpu := range gpus {
-				if !wiretypes.SettingsEqual(settingsGet(gpu, "index"), value) {
-					continue
-				}
-				if name, ok := settingsString(settingsGet(gpu, "name")); ok {
-					return s.loc.F("GPU %d: %s", index, name)
-				}
-				break
-			}
-		}
-		return s.loc.F("GPU %d (not currently detected)", index)
+		return s.loc.F("GPU %d (configured)", index)
 	}
 	if settingsPathIs(path, "guardian", "container_permissions") {
 		text, _ := settingsString(value)
@@ -1017,21 +1006,11 @@ func Choices(path []string, draft any) []any {
 		key = path[len(path)-1]
 	}
 	if settingsPathIs(path, "guardian", "gpu_device") {
-		gpus, _ := settingsArray(settingsGet(draft, "__guardian_gpus"))
-		if len(gpus) == 0 {
-			return []any{}
-		}
-		choices := []any{nil}
-		for _, gpu := range gpus {
-			if index, ok := settingsU64(settingsGet(gpu, "index")); ok {
-				choices = append(choices, index)
-			}
-		}
 		current := settingsPath(draft, "guardian", "gpu_device")
-		if _, isU64 := settingsU64(current); isU64 && !settingsContains(choices, current) {
-			choices = append(choices, current)
+		if current != nil {
+			return []any{nil, current}
 		}
-		return choices
+		return []any{nil}
 	}
 	task, index, subagent := SubagentOptionsPath(path)
 	reviewer := len(path) == 4 && path[0] == "review" && path[1] == "reviewers"
@@ -1244,7 +1223,7 @@ func (s SettingsText) SpecificHelp(path []string) (string, bool) {
 	case settingsPathIs(path, "guardian", "local_classifier"):
 		return s.loc.T("Controls daemon reviews and new sessions immediately. When off, Stage 1 is skipped and review goes to utility/ACP."), true
 	case settingsPathIs(path, "guardian", "gpu_device"):
-		return s.loc.T("Which GPU device index to use for the local classifier when GPU acceleration is enabled. Blank uses the default GPU (0). Takes effect when the background server next starts."), true
+		return s.loc.T("Clear a configured GPU index to allow automatic WebGPU selection. DirectML on Windows still uses the index. Takes effect when the background server next starts."), true
 	case settingsPathIs(path, "guardian", "container_permissions"):
 		return s.loc.T("Whether newly created containerized sessions run without approvals (yolo) or with guardian approvals (native harness guardian if any, plus Mjolnir's Wolf and Stage 2 guardian on top)."), true
 	case settingsPathIs(path, "guardian", "use_gpu"):

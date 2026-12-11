@@ -54,7 +54,6 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
-	"github.com/BrokkAi/mjolnir/go/internal/githubrelevance"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
@@ -4874,7 +4873,7 @@ func (a *ApiBackend) GuardianStats(ctx context.Context) (core.GuardianStatsRespo
 		if err != nil {
 			return core.GuardianStatsResponse{}, err
 		}
-		return core.GuardianStatsResponse{Stats: stats, AvailableGpus: githubrelevance.DiscoverGpuDevices()}, nil
+		return core.GuardianStatsResponse{Stats: stats}, nil
 	})
 }
 
