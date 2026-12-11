@@ -1145,7 +1145,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │Total ? · last 24 clock hours · estimated API USD               │
   │▸ Weekly Pace · Forecast: OpenAI over pace, Anthropic slack · ~…│
   │Session / Model             Profile           Est $       Tokens│
-  │▸ Investigate recovery · …  codex                 ?            —│
+  │▸ Write release notes · 0…  claude          $8.200+   1,100,000+│
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Ent│
   │Sub-agents included · profile filters turns · + partial · ░ unpr│
   │  Refresh     Close                                             │

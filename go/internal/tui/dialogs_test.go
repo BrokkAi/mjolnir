@@ -1461,13 +1461,22 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	}
 	usage.HandleKey(key(tea.KeyHome))
 	drawn(usage, 120, 36)
-	// The heading is not selectable, and disclosure keys on the first role
-	// must not expand a session.
-	usage.HandleKey(key(tea.KeyUp))
+	// Disclosure keys on a role row, with the list focused, must not expand
+	// a session.
 	usage.HandleKey(key(tea.KeyRight))
 	usage.HandleKey(key(tea.KeyEnter))
+	if mode := usage.mode.(ModeSessionUsageReport); len(mode.expandedSessions) != 0 || mode.selectedRow != 0 || !mode.form.IsFocused(UsageControlRows) {
+		t.Fatal("disclosure keys on the first role changed the selection or the focus")
+	}
+	// The heading is not selectable: Up from the first role leaves the list.
+	usage.HandleKey(key(tea.KeyUp))
 	if mode := usage.mode.(ModeSessionUsageReport); len(mode.expandedSessions) != 0 || mode.selectedRow != 0 {
-		t.Fatal("disclosure keys or Up changed the first role selection")
+		t.Fatal("Up changed the first role selection")
+	}
+	// Up focused Weekly Pace; collapse it again, as the scenarios below expect.
+	usage.HandleKey(key(tea.KeyLeft))
+	if mode, ok := usage.mode.(ModeSessionUsageReport); ok {
+		mode.form.Focus(UsageControlRows)
 	}
 	usage.HandleKey(key(tea.KeyEnd))
 	drawn(usage, 120, 36)
@@ -1477,7 +1486,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	for _, role := range report.AgentUsage {
 		roleRows += 1 + len(role.Models)
 	}
-	for range roleRows + 1 {
+	for range roleRows {
 		usage.HandleKey(key(tea.KeyDown))
 		drawn(usage, 120, 36)
 	}
@@ -1514,7 +1523,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	}
 	usage.HandleKey(key(tea.KeyHome))
 	// Scroll past the role rows to the sessions.
-	for range roleRows + 1 {
+	for range roleRows {
 		usage.HandleKey(key(tea.KeyDown))
 		drawn(usage, 120, 36)
 	}
