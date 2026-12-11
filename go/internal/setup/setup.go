@@ -420,9 +420,7 @@ func BuildConfig(homes []DiscoveredHome, repository *string) core.Config {
 		})
 	}
 
-	if core.LocalSessionsAvailable {
-		config.Targets["localhost"] = core.TargetTemplateLocalBare{}
-	}
+	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
 	return config
 }
 

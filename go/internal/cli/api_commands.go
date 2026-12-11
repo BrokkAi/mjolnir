@@ -1810,14 +1810,10 @@ func refuseUnknownTarget(named string, targets []server.LaunchTarget) error {
 		}
 		ids = append(ids, target.ID)
 	}
-	why := ""
-	if named == "localhost" && !core.LocalSessionsAvailable {
-		why = l10n.T(" A Windows machine runs no sessions itself, so it has no localhost target; run them in a container or on an SSH host.")
-	}
 	if len(ids) == 0 {
-		return l10n.Errorf("mj new: there is no target named %q.%s This instance has no targets (see `mj hosts`).", named, why)
+		return l10n.Errorf("mj new: there is no target named %q. This instance has no targets (see `mj hosts`).", named)
 	}
-	return l10n.Errorf("mj new: there is no target named %q.%s Pass --target with one of: %s", named, why, strings.Join(ids, ", "))
+	return l10n.Errorf("mj new: there is no target named %q. Pass --target with one of: %s", named, strings.Join(ids, ", "))
 }
 
 func inferNewSessionInputs(ctx context.Context, args *newArgs, requestedWorkspace *string) (

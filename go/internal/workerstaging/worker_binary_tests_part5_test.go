@@ -421,7 +421,7 @@ func TestRemoteUpgradePreparesManagedHarnessWithoutTouchingRunningWorker(t *test
 }
 
 func TestLocalUpgradePreflightUsesCurrentBinaryAndPreservesLaunchPolicy(t *testing.T) {
-	if !core.LocalSessionsAvailable {
+	if runtime.GOOS == "windows" {
 		t.Skip("#1291: prepares a local bare worker's managed harness; a Windows host runs the harness it provides")
 	}
 	var recorded *core.CommandSpec

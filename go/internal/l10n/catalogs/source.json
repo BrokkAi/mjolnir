@@ -1264,11 +1264,6 @@
       ],
       "other": " (%d started turns without a completion report)"
     },
-    " A Windows machine runs no sessions itself, so it has no localhost target; run them in a container or on an SSH host.": {
-      "in": [
-        "internal/cli/api_commands.go"
-      ]
-    },
     " AFK ": {
       "in": [
         "internal/tui/operator_away.go"
@@ -19988,12 +19983,12 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "mj new: there is no target named %q.%s Pass --target with one of: %s": {
+    "mj new: there is no target named %q. Pass --target with one of: %s": {
       "in": [
         "internal/cli/api_commands.go"
       ]
     },
-    "mj new: there is no target named %q.%s This instance has no targets (see `mj hosts`).": {
+    "mj new: there is no target named %q. This instance has no targets (see `mj hosts`).": {
       "in": [
         "internal/cli/api_commands.go"
       ]

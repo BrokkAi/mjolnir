@@ -2705,10 +2705,7 @@ func (c Config) WithLocalTargets() Config {
 		id       string
 		template TargetTemplate
 	}
-	var defaults []candidate
-	if LocalSessionsAvailable {
-		defaults = append(defaults, candidate{"localhost", TargetTemplateLocalBare{}})
-	}
+	defaults := []candidate{{"localhost", TargetTemplateLocalBare{}}}
 	if runtime.GOOS != "darwin" {
 		defaults = append(defaults, candidate{"podman", TargetTemplateLocalPodman{ContainerTemplate: container}})
 	}

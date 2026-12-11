@@ -32,7 +32,7 @@ type GithubCliPaths struct {
 func newGithubCliPaths(root string) GithubCliPaths {
 	bin := filepath.Join(root, "bin")
 	return GithubCliPaths{
-		wrapper:   filepath.Join(bin, "gh"),
+		wrapper:   launcherPath(bin, launcherGh),
 		bin:       bin,
 		gitConfig: filepath.Join(root, "gitconfig"),
 	}
@@ -256,9 +256,17 @@ export PATH
 // (personConfigHome, or none), so a session that reads the host's login
 // finds it (#1401, #1402).
 func ConfigureSlopcopCLI(root, login string, restoreConfigHome bool, personConfigHome *string) error {
-	wrapper := filepath.Join(newGithubCliPaths(root).bin, "slopcop")
+	bin := newGithubCliPaths(root).bin
+	wrapper := launcherPath(bin, launcherSlopcop)
 	if gitEnvIsSymlink(wrapper) {
 		return fmt.Errorf("slopcop wrapper %s is a symbolic link", wrapper)
+	}
+	if sessionLaunchersArePrograms {
+		settings := slopcopLauncherSettings{Login: login, RestoreConfigHome: restoreConfigHome, PersonConfigHome: personConfigHome}
+		if err := writeLauncherSettings(root, slopcopLauncherSettingsFile, settings); err != nil {
+			return err
+		}
+		return installLaunchers(bin, launcherSlopcop)
 	}
 	configHome := ""
 	switch {
@@ -300,7 +308,18 @@ exec gh "$@"
 
 // githubCLICredentialFreeWrapper is the `gh` wrapper body of a session
 // without GitHub credentials.
-const githubCLICredentialFreeWrapper = `unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+//
+// An empty configuration directory is not enough: `gh auth token` and `gh auth
+// git-credential` read the operating system's keyring (Windows Credential
+// Manager, the macOS Keychain, the Secret Service) whatever the directory
+// holds, and print the host's login. The wrapper refuses both (#1994);
+// ghCommandReadsStoredLogin is the same rule for the Windows launcher.
+const githubCLICredentialFreeWrapper = `case "${1-} ${2-}" in
+    "auth token"|"auth git-credential")
+        echo "mj: gh $1 $2 is not available: this session has no GitHub credentials" >&2
+        exit 1 ;;
+esac
+unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
 GH_CONFIG_DIR=$script_dir/../gh-without-credentials
 GH_PROMPT_DISABLED=1
 export GH_CONFIG_DIR GH_PROMPT_DISABLED
@@ -341,6 +360,7 @@ func configureGitSetup(root, tokenPath string, environment map[string]string, sa
 		return fmt.Errorf("GitHub CLI wrapper %s is a symbolic link", wrapper)
 	}
 	var body string
+	var settings ghLauncherSettings
 	if noGithubCredentials {
 		core.RemoveGithubAuthenticationEnvironment(environment)
 		config := filepath.Join(root, "gh-without-credentials")
@@ -352,14 +372,23 @@ func configureGitSetup(root, tokenPath string, environment map[string]string, sa
 			return fmt.Errorf("remove session-owned GitHub login: %w", err)
 		}
 		body = githubCLICredentialFreeWrapper
+		settings = ghLauncherSettings{CredentialFree: true}
 	} else {
 		absolute, err := core.AbsolutePath(tokenPath)
 		if err != nil {
 			return fmt.Errorf("resolve session GitHub token path: %w", err)
 		}
 		body = "token_file=" + core.PosixQuote(absolute) + "\n" + githubCLITokenWrapper
+		settings = ghLauncherSettings{TokenFile: absolute}
 	}
-	if err := writeExecutable(wrapper, wrapperPreamble+body); err != nil {
+	if sessionLaunchersArePrograms {
+		if err := writeLauncherSettings(root, ghLauncherSettingsFile, settings); err != nil {
+			return err
+		}
+		if err := installLaunchers(bin, launcherGh); err != nil {
+			return err
+		}
+	} else if err := writeExecutable(wrapper, wrapperPreamble+body); err != nil {
 		return err
 	}
 
@@ -493,11 +522,14 @@ func configureGitWithoutCredentials(root string, environment map[string]string, 
 	}
 	takeEnvironmentGitConfig(environment)
 	delete(environment, originalGitConfigGlobal)
-	sshWrapper := filepath.Join(paths.bin, "git-ssh")
-	if err := writeExecutable(sshWrapper, wrapperPreamble+gitSSHWrapper); err != nil {
+	if sessionLaunchersArePrograms {
+		if err := installLaunchers(paths.bin, launcherGitSSH, launcherGit); err != nil {
+			return err
+		}
+	} else if err := writeExecutable(filepath.Join(paths.bin, launcherGitSSH), wrapperPreamble+gitSSHWrapper); err != nil {
 		return err
 	}
-	sshCommand := core.PosixQuote(sshWrapper)
+	sshCommand := sshCommandFor(paths.bin)
 	for _, host := range []string{"github.com", "gist.github.com"} {
 		entries = append(entries,
 			gitConfigEntry{key: "credential.https://" + host + ".helper"},
@@ -512,10 +544,14 @@ func configureGitWithoutCredentials(root string, environment map[string]string, 
 		return err
 	}
 	credentialFreeEnvironment(root, environment)
+	if sessionLaunchersArePrograms {
+		// The launcher links installed above are the `git` and `git-ssh`.
+		return nil
+	}
 	wrapper := wrapperPreamble + gitCredentialFreeWrapper +
 		`exec "$real_git" -c credential.https://github.com.helper= -c credential.https://gist.github.com.helper= -c http.https://github.com.extraheader= -c http.https://gist.github.com.extraheader= -c core.sshCommand=` +
 		core.PosixQuote(sshCommand) + " \"$@\"\n"
-	return writeExecutable(filepath.Join(paths.bin, "git"), wrapper)
+	return writeExecutable(filepath.Join(paths.bin, launcherGit), wrapper)
 }
 
 func credentialFreeEnvironment(root string, environment map[string]string) {
@@ -664,7 +700,9 @@ func configureGitConfigFile(root string, environment map[string]string, paths *G
 	// The empty value clears image and user helpers before the absolute Hel
 	// helper is added. Settings later in the file win, so these outrank every
 	// included file.
-	helper := "!" + core.PosixQuote(paths.wrapper) + " auth git-credential"
+	// Git runs the helper through its own shell, which takes a Windows path
+	// with forward slashes.
+	helper := "!" + core.PosixQuote(filepath.ToSlash(paths.wrapper)) + " auth git-credential"
 	for _, host := range []string{"github.com", "gist.github.com"} {
 		key := "credential.https://" + host + ".helper"
 		entries = append(entries, gitConfigEntry{key: key}, gitConfigEntry{key: key, value: helper})
