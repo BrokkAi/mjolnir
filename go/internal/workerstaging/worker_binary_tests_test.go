@@ -7,6 +7,7 @@ package workerstaging
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -81,6 +82,9 @@ func TestNativeWorkerBesideControllerTakesPrecedenceOverStaleIsolatedWorker(t *t
 }
 
 func TestLocalWorkersInTheDaemonImageUseManagedHarnessesAndSeedEnvironment(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the daemon image runs Linux, so no Windows controller runs in it")
+	}
 	const child = "MJ_TEST_DAEMON_IMAGE_RUNTIME"
 	if _, ok := os.LookupEnv(child); !ok {
 		targets.NewIsolatedTest(targets.TestName(testsModule, "TestLocalWorkersInTheDaemonImageUseManagedHarnessesAndSeedEnvironment")).

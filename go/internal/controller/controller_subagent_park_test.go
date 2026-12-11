@@ -37,8 +37,8 @@ type parkPlacement string
 
 const (
 	// parkOnLocalBare: worker roots under the test's directory on this
-	// machine. A Windows controller runs no local bare sessions
-	// (core.HostRunsWorkers), so only a Unix host has it.
+	// machine. A Windows controller runs no local bare sessions yet
+	// (core.LocalSessionsAvailable), so only a Unix host has it.
 	parkOnLocalBare parkPlacement = "local-bare"
 	// parkInContainer: the parent's Docker container, which the child
 	// borrows, as a sub-agent child does. Every controller has it. The
@@ -56,7 +56,7 @@ const (
 
 // parkPlacements are the placements this host runs.
 func parkPlacements() []parkPlacement {
-	if core.HostRunsWorkers {
+	if core.LocalSessionsAvailable {
 		return []parkPlacement{parkOnLocalBare, parkInContainer}
 	}
 	return []parkPlacement{parkInContainer}

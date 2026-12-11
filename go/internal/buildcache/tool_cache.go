@@ -48,7 +48,7 @@ func prepareChecked(config *core.Config, templateID string, mounts *[]core.Addit
 		return nil, nil
 	default:
 	}
-	if template.SSHHostOS().IsWindows() {
+	if template.HostOS().IsWindows() {
 		// A Windows host has no shared tool cache, and probing it for one
 		// would run POSIX commands there.
 		return nil, nil

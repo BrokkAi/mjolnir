@@ -662,7 +662,7 @@ func TestRegistrationRejectsAStartCommitItCannotHonour(t *testing.T) {
 			options.Branch = ctlStr("HEAD")
 			expected = "`branch`"
 		case "raw":
-			options.ProjectDirectory = ctlStr("/project")
+			options.ProjectDirectory = ctlStr(core.LocalPathFixture("/project"))
 			expected = "requires a bundle-backed session"
 		case "no_isolated_workspace":
 			no := false

@@ -1930,7 +1930,7 @@ func TestOwningCloseKindIsPersistedOnlyAfterCommit(t *testing.T) {
 	}{{"suspend", core.CloseKindSuspend}, {"close", core.CloseKindClose}} {
 		record := session(step.id, "project")
 		record.State = core.SessionStateError
-		record.Target = core.TargetLocatorLocalBare{WorkerRoot: "/worker/" + step.id}
+		record.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/worker/" + step.id)}
 		mailboxTestMust(t, SaveSession(&record))
 		record.State = core.SessionStateClosing
 		mailboxTestMust(t, SaveLifecycleSession(&record))

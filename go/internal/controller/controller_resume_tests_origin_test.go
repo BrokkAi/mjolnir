@@ -332,7 +332,7 @@ func resumeOriginMissingNativeHistorySession(t *testing.T, directory string, ses
 	t.Helper()
 	checkout := filepath.Join(directory, "retained checkout")
 	requireNoError(t, os.MkdirAll(checkout, 0o777))
-	root := filepath.Join("/worker roots", sessionID)
+	root := core.LocalPathFixture(filepath.Join("/worker roots", sessionID))
 	session := store.CheckpointTestSession(sessionID)
 	session.State = core.SessionStateError
 	session.NativeSessionID = ctlStr("missing-native-thread")

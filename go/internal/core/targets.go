@@ -51,12 +51,6 @@ const InstanceTag = "dev.mj.instance"
 // path under it; see ContainerWorkspaceRoot.
 const ContainerWorkspace = "/workspace"
 
-// HostRunsWorkers reports whether this machine runs Mjolnir workers itself.
-// Windows is a controller only: its sessions run on Linux, in a container or
-// on an SSH host, so it has no local bare target and no local worker to probe
-// a profile with.
-const HostRunsWorkers = runtime.GOOS != "windows"
-
 // ProvisionStageKind names a ProvisionStage variant. The values are the Rust
 // variant names, which serde writes for this externally tagged enum.
 type ProvisionStageKind string
@@ -4890,18 +4884,22 @@ func CommandOverSSH(class SshTrafficClass, command CommandSpec, ssh *SshTarget) 
 	return command
 }
 
-// ContainerEndpoint is the container this locator names and where its
-// engine runs; false for a target without one.
-// HostOS is the operating system of the host this locator's commands run on.
-// Only a bare SSH runtime can name `Windows` (see
-// TargetConversionErrorWindowsHostNeedsBareRuntime).
+// HostOS is the operating system of the host this locator's worker runs on
+// (sessionHostOS): this machine's for a local bare session, the configured
+// one for a bare SSH session.
 func (l *TargetsTargetLocator) HostOS() SshHostOs {
-	if l.Kind == TargetsTargetLocatorSshBare {
-		return l.SSH.hostOS()
+	switch l.Kind {
+	case TargetsTargetLocatorLocalBare:
+		return sessionHostOS(sessionHostThisMachine, SshHostOsPosix)
+	case TargetsTargetLocatorSshBare:
+		return sessionHostOS(sessionHostSSHMachine, l.SSH.hostOS())
+	default:
+		return sessionHostOS(sessionHostPOSIX, SshHostOsPosix)
 	}
-	return SshHostOsPosix
 }
 
+// ContainerEndpoint is the container this locator names and where its
+// engine runs; false for a target without one.
 func (l *TargetsTargetLocator) ContainerEndpoint() (ContainerEndpoint, bool) {
 	var ssh *SshTarget
 	switch l.Kind {

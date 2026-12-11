@@ -13,6 +13,7 @@ import (
 	"maps"
 	"math"
 	"math/bits"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
@@ -1676,7 +1677,8 @@ func targetLocatorValidate(l TargetLocator, sessionID string, hostOS SshHostOs) 
 	blank := func(text string) bool { return strings.TrimSpace(text) == "" }
 	switch v := l.(type) {
 	case TargetLocatorLocalBare:
-		if !IsAbsolute(v.WorkerRoot) || statePathHasParentDir(v.WorkerRoot) || !statePathEndsWith(v.WorkerRoot, sessionID) {
+		// The worker root is a path on this machine: `C:\...` on Windows.
+		if !filepath.IsAbs(v.WorkerRoot) || statePathHasParentDir(v.WorkerRoot) || !statePathEndsWith(v.WorkerRoot, sessionID) {
 			return errors.New("local bare worker root must be an absolute safe path ending in the session id")
 		}
 	case TargetLocatorLocalPodman:
@@ -3830,7 +3832,8 @@ func (r *SessionRecord) validate(mapID string) error {
 	if r.TargetRuntime != nil {
 		hostOS = r.TargetRuntime.HostOS()
 	}
-	if r.ProjectDirectory != nil && !projectDirectoryIsSafe(*r.ProjectDirectory, hostOS) {
+	localBare := r.TargetRuntime != nil && r.TargetRuntime.isLocalBare()
+	if r.ProjectDirectory != nil && !projectDirectoryIsSafe(*r.ProjectDirectory, localBare, hostOS) {
 		return fmt.Errorf("session %s has an unsafe project directory", debugString(r.ID))
 	}
 	if r.ManagedWorktree != nil {
@@ -3873,8 +3876,11 @@ func (r *SessionRecord) validate(mapID string) error {
 }
 
 // projectDirectoryIsSafe: a project path is absolute the way its host spells
-// it, and holds no `..`.
-func projectDirectoryIsSafe(directory string, hostOS SshHostOs) bool {
+// it, and holds no `..`. A local bare session's project is on this machine.
+func projectDirectoryIsSafe(directory string, localBare bool, hostOS SshHostOs) bool {
+	if localBare {
+		return localBareProjectPathIsSafe(directory)
+	}
 	var absolute bool
 	if hostOS.IsWindows() {
 		absolute = IsWindowsAbsolute(directory)

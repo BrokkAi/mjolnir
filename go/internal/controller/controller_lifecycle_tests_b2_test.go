@@ -457,7 +457,7 @@ func TestSuspendWithoutCheckpointRespectsCancellationWithoutSettlingStopped(t *t
 	session := store.CheckpointTestSession(sessionID)
 	session.State = core.SessionStateRunning
 	session.TargetTemplateID = "local"
-	session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/" + sessionID}
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/" + sessionID)}
 	config := core.DefaultConfig()
 	config.Targets["local"] = core.TargetTemplateLocalBare{}
 	state := core.NewStateState()
@@ -747,7 +747,7 @@ func TestSuspendWithoutCheckpointRefusesCorruptArchiveWithoutConfirmNoCheckpoint
 	session := store.CheckpointTestSession(sessionID)
 	session.State = core.SessionStateRunning
 	session.TargetTemplateID = "local"
-	session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/" + sessionID}
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/" + sessionID)}
 	session.Checkpoint = &core.CheckpointMetadata{
 		ArchivePath:   archivePath,
 		Sha256:        "0000000000000000000000000000000000000000000000000000000000000000",
@@ -879,7 +879,7 @@ func TestConfirmedSuspendKeepsVerifiedPartialArchive(t *testing.T) {
 	session := store.CheckpointTestSession(id)
 	session.State = core.SessionStateRunning
 	session.TargetTemplateID = "local"
-	session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/workers/" + id}
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/workers/" + id)}
 	archive := WriteNetworkCheckpointArchive(directory, id, 7)
 	archiveCopy := archive
 	session.Checkpoint = &archiveCopy
@@ -1019,13 +1019,13 @@ func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 func TestFinalCheckpointWorkerProtocolRequiresBorrowedProtocolOnlyForOwningSubagents(t *testing.T) {
 	const childID = "owned-child"
 	const parentID = "parent-session"
-	owning := failedSubagentController("/workers/"+childID, childID)
-	topLevel := failedSubagentController("/workers/"+childID, childID)
+	owning := failedSubagentController(core.LocalPathFixture("/workers/"+childID), childID)
+	topLevel := failedSubagentController(core.LocalPathFixture("/workers/"+childID), childID)
 	topLevel.State.Subagents.Remove(childID)
-	borrowing := failedSubagentController("/workers/"+childID, childID)
+	borrowing := failedSubagentController(core.LocalPathFixture("/workers/"+childID), childID)
 	borrowing.State.EnvironmentOwners.Insert(childID, parentID)
 	borrowing.State.Sessions.Insert(parentID, store.CheckpointTestSession(parentID))
-	unbound := failedSubagentController("/workers/"+childID, childID)
+	unbound := failedSubagentController(core.LocalPathFixture("/workers/"+childID), childID)
 	unbound.State.EnvironmentOwners.Remove(childID)
 
 	// A worker kept across a daemon upgrade at the protocol before

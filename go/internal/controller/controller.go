@@ -905,7 +905,7 @@ func (c *Controller) EnsureSupportedOnWindowsTarget(sessionID string, destinatio
 	destinationIsWindows := false
 	if destination != nil {
 		if template, ok := c.Config.Targets[*destination]; ok {
-			destinationIsWindows = template.SSHHostOS().IsWindows()
+			destinationIsWindows = template.HostOS().IsWindows()
 		}
 	}
 	if sourceIsWindows || destinationIsWindows {
@@ -1151,12 +1151,12 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, template); refused {
 		return SessionRegistration{}, core.RefusalUnusable(refusal)
 	}
-	if template.SSHHostOS().IsWindows() && (branch != nil || launchBase != nil) {
+	if template.HostOS().IsWindows() && (branch != nil || launchBase != nil) {
 		return SessionRegistration{}, core.RefusalUnusablef(
 			"a Windows target runs in the selected checkout (managed clones are not yet " +
 				"supported, #1791), so `branch` and `base` cannot choose its starting revision")
 	}
-	if options.CreateManagedWorktree != nil && *options.CreateManagedWorktree && template.SSHHostOS().IsWindows() {
+	if options.CreateManagedWorktree != nil && *options.CreateManagedWorktree && template.HostOS().IsWindows() {
 		return SessionRegistration{}, core.RefusalUnusablef(
 			"a managed clone is not yet supported on Windows targets (#1791); " +
 				"omit `create_managed_worktree` to run in the selected checkout")
@@ -1165,7 +1165,11 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		return SessionRegistration{}, errors.New("raw project directories require a bare target, and bare targets require one")
 	}
 	if options.ProjectDirectory != nil {
-		if err := core.ValidateBareProjectPath(template.SSHHostOS(), *options.ProjectDirectory); err != nil {
+		validate := func(path string) error { return core.ValidateBareProjectPath(template.HostOS(), path) }
+		if _, local := template.(core.TargetTemplateLocalBare); local {
+			validate = core.ValidateLocalBareProjectPath
+		}
+		if err := validate(*options.ProjectDirectory); err != nil {
 			return SessionRegistration{}, err
 		}
 	}
@@ -1341,7 +1345,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		ManagedWorktree:    nil,
 		Review:             storedReview,
 		// A Windows worker has no project-memory endpoint to sync.
-		NoProjectMemory:      options.NoProjectMemory || template.SSHHostOS().IsWindows(),
+		NoProjectMemory:      options.NoProjectMemory || template.HostOS().IsWindows(),
 		NoGithubEvents:       options.NoGithubEvents,
 		NoGithubCredentials:  options.NoGithubCredentials || !c.Config.Github.SessionCredentials,
 		TargetTemplateID:     targetID,

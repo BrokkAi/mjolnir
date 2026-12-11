@@ -86,7 +86,7 @@ func TestRegistrationAndPlacementKeepOwnedEnvironmentsSeparate(t *testing.T) {
 	owned := session("owned", "other-project")
 	borrowed := session("borrowed", "project")
 	target := func(placement, id string) core.TargetLocator {
-		return core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/workers", placement, id)}
+		return core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/workers", placement, id))}
 	}
 	parent.State = core.SessionStateRunning
 	parent.Target = target("initial", parent.ID)
@@ -391,11 +391,11 @@ func TestMoveRollbackRestoresReportPointerWithoutChangingDestinationLedger(t *te
 	}
 	parent := session("report-parent", "project")
 	parent.State = core.SessionStateRunning
-	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/workers/parent", parent.ID)}
+	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/workers/parent", parent.ID))}
 	must(SaveSession(&parent))
 	owned := session("report-orchestrator", "project")
 	owned.State = core.SessionStateRunning
-	owned.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/workers/source", owned.ID)}
+	owned.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/workers/source", owned.ID))}
 	relation := testSubagent(parent.ID, owned.ID)
 	relation.Orchestrator = true
 	must(RegisterSubagentWithStartup(&owned, &relation, nil, nil, nil, true))
@@ -415,7 +415,7 @@ func TestMoveRollbackRestoresReportPointerWithoutChangingDestinationLedger(t *te
 		t.Fatalf("saved source report = %+v", loadedMove)
 	}
 	sourceSession := owned
-	owned.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/workers/destination", owned.ID)}
+	owned.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/workers/destination", owned.ID))}
 	must(SaveSession(&owned))
 	destination, err := SessionEnvironment(owned.ID)
 	must(err)
@@ -520,11 +520,11 @@ func TestSupersededMoveRestoresExactSourceReport(t *testing.T) {
 	}
 	parent := session("supersede-parent", "project")
 	parent.State = core.SessionStateRunning
-	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/workers/parent", parent.ID)}
+	parent.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/workers/parent", parent.ID))}
 	must(SaveSession(&parent))
 	owned := session("supersede-orchestrator", "project")
 	owned.State = core.SessionStateRunning
-	owned.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/workers/source", owned.ID)}
+	owned.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/workers/source", owned.ID))}
 	relation := testSubagent(parent.ID, owned.ID)
 	relation.Orchestrator = true
 	must(RegisterSubagentWithStartup(&owned, &relation, nil, nil, nil, true))
@@ -535,7 +535,7 @@ func TestSupersededMoveRestoresExactSourceReport(t *testing.T) {
 	move := moveTestOperation(&owned)
 	must(AcceptMoveOperation(&move, true))
 	sourceRecord := owned
-	owned.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join("/workers/destination", owned.ID)}
+	owned.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/workers/destination", owned.ID))}
 	must(SaveSession(&owned))
 	destination, err := SessionEnvironment(owned.ID)
 	must(err)

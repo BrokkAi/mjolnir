@@ -22,8 +22,8 @@ type fencedPlacement string
 
 const (
 	// fencedOnLocalBare: a worker root on this machine. A Windows controller
-	// runs no local bare sessions (core.HostRunsWorkers), so only a Unix host
-	// has it.
+	// runs no local bare sessions yet (core.LocalSessionsAvailable), so only a
+	// Unix host has it.
 	fencedOnLocalBare fencedPlacement = "local-bare"
 	// fencedInContainer: a Docker container, which every controller runs.
 	// The stand-in `docker` of installStandInContainer plays it.
@@ -35,7 +35,7 @@ const fencedPlacementKey = "MJ_TEST_FENCED_PLACEMENT"
 
 // fencedPlacements are the placements this host runs.
 func fencedPlacements() []fencedPlacement {
-	if core.HostRunsWorkers {
+	if core.LocalSessionsAvailable {
 		return []fencedPlacement{fencedOnLocalBare, fencedInContainer}
 	}
 	return []fencedPlacement{fencedInContainer}
