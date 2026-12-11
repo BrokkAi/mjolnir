@@ -87,15 +87,19 @@ func TestQuiescenceTerminalSpawnCrossingCutWaitsThenSpoilsIt(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	cut := RelayWriteValue(owner, func(guard *DurableRelay) core.RelayCursor { return readyCheckpoint(guard, "barrier-1") })
 	_, receiver := newRuntimeEventChannel(1)
 	eventGate := receiver.gate
 	mutation := owner.mutationGate
 	request := core.RelayRequestRequestQuiesce{
 		Operation: "operation", Checkout: root, ChildSessions: []string{},
-		BarrierCommandID: "barrier-1", Expected: cut,
+		BarrierCommandID: "barrier-1",
 	}
+	// The cut is taken and tried under one hold of the relay. The terminal's
+	// start is announced before it is journaled, so between two holds the
+	// journal can advance past the cut, and the attempt then answers that the
+	// cut is stale instead of waiting for the spawn.
 	attempt := RelayWriteValue(owner, func(guard *DurableRelay) quiesceAttempt {
+		request.Expected = readyCheckpoint(guard, "barrier-1")
 		return tryAcceptQuiesce(guard, eventGate, mutation, request)
 	})
 	if !attempt.drainMore {
