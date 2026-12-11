@@ -14,6 +14,8 @@ This plan is the critical path for three other plans running in parallel: their 
 
 ## Progress
 
+- [x] (2026-12-11) M5 round 5: the runner-kill observer records and verifies each PID's creation time before retaining a process handle. A native mismatch regression, both runner-kill cases and the full Windows/Linux checks pass.
+
 - [x] (2026-12-11) M5 round 4: the runner owns a non-inheritable kill-on-close Windows job before spawning children. A native observer confirms that killing only the runner stops both a suspended unassigned child and an already spawned grandchild.
 
 - [x] (2026-12-11) M5 round 3: only a zero-status normal shutdown counts; Windows failure cleanup waits until its job is empty and reports any test home it cannot remove. Native timeout fixture, pinned Windows check and Linux check pass.
