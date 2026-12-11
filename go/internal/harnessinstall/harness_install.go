@@ -330,13 +330,15 @@ func locatedUnchosen(command string, args []string) Located {
 //   - HarnessRuntimePolicyImage runs the image's pinned programs. A missing or
 //     incompatible one is an error; nothing is installed and no managed cache
 //     is consulted.
-func isBuiltInHarnessLaunch(harness core.HarnessKind, executionPolicy core.ExecutionPolicy, command string, args []string) bool {
+//
+// IsBuiltInHarnessLaunch identifies launch descriptions owned by Mjolnir.
+func IsBuiltInHarnessLaunch(harness core.HarnessKind, executionPolicy core.ExecutionPolicy, command string, args []string) bool {
 	bridge, hasBridge := core.NpmBridgeFor(harness)
 	return (hasBridge && bridge.MatchesLauncher(command, args)) || core.IsFallbackLaunch(harness, executionPolicy, command, args)
 }
 
 func Locate(ctx context.Context, policy core.HarnessRuntimePolicy, harness core.HarnessKind, executionPolicy core.ExecutionPolicy, command string, args []string, environment map[string]string) (Located, error) {
-	builtIn := isBuiltInHarnessLaunch(harness, executionPolicy, command, args)
+	builtIn := IsBuiltInHarnessLaunch(harness, executionPolicy, command, args)
 	if !builtIn && (policy != core.HarnessRuntimePolicyManaged || harness == core.HarnessKindDsh) {
 		located := locatedUnchosen(command, args)
 		if policy == core.HarnessRuntimePolicyImage {
@@ -400,7 +402,7 @@ func LocateWithNode(ctx context.Context, policy core.HarnessRuntimePolicy, harne
 
 func locateWithNode(ctx context.Context, policy core.HarnessRuntimePolicy, harness core.HarnessKind, executionPolicy core.ExecutionPolicy, command string, args []string, environment map[string]string, node *ManagedNodeRuntime) (Located, error) {
 	bridge, hasBridge := core.NpmBridgeFor(harness)
-	builtIn := isBuiltInHarnessLaunch(harness, executionPolicy, command, args)
+	builtIn := IsBuiltInHarnessLaunch(harness, executionPolicy, command, args)
 	if !builtIn {
 		hasBridge = false
 	}
@@ -2304,7 +2306,10 @@ func tryCachedNode(ctx context.Context, root string, environment map[string]stri
 	}
 	defer lock.Drop()
 	if err := removeAbandonedStaging(root); err != nil {
-		return nil, err
+		if core.IsPreparationCancelled(err) || ctx.Err() != nil || core.PreparationCancellation(ctx).Err() != nil {
+			return nil, core.PreparationCancelled{}
+		}
+		slog.Warn("could not sweep managed Node.js staging", "path", root, "error", err)
 	}
 	health, err := managedNodePublishedHealth(ctx, install, environment, minimumVersion)
 	if err != nil || health.Kind != ManagedNodeHealthUsable {
@@ -2326,8 +2331,11 @@ func tryCachedNode(ctx context.Context, root string, environment map[string]stri
 		return nil, nil
 	}
 	if err := gcNodeRoot(root, filepath.Base(install)); err != nil {
-		lease.Drop()
-		return nil, err
+		if core.IsPreparationCancelled(err) || ctx.Err() != nil || core.PreparationCancellation(ctx).Err() != nil {
+			lease.Drop()
+			return nil, core.PreparationCancelled{}
+		}
+		slog.Warn("could not collect obsolete managed Node.js installs", "path", root, "error", err)
 	}
 	node := newNodeRuntime(NodeRuntimeManaged, install)
 	node.leasePath, node.lease = &leasePath, lease

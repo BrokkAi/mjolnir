@@ -105,11 +105,12 @@ func defaultTempDirectory() string {
 // PreparedHarnessLaunch keeps this preparation alive until the supervisor
 // holds its installation lease. Release is Rust's Drop of the leases.
 type PreparedHarnessLaunch struct {
-	Spec        AcpSupervisorSpec
-	harness     core.HarnessKind
-	environment map[string]string
-	managed     *harnessinstall.ManagedHarness
-	managedNode *harnessinstall.ManagedNodeRuntime
+	Spec                AcpSupervisorSpec
+	harness             core.HarnessKind
+	environment         map[string]string
+	managed             *harnessinstall.ManagedHarness
+	managedNode         *harnessinstall.ManagedNodeRuntime
+	usesBridgeProviders bool
 }
 
 // harnessLaunch is the directory this launch's harness executables were
@@ -194,7 +195,7 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 			return nil, err
 		}
 	}
-	launch := &PreparedHarnessLaunch{harness: harness}
+	launch := &PreparedHarnessLaunch{harness: harness, usesBridgeProviders: harnessinstall.IsBuiltInHarnessLaunch(harness, executionPolicy, spec.Command, spec.Args)}
 	// Image launches select only their image's toolchain; other sources may install.
 	if policy.MayInstall() {
 		needed, err := needsNodeRuntime(ctx, harness, environment)
@@ -246,6 +247,7 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 	maps.Copy(environment, located.Environment)
 	launch.managed = located.Managed
 	if located.Managed != nil {
+		launch.usesBridgeProviders = true
 		spec.HarnessLease = located.Managed.LeasePath
 	}
 	command := spec.Command
@@ -259,7 +261,7 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 	}
 	spec.Command = resolved
 	// Freeze the explicit provider selection as well as the bridge.
-	if provider, ok := core.LookupEnvironment(environment, "CODEX_PATH"); harness == core.HarnessKindCodex && ok && provider != "" {
+	if provider, ok := core.LookupEnvironment(environment, "CODEX_PATH"); launch.usesBridgeProviders && harness == core.HarnessKindCodex && ok && provider != "" {
 		if !filepath.IsAbs(provider) && len(workerRuntimePathComponents(provider)) > 1 {
 			provider = core.Join(spec.Cwd, provider)
 		}
@@ -296,10 +298,27 @@ func applyHarnessNodePath(environment map[string]string, spec *AcpSupervisorSpec
 	return nil
 }
 
+// harnessProviderVariables are the explicit provider executables each bridge reads.
+func harnessProviderVariables(launch *PreparedHarnessLaunch) []string {
+	if !launch.usesBridgeProviders {
+		return nil
+	}
+	switch launch.harness {
+	case core.HarnessKindCodex:
+		return []string{"CODEX_PATH"}
+	case core.HarnessKindClaude:
+		return []string{"CLAUDE_CODE_EXECUTABLE"}
+	case core.HarnessKindMuse:
+		return []string{"MUSE_CLI"}
+	default:
+		return nil
+	}
+}
+
 // prepareNodeEntrypoints acquires a runtime before any launch spec is written.
 func prepareNodeEntrypoints(ctx context.Context, launch *PreparedHarnessLaunch, policy core.HarnessRuntimePolicy) error {
 	paths := []string{launch.Spec.Command}
-	for _, name := range []string{"CODEX_PATH", "CLAUDE_CODE_EXECUTABLE", "MUSE_CLI"} {
+	for _, name := range harnessProviderVariables(launch) {
 		path, ok := core.LookupEnvironment(launch.environment, name)
 		if !ok || path == "" {
 			continue
@@ -421,7 +440,7 @@ func freezeNodeEntrypoints(ctx context.Context, setup string, launch *PreparedHa
 		entrypoint string
 	}
 	var providers []provider
-	for _, name := range []string{"CODEX_PATH", "CLAUDE_CODE_EXECUTABLE", "MUSE_CLI"} {
+	for _, name := range harnessProviderVariables(launch) {
 		path, ok := core.LookupEnvironment(launch.environment, name)
 		if !ok {
 			continue

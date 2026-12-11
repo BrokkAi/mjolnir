@@ -262,12 +262,25 @@ func TestImageNativeCustomCodexDoesNotNeedNode(t *testing.T) {
 	if err := os.WriteFile(command, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
+	muse := filepath.Join(root, "muse")
+	if err := os.WriteFile(muse, []byte("#!/usr/bin/env node\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
 	prepared, err := prepareHarnessPrivateLaunch(context.Background(), core.HarnessKindCodex, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals,
-		AcpSupervisorSpec{Command: command, Cwd: root, Environment: map[string]string{"PATH": root}})
+		AcpSupervisorSpec{Command: command, Cwd: root, Environment: map[string]string{"PATH": root, "MUSE_CLI": "muse", "CODEX_PATH": "muse"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer prepared.Release()
+	if err := freezeNodeEntrypoints(context.Background(), t.TempDir(), prepared); err != nil {
+		t.Fatal(err)
+	}
+	if prepared.Spec.Environment["CODEX_PATH"] != "muse" {
+		t.Fatalf("custom command provider changed: %q", prepared.Spec.Environment["CODEX_PATH"])
+	}
+	if prepared.Spec.Environment["MUSE_CLI"] != "muse" {
+		t.Fatalf("unrelated provider changed: %q", prepared.Spec.Environment["MUSE_CLI"])
+	}
 	if prepared.managedNode != nil || prepared.Spec.Command != command {
 		t.Fatalf("unexpected Node selection: %+v", prepared)
 	}
