@@ -255,3 +255,20 @@ func TestShimInterpreterIsFrozenForBridgeInWorkspace(t *testing.T) {
 		t.Fatalf("bridge interpreter %q: %v", used, err)
 	}
 }
+
+func TestImageNativeCustomCodexDoesNotNeedNode(t *testing.T) {
+	root := t.TempDir()
+	command := filepath.Join(root, "custom")
+	if err := os.WriteFile(command, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := prepareHarnessPrivateLaunch(context.Background(), core.HarnessKindCodex, core.HarnessRuntimePolicyImage, core.ExecutionPolicyConfiguredApprovals,
+		AcpSupervisorSpec{Command: command, Cwd: root, Environment: map[string]string{"PATH": root}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prepared.Release()
+	if prepared.managedNode != nil || prepared.Spec.Command != command {
+		t.Fatalf("unexpected Node selection: %+v", prepared)
+	}
+}

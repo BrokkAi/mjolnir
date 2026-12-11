@@ -49,13 +49,13 @@ func DiscoverProfileConfig(ctx context.Context, spec core.ProfileProbeSpec) (cor
 	prepared := PreparedHarnessLaunch{harness: spec.Harness}
 	defer prepared.Release()
 	var managedNode *harnessinstall.ManagedNodeRuntime
-	if spec.HarnessRuntime.MayInstall() || spec.HarnessRuntime == core.HarnessRuntimePolicyImage {
+	if spec.HarnessRuntime.MayInstall() {
 		needed, err := needsNodeRuntime(ctx, spec.Harness, environment)
 		if err != nil {
 			return core.ProfileConfig{}, err
 		}
 		if needed {
-			managedNode, err = harnessinstall.SelectNodeRuntimeFor(ctx, spec.Harness, environment, spec.HarnessRuntime, harnessinstall.NodeToolchain)
+			managedNode, err = harnessinstall.SelectNodeRuntimeFor(ctx, spec.Harness, environment, spec.HarnessRuntime, harnessinstall.NodeToolchain, true)
 			if err != nil {
 				return core.ProfileConfig{}, fmt.Errorf("prepare Node.js for %s discovery: %w", spec.Harness.DisplayName(), err)
 			}
@@ -70,6 +70,10 @@ func DiscoverProfileConfig(ctx context.Context, spec core.ProfileProbeSpec) (cor
 	located, err := harnessinstall.LocateWithNode(ctx, spec.HarnessRuntime, spec.Harness, policy, builtInCommand, builtInArgs, environment, managedNode)
 	if err != nil {
 		return core.ProfileConfig{}, err
+	}
+	if located.Node != nil {
+		prepared.managedNode = located.Node
+		managedNode = located.Node
 	}
 	var leasePath *string
 	if located.Managed != nil {

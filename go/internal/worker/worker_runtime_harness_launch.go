@@ -196,14 +196,14 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 	}
 	launch := &PreparedHarnessLaunch{harness: harness}
 	// Image launches select only their image's toolchain; other sources may install.
-	if policy.MayInstall() || policy == core.HarnessRuntimePolicyImage {
+	if policy.MayInstall() {
 		needed, err := needsNodeRuntime(ctx, harness, environment)
 		if err != nil {
 			return nil, err
 		}
 		if needed {
 			nodeEnvironment := maps.Clone(environment)
-			node, err := harnessinstall.SelectNodeRuntimeFor(ctx, harness, nodeEnvironment, policy, harnessinstall.NodeToolchain)
+			node, err := harnessinstall.SelectNodeRuntimeFor(ctx, harness, nodeEnvironment, policy, harnessinstall.NodeToolchain, true)
 			if err != nil {
 				return nil, fmt.Errorf("prepare Node.js for %s: %w", harness.DisplayName(), err)
 			}
@@ -235,6 +235,10 @@ func prepareHarnessLaunchInner(ctx context.Context, harness core.HarnessKind, po
 	if err != nil {
 		launch.Release()
 		return nil, fmt.Errorf("prepare %s: %w", harness.DisplayName(), err)
+	}
+	if located.Node != nil {
+		launch.managedNode = located.Node
+		spec.NodeLease = located.Node.LeasePath()
 	}
 	spec.Command = located.Command
 	spec.Args = located.Args
@@ -323,7 +327,7 @@ func prepareNodeEntrypoints(ctx context.Context, launch *PreparedHarnessLaunch, 
 		if !uses {
 			continue
 		}
-		node, err := harnessinstall.SelectNodeRuntimeFor(ctx, launch.harness, launch.environment, policy, harnessinstall.NodeInterpreter)
+		node, err := harnessinstall.SelectNodeRuntimeFor(ctx, launch.harness, launch.environment, policy, harnessinstall.NodeInterpreter, false)
 		if err != nil {
 			return fmt.Errorf("prepare Node.js interpreter for %s: %w", launch.harness.DisplayName(), err)
 		}
