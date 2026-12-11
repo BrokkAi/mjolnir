@@ -2571,8 +2571,12 @@ func probeNodeInterpreter(ctx context.Context, environment map[string]string, no
 }
 
 func nodeCompanionsWork(ctx context.Context, environment map[string]string, node, npm, npx string) bool {
+	probeEnvironment := maps2Clone(environment)
+	if err := prependPath(probeEnvironment, filepath.Dir(node)); err != nil {
+		return false
+	}
 	for _, selected := range []string{npm, npx} {
-		probe, err := nodeEntrypointCommand(selected, []string{"--version"}, environment, &ManagedNodeRuntime{Node: node})
+		probe, err := nodeEntrypointCommand(selected, []string{"--version"}, probeEnvironment, &ManagedNodeRuntime{Node: node})
 		if err != nil {
 			return false
 		}

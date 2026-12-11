@@ -3644,10 +3644,13 @@ func TestNodeShimSelectsRealInterpreterForNpmInstall(t *testing.T) {
 	}
 	harnessTestExecutable(t, filepath.Join(shimDir, "node"), "#!/bin/sh\n[ \"$PWD\" = / ] || exit 7\nprintf '%s\\n' "+core.PosixQuote(string(body))+"\n")
 	harnessTestExecutable(t, realNode, "#!/bin/sh\nprintf '%s\\n' "+core.PosixQuote(realNode)+" >> "+core.PosixQuote(log)+"\ncase \"$2\" in --version) echo 12;; install-scripts) echo '[]';; esac\n")
-	for _, name := range []string{"npm", "npx"} {
-		if err := os.WriteFile(filepath.Join(realDir, name), []byte("#!/usr/bin/env node\n"), 0755); err != nil {
-			t.Fatal(err)
-		}
+	// npm is a real shell launcher: its nested bare `node` must resolve to
+	// the selected interpreter during both the probe and the install.
+	if err := os.WriteFile(filepath.Join(realDir, "npm"), []byte("#!/bin/sh\nnode npm-cli.js \"$@\"\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realDir, "npx"), []byte("#!/usr/bin/env node\n"), 0755); err != nil {
+		t.Fatal(err)
 	}
 	env := map[string]string{"PATH": shimDir, "XDG_CACHE_HOME": filepath.Join(root, "cache")}
 	selected, err := EnsureNodeRuntime(context.Background(), env)
