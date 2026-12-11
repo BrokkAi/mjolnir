@@ -1061,6 +1061,25 @@ func TestANewCardFromTheSameSessionOpensAtItsBeginning(t *testing.T) {
 	if dashboard.notifications.priority.current().scroll >= scroll {
 		t.Fatalf("new card did not reveal its beginning: scroll %d, previously %d", dashboard.notifications.priority.current().scroll, scroll)
 	}
+
+	// The same holds at the bottom, where the window follows the stream's
+	// end: the new card opens at its start, not on its last rows.
+	following := notificationsPaneDashboard()
+	for _, detail := range *following.sessionDetails.Mut() {
+		message := text
+		detail.lastAgentMessage = &message
+	}
+	drawn(following, 140, 50)
+	last := following.priorityDeck()[len(following.priorityDeck())-1]
+	bottom := following.notifications.priority.current().scroll
+	following.notificationDismissals.Mut().Insert(last.sessionID, core.NotificationDismissalQuestion{Value: core.InferredQuestion{
+		TurnID:           "turn-9",
+		CompletedOrdinal: 9,
+	}})
+	drawn(following, 140, 50)
+	if got := following.notifications.priority.current().scroll; got >= bottom {
+		t.Fatalf("new card at the bottom did not open at its beginning: scroll %d, bottom %d", got, bottom)
+	}
 }
 
 // notificationsSkipTo is Rust's skip_to: skip until sessionID leads the

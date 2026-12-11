@@ -1017,9 +1017,12 @@ func (d *DashboardState) syncNotificationSelection(entry *NotificationEntry) {
 	// reading the card it replaces; the window never moves for a card the
 	// person is not at. A change of tab leaves each tab where it was.
 	tab := d.notifications.priority.tab
-	if anchor := d.notifications.priority.current().anchor; d.notifications.syncedTab == tab &&
-		entry != nil && anchor != nil && anchor.key == entry.key() {
-		anchor.offset = 0
+	if state := d.notifications.priority.current(); d.notifications.syncedTab == tab &&
+		entry != nil && state.anchor != nil && state.anchor.key == entry.key() {
+		state.anchor.offset = 0
+		// Reading the new card from its start outranks following the
+		// stream's end; the next frame resumes following once it is there.
+		state.scrolledUp = true
 	}
 	d.notifications.syncedTab = tab
 	kept := false
