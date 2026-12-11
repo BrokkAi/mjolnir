@@ -75,31 +75,21 @@ func TestWindowsReadOnlyRunnerDoesNotPublishMissingBuild(t *testing.T) {
 	}
 }
 
-func TestWindowsProbeUsesInstalledHolderForDecision(t *testing.T) {
-	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "test", Os: core.SshHostOsWindows}}
+func TestWindowsProbeRequiresExplicitOwnership(t *testing.T) {
 	for _, tc := range []struct {
-		name             string
-		status           int
-		output           string
+		name, body       string
 		alive, wantError bool
 	}{
-		{"held", 0, "123\n", true, false}, {"absent", 0, "", false, false}, {"unloadable", 1, "", false, true}, {"invalid", 0, "not a pid", false, true},
+		{"held without identity", `{"startup":null,"exit":null,"pids":[],"holder":"held"}`, true, false},
+		{"free", `{"startup":null,"exit":null,"pids":[],"holder":"free"}`, false, false},
+		{"missing field", `{"startup":null,"exit":null,"pids":[]}`, false, true},
+		{"invalid field", `{"startup":null,"exit":null,"pids":[],"holder":"unknown"}`, false, true},
+		{"contradictory pid", `{"startup":null,"exit":null,"pids":[17],"holder":"free"}`, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			executor := &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
-				if command.Purpose == "probe worker holder" {
-					return core.CommandOutput{Status: tc.status, Stdout: []byte(tc.output)}, nil
-				}
-				// The independent host-store evidence is absent. It cannot change the
-				// installed worker's holder decision.
-				return core.CommandOutput{Status: 1, Stderr: []byte("evidence unavailable")}, nil
-			}}
-			probe, err := ProbeWorker(executor, locator, "session", `worker`)
-			if (err != nil) != tc.wantError {
-				t.Fatalf("probe=%+v err=%v", probe, err)
-			}
-			if err == nil && (probe.Alive() != tc.alive || probe.EvidenceError == "") {
-				t.Fatalf("probe=%+v", probe)
+			result, err := parseWindowsProbe([]byte(tc.body))
+			if (err != nil) != tc.wantError || (err == nil && result.Alive() != tc.alive) {
+				t.Fatalf("result=%+v err=%v", result, err)
 			}
 		})
 	}

@@ -556,12 +556,12 @@ func (e *missingWindowsEvidenceExecutor) Execute(command *core.CommandSpec) (cor
 		return core.CommandOutput{}, fmt.Errorf("unexpected command %q", command.Purpose)
 	}
 }
-func TestWindowsRecoveryDecisionDoesNotRequireHostStoreEvidence(t *testing.T) {
+func TestWindowsRecoveryReportsUnavailableExitEvidence(t *testing.T) {
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
 	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: smRecoverySourceTarget(), WindowsProbeLocator: locator, WindowsProbeRoot: `worker`, Restart: recoveryRestartPlan("restart", core.NewCommandSpec("test", nil).WithPurpose("restart test worker"))}
 	executor := &missingWindowsEvidenceExecutor{}
 	outcome, err := RecoverWorkerControlled(context.Background(), plan, false, nil, executor)
-	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead || !executor.restarted {
+	if err == nil || executor.restarted || !strings.Contains(err.Error(), "host store evidence unavailable") {
 		t.Fatalf("outcome=%+v restarted=%v err=%v", outcome, executor.restarted, err)
 	}
 }

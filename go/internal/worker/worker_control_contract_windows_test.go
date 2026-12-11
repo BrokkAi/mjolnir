@@ -107,6 +107,14 @@ func TestWindowsOlderWorkerControl(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	oldHolder, err := exec.Command(rootExe, "worker", "holder", "--root", root).Output()
+	if err != nil || strings.TrimSpace(string(oldHolder)) != strconv.Itoa(cmd.Process.Pid) {
+		t.Fatalf("old installed holder: %s %v", oldHolder, err)
+	}
+	oldLiveness, err := exec.Command(rootExe, "worker", "liveness", "--root", root).Output()
+	if got := strings.TrimSpace(string(oldLiveness)); err != nil || (got != "starting" && got != "alive") {
+		t.Fatalf("old installed liveness: %s %v", oldLiveness, err)
+	}
 	output, err := exec.Command(current, "worker", "liveness", "--root", root).CombinedOutput()
 	if got := strings.TrimSpace(string(output)); err != nil || (got != "starting" && got != "alive") {
 		t.Fatalf("liveness: %s %v", output, err)
@@ -117,10 +125,11 @@ func TestWindowsOlderWorkerControl(t *testing.T) {
 		t.Fatalf("read old worker evidence: %s %v", evidence, err)
 	}
 	var records struct {
-		Startup json.RawMessage `json:"startup"`
+		Holder string   `json:"holder"`
+		Pids   []uint32 `json:"pids"`
 	}
-	if err := json.Unmarshal(evidence, &records); err != nil || len(records.Startup) == 0 || string(records.Startup) == "null" {
-		t.Fatalf("old worker evidence: %s %v", evidence, err)
+	if err := json.Unmarshal(evidence, &records); err != nil || records.Holder != "held" {
+		t.Fatalf("old worker ownership: %s %v", evidence, err)
 	}
 	output, err = exec.Command(current, "worker", "stop", "--root", root).CombinedOutput()
 	if err != nil {

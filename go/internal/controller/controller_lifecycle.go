@@ -2823,9 +2823,9 @@ func (c *Controller) recoverInterruptedCloseAdmitted(ctx context.Context, admiss
 		// Only a worker proved dead, whose own exit record says its
 		// harness could not open the session, is started again here.
 		// Anything else keeps its target and checkpoint untouched.
-		var failure *core.WorkerHarnessStartupFailure
-		if probe != nil && !probe.Alive() && probe.Holder != "unknown" && sessionruntime.WorkerConnectNeedsRestart(connectErr) && probe.Exit != nil {
-			failure = probe.Exit.HarnessFailedToOpen()
+		failure := suspensionReopenFailure(probe, connectErr)
+		if failure == nil && probe != nil && probe.Holder != "" {
+			return false, withLifecycleFailureReason(fmt.Errorf("cannot tell this launch's records from a previous launch's; destroy the session if it cannot be recovered: %w", connectErr), sessiontypes.LifecycleFailureReasonWorkerContact)
 		}
 		if failure == nil {
 			return false, withLifecycleFailureReason(
@@ -2977,6 +2977,14 @@ func (c *Controller) reopenClosingRelayWithoutHarness(ctx context.Context, admis
 	return adoptRestartedCheckpointRelay(ctx, admission, sessionID, manager, connection)
 }
 
+// suspensionReopenFailure requires launch-bound evidence before reopening.
+func suspensionReopenFailure(probe *workerstaging.WorkerProbe, connectErr error) *core.WorkerHarnessStartupFailure {
+	if probe == nil || probe.Holder != "" || probe.Alive() || !sessionruntime.WorkerConnectNeedsRestart(connectErr) || probe.Exit == nil {
+		return nil
+	}
+	return probe.Exit.HarnessFailedToOpen()
+}
+
 // A missing socket does not establish worker death or a safe checkpoint
 // cut. Gather its own records and process state without changing either,
 // and return them for the caller to judge.
@@ -2993,6 +3001,9 @@ func (c *Controller) diagnoseSuspensionWorker(ctx context.Context, sessionID str
 	if err != nil {
 		slog.Warn("suspension failure worker diagnostic was unavailable; worker state remains unknown",
 			"session_id", sessionID, "phase", phase, "error", alternateErrorText(err))
+		if workerstaging.WindowsHost(&backend) != nil {
+			return &workerstaging.WorkerProbe{Holder: "unknown", EvidenceError: err.Error()}
+		}
 		return nil
 	}
 	step, _ := probe.Step()

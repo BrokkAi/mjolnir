@@ -273,3 +273,39 @@ func TestWindowsWorkerSubcommandUsesTheExplicitExecutable(t *testing.T) {
 		t.Fatal(line)
 	}
 }
+
+type windowsFallbackFixture struct {
+	stages, fallbacks int
+	fallbackErr       error
+}
+
+func (f *windowsFallbackFixture) StageControlWorker(core.CommandExecutor, *core.TargetsTargetLocator, string, string) error {
+	f.stages++
+	return fmt.Errorf("unexpected stage")
+}
+func (f *windowsFallbackFixture) ResolveWindowsControlFailure(_ core.CommandExecutor, _ *core.TargetsTargetLocator, _, _ string, _ core.CommandOutput, _ error) (core.CommandOutput, error) {
+	f.fallbacks++
+	return core.CommandOutput{}, f.fallbackErr
+}
+func TestWindowsControlPlanUsesFallbackWithoutInstalling(t *testing.T) {
+	locator := windowsLocator()
+	root := `.local\share\hel\workers\test`
+	command := StopWorkerDaemonScript(root).IntoLocatorCommand(core.SshTrafficClassControl, locator, "stop")
+	plan, err := NewWorkerControlPlan("stop", []ControlCommand{command}, locator, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor := &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) { return core.CommandOutput{Status: 1}, nil }}
+	f := &windowsFallbackFixture{}
+	working := &testExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) { return core.CommandOutput{}, nil }}
+	if _, err := plan.Execute(working, f); err != nil || f.fallbacks != 0 || f.stages != 0 {
+		t.Fatalf("working old control staged or fell back: %+v %v", f, err)
+	}
+	if _, err := plan.Execute(executor, f); err != nil || f.fallbacks != 1 || f.stages != 0 {
+		t.Fatalf("fallback=%d stages=%d err=%v", f.fallbacks, f.stages, err)
+	}
+	f.fallbackErr = fmt.Errorf("access denied")
+	if _, err := plan.Execute(executor, f); err == nil || !strings.Contains(err.Error(), "access denied") || f.stages != 0 {
+		t.Fatalf("fallback=%d stages=%d err=%v", f.fallbacks, f.stages, err)
+	}
+}

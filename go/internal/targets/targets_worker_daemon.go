@@ -179,8 +179,8 @@ func (s ControlScript) IntoLocatorCommand(class core.SshTrafficClass, locator *c
 			args = append(args, "--kill")
 		}
 		args = append(args, "--root", *s.root)
-		command := core.SSHWindowsOptionalDirectCommandInHome(class, locator.SSH, args, s.windows.subcommand == "liveness")
-		return ControlCommand{root: nil, command: command.WithPurpose(purpose)}
+		command := core.SSHWindowsDirectCommandInHome(class, locator.SSH, args)
+		return ControlCommand{root: nil, command: command.WithPurpose(purpose), windows: &windowsControlCommand{locator: *locator, root: *s.root, subcommand: s.windows.subcommand}}
 	}
 	return s.IntoCommand(func(script string) core.CommandSpec {
 		return core.LocatorCommand(class, locator, []string{"sh", "-c", script}).WithPurpose(purpose)
@@ -202,6 +202,16 @@ func (s *ControlScript) UnstagedScript() string {
 type ControlCommand struct {
 	root    *string
 	command core.CommandSpec
+	windows *windowsControlCommand
+}
+type windowsControlCommand struct {
+	locator          core.TargetsTargetLocator
+	root, subcommand string
+}
+
+// WindowsControlFallback resolves a failed direct control without staging.
+type WindowsControlFallback interface {
+	ResolveWindowsControlFailure(core.CommandExecutor, *core.TargetsTargetLocator, string, string, core.CommandOutput, error) (core.CommandOutput, error)
 }
 
 // UnstagedCommand is only for a caller that handles status 78 itself or
@@ -230,6 +240,7 @@ type WorkerControlPlan struct {
 	description string
 	commands    []core.CommandSpec
 	control     *workerControl
+	windows     []*windowsControlCommand
 }
 
 func NewWorkerControlPlan(description string, commands []ControlCommand, locator *core.TargetsTargetLocator, sessionID string) (WorkerControlPlan, error) {
@@ -245,6 +256,7 @@ func NewWorkerControlPlan(description string, commands []ControlCommand, locator
 	plan := WorkerControlPlan{description: description, commands: make([]core.CommandSpec, 0, len(commands))}
 	for _, command := range commands {
 		plan.commands = append(plan.commands, command.command)
+		plan.windows = append(plan.windows, command.windows)
 	}
 	if root != nil {
 		plan.control = &workerControl{locator: *locator, sessionID: sessionID, root: *root}
@@ -287,6 +299,14 @@ func (p *WorkerControlPlan) Execute(executor core.CommandExecutor, stager Contro
 		} else {
 			var err error
 			output, err = executor.Execute(command)
+			if i < len(p.windows) && p.windows[i] != nil && (err != nil || output.Status != 0) {
+				detail := p.windows[i]
+				fallback, ok := stager.(WindowsControlFallback)
+				if !ok {
+					return nil, fmt.Errorf("Windows worker control is unknown: %v (status %d)", err, output.Status)
+				}
+				output, err = fallback.ResolveWindowsControlFailure(executor, &detail.locator, detail.root, detail.subcommand, output, err)
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -322,6 +342,16 @@ func (p *WorkerControlPlan) Equal(other *WorkerControlPlan) bool {
 		return false
 	}
 	for i := range p.commands {
+		var left, right *windowsControlCommand
+		if i < len(p.windows) {
+			left = p.windows[i]
+		}
+		if i < len(other.windows) {
+			right = other.windows[i]
+		}
+		if !reflect.DeepEqual(left, right) {
+			return false
+		}
 		if !workerControlCommandEqual(p.commands[i], other.commands[i]) {
 			return false
 		}

@@ -103,10 +103,6 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 		}
 	}
 	if err != nil {
-		if plan.WindowsProbeLocator != nil {
-			slog.Warn("Windows worker exit evidence unavailable", "host", host, "error", err.Error())
-			return nil, nil
-		}
 		return nil, fmt.Errorf("read the dead worker's exit record on %s: %w", host, err)
 	}
 	record, err := workerstaging.ReadWorkerExitRecord(output.Stdout)

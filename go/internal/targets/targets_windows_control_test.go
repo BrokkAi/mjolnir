@@ -13,7 +13,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-func TestWindowsMissingWorkerControlIsAlreadyStopped(t *testing.T) {
+func TestWindowsMissingWorkerControlReportsFailure(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "never-installed")
 	locator := windowsLocator()
 	for _, item := range []struct {
@@ -29,8 +29,8 @@ func TestWindowsMissingWorkerControlIsAlreadyStopped(t *testing.T) {
 		cmd := exec.Command("cmd.exe")
 		cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: "cmd.exe /d /c " + line}
 		output, err := cmd.CombinedOutput()
-		if err != nil || strings.TrimSpace(string(output)) != item.want {
-			t.Errorf("%s: %q %v", item.name, output, err)
+		if err == nil {
+			t.Errorf("%s unexpectedly ran missing executable: %q", item.name, output)
 		}
 	}
 	if err := os.MkdirAll(root, 0700); err != nil {

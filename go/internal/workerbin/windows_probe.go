@@ -9,10 +9,16 @@ import (
 	"path/filepath"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
 
-// runWindowsProbe reads an exit record independently when requested; a bad
-// startup record or inaccessible lock cannot hide the exit diagnostic.
+type windowsProbeRecords struct {
+	Startup json.RawMessage `json:"startup"`
+	Exit    json.RawMessage `json:"exit"`
+	Pids    []uint32        `json:"pids"`
+	Holder  string          `json:"holder"`
+}
+
 func runWindowsProbe(command workerCommandWindowsProbe) error {
 	read := func(name string) (json.RawMessage, error) {
 		data, err := os.ReadFile(filepath.Join(command.root, name))
@@ -25,7 +31,7 @@ func runWindowsProbe(command workerCommandWindowsProbe) error {
 		if !json.Valid(data) {
 			return nil, fmt.Errorf("invalid %s", name)
 		}
-		return json.RawMessage(data), nil
+		return data, nil
 	}
 	if command.mode == "exit" {
 		data, err := os.ReadFile(filepath.Join(command.root, core.WorkerExitFile))
@@ -37,20 +43,55 @@ func runWindowsProbe(command workerCommandWindowsProbe) error {
 		}
 		return writeStdout(data)
 	}
+	if command.mode == "missing-control" {
+		_, err := os.Stat(filepath.Join(command.root, "hel.exe"))
+		if err == nil {
+			return errors.New("worker executable exists but cannot run")
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("inspect worker executable: %w", err)
+		}
+		held, err := worker.WorkerRootOwnerIsHeld(command.root)
+		if err != nil {
+			return err
+		}
+		if held {
+			return writeStdout([]byte("occupied\n"))
+		}
+		return writeStdout([]byte("missing\n"))
+	}
 	if command.mode != "probe" {
 		return fmt.Errorf("unknown probe mode %q", command.mode)
 	}
-	startup, err := read(core.WorkerStartupFile)
+	type result struct {
+		records windowsProbeRecords
+		err     error
+	}
+	observed, err := worker.WorkerRootOwnerProbeUnlocked(command.root, func() result {
+		startup, err := read(core.WorkerStartupFile)
+		if err != nil {
+			return result{err: err}
+		}
+		exit, err := read(core.WorkerExitFile)
+		if err != nil {
+			return result{err: err}
+		}
+		return result{records: windowsProbeRecords{Startup: startup, Exit: exit, Pids: []uint32{}, Holder: "free"}}
+	})
 	if err != nil {
 		return err
 	}
-	exit, err := read(core.WorkerExitFile)
-	if err != nil {
-		return err
+	switch observed.Kind {
+	case worker.RootLockHeld:
+		return printJSONLine(windowsProbeRecords{Startup: json.RawMessage("null"), Exit: json.RawMessage("null"), Pids: []uint32{}, Holder: "held"})
+	case worker.RootLockMissing:
+		return printJSONLine(windowsProbeRecords{Startup: json.RawMessage("null"), Exit: json.RawMessage("null"), Pids: []uint32{}, Holder: "missing"})
+	case worker.RootLockUnlocked:
+		if observed.Value.err != nil {
+			return observed.Value.err
+		}
+		return printJSONLine(observed.Value.records)
+	default:
+		return errors.New("unknown worker lock status")
 	}
-	return printJSONLine(struct {
-		Startup json.RawMessage `json:"startup"`
-		Exit    json.RawMessage `json:"exit"`
-		Pids    []uint32        `json:"pids"`
-	}{startup, exit, []uint32{}})
 }

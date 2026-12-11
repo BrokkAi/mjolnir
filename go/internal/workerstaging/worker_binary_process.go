@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -46,9 +45,23 @@ func runOwnedWorkerStop(owner *store.WorkerPermit, executor core.CommandExecutor
 		return errors.New("worker owner does not cover the selected root")
 	}
 	spec := command(locator, workerRoot).UnstagedCommand()
-	output, err := RunControlCommand(executor, locator, owner.SessionID(), &spec)
-	if err != nil {
-		return err
+	var output core.CommandOutput
+	if WindowsHost(locator) != nil {
+		output, err = executor.Execute(&spec)
+	} else {
+		output, err = RunControlCommand(executor, locator, owner.SessionID(), &spec)
+	}
+	if err != nil || output.Status != 0 {
+		if WindowsHost(locator) != nil {
+			missing, fallbackErr := windowsMissingControl(executor, locator, workerRoot)
+			if fallbackErr == nil && missing {
+				return nil
+			}
+			return fmt.Errorf("worker stop unknown: %v (status %d); fallback: %v", err, output.Status, fallbackErr)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	_, err = core.CheckedCommandOutput(&spec, output)
 	return err
@@ -84,6 +97,17 @@ func RunControlCommand(caller core.CommandExecutor, locator *core.TargetsTargetL
 // worker. Every targets.WorkerControlPlan is executed with this.
 type ControlWorker struct{}
 
+func (ControlWorker) ResolveWindowsControlFailure(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, subcommand string, original core.CommandOutput, controlErr error) (core.CommandOutput, error) {
+	missing, err := windowsMissingControl(executor, locator, root)
+	if err != nil || !missing {
+		return original, fmt.Errorf("Windows %s control unknown: %v (status %d); fallback: %v", subcommand, controlErr, original.Status, err)
+	}
+	if subcommand == "liveness" {
+		return core.CommandOutput{Stdout: []byte("dead\n")}, nil
+	}
+	return core.CommandOutput{}, nil
+}
+
 func (ControlWorker) StageControlWorker(caller core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, root string) error {
 	return stageControlWorker(caller, locator, sessionID, root)
 }
@@ -107,11 +131,12 @@ func ProbeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTar
 	command := WorkerLivenessCommand(locator, workerRoot).UnstagedCommand()
 	if WindowsHost(locator) != nil {
 		output, err := executor.Execute(&command)
-		if err != nil {
-			return output, fmt.Errorf("worker liveness unavailable: %w", err)
-		}
-		if output.Status != 0 {
-			return output, fmt.Errorf("worker liveness exited %d: %s", output.Status, output.Stderr)
+		if err != nil || output.Status != 0 {
+			missing, fallbackErr := windowsMissingControl(executor, locator, workerRoot)
+			if fallbackErr == nil && missing {
+				return core.CommandOutput{Stdout: []byte("dead\n")}, nil
+			}
+			return output, fmt.Errorf("worker liveness unknown: control error %v (status %d); fallback: %v", err, output.Status, fallbackErr)
 		}
 		switch strings.TrimSpace(lossyText(output.Stdout)) {
 		case "alive", "starting", "dead":
@@ -881,17 +906,7 @@ func (p *WorkerProbe) String() string {
 // independent evidence. POSIX probes may stage a control worker.
 func ProbeWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (*WorkerProbe, error) {
 	if WindowsHost(locator) != nil {
-		probe, err := windowsControlHolder(executor, locator, workerRoot)
-		if err != nil {
-			return nil, err
-		}
-		evidence, evidenceErr := windowsProbeEvidence(executor, locator, workerRoot)
-		if evidenceErr != nil {
-			probe.EvidenceError = evidenceErr.Error()
-		} else {
-			probe.Startup, probe.Exit = evidence.Startup, evidence.Exit
-		}
-		return probe, nil
+		return windowsProbeEvidence(executor, locator, workerRoot)
 	}
 	plan, err := targets.NewWorkerControlPlan("probe worker state",
 		[]targets.ControlCommand{workerProbeCommand(locator, workerRoot)}, locator, sessionID)
@@ -913,16 +928,7 @@ func ProbeWorker(executor core.CommandExecutor, locator *core.TargetsTargetLocat
 // the root serves the probe, the diagnosis says so as its finding.
 func DiagnoseWorkerReadOnly(executor core.CommandExecutor, locator *core.TargetsTargetLocator, workerRoot string) (*WorkerProbe, error) {
 	if WindowsHost(locator) != nil {
-		probe, err := windowsControlHolder(executor, locator, workerRoot)
-		if err != nil {
-			return nil, err
-		}
-		evidence, err := windowsProbeEvidence(executor, locator, workerRoot)
-		if err != nil {
-			return nil, err
-		}
-		probe.Startup, probe.Exit = evidence.Startup, evidence.Exit
-		return probe, nil
+		return windowsProbeEvidence(executor, locator, workerRoot)
 	}
 	command := workerProbeCommand(locator, workerRoot).UnstagedCommand()
 	output, err := executor.Execute(&command)
@@ -938,31 +944,7 @@ func DiagnoseWorkerReadOnly(executor core.CommandExecutor, locator *core.Targets
 	return parseWorkerProbe(&output)
 }
 
-// windowsControlHolder uses the installed worker's frozen control contract.
-// An unavailable or failed command is unknown and cannot prove death.
-func windowsControlHolder(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (*WorkerProbe, error) {
-	command := targets.WorkerDaemonHolderScript(root).IntoLocatorCommand(core.SshTrafficClassControl, locator, "probe worker holder").UnstagedCommand()
-	output, err := executor.Execute(&command)
-	if err != nil {
-		return nil, fmt.Errorf("worker holder unavailable: %w", err)
-	}
-	if output.Status != 0 {
-		return nil, fmt.Errorf("worker holder exited %d: %s", output.Status, output.Stderr)
-	}
-	text := strings.TrimSpace(lossyText(output.Stdout))
-	probe := &WorkerProbe{Pids: []uint32{}, Holder: "free"}
-	if text != "" {
-		pid, err := strconv.ParseUint(text, 10, 32)
-		if err != nil || pid == 0 {
-			return nil, fmt.Errorf("invalid worker holder %q", text)
-		}
-		probe.Holder = "held"
-		probe.Pids = append(probe.Pids, uint32(pid))
-	}
-	return probe, nil
-}
-
-// windowsProbeEvidence reads records only; the store build cannot decide ownership.
+// windowsProbeEvidence returns one coherent ownership and record observation.
 func windowsProbeEvidence(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (*WorkerProbe, error) {
 	source, err := WindowsWorkerSourceIfAvailable(executor, locator)
 	if err != nil {
@@ -975,11 +957,49 @@ func windowsProbeEvidence(executor core.CommandExecutor, locator *core.TargetsTa
 	if output.Status != 0 {
 		return nil, fmt.Errorf("worker evidence exited %d: %s", output.Status, output.Stderr)
 	}
+	return parseWindowsProbe(output.Stdout)
+}
+
+func parseWindowsProbe(data []byte) (*WorkerProbe, error) {
 	var evidence WorkerProbe
-	if err := json.Unmarshal(output.Stdout, &evidence); err != nil {
+	if err := json.Unmarshal(data, &evidence); err != nil {
 		return nil, fmt.Errorf("decode worker evidence: %w", err)
 	}
+	switch evidence.Holder {
+	case "held":
+		for _, pid := range evidence.Pids {
+			if pid == 0 {
+				return nil, errors.New("worker evidence contains invalid pid")
+			}
+		}
+	case "free", "missing":
+		if len(evidence.Pids) != 0 {
+			return nil, errors.New("unheld worker evidence contains pids")
+		}
+	default:
+		return nil, fmt.Errorf("worker evidence lacks a valid ownership result: %q", evidence.Holder)
+	}
 	return &evidence, nil
+}
+
+// windowsMissingControl proves both an absent executable and an unheld root.
+// It never publishes a build; lack of a runnable helper remains unknown.
+func windowsMissingControl(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string) (bool, error) {
+	output, err := RunWindowsWorkerProbeOperation(executor, locator, root, "missing-control")
+	if err != nil {
+		return false, err
+	}
+	if output.Status != 0 {
+		return false, fmt.Errorf("missing-control failed: %s", output.Stderr)
+	}
+	switch strings.TrimSpace(string(output.Stdout)) {
+	case "missing":
+		return true, nil
+	case "occupied":
+		return false, errors.New("worker root is occupied")
+	default:
+		return false, fmt.Errorf("invalid missing-control response %q", output.Stdout)
+	}
 }
 
 func workerProbeCommand(locator *core.TargetsTargetLocator, workerRoot string) targets.ControlCommand {

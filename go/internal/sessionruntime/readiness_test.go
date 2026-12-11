@@ -1620,3 +1620,45 @@ func TestReadinessDoesNotTreatExitAsDeadWhileWorkerHoldsRoot(t *testing.T) {
 		t.Fatalf("live worker treated as dead: %+v", result)
 	}
 }
+
+type windowsLaunchBeforeLock struct{}
+
+func (windowsLaunchBeforeLock) connectAttempt(context.Context) (string, error) {
+	return "", errors.New("not yet listening")
+}
+func (windowsLaunchBeforeLock) inspect(context.Context, *atomic.Bool) (workerstaging.WorkerProbe, error) {
+	return workerstaging.WorkerProbe{Holder: "free", Pids: []uint32{}, Startup: &workerstaging.WorkerStartupRecord{Step: "old"}, Exit: &workerstaging.WorkerExitRecord{Reason: "previous launch"}}, nil
+}
+func TestWindowsReadinessDoesNotRetryFromPreviousLaunchRecords(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		defer settleBubble()
+		_, err := connectToStartingWorker[string](context.Background(), windowsLaunchBeforeLock{}, idleExecutor(), workerStartupConnectTimeout)
+		var failure WorkerStartupFailure
+		if !errors.As(err, &failure) || !failure.OwnershipUnknown || !strings.Contains(err.Error(), "cannot tell this launch's records") {
+			t.Fatalf("unsafe readiness result: %v", err)
+		}
+	})
+}
+
+type windowsDelayedStart struct{ inspected atomic.Bool }
+
+func (w *windowsDelayedStart) connectAttempt(context.Context) (string, error) {
+	if w.inspected.Load() {
+		return "connected", nil
+	}
+	return "", errors.New("launch has not locked yet")
+}
+func (w *windowsDelayedStart) inspect(context.Context, *atomic.Bool) (workerstaging.WorkerProbe, error) {
+	w.inspected.Store(true)
+	return workerstaging.WorkerProbe{Holder: "free", Pids: []uint32{}, Startup: &workerstaging.WorkerStartupRecord{Step: "old"}, Exit: &workerstaging.WorkerExitRecord{Reason: "previous launch"}}, nil
+}
+func TestWindowsDelayedLaunchStillConnects(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		defer settleBubble()
+		worker := &windowsDelayedStart{}
+		result, err := connectToStartingWorker[string](context.Background(), worker, idleExecutor(), workerStartupConnectTimeout)
+		if err != nil || result != "connected" || !worker.inspected.Load() {
+			t.Fatalf("result=%q inspected=%v err=%v", result, worker.inspected.Load(), err)
+		}
+	})
+}

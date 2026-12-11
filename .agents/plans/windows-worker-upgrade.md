@@ -47,6 +47,13 @@ After this plan, an idle Windows worker is replaced in the background exactly li
 
 ## Decision Log
 
+- Decision: the pre-lock relaunch window exists on Unix too (`StartWorkerCommand`, `worker_binary_process.go:582-607`; liveness via `WorkerRootOwnerIsHeld`) and is tracked by #1981. Windows matches Unix recovery: frozen liveness, exit-only read and existing relaunch branches, with no Windows-only pending-intent guard.
+  Date/Author: 2026-12-10, parent after cross-platform review.
+
+- Decision: Windows readiness and read-only suspension diagnosis use one host-store process to inspect ownership and records coherently under the root lock. Held is occupied even without an identified PID; absent ownership, lock or record errors are unknown. Stale records do not prove the present launch. Recovery retains the frozen liveness and independent exit-only read. Frozen controls execute directly; a read-only Go fallback distinguishes a missing executable from denied access without installing a newer build.
+  Windows readiness records are diagnostic only, and suspension reopening is withheld until launch-bound evidence exists; follow-up #1981 tracks the launch ID. The person sees why and can destroy the session; Windows Resume remains gated.
+  Date/Author: 2026-12-10, repository owner via review check-in.
+
 - Decision: refine the Go-probe decision after round 8: the installed session executable's frozen `holder` and `liveness` controls own every Windows liveness decision. A missing executable means no worker ran from it; nonzero, invalid or unloadable controls are unknown. These commands never stage a new build or compose a record-reading script. The Go host-store probe supplies startup and exit evidence only; its absence cannot change a liveness decision. Recovery retains pre-admission ensure for evidence, and read-only diagnostics never install.
   Rationale: the repository requires stopping and checking an older worker without staging a newer daemon build.
   Date/Author: 2026-12-10, parent after round 8 review.
@@ -224,7 +231,7 @@ Every promotion step is a rename or link that can be retried; the restart intent
 
 ## Artifacts and Notes
 
-Native `minastirith`: promotion, collection, running-upload, pin removal, long-path, command-form, old-worker control, host-store runner, Go ownership probe and atomic private-file writer tests passed on 2026-12-10. The probe test covers missing and unloadable session executables, an old worker, and an unidentified lock owner. A 131072-byte binary SSH stdin transfer matched its local SHA-256. The old worker was built at 61c700a0c. Native lane https://github.com/BrokkAi/mjolnir/actions/runs/48670271420 passed for Milestone 1. Live upgrade transcripts and deferral lines remain to be recorded.
+Native `minastirith`: promotion, collection, running-upload, pin removal, long-path, command-form, old-worker control, host-store runner, Go ownership probe and atomic private-file writer tests passed on 2026-12-10. The coherent probe tests cover a retained old worker, a paused pre-lock launch with previous records, denied executable and lock access, and a two-launch race that retains exactly one owner and its records. A 131072-byte binary SSH stdin transfer matched its local SHA-256. The old worker was built at 61c700a0c. Native lane https://github.com/BrokkAi/mjolnir/actions/runs/48670271420 passed for Milestone 1. Live upgrade transcripts and deferral lines remain to be recorded.
 
 
 ## Interfaces and Dependencies
