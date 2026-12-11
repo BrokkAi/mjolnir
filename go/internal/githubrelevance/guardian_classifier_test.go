@@ -3,10 +3,12 @@
 package githubrelevance
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"os"
@@ -412,6 +414,10 @@ func TestParseHFBPECompactTablesKeepLastDuplicateMergeRank(t *testing.T) {
 func TestWebGPUFailureAfterRequesterCancellation(t *testing.T) {
 	for _, checkPasses := range []bool{false, true} {
 		t.Run(fmt.Sprint(checkPasses), func(t *testing.T) {
+			var log bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&log, nil)))
+			t.Cleanup(func() { slog.SetDefault(previous) })
 			type fakeEngine struct{ releases int }
 			engine := &fakeEngine{}
 			machine := &guardianClassifierMachine[fakeEngine]{state: guardianClassifierState[fakeEngine]{kind: guardianClassifierStateReady, engine: engine}}
@@ -441,6 +447,16 @@ func TestWebGPUFailureAfterRequesterCancellation(t *testing.T) {
 			<-requester.Done()
 			close(resume)
 			<-done
+			var event map[string]any
+			if err := json.Unmarshal(bytes.TrimSpace(log.Bytes()), &event); err != nil {
+				t.Fatalf("log %q: %v", log.String(), err)
+			}
+			if event["error"] != "run failed" {
+				t.Fatalf("original error missing: %v", event)
+			}
+			if checkPasses && event["check"] != "passed" || !checkPasses && event["check_error"] != "check failed" {
+				t.Fatalf("check outcome missing: %v", event)
+			}
 			if checkPasses {
 				if machine.state.engine != engine || engine.releases != 0 || excluded {
 					t.Fatal("healthy engine was retired")

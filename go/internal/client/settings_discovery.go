@@ -164,8 +164,3 @@ func FillReviewerOptions(draft *any, capabilities *core.ProfileCapabilitiesSnaps
 	settingsSet(draft, options, "_reviewer_options")
 	return nil
 }
-
-// SetGuardianGpuDeviceSelectable attaches the daemon's device-index capability.
-func SetGuardianGpuDeviceSelectable(draft *any, selectable bool) {
-	settingsSet(draft, selectable, "__guardian_gpu_device_selectable")
-}

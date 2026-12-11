@@ -216,12 +216,6 @@ func excludeWebGPU() {
 	}
 }
 
-// GuardianGpuDeviceSelectable reports whether this platform's GPU provider honors an index.
-// It does not initialize or probe the runtime.
-func GuardianGpuDeviceSelectable() bool {
-	return runtime.GOOS == "windows" && runtime.GOARCH == "amd64"
-}
-
 func selectRuntime(useGPU bool, gpuDevice ...*uint32) (selection, error) {
 	base, err := target()
 	if err != nil {
@@ -240,7 +234,10 @@ func selectRuntime(useGPU bool, gpuDevice ...*uint32) (selection, error) {
 			selected.target += "-webgpu"
 			selected.gpu = runtimeGPUWebGPU
 		}
-	} else if GuardianGpuDeviceSelectable() && directx12Available() {
+	} else if runtime.GOOS == "windows" && directx12Available() {
+		if len(gpuDevice) > 0 && gpuDevice[0] != nil {
+			slog.Info("DirectML uses the default adapter", "gpu_device", *gpuDevice[0])
+		}
 		selected.target += "-directml"
 		selected.gpu = runtimeGPUDirectML
 	}

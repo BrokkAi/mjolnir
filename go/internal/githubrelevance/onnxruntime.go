@@ -87,7 +87,6 @@ const (
 	ortSessionOptionsAppendExecutionProviderV2      = 304
 	ortEpDeviceEpName                               = 312
 	ortSessionOptionsSetEpSelectionPolicy           = 305
-	ortDMLSessionOptionsAppendExecutionProviderDML  = 0 // OrtDmlApi member
 	ortDMLSessionOptionsAppendExecutionProviderDML2 = 5 // OrtDmlApi member
 )
 
@@ -434,17 +433,6 @@ func (b *ortSessionBuilder) register(provider ortExecutionProvider) error {
 		var dml unsafe.Pointer
 		if err := api.call(ortGetExecutionProviderAPI, uintptr(unsafe.Pointer(&name[0])), 0, uintptr(unsafe.Pointer(&dml))); err != nil || dml == nil {
 			return errors.New("DirectML is not supported in this build of ONNX Runtime")
-		}
-		for _, option := range provider.options {
-			if option.key == "device_id" {
-				deviceID, err := strconv.ParseUint(option.value, 10, 31)
-				if err != nil {
-					return fmt.Errorf("invalid DirectML device index %q: %w", option.value, err)
-				}
-				appendDevice := *(*uintptr)(unsafe.Add(dml, ortDMLSessionOptionsAppendExecutionProviderDML*unsafe.Sizeof(uintptr(0))))
-				status, _, _ := purego.SyscallN(appendDevice, uintptr(b.options), uintptr(deviceID))
-				return api.statusError(status)
-			}
 		}
 		// OrtDmlDeviceOptions { Preference: Default, Filter: Gpu }.
 		deviceOptions := &[2]uint32{0, 1}

@@ -1006,9 +1006,6 @@ func Choices(path []string, draft any) []any {
 		key = path[len(path)-1]
 	}
 	if settingsPathIs(path, "guardian", "gpu_device") {
-		if wiretypes.SettingsEqual(settingsGet(draft, "__guardian_gpu_device_selectable"), true) {
-			return nil
-		}
 		current := settingsPath(draft, "guardian", "gpu_device")
 		if current != nil {
 			return []any{nil, current}
@@ -1226,7 +1223,7 @@ func (s SettingsText) SpecificHelp(path []string) (string, bool) {
 	case settingsPathIs(path, "guardian", "local_classifier"):
 		return s.loc.T("Controls daemon reviews and new sessions immediately. When off, Stage 1 is skipped and review goes to utility/ACP."), true
 	case settingsPathIs(path, "guardian", "gpu_device"):
-		return s.loc.T("Clear a configured GPU index to allow automatic WebGPU selection. DirectML on Windows still uses the index. Takes effect when the background server next starts."), true
+		return s.loc.T("Clear a configured GPU index to allow automatic WebGPU selection. DirectML uses the default adapter. Takes effect when the background server next starts."), true
 	case settingsPathIs(path, "guardian", "container_permissions"):
 		return s.loc.T("Whether newly created containerized sessions run without approvals (yolo) or with guardian approvals (native harness guardian if any, plus Mjolnir's Wolf and Stage 2 guardian on top)."), true
 	case settingsPathIs(path, "guardian", "use_gpu"):

@@ -4994,7 +4994,7 @@
         "internal/controller/controller_lifecycle.go"
       ]
     },
-    "Clear a configured GPU index to allow automatic WebGPU selection. DirectML on Windows still uses the index. Takes effect when the background server next starts.": {
+    "Clear a configured GPU index to allow automatic WebGPU selection. DirectML uses the default adapter. Takes effect when the background server next starts.": {
       "in": [
         "internal/client/settings_schema.go"
       ]

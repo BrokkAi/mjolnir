@@ -284,7 +284,7 @@ func runGuardianInference[E any](machine *guardianClassifierMachine[E], permit g
 			checkErr = errors.New("check did not score")
 		}
 		if checkErr == nil {
-			slog.Info("Wolf WebGPU session check passed", "target", "mj_guardian")
+			slog.Info("Wolf WebGPU session check passed", "target", "mj_guardian", "error", err.Error(), "check", "passed")
 		} else {
 			machine.mu.Lock()
 			retired := machine.state.kind == guardianClassifierStateReady && machine.state.engine == engine
@@ -294,7 +294,9 @@ func runGuardianInference[E any](machine *guardianClassifierMachine[E], permit g
 			}
 			machine.mu.Unlock()
 			if retired {
-				slog.Warn("Wolf WebGPU session failed its check; using CPU after backoff", "target", "mj_guardian", "error", checkErr.Error())
+				slog.Warn("Wolf WebGPU session failed its check; using CPU after backoff", "target", "mj_guardian", "error", err.Error(), "check_error", checkErr.Error())
+			} else {
+				slog.Warn("Wolf WebGPU session failed its check", "target", "mj_guardian", "error", err.Error(), "check_error", checkErr.Error())
 			}
 		}
 	} else {
@@ -878,9 +880,7 @@ func (e *guardianClassifierEngine) score(request *core.GuardianReviewRequest) (G
 	return GuardianStage1ResultScored{UnsafeProb: probability, Tokens: tokens, ElapsedMs: uint64(time.Since(started).Milliseconds())}, nil
 }
 
-// loadSession loads model, on the selected GPU provider (and its device
-// index, when gpuDevice names one that fits an i32) when useGPU asks for one
-// and it loads, otherwise on the CPU.
+// loadSession loads the model on the selected GPU provider, or on the CPU.
 type sessionProvider uint8
 
 const (
@@ -920,12 +920,6 @@ func loadSession(environment *ortEnvironment, model string, gpu runtimeGPU, gpuD
 	}
 	slog.Debug("loading Wolf session", "target", "mj_guardian", "gpu_device", debugDevice, "gpu", gpu)
 	if gpu != runtimeGPUNone {
-		// An index that does not fit an i32 selects the default device.
-		var deviceID *int32
-		if gpuDevice != nil && *gpuDevice <= math.MaxInt32 {
-			id := int32(*gpuDevice)
-			deviceID = &id
-		}
 		// Use only providers that support Wolf's dynamic input shapes.
 		var provider *ortExecutionProvider
 		used := providerCPU
@@ -943,9 +937,6 @@ func loadSession(environment *ortEnvironment, model string, gpu runtimeGPU, gpuD
 		case runtimeGPUDirectML:
 			used = providerDirectML
 			provider = &ortExecutionProvider{name: ortDirectMLProvider}
-			if deviceID != nil {
-				provider.options = append(provider.options, ortOption{key: "device_id", value: strconv.Itoa(int(*deviceID))})
-			}
 		}
 		if provider != nil {
 			provider.errorOnFailure = true

@@ -149,28 +149,3 @@ func TestGuardianContainerPermissionChoiceChangesDraft(t *testing.T) {
 		t.Fatalf("container_permissions = %s", setupValueDisplay(got))
 	}
 }
-
-func TestGuardianGpuDeviceIndexFromDaemonCapability(t *testing.T) {
-	dashboard := dashboardWithSession(stoppedSession())
-	dashboard.beginSettingsSection("guardian", nil)
-	request, ok := dashboard.TakeGuardianStatsRequest()
-	if !ok {
-		t.Fatal("no stats request")
-	}
-	dashboard.GuardianStatsFinished(request, core.GuardianStatsResponse{GpuDeviceSelectable: true}, nil)
-	if _, ok := guardianTestGpuDescriptor(t, dashboard).kind.(SettingKindField); !ok {
-		t.Fatal("GPU index must be a numeric field")
-	}
-	setupChoose(t, dashboard, "gpu_device")
-	setupReplaceText(dashboard, "3")
-	dashboard.HandleKey(key(tea.KeyEnter))
-	if got := setupValuePath(setupDialog(t, dashboard).draft, "guardian", "gpu_device"); !setupValueEqual(got, uint64(3)) {
-		t.Fatalf("gpu_device = %v", got)
-	}
-	setupChoose(t, dashboard, "gpu_device")
-	setupReplaceText(dashboard, "")
-	dashboard.HandleKey(key(tea.KeyEnter))
-	if got := setupValuePath(setupDialog(t, dashboard).draft, "guardian", "gpu_device"); got != nil {
-		t.Fatalf("gpu_device = %v", got)
-	}
-}

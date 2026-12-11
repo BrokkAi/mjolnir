@@ -246,7 +246,6 @@ func (d *DashboardState) GuardianStatsFinished(generation uint64, response core.
 		dialog.guardianStats = GuardianStatsStateFailed{message: err.Error()}
 		return
 	}
-	client.SetGuardianGpuDeviceSelectable(&dialog.draft, response.GpuDeviceSelectable)
 	dialog.guardianStats = GuardianStatsStateLoaded{stats: response.Stats}
 	if slices.Equal(dialog.path, []string{"guardian"}) {
 		dialog.prepare()
