@@ -12,6 +12,26 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 ## Progress
 
+- [ ] (2026-12-11) Windows-to-POSIX fetch translates the source path at the daemon boundary, retains the original in the response, and uses the existing worker arguments.
+
+- [ ] (2026-12-11) Windows export of a missing installed worker fails visibly; the target-operations owner plan replaces that fallback. Before enabling Windows Move, port the parked Move rollback receipt inspection to Windows target operations.
+
+- [ ] (2026-12-11) Review fixes leave Windows SSH file-fetch streams uncompressed, route same-host Windows transfers through the daemon, and use the installed control-worker name for fallback. Windows worker installation names every executable with `.exe`. Focused Windows-target and POSIX transfer tests cover both directions and the retry name.
+
+- [ ] (2026-12-11) A native Windows fixture confirmed that Codex profile preparation generates its gh approval rule. Live `gh --version` reached the Mjolnir launcher without an approval request, but the test host has no `gh.exe` on PATH; gh execution and rule enforcement remain unverified. Do not install gh on that host or add anything to its PATH for this test.
+
+- [ ] (2026-12-11) A live Claude candidate staged denyWrite entries for Git configuration and hooks, but the available login leaves `sandbox.enabled` unset and a test write succeeded. Linux also leaves that setting to the user's choice; the rules matter only when the person enables the sandbox. Enforcement by an enabled Claude sandbox on Windows remains unverified.
+
+- [ ] (2026-12-11) Codex's generated Windows Git restrictions passed a native configuration fixture. Live enforcement remains unverified: the available login explicitly selects a custom permission profile that Mjolnir preserves, so the generated profile was not active during the probe. The Windows notice names the uncertainty and the held child-creation and wake gates.
+
+- [ ] (2026-12-11) Windows report-bearing child creation and parked-child wake are gated while reviewers and brief writers remain available, as the user chose. Follow-up #2051 owns target-aware report cleanup, preparing the pinned helper on the parent's host before the first report step, and live spawn-then-destroy and busy-parent-after-daemon-upgrade proofs.
+
+- [ ] (2026-12-11) Windows child report roots use the daemon-pinned, read-only host-store worker and the direct ensure-directory command; local Windows uses the same Go directory operation in process. Windows report reads use target path rules and direct worker argv. An isolated real Codex session spawned a normal child, received `WIN-CHILD-HANDBACK-82EA` and read `WIN-CHILD-REPORT-82EA` from its report; the test session was destroyed and the daemon stopped. Review remains pending.
+
+- [ ] (2026-12-11) Review fixes prepare the Windows seed helper before a child wake acquires its permit; refresh and candidate seeds use a read-only prepared runner (or local in-process operation). Windows profile clearing and candidate manifest staging use direct worker commands. Native refresh/candidate tests pass. Windows SSH Move and resume still require their owners to prepare and pass the runner before the permit when those refusals lift.
+
+- [ ] (2026-12-11) Prepared Windows MCP registration, Claude tool-boundary mailbox, Codex turn-end mailbox, monitor and project-memory gates after isolated live proofs. Review gate remains closed until Windows child cleanup lands and a clean review permits a push; Kimi history registration remains closed. Native endpoint and profile tests and cross-target staging tests pass.
+
 - [ ] (2026-12-11) The target-aware join now applies only to borrowed-child folders; all existing exported path helpers retain their prior behavior. Review pending.
 
 - [ ] (2026-12-11) Restored existing SSH project-path validation and used native absoluteness for child-folder validation; review pending.
@@ -80,13 +100,15 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 - [x] (2026-12-10 22:30Z) Reconnaissance (report: `.mj/agents/9f349803de056c639c9da6c792711633/recon.md`, not checked in); plan written.
 - [x] (2026-12-10 23:40Z) Plan revised after review by the MJ Advisor session (findings in `.mj/agents/dba2eb3b72e9353b7820ed909f8a6de9/windows-tools-review.md` of that session's clone).
 - [ ] Milestone 1: transport clients and native path helpers updated; Windows integrations remain gated pending Milestone 2; Linux and Windows MCP, mailbox and path tests pass. Remaining: port applicable worker endpoint fixtures and finish milestone validation. One local transport on every platform for the MCP stdio client, the history client, the mailbox hook and the root-owner probe; `supportsWorkerIntegrations()` removed; endpoint and mailbox test fixtures ported so they run natively on Windows.
-- [ ] Milestone 2: live check pending managed-harness Milestone 2 on master; target-aware staging of MCP registrations and hooks for Windows (root `hel.exe` path, Windows paths, no POSIX shell); the launch gates removed. Live check waits for the managed-harness track's Milestone 2 on `master`.
+- [ ] Milestone 2: managed-harness M2 is on master; target-aware registrations and the Claude and Codex mailbox delivery paths passed isolated live checks. The pre-push review gate and Kimi history remain gated pending their separate live proofs.
 - [ ] Milestone 3: children (create, park, wake, close and clean up), session messages, `mj-util` including its monitor, and mailbox delivery, end to end on `minastirith`.
 - [ ] Milestone 4: implement Windows GitHub CLI credential handling for harnesses (#1796); reviewer capture, pre-push review gate, and our own Windows path matching for the Git sandbox and `gh` rules; enforcement checked against the pinned harnesses; hook tests ported to Windows.
 - [ ] Milestone 5: project memory for new Windows sessions (the initial seed over Windows commands).
 
 
 ## Surprises & Discoveries
+
+- Opening the integration path also reached Claude home exclusion and Unix-only tool-cache setup. The existing account-home selector preserves USERPROFILE on Windows, and the independent tool-cache predicate keeps its cache link disabled there; native tests cover both.
 
 - Observation: Windows can give consecutive utility cache accesses equal clock readings, so timestamp-only eviction can remove the entry just used. One lock-owned sequence now orders cache accesses; wall time still determines expiry.
 - Observation: Git for Windows passes a local drive-path push destination to a hook with doubled backslashes. The hook normalizes drive and UNC separators on Windows before comparing destinations, and hashes the configured fetch URL for existing stacked-review identity; different destinations remain distinct.
@@ -109,6 +131,28 @@ A session on a Windows computer reached over SSH (an SSH target with `os = "wind
 
 
 ## Decision Log
+
+- Decision (parent, 2026-12-11): use the existing store-fetch protocol for Windows-to-POSIX transfers: map the Windows drive to the first POSIX component and retain the original source for the response; UNC is deferred to #2046. Record the source OS in the in-memory fetched path from the layout used to read it, so a later session move cannot change its interpretation. This adds the needed field to checkpoint/archive_fetch.go, which no parallel plan owns.
+
+- Decision (parent, 2026-12-11): do not retry Windows exports on SSH status 1, which cannot distinguish a missing executable from a worker failure. A missing installed worker can result from an install crash or manual deletion, and the export fails visibly. `.agents/plans/target-operations-owner.md` replaces this fallback with operations using the root worker or pinned store build. The POSIX `InspectWorkerReceipts` path remains unreachable while Windows Move is refused; the work enabling Windows Move must port parked Move rollback receipt inspection to target-aware operations.
+
+- Decision (parent, 2026-12-11): name every Windows worker program with `.exe` in the shared installation-name owner, including `hel-control.exe`, and have the transfer retry use that same name. Windows SSH file streams use direct commands without POSIX gzip or the same-host shell pipeline.
+
+- Decision (parent, 2026-12-11): preserve Linux parity for Claude's sandbox. Mjolnir stages Git allow/deny rules but never enables the person's sandbox; do not change the user's settings or claim the Windows harness enforced rules while its sandbox was not enabled. Linux gives no sandbox notice.
+
+- Decision (parent, 2026-12-11): do not alter the user's Codex configuration or create a profile alias to force a live sandbox test. The available login selects its own permission profile, and neither a per-session setting nor the available Codex overlay makes Mjolnir stage `mjolnir_workspace`. Keep Codex enforcement unverified in the Windows notice until a live proof uses that generated profile.
+
+- Decision (user, 2026-12-11): land the tools change with Windows report-bearing child creation and parked-child wake closed until #2051 supplies target-aware report cleanup and pre-admission helper preparation. Verify both spawn followed by destroy and spawn by a busy parent after daemon upgrade before opening it. Reviewers and brief writers do not use report roots and remain available; a later plan will own shared target operations.
+
+- Decision (parent, 2026-12-11): report preparation uses the existing ensure-directory command through the daemon's pinned read-only host-store runner, so it never depends on the parent worker's build or uploads while registering a child. On local Windows the same Go operation runs in process. A Windows orchestrator cannot select a different bare target today (`daemon_create.go` rejects a bare target other than the parent's), so its host already has the parent's pinned build.
+
+- Decision (tools implementer, 2026-12-11): the report-read path also needs target-aware project splitting in `controller_checkpoint_layout.go` and direct Windows worker commands in `server_runtime_api.go`; neither file is assigned to another Windows track. Extract the existing pinned-digest selection from upgrade-owned `workerstaging/worker_binary_process.go` as approved by the parent. `pathHasRoot` itself is unchanged; its only caller now selects the Windows target rule.
+
+- Decision (parent, 2026-12-11): POSIX parked-child refresh already installs the seed under the session permit (`controller_subagent_park.go` RunAdmitted and `worker_launch.go` refresh); Windows inherits that small seed transfer and lock. Prepare the helper with `workerstaging.PrepareWindowsMemorySeedRunner` before RunAdmitted and use its read-only runner inside. `controller_move_session_execute.go` candidate staging and `controller_resume_restore.go` refresh must prepare and pass the same runner before their permits when their Windows refusals lift; they fail visibly without it today.
+
+- Decision (parent, 2026-12-11): Windows profile clearing uses one direct Go worker subcommand with protected native paths, shared with local Windows; candidate manifest staging uses the existing private-file writer. The supporting changes in `worker_binary_install.go`, `core/windows_profile_clear.go`, and workerbin dispatch were authorized for this review.
+
+- Decision (tools implementer, 2026-12-11): keep Windows Git sandbox and gh approvals gated while opening verified tool, mailbox and memory integrations. Keep the independent Windows tool-cache gate, use the existing account-home choice for Claude instruction exclusion, and leave Kimi history staging closed pending target-aware direct registration and live proof (#2049).
 
 - Decision (user, 2026-12-11): change only the sub-agent folder join, keeping JoinForSSH and all other exported path helper behavior on master.
 

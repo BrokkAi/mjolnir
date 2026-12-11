@@ -610,12 +610,15 @@ func newCliCommand(parsed *cli) *cobra.Command {
 	var windowsStore workerCommandWindowsStore
 	var writePrivate workerCommandWritePrivateFile
 	var ensureDirectory workerCommandEnsureDirectory
+	var clearProfile workerCommandClearWindowsProfile
 	var proxy workerCommandProxy
 	var acpSupervisor workerCommandAcpSupervisor
 	var exportCheckpoint workerCommandExportCheckpoint
 	var resolveSuspendBlockers workerCommandResolveSuspendBlockers
 	var suspendPreflight workerCommandSuspendPreflight
 	var restoreCheckpoint workerCommandRestoreCheckpoint
+	var removeRawLaunch workerCommandRemoveRawLaunchRecord
+	var windowsCleanup workerCommandWindowsCleanup
 	var discardQueued workerCommandDiscardQueuedPrompts
 	var installResource workerCommandInstallResource
 	var utilMcp workerCommandUtilMcp
@@ -706,8 +709,18 @@ func newCliCommand(parsed *cli) *cobra.Command {
 		leaf("prepare-harness", "Prepare an exact managed harness without starting a session worker", false,
 			func(flags *pflag.FlagSet) { path(flags, &prepareHarness.config, "config", "") },
 			func() workerCommand { return prepareHarness }),
+		leaf("clear-windows-profile", "Clear staged profile configuration", true,
+			func(flags *pflag.FlagSet) {
+				path(flags, &clearProfile.home, "home", "")
+				repeated(flags, &clearProfile.clear, "clear", "clear", "", false)
+				repeated(flags, &clearProfile.protected, "protected", "protected", "", false)
+			}, func() workerCommand { return clearProfile }),
 		leaf("ensure-directory", "Create a target directory", true,
-			func(flags *pflag.FlagSet) { path(flags, &ensureDirectory.path, "path", "") },
+			func(flags *pflag.FlagSet) {
+				path(flags, &ensureDirectory.path, "path", "")
+				flag(flags, &ensureDirectory.printAbsolute, "print_absolute", "", true)
+				optionalPath(flags, &ensureDirectory.excludeIn, "exclude_in", "")
+			},
 			func() workerCommand { return ensureDirectory }),
 		leaf("write-private-file", "Atomically write a private file from stdin", true,
 			func(flags *pflag.FlagSet) {
@@ -753,6 +766,17 @@ func newCliCommand(parsed *cli) *cobra.Command {
 			nil, func() workerCommand { return workerCommandCaptureCheckpoint{} }),
 		leaf("pack-checkpoint", "Package a sealed checkpoint after ACP dispatch has resumed", true,
 			nil, func() workerCommand { return workerCommandPackCheckpoint{} }),
+		leaf("remove-raw-launch-record", "Remove an attached checkout's launch baseline", true,
+			func(flags *pflag.FlagSet) {
+				path(flags, &removeRawLaunch.checkout, "checkout", "")
+				text(flags, &removeRawLaunch.sessionID, "session_id", "")
+			}, func() workerCommand { return removeRawLaunch }),
+		leaf("windows-cleanup", "Stop a worker and remove its exact owned paths", true,
+			func(flags *pflag.FlagSet) {
+				path(flags, &windowsCleanup.root, "root", "")
+				flag(flags, &windowsCleanup.stop, "stop", "", true)
+				repeated(flags, &windowsCleanup.paths, "paths", "path", "", true)
+			}, func() workerCommand { return windowsCleanup }),
 		leaf("restore-checkpoint", "Restore a verified archive into a freshly cloned target", false,
 			func(flags *pflag.FlagSet) {
 				path(flags, &restoreCheckpoint.spec, "spec", "")

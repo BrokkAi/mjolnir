@@ -236,15 +236,15 @@ def run(lab: Lab) -> None:
         time.sleep(0.5)
         dashboard.wait_for(title)
         lab.record_action("dashboard-resized", rows=40, columns=200)
+        # The stopped session leaves the feed, so name it while it is live.
+        session = lab.session_titled(lab.snapshot(), title)
+        if session is None:
+            raise ScenarioFailure(f"the browser's session {title} is not in the feed")
         stop_from_dashboard(dashboard)
         snapshot = lab.wait_snapshot(
-            lambda value: any(
-                item.get("title") == title and item.get("state") == "suspended"
-                for item in value.get("sessions", [])
-            ),
+            lambda value: (lab.session_titled(value, title) or {}).get("state") == "suspended",
             "TUI-stopped browser session",
         )
-        session = next(item for item in snapshot["sessions"] if item["title"] == title)
         changed_marker.write_text("TUI stop reached durable state\n")
         lab.record_action("tui-stopped-session", session_id=session["id"])
         try:

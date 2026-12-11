@@ -17,7 +17,7 @@ const (
 	windowsHasNoBashLoginShell     = "the test drives /bin/bash -l with a .bash_profile; a Windows session's shells are PowerShell and cmd.exe, which the launchers serve (worker_launchers_test.go)"
 	windowsShellFakeReordersPath   = "the fake git is a sh script, and the MSYS shell puts Git's own bin ahead of it on PATH, so the real git is found first and nothing recurses (TestGitLauncherStopsWhenTheGitOnPathRunsItAgain covers the launcher)"
 	windowsLacksOwnerOnlyModes     = "#1788: Windows has no owner-only file modes; an owner-only ACL is #1788"
-	windowsLacksWorkerIntegrations = "#1798: a Windows worker serves no Mjolnir MCP tools, sub-agent socket or mailbox hooks"
+	windowsPosixIntegrationFixture = "the fixture uses a POSIX fake bridge or Unix-domain socket; native Windows integrations use real harnesses and local streams"
 	windowsLacksHarnessResolution  = "#1792: a Windows worker runs the harness command it finds on PATH; it probes no built-in bridge's version and selects no Node or image runtime (prepareWindowsLaunch)"
 	windowsLacksToolCaches         = "a Windows worker links no shared build-tool caches (supportsToolCache): their launchers are POSIX scripts"
 	windowsLacksNativeDsh          = "#1825: a Windows worker does not launch DSH"

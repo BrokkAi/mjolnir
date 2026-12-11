@@ -86,7 +86,7 @@ func UnlockFile(file *os.File) error {
 func AcquireFileLockCancellable(file *os.File, cancelled func() bool) (*FileLock, error) {
 	for {
 		if cancelled() {
-			return nil, errors.New("file lock wait cancelled")
+			return nil, OperationCancelled("file lock wait cancelled")
 		}
 		locked, err := tryLockFile(file)
 		if err != nil {

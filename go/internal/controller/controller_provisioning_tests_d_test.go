@@ -393,12 +393,27 @@ func TestProvisioningPermissionChangesRespectTargetOwnership(t *testing.T) {
 			}
 			detail := alternateErrorText(err)
 			if container {
-				if strings.Contains(detail, "target access settings changed") {
+				if strings.Contains(strings.ToLower(detail), "target access settings changed") {
 					t.Fatalf("%s", detail)
 				}
-			} else if !strings.Contains(detail, "target access settings changed before provisioning") {
+			} else if !strings.Contains(strings.ToLower(detail), "target access settings changed before provisioning") {
 				t.Fatalf("%s", detail)
 			}
 		})
+	}
+}
+
+func TestFailedStartupClearsPriorLifecycleFailureKind(t *testing.T) {
+	state := core.NewStateState()
+	session := store.CheckpointTestSession("startup-failure-kind")
+	session.SetLastFailure(core.SessionFailureDestruction, "worker bootstrap failed: cause")
+	state.Sessions.Insert(session.ID, session)
+	applyFailedNewSessionLaunch(&state, session.ID, "cause")
+	current := state.Sessions.GetShared(session.ID)
+	if current.FailureKind() != "" || current.LastFailure != nil {
+		t.Fatalf("raw startup failure retained kind: %+v", current.LastFailure)
+	}
+	if _, public := current.PublicError(); public {
+		t.Fatal("raw startup failure became a public lifecycle failure")
 	}
 }

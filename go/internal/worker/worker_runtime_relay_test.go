@@ -2109,7 +2109,7 @@ func TestAuthenticationRecoveryHandlesBothOrdersOfInstallAndFailure(t *testing.T
 			Command:   runtimeRelayTestsPrompt("finish this task"),
 		})
 		assertPrompt(t, nextCommand(t, commands.rx), "user-request", "finish this task")
-		diagnostic := core.TurnDiagnosticFromACP(runtimeRelayAuthRequired())
+		diagnostic := core.TurnDiagnosticFromACP(core.HarnessKindClaude, runtimeRelayAuthRequired())
 		fingerprint := core.CredentialFingerprint([]byte("old-access"))
 		diagnostic.LoginFingerprint = &fingerprint
 		failed := core.RuntimeEventPromptFinished{
@@ -5845,6 +5845,7 @@ func TestACodexResumeLaunchesItsBridgeOnTheAcceptedModel(t *testing.T) {
 	config := launchConfig(filepath.Join(temp, "profile"))
 	config.Cwd = temp
 	config.BridgeCommand = stubRuntimeBridge(t, temp)
+	config.HarnessRuntime = core.HarnessRuntimePolicyImage
 	config.Environment["CODEX_CONFIG"] = `{"default_permissions":"project","tui":"never"}`
 	expectDaemonLaunchFailure(t, root, config)
 
@@ -5880,6 +5881,7 @@ func TestANewCodexSessionLaunchesItsBridgeOnItsCreationModel(t *testing.T) {
 		config := launchConfig(filepath.Join(temp, "profile"))
 		config.Cwd = temp
 		config.BridgeCommand = stubRuntimeBridge(t, temp)
+		config.HarnessRuntime = core.HarnessRuntimePolicyImage
 		config.InitialModel = runtimeRelayString("gpt-6-luna")
 		expectDaemonLaunchFailure(t, root, config)
 		model, ok := runtimeRelayPinnedCodexConfig(t, root)["model"].(string)
@@ -5899,7 +5901,7 @@ func TestANewCodexSessionLaunchesItsBridgeOnItsCreationModel(t *testing.T) {
 
 // Hard-won: ac93f8ce9: the managed-child marker was re-read after the environment filter removed it, so no override applied
 func TestAWorkerLaunchAppliesProfileOverridesOnlyToManagedSubagents(t *testing.T) {
-	skipOnWindows(t, windowsLacksWorkerIntegrations)
+	skipOnWindows(t, windowsPosixIntegrationFixture)
 	codexFeatures := []string{
 		"apps",
 		"plugins",
@@ -5994,6 +5996,7 @@ func TestAWorkerPassesTheExcludedVariablesToItsBridge(t *testing.T) {
 	config := launchConfig(filepath.Join(temp, "profile"))
 	config.Cwd = temp
 	config.BridgeCommand = stubRuntimeBridge(t, temp)
+	config.HarnessRuntime = core.HarnessRuntimePolicyImage
 	config.ExcludedEnvironment = []string{"CODEX_API_KEY", "OPENAI_API_KEY"}
 	// As a target setting would put it there, past the controller.
 	config.Environment["OPENAI_API_KEY"] = "sk-svcacct-target"
@@ -10333,7 +10336,7 @@ func TestQuotaFailedWakeReplaysActualInputOnceAcrossRetriesAndRestart(t *testing
 		claim(relay)
 		var diagnostic core.TurnDiagnostic
 		if isAuth {
-			diagnostic = core.TurnDiagnosticFromACP(acpTestsRPCError(-32000, "Authentication required", nil))
+			diagnostic = core.TurnDiagnosticFromACP(core.HarnessKindCodex, acpTestsRPCError(-32000, "Authentication required", nil))
 		} else {
 			diagnostic = core.TurnDiagnostic{Message: "context too long"}
 		}

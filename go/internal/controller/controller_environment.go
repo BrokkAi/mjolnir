@@ -322,14 +322,14 @@ func reclamationAcquireWithLoss(ctx context.Context, admission *core.SessionAdmi
 		}()
 	}
 	group.Wait()
-	var failures []string
+	var failures []error
 	for n, i := range stopping {
 		if results[n] != nil {
-			failures = append(failures, fmt.Sprintf("stop environment worker %s before removing shared files: %v", retained[i].V0.SessionID, results[n]))
+			failures = append(failures, fmt.Errorf("stop environment worker %s before removing shared files: %w", retained[i].V0.SessionID, results[n]))
 		}
 	}
 	if len(failures) > 0 {
-		return reclamation{}, errors.New(strings.Join(failures, "; "))
+		return reclamation{}, joinRetirementFailures(failures)
 	}
 	handedOver = true
 	return reclamation{
@@ -339,6 +339,20 @@ func reclamationAcquireWithLoss(ctx context.Context, admission *core.SessionAdmi
 		removedPlacement: removedPlacement,
 	}, nil
 }
+
+// retirementFailures retains each cause while preserving the combined
+// diagnostic used for parallel workers and multiple environments.
+type retirementFailures struct{ causes []error }
+
+func (e retirementFailures) Error() string {
+	messages := make([]string, len(e.causes))
+	for i, cause := range e.causes {
+		messages[i] = cause.Error()
+	}
+	return strings.Join(messages, "; ")
+}
+func (e retirementFailures) Unwrap() []error      { return e.causes }
+func joinRetirementFailures(causes []error) error { return retirementFailures{causes: causes} }
 
 // killRetiredEnvironmentWorker is the body of one worker's stop thread.
 // Retirement removes the root next, so the worker gets no TERM grace:
@@ -505,6 +519,10 @@ func ignoreOutputs(_ []core.CommandOutput, err error) error {
 // Stop each borrowed worker and remove its private roots. Keep the lease
 // inventory until the entire environment is reclaimed, including after Destroy.
 func stopBorrower(ctx context.Context, sessionID string, config *core.Config, executor core.CommandExecutor) error {
+	return stopBorrowerWithLoss(ctx, sessionID, config, executor, nil)
+}
+
+func stopBorrowerWithLoss(ctx context.Context, sessionID string, config *core.Config, executor core.CommandExecutor, onFailure func(environmentWorkerRemoteError) bool) error {
 	environments, err := store.WorkerEnvironments(sessionID)
 	if err != nil {
 		return err
@@ -515,13 +533,37 @@ func stopBorrower(ctx context.Context, sessionID string, config *core.Config, ex
 			borrowed = append(borrowed, &environments[i])
 		}
 	}
-	return stopWorkersInEnvironments(ctx, sessionID, config, executor, borrowed)
+	return stopWorkersInEnvironmentsWithLoss(ctx, sessionID, config, executor, borrowed, onFailure)
 }
 
+type environmentWorkerRemoteError struct {
+	cause       error
+	environment store.EnvironmentRecord
+	worker      store.EnvironmentWorker
+}
+
+func (e environmentWorkerRemoteError) Error() string { return e.cause.Error() }
+func (e environmentWorkerRemoteError) Unwrap() error { return e.cause }
+
 func stopWorkersInEnvironments(ctx context.Context, sessionID string, config *core.Config, executor core.CommandExecutor, environments []*store.EnvironmentRecord) error {
+	return stopWorkersInEnvironmentsWithLoss(ctx, sessionID, config, executor, environments, nil)
+}
+
+func stopWorkersInEnvironmentsWithLoss(ctx context.Context, sessionID string, config *core.Config, executor core.CommandExecutor, environments []*store.EnvironmentRecord, onFailure func(environmentWorkerRemoteError) bool) error {
 	permit, err := store.Require(ctx, sessionID)
 	if err != nil {
 		return err
+	}
+	var failures []error
+	handle := func(remoteErr environmentWorkerRemoteError) bool {
+		if onFailure == nil || executor.CancellationRequested() {
+			failures = append(failures, remoteErr)
+			return false
+		}
+		if !onFailure(remoteErr) {
+			failures = append(failures, remoteErr)
+		}
+		return true
 	}
 	for _, environment := range environments {
 		if environment.Phase == store.EnvironmentPhaseReclaimed {
@@ -544,7 +586,10 @@ func stopWorkersInEnvironments(ctx context.Context, sessionID string, config *co
 				return err
 			}
 			if err := workerstaging.StopWorker(permit, executor, &target, root); err != nil {
-				return err
+				if !handle(environmentWorkerRemoteError{cause: err, environment: *environment, worker: workers[i]}) {
+					return joinRetirementFailures(failures)
+				}
+				continue
 			}
 			if environment.OwnerSessionID != sessionID {
 				stopped := newStoppedWorker(permit, &target, root)
@@ -553,10 +598,15 @@ func stopWorkersInEnvironments(ctx context.Context, sessionID string, config *co
 					return err
 				}
 				if _, err := plan.Execute(executor, workerstaging.ControlWorker{}); err != nil {
-					return err
+					if !handle(environmentWorkerRemoteError{cause: err, environment: *environment, worker: workers[i]}) {
+						return joinRetirementFailures(failures)
+					}
 				}
 			}
 		}
+	}
+	if len(failures) != 0 {
+		return joinRetirementFailures(failures)
 	}
 	return nil
 }
@@ -801,17 +851,17 @@ func destroySessionEnvironments(ctx context.Context, session *core.SessionRecord
 	if err != nil {
 		return err
 	}
-	var failures []string
+	var failures []error
 	for _, environment := range environments {
 		if environment.OwnerSessionID != session.ID {
 			continue
 		}
 		if _, _, err := retireOwnedEnvironment(ctx, environment, config, executor, branch, CheckoutDispositionRemove); err != nil {
-			failures = append(failures, err.Error())
+			failures = append(failures, err)
 		}
 	}
 	if len(failures) > 0 {
-		return errors.New(strings.Join(failures, "; "))
+		return joinRetirementFailures(failures)
 	}
 	return nil
 }
@@ -824,20 +874,20 @@ func retireInactiveEnvironments(ctx context.Context, session *core.SessionRecord
 	if err != nil {
 		return "", false, err
 	}
-	var failures []string
+	var failures []error
 	for _, environment := range environments {
 		if environment.OwnerSessionID != session.ID {
 			continue
 		}
 		path, ok, err := retireOwnedEnvironmentWithLoss(ctx, environment, config, executor, branch, checkout, cloneRetirementPrerequisiteNone, loss)
 		if err != nil {
-			failures = append(failures, err.Error())
+			failures = append(failures, err)
 		} else if ok {
 			retained, kept = path, true
 		}
 	}
 	if len(failures) > 0 {
-		return "", false, errors.New(strings.Join(failures, "; "))
+		return "", false, joinRetirementFailures(failures)
 	}
 	return retained, kept, nil
 }

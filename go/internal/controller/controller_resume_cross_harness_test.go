@@ -471,6 +471,9 @@ func TestCrossHarnessProvisionCancellationStopsTheNextCommand(t *testing.T) {
 	if !strings.Contains(err.Error(), "cancelled while provisioning") {
 		t.Fatalf("error = %q", err)
 	}
+	if !errors.Is(err, core.ErrOperationCancelled) {
+		t.Fatalf("cancellation lost its identity: %v", err)
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if len(commands) != 1 || commands[0] != "provision target" {

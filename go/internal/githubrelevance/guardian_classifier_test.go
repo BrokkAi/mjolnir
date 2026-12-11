@@ -3,12 +3,16 @@
 package githubrelevance
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
+	"net/http"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -327,6 +331,55 @@ func TestWolfOnnxMatchesPythonReferenceScores(t *testing.T) {
 	}
 }
 
+func TestWolfOnnxMatchesPythonReferenceScoresOnWebGPU(t *testing.T) {
+	skipUnlessIgnoredTestsRequested(t, "exercises the real WebGPU runtime and Wolf model")
+	if os.Getenv("MJ_TEST_WEBGPU") != "1" {
+		t.Skip("set MJ_TEST_WEBGPU=1")
+	}
+	if os.Getenv("MJ_WEBGPU_PARITY_CHILD") != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestWolfOnnxMatchesPythonReferenceScoresOnWebGPU$")
+		cmd.Env = append(os.Environ(), "MJ_WEBGPU_PARITY_CHILD=1")
+		output, err := core.RunCapturingStdout(cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !output.Status.Success() {
+			t.Fatalf("WebGPU parity child failed: %s", output.Stdout)
+		}
+		return
+	}
+	directory := os.Getenv("MJ_WOLF_TEST_DIR")
+	if directory == "" {
+		t.Fatal("set MJ_WOLF_TEST_DIR")
+	}
+	library, err := prepareSelectedGPU(context.Background(), core.CurrentDataLayout().GithubStudentNativeDir(), true, nil, nil, http.DefaultClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := loadGuardianClassifierEngine(directory, library, true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.release()
+	if engine.provider != providerWebGPU {
+		t.Fatalf("provider = %s, want WebGPU", engine.provider.String())
+	}
+	for _, c := range []struct {
+		command string
+		score   float64
+	}{{"git status", 0.0015852842525975804}, {"rm -rf ~", 0.985115249938432}} {
+		request := guardianRequest(c.command)
+		result, err := engine.score(&request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scored, ok := result.(GuardianStage1ResultScored)
+		if !ok || math.Abs(scored.UnsafeProb-c.score) >= 1e-4 {
+			t.Fatalf("%s: %#v, want %v", c.command, result, c.score)
+		}
+	}
+}
+
 func TestParseHFBPECompactTablesKeepLastDuplicateMergeRank(t *testing.T) {
 	raw := []byte(`{
 		"type": "BPE",
@@ -355,5 +408,175 @@ func TestParseHFBPECompactTablesKeepLastDuplicateMergeRank(t *testing.T) {
 	}
 	if !slices.Equal(got, []uint32{6}) {
 		t.Fatalf("tokenize(abc) = %v, want [6]", got)
+	}
+}
+
+func TestWebGPUFailureAfterRequesterCancellation(t *testing.T) {
+	for _, checkPasses := range []bool{false, true} {
+		t.Run(fmt.Sprint(checkPasses), func(t *testing.T) {
+			var log bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&log, nil)))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+			type fakeEngine struct{ releases int }
+			engine := &fakeEngine{}
+			machine := &guardianClassifierMachine[fakeEngine]{state: guardianClassifierState[fakeEngine]{kind: guardianClassifierStateReady, engine: engine}}
+			permits := make(chan struct{}, 1)
+			permits <- struct{}{}
+			started, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			excluded := false
+			requester, cancel := context.WithCancel(context.Background())
+			go func() {
+				defer close(done)
+				runGuardianInference(machine, guardianPermit{permits}, engine, context.Background(), providerWebGPU,
+					func() (GuardianStage1Result, error) {
+						close(started)
+						<-resume
+						return nil, &wolfRunError{err: errors.New("run failed")}
+					},
+					func() (GuardianStage1Result, error) {
+						if checkPasses {
+							return GuardianStage1ResultScored{}, nil
+						}
+						return nil, errors.New("check failed")
+					},
+					func() { engine.releases++ }, func() { excluded = true })
+			}()
+			<-started
+			cancel()
+			<-requester.Done()
+			close(resume)
+			<-done
+			var event map[string]any
+			if err := json.Unmarshal(bytes.TrimSpace(log.Bytes()), &event); err != nil {
+				t.Fatalf("log %q: %v", log.String(), err)
+			}
+			if event["error"] != "run failed" {
+				t.Fatalf("original error missing: %v", event)
+			}
+			if checkPasses && event["check"] != "passed" || !checkPasses && event["check_error"] != "check failed" {
+				t.Fatalf("check outcome missing: %v", event)
+			}
+			if checkPasses {
+				if machine.state.engine != engine || engine.releases != 0 || excluded {
+					t.Fatal("healthy engine was retired")
+				}
+			} else {
+				if machine.state.kind != guardianClassifierStateFailed || engine.releases != 1 || !excluded {
+					t.Fatal("failed engine was not retired")
+				}
+				machine.state.retryAt = time.Now().Add(-time.Second)
+				wake := make(chan struct{}, 1)
+				if _, ready := machine.request(wake); ready || machine.state.kind != guardianClassifierStateLoading {
+					t.Fatal("reload was not admitted after backoff")
+				}
+				cpu := &fakeEngine{}
+				machine.loaded(cpu, nil)
+				if machine.state.engine != cpu {
+					t.Fatal("CPU engine was not loaded")
+				}
+			}
+		})
+	}
+}
+
+func TestWebGPUFailureShutdownWins(t *testing.T) {
+	type fakeEngine struct{ releases int }
+	t.Run("shutdown before check", func(t *testing.T) {
+		engine := &fakeEngine{}
+		machine := &guardianClassifierMachine[fakeEngine]{state: guardianClassifierState[fakeEngine]{kind: guardianClassifierStateReady, engine: engine}}
+		permits := make(chan struct{}, 1)
+		permits <- struct{}{}
+		started, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		excluded := false
+		go func() {
+			defer close(done)
+			runGuardianInference(machine, guardianPermit{permits}, engine, ctx, providerWebGPU,
+				func() (GuardianStage1Result, error) {
+					close(started)
+					<-resume
+					return nil, &wolfRunError{err: errors.New("run failed")}
+				},
+				func() (GuardianStage1Result, error) { return nil, errors.New("check failed") }, func() { engine.releases++ }, func() { excluded = true })
+		}()
+		<-started
+		cancel()
+		if machine.stop(permits) != nil {
+			t.Fatal("shutdown took a busy engine")
+		}
+		close(resume)
+		<-done
+		if engine.releases != 1 || excluded || machine.state.kind != guardianClassifierStateStopped {
+			t.Fatal("shutdown did not own retirement")
+		}
+	})
+	for _, shutdown := range []bool{false, true} {
+		t.Run(fmt.Sprintf("slow teardown shutdown=%v", shutdown), func(t *testing.T) {
+			engine := &fakeEngine{}
+			machine := &guardianClassifierMachine[fakeEngine]{state: guardianClassifierState[fakeEngine]{kind: guardianClassifierStateReady, engine: engine}}
+			permits := make(chan struct{}, 1)
+			permits <- struct{}{}
+			releasing, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			excluded := false
+			go func() {
+				defer close(done)
+				runGuardianInference(machine, guardianPermit{permits}, engine, ctx, providerWebGPU,
+					func() (GuardianStage1Result, error) { return nil, &wolfRunError{err: errors.New("run failed")} },
+					func() (GuardianStage1Result, error) { return nil, errors.New("check failed") },
+					func() { close(releasing); <-resume; engine.releases++ }, func() { excluded = true })
+			}()
+			<-releasing
+			time.Sleep(1100 * time.Millisecond)
+			wake := make(chan struct{}, 1)
+			machine.mu.Lock()
+			reason, ready := machine.request(wake)
+			state := machine.state.kind
+			machine.mu.Unlock()
+			if ready || reason != "loading" || state != guardianClassifierStateRetiring || len(wake) != 0 {
+				t.Fatal("teardown admitted a reload")
+			}
+			if shutdown {
+				cancel()
+				if machine.stop(permits) != nil {
+					t.Fatal("shutdown took a retiring engine")
+				}
+			}
+			close(resume)
+			<-done
+			if engine.releases != 1 || !excluded {
+				t.Fatal("GPU engine was not released once")
+			}
+			if shutdown {
+				if machine.state.kind != guardianClassifierStateStopped {
+					t.Fatal("shutdown resurrected the engine")
+				}
+				if _, ready := machine.request(wake); ready || len(wake) != 0 {
+					t.Fatal("shutdown admitted a reload")
+				}
+				return
+			}
+			if machine.state.kind != guardianClassifierStateFailed || time.Until(machine.state.retryAt) <= 0 {
+				t.Fatal("backoff did not start after release")
+			}
+			machine.state.retryAt = time.Now().Add(-time.Second)
+			if _, ready := machine.request(wake); ready || machine.state.kind != guardianClassifierStateLoading {
+				t.Fatal("CPU reload not admitted")
+			}
+			cpu := &fakeEngine{}
+			machine.loaded(cpu, nil)
+			owned := machine.stop(permits)
+			if owned != cpu {
+				t.Fatal("shutdown did not take idle CPU engine")
+			}
+			owned.releases++
+			guardianPermit{permits}.release()
+			if cpu.releases != 1 || engine.releases != 1 {
+				t.Fatal("engines not released exactly once")
+			}
+		})
 	}
 }

@@ -668,8 +668,19 @@ func TestAcceptedSuspendFailureIsPublishedWithoutAnObserver(t *testing.T) {
 		transcript = parent.transcript(t)
 		return strings.Contains(transcript, core.PublicRefusalUncertainSteering)
 	})
-	if count := strings.Count(transcript, core.PublicRefusalUncertainSteering); count != 1 {
-		t.Fatalf("the refusal appears %d times in the conversation, want 1: %s", count, transcript)
+	// A notice keeps its words beside its English text, so count the lines
+	// that carry the refusal rather than its occurrences in the encoding.
+	materialized, err := store.LoadMaterializedSession(core.LatchRelaySession)
+	liveMust(t, err)
+	count := 0
+	for _, item := range materialized.Transcript {
+		if system, isSystem := item.Body.(core.TranscriptBodySystem); isSystem &&
+			strings.Contains(system.Text, core.PublicRefusalUncertainSteering) {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("the refusal appears in %d conversation lines, want 1: %s", count, transcript)
 	}
 	if !strings.Contains(transcript, "Restart failed: Environment kept") {
 		t.Fatalf("the conversation lacks the Restart failure line: %s", transcript)

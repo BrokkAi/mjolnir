@@ -24,6 +24,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -461,8 +462,7 @@ func (c *Controller) recordChildStartupFailure(ctx context.Context, sessionID st
 	record := c.State.Sessions.GetMut(sessionID)
 	record.State = core.SessionStateStartupCleanup
 	record.UpdatedAt = now()
-	lastError := "sub-agent startup failed: " + diagnostic
-	record.LastError = &lastError
+	record.SetLastFailure("", "sub-agent startup failed: "+diagnostic)
 	if err := c.persistSessionTransitionOrRestore(sessionID, &previous, "record failed startup before teardown"); err != nil {
 		return err
 	}
@@ -508,9 +508,10 @@ func (c *Controller) resetInterruptedCreate(ctx context.Context, sessionID strin
 			record.ProjectDirectory = &directory
 		}
 		record.Target = nil
+
 	}
 	record.State = core.SessionStateProvisioning
-	record.LastError = nil
+	record.LastError, record.LastFailure = nil, nil
 	record.ACPSessionTitle = nil
 	record.NativeSessionID = nil
 	record.UpdatedAt = now()
@@ -576,16 +577,16 @@ func (c *Controller) finishFailedStartupControlled(ctx context.Context, sessionI
 			} else {
 				record.State = core.SessionStateError
 			}
-			record.LastError = nil
+			record.LastError, record.LastFailure = nil, nil
 			if !retryAfterStop {
-				record.LastError = &cause
+				record.SetLastFailure("", cause)
 			}
 			if ownsEnvironment {
 				record.Target = nil
 			}
 		} else {
 			failed := fmt.Sprintf("%s; startup cleanup failed: %s", cause, alternateErrorText(outcome))
-			record.LastError = &failed
+			record.SetLastFailure("", failed)
 		}
 		archive := outcome == nil && child && !retryAfterStop
 		if archive {
@@ -595,7 +596,7 @@ func (c *Controller) finishFailedStartupControlled(ctx context.Context, sessionI
 			c.State.Sessions.Insert(sessionID, previous)
 			return struct{}{}, fmt.Errorf("record startup cleanup outcome: %w", err)
 		}
-		return struct{}{}, outcome
+		return struct{}{}, core.RetryScheduled(outcome)
 	})
 	return err
 }
@@ -605,6 +606,19 @@ func (c *Controller) finishFailedStartupControlled(ctx context.Context, sessionI
 // next daemon retire that and provision again. Any other failure rolls
 // back. The decision is read at the moment of failure from the one owner
 // of the fact, the create's lifecycle control.
+// FailInterruptedCreate settles a recovery that could not prepare its host.
+func (c *Controller) FailInterruptedCreate(ctx context.Context, sessionID string, cause error) error {
+	executor := FailedLaunchCleanupExecutor()
+	_, err := store.RunBlocking(ctx, sessionID, "fail interrupted create", &executor, func(ctx context.Context) (struct{}, error) {
+		if c.State.Subagents.ContainsKey(sessionID) {
+			return struct{}{}, c.recordChildStartupFailure(ctx, sessionID, cause, false)
+		}
+		_, err := c.rollbackFailedNewSessionWith(ctx, sessionID, cause, &executor)
+		return struct{}{}, err
+	})
+	return err
+}
+
 func (c *Controller) rollbackUnlessInterrupted(ctx context.Context, sessionID string, errorArg error, interrupted func() bool) (error, error) {
 	if interrupted() {
 		slog.Info("session creation interrupted by daemon shutdown; the next daemon finishes it",
@@ -857,7 +871,10 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 	if err := profile.EnsureReady(session.LastProfile); err != nil {
 		return nil, err
 	}
-	runtime := core.TargetRuntimeSettingsFromTemplateWithGuardian(selected, c.Config.Guardian)
+	runtime, err := validatedProvisioningTargetRuntime(&c.Config, session, selected)
+	if err != nil {
+		return nil, err
+	}
 	// The placement saved once the target exists records the machine
 	// this template runs on.
 	record := c.State.Sessions.GetMut(sessionID)
@@ -866,16 +883,7 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 	} else {
 		record.MachineID = nil
 	}
-	if recorded := session.TargetRuntime; recorded != nil {
-		if selected.Container() != nil {
-			runtime.ExecutionPolicy = recorded.ExecutionPolicy
-		}
-		runtime.ToolCache = recorded.ToolCache
-		runtime.ContainerSettings = recorded.ContainerSettings
-		if !sameTargetRuntimeSettings(recorded, &runtime) {
-			return nil, errors.New("target access settings changed before provisioning; retry with the selected target")
-		}
-	} else {
+	if session.TargetRuntime == nil {
 		record.TargetRuntime = &runtime
 		if err := c.persistSessionState(sessionID); err != nil {
 			return nil, err
@@ -915,6 +923,32 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 		return nil, nil
 	}
 	return &managed, nil
+}
+
+// ValidateProvisioningTargetAccess uses the provisioning comparison before
+// Retry Launch contacts any prospective host.
+func (c *Controller) ValidateProvisioningTargetAccess(session *core.SessionRecord) error {
+	selected, ok := c.Config.Targets[session.TargetTemplateID]
+	if !ok {
+		return errors.New("target template disappeared before provisioning")
+	}
+	_, err := validatedProvisioningTargetRuntime(&c.Config, session, selected)
+	return err
+}
+
+func validatedProvisioningTargetRuntime(config *core.Config, session *core.SessionRecord, selected core.TargetTemplate) (core.TargetRuntimeSettings, error) {
+	runtime := core.TargetRuntimeSettingsFromTemplateWithGuardian(selected, config.Guardian)
+	if recorded := session.TargetRuntime; recorded != nil {
+		if selected.Container() != nil {
+			runtime.ExecutionPolicy = recorded.ExecutionPolicy
+		}
+		runtime.ToolCache = recorded.ToolCache
+		runtime.ContainerSettings = recorded.ContainerSettings
+		if !sameTargetRuntimeSettings(recorded, &runtime) {
+			return core.TargetRuntimeSettings{}, errors.New(l10n.T("Target access settings changed before provisioning. Destroy the session and create it again."))
+		}
+	}
+	return runtime, nil
 }
 
 // sameTargetRuntimeSettings is Rust's `==` on the settings: equal when they
@@ -1393,7 +1427,7 @@ func noteNewSessionLaunchFailure(sessionID string, errorArg error) string {
 
 func noteNewSessionLaunchFailureIn(directory string, sessionID string, errorArg error) string {
 	original := alternateErrorText(errorArg)
-	slog.Warn("session launch failed", "session_id", sessionID, "error", original)
+	slog.Debug("session launch failed", "session_id", sessionID, "error", original)
 	path, err := persistLaunchFailureTo(directory, sessionID, original)
 	if err != nil {
 		return fmt.Sprintf("%s; saving the local diagnostic failed: %s", original, alternateErrorText(err))
@@ -1569,8 +1603,7 @@ func applyFailedNewSessionLaunch(state *core.StateState, sessionID string, recor
 	record := state.Sessions.GetMut(sessionID)
 	record.State = core.SessionStateStartupCleanup
 	record.UpdatedAt = now()
-	lastError := "worker bootstrap failed: " + recordedError
-	record.LastError = &lastError
+	record.SetLastFailure("", "worker bootstrap failed: "+recordedError)
 }
 
 func applyFailedNewSessionRollback(state *core.StateState, sessionID string, recordedError string, cleanupError *string) error {
@@ -1579,15 +1612,13 @@ func applyFailedNewSessionRollback(state *core.StateState, sessionID string, rec
 		record.State = core.SessionStateError
 		record.Target = nil
 		record.UpdatedAt = now()
-		lastError := "worker bootstrap failed: " + recordedError
-		record.LastError = &lastError
+		record.SetLastFailure("", "worker bootstrap failed: "+recordedError)
 		return fmt.Errorf("%s; partial target removed and failed session retained", recordedError)
 	}
 	cleanup := "; cleanup of the failed session target failed: " + *cleanupError
 	record.State = core.SessionStateStartupCleanup
 	record.UpdatedAt = now()
-	lastError := "worker bootstrap failed: " + recordedError + cleanup
-	record.LastError = &lastError
+	record.SetLastFailure("", "worker bootstrap failed: "+recordedError+cleanup)
 	return errors.New(recordedError + cleanup)
 }
 

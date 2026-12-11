@@ -490,7 +490,7 @@ func (s *sharedSubagents) ensureEndpoint(runtime *core.Runtime, root string, rel
 			s.endpoint = opened
 			endpoint = opened
 		}
-		if serveSocket && workerIntegrationRegistrationsReady() && s.guard == nil {
+		if serveSocket && s.guard == nil {
 			guard, err := subagentsServe(runtime, root, endpoint)
 			if err != nil {
 				return nil, err
@@ -867,7 +867,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		return nil, err
 	}
 	unpublished = nil
-	if workerIntegrationRegistrationsReady() {
+	if runtime.GOOS != "windows" {
 		if err := publishGitSetup(root, setup.gitSetup); err != nil {
 			return nil, err
 		}
@@ -895,7 +895,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		}
 	}()
 	var subagents *SubagentEndpoint
-	if workerIntegrationRegistrationsReady() && (setup.subagentRole != nil || config.GithubSubscribe) {
+	if setup.subagentRole != nil || config.GithubSubscribe {
 		subagents, err = setup.sharedSubagents.ensureEndpoint(setup.runtime, root, relay, config.SubagentKind, config.HandbackTool, setup.subagentRole != nil, nil)
 		if err != nil {
 			return nil, err
@@ -903,12 +903,9 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	} else if err := setup.sharedSubagents.closeSocket(root); err != nil {
 		return nil, err
 	}
-	utilMCPActive := false
-	if workerIntegrationRegistrationsReady() {
-		utilMCPActive, err = controller.reconcile(config.Harness, setup.sessionEnvironment, config.GithubSubscribe, subagents)
-		if err != nil {
-			return nil, err
-		}
+	utilMCPActive, err := controller.reconcile(config.Harness, setup.sessionEnvironment, config.GithubSubscribe, subagents)
+	if err != nil {
+		return nil, err
 	}
 
 	var acpActivity core.AcpActivityClock
@@ -1821,11 +1818,6 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	// The daemon owns its launch config, as Rust's takes it by value; the
 	// caller's maps stay untouched.
 	config.TargetEnvironment = maps.Clone(config.TargetEnvironment)
-	if !workerIntegrationRegistrationsReady() && config.ProjectMemory != nil {
-		memory := *config.ProjectMemory
-		memory.HistorySocket = nil
-		config.ProjectMemory = &memory
-	}
 	removeEnvKey(config.TargetEnvironment, core.SessionNitroMbxEnv)
 	if key, ok := core.LookupEnvironment(config.TargetEnvironment, core.FastinoKeyEnvironment); ok {
 		removeEnvKey(config.TargetEnvironment, core.FastinoKeyEnvironment)
@@ -3101,27 +3093,6 @@ func applyProfileConfiguration(
 		applyEnvOverrides(cacheEnvironment, config.Environment)
 		return linkBuildCacheConfiguration(ctx, cacheEnvironment)
 	}
-	// Do not advertise profile integrations while their endpoints and
-	// platform registrations are unavailable.
-	if !workerIntegrationRegistrationsReady() {
-		if config.Harness == core.HarnessKindClaude && credentialsErr == nil {
-			environment := maps.Clone(baseEnvironment)
-			if environment == nil {
-				environment = map[string]string{}
-			}
-			applyEnvOverrides(environment, config.Environment)
-			home, ok := homeFromEnvironment(environment)
-			if ok {
-				if err := excludeDefaultClaudeInstructions(root, config.SessionID, credentialsEndpoint.Home, &home); err != nil {
-					return false, false, nil, err
-				}
-			}
-		}
-		if !supportsToolCache() {
-			return false, false, nil, nil
-		}
-		return false, false, nil, linkCache()
-	}
 
 	switch {
 	case config.Harness == core.HarnessKindCodex:
@@ -3138,6 +3109,10 @@ func applyProfileConfiguration(
 		policy := config.ExecutionPolicy
 		subtleSubagents := config.SubtleSubagents
 		sandbox := harnessSandboxWithDirectories(config, additionalDirectories)
+		var codexSandbox *gitHarnessSandbox
+		if runtime.GOOS != "windows" {
+			codexSandbox = &sandbox
+		}
 		githubSubscribe := config.GithubSubscribe
 		type codexProfile struct {
 			registered  bool
@@ -3148,7 +3123,7 @@ func applyProfileConfiguration(
 			if stepCtx.Err() != nil {
 				return codexProfile{}, errors.New("preparation cancelled before configuring the Codex profile")
 			}
-			registered, err := configureCodexProfile(root, sessionID, home, environment, subagentRole, policy, subtleSubagents, reviewTools, managedSubagent, &sandbox, githubSubscribe)
+			registered, err := configureCodexProfile(root, sessionID, home, environment, subagentRole, policy, subtleSubagents, reviewTools, managedSubagent, codexSandbox, githubSubscribe)
 			if err != nil {
 				return codexProfile{}, err
 			}
@@ -3199,13 +3174,16 @@ func applyProfileConfiguration(
 				applyEnvOverrides(config.Environment, map[string]string{"CLAUDE_CODE_SILENT_TURN_REMINDER": "false"})
 			}
 		}
-		// config.Environment keeps only overrides; the login shell's HOME,
-		// which the harness inherits, is in the base environment.
+		// Use the same account-home choice as the rest of the worker. Windows
+		// Claude reads USERPROFILE even when HOME names another directory.
+		mergedEnvironment := maps.Clone(baseEnvironment)
+		if mergedEnvironment == nil {
+			mergedEnvironment = map[string]string{}
+		}
+		applyEnvOverrides(mergedEnvironment, config.Environment)
 		var userHome *string
-		if home, ok := core.LookupEnvironment(config.Environment, "HOME"); ok {
-			userHome = &home
-		} else if home, ok := core.LookupEnvironment(baseEnvironment, "HOME"); ok {
-			userHome = &home
+		if resolved, ok := homeFromEnvironment(mergedEnvironment); ok {
+			userHome = &resolved
 		}
 		githubSubscribe := config.GithubSubscribe
 		type claudeProfile struct {
@@ -3235,8 +3213,10 @@ func applyProfileConfiguration(
 					return claudeProfile{}, err
 				}
 			}
-			if err := configureClaudeGitSandbox(root, sessionID, home, policy, &sandbox); err != nil {
-				return claudeProfile{}, err
+			if runtime.GOOS != "windows" {
+				if err := configureClaudeGitSandbox(root, sessionID, home, policy, &sandbox); err != nil {
+					return claudeProfile{}, err
+				}
 			}
 			return claudeProfile{registered, mailboxHookAvailable}, nil
 		})
@@ -3372,8 +3352,10 @@ func applyProfileConfiguration(
 		}
 		profileRegistration = false
 	}
-	if err := linkCache(); err != nil {
-		return false, false, nil, err
+	if supportsToolCache() {
+		if err := linkCache(); err != nil {
+			return false, false, nil, err
+		}
 	}
 	return profileRegistration, boundaryMailboxHookAvailable, mailboxDeliveryMode, nil
 }

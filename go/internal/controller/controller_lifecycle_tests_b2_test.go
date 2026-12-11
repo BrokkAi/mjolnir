@@ -322,6 +322,7 @@ func TestRawGitSessionUsesOriginDeltaRawPolicyAndRemovesLaunchRecordOnDestroy(t 
 
 	rawSession := store.CheckpointTestSession("raw-session")
 	rawSession.TargetTemplateID = "local-bare"
+	rawSession.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), rawSession.ID)}
 	rawSession.ProjectDirectory = &repo
 	rawSession.State = core.SessionStateRunning
 

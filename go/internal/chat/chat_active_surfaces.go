@@ -5,6 +5,7 @@ package chat
 import (
 	"log/slog"
 	"slices"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -70,6 +71,15 @@ func (c *ActiveChat) ElicitationHandlesWheelIn(surface ElicitationSurface, wheel
 
 func (c *ActiveChat) ElicitationComponentHandlesMouseIn(surface ElicitationSurface, mouse tea.Mouse) bool {
 	return c.elicitation != nil && c.elicitation.componentHandlesMouseIn(surface, mouse.X, mouse.Y)
+}
+
+// AbsorbsElicitationCardClick keeps a nearby click burst with the
+// notification form that owned the original option click.
+func (c *ActiveChat) AbsorbsElicitationCardClick(x, y int, now time.Time) bool {
+	if c.elicitation == nil {
+		return false
+	}
+	return c.elicitation.viewFor(ElicitationSurfaceNotification).absorbsNearbyAction(x, y, now)
 }
 
 // CancelElicitationPointerIn releases a presentation that navigation stopped
@@ -182,6 +192,43 @@ func (c *ActiveChat) DrawElicitationIn(frame *Frame, area uv.Rectangle, focused 
 	surfaces := NewFrameSurfaces()
 	if c.elicitation != nil {
 		renderElicitationIn(frame, c.elicitation, &surfaces, area, focused)
+	}
+	return surfaces
+}
+
+// ElicitationCardHeight is the borderless form's natural height.
+func (c *ActiveChat) ElicitationCardHeight(width int) (int, bool) {
+	if c.elicitation == nil {
+		return 0, false
+	}
+	return max(c.elicitation.naturalHeight(width+2)-2, 0), true
+}
+
+// ElicitationCardMinimum is the borderless form height needed for input,
+// validation feedback and an action.
+func (c *ActiveChat) ElicitationCardMinimum(width int) (int, bool) {
+	if c.elicitation == nil {
+		return 0, false
+	}
+	return c.elicitation.cardMinimum(width), true
+}
+
+// ElicitationIsToolPermission reports the selected request's type.
+func (c *ActiveChat) ElicitationIsToolPermission() bool {
+	return c.elicitation != nil && c.elicitation.req.ToolPermission != nil
+}
+
+// DrawElicitationCardIn draws the same form body without a nested border.
+func (c *ActiveChat) DrawElicitationCardIn(frame *Frame, area uv.Rectangle, focused bool) FrameSurfaces {
+	c.selectElicitationSurface(ElicitationSurfaceNotification)
+	surfaces := NewFrameSurfaces()
+	if d := c.elicitation; d != nil {
+		frame.RenderWidget(Clear{}, area)
+		rendered := area
+		d.view.renderedArea = &rendered
+		d.view.form.BeginFrame()
+		renderElicitationBody(frame, d, &surfaces, area, focused, elicitationFocusContent(d), d.currentQuestion)
+		d.finishSurface()
 	}
 	return surfaces
 }

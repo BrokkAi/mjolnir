@@ -320,9 +320,6 @@ func (c *Controller) mirrorRepairArchiveSelected(record *core.SessionRecord, gen
 // Select the stored source while publication is excluded and stage a mirror
 // as the existing archive format. The returned archive owns its temp files.
 func (c *Controller) CheckpointForExport(record *core.SessionRecord, syncExclusion *core.ProjectMemorySyncGuard) (core.SessionRecord, *checkpoint.TransientArchive, error) {
-	if err := c.EnsureSupportedOnWindowsTarget(record.ID, nil, "checkpoint"); err != nil {
-		return core.SessionRecord{}, nil, err
-	}
 	exported := *record
 	selection, err := selectRestoreSource(&exported, &c.Config, restoreScopeGitOnly, nil)
 	if err != nil {

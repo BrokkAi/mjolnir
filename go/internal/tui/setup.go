@@ -372,19 +372,17 @@ type SetupDialog struct {
 	guardianStats GuardianStatsState
 	// guardianRequest is the request generation guardianStats waits on.
 	guardianRequest uint64
-	// availableGpus are the host GPUs the daemon reported with the stats.
-	availableGpus []core.GuardianGpuDevice
-	generation    uint64
-	original      string
-	draft         any
-	path          []string
-	descriptors   []SettingControl
-	nextControl   uint64
-	fields        setupFields
-	combo         chat.ComboBoxState[SetupControl]
-	pendingSave   PendingSave
-	editor        *Editor
-	search        *SearchState
+	generation      uint64
+	original        string
+	draft           any
+	path            []string
+	descriptors     []SettingControl
+	nextControl     uint64
+	fields          setupFields
+	combo           chat.ComboBoxState[SetupControl]
+	pendingSave     PendingSave
+	editor          *Editor
+	search          *SearchState
 	// managedSetup is the highlighted harness of the managed chooser, when
 	// it is open.
 	managedSetup     *int

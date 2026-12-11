@@ -80,12 +80,12 @@ const (
 	ortReleaseSessionOptions                        = 100
 	ortSessionEndProfiling                          = 110
 	ortGetExecutionProviderAPI                      = 195
-	ortSessionOptionsAppendExecutionProviderCUDAV2  = 204
-	ortCreateCUDAProviderOptions                    = 205
-	ortUpdateCUDAProviderOptions                    = 206
-	ortReleaseCUDAProviderOptions                   = 208
 	ortAddExternalInitializers                      = 210
 	ortSessionOptionsAppendExecutionProvider        = 216
+	ortRegisterExecutionProviderLibrary             = 301
+	ortGetEpDevices                                 = 303
+	ortSessionOptionsAppendExecutionProviderV2      = 304
+	ortEpDeviceEpName                               = 312
 	ortSessionOptionsSetEpSelectionPolicy           = 305
 	ortDMLSessionOptionsAppendExecutionProviderDML2 = 5 // OrtDmlApi member
 )
@@ -211,11 +211,12 @@ func loadOrtAPI(path string) (*ortAPI, error) {
 	var getVersionString func() string
 	purego.RegisterFunc(&getVersionString, *(*uintptr)(unsafe.Add(base, unsafe.Sizeof(uintptr(0)))))
 	version := getVersionString()
-	minor := uint64(0)
+	major, minor := uint64(0), uint64(0)
 	if parts := strings.Split(version, "."); len(parts) > 1 {
+		major, _ = strconv.ParseUint(parts[0], 10, 32)
 		minor, _ = strconv.ParseUint(parts[1], 10, 32)
 	}
-	if minor < ortAPIVersion {
+	if major < 1 || (major == 1 && minor < ortAPIVersion) {
 		return nil, fmt.Errorf("ort 2.0.0-rc.15 is not compatible with the ONNX Runtime binary found at `%s`; expected version >= '1.%d.x', but got '%s'", absolute, ortAPIVersion, version)
 	}
 	var getAPI func(version uint32) unsafe.Pointer
@@ -242,6 +243,33 @@ type ortEnvironment struct {
 	api *ortAPI
 	// env is the OrtEnv*.
 	env unsafe.Pointer
+}
+
+func (e *ortEnvironment) registerProviderLibrary(name, path string) error {
+	nameChars := cString(name)
+	pathChars := ortPathChars(path)
+	err := e.api.call(ortRegisterExecutionProviderLibrary, uintptr(e.env), uintptr(unsafe.Pointer(&nameChars[0])), uintptr(pathChars.pointer()))
+	runtime.KeepAlive(pathChars)
+	runtime.KeepAlive(e)
+	return err
+}
+
+func (e *ortEnvironment) epDevice(providerName string) (unsafe.Pointer, error) {
+	var devices unsafe.Pointer
+	var count uintptr
+	if err := e.api.call(ortGetEpDevices, uintptr(e.env), uintptr(unsafe.Pointer(&devices)), uintptr(unsafe.Pointer(&count))); err != nil {
+		return nil, err
+	}
+	var name func(unsafe.Pointer) string
+	purego.RegisterFunc(&name, e.api.function(ortEpDeviceEpName))
+	for _, device := range unsafe.Slice((*unsafe.Pointer)(devices), int(count)) {
+		if name(device) == providerName {
+			runtime.KeepAlive(e)
+			return device, nil
+		}
+	}
+	runtime.KeepAlive(e)
+	return nil, fmt.Errorf("no device for %s", providerName)
 }
 
 // ortDefaultLogLevel is ort's default_log_level: ORT_LOG chooses, ERROR
@@ -290,14 +318,14 @@ func loadOrtEnvironment(path string) (*ortEnvironment, error) {
 
 // ORT's execution provider names, as session profiles report them.
 const (
-	ortCUDAProvider     = "CUDAExecutionProvider"
+	ortWebGPUProvider   = "WebGpuExecutionProvider"
 	ortDirectMLProvider = "DmlExecutionProvider"
 	ortCoreMLProvider   = "CoreMLExecutionProvider"
 	ortCPUProvider      = "CPUExecutionProvider"
 )
 
 // ortOption is one provider option, as ORT's provider option keys name it
-// (CoreML's "ModelFormat", CUDA's "use_tf32").
+// (CoreML's "ModelFormat", WebGPU's "dawnBackendType").
 type ortOption struct {
 	key   string
 	value string
@@ -389,21 +417,17 @@ func (b *ortSessionBuilder) withExecutionProviders(providers ...ortExecutionProv
 func (b *ortSessionBuilder) register(provider ortExecutionProvider) error {
 	api := b.api()
 	switch provider.name {
+	case ortWebGPUProvider:
+		device, err := b.environment.epDevice(provider.name)
+		if err != nil {
+			return err
+		}
+		keys, values, pinned := optionArrays(provider.options)
+		defer pinned.Unpin()
+		return api.call(ortSessionOptionsAppendExecutionProviderV2, uintptr(b.options), uintptr(b.environment.env), uintptr(unsafe.Pointer(&device)), 1, keys, values, uintptr(len(provider.options)))
 	case ortCPUProvider:
 		// ort::ep::CPU::default() leaves the arena allocator off.
 		return api.call(ortDisableCPUMemArena, uintptr(b.options))
-	case ortCUDAProvider:
-		var cuda unsafe.Pointer
-		if err := api.call(ortCreateCUDAProviderOptions, uintptr(unsafe.Pointer(&cuda))); err != nil {
-			return err
-		}
-		defer api.callVoid(ortReleaseCUDAProviderOptions, uintptr(cuda))
-		keys, values, pinned := optionArrays(provider.options)
-		defer pinned.Unpin()
-		if err := api.call(ortUpdateCUDAProviderOptions, uintptr(cuda), keys, values, uintptr(len(provider.options))); err != nil {
-			return err
-		}
-		return api.call(ortSessionOptionsAppendExecutionProviderCUDAV2, uintptr(b.options), uintptr(cuda))
 	case ortDirectMLProvider:
 		name := cString("DML")
 		var dml unsafe.Pointer

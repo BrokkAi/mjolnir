@@ -35,7 +35,7 @@ type NewSessionPreflight struct {
 // executor's cancellation and deadline, and any repair confirmation.
 func (c *Controller) PreflightNewSession(bundleID string, targetID string, projectDirectory *string, executor core.CommandExecutor) (NewSessionPreflight, error) {
 	if executor.CancellationRequested() {
-		return NewSessionPreflight{}, errors.New("project preflight cancelled")
+		return NewSessionPreflight{}, core.OperationCancelled("project preflight cancelled")
 	}
 	template, found := c.Config.Targets[targetID]
 	if !found {
@@ -50,7 +50,7 @@ func (c *Controller) PreflightNewSession(bundleID string, targetID string, proje
 			return NewSessionPreflight{}, err
 		}
 		if executor.CancellationRequested() {
-			return NewSessionPreflight{}, errors.New("project preflight cancelled")
+			return NewSessionPreflight{}, core.OperationCancelled("project preflight cancelled")
 		}
 		managedWorktree, err := c.ManagedWorktreeOptions(targetID, directory, executor)
 		if err != nil {
@@ -94,7 +94,7 @@ func (c *Controller) PreflightNewSession(bundleID string, targetID string, proje
 	for i := range bundle.Repositories {
 		repository := &bundle.Repositories[i]
 		if executor.CancellationRequested() {
-			return NewSessionPreflight{}, errors.New("repository preflight cancelled")
+			return NewSessionPreflight{}, core.OperationCancelled("repository preflight cancelled")
 		}
 		source, err := core.ResolveRepository(repository, executor)
 		if err != nil {

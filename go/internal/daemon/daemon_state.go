@@ -818,15 +818,15 @@ const waitForReadySessionPoll time.Duration = 250 * time.Millisecond
 // A session that has just reached `Stopped` is checkpointed and torn
 // down, so its transcript is complete and ready to index. This is the one
 // place the daemon sees every operation's reloaded durable state.
-// Apply a failed create or resume to a record the operation left in
-// `Provisioning`.
+// Apply a failed create or resume to an unfinished provisioning record.
 //
 // Both of those operations roll their own record back when they return an
 // error, but a task that panics, or one dropped with its runtime, never
 // reaches that rollback. The stored result is then the only evidence the
 // operation ended, and nothing else owns a `Provisioning` record, so the
 // session waits for a provision that will never resume. The operation's
-// owner applies the failure here instead.
+// owner applies the failure here instead. A Disconnected record is failed
+// only while its durable create intent still exists.
 func (r *RuntimeState) failUnfinishedProvisioning(ctx context.Context, sessionID string, errorArg string) {
 	cause := fmt.Sprintf("session provisioning ended without finishing: %s", errorArg)
 	applied, err := blocking(ctx, func() (bool, error) {
@@ -836,7 +836,11 @@ func (r *RuntimeState) failUnfinishedProvisioning(ctx context.Context, sessionID
 		}
 		// The store owns whether provisioning is unfinished. A stale
 		// publication must not skip settlement before the operation ran.
-		if state, ok := durableSessionState(&loaded, sessionID); !ok || state != core.SessionStateProvisioning {
+		state, ok := durableSessionState(&loaded, sessionID)
+		if !ok {
+			return false, nil
+		}
+		if state != core.SessionStateProvisioning && state != core.SessionStateDisconnected {
 			return false, nil
 		}
 		return loaded.FailInterruptedLifecycle(sessionID, cause)

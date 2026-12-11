@@ -1780,7 +1780,10 @@ func (c *Controller) RollbackFailedResume(ctx context.Context, sessionID string,
 	original := workerstaging.FailureLine(errorArg)
 	detail := alternateErrorText(errorArg)
 	if detail != original {
-		slog.Warn("resume failed", "session_id", sessionID, "error", detail)
+		// The lifecycle line reports the failure's severity with this
+		// first line; the full diagnostic stays visible at the default
+		// level here.
+		slog.Info("resume failed", "session_id", sessionID, "error", detail)
 	}
 	checkout, err := c.State.Checkout(sessionID)
 	if err != nil {

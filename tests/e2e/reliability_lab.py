@@ -162,6 +162,19 @@ def render_terminal(raw: bytes, rows: int = 32, columns: int = 140) -> str:
                     column = max(0, column - (values[0] if values and values[0] else 1))
                 elif final == "G":
                     column = max(0, (values[0] if values and values[0] else 1) - 1)
+                elif final == "d":
+                    row = min(rows - 1, max(0, (values[0] if values and values[0] else 1) - 1))
+                elif final == "X":
+                    # Erase characters: blank from the cursor, which stays put.
+                    count = values[0] if values and values[0] else 1
+                    for position in range(column, min(columns, column + count)):
+                        screen[min(row, rows - 1)][position] = " "
+                elif final == "P":
+                    # Delete characters: the rest of the line shifts left.
+                    count = values[0] if values and values[0] else 1
+                    line = screen[min(row, rows - 1)]
+                    del line[column : column + count]
+                    line.extend(" " * (columns - len(line)))
                 elif final == "J" and (not values or values[0] in (0, 2, 3)):
                     clear()
                 elif final == "K":
@@ -830,7 +843,8 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn"}})
             continue
         if "uncertain steer" in text:
-            report_execution("running")
+            # The prompt already reported that it is running, above. Scripts
+            # that extend this fixture insert their code after that one report.
             say("waiting for steering")
             outcome = wait_for_steer_or_cancel(60.0)
             say("steering outcome: " + outcome)

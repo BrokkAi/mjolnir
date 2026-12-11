@@ -347,16 +347,21 @@ func collectReporting(executor core.CommandExecutor, locator *core.TargetsTarget
 	}
 }
 
+// WorkerBinaryNameForTarget is the name InstallWorkerBinary publishes.
+func WorkerBinaryNameForTarget(locator *core.TargetsTargetLocator, name string) string {
+	if locator.HostOS().IsWindows() && !strings.HasSuffix(strings.ToLower(name), ".exe") {
+		return name + ".exe"
+	}
+	return name
+}
+
 func InstallWorkerBinary(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID string, worker WorkerInstall, name string) error {
 	root, err := core.WorkerRoot(locator, sessionID)
 	if err != nil {
 		return err
 	}
-	// A Windows host runs its worker as `hel.exe`.
 	os := locator.HostOS()
-	if os.IsWindows() && name == "hel" {
-		name = "hel.exe"
-	}
+	name = WorkerBinaryNameForTarget(locator, name)
 	destination := core.TextForSSH(os, core.JoinForSSH(os, root, name))
 	return InstallWorkerBinaryAt(executor, locator, sessionID, worker, destination, &root)
 }

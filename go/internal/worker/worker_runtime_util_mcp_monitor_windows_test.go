@@ -120,8 +120,10 @@ func TestWindowsGitBashFindsExecutableOnPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Not one of the launchers' names: this test binary run as gh.exe is the
+	// gh launcher (TestMain), which reads its settings and never lists tests.
 	directory := t.TempDir()
-	if err := os.Link(path, filepath.Join(directory, "gh.exe")); err != nil {
+	if err := os.Link(path, filepath.Join(directory, "mjprobe.exe")); err != nil {
 		t.Fatal(err)
 	}
 	environment := map[string]string{}
@@ -136,16 +138,16 @@ func TestWindowsGitBashFindsExecutableOnPath(t *testing.T) {
 		}
 	}
 	environment["PATH"] = directory + string(os.PathListSeparator) + os.Getenv("PATH")
-	command, err := utilMCPMonitorCommand(context.Background(), environment, `command -v gh; gh -test.list '^TestWindowsMonitorReportsMissingGitBash$'`)
+	command, err := utilMCPMonitorCommand(context.Background(), environment, `command -v mjprobe; mjprobe -test.list '^TestWindowsMonitorReportsMissingGitBash$'`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	output, err := core.RunWithInput(command, nil)
 	if err != nil || !output.Status.Success() {
-		t.Fatalf("Git Bash gh lookup: %v: %s", err, output.Stderr)
+		t.Fatalf("Git Bash mjprobe lookup: %v: %s", err, output.Stderr)
 	}
-	if !strings.Contains(string(output.Stdout), "gh") || !strings.Contains(string(output.Stdout), "TestWindowsMonitorReportsMissingGitBash") {
-		t.Fatalf("Git Bash did not find and execute gh.exe: %s", output.Stdout)
+	if !strings.Contains(string(output.Stdout), "mjprobe") || !strings.Contains(string(output.Stdout), "TestWindowsMonitorReportsMissingGitBash") {
+		t.Fatalf("Git Bash did not find and execute mjprobe.exe: %s", output.Stdout)
 	}
 }
 
