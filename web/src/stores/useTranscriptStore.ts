@@ -20,6 +20,7 @@ import type {
   BrowserTranscriptEntry,
   ConversationVersion,
   HistoryEntry,
+  HistoryPage,
   SessionRow,
   TranscriptCursor,
 } from '../api/types';
@@ -170,6 +171,64 @@ export function isHistoryStale(cached: CachedTranscript, row: SessionRow | undef
   return ordinal !== null && cached.historyOrdinal !== null && ordinal > cached.historyOrdinal;
 }
 
+function compareHistoryOrder(
+  a: Pick<HistoryEntry, 'position' | 'stable_id'>,
+  b: Pick<HistoryEntry, 'position' | 'stable_id'>,
+): number {
+  return a.position - b.position || a.stable_id.localeCompare(b.stable_id);
+}
+
+/**
+ * Merge a freshly fetched latest history page into an existing history-mode
+ * window when the two windows overlap, preserving older pages the reader
+ * already loaded without risking a silent gap. Disjoint refreshes (e.g. more
+ * than one page arrived during a disconnect) or mode transitions replace the
+ * window and advance `historyEpoch`.
+ */
+function mergeRefreshedHistory(
+  current: CachedTranscript,
+  page: HistoryPage,
+): Pick<CachedTranscript, 'olderItems' | 'historyCursor' | 'hasMoreHistory' | 'historyEpoch' | 'loadingOlder'> {
+  const sortedPage = [...page.items].sort(compareHistoryOrder);
+  if (current.historyLoaded && current.olderItems.length > 0 && sortedPage.length > 0 && page.before !== null) {
+    const existingIds = new Set(current.olderItems.map(item => item.stable_id));
+    if (sortedPage.some(item => existingIds.has(item.stable_id))) {
+      const oldestPage = sortedPage[0];
+      const pageIds = new Set(sortedPage.map(item => item.stable_id));
+      const preservedOlder = current.olderItems.filter(
+        item => compareHistoryOrder(item, oldestPage) < 0 && !pageIds.has(item.stable_id),
+      );
+      const olderItems = [...preservedOlder, ...sortedPage];
+      const currentIsOlderOrComplete =
+        !current.hasMoreHistory ||
+        (current.historyCursor !== null && compareHistoryOrder(current.historyCursor, page.before) <= 0);
+      if (currentIsOlderOrComplete) {
+        return {
+          olderItems,
+          historyCursor: current.historyCursor,
+          hasMoreHistory: current.hasMoreHistory,
+          historyEpoch: current.historyEpoch,
+          loadingOlder: current.loadingOlder,
+        };
+      }
+      return {
+        olderItems,
+        historyCursor: page.before,
+        hasMoreHistory: true,
+        historyEpoch: current.historyEpoch + 1,
+        loadingOlder: false,
+      };
+    }
+  }
+  return {
+    olderItems: sortedPage,
+    historyCursor: page.before,
+    hasMoreHistory: page.before !== null,
+    historyEpoch: current.historyEpoch + 1,
+    loadingOlder: false,
+  };
+}
+
 interface TranscriptState {
   entries: Record<string, CachedTranscript>;
   /** Least recently used first. */
@@ -261,16 +320,12 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => {
         (endOrdinal !== null && startOrdinal !== null && endOrdinal > startOrdinal);
       patch(id, current => ({
         ...current,
-        olderItems: page.items,
+        ...mergeRefreshedHistory(current, page),
         entriesById: {},
         orderedIds: [],
         latestSeq: 0,
         presentationKey: null,
         windowStartSeq: 0,
-        historyCursor: page.before,
-        hasMoreHistory: page.before !== null,
-        historyEpoch: current.historyEpoch + 1,
-        loadingOlder: false,
         hasLoaded: true,
         historyLoaded: true,
         historyStale: stale,

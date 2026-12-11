@@ -19,7 +19,7 @@ You can observe the improvement both by opening the web viewer against a large s
 - [x] (2026-12-10 21:05Z) Milestone 1: Scoped browser snapshot/SSE feed to live + exceptional sessions with incremental `O(delta)` `browserFeedScope`, direct intern-key hashing, metadata caching, and paginated `GET /api/v1/viewer/sessions`.
 - [x] (2026-12-10 21:03Z) Milestone 2: Reused the persistent writer connection in `database_prompts.go` and decoupled prompt submission from SQLite write latency via non-blocking writer-owned prompt-history queueing (`EnqueueUserPrompt`, `FlushUserPrompts`, atomic shutdown close-on-empty drain).
 - [x] (2026-12-10 21:14Z) Milestone 3: Updated `web/` and `desktop/` for on-demand stopped/suspended/child sessions (`onDemandSessionsById` + `selectSessionRow`), incremental `useSessionStore` state and `O(1)` `useAttentionCount`, render/reflow guards, and `O(L)` block-split streaming Markdown.
-- [ ] Milestone 4: Rebuilt `go/internal/server/data/web/dist`, verified focused Go + full web + desktop tests and post-fix benchmarks; remaining: full Go package suites, `request_review`, and push to `origin/master`.
+- [ ] Milestone 4: Rebuilt `go/internal/server/data/web/dist`, validated Go (`store`, `server`, `daemon`), web (376 Vitest tests, typecheck, l10n), and desktop (10/10) suites plus post-fix benchmarks; remaining: final Round 13 review and push to `origin/master`.
 
 ## Surprises & Discoveries
 
@@ -108,6 +108,10 @@ You can observe the improvement both by opening the web viewer against a large s
 - Decision: Guard in-flight `loadStoredHistory` and live `getConversation` responses/errors in `useTranscriptStore.ts` against session mode flips so a stale response never overwrites the new mode; avoid advancing `suspendedCatalogEpoch` when an unrelated live top-level session is created in `useSessionStore.ts`; and decouple background `scopeEpoch` invalidations in `useViewerSessionsPage.ts` from the active request controller so an in-flight `loadMore` or multi-page replay finishes before one coalesced follow-up refresh runs.
   Rationale: Closes both Round-11 P2 findings from Reviewer 1 (Reviewer 2 remained clean).
   Date/Author: 2026-12-10 / Parent orchestrator (Round 11 review)
+
+- Decision: Add `scope=stopped` to `GET /api/v1/viewer/sessions` (backed by shared `viewerStoppedRoot` and `isBrowserFeedStopped` in `server_viewer_wire.go`) for the desktop sidebar so dismissed non-resumable `lost` and `destroyed-with-data-loss` roots remain discoverable and actionable without polluting `ResumeView`'s resumable-only `scope=suspended` totals; merge contiguous same-mode history refreshes in `useTranscriptStore.ts` (`mergeRefreshedHistory`) so reconnects preserve loaded older pages and deepest cursor without risking gaps on disjoint refreshes; commit desktop sidebar stopped rows in a `useEffect` with unmount cleanup so hidden-sidebar shortcuts never target stale destroyed sessions; and namespace dynamic `project:`/`target:` group keys in `desktop/src/app/Sidebar.tsx` away from `'suspended'`.
+  Rationale: Selected by the user on the Round-12 review check-in (`dec_504b409aaab4a7fff097e4a3049f2df7`, after Oracle flip confirmed the discoverability and reconnect-history regressions). Closes all four Round-12 P2 findings from Reviewer 1 (Reviewer 2 remained clean for a third consecutive round).
+  Date/Author: 2026-12-10 / User decision + Parent orchestrator (Round 12 check-in)
 
 ## Outcomes & Retrospective
 

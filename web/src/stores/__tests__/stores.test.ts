@@ -1191,6 +1191,114 @@ describe('conversation fetch gating', () => {
     expect(transcripts().entries.s1.error).toBeNull();
     expect(transcripts().entries.s1.olderItems.map(item => item.stable_id)).toEqual(['final:4']);
   });
+
+  it('preserves loaded earlier history pages and cursor across a contiguous reconnect refresh', async () => {
+    const parked = {
+      ...liveRow('p1'),
+      lifecycle: 'suspended' as const,
+      state: 'parked',
+      capabilities: { ...liveRow('p1').capabilities, open: false, read_history: true },
+    };
+    sessions().applySnapshot(snapshot([parked], { sequence: 1 }));
+    let latestCalls = 0;
+    net = mockFetch({
+      '/api/v1/sessions/p1/history': url => {
+        const params = new URL(url, 'http://localhost').searchParams;
+        if (params.get('before_position') === '11') {
+          return jsonResponse({
+            items: [
+              { stable_id: 'h1', position: 1, role: 'user', text: 'oldest' },
+              { stable_id: 'h10', position: 10, role: 'agent', text: 'page 2 tail' },
+            ],
+            before: { position: 1, stable_id: 'h1' },
+            frontier: 21,
+          });
+        }
+        latestCalls += 1;
+        if (latestCalls === 1) {
+          return jsonResponse({
+            items: [
+              { stable_id: 'h11', position: 11, role: 'user', text: 'page 1 head' },
+              { stable_id: 'h20', position: 20, role: 'agent', text: 'page 1 tail' },
+            ],
+            before: { position: 11, stable_id: 'h11' },
+            frontier: 21,
+          });
+        }
+        // Reconnect returns an overlapping latest page with one newly appended item.
+        return jsonResponse({
+          items: [
+            { stable_id: 'h11', position: 11, role: 'user', text: 'page 1 head' },
+            { stable_id: 'h20', position: 20, role: 'agent', text: 'page 1 tail updated' },
+            { stable_id: 'h21', position: 21, role: 'agent', text: 'after reconnect' },
+          ],
+          before: { position: 11, stable_id: 'h11' },
+          frontier: 22,
+        });
+      },
+    });
+    await open('p1');
+    await transcripts().loadEarlierHistory('p1');
+    expect(transcripts().entries.p1.olderItems.map(item => item.stable_id)).toEqual(['h1', 'h10', 'h11', 'h20']);
+    expect(transcripts().entries.p1.historyCursor).toEqual({ position: 1, stable_id: 'h1' });
+
+    // Replacement snapshot marks history stale and triggers same-mode refresh.
+    sessions().applySnapshot(snapshot([parked], { sequence: 2 }));
+    await flush();
+    const refreshed = transcripts().entries.p1;
+    expect(latestCalls).toBe(2);
+    expect(refreshed.olderItems.map(item => item.stable_id)).toEqual(['h1', 'h10', 'h11', 'h20', 'h21']);
+    expect(refreshed.olderItems.find(item => item.stable_id === 'h20')?.text).toBe('page 1 tail updated');
+    expect(refreshed.historyCursor).toEqual({ position: 1, stable_id: 'h1' });
+    expect(refreshed.hasMoreHistory).toBe(true);
+  });
+
+  it('replaces the history window without a gap when a reconnect refresh is disjoint', async () => {
+    const parked = {
+      ...liveRow('p2'),
+      lifecycle: 'suspended' as const,
+      state: 'parked',
+      capabilities: { ...liveRow('p2').capabilities, open: false, read_history: true },
+    };
+    sessions().applySnapshot(snapshot([parked], { sequence: 1 }));
+    let latestCalls = 0;
+    net = mockFetch({
+      '/api/v1/sessions/p2/history': url => {
+        const params = new URL(url, 'http://localhost').searchParams;
+        if (params.get('before_position') === '11') {
+          return jsonResponse({
+            items: [{ stable_id: 'h1', position: 1, role: 'user', text: 'oldest' }],
+            before: { position: 1, stable_id: 'h1' },
+            frontier: 21,
+          });
+        }
+        latestCalls += 1;
+        if (latestCalls === 1) {
+          return jsonResponse({
+            items: [{ stable_id: 'h11', position: 11, role: 'agent', text: 'page 1' }],
+            before: { position: 11, stable_id: 'h11' },
+            frontier: 21,
+          });
+        }
+        // More than one full page arrived while disconnected: no overlap with cached items.
+        return jsonResponse({
+          items: [{ stable_id: 'h50', position: 50, role: 'agent', text: 'much newer' }],
+          before: { position: 50, stable_id: 'h50' },
+          frontier: 51,
+        });
+      },
+    });
+    await open('p2');
+    await transcripts().loadEarlierHistory('p2');
+    expect(transcripts().entries.p2.olderItems.map(item => item.stable_id)).toEqual(['h1', 'h11']);
+
+    sessions().applySnapshot(snapshot([parked], { sequence: 2 }));
+    await flush();
+    const refreshed = transcripts().entries.p2;
+    expect(refreshed.olderItems.map(item => item.stable_id)).toEqual(['h50']);
+    expect(refreshed.historyCursor).toEqual({ position: 50, stable_id: 'h50' });
+    expect(refreshed.hasMoreHistory).toBe(true);
+  });
 });
 
 describe('hash routing', () => {

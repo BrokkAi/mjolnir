@@ -2143,7 +2143,7 @@ export interface TranscriptionStatus {
 }
 
 export interface ViewerSessionsQuery {
-  scope: 'suspended' | 'children';
+  scope: 'suspended' | 'stopped' | 'children';
   workspace_id?: string;
   parent_id?: string;
   child_kind?: 'subagent' | 'reviewer';

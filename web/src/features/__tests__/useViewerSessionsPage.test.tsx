@@ -47,7 +47,7 @@ it('retries a failed second page and deduplicates rows by id', async () => {
   expect(pageTwoAttempts).toBe(2);
 });
 
-it.each(['suspended', 'children'] as const)('ignores unrelated child invalidations during %s pagination and replays loaded pages for its own change', async scope => {
+it.each(['suspended', 'stopped', 'children'] as const)('ignores unrelated child invalidations during %s pagination and replays loaded pages for its own change', async scope => {
   useSessionStore.getState().applySnapshot(snapshot([], { sequence: 1 }));
   let releaseSecond!: (response: Response) => void;
   let firstPageCount = 0;
@@ -66,7 +66,7 @@ it.each(['suspended', 'children'] as const)('ignores unrelated child invalidatio
     }
     return jsonResponse({ sessions: [liveRow('updated-b')], total: 2, has_more: false });
   } });
-  const { result } = renderHook(() => useViewerSessionsPage(scope === 'suspended' ? { scope } : { scope, parent_id: 'my-parent' }));
+  const { result } = renderHook(() => useViewerSessionsPage(scope === 'children' ? { scope, parent_id: 'my-parent' } : { scope }));
   await waitFor(() => expect(result.current.hasMore).toBe(true));
   act(() => result.current.loadMore());
   await waitFor(() => expect(secondPageCount).toBe(1));
@@ -75,7 +75,7 @@ it.each(['suspended', 'children'] as const)('ignores unrelated child invalidatio
   expect(firstPageCount).toBe(1);
   await act(async () => releaseSecond(jsonResponse({ sessions: [liveRow('b')], total: 2, has_more: false })));
   await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['a', 'b']));
-  act(() => useSessionStore.getState().applyFrame({ kind: 'delta', from: cursor(2), cursor: cursor(3), metadata: { revision: 3, server_time_ms: 3, generated_at: 't3' }, sessions: [], detail_changed: [], interned: {}, ...(scope === 'suspended' ? { suspended_sessions_changed: true } : { children_changed_parents: ['my-parent'] }) }));
+  act(() => useSessionStore.getState().applyFrame({ kind: 'delta', from: cursor(2), cursor: cursor(3), metadata: { revision: 3, server_time_ms: 3, generated_at: 't3' }, sessions: [], detail_changed: [], interned: {}, ...(scope === 'children' ? { children_changed_parents: ['my-parent'] } : { suspended_sessions_changed: true }) }));
   await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['updated-a', 'updated-b']));
   expect(firstPageCount).toBe(2);
   expect(secondPageCount).toBe(2);

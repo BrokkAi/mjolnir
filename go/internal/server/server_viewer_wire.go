@@ -126,8 +126,22 @@ var summaryFieldSet = func() map[string]struct{} {
 	return set
 }()
 
+func isBrowserFeedStopped(row *ViewerSession) bool {
+	if row == nil {
+		return false
+	}
+	return row.State == "suspended" ||
+		row.State == core.SessionStateLost.AsStr() ||
+		row.State == core.SessionStateDestroyedWithDataLoss.AsStr() ||
+		(row.SubagentParentID != nil && row.State == core.SessionStateParked.AsStr())
+}
+
 func viewerSuspendedRow(row *ViewerSession) bool {
 	return row != nil && row.SubagentParentID == nil && (row.Lifecycle == sessionruntime.ViewerLifecycleCategorySuspended || row.Capabilities.Resume)
+}
+
+func viewerStoppedRoot(row *ViewerSession) bool {
+	return row != nil && row.SubagentParentID == nil && (viewerSuspendedRow(row) || isBrowserFeedStopped(row))
 }
 
 type browserFeedScope struct {
@@ -145,8 +159,7 @@ func (s browserFeedScope) includes(id string) bool {
 func isDirectlyIncludedInBrowserFeed(s *ViewerSession, decisions map[string]int) bool {
 	decision := decisions[s.ID] > 0
 	exceptional := s.Operation != nil || s.Transitioning || s.MoveRecovery != nil || len(s.PendingElicitations) > 0 || s.NotificationCard != nil || decision || (!s.NotificationsIgnored && s.Verdict.NeedsPerson && (s.Attention == core.SessionAttentionNeedsInput || s.Attention == core.SessionAttentionImportant || s.Attention == core.SessionAttentionFailed || s.Attention == core.SessionAttentionUnreachable))
-	stopped := s.State == "suspended" || s.State == core.SessionStateLost.AsStr() || s.State == core.SessionStateDestroyedWithDataLoss.AsStr() || (s.SubagentParentID != nil && s.State == core.SessionStateParked.AsStr())
-	return exceptional || !stopped
+	return exceptional || !isBrowserFeedStopped(s)
 }
 func browserFeedHolders(s *ViewerSession) []string {
 	var holders []string

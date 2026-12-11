@@ -473,3 +473,90 @@ func TestViewerSessionsSearchesSnippetAndLocation(t *testing.T) {
 		t.Fatalf("da: %v", rows)
 	}
 }
+
+func TestViewerSessionsStoppedScopeIncludesDismissedFailedRoots(t *testing.T) {
+	live := feedRow(t, "live-root", "running")
+	susp := feedRow(t, "susp-root", "suspended")
+	susp.State = "suspended"
+	susp.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
+	susp.UpdatedAt = "2026-12-10T03:00:00Z"
+
+	lost := feedRow(t, "lost-root", "failed")
+	lost.State = core.SessionStateLost.AsStr()
+	lost.Lifecycle = sessionruntime.ViewerLifecycleCategoryFailed
+	lost.Attention = core.SessionAttentionInactive
+	lost.Capabilities.Resume = false
+	lost.UpdatedAt = "2026-12-10T02:00:00Z"
+
+	dataLoss := feedRow(t, "loss-root", "failed")
+	dataLoss.State = core.SessionStateDestroyedWithDataLoss.AsStr()
+	dataLoss.Lifecycle = sessionruntime.ViewerLifecycleCategoryFailed
+	dataLoss.Attention = core.SessionAttentionInactive
+	dataLoss.Capabilities.Resume = false
+	dataLoss.UpdatedAt = "2026-12-10T01:00:00Z"
+
+	parentID := live.ID
+	parkedChild := feedRow(t, "parked-child", "suspended")
+	parkedChild.State = core.SessionStateParked.AsStr()
+	parkedChild.SubagentParentID = &parentID
+
+	app := newViewerApp(t, nil, func(s *ViewerSnapshot) {
+		s.Sessions = ViewerSessionsFromRows([]ViewerSession{live, susp, lost, dataLoss, parkedChild})
+	}, nil)
+	cookie := loginCookie(t, app.handler)
+
+	// scope=suspended stays strictly resumable/suspended so ResumeView totals stay exact.
+	suspResp := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=suspended", cookieHeader(cookie), "")
+	if suspResp.Code != 200 {
+		t.Fatalf("suspended: %d %s", suspResp.Code, suspResp.Body.String())
+	}
+	suspBody := jsonBody(t, suspResp)
+	if suspRows := suspBody["sessions"].([]any); len(suspRows) != 1 || suspRows[0].(map[string]any)["id"] != "susp-root" {
+		t.Fatalf("suspended rows: %v", suspRows)
+	}
+
+	// scope=stopped includes suspended plus dismissed lost/destroyed-with-data-loss roots and paginates with its own cursor scope.
+	page1Resp := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=stopped&limit=2", cookieHeader(cookie), "")
+	if page1Resp.Code != 200 {
+		t.Fatalf("stopped page 1: %d %s", page1Resp.Code, page1Resp.Body.String())
+	}
+	page1 := jsonBody(t, page1Resp)
+	if page1["total"].(float64) != 3 || page1["has_more"] != true {
+		t.Fatalf("stopped page 1 meta: %v", page1)
+	}
+	p1Rows := page1["sessions"].([]any)
+	if len(p1Rows) != 2 || p1Rows[0].(map[string]any)["id"] != "susp-root" || p1Rows[1].(map[string]any)["id"] != "lost-root" {
+		t.Fatalf("stopped page 1 rows: %v", p1Rows)
+	}
+	nextCursor := page1["next_cursor"].(string)
+
+	// Cursor from scope=stopped must be rejected by scope=suspended.
+	wrongScope := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=suspended&cursor="+nextCursor, cookieHeader(cookie), "")
+	if wrongScope.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for cross-scope cursor, got %d", wrongScope.Code)
+	}
+
+	page2Resp := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=stopped&limit=2&cursor="+nextCursor, cookieHeader(cookie), "")
+	if page2Resp.Code != 200 {
+		t.Fatalf("stopped page 2: %d %s", page2Resp.Code, page2Resp.Body.String())
+	}
+	page2 := jsonBody(t, page2Resp)
+	p2Rows := page2["sessions"].([]any)
+	if len(p2Rows) != 1 || p2Rows[0].(map[string]any)["id"] != "loss-root" || page2["has_more"] != false {
+		t.Fatalf("stopped page 2: %v", page2)
+	}
+
+	// Feed deltas invalidate the stopped/suspended catalog when a dismissed failed root changes or is destroyed.
+	var feed testFeed
+	frames, err := feed.update(feedSnapshot(1, live, lost, dataLoss))
+	_ = mustEncode(t, frames, err)
+	frames, err = feed.update(feedSnapshot(2, live, dataLoss))
+	frames = mustEncode(t, frames, err)
+	delta := decodeFrame(t, frames[0])
+	if delta["suspended_sessions_changed"] != true {
+		t.Fatalf("expected suspended_sessions_changed on dismissed lost root destroy: %v", delta)
+	}
+	if !reflect.DeepEqual(delta["detail_changed"], []any{"lost-root"}) {
+		t.Fatalf("expected detail_changed for destroyed dismissed lost root: %v", delta)
+	}
+}

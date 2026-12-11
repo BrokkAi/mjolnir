@@ -13,8 +13,8 @@ import { useDesktop, useFocusedSessionId, type GroupBy } from './store';
 import { AttentionGlyph, TargetIcon } from './ui';
 import { useViewerSessionsPage } from '@/features/useViewerSessionsPage';
 
-let suspendedRows: SessionRow[] = [];
-let suspendedRowsQuery: string | undefined;
+let mountedStoppedRows: SessionRow[] = [];
+let mountedStoppedQuery: string | undefined;
 
 interface Group {
   key: string;
@@ -23,22 +23,34 @@ interface Group {
   rows: SessionRow[];
 }
 
+function isStoppedCatalogRow(row: SessionRow): boolean {
+  return (
+    !row.subagent_parent_id &&
+    (row.lifecycle === 'suspended' ||
+      row.capabilities.resume === true ||
+      row.state === 'lost' ||
+      row.state === 'destroyed-with-data-loss')
+  );
+}
+
+function inStoppedGroup(row: SessionRow, r: number): boolean {
+  return row.lifecycle === 'suspended' || (r >= 5 && isStoppedCatalogRow(row));
+}
+
 // The headings name groups of sessions, so they take the plural where a language has one.
 const ATTENTION_GROUPS: { key: string; label: () => string; match: (row: SessionRow, r: number) => boolean }[] = [
   { key: 'you', label: () => tc('session group', 'Needs you'), match: (_, r) => r <= 2 },
   { key: 'unread', label: () => tc('session group', 'Unread'), match: (_, r) => r === 3 },
   { key: 'working', label: () => tc('session group', 'Working'), match: (_, r) => r === 4 },
-  { key: 'quiet', label: () => tc('session group', 'Quiet'), match: (row, r) => r >= 5 && row.lifecycle !== 'suspended' },
-  { key: 'suspended', label: () => tc('session group', 'Suspended'), match: (row, r) => r >= 5 && row.lifecycle === 'suspended' },
+  { key: 'quiet', label: () => tc('session group', 'Quiet'), match: (row, r) => r >= 5 && !inStoppedGroup(row, r) },
+  { key: 'suspended', label: () => tc('session group', 'Suspended'), match: (row, r) => r >= 5 && inStoppedGroup(row, r) },
 ];
 
 function buildGroups(tree: Tree, groupBy: GroupBy, filter: string, meta: SnapshotMetadata | null, serverMatched: ReadonlySet<string>): Group[] {
   const needle = filter.trim().toLowerCase();
-  const isSuspendedCatalogRow = (row: SessionRow): boolean =>
-    !row.subagent_parent_id && (row.lifecycle === 'suspended' || row.capabilities.resume === true);
   const matches = (row: SessionRow): boolean => {
     if (!needle) return true;
-    if (isSuspendedCatalogRow(row)) return serverMatched.has(row.id);
+    if (isStoppedCatalogRow(row)) return serverMatched.has(row.id);
     return (
       [row.title, projectOf(row), snippet(row), row.target_id].some(text => text.toLowerCase().includes(needle)) ||
       tree.childrenOf(row.id).some(matches)
@@ -60,17 +72,23 @@ function buildGroups(tree: Tree, groupBy: GroupBy, filter: string, meta: Snapsho
   }
   const keyOf = groupBy === 'project' ? projectOf : (row: SessionRow) => row.target_id;
   const groups = new Map<string, Group>();
-  for (const row of roots.filter(row => row.lifecycle !== 'suspended')) {
-    const key = keyOf(row);
+  const stoppedRows: SessionRow[] = [];
+  for (const row of roots) {
+    if (inStoppedGroup(row, rank(tree.treeAttention(row)))) {
+      stoppedRows.push(row);
+      continue;
+    }
+    const rawKey = keyOf(row);
+    const key = `${groupBy}:${rawKey}`;
     let group = groups.get(key);
     if (!group) {
-      const note = groupBy === 'target' ? targetKind(meta, key) : undefined;
-      group = { key, label: key, note, rows: [] };
+      const note = groupBy === 'target' ? targetKind(meta, rawKey) : undefined;
+      group = { key, label: rawKey, note, rows: [] };
       groups.set(key, group);
     }
     group.rows.push(row);
   }
-  return [...[...groups.values()].sort((a, b) => a.label.localeCompare(b.label)), { key: 'suspended', label: tc('session group', 'Suspended'), rows: roots.filter(row => row.lifecycle === 'suspended') }];
+  return [...[...groups.values()].sort((a, b) => a.label.localeCompare(b.label)), { key: 'suspended', label: tc('session group', 'Suspended'), rows: stoppedRows }];
 }
 
 /** Whether a row's children are folded: the person's choice, else folded unless a child needs them. */
@@ -89,7 +107,7 @@ export function visibleSessionIds(): string[] {
   const { sessionsById, meta } = useSessionStore.getState();
   const { groupBy, filter, collapsed } = useDesktop.getState();
   const suspendedQuery = filter.trim() || undefined;
-  const matchedSuspended = suspendedRowsQuery === suspendedQuery ? suspendedRows : [];
+  const matchedSuspended = mountedStoppedQuery === suspendedQuery ? mountedStoppedRows : [];
   const tree = buildTree({ ...Object.fromEntries(matchedSuspended.map(row => [row.id, row])), ...sessionsById });
   const ids: string[] = [];
   const walk = (row: SessionRow) => {
@@ -243,11 +261,17 @@ export function Sidebar({ onConnections }: { onConnections: () => void }) {
   const total = Object.keys(rows).length;
   const suspendedQuery = filter.trim() || undefined;
   const suspended = useViewerSessionsPage(
-    { scope: 'suspended', q: suspendedQuery },
+    { scope: 'stopped', q: suspendedQuery },
     { enabled: !isGroupFolded(collapsed, 'suspended') || Boolean(suspendedQuery) || total === 0 },
   );
-  suspendedRows = suspended.rows;
-  suspendedRowsQuery = suspendedQuery;
+  useEffect(() => {
+    mountedStoppedRows = suspended.rows;
+    mountedStoppedQuery = suspendedQuery;
+    return () => {
+      mountedStoppedRows = [];
+      mountedStoppedQuery = undefined;
+    };
+  }, [suspended.rows, suspendedQuery]);
   const { set, setCollapsed } = useDesktop.getState();
   const now = useNow(30_000);
   const serverMatched = useMemo(() => new Set(suspended.rows.map(row => row.id)), [suspended.rows]);

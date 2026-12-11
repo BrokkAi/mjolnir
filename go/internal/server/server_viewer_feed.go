@@ -582,7 +582,7 @@ func (f *viewerFeed) delta(
 	for _, id := range ids {
 		wasIn, nowIn := candidates[id], f.scope.includes(id)
 		prevRow, currRow := previous.Sessions.getShared(id), current.Sessions.getShared(id)
-		if viewerSuspendedRow(prevRow) || viewerSuspendedRow(currRow) {
+		if viewerStoppedRoot(prevRow) || viewerStoppedRoot(currRow) {
 			suspendedChanged = true
 		}
 		if !wasIn || !nowIn {

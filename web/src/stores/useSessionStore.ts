@@ -542,7 +542,15 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       for (const [id, row] of changes) {
         detailEpochs[id] = (detailEpochs[id] ?? 0) + 1;
         const held = sessionsById[id];
-        if (!held && row && (row.subagent_parent_id || row.lifecycle === 'suspended' || row.capabilities.resume === true)) {
+        if (
+          !held &&
+          row &&
+          (row.subagent_parent_id ||
+            row.lifecycle === 'suspended' ||
+            row.capabilities.resume === true ||
+            row.state === 'lost' ||
+            row.state === 'destroyed-with-data-loss')
+        ) {
           membershipChanges.push(row);
         }
         if (held && !row) membershipChanges.push(held);
