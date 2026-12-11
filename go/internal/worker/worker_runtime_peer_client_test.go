@@ -1,7 +1,7 @@
 // Port of the tests and test_support of
 // mj-worker/src/worker_runtime/peer_client.rs.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 

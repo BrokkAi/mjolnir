@@ -1,6 +1,6 @@
 // Port of the `cfg(unix)` tests of mj-worker/src/user_shell.rs.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 
@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -108,8 +107,7 @@ func TestCancellationStillOwnsPipesAfterTheShellLeaderExits(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		if text, err := os.ReadFile(filepath.Join(cwd, "leader")); err == nil {
-			// Signal zero only checks this fixture's leader.
-			if pid, err := strconv.Atoi(strings.TrimSpace(string(text))); err == nil && syscall.Kill(pid, 0) != nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(text))); err == nil && !testProcessExists(pid) {
 				break
 			}
 		}

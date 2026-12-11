@@ -8,7 +8,7 @@
 // own protocol entry points, not a mock, so the test proves the pieces agree
 // rather than that a stub was called.
 
-//go:build unix
+//go:build unix || windows
 
 package worker
 
