@@ -8,6 +8,7 @@ import (
 	"context"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"strings"
 )
 
@@ -27,11 +28,26 @@ func limitDaemonRuntimeThreads() {
 	}
 }
 
+// At GOGC=100, the live daemon held 754.4 MiB in Go heap mappings for a
+// 307.42 MiB live heap (zero browser SSE viewers, GOMAXPROCS=8, 1.072 avg
+// cores). GOGC=30 cut peak startup VmHWM from 1,833.2 to 1,124.1 MiB but pushed
+// startup CPU to 4.130 avg cores over the first 247 s, so default to 50 to trim
+// heap headroom proportionally while keeping GC churn moderate and honoring any
+// explicit GOGC setting.
+const daemonGCPercent = 50
+
+func limitDaemonGCPercent() {
+	if value, explicit := os.LookupEnv("GOGC"); !explicit || strings.TrimSpace(value) == "" {
+		debug.SetGCPercent(daemonGCPercent)
+	}
+}
+
 // runDaemonRun is `mj daemon-run`: it runs the daemon until it is asked to
 // stop. The launch ID names the launch that started this process, and
 // logFile the controller log it writes to, so the daemon can report both in
 // its launch sidecar.
 func runDaemonRun(ctx context.Context, args daemonRunArgs, logFile *string, hooks DaemonHooks) error {
 	limitDaemonRuntimeThreads()
+	limitDaemonGCPercent()
 	return hooks.RunDaemonProcess(ctx, args.launchID, logFile)
 }

@@ -4289,6 +4289,9 @@ func billingName(billing wiretypes.QuotaBilling) string {
 		return l10n.Tc("billing class", "usage")
 	case wiretypes.QuotaBillingSubscription:
 		return l10n.Tc("billing class", "subscription")
+	case wiretypes.QuotaBillingUnknown:
+		// Named with the others; the word is the same as for a value this
+		// build does not know.
 	}
 	return l10n.Tc("billing class", "unknown")
 }
